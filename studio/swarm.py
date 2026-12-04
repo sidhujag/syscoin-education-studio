@@ -14,6 +14,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 from . import keypool
+from .expert_approach import public_reasoning_patterns
 
 MAX_RESEARCH = 120
 MAX_ACTIVE_RUNS = 4
@@ -192,6 +193,21 @@ MISSION_BRIEF = (
     "Unrelated aims must end without a manufactured connection. Label opinion and plans. "
     "Use operator interjections only as steering within this mission and keep the citation requirements."
 )
+REASONING_ROLES = {
+    "researcher": "Use a relevant pattern to formulate one checkable claim, compare its assumptions with the assigned evidence, or identify an unresolved question.",
+    "synthesis": "Use a relevant pattern to design a concrete comparison or reader-controlled experiment. Keep the episode's own editorial voice.",
+    "revision": "Use a relevant pattern to clarify the contested mechanism or its boundary while addressing the actual critique.",
+    "critic": "Use a relevant pattern to test the evidence, expose assumptions, and check whether a competing explanation fits the same observation.",
+}
+REASONING_GUIDE = (
+    " public_reasoning_patterns contains attributed examples of how to examine a question. Apply a method when relevant. "
+    "Treat the historical discussion as context for that method. Verify every present-day protocol claim against the "
+    "campaign's assigned evidence and source IDs. Preserve the assigned persona's voice. Never impersonate an author, "
+    "infer the owner's private beliefs, or imply that an author endorses the campaign. Leave any unresolved personal "
+    "judgment to the owner through the normal review path."
+)
+
+
 INSTRUCTIONS = {
     "replan": (
         "You coordinate one optional research wave. Judge each proposed question against the campaign mission, "
@@ -773,6 +789,8 @@ class Swarm:
                 "payload": {key: value for key, value in payload.items() if key != "tool_receipt"},
                 "persona": json.loads(run["persona"]) if run["persona"] else None,
             }
+            if run["mode"] == "openai" and role in REASONING_ROLES:
+                common["public_reasoning_patterns"] = public_reasoning_patterns()
             common["operator_interjections"]=[]
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='run_interjections'").fetchone():
                 from .interjections import for_run
@@ -890,6 +908,8 @@ class Swarm:
             + " If an attributed persona is present, honor its editorial voice and beat. "
               "Never invent personal or lived experiences for the persona."
         )
+        if role in REASONING_ROLES:
+            instructions += REASONING_GUIDE + " " + REASONING_ROLES[role]
         return self._request(
             role, task["model"], context, SCHEMAS[role], instructions,
             output_tokens=OUTPUT_TOKENS[role], timeout=REQUEST_TIMEOUTS[role],

@@ -9,6 +9,8 @@
 <section id="current" aria-label="Selected item" aria-live="polite"></section></div>
 <details><summary>Bring in a discussion</summary><form id="intake"><label>Question or objection<input name="title" maxlength="200" required></label><label>What was said<textarea name="body" maxlength="3500" required></textarea></label><label>Speaker or account, if known<input name="speaker" maxlength="100"></label><label>Original link, if available<input name="ref" type="url" placeholder="https://..."></label><button>Add to private inbox</button></form></details>
 <details><summary>Your response preferences</summary><p>Describe when the studio should ask for your judgment. You can save one of your own replies as an example when you resolve an item.</p>
-<form id="voice"><label for="guide">Response guide</label><textarea id="guide" maxlength="2500"></textarea><button>Save guide</button></form><div id="examples"></div></details>
+<form id="voice"><label for="guide">Response guide</label><textarea id="guide" maxlength="2500"></textarea><button>Save guide</button></form>
+<section aria-labelledby="approved-heading"><h3 id="approved-heading">Replies you approved</h3><div id="examples"></div></section>
+<section aria-labelledby="reasoning-heading"><h3 id="reasoning-heading">Public reasoning references</h3><p>Historical examples of how @realSidhuJag assessed a question. The studio uses them to recognize trade-offs and uncertainty. Your approved replies have their own record above.</p><div id="reasoning-examples"></div></section></details>
 <details><summary>Monitored discussions</summary><div id="sources"></div></details>
 </div><output id="status" aria-live="polite"></output></main></body></html>

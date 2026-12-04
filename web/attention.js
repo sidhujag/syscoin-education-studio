@@ -140,12 +140,31 @@ async function reload(){
   renderList();
   if(selected)await inspect(selected);else{id("current").replaceChildren(make("p","New escalations will appear here."));generation++;}
 }
+function drawReasoning(examples){
+  const host=id("reasoning-examples");
+  host.replaceChildren();
+  if(!Array.isArray(examples)||!examples.length){
+    host.append(make("p","No public references loaded."));
+    return;
+  }
+  for(const example of examples){
+    const entry=make("article","","entry");
+    entry.append(make("h4",example.title),make("p",example.approach));
+    if(example.context)entry.append(make("p",example.context));
+    if(/^https:\/\/x\.com\/realSidhuJag\/status\/[1-9][0-9]{0,19}$/.test(example.url)){
+      entry.append(link("Read the public source ↗",example.url));
+    }
+    host.append(entry);
+  }
+}
 async function loadVoice(withGuide=false){
   const owner=ownerGeneration;
   const voice=await api("/voice");
   if(owner!==ownerGeneration)return;
   if(withGuide)id("guide").value=voice.guide;
-  id("examples").replaceChildren(...voice.examples.map(example=>make("blockquote",example.body)));
+  const approved=Array.isArray(voice.examples)?voice.examples.map(example=>make("blockquote",example.body)):[];
+  id("examples").replaceChildren(...(approved.length?approved:[make("p","You haven’t saved any approved replies yet.")]));
+  drawReasoning(voice.public_reasoning_examples);
 }
 id("filter").onchange=()=>reload().catch(e=>message(e.message));
 id("refresh").onclick=()=>reload().catch(e=>message(e.message));
@@ -162,7 +181,7 @@ function activate(){
   const owner=++ownerGeneration;
   generation++;listGeneration++;selected=0;list=[];
   id("desk").hidden=true;id("gate").hidden=false;
-  for(const name of ["current","examples","items","sources","count"])id(name).replaceChildren();
+  for(const name of ["current","examples","reasoning-examples","items","sources","count"])id(name).replaceChildren();
   id("guide").value="";message("");
   try{token=decodeURIComponent(fragment);}
   catch{token="";message("Open the owner inbox again using your local owner command.");return;}

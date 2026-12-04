@@ -87,6 +87,45 @@ class AttentionTests(TestCase):
         self.assertEqual(observed[0]["owner_approved_examples"],["Here is how I verify the claim."])
         self.assertEqual(observed[0]["owner_voice_guide"],attention.get_voice(self.path)["guide"])
         self.assertEqual(attention.get_voice(self.path)["examples"][0]["item_id"],second)
+    def test_public_reasoning_references_are_separate_and_cannot_resolve_a_claim(self):
+        public = {
+            "title": "Check implementation and release scope",
+            "approach": "Measure the boundary before you claim a result.",
+            "context": "Historical comparison.",
+            "url": "https://x.com/realSidhuJag/status/1960779799171199094",
+        }
+        spoofed = [
+            {**public, "url": "https://x.com/other/status/1960779799171199094"},
+            {**public, "url": public["url"] + "?tracking=1"},
+            {**public, "url": public["url"].replace("https:", "http:")},
+            {**public, "url": public["url"].replace("x.com", "x.com.example")},
+        ]
+        model_context = []
+
+        def model(context, schema, instructions):
+            model_context.append((context,instructions))
+            return {
+                "category":"routine","reason":"The historical wording appears relevant.","in_scope":True,
+                "resolved_by_source":True,"source_ids":["auxpow-core"],
+                "evidence_quote":public["approach"],"draft":"I can explain this finding.",
+            },10,5
+
+        self.swarm.persona_decision=model
+        with patch("studio.expert_approach.examples",return_value=[public,*spoofed]):
+            voice=attention.get_voice(self.path)
+            self.assertEqual(voice["examples"],[])
+            self.assertEqual(voice["public_reasoning_examples"],[public])
+            item=self.item("public-ref","Mining work","What does the proof establish for the observed blocks?",
+                           source_ids=["auxpow-core"],mode="openai")
+            self.pump()
+        context,instructions=model_context[0]
+        self.assertEqual(context["owner_approved_examples"],[])
+        self.assertEqual(context["public_reasoning_examples"],[{k:v for k,v in public.items() if k!="url"}])
+        self.assertNotIn(public["url"],json.dumps(context["sources"]))
+        self.assertIn("distinct from owner-approved replies",instructions)
+        row=attention.get_item(self.path,item)
+        self.assertEqual((row["status"],row["category"],row["draft"]),("open","owner_question",""))
+
     def test_hallucinated_evidence_nonscope_and_unknown_do_not_auto_close(self):
         self.swarm.persona_decision=lambda *a:({"category":"routine","reason":"An assertion.","in_scope":True,"resolved_by_source":True,
                                                "source_ids":["auxpow-core"],"evidence_quote":"Invented unsupported facts.","draft":"An unsupported assertion."},4,1)

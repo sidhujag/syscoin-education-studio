@@ -91,6 +91,8 @@ For automatic draft routing after a reviewed live persona episode is rendered, c
 
 Open **Open Owner Inbox.command** from this checkout, or run `python3 -m studio.owner`. Researchers, critics and desks can send you the question they need answered and explain why. The inbox preserves a speaker’s objection and its source, flags requests for your personal position or release authority, and keeps linked work out of distribution while your judgment is pending. Acknowledge an item to mark it read. Resolve it when the editorial question is settled. You can save a response as a voice example for future private classifications by explicitly selecting that option.
 
+In **Your response preferences**, you can inspect attributed examples of how @realSidhuJag handled public technical questions. Desks can borrow a reasoning habit, such as asking how two protocols interface or identifying an assumption for a specialist to examine. Each desk keeps its own voice and verifies technical claims against its assigned sources. Replies you explicitly approve as private examples stay with the owner inbox.
+
 The login service checks issue conversations, PR conversations and inline review comments in Syscoin Core, Sysgeth, Pali Wallet and sys-docs every 30 minutes. The first check covers the previous hour. A dashboard badge shows how many items need attention. On macOS, the service also requests a local notification for new items, subject to your notification settings.
 
 Run `python3 -m studio.credentials --x-mentions` to connect mentions of one owned X profile with a user-context read token. Paste an Instagram discussion or another source into the owner inbox when you want the swarm to consider it. Replies and notes in the inbox stay private.

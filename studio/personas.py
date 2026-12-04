@@ -9,8 +9,9 @@ from pathlib import Path
 import uuid
 
 from . import memory, editorial
+from .expert_approach import public_reasoning_patterns
 from .capabilities import connect, _public_json, planning_context
-from .swarm import object_schema, STRING, STRINGS, StepError, OWNER_HANDOFF, OWNER_HANDOFF_PROMPT
+from .swarm import object_schema, STRING, STRINGS, StepError, OWNER_HANDOFF, OWNER_HANDOFF_PROMPT, REASONING_GUIDE
 
 DESKS = [
     ("core-watch","Core Watch","Speak as a patient protocol engineer. Start with a block or signature a reader can inspect.",
@@ -392,7 +393,11 @@ def check(swarm, ident, mode=None, *, scheduled=False):
                        "journal":[{k:d[k] for k in ("action","subject","reason","note")} for d in profile["decisions"] if d["mode"] == mode][:8],
                        "signals":list(citations.values()), "learning":planning_context(path,mode,profile["beat"]),
                        "peer_desks":directory,"peer_inbox":profile["inbox"]}
-            decision, incoming, outgoing = swarm.persona_decision(context, DECISION_SCHEMA, BRIEF + OWNER_HANDOFF_PROMPT)
+            context["public_reasoning_patterns"] = public_reasoning_patterns()
+            decision, incoming, outgoing = swarm.persona_decision(
+                context, DECISION_SCHEMA, BRIEF + OWNER_HANDOFF_PROMPT + REASONING_GUIDE
+                + " Choose your own next question or stay idle. Use an example to improve your reasoning when it serves your desk's beat."
+            )
             reflection = decision.get("reflection") or {}
             parents = reflection.get("parent_ids", [])
             if reflection.get("body") and isinstance(parents,list) and all(isinstance(i,int) and i in {r["id"] for r in recalled} for i in parents):

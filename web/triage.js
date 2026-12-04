@@ -20,5 +20,10 @@ async function load(){
     by("list").append(a);
   }
 }
+if(key){
+  const back=document.createElement("a");back.href="#";back.textContent="Open owner inbox";
+  back.onclick=e=>{e.preventDefault();location.href="/attention/#"+encodeURIComponent(key);};
+  by("panel").prepend(back);
+}
 by("flag").onsubmit=async e=>{e.preventDefault();try{await call("/flag",{title:by("title").value,evidence:by("evidence").value,origin:by("origin").value});e.target.reset();await load();show("Observation saved privately.");}catch(err){show(err.message);}};
 if(key)load().catch(e=>show(e.message));

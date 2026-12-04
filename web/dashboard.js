@@ -434,6 +434,9 @@ function render() {
   const tasks = snapshot.tasks.filter((task) => run && task.run_id === run.id);
   const events = snapshot.events.filter((event) => run && event.run_id === run.id);
   renderConfig();
+  const unread=snapshot.attention?.unread||0;
+  setText("owner-inbox",unread ? "Owner inbox · "+unread+" new" : "Owner inbox");
+  get("owner-inbox").classList.toggle("needs-attention",unread>0);
   renderMetrics();
   renderRuns(runs);
   renderRunMeta(run);

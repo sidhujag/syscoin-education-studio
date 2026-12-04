@@ -66,15 +66,14 @@ def process_one(app, port):
     now = int(time.time())
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        run = db.execute("""SELECT r.id,r.persona FROM runs r LEFT JOIN media_jobs m ON r.id=m.run_id
+        candidates = db.execute("""SELECT r.id,r.persona FROM runs r LEFT JOIN media_jobs m ON r.id=m.run_id
             WHERE r.mode='openai' AND r.status='done' AND EXISTS (SELECT 1 FROM editorial_rounds e WHERE e.run_id=r.id AND e.status='complete' AND e.decision='release') AND (m.run_id IS NULL OR
               (m.status='waiting' AND ?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<3))
-            ORDER BY r.created_at LIMIT 1""",(bool(tools),now-1900)).fetchone()
+            ORDER BY r.created_at""",(bool(tools),now-1900))
+        run = next((r for r in candidates if editorial.can_release(path,r["id"])),None)
         if not run:
             return False
         ident = run["id"]
-        if not editorial.can_release(path, ident):
-            return False
         db.execute("""INSERT INTO media_jobs(run_id,status,updated_at) VALUES(?,'rendering',?)
             ON CONFLICT(run_id) DO UPDATE SET status='rendering',updated_at=excluded.updated_at,attempts=attempts+1""",(ident,now))
     if not tools:

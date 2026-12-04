@@ -10,7 +10,7 @@ import uuid
 
 from . import memory, editorial
 from .capabilities import connect, _public_json, planning_context
-from .swarm import object_schema, STRING, STRINGS, StepError
+from .swarm import object_schema, STRING, STRINGS, StepError, OWNER_HANDOFF, OWNER_HANDOFF_PROMPT
 
 DESKS = [
     ("core-watch","Core Watch","Speak as a patient protocol engineer. Start with a block or signature a reader can inspect.",
@@ -46,7 +46,7 @@ CREATE INDEX IF NOT EXISTS persona_inbox ON persona_messages(recipient,mode,stat
 PEER_ACTIONS = ("none", "accept", "reframe", "decline", "defer")
 PEER_DELAY = 12 * 3600
 PEER_LIMIT = 3
-DECISION_SCHEMA = object_schema(
+DECISION_SCHEMA = object_schema(owner_handoff=OWNER_HANDOFF,
     action={"type":"string", "enum":["idle","research","field_note","consult"]},
     subject=STRING, reason=STRING, note=STRING, source_ids=STRINGS, next_interest=STRING,
     syscoin_value=STRING,
@@ -392,7 +392,7 @@ def check(swarm, ident, mode=None, *, scheduled=False):
                        "journal":[{k:d[k] for k in ("action","subject","reason","note")} for d in profile["decisions"] if d["mode"] == mode][:8],
                        "signals":list(citations.values()), "learning":planning_context(path,mode,profile["beat"]),
                        "peer_desks":directory,"peer_inbox":profile["inbox"]}
-            decision, incoming, outgoing = swarm.persona_decision(context, DECISION_SCHEMA, BRIEF)
+            decision, incoming, outgoing = swarm.persona_decision(context, DECISION_SCHEMA, BRIEF + OWNER_HANDOFF_PROMPT)
             reflection = decision.get("reflection") or {}
             parents = reflection.get("parent_ids", [])
             if reflection.get("body") and isinstance(parents,list) and all(isinstance(i,int) and i in {r["id"] for r in recalled} for i in parents):
@@ -430,6 +430,14 @@ def check(swarm, ident, mode=None, *, scheduled=False):
             _claim_peer(path, saved_peer["id"], ident, mode, token, now)
             claimed = True
             message_id = saved_peer["id"]
+        handoff = decision.get("owner_handoff")
+        if mode=="openai" and handoff:
+            from . import attention
+            attention.enqueue(path,event_key="desk:"+ident+":"+str(now),title=str(handoff["question"])[:220],
+                body=str(handoff["reason"])[:1900],origin="swarm",speaker=profile["name"],category=handoff["category"],
+                refs=[r["url"] for r in evidence],source_ids=[r["id"] for r in evidence if r["id"] in swarm.catalog],mode=mode)
+            action, run_id, note = "idle", None, ""
+            reason="The desk referred an open question to the owner."
         if action == "research":
             persona = {k:profile[k] for k in ("id","name","voice","beat")}
             contribution = f"{reason} Contribution to Syscoin readers. {value}"

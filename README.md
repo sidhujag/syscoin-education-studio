@@ -87,9 +87,19 @@ python3 -m studio.postmill draft --run RUN_ID --account INTEGRATION_ID --channel
 
 For automatic draft routing after a reviewed live persona episode is rendered, create local `.studio/draft-routes.json` with a mapping such as `{"core-watch":{"instagram":"YOUR_INTEGRATION_ID"}}`. For the login service, place this file in its active data folder. Each configured route creates a draft under that specific integration. Only a live campaign selected for release by the editorial board is eligible for distribution. A plain account string creates drafts. To grant a desk standing permission for an owned X profile, replace its string with `{"account":"YOUR_X_INTEGRATION_ID","action":"publish"}`. The worker rechecks the account grant and editorial hold immediately before submission. For generated video it checks support for the X AI disclosure flag and records Postmill acceptance. Instagram uses a draft for operator release because the inspected adapter does not expose the required AI-media field. The local ledger deduplicates exports and records uncertain delivery.
 
+## When the swarm needs you
+
+Open **Open Owner Inbox.command** from this checkout, or run `python3 -m studio.owner`. Researchers, critics and desks can send you the question they need answered and explain why. The inbox preserves a speaker’s objection and its source, flags requests for your personal position or release authority, and keeps linked work out of distribution while your judgment is pending. Acknowledge an item to mark it read. Resolve it when the editorial question is settled. You can save a response as a voice example for future private classifications by explicitly selecting that option.
+
+The login service checks issue conversations, PR conversations and inline review comments in Syscoin Core, Sysgeth, Pali Wallet and sys-docs every 30 minutes. The first check covers the previous hour. A dashboard badge shows how many items need attention. On macOS, the service also requests a local notification for new items, subject to your notification settings.
+
+Run `python3 -m studio.credentials --x-mentions` to connect mentions of one owned X profile with a user-context read token. Paste an Instagram discussion or another source into the owner inbox when you want the swarm to consider it. Replies and notes in the inbox stay private.
+
 ## Private defensive review
 
-A researcher can flag a sensitive observation for a tool-less, documentary review of Syscoin artifacts. The hold keeps the campaign and its editorial derivatives out of the distribution workflow. The private inbox lives in a separate owner-only database. Run `python3 -m studio.owner` to open it locally. An authorized Daybreak Blue credential is scoped to this inbox. It reviews supplied evidence, affected versions and mitigations. The setup uses the access-program parameter documented in the [OpenAI Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
+A suspected code issue opens a private defensive report. Linked campaigns and their editorial derivatives stay out of distribution. The resolver checks official GitHub metadata, pins explicit references to a commit when possible and lists plausible alternatives when a topic spans several branches or PRs. A commit pin identifies the code under discussion. Deployment requires separate evidence.
+
+Open the report from the owner inbox, or run `python3 -m studio.owner --security` for the review queue. Public discussion referrals supply references and version evidence to the reviewer. You can add a specific documentary question and supporting evidence as a linked follow-up. An authorized Daybreak Blue credential reviews the supplied material without tools. The original report, assessment and follow-ups remain in the separate owner-only database. The setup uses the access-program parameter documented in the [OpenAI Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
 
 ## Editorial charter
 

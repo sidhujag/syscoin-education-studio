@@ -428,6 +428,12 @@ def can_release(path,run_id):
     if _held(path,run_id):
         return False
     with closing(connect(path)) as db:
+        from . import attention
+        parents=db.execute("""WITH RECURSIVE family(id) AS (VALUES (?) UNION
+            SELECT r.editorial_parent FROM runs r JOIN family f ON r.id=f.id WHERE r.editorial_parent IS NOT NULL)
+            SELECT id FROM family""",(run_id,)).fetchall()
+        if any(attention.blocks_release(path,r["id"]) for r in parents):
+            return False
         row=db.execute("SELECT status,result FROM runs WHERE id=?",(run_id,)).fetchone()
         if not row or row["status"]!="done" or not row["result"]:
             return False

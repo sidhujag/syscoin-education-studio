@@ -147,6 +147,15 @@ EPISODE_SCHEMA = object_schema(
 )
 MISSION = object_schema(decision={"type":"string","enum":["proceed","out_of_scope"]}, reason=STRING)
 FOLLOWUP = object_schema(question=STRING, reason=STRING, source_id=STRING, tool=STRING)
+OWNER_HANDOFF = {"anyOf":[object_schema(
+    category={"type":"string","enum":["owner_question","personal_voice","expert_disagreement","release_authority"]},
+    question=STRING, reason=STRING), {"type":"null"}]}
+OWNER_HANDOFF_PROMPT = (
+    " Set owner_handoff to null for routine questions you can resolve from evidence. "
+    "Request Jag's attention for an unanswered substantive objection, a personal view you cannot attribute, "
+    "or an unresolved commitment or release decision only he can make. State the exact question and what remains open. "
+    "Never invent his personal position or write as if he has replied. Route sensitivity via private review."
+)
 SCHEMAS = {
     "replan": object_schema(decision={"type":"string","enum":["fanout","narrow","stop"]}, reason=STRING,
                             parent_ids=STRINGS),
@@ -164,12 +173,14 @@ SCHEMAS = {
         finding=STRING,
         evidence_quote=STRING,
         needs_private_review={"type":"boolean"},
+        owner_handoff=OWNER_HANDOFF,
         followup={"anyOf":[FOLLOWUP,{"type":"null"}]},
         caveat=STRING,
         source_ids=STRINGS,
     ),
     "synthesis": EPISODE_SCHEMA,
     "critic": object_schema(
+        owner_handoff=OWNER_HANDOFF,
         verdict={"type": "string", "enum": ["approve", "revise"]},
         feedback=STRINGS,
     ),
@@ -239,6 +250,10 @@ INSTRUCTIONS = {
         "improve the falsifiable next_question and its source IDs."
     ),
 }
+
+
+for _review_role in ("researcher","critic"):
+    INSTRUCTIONS[_review_role] += OWNER_HANDOFF_PROMPT
 
 
 class StepError(Exception):
@@ -580,6 +595,15 @@ class Swarm:
                     triage.flag(self.db_path,"Sensitive observation withheld","Inspect the assigned source locally: "+source["url"],task["run_id"])
                 raise StepError("Withheld for private review.",fatal=True)
             result = self._validate(task, context, raw)
+            handoff = raw.get("owner_handoff")
+            if task["mode"]=="openai" and task["role"] in ("critic","researcher") and handoff:
+                from . import attention
+                source=context.get("source")
+                source_ids=[source["id"]] if source else list(context.get("catalog",{}))[:4]
+                attention.enqueue(self.db_path,event_key="task:"+task["id"], title=str(handoff["question"])[:220],
+                    body=str(handoff["reason"])[:1900],origin="swarm",speaker=task["role"],
+                    category=handoff["category"],source_ids=source_ids,refs=[source["url"]] if source else [],
+                    run_id=task["run_id"],mode=task["mode"])
         except StepError as problem:
             error = problem
             if problem.usage is not None:

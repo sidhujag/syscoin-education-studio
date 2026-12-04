@@ -14,7 +14,7 @@ import re
 import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
-from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections
+from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts
 from .swarm import Swarm
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,11 +36,14 @@ class Studio:
         editorial.init(self.swarm.db_path)
         interjections.init(self.swarm.db_path)
         triage.init(self.swarm.db_path)
+        attention.init(self.swarm.db_path)
         self.owner_token = owner.token(data)
         self.stop = threading.Event()
         self.wake = threading.Event()
 
     def start(self, port):
+        threading.Thread(target=self._attention,daemon=True).start()
+        threading.Thread(target=self._community,daemon=True).start()
         threading.Thread(target=self._private_reviews,daemon=True).start()
         threading.Thread(target=self._board,daemon=True).start()
         threading.Thread(target=self._render, args=(port,),daemon=True).start()
@@ -82,11 +85,31 @@ class Studio:
             try:
                 if keypool.available("daybreak"):
                     item = next((r for r in reversed(triage.list_items(self.swarm.db_path)) if r["status"]=="queued"), None)
-                    if item:
+                    if item and attention.prepare_security(self.swarm.db_path,item["id"]):
                         triage.review(self.swarm,item["id"])
             except Exception:
                 LOG.warning("Private review delayed.")
             self.stop.wait(30)
+
+    def _attention(self):
+        while not self.stop.is_set():
+            try:
+                worked = attention.process_one(self.swarm)
+                owner_alerts.notify(self.swarm.db_path,attention.summary(self.swarm.db_path))
+                if worked:
+                    continue
+            except Exception:
+                LOG.warning("Owner attention update delayed.")
+            self.stop.wait(10)
+
+    def _community(self):
+        while not self.stop.is_set():
+            try:
+                credentials.load_x_mentions(self.data)
+                community.poll_due(self.swarm)
+            except Exception:
+                LOG.warning("Discussion source update delayed.")
+            self.stop.wait(60)
 
     def _pool_file(self):
         profiles=self.data/"openai-profiles.json"
@@ -113,7 +136,10 @@ class Studio:
             row = db.execute("SELECT id,topic,mode,status,result FROM runs WHERE id=?", (ident,)).fetchone()
         if not row or not row["result"]:
             return None
-        return {**dict(row), "result": json.loads(row["result"]), "editorial":editorial.records(self.swarm.db_path,ident).get(ident)}
+        decision=editorial.records(self.swarm.db_path,ident).get(ident)
+        if decision and decision.get("decision")=="release" and not editorial.can_release(self.swarm.db_path,ident):
+            decision={**decision,"decision":"withheld","reason":"Release awaits owner review."}
+        return {**dict(row), "result":json.loads(row["result"]), "editorial":decision}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -168,6 +194,16 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/private/"):
             if not self.is_owner():
                 return self.json(403, {"error":"Open the private inbox with the local owner command."})
+            if path=="/api/private/attention":
+                return self.json(200,{"items":attention.list_items(self.app.swarm.db_path),
+                    "summary":attention.summary(self.app.swarm.db_path),"sources":community.state(self.app.swarm.db_path),
+                    "daybreak":keypool.configured("daybreak")})
+            if path=="/api/private/voice":
+                return self.json(200,attention.get_voice(self.app.swarm.db_path))
+            attention_item=re.fullmatch(r"/api/private/attention/([0-9]+)",path)
+            if attention_item:
+                try: return self.json(200,attention.get_item(self.app.swarm.db_path,int(attention_item[1])))
+                except ValueError: return self.json(404,{"error":"Unknown attention item."})
             if path=="/api/private/items":
                 return self.json(200,{"items":triage.list_items(self.app.swarm.db_path),"available":keypool.available("daybreak")})
             match=re.fullmatch(r"/api/private/items/([0-9]+)",path)
@@ -175,6 +211,10 @@ class Handler(BaseHTTPRequestHandler):
                 try: return self.json(200,triage.get_item(self.app.swarm.db_path,match[1]))
                 except ValueError: return self.json(404,{"error":"Unknown private observation."})
             return self.json(404,{"error":"Unknown private route."})
+        if path=="/attention/":
+            return self.file(ROOT/"web","attention.html")
+        if path in ("/attention.js","/attention.css"):
+            return self.file(ROOT/"web",path[1:])
         if path=="/private-review/":
             return self.file(ROOT/"web","triage.html")
         if path=="/triage.js":
@@ -186,12 +226,15 @@ class Handler(BaseHTTPRequestHandler):
                 hidden=set(editorial._held_ids(self.app.swarm.db_path,db))
             for collection in ("runs","tasks","events"):
                 state[collection]=[r for r in state[collection] if r.get("run_id",r["id"]) not in hidden]
+            state["attention"] = attention.summary(self.app.swarm.db_path)
             rendered = media.receipts(self.app.swarm.db_path)
             board=editorial.records(self.app.swarm.db_path)
             if picked and picked not in board:
                 board.update(editorial.records(self.app.swarm.db_path,picked))
             for run in state["runs"]:
                 run["editorial"] = board.get(run["id"])
+                if run["editorial"] and run["editorial"].get("decision")=="release" and not editorial.can_release(self.app.swarm.db_path,run["id"]):
+                    run["editorial"]={**run["editorial"],"decision":"withheld","reason":"Release awaits owner review."}
                 run["directions"] = interjections.for_run(self.app.swarm.db_path,run["id"])
                 run["media"] = rendered.get(run["id"])
             state["config"] = {"openai_available": state["openai_configured"], "models": state["models"],
@@ -248,6 +291,20 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/private/"):
                 if not self.is_owner():
                     return self.json(403,{"error":"Owner credential required."})
+                if path == "/api/private/attention/action":
+                    return self.json(200,attention.act(db_path,data["id"],data["action"],note=data.get("note",""),save_voice=data.get("save_voice") is True))
+                if path == "/api/private/attention/add":
+                    import uuid
+                    ident=attention.enqueue(db_path,event_key="owner:"+uuid.uuid4().hex,title=data["title"],
+                        body=data["body"], origin="operator",speaker=data.get("speaker") or "Operator-supplied discussion",
+                        refs=[data["ref"]] if data.get("ref") else [],mode="openai")
+                    return self.json(201,{"id":ident})
+                if path == "/api/private/voice":
+                    return self.json(200,attention.set_voice(db_path,data["guide"]))
+                if path == "/api/private/followup":
+                    child=triage.follow_up(db_path,data["id"],data["question"])
+                    attention.mirror_triage(db_path)
+                    return self.json(201,{"id":child})
                 if path == "/api/private/flag":
                     origin=data.get("origin") or None
                     ident=triage.flag(db_path,data["title"],data["evidence"],origin)
@@ -255,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
                         self.app.swarm.quarantine(origin)
                     return self.json(201,{"id":ident})
                 if path == "/api/private/review":
+                    if not attention.prepare_security(db_path,data["id"]):
+                        return self.json(202,{"status":"checking_source_references"})
                     return self.json(200,triage.review(self.app.swarm,data["id"]))
                 return self.json(404,{"error":"Unknown private route."})
             if path == "/api/runs/steer":

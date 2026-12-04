@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,10 @@ CREATE TABLE IF NOT EXISTS private_triage (
     lease_until INTEGER NOT NULL DEFAULT 0, nonce TEXT
 );
 CREATE INDEX IF NOT EXISTS private_triage_origin ON private_triage(origin);
+CREATE TABLE IF NOT EXISTS private_followups (
+ parent_id INTEGER NOT NULL, question_key TEXT NOT NULL, child_id INTEGER NOT NULL UNIQUE,
+ question TEXT NOT NULL, PRIMARY KEY(parent_id,question_key)
+);
 """
 TEXT_SCHEMA = {"type": "string"}
 ASSESSMENTS = {"supported", "partial", "insufficient", "out_of_scope"}
@@ -186,10 +191,35 @@ def get_item(path, item_id):
         return {
             **_metadata(row),
             "title": row["title"], "evidence": row["evidence"], "origin": row["origin"],
+            "followups": [dict(r) for r in db.execute("SELECT child_id,question FROM private_followups WHERE parent_id=? ORDER BY child_id",(item_id,))],
             "error": row["error"],
             "result": json.loads(row["result"]) if row["result"] else None,
             "receipt": json.loads(row["receipt"]) if row["receipt"] else None,
         }
+
+
+def follow_up(path, parent_id, question):
+    """Queue a new private review with its parent's evidence and prior conclusions."""
+    parent_id = _item_id(parent_id)
+    text = _supplied_text(question,"question",1800)
+    key = sha256(" ".join(text.split()).casefold().encode()).hexdigest()
+    init(path)
+    with _connection(path) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        parent = db.execute("SELECT * FROM private_triage WHERE id=?",(parent_id,)).fetchone()
+        if not parent: raise ValueError("Private report not found.")
+        existing = db.execute("SELECT child_id FROM private_followups WHERE parent_id=? AND question_key=?",(parent_id,key)).fetchone()
+        if existing: return existing["child_id"]
+        prev = json.loads(parent["result"]) if parent["result"] else {}
+        prior = str(prev.get("summary") or "No completed prior assessment.")[:900]
+        evidence = (f"Owner follow-up to private report {parent_id}.\nQuestion: {text}\n"
+                    f"Earlier assessment (interpretation): {prior}\nSupplied evidence:\n{parent['evidence']}")
+        evidence = evidence.encode()[:MAX_EVIDENCE_BYTES].decode(errors="ignore")
+        now=int(time.time())
+        child=db.execute("""INSERT INTO private_triage(title,evidence,origin,status,created_at,updated_at)
+            VALUES(?,?,?,'queued',?,?)""",("Follow-up on private report "+str(parent_id),evidence,parent["origin"],now,now)).lastrowid
+        db.execute("INSERT INTO private_followups VALUES(?,?,?,?)",(parent_id,key,child,text))
+        return child
 
 
 def held(path, run_id):

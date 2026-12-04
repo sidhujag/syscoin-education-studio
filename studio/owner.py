@@ -22,9 +22,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data",type=Path,default=default_data())
     parser.add_argument("--port",type=int,default=8765)
+    parser.add_argument("--security",action="store_true",help="Open the defensive review queue directly.")
     args=parser.parse_args()
     credential=token(args.data)
-    webbrowser.open(f"http://127.0.0.1:{args.port}/private-review/#{credential}")
+    section="private-review" if args.security else "attention"
+    webbrowser.open(f"http://127.0.0.1:{args.port}/{section}/#{credential}")
 
 
 if __name__ == "__main__":

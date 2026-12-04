@@ -1,10 +1,12 @@
 """Run the personal education studio on loopback."""
 import argparse
+from . import keypool
 from contextlib import closing
 import getpass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import hmac
 import mimetypes
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ import re
 import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
-from . import capabilities, learning, personas, credentials, media
+from . import capabilities, learning, personas, credentials, media, editorial, triage, owner
 from .swarm import Swarm
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,20 +25,35 @@ RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/)")
 class Studio:
     def __init__(self, data, workers):
         self.data = data
+        self._pool_file()
         credentials.load_key(data)
         self.swarm = Swarm(data / "studio.sqlite", ROOT / "sources")
         self.workers = min(workers, self.swarm.worker_cap)
         capabilities.init(self.swarm.db_path)
         personas.init(self.swarm.db_path)
         media.init(self.swarm.db_path)
+        editorial.init(self.swarm.db_path)
+        triage.init(self.swarm.db_path)
+        self.owner_token = owner.token(data)
         self.stop = threading.Event()
         self.wake = threading.Event()
 
     def start(self, port):
+        threading.Thread(target=self._private_reviews,daemon=True).start()
+        threading.Thread(target=self._board,daemon=True).start()
         threading.Thread(target=self._render, args=(port,),daemon=True).start()
         for _ in range(self.workers):
             threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._manage, daemon=True).start()
+
+    def _board(self):
+        while not self.stop.is_set():
+            try:
+                if editorial.process_one(self.swarm):
+                    continue
+            except Exception:
+                LOG.exception("Editorial board interrupted.")
+            self.stop.wait(1)
 
     def _render(self, port):
         while not self.stop.is_set():
@@ -58,9 +75,26 @@ class Studio:
             self.wake.wait(0.5)
             self.wake.clear()
 
+    def _private_reviews(self):
+        while not self.stop.is_set():
+            try:
+                if keypool.available("daybreak"):
+                    item = next((r for r in reversed(triage.list_items(self.swarm.db_path)) if r["status"]=="queued"), None)
+                    if item:
+                        triage.review(self.swarm,item["id"])
+            except Exception:
+                LOG.warning("Private review delayed.")
+            self.stop.wait(30)
+
+    def _pool_file(self):
+        profiles=self.data/"openai-profiles.json"
+        if profiles.is_file():
+            os.environ.setdefault("STUDIO_OPENAI_PROFILES_FILE",str(profiles))
+
     def _manage(self):
         while not self.stop.is_set():
             try:
+                self._pool_file()
                 credentials.load_key(self.data)
                 personas.check_due(self.swarm)
                 if learning.launch_followup(self.swarm):
@@ -70,11 +104,12 @@ class Studio:
             self.stop.wait(30)
 
     def packet(self, ident):
+        if editorial._held(self.swarm.db_path,ident): return None
         with closing(capabilities.connect(self.swarm.db_path)) as db:
             row = db.execute("SELECT id,topic,mode,status,result FROM runs WHERE id=?", (ident,)).fetchone()
         if not row or not row["result"]:
             return None
-        return {**dict(row), "result": json.loads(row["result"])}
+        return {**dict(row), "result": json.loads(row["result"]), "editorial":editorial.records(self.swarm.db_path,ident).get(ident)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -126,23 +161,47 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         path = unquote(urlsplit(self.path).path)
+        if path.startswith("/api/private/"):
+            if not self.is_owner():
+                return self.json(403, {"error":"Open the private inbox with the local owner command."})
+            if path=="/api/private/items":
+                return self.json(200,{"items":triage.list_items(self.app.swarm.db_path),"available":keypool.available("daybreak")})
+            match=re.fullmatch(r"/api/private/items/([0-9]+)",path)
+            if match:
+                try: return self.json(200,triage.get_item(self.app.swarm.db_path,match[1]))
+                except ValueError: return self.json(404,{"error":"Unknown private observation."})
+            return self.json(404,{"error":"Unknown private route."})
+        if path=="/private-review/":
+            return self.file(ROOT/"web","triage.html")
+        if path=="/triage.js":
+            return self.file(ROOT/"web","triage.js")
         if path == "/api/state":
             picked = parse_qs(urlsplit(self.path).query).get("run", [""])[0]
             state = self.app.swarm.snapshot(run_id=picked) if re.fullmatch(r"[0-9a-f]{32}", picked) else self.app.swarm.snapshot()
+            with closing(capabilities.connect(self.app.swarm.db_path)) as db:
+                hidden=set(editorial._held_ids(self.app.swarm.db_path,db))
+            for collection in ("runs","tasks","events"):
+                state[collection]=[r for r in state[collection] if r.get("run_id",r["id"]) not in hidden]
             rendered = media.receipts(self.app.swarm.db_path)
+            board=editorial.records(self.app.swarm.db_path)
+            if picked and picked not in board:
+                board.update(editorial.records(self.app.swarm.db_path,picked))
             for run in state["runs"]:
+                run["editorial"] = board.get(run["id"])
                 run["media"] = rendered.get(run["id"])
             state["config"] = {"openai_available": state["openai_configured"], "models": state["models"],
-                               "workers": self.app.workers, "max_assignments": state["max_research_tasks"]}
+                               "pool":keypool.status(), "workers": self.app.workers, "max_assignments": state["max_research_tasks"]}
             return self.json(200, state)
         if path == "/api/personas":
             return self.json(200, personas.state(self.app.swarm.db_path))
         if path == "/api/learning":
             state = capabilities.learning_state(self.app.swarm.db_path)
-            state["openai_available"] = bool(os.environ.get("OPENAI_API_KEY"))
+            state["openai_available"] = keypool.configured("general")
             state["postmill_available"] = bool(os.environ.get("POSTMILL_URL") and os.environ.get("POSTMILL_API_KEY"))
             return self.json(200, state)
         if match := re.fullmatch(r"/runs/([0-9a-f]{32})/video.mp4", path):
+            if not editorial.can_release(self.app.swarm.db_path, match[1]):
+                return self.json(404,{"error":"A release video is unavailable."})
             return self.file(self.app.data/"renders", match[1]+".mp4")
         if match := RUN_ROUTE.fullmatch(path):
             packet = self.app.packet(match[1])
@@ -163,6 +222,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(ROOT / "web", path[1:])
         self.json(404, {"error": "Unknown route."})
 
+    def is_owner(self):
+        auth=self.headers.get("Authorization","")
+        return hmac.compare_digest(auth.encode(),("Bearer "+self.app.owner_token).encode())
+
     def do_POST(self):
         if not self.allowed(mutating=True):
             return
@@ -177,6 +240,18 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("Expected an object.")
             db_path = self.app.swarm.db_path
+            if path.startswith("/api/private/"):
+                if not self.is_owner():
+                    return self.json(403,{"error":"Owner credential required."})
+                if path == "/api/private/flag":
+                    origin=data.get("origin") or None
+                    ident=triage.flag(db_path,data["title"],data["evidence"],origin)
+                    if origin:
+                        self.app.swarm.quarantine(origin)
+                    return self.json(201,{"id":ident})
+                if path == "/api/private/review":
+                    return self.json(200,triage.review(self.app.swarm,data["id"]))
+                return self.json(404,{"error":"Unknown private route."})
             if path == "/api/runs":
                 ident = self.app.swarm.create_run(data["topic"], data["count"], data["mode"])
                 self.app.wake.set()
@@ -226,13 +301,13 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--data", type=Path, default=ROOT / ".studio")
+    parser.add_argument("--data", type=Path, default=credentials.default_data())
     parser.add_argument("--workers", type=int, default=int(os.getenv("STUDIO_WORKERS", "4")))
     parser.add_argument("--ask-key", action="store_true", help="Prompt privately for an OpenAI key for this process.")
     args = parser.parse_args()
     if not 1 <= args.workers <= 16:
         parser.error("Choose 1–16 workers.")
-    if args.ask_key and not os.environ.get("OPENAI_API_KEY"):
+    if args.ask_key and not keypool.configured("general"):
         os.environ["OPENAI_API_KEY"] = getpass.getpass("OpenAI API key: ").strip()
     app = Studio(args.data, args.workers)
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:

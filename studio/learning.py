@@ -1,4 +1,5 @@
 """Select a new research question from reviewed output or reader feedback."""
+from . import keypool
 from contextlib import closing
 import json
 import os
@@ -23,11 +24,14 @@ def launch_followup(swarm, now=None):
         if not schedule["enabled"] or now - schedule["last_launch"] < schedule["hours"] * 3600:
             return
         mode = schedule["mode"]
-        if mode == "openai" and not os.environ.get("OPENAI_API_KEY"):
+        if mode == "openai" and not keypool.configured("general"):
             return
         if db.execute("SELECT 1 FROM runs WHERE status IN ('running','queued') LIMIT 1").fetchone():
             return
-        done = db.execute("SELECT result FROM runs WHERE mode=? AND status='done' ORDER BY updated_at DESC LIMIT 12", (mode,)).fetchall()
+        done = db.execute("SELECT id,result FROM runs WHERE mode=? AND status='done' ORDER BY updated_at DESC LIMIT 12", (mode,)).fetchall()
+        from .editorial import _held_ids
+        held=set(_held_ids(swarm.db_path,db))
+        done=[r for r in done if r["id"] not in held]
         if not done:
             return
         seen = {row["topic"].strip().casefold() for row in db.execute("SELECT topic FROM runs WHERE mode=?", (mode,))}

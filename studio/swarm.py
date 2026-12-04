@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+from . import keypool
 
 MAX_RESEARCH = 120
 MAX_ACTIVE_RUNS = 4
@@ -155,6 +156,7 @@ SCHEMAS = {
     "researcher": object_schema(
         finding=STRING,
         evidence_quote=STRING,
+        needs_private_review={"type":"boolean"},
         caveat=STRING,
         source_ids=STRINGS,
     ),
@@ -175,7 +177,7 @@ INSTRUCTIONS = {
     ),
     "researcher": (
         "Answer the assigned question based only on the source excerpt. Identify one "
-        "useful finding and any qualification. The evidence_quote must be a verbatim "
+        "useful finding and any qualification. Flag needs_private_review only for a potentially sensitive Syscoin code or advisory observation that should be privately triaged. Keep the finding documentary and omit credentials and operational reproduction steps. The evidence_quote must be a verbatim "
         "contiguous phrase copied from the excerpt, 8 to 220 characters. Attribute "
         "only the source that contains it. If the excerpt does not answer the full "
         "question, explain the boundary in caveat. Use tool receipts only as follow-up "
@@ -215,8 +217,10 @@ INSTRUCTIONS = {
 
 
 class StepError(Exception):
-    def __init__(self, message, *, retryable=False, fatal=False, usage=None):
+    def __init__(self, message, *, retryable=False, fatal=False, usage=None, wait=None, unspent=False):
         super().__init__(message)
+        self.wait = wait
+        self.unspent = unspent
         self.retryable = retryable
         self.fatal = fatal
         self.usage = usage
@@ -351,6 +355,11 @@ class Swarm:
                 db.execute("ALTER TABLE runs ADD COLUMN persona TEXT")
             if "extra_sources" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN extra_sources TEXT")
+            if "editorial_parent" not in columns:
+                db.execute("ALTER TABLE runs ADD COLUMN editorial_parent TEXT")
+            if "editorial_revision" not in columns:
+                db.execute("ALTER TABLE runs ADD COLUMN editorial_revision TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS editorial_child ON runs(editorial_parent) WHERE editorial_parent IS NOT NULL")
 
     @contextlib.contextmanager
     def _connection(self, *, write=False):
@@ -369,7 +378,7 @@ class Swarm:
         finally:
             db.close()
 
-    def create_run(self, topic, count, mode, *, persona=None, extra_sources=None):
+    def create_run(self, topic, count, mode, *, persona=None, extra_sources=None, editorial_revision=None):
         try:
             topic = _clean(topic, 240, "topic")
         except StepError as error:
@@ -378,7 +387,7 @@ class Swarm:
             raise ValueError(f"Research tasks must be between 1 and {MAX_RESEARCH}.")
         if mode not in ("demo", "openai"):
             raise ValueError("Mode must be demo or openai.")
-        if mode == "openai" and not os.getenv("OPENAI_API_KEY"):
+        if mode == "openai" and not keypool.configured("general"):
             raise ValueError("OpenAI mode requires OPENAI_API_KEY on the local server.")
         extra = _extra_catalog(extra_sources, self.catalog)
         if persona is not None:
@@ -392,6 +401,29 @@ class Swarm:
         run_id = uuid.uuid4().hex
         now = time.time()
         with self._connection(write=True) as db:
+            parent_id = None
+            catalog_json = _packed({**self.catalog, **extra})
+            extra_json = _packed(list(extra)) if extra else None
+            persona_json = _packed(persona) if persona else None
+            revision_json = None
+            if editorial_revision is not None:
+                if not isinstance(editorial_revision, dict):
+                    raise ValueError("Invalid editorial revision.")
+                parent_id = editorial_revision.get("parent_id")
+                version = editorial_revision.get("version")
+                brief = editorial_revision.get("brief")
+                if not isinstance(parent_id, str) or not re.fullmatch(r"[0-9a-f]{32}", parent_id) or not isinstance(version, str) or not 1 <= len(version) <= 128 or not isinstance(brief, str) or not 1 <= len(brief) <= 2600:
+                    raise ValueError("Invalid parent, version or editorial brief.")
+                parent = db.execute("SELECT * FROM runs WHERE id=? AND mode=?", (parent_id, mode)).fetchone()
+                if not parent or parent["editorial_parent"] or parent["status"] not in ("done", "failed"):
+                    raise ValueError("A revision must have an original, settled campaign in the same mode.")
+                prior = db.execute("SELECT id FROM runs WHERE editorial_parent=?", (parent_id,)).fetchone()
+                if prior:
+                    return prior["id"]
+                catalog_json, extra_json, persona_json = parent["catalog"], parent["extra_sources"], parent["persona"]
+                prior_draft = json.loads(parent["result"]) if parent["result"] else {}
+                prior_slides = [{"headline":s["headline"],"explanation":s["explanation"][:520],"source_ids":s["source_ids"]} for s in prior_draft.get("slides", [])]
+                revision_json = _packed({"parent_id":parent_id, "version":version, "brief":brief, "prior_slides":prior_slides})
             active = db.execute(
                 "SELECT COUNT(*) FROM runs WHERE status IN ('queued','running')"
             ).fetchone()[0]
@@ -399,18 +431,23 @@ class Swarm:
                 raise ValueError(f"At most {MAX_ACTIVE_RUNS} active runs are allowed.")
             db.execute(
                 """INSERT INTO runs
-                   (id,topic,mode,status,research_count,catalog,models,persona,extra_sources,created_at,updated_at)
-                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?)""",
+                   (id,topic,mode,status,research_count,catalog,models,persona,extra_sources,editorial_parent,editorial_revision,created_at,updated_at)
+                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?,?,?)""",
                 (
-                    run_id, topic, mode, count, _packed({**self.catalog, **extra}), _packed(self.models),
-                    _packed(persona) if persona else None,
-                    _packed(list(extra)) if extra else None, now, now,
+                    run_id, topic, mode, count, catalog_json, _packed(self.models),
+                    persona_json, extra_json, parent_id, revision_json, now, now,
                 ),
             )
             run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             self._enqueue(db, run, 0, "coordinator", "Define the research plan")
             self._event(db, run_id, None, f"Queued {count} source-backed research assignments.")
         return run_id
+
+    def quarantine(self, run_id):
+        with self._connection(write=True) as db:
+            row=db.execute("SELECT status FROM runs WHERE id=?",(run_id,)).fetchone()
+            if row and row["status"] in ("running","queued"):
+                self._abort(db,run_id,"Withheld for private review.")
 
     def _event(self, db, run_id, task_id, message):
         db.execute(
@@ -507,6 +544,16 @@ class Swarm:
                 raw = self._local(task, context)
             else:
                 raw, usage = self._openai(task, context)
+            if task["mode"]=="openai" and task["role"]=="researcher" and raw.get("needs_private_review") is True:
+                from . import triage
+                source=context["source"]
+                # Store a public source citation and a short observation only in the private inbox.
+                evidence="Source: "+source["url"]+"\n"+str(raw.get("finding",""))[:900]
+                try:
+                    triage.flag(self.db_path,"A researcher requested defensive review",evidence,task["run_id"])
+                except ValueError:
+                    triage.flag(self.db_path,"Sensitive observation withheld","Inspect the assigned source locally: "+source["url"],task["run_id"])
+                raise StepError("Withheld for private review.",fatal=True)
             result = self._validate(task, context, raw)
         except StepError as problem:
             error = problem
@@ -526,7 +573,10 @@ class Swarm:
             ).fetchone()
             if active is None:
                 return
-            retry = error is not None and error.retryable and task["attempts"] < MAX_ATTEMPTS
+            if error and error.unspent:
+                db.execute("UPDATE runs SET api_calls=MAX(0,api_calls-1) WHERE id=?",(task["run_id"],))
+                db.execute("UPDATE tasks SET attempts=MAX(0,attempts-1) WHERE id=?",(task["id"],))
+            retry = error is not None and error.retryable and (error.unspent or task["attempts"] < MAX_ATTEMPTS)
             status = "queued" if retry else "failed" if error else "done"
             db.execute(
                 """UPDATE tasks SET status=?,result=?,error=?,input_tokens=input_tokens+?,
@@ -535,7 +585,7 @@ class Swarm:
                 (
                     status, _packed(result) if result is not None else None,
                     str(error) if error else None, usage[0], usage[1], now,
-                    now + 2 * task["attempts"] if retry else now, task["id"],
+                    now + max(1, error.wait or 2 * task["attempts"]) if retry else now, task["id"],
                 ),
             )
             db.execute("UPDATE runs SET updated_at=? WHERE id=?", (now, task["run_id"]))
@@ -634,6 +684,8 @@ class Swarm:
                 "payload": {key: value for key, value in payload.items() if key != "tool_receipt"},
                 "persona": json.loads(run["persona"]) if run["persona"] else None,
             }
+            if run["editorial_revision"]:
+                common["editorial_revision"] = json.loads(run["editorial_revision"])
             if role == "coordinator":
                 return {
                     **common,
@@ -743,9 +795,6 @@ class Swarm:
         return result, *usage
 
     def _request(self, name, model, context, schema, instructions, *, output_tokens, timeout, effort=None):
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise StepError("The locally configured OpenAI API key is unavailable.", fatal=True)
         payload = {
             "model": model,
             "store": False,
@@ -759,35 +808,42 @@ class Swarm:
         data = _packed(payload).encode("utf-8")
         if len(data) > MAX_REQUEST_BYTES:
             raise StepError("OpenAI request exceeded the local size limit.")
-        req = urllib.request.Request(
-            "https://api.openai.com/v1/responses", data=data,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        )
         try:
-            with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout) as reply:
-                body = reply.read(MAX_RESPONSE_BYTES + 1)
-        except urllib.error.HTTPError as error:
-            status = error.code
-            if status in (401, 403):
-                raise StepError(f"OpenAI rejected API authorization (HTTP {status}).", fatal=True) from None
-            if status == 429:
+            with keypool.lease("general") as slot:
+                req = urllib.request.Request("https://api.openai.com/v1/responses",data=data,
+                    headers={"Authorization":f"Bearer {slot.key}","Content-Type":"application/json"})
                 try:
-                    provider_error = json.loads(error.read(8192)).get("error", {})
-                    if provider_error.get("code") == "insufficient_quota":
-                        raise StepError("OpenAI reported insufficient quota.", fatal=True) from None
-                except (ValueError, AttributeError, OSError):
-                    pass
-            raise StepError(
-                f"OpenAI returned HTTP {status}.",
-                retryable=status in (408, 409, 429) or status >= 500,
-            ) from None
+                    with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as reply:
+                        body = reply.read(MAX_RESPONSE_BYTES + 1)
+                except urllib.error.HTTPError as error:
+                    status = error.code
+                    if status in (401,403):
+                        slot.block(group=False)
+                        raise StepError(f"OpenAI rejected authorization (HTTP {status}).",fatal=True) from None
+                    if status == 429:
+                        try:
+                            code=json.loads(error.read(8192)).get("error",{}).get("code")
+                        except (ValueError,AttributeError,OSError):
+                            code=None
+                        if code in ("insufficient_quota","billing_hard_limit_reached"):
+                            slot.block(group=True)
+                            raise StepError("OpenAI reported a hard quota stop.",fatal=True) from None
+                        wait=keypool.retry_after(error.headers)
+                        slot.cooldown(wait)
+                        raise StepError("Provider capacity temporarily limited.",retryable=True,wait=wait or 5) from None
+                    raise StepError(f"OpenAI returned HTTP {status}.",retryable=status in (408,409) or status>=500) from None
+        except keypool.KeyPoolUnavailable as error:
+            raise StepError("Waiting for authorized OpenAI capacity.",retryable=error.retry_after is not None,
+                            fatal=error.retry_after is None,wait=error.retry_after,unspent=True) from None
         except (urllib.error.URLError, TimeoutError, OSError):
-            raise StepError("OpenAI connection or read failed.", retryable=True) from None
+            raise StepError("OpenAI connection or read failed.",retryable=True) from None
         if len(body) > MAX_RESPONSE_BYTES:
             raise StepError("OpenAI response exceeded the local size limit.")
         counts = (0, 0)
         try:
             response = json.loads(body)
+            if any(piece.get("type")=="refusal" for item in response.get("output",[]) if item.get("type")=="message" for piece in item.get("content",[])):
+                raise StepError("Provider declined this request.",fatal=True)
             usage = response.get("usage") or {}
             counts = (
                 max(0, int(usage.get("input_tokens", 0))),
@@ -1023,6 +1079,7 @@ class Swarm:
             }
             view["result"] = json.loads(row["result"]) if row["result"] else None
             view["persona"] = json.loads(row["persona"]) if row["persona"] else None
+            view["editorial_parent"] = row["editorial_parent"]
             if row["extra_sources"]:
                 catalog = json.loads(row["catalog"])
                 view["extra_sources"] = [catalog[key] for key in json.loads(row["extra_sources"])]
@@ -1042,7 +1099,7 @@ class Swarm:
             "tasks": task_views,
             "events": events,
             "sources": [_source_link(source, include_summary=True) for source in self.catalog.values()],
-            "openai_configured": bool(os.getenv("OPENAI_API_KEY")),
+            "openai_configured": keypool.configured("general"),
             "max_research_tasks": MAX_RESEARCH,
             "models": self.models.copy(),
         }

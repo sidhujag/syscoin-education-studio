@@ -8,7 +8,8 @@ from studio import postmill
 
 
 PACKET = {
-    "id": "episode-1", "mode": "demo", "status": "done",
+    "id": "episode-1", "mode": "openai", "status": "done",
+    "editorial": {"decision": "release"},
     "result": {"social": {"x": "Hello from Syscoin", "instagram": "A mining walkthrough"}},
 }
 
@@ -115,6 +116,18 @@ class PostmillTests(unittest.TestCase):
             out = postmill.export_draft(PACKET, account="int_x", channel="x", ledger=self.ledger)
         self.assertEqual(out["ids"], ["new-draft"])
         self.assertEqual(call.call_count, 3)
+
+    def test_export_rejects_demo_and_non_release_packets_before_network(self):
+        for change in (
+            {"mode": "demo"}, {"editorial": {"decision": "revise"}},
+            {"editorial": {"decision": "salvage"}}, {"editorial": {"decision": "discard"}},
+            {"editorial": None},
+        ):
+            with self.subTest(change=change):
+                with patch("studio.postmill._request") as call:
+                    with self.assertRaisesRegex(postmill.PostmillError, "release decision"):
+                        postmill.export_draft({**PACKET, **change}, account="int_x", channel="x", ledger=self.ledger)
+                    self.assertFalse(call.called)
 
     def test_studio_packet_fetch_has_no_postmill_token(self):
         with patch("studio.postmill._request", return_value=PACKET) as call:

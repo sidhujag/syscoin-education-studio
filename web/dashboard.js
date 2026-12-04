@@ -209,7 +209,7 @@ function renderRunMeta(run) {
   if (!run) return;
   badge.dataset.state = statusValue(run.status);
   badge.textContent = statusLabel(run.status);
-  block("run-meta", [run.id, run.done, run.failed, run.total, run.mode, run.status, run.result, run.persona, run.input_tokens, run.output_tokens, run.media], (section) => {
+  block("run-meta", [run.id, run.done, run.failed, run.total, run.mode, run.status, run.result, run.persona, run.input_tokens, run.output_tokens, run.media, run.editorial], (section) => {
     const total = asCount(run.total);
     const done = asCount(run.done);
     const failures = asCount(run.failed);
@@ -228,7 +228,8 @@ function renderRunMeta(run) {
     if (run.status === "done" && run.result && typeof run.result === "object") {
       const publication = element("div", "publication");
       const headline = element("h3", null, run.result.title || "Generated episode");
-      const link = element("a", "quiet-button episode-link", "Open generated episode ↗");
+      const released = run.editorial?.decision === "release";
+      const link = element("a", "quiet-button episode-link", released ? "Open reviewed episode ↗" : "Episode preview ↗");
       link.href = "/runs/" + encodeURIComponent(run.id) + "/episode/";
       publication.append(headline, link);
       if (run.media?.status === "ready") {
@@ -241,7 +242,7 @@ function renderRunMeta(run) {
       const captions = run.result.social;
       if (captions && typeof captions === "object" && (captions.x || captions.instagram)) {
         const details = element("details", "caption-details");
-        details.append(element("summary", null, "Show social captions"));
+        details.append(element("summary", null, released ? "Show social captions" : "Preview caption drafts"));
         for (const [platform, caption] of [["X", captions.x], ["Instagram", captions.instagram]]) {
           const value = resultValue(caption);
           if (!value) continue;
@@ -258,6 +259,62 @@ function renderRunMeta(run) {
         }
         section.append(details);
       }
+    }
+  });
+}
+
+function renderEditorial(run) {
+  const decision = run?.editorial;
+  const panel = get("editorial-panel");
+  panel.hidden = !decision || typeof decision !== "object";
+  if (panel.hidden) return;
+  const badge = get("editorial-state");
+  badge.dataset.state = statusValue(decision.decision);
+  badge.textContent = decision.decision ? statusLabel(decision.decision) : statusLabel(decision.status);
+  block("editorial-body", [run.id, decision, snapshot.sources], (host) => {
+    host.replaceChildren();
+    if (decision.reason) host.append(element("p", "editorial-reason", decision.reason));
+    const reviews = Array.isArray(decision.reviews) ? decision.reviews : [];
+    if (reviews.length) {
+      const list = element("ul", "editorial-reviews");
+      for (const review of reviews) {
+        if (!review || typeof review !== "object") continue;
+        const item = element("li");
+        const heading = element("div", "review-heading");
+        heading.append(element("h3", null, statusLabel(review.role || "Reviewer")), statusTag(review.vote));
+        if (review.blocking === true) heading.append(statusTag("block"));
+        item.append(heading, element("p", null, review.reason || "No reason recorded."));
+        list.append(item);
+      }
+      host.append(list);
+    }
+
+    const fragments = Array.isArray(decision.fragments) ? decision.fragments : [];
+    if (fragments.length) {
+      const section = element("section", "editorial-section");
+      section.append(element("h3", null, "Kept fragments"));
+      const byId = new Map(snapshot.sources.map((source) => [source.id, source]));
+      const list = element("ul", "editorial-fragments");
+      for (const fragment of fragments) {
+        if (!fragment || typeof fragment !== "object") continue;
+        const item = element("li");
+        item.append(element("h3", null, fragment.headline || "Kept fragment"));
+        if (fragment.reason) item.append(element("p", null, fragment.reason));
+        const sourceIds = Array.isArray(fragment.source_ids) ? fragment.source_ids : [];
+        for (const sourceId of sourceIds) {
+          const source = byId.get(sourceId);
+          const href = source && safeLink(source.url);
+          if (href) item.append(textLink(href, source.title || sourceId));
+        }
+        list.append(item);
+      }
+      section.append(list);
+      host.append(section);
+    }
+    if (decision.child_run_id) {
+      const link = element("a", "quiet-button editorial-child", "Open follow-up campaign ↗");
+      link.href = "/?run=" + encodeURIComponent(decision.child_run_id) + "#runs";
+      host.append(link);
     }
   });
 }
@@ -366,6 +423,7 @@ function render() {
   renderMetrics();
   renderRuns(runs);
   renderRunMeta(run);
+  renderEditorial(run);
   renderTasks(tasks, run);
   renderResult(tasks.find((task) => task.id === activeTaskId));
   renderEvents(events, run);

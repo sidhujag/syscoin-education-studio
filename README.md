@@ -23,7 +23,7 @@ python3 scripts/install_login_service.py
 python3 -m studio.credentials
 ```
 
-The credential command stores the key in a local, owner-readable file under the ignored `.studio/` directory. A running service picks up its first key within 30 seconds. Restart the service after rotating an active key. To stop the service, run `launchctl bootout "gui/$(id -u)/io.sidhujag.syscoin-education-studio"`. To remove startup at login, also remove its plist from your own `~/Library/LaunchAgents/` directory.
+The login service runs a versioned copy from `~/Library/Application Support/Syscoin Education Studio/` so it can start without macOS access to Documents. Its private state is in that directory’s `.studio/` folder. The checkout records the active data path in `.studio/service-data-path`; the credential and owner commands use it automatically. Foreground installations use the checkout’s ignored `.studio/` directory. A running service picks up its first key within 30 seconds. Restart the service after rotating an active key. To stop the service, run `launchctl bootout "gui/$(id -u)/io.sidhujag.syscoin-education-studio"`. To remove startup at login, also remove its plist from your own `~/Library/LaunchAgents/` directory.
 
 ## What the desks do
 
@@ -40,21 +40,24 @@ Each desk sees its own notebook and references, prior choices, recent release si
 
 Jagdeep Sidhu and Ian Moore’s [AiDA whitepaper](https://superdapp.ai/assets/files/aida-whitepaper.pdf), particularly sections 3.1 and 5–6, describes importance, core memories, summarization, contextual retrieval and reflection. The original [Python memory implementation](https://github.com/SuperDappAI/ai-agent-backend/blob/a465691ae16daa2938d14d900f54d288c07388ad/generative_memory.py) scores experiences in context. Its [retriever](https://github.com/SuperDappAI/ai-agent-backend/blob/a465691ae16daa2938d14d900f54d288c07388ad/qdrant_retriever.py) retrieves semantically related memories and adjusts for context.
 
-This implementation uses a local SQLite memory bank for each desk and execution mode. Notebook entries, decisions and reviewed work become episodes. Recurring observations with independent provenance can form a core memory. Recall combines lexical relevance, importance, recency and prior use. Older material can be condensed on recall while its original record remains traceable. On a live check-in, the model may derive a new hypothesis from two or more recalled core memories. The Personas view exposes those parents. These engineering choices make continuity and provenance testable on a laptop. The original system’s Qdrant and embedding pipeline is a different retrieval implementation.
+This implementation uses a local SQLite memory bank for each desk and execution mode. Notebook entries, decisions and reviewed work become episodes. Recurring observations with independent provenance can form a core memory. Recall combines lexical relevance, importance, recency and prior use. The login service enables OpenAI semantic recall for live decisions, using a bounded embeddings batch and cached vectors. Foreground servers can enable it with `STUDIO_SEMANTIC_RECALL=1`. Older material can be condensed on recall while its original record remains traceable. On a live check-in, the model may derive a new hypothesis from two or more recalled core memories. The Personas view exposes those parents. These engineering choices make continuity and provenance testable on a laptop. The original system’s Qdrant and embedding pipeline is a different retrieval implementation.
 
 ## How a swarm coordinates
 
 1. The planner chooses questions, available tools and source assignments from the topic, editorial feedback and prior reviews.
 2. Researchers inspect assigned primary sources in parallel. Each report needs a matching quotation and an eligible citation.
 3. The creative editor constructs a storyboard with interactive sequences, comparisons or checkpoints. The critic can approve it, return it for revision, or withhold delivery after rechecking.
-4. A reviewed result opens as an interactive episode with a portable HTML export, source notes and captions for X and Instagram. The local media worker renders reviewed live episodes when its binaries are configured.
-5. Reader questions, review feedback, optional Postmill analytics and the editor’s next research question return to later planning.
+4. Independent protocol and teaching editors vote, then a coordinating editor decides whether to release, revise, salvage or discard. The board can keep a cited fragment for future work. A revision can commission one linked child using the parent’s frozen evidence. Factual objections hold an episode out of distribution.
+5. A reviewed result opens as an interactive episode with a portable HTML export, source notes and captions for X and Instagram. The local media worker renders reviewed live episodes when its binaries are configured.
+6. Reader questions, review feedback, optional Postmill analytics and the editor’s next research question return to later planning.
 
 | Job | Default OpenAI model | Environment override |
 | --- | --- | --- |
 | Desk decisions and coordination | `gpt-6.2-sol` | `STUDIO_ANALYST_MODEL` |
 | Evidence extraction | `gpt-6-luna` | `STUDIO_WORKER_MODEL` |
 | Creative direction, critique and revision | `gpt-6.2-astra` | `STUDIO_LEAD_MODEL` |
+
+All personas serve one Syscoin mission. A credential group describes an OpenAI quota boundary. Keys from the same organization or project that share limits use the same group. Credentials cannot increase a provider’s granted token allowance. To provision several credentials, use the hidden prompts in `python3 -m studio.credentials --pool`. Choose the general role for education and daybreak only for an approved defensive credential. The runtime balances requests across available authorized capacity, pauses a group on 429 responses, and stops the affected request on hard quota or revoked access.
 
 Each run can queue 1–120 research assignments. Default execution uses four concurrent worker threads. The SQLite queue leases work, bounds retries and records provider-reported tokens where available. Per-run limits include 145 model calls and role-specific output ceilings. A 100-assignment run with deterministic offline workers is part of the test suite. Actual throughput and cost depend on model access, rate limits and topic complexity.
 
@@ -81,7 +84,11 @@ python3 -m studio.postmill analytics --days 14
 python3 -m studio.postmill draft --run RUN_ID --account INTEGRATION_ID --channel instagram --media ./episode.mp4
 ```
 
-For automatic draft routing after a reviewed live persona episode is rendered, create local `.studio/draft-routes.json` with a mapping such as `{"core-watch":{"instagram":"YOUR_INTEGRATION_ID"}}`. Each configured route creates a draft under that specific integration. Public release happens in Postmill. The local ledger deduplicates exports and records uncertain delivery.
+For automatic draft routing after a reviewed live persona episode is rendered, create local `.studio/draft-routes.json` with a mapping such as `{"core-watch":{"instagram":"YOUR_INTEGRATION_ID"}}`. For the login service, place this file in its active data folder. Each configured route creates a draft under that specific integration. Only a live campaign selected for release by the editorial board is eligible for a Postmill draft. Public release happens in Postmill. The local ledger deduplicates exports and records uncertain delivery.
+
+## Private defensive review
+
+A researcher can flag a sensitive observation for a tool-less, documentary review of Syscoin artifacts. The hold keeps the campaign and its editorial derivatives out of the distribution workflow. The private inbox lives in a separate owner-only database. Run `python3 -m studio.owner` to open it locally. An authorized Daybreak Blue credential is scoped to this inbox. It reviews supplied evidence, affected versions and mitigations. The setup uses the access-program parameter documented in the [OpenAI Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
 
 ## Editorial charter
 
@@ -94,5 +101,7 @@ The project owner’s hypothesis is that autonomous agents may benefit from dura
 ```sh
 python3 -m unittest discover -v
 ```
+
+To deploy an updated checkout to the login service, rerun `python3 scripts/install_login_service.py`. Its existing private state is retained.
 
 Git contains the code, source pack, authored first episode and its video. Local memories, API credentials, campaign state, generated output and account mappings live under the ignored `.studio/` directory. Back up that directory privately if you want editorial memory to survive a machine change.

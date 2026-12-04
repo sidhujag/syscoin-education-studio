@@ -8,6 +8,7 @@ import subprocess
 import time
 
 from .capabilities import connect
+from . import editorial
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,12 +48,14 @@ def process_one(app, port):
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         run = db.execute("""SELECT r.id,r.persona FROM runs r LEFT JOIN media_jobs m ON r.id=m.run_id
-            WHERE r.mode='openai' AND r.status='done' AND (m.run_id IS NULL OR
+            WHERE r.mode='openai' AND r.status='done' AND EXISTS (SELECT 1 FROM editorial_rounds e WHERE e.run_id=r.id AND e.status='complete' AND e.decision='release') AND (m.run_id IS NULL OR
               (m.status='waiting' AND ?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<3))
             ORDER BY r.created_at LIMIT 1""",(bool(tools),now-1900)).fetchone()
         if not run:
             return False
         ident = run["id"]
+        if not editorial.can_release(path, ident):
+            return False
         db.execute("""INSERT INTO media_jobs(run_id,status,updated_at) VALUES(?,'rendering',?)
             ON CONFLICT(run_id) DO UPDATE SET status='rendering',updated_at=excluded.updated_at,attempts=attempts+1""",(ident,now))
     if not tools:
@@ -71,7 +74,7 @@ def process_one(app, port):
                            cwd=ROOT,timeout=1800,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         message="Rendered local H.264 video."
         route_file=app.data/"draft-routes.json"
-        if route_file.is_file() and run["persona"]:
+        if route_file.is_file() and run["persona"] and editorial.can_release(path, ident):
             from .postmill import export_draft, PostmillError
             routes=json.loads(route_file.read_text()).get(json.loads(run["persona"])["id"], {})
             for channel,account in routes.items():

@@ -1,0 +1,31 @@
+"""Open the private local triage page for the owner of the studio's data directory."""
+import argparse
+import os
+from pathlib import Path
+import secrets
+import webbrowser
+from .credentials import default_data
+
+
+def token(data):
+    path = data/"owner.token"
+    try:
+        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd,"w") as out: out.write(secrets.token_urlsafe(36))
+    return path.read_text().strip()
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data",type=Path,default=default_data())
+    parser.add_argument("--port",type=int,default=8765)
+    args=parser.parse_args()
+    credential=token(args.data)
+    webbrowser.open(f"http://127.0.0.1:{args.port}/private-review/#{credential}")
+
+
+if __name__ == "__main__":
+    main()

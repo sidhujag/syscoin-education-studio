@@ -164,10 +164,16 @@ def planning_context(db_path, mode, topic):
     words = _words(topic)
     ranked = sorted(state["notes"], key=lambda n: -len(words & _words(n["topic"] + " " + n["body"])))
     with closing(connect(db_path)) as db:
-        reviews = db.execute("""SELECT r.topic,t.result FROM tasks t JOIN runs r ON t.run_id=r.id
+        reviews = db.execute("""SELECT r.id,r.topic,t.result FROM tasks t JOIN runs r ON t.run_id=r.id
             WHERE t.role='critic' AND t.status='done' AND r.mode=? AND r.status='done'
             ORDER BY t.updated_at DESC LIMIT 16""", (mode,)).fetchall()
+    from .editorial import _held_ids
+    with closing(connect(db_path)) as db:
+        held=set(_held_ids(db_path,db))
+    reviews=[r for r in reviews if r["id"] not in held]
     relevant = sorted(reviews, key=lambda row: -len(words & _words(row["topic"])))[:4]
-    return {"tools": manifest(), "feedback": [{"topic": n["topic"], "note": n["body"][:600], "kind": n["kind"]} for n in ranked[:6]],
+    from .editorial import reusable
+    fragments = reusable(db_path, mode, topic)
+    return {"reusable_fragments": fragments[:4], "tools": manifest(), "feedback": [{"topic": n["topic"], "note": n["body"][:600], "kind": n["kind"]} for n in ranked[:6]],
             "past_reviews": [{"topic": row["topic"], "feedback": json.loads(row["result"]).get("feedback", [])[:2]} for row in relevant],
             "scouted_tools": [card["repo"] for row in state["discoveries"][:3] for card in row["results"][:2]]}

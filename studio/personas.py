@@ -1,11 +1,13 @@
 """Persistent editorial desks. An uneventful check-in is a successful outcome."""
+from . import keypool
 from contextlib import closing
 import json
 import os
 import time
+from pathlib import Path
 import uuid
 
-from . import memory
+from . import memory, editorial
 from .capabilities import connect, _public_json, planning_context
 from .swarm import object_schema, STRING, STRINGS, StepError
 
@@ -55,6 +57,8 @@ def _profile(db, ident):
     profile["notes"] = [dict(r) for r in db.execute("SELECT id,body,mode,created_at FROM persona_notes WHERE persona_id=? ORDER BY id DESC LIMIT 12", (ident,))]
     profile["decisions"] = [{**dict(r), "evidence":json.loads(r["evidence"])} for r in db.execute(
         "SELECT action,subject,reason,note,evidence,run_id,created_at,mode,input_tokens,output_tokens FROM persona_decisions WHERE persona_id=? ORDER BY id DESC LIMIT 18", (ident,))]
+    hidden=set(editorial._held_ids(Path(db.execute("PRAGMA database_list").fetchone()["file"]),db))
+    profile["decisions"]=[d for d in profile["decisions"] if d.get("run_id") not in hidden]
     return profile
 
 
@@ -66,7 +70,7 @@ def state(path):
         for mode in ("demo", "openai"):
             memory.sync(path, desk["id"], mode)
             desk["memories"][mode] = memory.archive(path, desk["id"], mode, limit=30)
-    return {"openai_available":bool(os.environ.get("OPENAI_API_KEY")), "personas":desks}
+    return {"openai_available":keypool.configured("general"), "personas":desks}
 
 
 def _text(value, length, name, required=True):
@@ -122,7 +126,7 @@ def check(swarm, ident, mode=None, *, scheduled=False):
         mode = mode or profile["mode"]
         if mode not in ("demo","openai"):
             raise ValueError("Choose demo or openai.")
-        if mode=="openai" and not os.environ.get("OPENAI_API_KEY"):
+        if mode=="openai" and not keypool.configured("general"):
             if scheduled: return
             raise ValueError("An OpenAI key is required for this check-in.")
         if scheduled and (not profile["enabled"] or profile["next_due"] > now):

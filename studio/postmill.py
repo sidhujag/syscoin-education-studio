@@ -220,6 +220,9 @@ def packet_from_file(path):
 def _episode(packet, channel):
     if not isinstance(packet, dict) or packet.get("status") != "done":
         raise PostmillError("Export requires a completed episode packet.")
+    editorial = packet.get("editorial")
+    if packet.get("mode") != "openai" or not isinstance(editorial, dict) or editorial.get("decision") != "release":
+        raise PostmillError("Postmill export requires a live OpenAI episode with a release decision.")
     run_id = _id(packet.get("id"), "run ID")
     result = packet.get("result")
     social = result.get("social") if isinstance(result, dict) else None

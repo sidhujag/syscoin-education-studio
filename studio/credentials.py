@@ -9,6 +9,14 @@ import tempfile
 DEFAULT_DATA = Path(__file__).resolve().parents[1] / ".studio"
 
 
+def default_data():
+    marker = DEFAULT_DATA / "service-data-path"
+    expected = Path.home()/"Library/Application Support/Syscoin Education Studio/.studio"
+    if marker.is_file() and marker.read_text().strip() == str(expected):
+        return expected
+    return DEFAULT_DATA
+
+
 def load_key(data):
     if os.environ.get("OPENAI_API_KEY"):
         return True
@@ -28,8 +36,15 @@ def load_key(data):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data",type=Path,default=DEFAULT_DATA)
+    parser.add_argument("--data",type=Path,default=default_data())
+    parser.add_argument("--pool",action="store_true",help="Provision an array of credentials for this one swarm.")
     args=parser.parse_args()
+    if args.pool:
+        from .keypool import provision
+        args.data.mkdir(mode=0o700,parents=True,exist_ok=True)
+        provision(args.data/"openai-profiles.json")
+        print("Saved the private credential pool. The studio refreshes its configuration automatically.")
+        return
     key=getpass("OpenAI API key for this studio: ").strip()
     if not key or len(key)>850 or any(c.isspace() for c in key):
         parser.error("Expected a single API key.")

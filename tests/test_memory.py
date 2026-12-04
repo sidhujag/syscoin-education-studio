@@ -1,9 +1,11 @@
 from contextlib import closing
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from studio import memory
 
@@ -147,6 +149,53 @@ class MemoryTest(unittest.TestCase):
         row = memory.archive(self.path, "core", "demo")[0]
         self.assertEqual(row["provenance"]["run_id"], "complete")
         self.assertEqual(row["provenance"]["sources"], [evidence])
+
+    def test_live_semantic_paraphrase_recall_is_private_cached_and_receipted(self):
+        self.note("core", "openai", "Feline alopecia affects companion animals.")
+        self.note("core", "openai", "Steam lifts the turbine blades.")
+        self.note("core", "demo", "Demo-only feline material.")
+        self.note("lab", "openai", "Other persona has a private cat fact.")
+        for desk, mode in (("core", "demo"), ("core", "openai"), ("lab", "openai")):
+            memory.sync(self.path, desk, mode)
+
+        def embed(model, inputs, key):
+            self.assertEqual(model, "text-embedding-3-small")
+            self.assertEqual(key, "test-only-credential")
+            self.assertTrue(all("private cat fact" not in item and "Demo-only" not in item for item in inputs))
+            return [[1, 0] if "turbine" not in item else [0, 1] for item in inputs], 42
+
+        self.assertEqual(memory.recall(self.path, "core", "openai", "Why do cats lose their fur?"), [])
+        with patch.dict(os.environ, {
+            "STUDIO_SEMANTIC_RECALL": "1",
+            "STUDIO_EMBED_MODEL": "text-embedding-3-small",
+            "OPENAI_API_KEY": "test-only-credential",
+        }):
+            with patch.object(memory, "_request_embeddings", side_effect=embed) as provider:
+                ranked = memory.recall(self.path, "core", "openai", "Why do cats lose their fur?", mark_used=True)
+                self.assertEqual(ranked[0]["body"], "Feline alopecia affects companion animals.")
+                self.assertEqual(ranked[0]["semantic_score"], 1.0)
+                self.assertEqual(ranked[0]["ranking"], "semantic+lexical")
+                memory.recall(self.path, "core", "openai", "Why do cats lose their fur?", mark_used=True)
+                memory.recall(self.path, "core", "openai", "feline")
+                memory.recall(self.path, "core", "demo", "feline", mark_used=True)
+                self.assertEqual(provider.call_count, 1)
+            state = memory.semantic_state(self.path, "core", "openai")
+            self.assertEqual(state["calls"], 1)
+            self.assertEqual(state["input_tokens"], 42)
+            self.assertEqual(state["receipts"][0]["input_count"], 3)
+            self.assertNotIn("test-only-credential", json.dumps(state))
+
+    def test_embedding_failure_uses_lexical_results_and_one_error_receipt(self):
+        self.note("core", "openai", "Recall the historical checkpoint.")
+        memory.sync(self.path, "core", "openai")
+        with patch.dict(os.environ, {"STUDIO_SEMANTIC_RECALL": "1", "OPENAI_API_KEY": "mocked"}):
+            with patch.object(memory, "_request_embeddings", side_effect=TimeoutError):
+                recalled = memory.recall(self.path, "core", "openai", "checkpoint", mark_used=True)
+        self.assertEqual(recalled[0]["ranking"], "lexical")
+        self.assertIsNone(recalled[0]["semantic_score"])
+        state = memory.semantic_state(self.path, "core", "openai")
+        self.assertEqual(state["calls"], 1)
+        self.assertEqual(state["receipts"][0]["status"], "error")
 
 
 if __name__ == "__main__":

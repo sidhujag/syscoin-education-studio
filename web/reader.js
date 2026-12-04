@@ -321,17 +321,22 @@
       byId("studio-home").hidden=true;
     } else {
       const match=/^\/runs\/([a-f0-9]{32})\/episode\/?$/.exec(location.pathname);
-      if(!match)throw new Error("Open a reviewed episode from its run in the studio.");
+      if(!match)throw new Error("Open a presentation from its run in the studio.");
       const r=await fetch("/api/runs/"+match[1]+"/packet");
-      if(!r.ok)throw new Error("The reviewed episode is unavailable for this run.");
+      if(!r.ok)throw new Error("The presentation is unavailable for this run.");
       packet=await r.json();if(!packet.id)packet.id=match[1];
+      byId("studio-home").href="/?run="+match[1]+"#runs";
     }
     if(!Array.isArray(packet?.result?.slides))throw new Error("This episode has no readable chapters.");
     slides=packet.result.slides.filter(s=>typeof s?.headline==="string"&&typeof s?.explanation==="string");
     if(!slides.length)throw new Error("This episode has no readable chapters.");
     (Array.isArray(packet.result.sources)?packet.result.sources:[]).forEach(ref=>{if(typeof ref?.id==="string")references.set(ref.id,ref);});
     byId("title").textContent=packet.result.title || packet.topic || "Field study";document.title=byId("title").textContent+" · Proof Studies";
-    byId("mode").textContent=packet.mode==="demo"?"Local demo":packet.mode==="openai"?(packet.model_provider==="codex"?"Codex episode":"OpenAI API episode"):"Reviewed episode";
+    const decision=packet.editorial?.decision;
+    if(packet.mode==="demo")byId("mode").textContent="Local demo";
+    else if(decision==="release")byId("mode").textContent="Editorially reviewed";
+    else if(decision==="discard")byId("mode").textContent="Draft declined by editorial";
+    else byId("mode").textContent="Draft presentation";
     byId("audience").textContent=packet.result.audience || "";byId("audience").hidden=!byId("audience").textContent;
     byId("chapters").replaceChildren();
     slides.forEach((slide,i)=>{const b=action(String(i+1).padStart(2,"0"),()=>render(i,true));b.setAttribute("aria-label","Chapter "+(i+1)+". "+slide.headline);b.title=slide.headline;byId("chapters").append(b);});

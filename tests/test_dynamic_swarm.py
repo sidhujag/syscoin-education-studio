@@ -42,6 +42,7 @@ class DynamicSwarmTests(unittest.TestCase):
             self.assertIsNone(followup["result"]["followup"])
         self.assertTrue(any("fanout" in e["message"] for e in state["events"]))
         self.assertEqual(ident,run["id"])
+        self.assertEqual((run["total"],run["done"]),(len(state["tasks"]),len(state["tasks"])))
 
     def test_live_planner_closes_unrelated_mission_without_worker_or_packet(self):
         def provider(task,ctx):
@@ -53,6 +54,7 @@ class DynamicSwarmTests(unittest.TestCase):
         self.assertEqual([t["role"] for t in state["tasks"]],["coordinator"])
         run=state["runs"][0];self.assertEqual(run["status"],"closed");self.assertEqual(run["api_calls"],1)
         self.assertIsNone(run["result"]);self.assertIn("restaurant menu",run["error"])
+        self.assertEqual((run["total"],run["done"]),(1,1))
 
     def test_one_live_replan_narrows_to_traced_gap_and_sees_operator_direction(self):
         seen=[];followup_notes=[]

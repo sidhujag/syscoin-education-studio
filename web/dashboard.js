@@ -243,13 +243,13 @@ function renderRunMeta(run) {
   host.hidden = !run;
   if (!run) return;
   badge.dataset.state = statusValue(run.status);
-  badge.textContent = statusLabel(run.status);
+  badge.textContent = run.status === "done" ? "Assignments complete" : statusLabel(run.status);
   block("run-meta", [run.id, run.done, run.failed, run.total, run.mode, run.model_provider, run.paused_for_provider, run.status, run.result, run.persona, run.input_tokens, run.output_tokens, run.media, run.editorial], (section) => {
     const total = asCount(run.total);
     const done = asCount(run.done);
     const failures = asCount(run.failed);
     const ownerAndMode = [ownerName(run), runMode(run.mode, run.model_provider)].filter(Boolean).join(" · ");
-    const line = element("span", null, ownerAndMode + " · " + number.format(done) + " of " + number.format(total) + " complete" + (failures ? " · " + number.format(failures) + " failed" : ""));
+    const line = element("span", null, ownerAndMode + " · " + number.format(done) + " of " + number.format(total) + " assignments complete" + (failures ? " · " + number.format(failures) + " failed" : ""));
     const progress = element("progress", "progress-line");
     progress.max = Math.max(1, total);
     progress.value = Math.min(Math.max(1, total), done + failures);
@@ -266,16 +266,31 @@ function renderRunMeta(run) {
     if (run.status === "done" && run.result && typeof run.result === "object") {
       const publication = element("div", "publication");
       const headline = element("h3", null, run.result.title || "Generated episode");
-      const released = run.editorial?.decision === "release";
-      const link = element("a", "quiet-button episode-link", released ? "Open reviewed episode ↗" : "Episode preview ↗");
+      const decision = run.editorial?.decision;
+      const released = decision === "release";
+      const actions = element("div", "episode-actions");
+      const link = element("a", "quiet-button episode-link", released ? "Open reviewed presentation ↗" : "Open draft presentation ↗");
       link.href = "/runs/" + encodeURIComponent(run.id) + "/episode/";
-      publication.append(headline, link);
-      if (run.media?.status === "ready") {
+      actions.append(link);
+      if (released && run.media?.status === "ready") {
         const video = element("a", "quiet-button episode-link", "Watch vertical video");
         video.href = "/runs/" + encodeURIComponent(run.id) + "/video.mp4";
-        publication.append(video);
+        actions.append(video);
       }
-      if (run.media?.detail) publication.append(element("p", "run-mode", run.media.detail));
+      if (decision) {
+        const editorial = element("a", "quiet-button episode-link", "Read editorial decision");
+        editorial.href = "#editorial-panel";
+        actions.append(editorial);
+      }
+      publication.append(headline, actions);
+      const outcome = new Map([
+        ["discard", "Editorial declined this draft before rendering."],
+        ["salvage", "Editorial kept parts of this draft and closed the run."],
+        ["revise", "Editorial requested changes to this draft."],
+        ["withheld", "Release awaits owner review."]
+      ]).get(decision);
+      if (outcome) publication.append(element("p", "publication-status", outcome));
+      if (released && run.media?.detail) publication.append(element("p", "publication-status", run.media.detail));
       section.append(publication);
       const captions = run.result.social;
       if (captions && typeof captions === "object" && (captions.x || captions.instagram)) {

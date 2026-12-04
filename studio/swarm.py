@@ -1505,13 +1505,12 @@ class Swarm:
             task["updated_at"] = _timestamp(row["updated_at"])
             task_views.append(task)
             counts = counters.setdefault(
-                row["run_id"], dict.fromkeys(("done", "failed", "queued", "running", "input_tokens", "output_tokens", "revision"), 0)
+                row["run_id"], dict.fromkeys(("total", "done", "failed", "queued", "running", "input_tokens", "output_tokens"), 0)
             )
+            counts["total"] += 1
             counts[row["status"]] += 1
             counts["input_tokens"] += row["input_tokens"]
             counts["output_tokens"] += row["output_tokens"]
-            if row["role"] == "revision":
-                counts["revision"] += 1
 
         run_views = []
         for row in runs:
@@ -1533,10 +1532,9 @@ class Swarm:
                 view["extra_sources"] = []
             view["created_at"] = _timestamp(row["created_at"])
             view["updated_at"] = _timestamp(row["updated_at"])
-            counts = counters[row["id"]]
-            view["total"] = row["research_count"] + 4 + (2 if counts["revision"] else 0)
-            for key in ("done", "failed", "queued", "running", "input_tokens", "output_tokens"):
-                view[key] = counts[key]
+            counts = counters.get(row["id"], {})
+            for key in ("total", "done", "failed", "queued", "running", "input_tokens", "output_tokens"):
+                view[key] = counts.get(key, 0)
             run_views.append(view)
 
         events = [{**dict(row), "created_at": _timestamp(row["created_at"])} for row in event_rows]

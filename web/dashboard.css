@@ -225,6 +225,7 @@ legend { padding: 0; }
   gap: 8px 14px; border-top: 1px solid var(--rule); padding-top: 9px; margin-top: 5px;
 }
 .publication h3 { font: 650 15px/1.32 var(--sans); color: var(--text); }
+.publication-status { flex-basis: 100%; }
 .episode-link { text-decoration: none; white-space: nowrap; }
 .caption-details { margin-top: 4px; border-top: 1px solid var(--rule); padding-top: 7px; }
 .caption-details summary { cursor: pointer; color: var(--accent); }

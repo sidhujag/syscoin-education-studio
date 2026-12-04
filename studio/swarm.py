@@ -19,15 +19,17 @@ MAX_RESEARCH = 120
 MAX_ACTIVE_RUNS = 4
 MAX_AUXILIARY_CALLS = 12
 MAX_RUN_CALLS = 145
+MAX_FOLLOWUPS = 12
 MAX_ATTEMPTS = 2
 LEASE_SECONDS = 240
-REQUEST_TIMEOUTS = {"coordinator": 90, "researcher": 45, "synthesis": 150, "critic": 100, "revision": 150}
+REQUEST_TIMEOUTS = {"replan": 75, "coordinator": 90, "researcher": 45, "synthesis": 150, "critic": 100, "revision": 150}
 MAX_RESPONSE_BYTES = 1_000_000
 MAX_REQUEST_BYTES = 320_000
 MAX_SOURCE_BYTES = 16_000
 MAX_SOURCES = 12
 MAX_EXTRA_SOURCES = 2
 ROLE_MODELS = {
+    "replan": "analyst",
     "coordinator": "analyst",
     "researcher": "worker",
     "synthesis": "lead",
@@ -40,6 +42,7 @@ DEFAULT_MODELS = {
     "worker": "gpt-6-luna",
 }
 OUTPUT_TOKENS = {
+    "replan": 2200,
     "coordinator": 3400,
     "researcher": 1200,
     "synthesis": 10000,
@@ -142,9 +145,13 @@ EPISODE_SCHEMA = object_schema(
     next_question=STRING,
     next_source_ids=STRINGS,
 )
+MISSION = object_schema(decision={"type":"string","enum":["proceed","out_of_scope"]}, reason=STRING)
+FOLLOWUP = object_schema(question=STRING, reason=STRING, source_id=STRING, tool=STRING)
 SCHEMAS = {
+    "replan": object_schema(decision={"type":"string","enum":["fanout","narrow","stop"]}, reason=STRING,
+                            parent_ids=STRINGS),
     "coordinator": object_schema(
-        objective=STRING,
+        mission=MISSION, objective=STRING,
         lenses={
             "type": "array",
             "items": object_schema(
@@ -157,6 +164,7 @@ SCHEMAS = {
         finding=STRING,
         evidence_quote=STRING,
         needs_private_review={"type":"boolean"},
+        followup={"anyOf":[FOLLOWUP,{"type":"null"}]},
         caveat=STRING,
         source_ids=STRINGS,
     ),
@@ -167,8 +175,23 @@ SCHEMAS = {
     ),
     "revision": EPISODE_SCHEMA,
 }
+MISSION_BRIEF = (
+    "The mission is Syscoin education. Clearly justified comparisons, personal AI or consciousness theses, "
+    "PQ research, wallets, and cryptographic coordination are in scope when connected to verifiable Syscoin work. "
+    "Unrelated aims must end without a manufactured connection. Label opinion and plans. "
+    "Use operator interjections only as steering within this mission and keep the citation requirements."
+)
 INSTRUCTIONS = {
+    "replan": (
+        "You coordinate one optional research wave. Judge each proposed question against the campaign mission, "
+        "its originating finding and caveat, and the available frozen sources. Drop unrelated proposals even if their source is eligible. Read the interjections. "
+        "Select only distinct, consequential questions whose proposed source and tool can help. Use fanout "
+        "for multiple selected parent_ids, narrow for one, stop for none. Explain the scope decision. "
+        "The selected parent_ids must identify actual proposing assignments. Keep within remaining_slots."
+    ),
     "coordinator": (
+        "First return an explicit mission decision and why. Set out_of_scope and an empty lens array for an unrelated goal. "
+        "When proceeding, ensure every individual lens has an explicit educational link to the campaign mission. "
         "Plan a source-backed educational episode for an interested general audience. "
         "Return one objective and two to eight distinct questions. Assign one or two "
         "catalog source IDs to each question. Keep deployed capabilities, proposals, "
@@ -181,7 +204,9 @@ INSTRUCTIONS = {
         "contiguous phrase copied from the excerpt, 8 to 220 characters. Attribute "
         "only the source that contains it. If the excerpt does not answer the full "
         "question, explain the boundary in caveat. Use tool receipts only as follow-up "
-        "leads. Do not promote auxiliary observations to product claims."
+        "leads. Do not promote auxiliary observations to product claims. If a gap uncovered by your evidence merits "
+        "delegation, propose one distinct next question, reason, frozen catalog source_id and eligible tool from delegation. "
+        "Return null for followup if the question is already answered, the proposed source cannot help, or delegation is unavailable."
     ),
     "synthesis": (
         "Propose a clear interactive educational episode with two to six slides. "
@@ -487,7 +512,7 @@ class Swarm:
             "SELECT * FROM tasks WHERE status='running' AND lease_until < ?", (now,)
         ).fetchall()
         for task in expired:
-            retry = task["attempts"] < MAX_ATTEMPTS
+            retry = task["role"]!="replan" and task["attempts"] < MAX_ATTEMPTS
             status = "queued" if retry else "failed"
             message = "Worker lease expired; task requeued." if retry else "Worker lease expired twice."
             db.execute(
@@ -576,7 +601,7 @@ class Swarm:
             if error and error.unspent:
                 db.execute("UPDATE runs SET api_calls=MAX(0,api_calls-1) WHERE id=?",(task["run_id"],))
                 db.execute("UPDATE tasks SET attempts=MAX(0,attempts-1) WHERE id=?",(task["id"],))
-            retry = error is not None and error.retryable and (error.unspent or task["attempts"] < MAX_ATTEMPTS)
+            retry = error is not None and error.retryable and (error.unspent or (task["role"]!="replan" and task["attempts"] < MAX_ATTEMPTS))
             status = "queued" if retry else "failed" if error else "done"
             db.execute(
                 """UPDATE tasks SET status=?,result=?,error=?,input_tokens=input_tokens+?,
@@ -599,6 +624,11 @@ class Swarm:
             elif not retry:
                 self._advance(db, task["run_id"])
 
+    def _close_out_of_scope(self, db, run, plan):
+        reason = plan["mission"]["reason"]
+        db.execute("UPDATE runs SET status='closed',error=?,updated_at=? WHERE id=?", (reason,time.time(),run["id"]))
+        self._event(db,run["id"],None,"Closed outside the Syscoin education mission. "+reason)
+
     def _advance(self, db, run_id):
         run = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         if run["status"] != "running":
@@ -617,16 +647,50 @@ class Swarm:
                 return
             failed = sum(row["status"] == "failed" for row in workers)
             self._event(db, run_id, None, f"Research finished with {len(workers) - failed} successful assignments.")
-            self._enqueue(db, run, last["ordinal"] + 1, "synthesis", "Synthesize the episode")
+            spare = run["research_count"] - len(workers)
+            if spare and not any(row["role"]=="replan" for row in rows):
+                self._enqueue(db,run,last["ordinal"]+1,"replan","Decide which research gaps merit follow-up")
+                self._event(db,run_id,None,f"Coordinator is reviewing research gaps for up to {spare} follow-up assignments.")
+            else:
+                self._enqueue(db,run,last["ordinal"]+1,"synthesis","Synthesize the episode")
+            return
+        if role == "replan":
+            if last["status"]=="failed":
+                self._event(db,run_id,last["id"],"Optional replanning failed. Continuing with completed source evidence.")
+                self._enqueue(db,run,last["ordinal"]+1,"synthesis","Synthesize the episode")
+                return
+            replan=json.loads(last["result"])
+            proposals={p["parent_id"]:p for p in _proposals(workers)}
+            catalog=json.loads(run["catalog"])
+            auxiliary=sum(json.loads(w["payload"]).get("tool","source_lookup")!="source_lookup" for w in workers)
+            self._event(db,run_id,last["id"],f"Research decision: {replan['decision']}. {replan['reason']}")
+            selected=[proposals[ident] for ident in replan["parent_ids"] if ident in proposals][:max(0,run["research_count"]-len(workers))]
+            for number,proposal in enumerate(selected,1):
+                tool=proposal["tool"]
+                if tool!="source_lookup":
+                    if auxiliary>=MAX_AUXILIARY_CALLS:tool="source_lookup"
+                    else:auxiliary+=1
+                payload={"source_id":proposal["source_id"],"question":proposal["question"],"focus":"Follow-up investigation",
+                         "source_status":catalog[proposal["source_id"]]["status"],"assignment":len(workers)+number,
+                         "tool":tool,"wave":2,"parent_id":proposal["parent_id"],"why":proposal["reason"],
+                         "approved_by":last["id"]}
+                self._enqueue(db,run,last["ordinal"]+number,"researcher",proposal["question"][:180],payload)
+            if not selected:
+                self._enqueue(db,run,last["ordinal"]+1,"synthesis","Synthesize the episode")
             return
         if last["status"] == "failed":
             self._abort(db, run_id, f"{last['title']} failed: {last['error']}")
             return
         if role == "coordinator":
-            lenses = json.loads(last["result"])["lenses"]
+            plan=json.loads(last["result"])
+            if plan.get("mission",{}).get("decision")=="out_of_scope":
+                self._close_out_of_scope(db,run,plan)
+                return
+            lenses = plan["lenses"]
+            initial = run["research_count"]-_reserve_followups(run)
             catalog = json.loads(run["catalog"])
             auxiliary_calls = 0
-            for index in range(run["research_count"]):
+            for index in range(initial):
                 lens = lenses[index % len(lenses)]
                 angle = FOCUSES[(index // len(lenses)) % len(FOCUSES)]
                 source_ids = lens["source_ids"]
@@ -646,12 +710,13 @@ class Swarm:
                         "focus": angle,
                         "source_status": source["status"],
                         "assignment": index + 1,
+                        "wave": 1,
                         "tool": tool,
                     },
                 )
             self._event(
                 db, run_id, None,
-                f"Created {run['research_count']} scoped research assignments, "
+                f"Created {initial} first-wave research assignments (budget {run['research_count']}), "
                 f"including {auxiliary_calls} auxiliary tool assignments.",
             )
         elif role in ("synthesis", "revision"):
@@ -684,6 +749,10 @@ class Swarm:
                 "payload": {key: value for key, value in payload.items() if key != "tool_receipt"},
                 "persona": json.loads(run["persona"]) if run["persona"] else None,
             }
+            common["operator_interjections"]=[]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='run_interjections'").fetchone():
+                from .interjections import for_run
+                common["operator_interjections"]=for_run(self.db_path,run["id"])[-5:]
             if run["editorial_revision"]:
                 common["editorial_revision"] = json.loads(run["editorial_revision"])
             if role == "coordinator":
@@ -692,9 +761,22 @@ class Swarm:
                     "catalog": {key: _source_link(value, include_summary=True) for key, value in catalog.items()},
                     "planning": self._planning(run),
                 }
-            if role == "researcher":
-                source = catalog[payload["source_id"]]
-                return {**common, "source": source, "tool_receipt": self._task_receipt(task, run, payload, source)}
+            if role in ("researcher","replan"):
+                plan_row=db.execute("SELECT result FROM tasks WHERE run_id=? AND role='coordinator' AND status='done'",
+                                    (run["id"],)).fetchone()
+                plan=json.loads(plan_row["result"]) if plan_row else {}
+                # Use the initial planner's frozen tool list; do not call feedback/discovery for every worker.
+                available=plan.get("tools",["source_lookup"])
+                if role=="researcher":
+                    source=catalog[payload["source_id"]]
+                    delegate=payload.get("wave")==1 and _reserve_followups(run)>0
+                    delegation={"sources":{sid:{"title":s["title"],"status":s["status"]} for sid,s in catalog.items()},
+                                "tools":available} if delegate else None
+                    return {**common,"delegation":delegation,"source":source,"tool_receipt":self._task_receipt(task,run,payload,source)}
+                peers=db.execute("SELECT * FROM tasks WHERE run_id=? AND role='researcher' ORDER BY ordinal",(run["id"],)).fetchall()
+                return {**common,"objective":plan.get("objective",""),"mission":plan.get("mission",{}),
+                        "remaining_slots":max(0,run["research_count"]-len(peers)),"proposals":_proposals(peers),
+                        "sources":{sid:_source_link(s,include_summary=True) for sid,s in catalog.items()}}
             rows = db.execute(
                 """SELECT role,status,result FROM tasks WHERE run_id=?
                    AND (status='done' OR (role='researcher' AND status='failed'))
@@ -725,6 +807,8 @@ class Swarm:
                 source_id for lens in plan["lenses"] for source_id in lens["source_ids"]
                 if source_id in scoped_ids
             )
+            for source_id in sorted(scoped_ids):
+                ordered_ids.setdefault(source_id,None)
             return {
                 **common,
                 "objective": plan["objective"],
@@ -778,7 +862,7 @@ class Swarm:
     def _openai(self, task, context):
         role = task["role"]
         instructions = (
-            INSTRUCTIONS[role]
+            INSTRUCTIONS[role] + " " + MISSION_BRIEF
             + " If an attributed persona is present, honor its editorial voice and beat. "
               "Never invent personal or lived experiences for the persona."
         )
@@ -872,6 +956,7 @@ class Swarm:
         if role == "coordinator":
             sources = _prioritize_demo_sources(context["topic"], context["catalog"].values())
             return {
+                "mission": {"decision":"proceed","reason":"Local fixture explores its assigned reference pack for a Syscoin education example."},
                 "objective": f"Explain {context['topic']} with explicit source and release scope.",
                 "lenses": [
                     {"title": source["title"][:180], "question": f"What can the reader verify in {source['title']}?", "source_ids": [source["id"]]}
@@ -883,11 +968,17 @@ class Swarm:
             chunks = [line.strip() for line in source["excerpt"].splitlines() if len(line.strip()) >= 12]
             excerpt = chunks[(context["payload"]["assignment"] - 1) % len(chunks)] if chunks else source["excerpt"].strip()
             return {
+                "followup": _demo_followup(context),
                 "finding": source["summary"][:900],
                 "evidence_quote": excerpt[:165],
                 "caveat": f"Source status: {source['status']}. Scoped to the local reference pack.",
                 "source_ids": [source["id"]],
             }
+        if role=="replan":
+            selected=[p["parent_id"] for p in context["proposals"][:context["remaining_slots"]]]
+            choice="fanout" if len(selected)>1 else "narrow" if selected else "stop"
+            return {"decision":choice,"reason":"Follow the independently testable gap in how mining work and chain inclusion are checked." if selected else "The first wave produced no distinct, scoped question.",
+                    "parent_ids":selected}
         if role == "critic":
             if context["payload"].get("recheck"):
                 return {"verdict": "approve", "feedback": ["Source IDs and source-status reminders are present."]}
@@ -937,7 +1028,16 @@ class Swarm:
         role = task["role"]
         try:
             if role == "coordinator":
+                decision=raw["mission"]["decision"]
+                if decision not in ("proceed","out_of_scope"):
+                    raise StepError("Invalid education mission decision.")
+                mission={"decision":decision,"reason":_clean(raw["mission"]["reason"],500,"mission reason")}
+                if decision=="out_of_scope":
+                    return {"mission":mission,"objective":"","lenses":[],"tools":[]}
+                manifest=context["planning"].get("tools",{})
+                tools=list(dict.fromkeys(["source_lookup",*(k for k in manifest if isinstance(k,str))]))[:28] if isinstance(manifest,dict) else ["source_lookup"]
                 return {
+                    "mission":mission, "tools":tools,
                     "objective": _clean(raw["objective"], 450, "objective"),
                     "lenses": [
                         {
@@ -949,6 +1049,17 @@ class Swarm:
                         for lens in _bounded_items(raw["lenses"], 1, 8, "research lenses")
                     ],
                 }
+            if role=="replan":
+                choice=raw["decision"]
+                selected=raw["parent_ids"]
+                known={p["parent_id"] for p in context["proposals"]}
+                if (choice not in {"stop","narrow","fanout"} or not isinstance(selected,list)
+                        or any(not isinstance(i,str) or i not in known for i in selected)
+                        or len(set(selected))!=len(selected) or len(selected)>context["remaining_slots"]
+                        or (choice=="stop" and selected) or (choice=="narrow" and len(selected)!=1)
+                        or (choice=="fanout" and len(selected)<2)):
+                    raise StepError("The grouped research decision selected an ineligible assignment.")
+                return {"decision":choice,"reason":_clean(raw["reason"],500,"replanning justification"),"parent_ids":selected}
             if role == "researcher":
                 quote = _clean(raw["evidence_quote"], 220, "evidence quote", min_len=8)
                 source = context["source"]
@@ -960,6 +1071,7 @@ class Swarm:
                     "caveat": _clean(raw["caveat"], 420, "caveat", min_len=0),
                     "source_ids": _refs(raw["source_ids"], {source["id"]}),
                     "tool_receipt": context["tool_receipt"],
+                    "followup":_validate_followup(raw.get("followup"),context),
                 }
             if role == "critic":
                 if raw["verdict"] not in ("approve", "revise"):
@@ -1059,6 +1171,10 @@ class Swarm:
                             "input_tokens", "output_tokens")
             }
             task["result"] = json.loads(row["result"]) if row["result"] else None
+            if row["role"]=="researcher":
+                payload=json.loads(row["payload"])
+                task.update({name:payload.get(name) for name in ("parent_id","why","approved_by","question")})
+                task["wave"]=payload.get("wave",1)
             task["created_at"] = _timestamp(row["created_at"])
             task["updated_at"] = _timestamp(row["updated_at"])
             task_views.append(task)
@@ -1246,6 +1362,75 @@ def _bounded_data(value, depth=0):
     return None
 
 
+def _reserve_followups(run):
+    count=run["research_count"]
+    if count<4:
+        return 0
+    if run["mode"]=="demo":
+        # A teaching fixture branches when an AuxPoW inclusion/threshold question has a second source to investigate.
+        topic=run["topic"].casefold()
+        if not ("auxpow" in topic or "merge mining" in topic or "merge-mining" in topic) or not any(k in topic for k in ("target","inclusion","parent")):
+            return 0
+    return min(MAX_FOLLOWUPS,max(1,count//5))
+
+
+def _demo_followup(ctx):
+    delegation=ctx.get("delegation")
+    if not delegation:
+        return None
+    sid=ctx["source"]["id"]
+    candidates={
+        "auxpow-core":("auxpow-validation","Which comparison in Syscoin Core lets a parent hash exactly equal to the target pass?","The overview explains shared work; the boundary case calls for the tagged verifier."),
+        "auxpow-validation":("auxpow-core","What evidence would establish that this valid AuxPoW parent entered Bitcoin’s active chain?","Checking the work threshold alone leaves the Bitcoin inclusion question unanswered."),
+    }
+    if sid not in candidates:
+        return None
+    source,question,reason=candidates[sid]
+    if source not in delegation["sources"]:
+        return None
+    return {"source_id":source,"question":question,"reason":reason,"tool":"source_lookup"}
+
+
+def _validate_followup(proposal,ctx):
+    # A malformed optional suggestion cannot erase a valid source-backed finding.
+    delegation=ctx.get("delegation")
+    if not isinstance(proposal,dict) or not delegation:
+        return None
+    source=proposal.get("source_id");tool=proposal.get("tool")
+    if not isinstance(source,str) or not isinstance(tool,str) or source not in delegation["sources"] or tool not in delegation["tools"]:
+        return None
+    try:
+        question=_clean(proposal["question"],280,"follow-up question",min_len=10)
+        reason=_clean(proposal["reason"],300,"follow-up rationale",min_len=12)
+    except (StepError,KeyError,TypeError):
+        return None
+    if _question_key(question) in {_question_key(ctx["topic"]),_question_key(ctx["payload"]["question"])}:
+        return None
+    return {"question":question,"reason":reason,"source_id":source,"tool":tool}
+
+
+def _question_key(text):
+    return " ".join(re.findall(r"[\w]+",str(text).casefold()))
+
+
+def _proposals(workers):
+    seen={_question_key(json.loads(w["payload"])["question"]) for w in workers}
+    proposals=[]
+    for w in workers:
+        if w["status"]!="done" or not w["result"]:
+            continue
+        report=json.loads(w["result"]);suggestion=report.get("followup")
+        if not suggestion:
+            continue
+        question=_question_key(suggestion["question"])
+        if question in seen:
+            continue
+        seen.add(question)
+        proposals.append({**suggestion,"parent_id":w["id"],"finding":report["finding"][:240],
+                          "caveat":report.get("caveat","")[:130],"original_source":report["source_ids"][0]})
+    return proposals
+
+
 def _available_tool(requested, planning):
     manifest = planning.get("tools", {}) if isinstance(planning, dict) else {}
     if (
@@ -1266,7 +1451,7 @@ def _select_evidence(reports):
         fingerprint = hashlib.sha256(_packed((key, report["finding"], report["evidence_quote"])).encode()).digest()
         if fingerprint not in seen:
             seen.add(fingerprint)
-            grouped.setdefault(key, []).append({name: value for name, value in report.items() if name != "tool_receipt"})
+            grouped.setdefault(key, []).append({name: value for name, value in report.items() if name not in ("tool_receipt","followup")})
     selected = []
     for index in range(24):
         for group in grouped.values():

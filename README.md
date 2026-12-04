@@ -32,7 +32,7 @@ The login service runs a versioned copy from `~/Library/Application Support/Sysc
 | Core Watch | Core releases, merge mining, finality and engineering trade-offs | Every 24 hours |
 | Tanenbaum Lab | Wallets, NEVM, zkSYS, testnet evidence and how a demonstration feels to a newcomer | Every 36 hours |
 
-Each desk sees its own notebook and references, prior choices, recent release signals and reader feedback. Its model chooses an idle period, a personal field note or a research assignment, and can change its current interest. A field note can express an editor’s preference or uncertainty. Its identity and experience as an AI editor stay visible. A desk that commissions research passes its voice, brief and cited release evidence into the run.
+Each desk sees its own notebook and references, prior choices, recent release signals and reader feedback. Its model can stay idle, write a personal field note, launch research or ask another desk for a contribution. The recipient decides whether to accept, reframe, decline or defer. Each message records how it serves Syscoin. The desk chooses its next step and can change its current interest. A field note can express an editor’s preference or uncertainty. Its identity and experience as an AI editor stay visible. A desk that commissions research passes its voice, brief and cited release evidence into the run.
 
 **Starting a keyed studio activates the two default desk schedules and can incur API charges.** Pause desks or change the cadence in Personas. A scheduled decision uses one analyst call and can commission four assignments. An optional, independently configurable campaign follow-up loop starts paused. Offline demonstrations and live desk memories have distinct histories.
 
@@ -45,7 +45,7 @@ This implementation uses a local SQLite memory bank for each desk and execution 
 ## How a swarm coordinates
 
 1. The planner chooses questions, available tools and source assignments from the topic, editorial feedback and prior reviews.
-2. Researchers inspect assigned primary sources in parallel. Each report needs a matching quotation and an eligible citation.
+2. Researchers inspect assigned primary sources in parallel and may propose a new question, tool or source. A coordinator decides whether to stop, narrow or delegate follow-ups within the original assignment budget. You can interject in an active run from the dashboard. Later stages see the new direction. Each report needs a matching quotation and an eligible citation.
 3. The creative editor constructs a storyboard with interactive sequences, comparisons or checkpoints. The critic can approve it, return it for revision, or withhold delivery after rechecking.
 4. Independent protocol and teaching editors vote, then a coordinating editor decides whether to release, revise, salvage or discard. The board can keep a cited fragment for future work. A revision can commission one linked child using the parent’s frozen evidence. Factual objections hold an episode out of distribution.
 5. A reviewed result opens as an interactive episode with a portable HTML export, source notes and captions for X and Instagram. The local media worker renders reviewed live episodes when its binaries are configured.
@@ -74,9 +74,10 @@ Generated-episode video export uses Node 22+, Chromium and an H.264-capable FFmp
 ```sh
 python3 -m pip install --target .studio/tools imageio-ffmpeg==0.8.2
 node scripts/render-run.mjs RUN_ID ./episode.mp4
+node scripts/render-run.mjs RUN_ID ./social-cut.mp4 --social
 ```
 
-For Postmill, connect your owned profiles in your self-hosted Postmill instance and set `POSTMILL_URL` and `POSTMILL_API_KEY` in the running studio’s environment. Use the dashboard to import audience metrics, or use the CLI.
+For the login service, run `python3 -m studio.credentials --postmill` to connect your existing Postmill instance. For a foreground server, connect your owned profiles in Postmill and set `POSTMILL_URL` and `POSTMILL_API_KEY` in the running studio’s environment. Once connected, the coordinator periodically imports bounded audience metrics into its planning context. The dashboard and CLI also support an on-demand import.
 
 ```sh
 python3 -m studio.postmill accounts
@@ -84,7 +85,7 @@ python3 -m studio.postmill analytics --days 14
 python3 -m studio.postmill draft --run RUN_ID --account INTEGRATION_ID --channel instagram --media ./episode.mp4
 ```
 
-For automatic draft routing after a reviewed live persona episode is rendered, create local `.studio/draft-routes.json` with a mapping such as `{"core-watch":{"instagram":"YOUR_INTEGRATION_ID"}}`. For the login service, place this file in its active data folder. Each configured route creates a draft under that specific integration. Only a live campaign selected for release by the editorial board is eligible for a Postmill draft. Public release happens in Postmill. The local ledger deduplicates exports and records uncertain delivery.
+For automatic draft routing after a reviewed live persona episode is rendered, create local `.studio/draft-routes.json` with a mapping such as `{"core-watch":{"instagram":"YOUR_INTEGRATION_ID"}}`. For the login service, place this file in its active data folder. Each configured route creates a draft under that specific integration. Only a live campaign selected for release by the editorial board is eligible for distribution. A plain account string creates drafts. To grant a desk standing permission for an owned X profile, replace its string with `{"account":"YOUR_X_INTEGRATION_ID","action":"publish"}`. The worker rechecks the account grant and editorial hold immediately before submission. For generated video it checks support for the X AI disclosure flag and records Postmill acceptance. Instagram uses a draft for operator release because the inspected adapter does not expose the required AI-media field. The local ledger deduplicates exports and records uncertain delivery.
 
 ## Private defensive review
 

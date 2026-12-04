@@ -177,3 +177,24 @@ def planning_context(db_path, mode, topic):
     return {"reusable_fragments": fragments[:4], "tools": manifest(), "feedback": [{"topic": n["topic"], "note": n["body"][:600], "kind": n["kind"]} for n in ranked[:6]],
             "past_reviews": [{"topic": row["topic"], "feedback": json.loads(row["result"]).get("feedback", [])[:2]} for row in relevant],
             "scouted_tools": [card["repo"] for row in state["discoveries"][:3] for card in row["results"][:2]]}
+
+
+def sync_audience(path, *, automatic=False):
+    from .postmill import analytics, configured
+    if automatic:
+        if not configured():
+            return False
+        with closing(connect(path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS audience_refresh (id INTEGER PRIMARY KEY, attempted_at INTEGER)")
+            row=db.execute("SELECT attempted_at FROM audience_refresh WHERE id=1").fetchone()
+            now=int(time.time())
+            if row and now-row[0]<86400:
+                return False
+            db.execute("INSERT OR REPLACE INTO audience_refresh VALUES(1,?)",(now,))
+    summary=analytics()
+    lines=[f"Postmill from {summary['from']} to {summary['to']}."]
+    for item in summary.get("kpis",[])[:5]:
+        lines.append(f"{item.get('label') or item.get('metric')}: {item.get('total')} (previous {item.get('previousTotal','unknown')}).")
+    add_note(path,"analytics","Audience observations"," ".join(lines)[:590])
+    return True

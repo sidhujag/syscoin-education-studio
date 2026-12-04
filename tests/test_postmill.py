@@ -129,6 +129,106 @@ class PostmillTests(unittest.TestCase):
                         postmill.export_draft({**PACKET, **change}, account="int_x", channel="x", ledger=self.ledger)
                     self.assertFalse(call.called)
 
+    def _publish(self, channel="x", gate=lambda: True, **overrides):
+        path = Path(self.tmp.name) / "publication.mp4"
+        path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 16)
+        options = {
+            "account": "int_" + channel, "channel": channel, "media": path,
+            "ledger": self.ledger, "authorized": True, "before_submit": gate,
+        }
+        return postmill.publish_release(PACKET, **{**options, **overrides})
+
+    def test_authorized_x_release_sets_verified_ai_label_and_is_idempotent(self):
+        with patch("studio.postmill._request", side_effect=[
+            [{"id": "int_x", "identifier": "x"}],
+            {"output": {"settings": {"properties": {"made_with_ai": {"type": "boolean"}}}}},
+            {"id": "media-1", "path": "/uploads/episode.mp4"},
+            [{"postId": "postmill-1"}],
+        ]) as request:
+            receipt = self._publish()
+            cached = self._publish()
+        self.assertEqual(receipt["status"], "submitted")
+        self.assertEqual(receipt["ids"], ["postmill-1"])
+        self.assertTrue(cached["reused"])
+        self.assertEqual(request.call_count, 4)
+        self.assertTrue(request.call_args_list[1].args[0].endswith("/integration-settings/int_x"))
+        self.assertTrue(request.call_args.kwargs["idempotency_key"].startswith("studio-release-"))
+        body = json.loads(request.call_args.kwargs["data"])
+        self.assertEqual(body["type"], "now")
+        self.assertEqual(body["posts"][0]["type"], "now")
+        self.assertEqual(body["posts"][0]["settings"], {"who_can_reply_post": "everyone", "made_with_ai": True})
+
+    def test_release_requires_explicit_grant_and_surviving_recheck(self):
+        with patch("studio.postmill._request") as request:
+            with self.assertRaisesRegex(postmill.PostmillError, "explicit account grant"):
+                self._publish(authorized=False)
+            with self.assertRaisesRegex(postmill.PostmillError, "grant or release decision changed"):
+                self._publish(gate=lambda: False)
+            request.assert_not_called()
+
+    def test_revoked_after_render_upload_does_not_submit_post(self):
+        checks = iter([True, True, False])
+        with patch("studio.postmill._request", side_effect=[
+            [{"id": "int_x", "identifier": "x"}],
+            {"output": {"settings": {"properties": {"made_with_ai": {"type": "boolean"}}}}},
+            {"id": "media-1", "path": "/uploads/episode.mp4"},
+        ]) as request:
+            with self.assertRaisesRegex(postmill.PostmillError, "grant or release decision changed"):
+                self._publish(gate=lambda: next(checks))
+        self.assertEqual(request.call_count, 3)
+        self.assertTrue(request.call_args.args[0].endswith("/upload"))
+
+    def test_instagram_release_falls_back_to_one_draft(self):
+        with patch("studio.postmill._request", side_effect=[
+            [{"id": "int_instagram", "identifier": "instagram-standalone"}],
+            {"id": "media-1", "path": "/uploads/episode.mp4"},
+            [{"postId": "draft-ig"}],
+        ]) as request:
+            receipt = self._publish("instagram")
+        self.assertEqual(receipt["status"], "draft")
+        self.assertIn("manual labeling", receipt["detail"])
+        body = json.loads(request.call_args.kwargs["data"])
+        self.assertEqual(body["type"], "draft")
+        self.assertEqual(body["posts"][0]["type"], "draft")
+        self.assertNotIn("settings", body["posts"][0])
+
+    def test_x_without_declared_disclosure_falls_back_to_draft(self):
+        with patch("studio.postmill._request", side_effect=[
+            [{"id": "int_x", "identifier": "x"}],
+            {"output": {"settings": {"properties": {}}}},
+            {"id": "media-1", "path": "/uploads/episode.mp4"},
+            [{"postId": "draft-older-x"}],
+        ]) as request:
+            receipt = self._publish()
+        self.assertEqual(receipt["status"], "draft")
+        self.assertIn("did not advertise", receipt["detail"])
+        body = json.loads(request.call_args.kwargs["data"])
+        self.assertEqual(body["type"], "draft")
+
+    def test_existing_draft_is_not_duplicated_by_grant_upgrade(self):
+        with patch("studio.postmill._request", side_effect=[
+            [{"id": "int_x", "identifier": "x"}], [{"postId": "existing-draft"}],
+        ]) as request:
+            postmill.export_draft(PACKET, account="int_x", channel="x", ledger=self.ledger)
+            receipt = self._publish()
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(receipt["status"], "draft")
+        self.assertTrue(receipt["reused"])
+
+    def test_unknown_now_outcome_prevents_draft_or_release_retry(self):
+        with patch("studio.postmill._request", side_effect=[
+            [{"id": "int_x", "identifier": "x"}],
+            {"output": {"settings": {"properties": {"made_with_ai": {"type": "boolean"}}}}},
+            {"id": "media-1", "path": "/uploads/episode.mp4"}, postmill.PostmillError("Timeout"),
+        ]) as request:
+            with self.assertRaisesRegex(postmill.PostmillError, "Timeout"):
+                self._publish()
+            with self.assertRaisesRegex(postmill.PostmillError, "outcome is unknown"):
+                postmill.export_draft(PACKET, account="int_x", channel="x", ledger=self.ledger)
+            with self.assertRaisesRegex(postmill.PostmillError, "outcome is unknown"):
+                self._publish()
+        self.assertEqual(request.call_count, 4)
+
     def test_studio_packet_fetch_has_no_postmill_token(self):
         with patch("studio.postmill._request", return_value=PACKET) as call:
             self.assertEqual(postmill.packet_from_run("episode-1", "http://127.0.0.1:8765"), PACKET)

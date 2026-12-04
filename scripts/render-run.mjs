@@ -9,8 +9,6 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
-const WIDTH = 1080;
-const HEIGHT = 1920;
 const FPS = 24;
 const CHROME = process.env.CHROME_PATH || (
   process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "chromium"
@@ -19,7 +17,7 @@ const binaryDir = fileURLToPath(new URL("../.studio/tools/imageio_ffmpeg/binarie
 const localEncoder = (await fs.readdir(binaryDir).catch(() => [])).find(name => name.startsWith("ffmpeg-"));
 const FFMPEG = process.env.FFMPEG_PATH || (localEncoder && path.join(binaryDir, localEncoder)) || "ffmpeg";
 
-function episodeURL(runID) {
+function episodeURL(runID, social) {
   if (!/^[0-9a-f]{32}$/.test(runID)) throw new Error("Provide a completed Studio run ID.");
   const origin = new URL(process.env.STUDIO_URL || "http://127.0.0.1:8765");
   if (
@@ -29,7 +27,7 @@ function episodeURL(runID) {
   ) {
     throw new Error("Set STUDIO_URL to the Studio loopback origin.");
   }
-  return new URL("/runs/" + runID + "/episode/?render=vertical", origin).href;
+  return new URL("/runs/" + runID + "/episode/?render=" + (social ? "social" : "vertical"), origin).href;
 }
 
 function chromeClient(profile) {
@@ -151,8 +149,10 @@ function encoderClient(target) {
   };
 }
 
-async function render(runID, filename, previewSeconds) {
-  const url = episodeURL(runID);
+async function render(runID, filename, previewSeconds, social) {
+  const url = episodeURL(runID, social);
+  const width = social ? 720 : 1080;
+  const height = social ? 1280 : 1920;
   if (!/\.mp4$/i.test(filename)) throw new Error("Use an output path ending in .mp4.");
   const output = path.resolve(filename);
   try {
@@ -177,7 +177,7 @@ async function render(runID, filename, previewSeconds) {
       return result.result.value;
     }
     await tab("Page.enable");
-    await tab("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+    await tab("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     const navigation = await tab("Page.navigate", { url });
     if (navigation.errorText) throw new Error("Open Studio on loopback before rendering.");
     let duration;
@@ -190,6 +190,7 @@ async function render(runID, filename, previewSeconds) {
     }
     await evaluate("document.fonts.ready.then(() => true)");
     encoder = encoderClient(intermediate);
+    if (social && duration > 90) throw new Error("The social edition exceeds its 90-second ceiling.");
     const frames = Math.ceil(Math.min(duration, previewSeconds) * FPS);
     for (let frame = 0; frame < frames; frame += 1) {
       await evaluate("window.readerSeek(" + (frame / FPS) + ")");
@@ -201,7 +202,7 @@ async function render(runID, filename, previewSeconds) {
     await encoder.finish();
     // A hard link publishes the completed video atomically without replacing an existing output.
     await fs.link(intermediate, output);
-    console.log("Wrote " + output + " (" + (frames / FPS).toFixed(2) + "s, " + WIDTH + "×" + HEIGHT + ", " + FPS + " fps" + (previewSeconds < duration ? ", preview" : "") + ").");
+    console.log("Wrote " + output + " (" + (frames / FPS).toFixed(2) + "s, " + width + "×" + height + ", " + FPS + " fps" + (previewSeconds < duration ? ", preview" : "") + ").");
   } finally {
     await encoder?.close();
     await browser?.close();
@@ -212,20 +213,20 @@ async function render(runID, filename, previewSeconds) {
 
 try {
   const { values, positionals } = parseArgs({
-    options: { help: { type: "boolean", short: "h" }, seconds: { type: "string" } },
+    options: { social: { type: "boolean", default: false }, help: { type: "boolean", short: "h" }, seconds: { type: "string" } },
     allowPositionals: true,
   });
   const [runID, filename] = positionals;
   if (positionals.length > 2) throw new Error("Provide one run ID and optional output filename.");
   if (values.help || !runID) {
-    console.log("Usage: node scripts/render-run.mjs RUN_ID [output.mp4] [--seconds N]");
-    console.log("Set --seconds to render a preview. Optional environment: STUDIO_URL, CHROME_PATH, FFMPEG_PATH.");
+    console.log("Usage: node scripts/render-run.mjs RUN_ID [output.mp4] [--social] [--seconds N]");
+    console.log("Use --social for the short 720×1280 edition or --seconds for a preview. Optional environment: STUDIO_URL, CHROME_PATH, FFMPEG_PATH.");
   } else {
     const previewSeconds = values.seconds === undefined ? Infinity : Number(values.seconds);
     if (values.seconds !== undefined && (!Number.isFinite(previewSeconds) || previewSeconds <= 0)) {
       throw new Error("Set --seconds to a positive number.");
     }
-    await render(runID, filename ?? (runID + ".mp4"), previewSeconds);
+    await render(runID, filename ?? (runID + (values.social ? "-social.mp4" : ".mp4")), previewSeconds, values.social);
   }
 } catch (error) {
   console.error(error.message);

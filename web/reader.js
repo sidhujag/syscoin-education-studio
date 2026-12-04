@@ -186,8 +186,80 @@
     }
     if(chunk)lines.push(chunk);return lines;
   }
+  // Choose a complete example from the released text. No new factual or deployment claims are generated.
+  function socialBeats() {
+    const words=t=>new Set(String(t||"").toLowerCase().match(/[a-z0-9]{3,}/g)||[]);
+    const title=packet.result.title||packet.topic||"Syscoin field study";
+    const topicWords=words(title);
+    function concise(text,limit=240) {
+      text=String(text||"").trim();
+      if(text.length<=limit)return text;
+      const sentences=typeof Intl.Segmenter==="function"?
+        Array.from(new Intl.Segmenter("en",{granularity:"sentence"}).segment(text),s=>s.segment.trim()):
+        text.match(/[^.!?]+[.!?]+(?:\s|$)/g)||[];
+      const selfContained=s=>s.length>=18&&s.length<=limit&&!/^(?:they|it|this|these|that|however|therefore|also|instead|see|source status)\b/i.test(s);
+      return sentences.find(selfContained)||"";
+    }
+    const candidates=slides.map((slide,chapter)=>{
+      const inter=slide.interaction||{};
+      const states=(Array.isArray(inter.states)?inter.states:[]).filter(v=>typeof v?.label==="string"&&typeof v?.detail==="string");
+      const sources=(slide.source_ids||[]).map(id=>references.get(id)).filter(Boolean);
+      const share=[...words(slide.headline+" "+slide.explanation)].filter(w=>topicWords.has(w)).length;
+      return {slide,chapter,states,sources,kind:inter.kind,rank:share*4+Math.min(states.length,3)+(sources.length?8:0)};
+    });
+    candidates.sort((a,b)=>b.rank-a.rank||a.chapter-b.chapter);
+    const lead=candidates[0],alt=candidates.find(c=>c.chapter!==lead.chapter&&c.sources.length);
+    const beats=[],seen=new Set();
+    function beat(head,body,chapter,state,states,kind,sources,seconds) {
+      if(!body||seen.has(body))return false;
+      seen.add(body);
+      beats.push({head,body,chapter,state,states,kind,sources,seconds});
+      return true;
+    }
+    const question=String(lead.slide.interaction?.prompt||"").trim();
+    const hook=question&&question.length<=145&&question.endsWith("?")?question:"Follow one claim from its mechanism to its evidence.";
+    beat(title,hook,-1,-1,[],"Field question",lead.sources,6);
+    const context=concise(lead.slide.explanation);
+    if(context)beat(lead.slide.headline,context,lead.chapter,-1,lead.states,"The mechanism",lead.sources,11);
+    const picks=[0,lead.states.length-1];
+    if(lead.states.length>2)picks.splice(1,0,1);
+    for(const i of new Set(picks)){
+      const state=lead.states[i];
+      if(!state)continue;
+      const detail=concise(state.detail,260);
+      beat(state.label,detail,lead.chapter,i,lead.states,
+        lead.kind==="compare"?"Compare the cases":lead.kind==="checkpoint"?"Check the evidence":"Trace the mechanism",lead.sources,9);
+    }
+    // A qualifying clause travels with the example. Prefer a named boundary from the lead chapter.
+    const limits=/\b(?:only|depends|requires?|check|verify|proposed|proposal|testnet|unless|cannot|separately|assumes?)\b/i;
+    const localBound=lead.states.map((st,i)=>({text:concise(st.detail,250),i})).find(v=>v.text&&limits.test(v.text)&&!seen.has(v.text));
+    const caveats=(Array.isArray(packet.result.caveats)?packet.result.caveats:[]).map(c=>concise(c,220))
+      .filter(c=>c&&limits.test(c)&&!/offline example|source-status reminders|local reference pack|failed research assignments/i.test(c));
+    if(localBound){
+      beat(lead.states[localBound.i].label,localBound.text,lead.chapter,localBound.i,lead.states,"What to verify",lead.sources,8);
+    }else if(caveats[0]){
+      beat("Where the claim holds",caveats[0],lead.chapter,-1,[],"Scope",lead.sources,8);
+    }else if(alt&&beats.length<5){
+      const extra=concise(alt.slide.explanation,230);
+      beat(alt.slide.headline,extra,alt.chapter,-1,alt.states,"Related evidence",alt.sources,9);
+    }
+    if(beats.length<3){
+      // Legacy text-only packet with unusually long sentences: use its actual source identity and reading guidance.
+      const named=lead.sources[0];
+      if(named)beat(named.title,"Read the cited reference alongside the episode’s explanation and compare their scope.",lead.chapter,-1,[],"Source to inspect",lead.sources,9);
+      const other=candidates.find(c=>c.chapter!==lead.chapter);
+      if(other)beat(other.slide.headline,"The full study walks through the evidence behind this chapter.",other.chapter,-1,[], "In the full episode",other.sources,7);
+    }
+    beat("Read the full study",title+(/[.!?]$/.test(title)?" ":". ")+"Open the interactive episode to check the source links and caveats.",-1,-1,[],"Continue reading",lead.sources,7);
+    const seconds=beats.reduce((sum,b)=>sum+b.seconds,0);
+    const scale=Math.max(43,Math.min(68,seconds))/seconds;
+    let elapsed=0;
+    return beats.map(b=>{const start=elapsed;elapsed+=b.seconds*scale;return {...b,start,end:elapsed};});
+  }
   function prepareFilm() {
-    const frames=[];
+    const edition=new URLSearchParams(location.search).get("render");
+    const social=edition==="social";
+    let frames=[];
     function add(head,body,chapter,state,states,kind,sources){
       const segments=chunks(body);
       for(const segment of segments.length?segments:[""]){
@@ -196,6 +268,7 @@
         frames.push({head,body:segment,chapter,state,states,kind,sources,start,end:start+duration});
       }
     }
+    if(social){frames=socialBeats();}else{
     add(packet.result.title||packet.topic||"Field study",packet.result.audience||"", -1,-1,[],"Opening",[]);
     slides.forEach((slide,index)=>{
       const refs=(slide.source_ids||[]).map(id=>references.get(id)).filter(Boolean);
@@ -207,11 +280,12 @@
       states.forEach((v,i)=>add(v.label,v.detail,index,i,states,types[inter.kind][0],refs));
     });
     (Array.isArray(packet.result.caveats)?packet.result.caveats:[]).forEach(c=>{if(typeof c==="string")add("Scope of this study",c,slides.length,-1,[],"Study notes",[]);});
+    }
     const duration=Math.ceil(frames[frames.length-1].end);
     let stage, head,sub,kind,caption,traces,foot,counter,progress,last=-1;
     function makeStage(){
       document.body.classList.add("film");
-      stage=node("section",null,"film-stage");stage.id="film-stage";
+      stage=node("section",null,"film-stage");stage.id="film-stage";if(social)stage.classList.add("social-cut");
       const bar=node("div",null,"film-top");bar.append(node("strong","Proof Studies"),node("span","Syscoin education"));
       const body=node("div",null,"film-body");kind=node("p",null,"film-code");head=node("h1",null,"film-title");
       sub=node("p",null,"film-text");traces=node("ol",null,"film-trace");progress=node("div",null,"film-line");body.append(kind,head,sub,traces,progress);
@@ -233,12 +307,12 @@
         // A compact source-status label fits small screens; full per-claim references remain in the reader.
         const statuses=[...new Set(f.sources.map(source=>source.status).filter(Boolean))];
         caption.textContent=statuses.length?statuses.join(" · "):(packet.mode==="demo"?"Local demo":"Reviewed episode");
-        counter.textContent=f.chapter>=0&&f.chapter<slides.length?"Chapter "+(f.chapter+1)+" / "+slides.length:f.kind;
+        counter.textContent=social?"Field study · "+(i+1)+" / "+frames.length:f.chapter>=0&&f.chapter<slides.length?"Chapter "+(f.chapter+1)+" / "+slides.length:f.kind;
       }
       progress.style.background="linear-gradient(90deg, #347258 "+(100*t/duration)+"%, #bfcbaf "+(100*t/duration)+"%)";
       return {seconds:t,chapter:f.chapter,state:f.state};
     };
-    if(new URLSearchParams(location.search).get("render")==="vertical")window.readerSeek(0);
+    if(edition==="vertical"||social)window.readerSeek(0);
   }
   async function init() {
     if(offline){

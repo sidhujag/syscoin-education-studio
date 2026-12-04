@@ -250,3 +250,8 @@ legend { padding: 0; }
 @media (max-width: 760px) {
   .editorial-reviews, .editorial-fragments { grid-template-columns: 1fr; }
 }
+
+#steer-form {border-top:1px solid #34434a;padding-top:12px;margin-top:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#steer-form[hidden] {display:none}
+#steer-form input {flex:1 1 210px;min-width:0;padding:8px;color:#edf5f3;background:#111b20;border:1px solid #49595f;border-radius:3px}
+#steer-form label {font-size:.92rem}

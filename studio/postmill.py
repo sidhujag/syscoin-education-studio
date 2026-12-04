@@ -1,4 +1,4 @@
-"""Optional bridge to the Postmill public v1 API. Only reads and draft creation."""
+"""Optional Postmill analytics, draft export, and explicitly authorized release delivery."""
 
 import argparse
 import hashlib
@@ -195,7 +195,7 @@ def _list_connections(base, key):
         raise PostmillError("Postmill returned an unexpected integration list.")
     return [{
         "id": item["id"], "name": _string(item.get("name")),
-        "platform": _string(item.get("identifier"), 80),
+        "platform": _string(item.get("identifier"), 80), "disabled": item.get("disabled") is True,
     } for item in result if isinstance(item, dict) and _valid_id(item.get("id"))]
 
 
@@ -292,7 +292,7 @@ def _reserve(ledger, draft_key):
         ).fetchone()
         if row and row[0]:
             return {**json.loads(row[0]), "reused": True}
-        raise PostmillError("A prior draft request is pending or its outcome is unknown. Check Postmill for the draft.")
+        raise PostmillError("A prior draft request or release submission is pending or its outcome is unknown. Check Postmill before retrying.")
 
 
 def _release(ledger, draft_key):
@@ -323,13 +323,37 @@ def _response_ids(result):
     return sorted(seen)
 
 
-def export_draft(packet, *, account, channel, media=None, ledger=DEFAULT_LEDGER):
-    """Create one draft using explicit Postmill integration ID and caption lane."""
+def _x_disclosure_supported(base, key, account):
+    try:
+        response = _request(base + "/public/v1/integration-settings/" + quote(account), key=key)
+    except PostmillError as error:
+        if error.status == 404:
+            return False
+        raise
+    output = response.get("output") if isinstance(response, dict) else None
+    settings = output.get("settings") if isinstance(output, dict) else None
+    properties = settings.get("properties") if isinstance(settings, dict) else None
+    property_schema = properties.get("made_with_ai") if isinstance(properties, dict) else None
+    return isinstance(property_schema, dict) and property_schema.get("type") == "boolean"
+
+
+def _still_authorized(check):
+    if check is not None and (not callable(check) or check() is not True):
+        raise PostmillError("The publication grant or release decision changed. Nothing was submitted.")
+
+
+def _send_episode(packet, *, account, channel, media, ledger, publish, before_submit=None):
     if channel not in PROVIDERS:
         raise PostmillError("Choose x or instagram as the caption lane.")
     account = _id(account, "Postmill account ID")
     run_id, caption = _episode(packet, channel)
+    if publish:
+        if not media:
+            raise PostmillError("Release delivery requires a rendered MP4.")
+        _still_authorized(before_submit)
     base, key = _credentials()
+    # Share the draft key with release submissions. Existing draft receipts never
+    # lead to a second outgoing post if the owner changes the route afterward.
     draft_key = hashlib.sha256(json.dumps([base, run_id, account, channel]).encode()).hexdigest()
     cached = _reserve(ledger, draft_key)
     if cached:
@@ -339,39 +363,82 @@ def export_draft(packet, *, account, channel, media=None, ledger=DEFAULT_LEDGER)
         connection = next((entry for entry in _list_connections(base, key) if entry["id"] == account), None)
         if not connection or connection["platform"].lower() not in PROVIDERS[channel]:
             raise PostmillError("The selected Postmill integration does not match the caption lane.")
+        note = ""
+        publish_now = False
+        if publish:
+            if channel == "instagram":
+                note = "Postmill's verified Instagram adapter omits Meta's generated-content disclosure. Created a draft for manual labeling."
+            elif connection["disabled"]:
+                note = "The X integration is disabled or disconnected. Created a draft."
+            elif not _x_disclosure_supported(base, key, account):
+                note = "Postmill did not advertise X's AI disclosure field. Created a draft for manual labeling."
+            else:
+                publish_now = True
+            _still_authorized(before_submit)
         attachments = [_upload(base, key, _read_video(media), draft_key)] if media else []
+        operation = "now" if publish_now else "draft"
+        post = {
+            "type": operation,
+            "integration": {"id": account},
+            "value": [{"content": caption, "image": attachments}],
+        }
+        if publish_now:
+            post["settings"] = {"who_can_reply_post": "everyone", "made_with_ai": True}
         body = {
-            "type": "draft",
+            "type": operation,
             "shortLink": False,
             "date": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "tags": [],
-            "posts": [{
-                "type": "draft",
-                "integration": {"id": account},
-                "value": [{"content": caption, "image": attachments}],
-            }],
+            "posts": [post],
         }
+        if publish:
+            _still_authorized(before_submit)
         dispatched = True
         response = _request(
             base + "/public/v1/posts", method="POST", key=key,
             data=json.dumps(body).encode(), media_type="application/json",
-            idempotency_key="studio-draft-" + draft_key,
+            idempotency_key=("studio-release-" if publish_now else "studio-draft-") + draft_key,
         )
     except PostmillError as error:
         if not dispatched or error.status in REJECTED_BEFORE_CREATE:
             _release(ledger, draft_key)
         raise
+    except Exception:
+        if not dispatched:
+            _release(ledger, draft_key)
+        raise
     receipt = {
-        "status": "draft", "run_id": run_id, "channel": channel, "account_id": account,
-        "ids": _response_ids(response), "media_attached": bool(attachments), "reused": False,
+        "status": "submitted" if publish_now else "draft", "run_id": run_id,
+        "channel": channel, "account_id": account, "ids": _response_ids(response),
+        "media_attached": bool(attachments), "reused": False,
     }
+    if note:
+        receipt["detail"] = note
     if not receipt["ids"]:
-        raise PostmillError("Postmill returned no draft ID. Check Postmill before another export.")
+        raise PostmillError("Postmill returned no post ID. Check Postmill before retrying.")
     _finalize(ledger, draft_key, receipt)
     return receipt
 
 
+def export_draft(packet, *, account, channel, media=None, ledger=DEFAULT_LEDGER):
+    """Create one draft using an explicit Postmill integration ID and caption lane."""
+    return _send_episode(packet, account=account, channel=channel, media=media, ledger=ledger, publish=False)
+
+
+def publish_release(packet, *, account, channel, media=None, ledger=DEFAULT_LEDGER,
+                    authorized=False, before_submit=None):
+    """Submit a released X video after explicit grant; fall back to a draft without label support."""
+    if authorized is not True or not callable(before_submit):
+        raise PostmillError("Automatic release delivery requires an explicit account grant and revalidation.")
+    return _send_episode(
+        packet, account=account, channel=channel, media=media, ledger=ledger,
+        publish=True, before_submit=before_submit,
+    )
+
+
 def main(argv=None):
+    from .credentials import default_data, load_postmill
+    load_postmill(default_data())
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     overview = sub.add_parser("analytics", help="Read a bounded analytics summary")

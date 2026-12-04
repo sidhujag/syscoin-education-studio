@@ -14,7 +14,7 @@ import re
 import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
-from . import capabilities, learning, personas, credentials, media, editorial, triage, owner
+from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections
 from .swarm import Swarm
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,12 +27,14 @@ class Studio:
         self.data = data
         self._pool_file()
         credentials.load_key(data)
+        credentials.load_postmill(data)
         self.swarm = Swarm(data / "studio.sqlite", ROOT / "sources")
         self.workers = min(workers, self.swarm.worker_cap)
         capabilities.init(self.swarm.db_path)
         personas.init(self.swarm.db_path)
         media.init(self.swarm.db_path)
         editorial.init(self.swarm.db_path)
+        interjections.init(self.swarm.db_path)
         triage.init(self.swarm.db_path)
         self.owner_token = owner.token(data)
         self.stop = threading.Event()
@@ -96,7 +98,9 @@ class Studio:
             try:
                 self._pool_file()
                 credentials.load_key(self.data)
+                credentials.load_postmill(self.data)
                 personas.check_due(self.swarm)
+                capabilities.sync_audience(self.swarm.db_path,automatic=True)
                 if learning.launch_followup(self.swarm):
                     self.wake.set()
             except Exception:
@@ -188,6 +192,7 @@ class Handler(BaseHTTPRequestHandler):
                 board.update(editorial.records(self.app.swarm.db_path,picked))
             for run in state["runs"]:
                 run["editorial"] = board.get(run["id"])
+                run["directions"] = interjections.for_run(self.app.swarm.db_path,run["id"])
                 run["media"] = rendered.get(run["id"])
             state["config"] = {"openai_available": state["openai_configured"], "models": state["models"],
                                "pool":keypool.status(), "workers": self.app.workers, "max_assignments": state["max_research_tasks"]}
@@ -252,6 +257,9 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/private/review":
                     return self.json(200,triage.review(self.app.swarm,data["id"]))
                 return self.json(404,{"error":"Unknown private route."})
+            if path == "/api/runs/steer":
+                interjections.add(db_path,data["id"],data["body"])
+                return self.json(201,{"saved": True})
             if path == "/api/runs":
                 ident = self.app.swarm.create_run(data["topic"], data["count"], data["mode"])
                 self.app.wake.set()
@@ -277,15 +285,11 @@ class Handler(BaseHTTPRequestHandler):
                 learning.configure(db_path, data["enabled"], data["hours"], data["mode"])
                 return self.json(200, {"saved": True})
             if path == "/api/postmill/sync":
-                from .postmill import analytics, PostmillError
+                from .postmill import PostmillError
                 try:
-                    summary = analytics()
+                    capabilities.sync_audience(db_path)
                 except PostmillError as exc:
                     return self.json(502, {"error": str(exc)[:200]})
-                lines = [f"Postmill from {summary['from']} to {summary['to']}."]
-                for item in summary.get("kpis", [])[:5]:
-                    lines.append(f"{item.get('label') or item.get('metric')}: {item.get('total')} (previous {item.get('previousTotal', 'unknown')}).")
-                capabilities.add_note(db_path,"analytics","Audience observations"," ".join(lines)[:590])
                 return self.json(200, {"saved": True})
             self.json(404, {"error": "Unknown route."})
         except (KeyError, ValueError, TypeError, RuntimeError) as exc:

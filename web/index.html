@@ -103,6 +103,10 @@
           <span class="state-tag" id="run-state" hidden></span>
         </div>
         <div id="run-meta" class="run-meta" hidden></div>
+        <form id="steer-form" hidden><label for="steer-body">Interject in this run</label>
+          <input id="steer-body" minlength="3" maxlength="700" required placeholder="Ask the researchers to check a specific claim">
+          <button class="quiet-button" type="submit">Send direction</button><small id="steer-status" role="status"></small>
+        </form><div id="directions"></div>
         <div id="task-list" class="task-list"><p class="empty">Start a run to see its assignments.</p></div>
       </section>
     </div>

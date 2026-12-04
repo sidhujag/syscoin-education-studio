@@ -3,8 +3,8 @@
   const $=id=>document.getElementById(id);
   const drafts=new Map(), status=new Map(), pending=new Set(), checkModes=new Map();
   let state={personas:[],openai_available:false}, selected="", revision=0, poll=0;
-  let renderedEditor="", timelineSignature="", notesSignature="", rosterSignature="", memorySignature="";
-  const labels={idle:"Stayed idle",research:"Started research",field_note:"Field note",error:"Decision error"};
+  let renderedEditor="", timelineSignature="", notesSignature="", inboxSignature="", rosterSignature="", memorySignature="";
+  const labels={idle:"Stayed idle",research:"Started research",field_note:"Field note",consult:"Consulted a desk",error:"Decision error"};
   const elem=(tag,text,cls)=>{const e=document.createElement(tag);if(typeof text==="string")e.textContent=text;if(cls)e.className=cls;return e;};
   function when(value){
     if(value===undefined||value===null||value==="")return "";
@@ -51,6 +51,7 @@
       if(record.subject)entry.append(elem("h3",record.subject));
       if(record.reason)entry.append(elem("p",record.reason));
       if(record.note)entry.append(elem("p",record.note,"note"));
+      if(record.syscoin_value)entry.append(elem("p","Reader benefit · "+record.syscoin_value,"memory-meta"));
       if(/^[a-f0-9]{32}$/.test(record.run_id || "")){
         const link=elem("a","Follow research run ↗");link.href="/?run="+record.run_id+"#runs";entry.append(link);
       }
@@ -63,6 +64,53 @@
     const entries=chronological(items);
     if(!entries.length){box.append(elem("p","Observations you add will appear here.","empty"));return;}
     entries.forEach(note=>{const e=elem("article",null,"entry");const scope=note.mode==="openai"?"OpenAI":note.mode==="demo"?"Local demo":"";e.append(elem("time",[scope,when(note.created_at)].filter(Boolean).join(" · "),"time"),elem("p",note.body,"note"));box.append(e);});
+  }
+  function inbox(profile){
+    const messages=chronological(profile.messages);
+    const names=new Map(state.personas.map(desk=>[desk.id,desk.name || desk.id]));
+    const signature=JSON.stringify([profile.id,messages,[...names]]);
+    if(signature===inboxSignature)return;
+    inboxSignature=signature;
+    let section=$("peer-inbox");
+    if(!section){
+      section=elem("section",null,"memory");
+      section.id="peer-inbox";
+      section.setAttribute("aria-labelledby","peer-heading");
+      const title=elem("h2","Desk inbox");
+      title.id="peer-heading";
+      const body=elem("div");
+      body.id="peer-messages";
+      section.append(title,body);
+      $("memory-heading").closest("section").before(section);
+    }
+    const box=$("peer-messages");
+    box.replaceChildren();
+    if(!messages.length){
+      box.append(elem("p","Consultations with other editors will appear here.","empty"));
+      return;
+    }
+    for(const message of messages){
+      const article=elem("article",null,"entry");
+      const head=elem("div",null,"row");
+      const direction=message.from===profile.id?"Sent to ":"From ";
+      const counterparty=message.from===profile.id?message.to:message.from;
+      const scope=message.mode==="openai"?"OpenAI":"Local demo";
+      head.append(elem("span",direction+(names.get(counterparty) || counterparty),"action"),
+                  elem("time",[scope,when(message.created_at)].filter(Boolean).join(" · "),"time"));
+      article.append(head,elem("h3",message.subject));
+      if(message.reason)article.append(elem("p",message.reason));
+      if(message.response)article.append(elem("p",message.response,"note"));
+      for(const ref of Array.isArray(message.sources)?message.sources:[]){
+        const link=evidence(ref);if(link)article.append(link);
+      }
+      if(/^[a-f0-9]{32}$/.test(message.run_id || "")){
+        const link=elem("a","Follow research run ↗");link.href="/?run="+message.run_id+"#runs";article.append(link);
+      }
+      const status=message.status?message.status.charAt(0).toUpperCase()+message.status.slice(1):"Recorded";
+      const label=message.syscoin_value?status+" · Reader benefit: "+message.syscoin_value:status;
+      article.append(elem("p",label,"memory-meta"));
+      box.append(article);
+    }
   }
   function memories(){
     const p=current();if(!p)return;
@@ -131,7 +179,7 @@
     const d=JSON.stringify(p.decisions || []),n=JSON.stringify(p.notes || []);
     if(switched||timelineSignature!==d){timelineSignature=d;decisions(p.decisions);}
     if(switched||notesSignature!==n){notesSignature=n;notebook(p.notes);}
-    memories();showMessages();
+    inbox(p);memories();showMessages();
   }
   async function load(reset=false){
     const attempt=++revision;

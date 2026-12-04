@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import time
 
@@ -41,6 +42,24 @@ def _finish(path, ident, status, detail):
         db.execute("UPDATE media_jobs SET status=?,detail=?,updated_at=? WHERE run_id=?", (status,detail[:550],int(time.time()),ident))
 
 
+def _routes(file, persona):
+    if not file.exists():
+        return {}
+    with open(file, opener=lambda name, flags:os.open(name,flags | getattr(os,"O_NOFOLLOW",0))) as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_size > 32_000:
+            raise ValueError("Distribution routes require an owner-controlled local file.")
+        return json.load(stream).get(persona,{})
+
+
+def _destination(route):
+    if isinstance(route,str):
+        return route,"draft"
+    if isinstance(route,dict) and isinstance(route.get("account"),str) and route.get("action") in ("draft","publish"):
+        return route["account"],route["action"]
+    raise ValueError("Invalid distribution account or action.")
+
+
 def process_one(app, port):
     tools = binaries()
     path = app.swarm.db_path
@@ -65,26 +84,39 @@ def process_one(app, port):
     folder=app.data/"renders"; folder.mkdir(parents=True,exist_ok=True)
     video=folder/(ident+".mp4")
     try:
-        if not video.exists():
-            # The renderer writes a temporary file and links it into place only after FFmpeg succeeds.
-            runtime_env = {k:v for k,v in os.environ.items() if k in {"PATH","HOME","TMPDIR","TEMP","LANG","LC_ALL","TZ","XDG_RUNTIME_DIR","XDG_CONFIG_HOME"}}
-            subprocess.run([node,str(ROOT/"scripts/render-run.mjs"),ident,str(video)],
-                           env={**runtime_env,"STUDIO_URL":f"http://127.0.0.1:{port}",
-                                "CHROME_PATH":chrome,"FFMPEG_PATH":ffmpeg},
-                           cwd=ROOT,timeout=1800,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        message="Rendered local H.264 video."
+        runtime_env = {k:v for k,v in os.environ.items() if k in {"PATH","HOME","TMPDIR","TEMP","LANG","LC_ALL","TZ","XDG_RUNTIME_DIR","XDG_CONFIG_HOME"}}
+        env={**runtime_env,"STUDIO_URL":f"http://127.0.0.1:{port}","CHROME_PATH":chrome,"FFMPEG_PATH":ffmpeg}
+        def render(asset, flags):
+            if not asset.is_file():
+                subprocess.run([node,str(ROOT/"scripts/render-run.mjs"),ident,str(asset),*flags],
+                               env=env,cwd=ROOT,timeout=1800,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        render(video,[])
+        message="Rendered full local H.264 video."
         route_file=app.data/"draft-routes.json"
         if route_file.is_file() and run["persona"] and editorial.can_release(path, ident):
-            from .postmill import export_draft, PostmillError
-            routes=json.loads(route_file.read_text()).get(json.loads(run["persona"])["id"], {})
-            for channel,account in routes.items():
-                if channel not in ("x","instagram") or not isinstance(account,str):
-                    raise ValueError("Invalid persona draft route.")
+            from .postmill import export_draft, publish_release, PostmillError
+            persona=json.loads(run["persona"])["id"]
+            for channel,route in _routes(route_file,persona).items():
+                if channel not in ("x","instagram"):
+                    raise ValueError("Invalid persona distribution route.")
+                account,action=_destination(route)
+                def still_authorized():
+                    return (_routes(route_file,persona).get(channel)==route and
+                            editorial.can_release(path,ident))
+                social_video=folder/(ident+"-social.mp4")
+                render(social_video,["--social"])
+                kwargs={"account":account,"channel":channel,"media":social_video,"ledger":app.data/"postmill-drafts.sqlite3"}
                 try:
-                    export_draft(app.packet(ident),account=account,channel=channel,media=video,ledger=app.data/"postmill-drafts.sqlite3")
-                    message += f" {channel} draft created."
+                    if not still_authorized():
+                        continue
+                    if action=="publish":
+                        receipt=publish_release(app.packet(ident),authorized=True,before_submit=still_authorized,**kwargs)
+                        message += f" {channel}: {receipt['status']}."
+                    else:
+                        export_draft(app.packet(ident),**kwargs)
+                        message += f" {channel} draft created."
                 except PostmillError as exc:
-                    message += f" {channel} draft needs attention: {exc}."
+                    message += f" {channel} needs attention: {exc}."
         _finish(path,ident,"ready",message)
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         _finish(path,ident,"ready" if video.exists() else "failed",f"Local media workflow interrupted: {type(exc).__name__}.")

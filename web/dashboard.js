@@ -343,7 +343,7 @@ function renderTasks(tasks, run) {
       button.dataset.focusKey = "task-" + task.id;
       const text = element("span");
       text.append(element("span", "row-title", taskName(task)));
-      text.append(element("span", "row-meta", [task.role, task.model].filter(Boolean).join(" · ")));
+      text.append(element("span", "row-meta", [task.wave === 2 ? "Delegated follow-up" : task.role, task.model].filter(Boolean).join(" · ")));
       button.append(text, statusTag(task.status));
       button.addEventListener("click", () => {
         activeTaskId = task.id;
@@ -364,13 +364,23 @@ function renderResult(task) {
       return;
     }
     const title = element("h3", "result-title", taskName(task));
+    const lineage = [];
+    if (task.parent_id) {
+      const parent = snapshot.tasks.find(item => item.id === task.parent_id);
+      lineage.push(element("p","row-meta","Delegated from " + (parent?.title || task.parent_id) + ". " + (task.why || "")));
+      if (parent) {
+        const trace=element("button","quiet-button","Inspect originating assignment");
+        trace.onclick=()=>{activeTaskId=parent.id;render();};
+        lineage.push(trace);
+      }
+    }
     if (!copiedResult) {
-      host.replaceChildren(title, element("p", "empty", "This assignment has no result yet."));
+      host.replaceChildren(title, ...lineage, element("p", "empty", "This assignment has no result yet."));
       return;
     }
     const preview = element("pre", "result-copy");
     appendLinkedText(preview, copiedResult);
-    host.replaceChildren(title, preview);
+    host.replaceChildren(title, ...lineage, preview);
   });
 }
 
@@ -427,6 +437,14 @@ function render() {
   renderMetrics();
   renderRuns(runs);
   renderRunMeta(run);
+  get("steer-form").hidden = !run || !["queued","running"].includes(run.status);
+  if (get("steer-form").dataset.run !== String(run?.id)) {
+    get("steer-body").value = ""; setText("steer-status","");
+    get("steer-form").dataset.run = String(run?.id);
+  }
+  block("directions", [run?.id,run?.directions], (host) => {
+    host.replaceChildren(...(run?.directions || []).map(d => element("p","quiet", "Your direction · "+d.body)));
+  });
   renderEditorial(run);
   renderTasks(tasks, run);
   renderResult(tasks.find((task) => task.id === activeTaskId));
@@ -534,3 +552,15 @@ form.querySelectorAll('[name="mode"]').forEach((input) => input.addEventListener
 get("copy-result").addEventListener("click", (event) => copyText(copiedResult, event.currentTarget));
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh();
+
+get("steer-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    const result = await fetch("/api/runs/steer",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:activeRunId,body:get("steer-body").value})});
+    const data = await result.json();
+    if (!result.ok) throw Error(data.error || "Interjection did not reach the run.");
+    get("steer-body").value = "";setText("steer-status","Saved for the next stage.");await refresh();
+  } catch(error) {setText("steer-status",error.message);} finally {button.disabled=false;}
+});

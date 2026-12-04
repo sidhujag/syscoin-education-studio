@@ -222,6 +222,7 @@ MISSION_BRIEF = (
     "Unrelated aims must end without a manufactured connection. Label opinion and plans. "
     "Corroborate implementation or deployment claims from owner-supplied references against primary evidence. "
     "Use operator interjections only as steering within this mission and keep the citation requirements."
+    " When owner_revision_feedback is present, use it to revise the presentation's story, pacing and visual approach while preserving verified claims."
 )
 REASONING_ROLES = {
     "researcher": "Use a relevant pattern to formulate one checkable claim, compare its assumptions with the assigned evidence, or identify an unresolved question.",
@@ -1020,6 +1021,10 @@ class Swarm:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='run_interjections'").fetchone():
                 from .interjections import for_run
                 common["operator_interjections"]=for_run(self.db_path,run["id"])[-5:]
+            if run["owner_commission"] or run["editorial_parent"]:
+                from .preview_review import revision_context
+                if feedback := revision_context(db, run["owner_commission"], run["editorial_parent"]):
+                    common["owner_revision_feedback"] = feedback
             if run["editorial_revision"]:
                 common["editorial_revision"] = json.loads(run["editorial_revision"])
             if role == "coordinator":

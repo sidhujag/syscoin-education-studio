@@ -38,6 +38,25 @@ STANDUP = re.compile(r"(?:(?:please\s+)?(?:give|show)\s+me\s+(?:a|the)\s+)?"
 LAST = re.compile(r"\b(?:last|latest|previous)\s+(?:owner\s+)?(?:assignment|commission)\b", re.I)
 FOLLOW = re.compile(r"(?:it|that|(?:the )?(?:same|last|previous) (?:topic|assignment|commission))[.!?]*\Z", re.I)
 FOLLOW_REFERENCE = re.compile(r"\b(?:it|its|that|those|their|the blocker|the issue|the failure|the last run)\b", re.I)
+STATUS_FOLLOWUP = re.compile(r"\b(?:stall\w*|block\w*|fail\w*|status|ready|finish\w*|progress|running|working|release[ds]?|"
+                            r"render\w*|happened|stopped|wait\w*)\b",re.I)
+RUN_DETAIL_REQUEST = re.compile(r"\b(?:model(?:s| tiers?| assignments?)?|all tasks|task (?:states|breakdown|details)|"
+                                r"full (?:editorial |review |task )?detail\w*|(?:full|editorial) review|reviewers?|objections)\b",re.I)
+X_REFERENCE = re.compile(r"https://(?:www\.)?(?:x|twitter)\.com/[A-Za-z0-9_]{1,15}/status/[0-9]{8,22}(?![\w-])", re.I)
+CREATIVE_CONTEXT = re.compile(r"\b(?:slide\s*show|slide\s*deck|presentation|video|creative draft|preview|Twitter|X (?:link|post|video))\b",re.I)
+EXTERNAL_CONTEXT = re.compile(r"\b(?:Twitter|X (?:link|post|video|recording)|public deck mirror)\b",re.I)
+CHECK_REFERENCE = re.compile(r"^(?:(?:yes|yea|yeah|okay|ok|sure)[\s,!]+)?(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?"
+                             r"(?:go\s+)?(?:watch|check|open|view|read|look at|play)\b|"
+                             r"^(?:did|have)\s+you\s+(?:watch|see|check|view|open|read)\b",re.I)
+REVISION_FORM = re.compile(r"^(?:please\s+)?revise\s+preview\s+(?:\[(?P<bracket>[A-Za-z0-9_.:-]{1,128})\]|"
+                           r"(?P<bare>[A-Za-z0-9_.:-]{1,128}?)):\s*(?P<feedback>\S.*)$",re.I|re.S)
+REVISION_INTENT = re.compile(r"(?:^|[,.;!?]\s*|\band\s+)(?:please\s+)?(?:(?:can|could|would)\s+you\s+|"
+                             r"I (?:need|want) you to\s+)?(?:please\s+)?(?:redo|revise|remake|rework|re[ -]?edit|"
+                             r"recut|request changes|try again|take another pass)\b",re.I)
+HYPOTHETICAL = re.compile(r"^(?:should (?:I|we|you)|what if|would it|is it worth|do you think|how (?:could|would|do))\b",re.I)
+PENDING_PREVIEW = frozenset(("pending", "open", "acknowledged"))
+VERIFIED_REFERENCE = "https://x.com/fluxxrider/status/2125622238481371372"
+VERIFIED_MIRROR = "https://vibecheck-the-last-boring-slide.vercel.app/"
 EXTERNAL_ACTION = re.compile(r"^(?:(?:please|to)\s+)*(?:publish|post|send|delete|pause|disable|start the service|log in|"
                              r"log into|buy|deploy|execute|upload|sign|release|announce|change account)\b", re.I)
 TEAM = re.compile(r"^(?:(?:the|our)\s+(?:team|desks)|someone|an (?:editor|agent|available desk))\s+(?:to\s+)?(.+)$", re.I | re.S)
@@ -346,15 +365,22 @@ def state(path, *, catalog=None, include_provider=True):
     with closing(connect(path)) as db, db:
         _expire_replies(db, now)
         hidden = editorial._held_ids(path, db)
+        held_commissions = {row[0] for row in db.execute("SELECT id FROM manager_commissions WHERE run_id IN (SELECT value FROM json_each(?))",
+                                                        (json.dumps(hidden),))} if hidden else set()
         standup = _standup(db, path, now, hidden, open_attention)
         rows = db.execute("SELECT * FROM manager_commissions ORDER BY created_at DESC LIMIT 20").fetchall()
         commissions = [_commission(db, row, hidden) for row in rows]
         turns = db.execute("SELECT * FROM manager_turns ORDER BY created_at DESC LIMIT 24").fetchall()
         conversation = [message for row in reversed(turns) for message in _turn_messages(db,row,hidden)[0]]
         desks = _desk_rows(db)
+    reviews = preview_review.history(path,limit=50)
+    held_reviews = {item["request_id"] for item in reviews if item.get("run_id") in hidden}
+    revisions = [item for item in preview_review.revisions(path) if item["preview_request_id"] not in held_reviews
+                 and item.get("replacement") not in held_reviews and item.get("commission_id") not in held_commissions]
     return {"standup":standup, "conversation":conversation, "commissions":commissions, "desks":desks,
             "max_assignments":MAX_ASSIGNMENTS, "provider":model_status() if include_provider else None,
-            "integrations":_integrations(path), "preview_reviews":preview_review.history(path),
+            "integrations":_integrations(path), "preview_reviews":[item for item in reviews if item["request_id"] not in held_reviews][:12],
+            "preview_revisions":revisions,
             "admin":{"capabilities":manager_admin.capabilities(), "history":manager_admin.history(path),
                      "sources":[{"id":item["id"],"title":_safe(item["title"],220)}
                                 for item in list((catalog or {}).values())[:128]]}}
@@ -430,7 +456,7 @@ def _turn_messages(db, row, hidden):
         "SELECT * FROM manager_commissions WHERE turn_request_id=? OR id=? ORDER BY created_at,id",
         (row["request_id"],row["commission_id"]))]
     withheld = _references_hidden(row["prompt"],hidden) or any(c["status"] == "withheld" for c in commissions) or any(
-        link["kind"] == "run" and link["id"] in hidden for link in json.loads(row["links"]))
+        (link["kind"] == "run" and link["id"] in hidden) or link.get("run_id") in hidden for link in json.loads(row["links"]))
     return _turn_rows(row,withheld,[c["id"] for c in commissions]), commissions
 
 
@@ -568,9 +594,28 @@ def desk_details(path, ident):
     return desk
 
 
-def _run_text(run):
+def _run_text(run, *, detailed=False):
     if run["status"] == "withheld":
         return "A private hold restricts this campaign. Its research details are withheld."
+    if not detailed:
+        status = {"queued":"is queued", "running":"is in progress", "done":"has a completed draft",
+                  "failed":"stopped with an error", "closed":"was closed"}.get(run["status"],f"is {run['status']}")
+        sentences = [f"“{run['topic']}” {status}."]
+        if run["status"] == "running" and run["task_counts"].get("done",0):
+            sentences.append(f"{run['task_counts']['done']} tasks are complete.")
+        issues = [run["error"], *(t["error"] for t in run["tasks"] if t["status"]=="failed")]
+        reasons = list(dict.fromkeys(issue for issue in issues if issue))
+        sentences.extend(_safe(reason,160).rstrip(".")+"." for reason in reasons[:2])
+        if review := run["editorial"]:
+            decision = review["decision"]
+            editorial_status = {"revise":"Editorial review requested changes.", "salvage":"Editorial review selected parts to keep.",
+                                "discard":"Editorial review declined the draft.", "release":"Editorial review approved the draft."}
+            sentences.append(editorial_status.get(decision,"Editorial review is pending."))
+            if decision=="release" and not review["release_eligible"]:
+                sentences.append("Release is currently held.")
+        if run["media"] and run["media"]["status"]=="ready":
+            sentences.append("The local video is ready to watch.")
+        return " ".join(sentences)
     counts = ", ".join(f"{number} {status}" for status, number in sorted(run["task_counts"].items())) or "none recorded"
     text = f"{run['topic']} is {run['status']} in {run['mode']}. Task states: {counts}."
     if run["error"]:
@@ -640,7 +685,7 @@ def _targeted(path, text, details):
             run = run_details(path, ident)
             if not run:
                 return "There is no campaign or commission with that ID in this studio.", []
-            return _run_text(run), [] if run["status"] == "withheld" else [{"kind":"run","id":ident,"label":"View campaign"}]
+            return _run_text(run,detailed=bool(RUN_DETAIL_REQUEST.search(text))), [] if run["status"] == "withheld" else [{"kind":"run","id":ident,"label":"View campaign"}]
     elif LAST.search(text):
         commission = recent[0] if recent else None
         if not commission:
@@ -656,13 +701,15 @@ def _targeted(path, text, details):
         return _desk_text(desk), links
     if commission["status"] == "withheld":
         return "A private hold restricts this owner commission.", []
-    text = f"Owner commission for {commission['desk_name']}: {commission['topic']}. Status: {commission['status']}."
+    summary = f"The assignment for {commission['desk_name']} is {commission['status']}. “{commission['topic']}”"
     if not commission["run_id"]:
-        return text + " " + commission["detail"], [{"kind":"desk","id":commission["desk_id"],"label":"View desk"}]
+        return summary + " " + commission["detail"], [{"kind":"desk","id":commission["desk_id"],"label":"View desk"}]
     run = run_details(path,commission["run_id"])
     if run and run["status"] == "withheld":
         return "A private hold restricts this owner commission.", []
-    return text + (" "+_run_text(run) if run else ""), [{"kind":"run","id":commission["run_id"],"label":"View campaign"}]
+    if run:
+        summary = _run_text(run,detailed=bool(RUN_DETAIL_REQUEST.search(text))) + f" Assigned to {commission['desk_name']}."
+    return summary,[{"kind":"run","id":commission["run_id"],"label":"View campaign"}]
 
 
 def _direct_assignment(match, details):
@@ -744,14 +791,14 @@ def _unnamed_assignment(path, text, directive, details):
 
 def _model_context(details, text, named, may_assign):
     standup = details["standup"]
+    last_reply = next((reply for _, reply in _recent_exchanges(details)), {})
     return {"owner_message":text, "explicit_owner_directive":may_assign,
             "eligible_desk":{k:named[k] for k in ("id", "name")} if named else None,
             "past_24_hours":standup["counts"], "recent_campaigns":[{k:r[k] for k in ("id","mode","status")}
                 for r in standup["campaigns"][:12]],
             "recent_editorial":standup["editorial"][:8],"recent_renders":standup["media"][:8],
             "recent_commissions":[{k:c[k] for k in ("id","status","run_id","mode")} for c in details["commissions"][:8]],
-            "previous_references":[link for message in reversed(details["conversation"]) if message["role"] == "manager"
-                                   for link in message.get("links", []) if link["kind"] in ("run","desk")][:5],
+            "previous_references":[link for link in last_reply.get("links", []) if link["kind"] in ("run","desk")][:5],
             "integrations":details["integrations"],"provider":details["provider"]}
 
 
@@ -768,23 +815,31 @@ def _operational_text(details):
     return text
 
 
+def _recent_exchanges(details):
+    conversation = details["conversation"]
+    owners = {entry["request_id"]:entry for entry in conversation if entry["role"]=="owner"}
+    for reply in reversed(conversation):
+        if reply["role"]=="manager" and reply["status"]=="done":
+            owner = owners.get(reply["request_id"])
+            if owner:
+                yield owner, reply
+
+
 def _previous_reference(path, details, text):
-    if not FOLLOW_REFERENCE.search(text):
+    if not FOLLOW_REFERENCE.search(text) or not STATUS_FOLLOWUP.search(text):
         return None
-    for message in reversed(details["conversation"]):
-        if message["role"] != "manager" or message["status"] != "done":
-            continue
+    for _, message in _recent_exchanges(details):
         if message["text"] == "A private hold restricts this campaign.":
             return "The previously discussed campaign is under a private hold.", []
         links = message.get("links", [])
         if not links:
-            continue
+            break
         focus_run = re.search(r"\b(?:stall\w*|block\w*|failed|error|release|render|campaign|run)\b",text,re.I)
         link = next((x for x in links if x["kind"] == "run"), links[0]) if focus_run else links[0]
         if link["kind"] == "run":
             run = run_details(path,link["id"])
             if run:
-                return _run_text(run), [] if run["status"] == "withheld" else [link]
+                return _run_text(run,detailed=bool(RUN_DETAIL_REQUEST.search(text))), [] if run["status"] == "withheld" else [link]
         if link["kind"] == "desk":
             desk = desk_details(path,link["id"])
             if desk:
@@ -819,7 +874,8 @@ def _steer_target(text, details):
     return recent[0]["run_id"], note
 
 
-def _complete_turn(path, request_id, token, *, text, source="local", links=(), usage=(0,0), assignments=(), steer=None, admin_receipts=(), review=None):
+def _complete_turn(path, request_id, token, *, text, source="local", links=(), usage=(0,0), assignments=(), steer=None,
+                   admin_receipts=(), review=None, linked_commission=None):
     now = time.time()
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -827,7 +883,7 @@ def _complete_turn(path, request_id, token, *, text, source="local", links=(), u
         row = db.execute("SELECT * FROM manager_turns WHERE request_id=?", (request_id,)).fetchone()
         if row["status"] != "responding" or row["token"] != token:
             return _turn_result(db, path, row)
-        commission_id = None
+        commission_id = linked_commission
         db.execute("SAVEPOINT manager_action")
         try:
             if assignments:
@@ -840,11 +896,19 @@ def _complete_turn(path, request_id, token, *, text, source="local", links=(), u
                 text = "Queued the following work. Campaign links appear after launch.\n" + briefs
                 if review is not None:
                     from . import preview_review
-                    preview_review.register_commission(db, commission_id, review.get("reference"))
+                    reference = review.get("reference")
+                    preview_review.register_commission(db, commission_id, reference)
+                    basis = ("The public deck mirror uses a plain opener and a presenter-driven typing reveal. The X recording is still unverified. "
+                             if reference and reference.casefold()==VERIFIED_REFERENCE.casefold() else
+                             "I saved the X link as a creative reference. Its playback is unverified. " if reference else "")
                     text = ("An animated Syscoin explainer is a good fit for one concrete verification question. "
-                            "I’ll bring you the draft, caption, and video for review before anything goes to @realSidhuJag. "
-                            + ("I saved the X link as a creative reference. " if review.get("reference") else "") + "\n" + text)
+                            "I’ll bring you the local draft, caption, and video for review. The proposed destination is @realSidhuJag. "
+                            + basis + "\n" + text)
                 links = [{"kind":"desk","id":c["desk_id"],"label":c["desk_name"]} for c in commissions]
+                if review and review.get("reference"):
+                    links.append({"kind":"reference","id":review["reference"],"label":"Creative reference"})
+                    if review["reference"].casefold()==VERIFIED_REFERENCE.casefold():
+                        links.append({"kind":"mirror","id":VERIFIED_MIRROR,"label":"Verified deck mirror"})
             if steer:
                 interjections.record(db,path,*steer,now)
                 text = "Direction saved for the run’s next stage. Work already in progress keeps its current brief."
@@ -1216,13 +1280,143 @@ def _creative_brief(text, details):
     deck = deck or next((desk for desk in details["desks"] if desk["enabled"] and desk["mode"] == "openai"), None)
     if not deck:
         raise ValueError("Enable a live desk before commissioning the presentation.")
-    reference = re.search(r"https://(?:www\.)?x\.com/[A-Za-z0-9_]{1,15}/status/[0-9]{8,22}", text, re.I)
+    reference = _x_reference(text)
     topic = re.split(r"\s+(?:and\s+use|before\s+(?:you\s+)?(?:post|publish))\b|\n", text, maxsplit=1, flags=re.I)[0]
     topic = re.sub(r"https?://\S+", "", topic).strip(" .?!()")
     if re.search(r"\b(?:the last|the previous|that)\s+(?:slide\s*show|presentation)\b", topic, re.I):
         topic = "An animated explainer showing how to distinguish a Syscoin merge-mining proof from Bitcoin active-chain inclusion"
     return ({"desk_id":deck["id"], "topic":f"Draft for owner review: {topic[:210]}.", "count":4, "mode":"openai"},
-            {"reference": reference[0] if reference else None})
+            {"reference":reference})
+
+
+def _x_reference(text):
+    match = X_REFERENCE.search(text)
+    return re.sub(r"^https://(?:www\.)?(?:twitter|x)\.com/", "https://x.com/",match[0],flags=re.I) if match else None
+
+
+def _creative_exchange(owner, reply):
+    return (CREATIVE_CONTEXT.search(owner["text"]) or CREATIVE_CONTEXT.search(reply["text"])
+            or any(link["kind"] in ("preview","reference") for link in reply.get("links", [])))
+
+
+def _reference_context(text, details):
+    if direct := _x_reference(text):
+        return direct
+    for index, (owner, reply) in enumerate(_recent_exchanges(details)):
+        if index==4 or not _creative_exchange(owner,reply):
+            break
+        if direct := _x_reference(owner["text"]):
+            return direct
+        for link in reply.get("links", []):
+            if link["kind"]=="reference" and (direct := _x_reference(link["id"])):
+                return direct
+    return None
+
+
+def _active_previews(path, details):
+    active = [item for item in details["preview_reviews"] if item["inbox_status"] in PENDING_PREVIEW
+              and (not item["run_id"] or not editorial._held(path,item["run_id"]))]
+    active_ids = {item["request_id"] for item in active}
+    superseded = {job["preview_request_id"] for job in details["preview_revisions"]
+                  if job["status"]=="ready" and job.get("replacement") in active_ids}
+    return [item for item in active if item["request_id"] not in superseded]
+
+
+def _matching_preview(path, details, text):
+    reviews = _active_previews(path,details)
+    named = [item for item in reviews if item["request_id"] in text or
+             (len(item["title"].removeprefix("Review "))>=8 and item["title"].removeprefix("Review ").casefold() in text.casefold())]
+    if len(named)==1:
+        return named[0]
+    latest = next(_recent_exchanges(details), None)
+    if latest:
+        ids = {link["id"] for link in latest[1].get("links",[]) if link["kind"]=="preview"}
+        if ids:
+            for _ in details["preview_revisions"]:
+                updated = ids | {job["replacement"] for job in details["preview_revisions"] if job["status"]=="ready"
+                                 and job["preview_request_id"] in ids and job.get("replacement")}
+                if updated==ids:
+                    break
+                ids = updated
+            linked = [item for item in reviews if item["request_id"] in ids]
+            return linked[0] if len(linked)==1 else None
+    if len(reviews)==1 or (reviews and re.search(r"\b(?:latest|last|newest)\s+(?:video|preview|presentation|slideshow|draft)\b",text,re.I)):
+        return reviews[0]
+    return None
+
+
+def _preview_links(preview):
+    return [{"kind":"preview","id":preview["request_id"],"label":"Open preview","run_id":preview.get("run_id")}] if preview else []
+
+
+def _reference_reply(text, details, path):
+    if not CHECK_REFERENCE.search(text):
+        return None
+    explicit = _x_reference(text) or EXTERNAL_CONTEXT.search(text)
+    latest = next(_recent_exchanges(details),None)
+    refers_back = latest and (EXTERNAL_CONTEXT.search(latest[0]["text"]) or EXTERNAL_CONTEXT.search(latest[1]["text"])
+                              or any(link["kind"]=="reference" for link in latest[1].get("links",[]))) and (
+        FOLLOW_REFERENCE.search(text) or CREATIVE_CONTEXT.search(text))
+    if not explicit and not refers_back:
+        return None
+    reference = _reference_context(text,details)
+    preview = _matching_preview(path,details,text)
+    links = _preview_links(preview)
+    if reference:
+        links.append({"kind":"reference","id":reference,"label":"X reference"})
+    if reference and reference.casefold()==VERIFIED_REFERENCE.casefold():
+        links.append({"kind":"mirror","id":VERIFIED_MIRROR,"label":"Verified deck mirror"})
+        answer = ("I checked the public deck mirror. It opens on a plain ‘Any questions?’ slide, then types into a selected text box. "
+                  "The presenter drives the motion. For Syscoin, I’d use that reveal to turn one plain question into a clear verification step. "
+                  "The X recording itself is still unverified.")
+    else:
+        answer = ("I have the X link, but its playback is unverified." if reference else "I don’t have an accessible copy of that reference.")
+        answer += " Send the clip or a few key frames and I can compare the pacing and transitions with your local preview."
+    return {"text":answer,"links":links}
+
+
+def _revision_request(path, text, details):
+    if explicit := REVISION_FORM.fullmatch(text):
+        return explicit["bracket"] or explicit["bare"], _text(explicit["feedback"],1400,"revision feedback")
+    if HYPOTHETICAL.match(text) or not REVISION_INTENT.search(text) or re.search(r"\b(?:don['’]t|do not|not to|no need to)\s+"
+            r"(?:redo|revise|remake|rework|re[ -]?edit|recut)\b",text,re.I):
+        return None
+    latest = next(_recent_exchanges(details),None)
+    pronoun = FOLLOW_REFERENCE.search(text) or re.fullmatch(r"(?:please\s+)?try again[.!?]*",text,re.I)
+    if not CREATIVE_CONTEXT.search(text) and not (pronoun and latest and _creative_exchange(*latest)):
+        return None
+    preview = _matching_preview(path,details,text)
+    if not preview:
+        raise ValueError("Which preview should I revise? Open that preview’s review card and choose Request changes.")
+    return preview["request_id"], _text(text,1400,"revision feedback")
+
+
+def _preview_status(path, text, details):
+    latest = next(_recent_exchanges(details),None)
+    last_reply = latest[1] if latest else {}
+    prior_preview = any(link["kind"]=="preview" for link in last_reply.get("links",[]))
+    direct = (re.match(r"^(?:what|where|show|is|status|which)\b",text,re.I) and
+              re.search(r"\b(?:needs? (?:my )?review|review queue|preview|slideshow|presentation|creative draft|revised video|revision)\b",text,re.I))
+    follow = prior_preview and FOLLOW_REFERENCE.search(text) and (STATUS_FOLLOWUP.search(text) or CHECK_REFERENCE.search(text))
+    if not direct and not follow:
+        return None
+    pending = _matching_preview(path,details,text)
+    # The prior linked revision takes precedence over the original asset's ready status.
+    job = next((item for item in details["preview_revisions"] if item.get("commission_id")
+                and item["commission_id"]==last_reply.get("commission_id")),None) if follow else None
+    if job is None and re.search(r"\b(?:revised|revision)\b",text,re.I):
+        jobs = [item for item in details["preview_revisions"] if pending and item["preview_request_id"]==pending["request_id"]]
+        job = jobs[0] if jobs else None
+    if job:
+        return {"text":f"The revision is {job['status'].replace('_',' ')}. Open its review card for the latest local asset.",
+                "links":_preview_links(pending),"linked_commission":job.get("commission_id")}
+    if pending:
+        title = pending["title"].removeprefix("Review ")
+        return {"text":f"“{title}” is available in your review card. Its proposed destination is {pending['profile']}.",
+                "links":_preview_links(pending)}
+    if reviews := _active_previews(path,details):
+        return {"text":f"There are {len(reviews)} previews awaiting your review. Open a review card to pick one."}
+    return {"text":"There’s no active preview awaiting review."}
 
 
 def respond(swarm, text, request_id):
@@ -1244,13 +1438,37 @@ def respond(swarm, text, request_id):
     details = state(path,catalog=swarm.research_sources(),include_provider=False)
     if STANDUP.fullmatch(text):
         return complete(text=details["standup"]["text"])
-    if re.search(r"\b(?:what|where|show|status|ready|review)\b", text, re.I) and re.search(
-            r"\b(?:needs? (?:my )?review|review queue|slideshow|presentation|creative draft)\b", text, re.I):
-        if re.match(r"^(?:what|where|show|is|status|which)\b", text, re.I):
-            pending = next((item for item in details["preview_reviews"] if item["inbox_status"] in ("open","acknowledged","pending")), None)
-            if pending:
-                return complete(text=f"Your draft “{pending['title'].removeprefix('Review ')}” is ready in the review card above. "
-                                     f"The proposed destination is {pending['profile']}. Open the preview and check the caption before deciding.")
+    try:
+        if change := _revision_request(path,text,details):
+            from . import preview_review
+            preview_id, feedback = change
+            reference = _reference_context(text,details)
+            receipt = preview_review.queue_revision(swarm,preview_request_id=preview_id,feedback=feedback,
+                                                    request_id=request_id,reference=reference)
+            preview = next((item for item in details["preview_reviews"] if item["request_id"]==preview_id),None)
+            links = [{"kind":"preview","id":preview_id,"label":"Original preview","run_id":preview["run_id"] if preview else None}]
+            if reference:
+                links.append({"kind":"reference","id":reference,"label":"X reference"})
+            name = f"“{preview['title'].removeprefix('Review ')}”" if preview else "that preview"
+            answer = f"I saved your feedback on {name}. The revision is {receipt['status'].replace('_',' ')} for local review."
+            if reference and reference.casefold()==VERIFIED_REFERENCE.casefold():
+                answer += " I’ll use the verified deck’s presenter-driven reveal as the reference. The X recording itself is unverified."
+            return complete(text=answer,links=links,linked_commission=receipt.get("commission_id"))
+        if reference_reply := _reference_reply(text,details,path):
+            return complete(**reference_reply)
+    except ValueError as error:
+        return complete(text=str(error))
+    if preview_status := _preview_status(path,text,details):
+        return complete(**preview_status)
+    latest = next(_recent_exchanges(details), None)
+    if re.search(r"\b(?:not compelling|boring|too slow|too dry|fell flat)\b", text, re.I) and (
+            CREATIVE_CONTEXT.search(text) or (latest and _creative_exchange(*latest))):
+        preview = _matching_preview(path, details, text)
+        if preview:
+            title = preview["title"].removeprefix("Review ")
+            return complete(text=f"I hear you. We’re talking about “{title}”. You can tell me what to change in this chat, "
+                                 "or use Request changes on the review card to attach your feedback directly.",
+                            links=_preview_links(preview))
     try:
         if creative := _creative_brief(text, details):
             return complete(text="", assignments=[creative[0]], review=creative[1])
@@ -1281,6 +1499,11 @@ def respond(swarm, text, request_id):
         return complete(text="Studio admin actions include " + actions + ".")
     directive = DIRECTIVE.fullmatch(text)
     try:
+        if CHECK_REFERENCE.search(text) and FOLLOW_REFERENCE.search(text):
+            found = _targeted(path,text,details) or _previous_reference(path,details,text)
+            if found:
+                return complete(text=found[0],links=found[1])
+            return complete(text="Which link or campaign should I check?")
         if steer := _steer_target(text, details):
             return complete(text="", steer=steer)
         if assignments := _direct_assignments(directive,details):
@@ -1295,6 +1518,8 @@ def respond(swarm, text, request_id):
         found = _previous_reference(path,details,text)
     if found:
         return complete(text=found[0], links=found[1])
+    if not directive and FOLLOW_REFERENCE.search(text) and STATUS_FOLLOWUP.search(text):
+        return complete(text="Which campaign or preview do you mean? Send its name or link and I’ll check its status.")
     if re.search(r"\b(?:quota|allowance|capacity|integrations?|intake|configuration)\b",text,re.I) and not directive:
         details["provider"] = swarm.model_status()
         return complete(text=_operational_text(details))

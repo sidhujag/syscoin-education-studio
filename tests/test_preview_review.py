@@ -81,6 +81,37 @@ class PreviewReviewTests(unittest.TestCase):
         self.assertEqual(received, preview_review.history(self.path)[0])
         self.assertEqual(1, len(attention.peek(self.path)))
 
+    def test_revision_reuses_request_id_and_reaches_campaign_context(self):
+        base = self.queue()
+        feedback = "Make the reveal advance on a keypress. Keep the two evidence checks distinct."
+        options = dict(preview_request_id=base["request_id"], feedback=feedback, request_id="owner-revision-fixture")
+        receipt = preview_review.queue_revision(self.swarm, **options)
+        self.assertEqual("queued", receipt["status"])
+        self.assertEqual(receipt["commission_id"], preview_review.queue_revision(self.swarm, **options)["commission_id"])
+        with self.assertRaisesRegex(ValueError, "different"):
+            preview_review.queue_revision(self.swarm, **(options | {"feedback":"a different note"}))
+        with patch.object(self.swarm,"model_available",return_value=True), patch.object(self.swarm,"model_configured",return_value=True):
+            self.assertTrue(manager.process_one(self.swarm))
+        with self.swarm._connection() as db:
+            task = db.execute("""SELECT t.* FROM tasks t JOIN runs r ON r.id=t.run_id
+                                 WHERE r.owner_commission=? AND t.role='coordinator'""", (receipt["commission_id"],)).fetchone()
+        self.assertEqual(feedback, self.swarm._context(task)["owner_revision_feedback"])
+        self.assertEqual("in_progress", preview_review.revisions(self.path)[0]["status"])
+        self.assertEqual("open", attention.peek(self.path, base["attention_id"])["status"])
+
+    def test_prepared_replacement_keeps_review_lineage(self):
+        base = self.queue()
+        stage = self.path.parent / "episodes" / "proof-in-motion"
+        stage.mkdir()
+        stage.joinpath("index.html").write_text("<title>Second receipt fixture</title>")
+        replacement = self.queue(preview_path=preview_review.PRESENTATION, video_path=None,
+                                 request_id="fixture-screening", replaces=base["request_id"])
+        status = preview_review.revisions(self.path)[0]
+        self.assertEqual(base["request_id"], status["preview_request_id"])
+        self.assertEqual(replacement["request_id"], status["replacement"])
+        self.assertEqual("ready", status["status"])
+        self.assertEqual(2, len(attention.peek(self.path)))
+
     def test_only_real_prepared_local_media_for_the_intended_profile_can_be_reviewed(self):
         options = (
             {"preview_path":"https://example.test/deck"}, {"video_path":"/episodes/one-proof/../video.mp4"},

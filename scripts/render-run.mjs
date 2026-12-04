@@ -17,9 +17,9 @@ const binaryDir = fileURLToPath(new URL("../.studio/tools/imageio_ffmpeg/binarie
 const localEncoder = (await fs.readdir(binaryDir).catch(() => [])).find(name => name.startsWith("ffmpeg-"));
 const FFMPEG = process.env.FFMPEG_PATH || (localEncoder && path.join(binaryDir, localEncoder)) || "ffmpeg";
 
-function episodeURL(runID, social) {
-  const standalone = runID === "one-proof";
-  if (!standalone && !/^[0-9a-f]{32}$/.test(runID)) throw new Error("Provide a completed Studio run ID or one-proof.");
+function episodeURL(runID, edition) {
+  const standalone = ["one-proof", "proof-in-motion"].includes(runID);
+  if (!standalone && !/^[0-9a-f]{32}$/.test(runID)) throw new Error("Provide a completed Studio run ID or a known presentation.");
   const origin = new URL(process.env.STUDIO_URL || "http://127.0.0.1:8765");
   if (
     !["http:", "https:"].includes(origin.protocol) ||
@@ -28,8 +28,8 @@ function episodeURL(runID, social) {
   ) {
     throw new Error("Set STUDIO_URL to the Studio loopback origin.");
   }
-  const path = standalone ? "/episodes/one-proof/" : "/runs/" + runID + "/episode/";
-  return new URL(path + "?render=" + (social ? "social" : "vertical"), origin).href;
+  const path = standalone ? "/episodes/" + runID + "/" : "/runs/" + runID + "/episode/";
+  return new URL(path + "?render=" + edition, origin).href;
 }
 
 function chromeClient(profile) {
@@ -152,9 +152,9 @@ function encoderClient(target) {
 }
 
 async function render(runID, filename, previewSeconds, social) {
-  const url = episodeURL(runID, social);
-  const width = social ? 720 : 1080;
-  const height = social ? 1280 : 1920;
+  const edition = social ? "social" : runID === "proof-in-motion" ? "screening" : "vertical";
+  const url = episodeURL(runID, edition);
+  const [width, height] = { social: [720, 1280], screening: [1280, 720], vertical: [1080, 1920] }[edition];
   if (!/\.mp4$/i.test(filename)) throw new Error("Use an output path ending in .mp4.");
   const output = path.resolve(filename);
   try {
@@ -221,7 +221,7 @@ try {
   const [runID, filename] = positionals;
   if (positionals.length > 2) throw new Error("Provide one run ID and optional output filename.");
   if (values.help || !runID) {
-    console.log("Usage: node scripts/render-run.mjs RUN_ID|one-proof [output.mp4] [--social] [--seconds N]");
+    console.log("Usage: node scripts/render-run.mjs RUN_ID|one-proof|proof-in-motion [output.mp4] [--social] [--seconds N]");
     console.log("Use --social for the short 720×1280 edition or --seconds for a preview. Optional environment: STUDIO_URL, CHROME_PATH, FFMPEG_PATH.");
   } else {
     const previewSeconds = values.seconds === undefined ? Infinity : Number(values.seconds);

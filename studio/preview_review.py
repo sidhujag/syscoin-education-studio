@@ -17,18 +17,107 @@ from .community import INLINE_SECRET
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = "@realSidhuJag"
 DECK = "/episodes/one-proof/"
+PRESENTATION = "/episodes/proof-in-motion/"
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
-DECK_VIDEO = re.compile(r"/episodes/one-proof/([A-Za-z0-9_-]{1,64}\.mp4)\Z")
+DECK_VIDEO = re.compile(r"[A-Za-z0-9_-]{1,64}\.mp4\Z")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 DDL = """CREATE TABLE IF NOT EXISTS preview_reviews (
  request_id TEXT PRIMARY KEY, event_key TEXT NOT NULL UNIQUE, details TEXT NOT NULL, created_at INTEGER NOT NULL);"""
 COMMISSION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_jobs (
  commission_id TEXT PRIMARY KEY, reference TEXT, attention_id INTEGER);"""
+REVISION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_revisions (
+ request_id TEXT PRIMARY KEY, preview_request_id TEXT NOT NULL, feedback TEXT NOT NULL,
+ commission_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);"""
 
 
 def register_commission(db, commission_id, reference):
     db.execute(COMMISSION_DDL)
     db.execute("INSERT INTO manager_preview_jobs(commission_id,reference) VALUES(?,?)", (commission_id, reference))
+
+
+def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference=None):
+    """Commission a new review draft with feedback tied to the selected preview."""
+    from . import manager
+    from .capabilities import connect
+
+    request_id = manager._id(request_id)
+    feedback = _text(feedback, 1400, "revision feedback")
+    if not isinstance(preview_request_id, str) or not REQUEST_ID.fullmatch(preview_request_id):
+        raise ValueError("Choose a presentation to revise.")
+    path = swarm.db_path
+    base = next((item for item in history(path, limit=50) if item["request_id"] == preview_request_id), None)
+    if not base or (base["run_id"] and editorial._held(path, base["run_id"])):
+        raise ValueError("The selected presentation is unavailable for revision.")
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(REVISION_DDL)
+        existing = db.execute("SELECT * FROM manager_preview_revisions WHERE request_id=?", (request_id,)).fetchone()
+        if existing:
+            if (existing["preview_request_id"], existing["feedback"]) != (preview_request_id, feedback):
+                raise ValueError("This request ID already belongs to different revision feedback.")
+            return _revision_view(existing, "queued")
+        if base["inbox_status"] not in ("pending", "open", "acknowledged"):
+            raise ValueError("Choose an active presentation review to request changes.")
+        desk = db.execute("""SELECT id FROM personas WHERE mode='openai' AND enabled=1
+                            ORDER BY (id='core-watch') DESC,id LIMIT 1""").fetchone()
+        if not desk:
+            raise ValueError("Enable a live desk before requesting changes.")
+        previous = db.execute("SELECT topic FROM runs WHERE id=?", (base["run_id"],)).fetchone() if base["run_id"] else None
+        subject = previous["topic"] if previous else "AuxPoW and Bitcoin active-chain inclusion"
+        topic = ("Revise the Syscoin presentation for owner review. " + base["title"].removeprefix("Review ")
+                 + ". Subject: " + subject)[:240]
+        child_key = "revision-" + hashlib.sha256(request_id.encode()).hexdigest()
+        commission = manager._queue(db, path, desk_id=desk["id"], topic=topic, count=4, mode="openai",
+                                    request_id=child_key, turn_request_id=request_id)
+        register_commission(db, commission["id"], reference)
+        fields = (request_id, preview_request_id, feedback, commission["id"], int(time.time()))
+        db.execute("INSERT INTO manager_preview_revisions VALUES(?,?,?,?,?)", fields)
+    return _revision_view(dict(zip(("request_id","preview_request_id","feedback","commission_id","created_at"), fields)), "queued")
+
+
+def revision_context(db, commission_id, parent_id):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='manager_preview_revisions'").fetchone():
+        return None
+    if commission_id is None and parent_id:
+        parent = db.execute("SELECT owner_commission FROM runs WHERE id=?", (parent_id,)).fetchone()
+        commission_id = parent["owner_commission"] if parent else None
+    row = db.execute("""SELECT v.feedback FROM manager_preview_revisions v WHERE v.commission_id=?""",
+                     (commission_id,)).fetchone()
+    return row["feedback"] if row else None
+
+
+def _revision_view(row, status, replacement=None):
+    return {key:row[key] for key in ("request_id", "preview_request_id", "feedback", "commission_id", "created_at")} | {
+        "status": status, "replacement": replacement}
+
+
+def revisions(path):
+    from .capabilities import connect
+    reviews = history(path, limit=50)
+    results = [_revision_view({
+        "request_id": item["request_id"], "preview_request_id": item["replaces"], "feedback": None,
+        "commission_id": None, "created_at": item["created_at"],
+    }, "ready", item["request_id"]) for item in reviews
+        if item.get("replaces") and item["attention_id"] and not item["request_id"].startswith("commission:")]
+    by_id = {item["request_id"]: item for item in reviews if item["attention_id"]}
+    with closing(connect(path)) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='manager_preview_revisions'").fetchone():
+            rows = db.execute("""SELECT v.*,c.status AS launch_status,COALESCE(child.status,r.status) AS run_status,
+                                 (SELECT status FROM media_jobs m WHERE m.run_id=COALESCE(child.id,r.id)) AS media_status,
+                                 (SELECT decision FROM editorial_rounds e WHERE e.run_id=COALESCE(child.id,r.id)
+                                  AND e.status='complete' ORDER BY e.created_at DESC LIMIT 1) AS editorial_status
+                                 FROM manager_preview_revisions v JOIN manager_commissions c ON c.id=v.commission_id
+                                 LEFT JOIN runs r ON r.id=c.run_id LEFT JOIN runs child ON child.editorial_parent=r.id
+                                 ORDER BY v.created_at DESC LIMIT 24""").fetchall()
+            for row in rows:
+                replacement = "commission:" + row["commission_id"]
+                if replacement in by_id:
+                    results.append(_revision_view(row, "ready", replacement))
+                else:
+                    blocked = (row["launch_status"] == "failed" or row["run_status"] in ("failed", "closed")
+                               or row["media_status"] == "failed" or row["editorial_status"] in ("salvage", "discard"))
+                    results.append(_revision_view(row, "failed" if blocked else "in_progress" if row["run_status"] else "queued"))
+    return sorted(results, key=lambda item: (item["created_at"], item["request_id"]), reverse=True)
 
 
 def process_pending(swarm):
@@ -49,10 +138,15 @@ def process_pending(swarm):
         if not editorial.can_release(path, ident):
             continue
         result = json.loads(row["result"])
+        with closing(connect(path)) as db:
+            revision = db.execute("SELECT preview_request_id FROM manager_preview_revisions WHERE commission_id=?",
+                                  (row["commission_id"],)).fetchone() if db.execute(
+                                      "SELECT 1 FROM sqlite_master WHERE name='manager_preview_revisions'").fetchone() else None
         try:
             receipt = queue_preview(swarm, run_id=ident, preview_path=f"/runs/{ident}/episode/", video_path=f"/runs/{ident}/video.mp4",
                 caption=(result.get("social") or {}).get("x") or None, profile=PROFILE,
-                title=("Review " + result.get("title", "the Syscoin presentation"))[:160], request_id="commission:" + row["commission_id"])
+                title=("Review " + result.get("title", "the Syscoin presentation"))[:160], request_id="commission:" + row["commission_id"],
+                replaces=revision["preview_request_id"] if revision else None)
         except ValueError:
             # Readiness or a hold can change between selection and validation.
             continue
@@ -74,7 +168,7 @@ def _text(value, limit, label, *, optional=False):
     return text
 
 
-def _details(preview_path, caption, profile, video_path, run_id, title):
+def _details(preview_path, caption, profile, video_path, run_id, title, replaces):
     if not isinstance(profile, str) or profile.strip().casefold() != PROFILE.casefold():
         raise ValueError("This preview review is for Jag's X profile.")
     if run_id is not None:
@@ -82,13 +176,21 @@ def _details(preview_path, caption, profile, video_path, run_id, title):
             raise ValueError("Invalid preview campaign ID.")
         if preview_path != f"/runs/{run_id}/episode/" or video_path not in (None, f"/runs/{run_id}/video.mp4"):
             raise ValueError("Choose only media belonging to the selected campaign.")
-    elif preview_path not in (DECK, DECK + "index.html") or (
-        video_path is not None and (not isinstance(video_path, str) or not DECK_VIDEO.fullmatch(video_path))
-    ):
-        raise ValueError("Choose the prepared standalone deck and its local video.")
-    return {"title": _text(title, 180, "title"), "profile": PROFILE,
-            "caption": _text(caption, 280, "caption", optional=True),
-            "preview_path": preview_path if run_id else DECK, "video_path": video_path, "run_id": run_id}
+    else:
+        directory = next((base for base in (DECK, PRESENTATION) if preview_path in (base, base + "index.html")), None)
+        if directory is None or (video_path is not None and
+            (not isinstance(video_path, str) or not video_path.startswith(directory) or
+             not DECK_VIDEO.fullmatch(video_path.removeprefix(directory)))):
+            raise ValueError("Choose the prepared standalone deck and its local video.")
+        preview_path = directory
+    details = {"title": _text(title, 180, "title"), "profile": PROFILE,
+               "caption": _text(caption, 280, "caption", optional=True),
+               "preview_path": preview_path, "video_path": video_path, "run_id": run_id}
+    if replaces is not None:
+        if not isinstance(replaces, str) or not REQUEST_ID.fullmatch(replaces):
+            raise ValueError("Invalid original preview ID.")
+        details["replaces"] = replaces
+    return details
 
 
 def _file_inside(folder, name):
@@ -112,10 +214,10 @@ def _assert_prepared(swarm, details):
                       or not _file_inside(Path(swarm.db_path).parent / "renders", run_id + ".mp4")):
             raise ValueError("The campaign video is not ready for local review.")
         return
-    folder = ROOT / "episodes" / "one-proof"
+    folder = ROOT / details["preview_path"].strip("/")
     if not _file_inside(folder, "index.html"):
         raise ValueError("The standalone deck is not ready for review.")
-    if video and not _file_inside(folder, DECK_VIDEO.fullmatch(video)[1]):
+    if video and not _file_inside(folder, Path(video).name):
         raise ValueError("The standalone video is not ready for review.")
 
 
@@ -133,11 +235,13 @@ def _view(row):
 
 
 def queue_preview(swarm, *, preview_path, profile, request_id, caption=None, video_path=None, run_id=None,
-                  title="Review the prepared Syscoin preview"):
+                  title="Review the prepared Syscoin preview", replaces=None):
     """Attach prepared output to one genuine owner inbox item. This records a request for review."""
     if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id) or triage.SECRET.search(request_id):
         raise ValueError("Invalid preview review request ID.")
-    details = _details(preview_path, caption, profile, video_path, run_id, title)
+    if replaces == request_id:
+        raise ValueError("A replacement requires a new preview ID.")
+    details = _details(preview_path, caption, profile, video_path, run_id, title, replaces)
     packed = json.dumps(details, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     path = swarm.db_path
     attention.init(path)
@@ -145,6 +249,8 @@ def queue_preview(swarm, *, preview_path, profile, request_id, caption=None, vid
     with triage._connection(path) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute(DDL)
+        if replaces and not db.execute("SELECT 1 FROM preview_reviews WHERE request_id=?", (replaces,)).fetchone():
+            raise ValueError("The original presentation is unavailable.")
         row = db.execute(_SELECT + " WHERE p.request_id=?", (request_id,)).fetchone()
         if row and row["details"] != packed:
             raise ValueError("This review request ID belongs to a different preview.")

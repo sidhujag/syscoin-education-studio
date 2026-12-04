@@ -31,6 +31,8 @@
       <section class="chat" aria-label="Manager conversation">
         <div id="thread" role="log" aria-live="off" tabindex="0" aria-label="Conversation"></div>
         <form id="chat-form">
+          <div id="review-context" class="review-context" hidden><span id="review-context-title"></span>
+            <button type="button" id="clear-review-context" class="text-button" aria-label="Remove preview from this message">Remove</button></div>
           <label for="prompt" class="sr-only">Message the manager</label>
           <textarea id="prompt" name="text" maxlength="2000" rows="2" placeholder="Message the manager…" autocomplete="off"></textarea>
           <div class="composer-bar"><button type="button" id="standup-shortcut" class="quick">Daily standup</button>

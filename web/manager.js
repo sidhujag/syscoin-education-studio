@@ -23,21 +23,45 @@
   const attempts = new Map();
   let lastCapabilities="", lastAdminHistory="", lastReviews="";
   let token="", epoch=0, timer=0, state=null, signed=false, pairing=null, pairingBusy=false;
-  let syncing=false, turn=null, lastDesks="", lastStandup="", lastReceipts="", scrollToLatest=true;
+  let syncing=false, checking=false, lastRefresh=0, connectionIssue="", queue=[];
+  let lastDesks="", lastStandup="", lastReceipts="", scrollToLatest=true, reviewDraft=null;
   const previews=new Map(), chatNodes=new Map();
-  const pendingKey="studio.manager.pending.message";
-  function storePending(id) {
-    try { if(id)sessionStorage.setItem(pendingKey,id);else sessionStorage.removeItem(pendingKey); } catch {}
+  const pendingKey="studio.manager.pending.message", queueKey="studio.manager.message-queue";
+  const messageId=/^[a-f0-9-]{36}$/i, reviewId=/^[A-Za-z0-9_.:-]{1,128}$/;
+  const queueLimit=10, messageLimit=2000, feedbackLimit=1400;
+  const activeTurn=()=>queue[0];
+  function storeQueue() {
+    try {
+      sessionStorage.removeItem(pendingKey);
+      if(!queue.length){sessionStorage.removeItem(queueKey);return;}
+      // Only keep a payload until Studio confirms that it owns the message.
+      sessionStorage.setItem(queueKey,JSON.stringify(queue.map(({id,text,created_at,phase,saved,replays,error})=>
+        ({id,text:saved?undefined:text,created_at,phase,saved,replays,error}))));
+    } catch {}
   }
-  function restorePending() {
-    try {const id=sessionStorage.getItem(pendingKey);return /^[a-f0-9-]{36}$/.test(id||"")?id:null;} catch {return null;}
+  function restoreQueue() {
+    try {
+      const legacy=sessionStorage.getItem(pendingKey);
+      const stored=rows(JSON.parse(sessionStorage.getItem(queueKey)||"[]"));
+      if(!stored.length&&messageId.test(legacy||""))stored.push({id:legacy,phase:"recovering"});
+      const seen=new Set();
+      return stored.slice(0,queueLimit).flatMap(item=>{
+        if(!item||!messageId.test(item.id||"")||seen.has(item.id))return [];
+        seen.add(item.id);
+        const text=typeof item.text==="string"&&item.text.length<=messageLimit?item.text:undefined;
+        const phase=item.phase==="failed"?"failed":item.phase==="queued"&&text?"queued":"recovering";
+        return [{id:item.id,text,phase,saved:item.saved===true,created_at:item.created_at,
+          replays:item.replays===1?1:0,error:typeof item.error==="string"?item.error.slice(0,350):undefined}];
+      });
+    } catch {return [];}
   }
   function message(id,text="",error=false) {
     const host=el(id);if(host.textContent!==text)host.textContent=text;host.classList.toggle("error",error);
   }
   function lock(reason="",forget=true) {
-    epoch++;token="";state=null;signed=false;pairing=null;pairingBusy=false;syncing=false;turn=null;
-    if(forget)storePending(null);
+    epoch++;token="";state=null;signed=false;pairing=null;pairingBusy=false;syncing=false;checking=false;
+    queue=[];lastRefresh=0;connectionIssue="";reviewDraft=null;
+    if(forget)storeQueue();
     attempts.clear();previews.clear();chatNodes.clear();clearTimeout(timer);
     for (const controller of requests) controller.abort();
     requests.clear();lastDesks="";lastStandup="";lastReceipts="";lastCapabilities="";lastAdminHistory="";scrollToLatest=true;
@@ -46,6 +70,7 @@
     for (const id of ["thread","standup-report","standup-window","receipts","desk","admin-inputs","admin-action","admin-description","admin-history","pair-command"]) el(id).replaceChildren();
     for (const id of ["chat-status","announcement","commission-status","standup-status","admin-status"])message(id);
     el("chat-form").reset();el("commission-form").reset();el("tools").open=false;el("tool-view").selectedIndex=0;
+    updateReviewDraft();
     el("recovery").hidden=true;el("unlock").disabled=true;el("pairing").hidden=true;el("pairing").open=false;
     for(const action of Object.values(actions)) {
       for(const id of action.fields)el(id).disabled=false;
@@ -58,7 +83,7 @@
   }
   async function api(suffix,body,owner) {
     const controller=new AbortController();requests.add(controller);
-    const timeout=body===undefined?setTimeout(()=>controller.abort(),12000):0;
+    const timeout=body===undefined||suffix==="/message"?setTimeout(()=>controller.abort(),body===undefined?9000:18000):0;
     try {
       const response=await fetch("/api/private/manager"+suffix,{
         method:body===undefined?"GET":"POST",cache:"no-store",credentials:"same-origin",redirect:"error",
@@ -88,12 +113,38 @@
       if(!/^[a-f0-9]{32}$/.test(item.run_id))return null;
       return path==="/runs/"+item.run_id+(video?"/video.mp4":"/episode/")?path:null;
     }
-    if(video)return /^\/episodes\/one-proof\/[A-Za-z0-9_-]{1,64}\.mp4$/.test(path)?path:null;
-    return path==="/episodes/one-proof/"||path==="/episodes/one-proof/index.html"?path:null;
+    const deck=/^\/episodes\/(one-proof|proof-in-motion)\/(?:index\.html)?$/.exec(item.preview_path||"");
+    if(!deck)return null;
+    const prefix="/episodes/"+deck[1]+"/";
+    if(video)return path.startsWith(prefix)&&/^[A-Za-z0-9_-]{1,64}\.mp4$/.test(path.slice(prefix.length))?path:null;
+    return path;
+  }
+  function updateReviewDraft() {
+    const prompt=el("prompt"), badge=el("review-context");
+    badge.hidden=!reviewDraft;
+    el("review-context-title").textContent=reviewDraft?"Request changes to "+reviewDraft.title:"";
+    prompt.placeholder=reviewDraft?"What should change?":"Message the manager…";
+    prompt.maxLength=reviewDraft?feedbackLimit:messageLimit;
+  }
+  function reviewPrefix(id) {
+    return "Revise preview ["+id+"]: ";
+  }
+  function openReviewDraft(item) {
+    reviewDraft={id:item.request_id,title:item.title||"this preview"};
+    updateReviewDraft();updateComposer();el("prompt").focus();
   }
   function drawReviews(data) {
-    const open=rows(data.preview_reviews).filter(item=>item&&["pending","open","acknowledged"].includes(item.inbox_status)&&reviewAsset(item));
-    const signature=JSON.stringify(open);
+    const revisions=rows(data.preview_revisions), latest=new Map();
+    const drafts=rows(data.preview_reviews).filter(item=>item&&["pending","open","acknowledged"].includes(item.inbox_status)&&reviewAsset(item));
+    const currentIds=new Set(drafts.map(item=>item.request_id));
+    for(const revision of revisions)if(revision?.preview_request_id&&!latest.has(revision.preview_request_id))latest.set(revision.preview_request_id,revision);
+    const open=drafts.filter(item=>!currentIds.has(latest.get(item.request_id)?.replacement));
+    const commissions=new Map(rows(data.commissions).map(row=>[row.id,row]));
+    const signature=JSON.stringify(open.map(item=>{
+      const revision=latest.get(item.request_id);
+      const job=commissions.get(revision?.commission_id);
+      return [item,revision,job?.status,job?.run_id];
+    }));
     if(signature===lastReviews)return;
     const alert=el("review-alert"),host=el("review-list"), known=new Set();
     for(const details of host.querySelectorAll("details[open]"))known.add(details.dataset.id);
@@ -106,7 +157,21 @@
       const preview=link(reviewAsset(item),"Open preview");preview.className="review-primary";
       actions.append(preview);
       const video=reviewAsset(item,true);if(video)actions.append(link(video,"Watch MP4"));
+      if(reviewId.test(item.request_id||"")){
+        const revise=make("button","Request changes","text-button");revise.type="button";
+        revise.onclick=()=>openReviewDraft(item);actions.append(revise);
+      }
       box.append(title,actions);
+      const revision=latest.get(item.request_id);
+      if(revision){
+        const commission=commissions.get(revision.commission_id);
+        const failed=["failed","error","blocked"].includes(revision.status)||commission?.status==="failed";
+        const text=failed?"This revision stopped. You can request changes again.":revision.replacement?"The revised draft is ready.":
+          commission?.status==="launched"||revision.status==="in_progress"?"Revision in progress.":"Changes requested. Waiting for a desk.";
+        const status=make("p",text,"review-status small");
+        const job=runLink(commission?.run_id,"View campaign progress");if(job)status.append(" ",job);
+        box.append(status);
+      }
       if(item.caption){
         const detail=make("details"),id="caption-"+item.request_id;
         detail.dataset.id=id;detail.open=known.has(id);
@@ -150,7 +215,27 @@
     attachLinks(host,[deskLink(row.desk_id,row.desk_name,desks),runLink(row.run_id)]);
     return host;
   }
-  function chatRow(entry,commissions,desks) {
+  function chatLink(ref,desks,reviewed){
+    if(ref?.kind==="desk")return deskLink(ref.id,ref.label,desks);
+    if(ref?.kind==="run")return runLink(ref.id,ref.label||"Campaign receipt");
+    if(ref?.kind==="preview"){
+      const item=reviewed.get(ref.id);
+      const asset=item&&reviewAsset(item);
+      return asset?link(asset,ref.label||"Open preview"):null;
+    }
+    if(ref?.kind==="reference"&&/^https:\/\/(?:www\.)?x\.com\/[A-Za-z0-9_]{1,15}\/status\/[0-9]{8,22}$/.test(ref.id)){
+      return link(ref.id,ref.label||"X reference");
+    }
+    if(ref?.kind==="mirror"&&ref.id==="https://vibecheck-the-last-boring-slide.vercel.app/"){
+      return link(ref.id,ref.label||"Verified deck mirror");
+    }
+    if(ref?.kind==="inbox"){
+      const button=make("button","Open owner inbox","text-button");button.type="button";button.onclick=openInbox;
+      return button;
+    }
+    return null;
+  }
+  function chatRow(entry,commissions,desks,reviewed) {
     const item=make("article",null,entry.role==="owner"?"chat-row owner":"chat-row");
     const header=make("div",null,"byline");header.append(make("strong",entry.role==="owner"?"You":"Studio manager"));
     if(entry.created_at)header.append(make("time",when(entry.created_at)));
@@ -159,9 +244,13 @@
       const work=make("p",null,"working"),dots=make("span",null,"dots");dots.setAttribute("aria-hidden","true");
       dots.append(make("i"),make("i"),make("i"));
       work.append(make("span",entry.workingLabel||"Manager is working…"),dots);item.append(work);
-    }else item.append(make("p",entry.text||"","body"));
-    const references=rows(entry.links).map(ref=>ref?.kind==="desk"?deskLink(ref.id,ref.label,desks):
-      ref?.kind==="run"?runLink(ref.id,ref.label||"Campaign receipt"):null).filter(Boolean);
+    }else if(entry.status==="queued")item.append(make("p","Queued to send after the current reply.","queue-label"));
+    else {
+      const revision=entry.role==="owner"&&/^Revise preview \[[A-Za-z0-9_.:-]{1,128}\]:\s*/i.exec(entry.text||"");
+      if(revision)header.append(make("span","Review feedback","review-label"));
+      item.append(make("p",revision?entry.text.slice(revision[0].length):entry.text||"","body"));
+    }
+    const references=rows(entry.links).map(ref=>chatLink(ref,desks,reviewed)).filter(Boolean);
     const receiptIds=new Set([entry.commission_id,...rows(entry.commission_ids)].filter(Boolean));
     for(const receipt of commissions.filter(c=>receiptIds.has(c.id)&&c.status!=="withheld")){
       const label=receiptIds.size>1&&receipt.desk_name?receipt.desk_name+" campaign":"Campaign receipt";
@@ -175,6 +264,7 @@
     if(!state)return;
     const host=el("thread"), atEnd=host.scrollHeight-host.scrollTop-host.clientHeight<48;
     const entries=new Map(),commissions=[...rows(state.commissions)],desks=rows(state.desks);
+    const reviewed=new Map(rows(state.preview_reviews).map(item=>[item.request_id,item]));
     function add(entry,overlay=false) {
       if(!entry?.role)return;
       const key=(entry.request_id||entry.id)+"/"+entry.role, current=entries.get(key);
@@ -185,21 +275,26 @@
       add(result.owner,true);add(result.reply,true);
       for(const row of rows(result.commissions))if(!commissions.some(c=>c.id===row.id))commissions.push(row);
     }
-    if(turn){
-      const id=turn.id,created_at=turn.created_at;
-      if(turn.text)add({request_id:id,role:"owner",text:turn.text,status:"done",created_at},true);
-      const failed=turn.phase==="failed";
-      add({request_id:id,role:"manager",created_at,status:failed?"failed":"responding",
-        text:failed?turn.error:"",workingLabel:turn.phase==="confirming"?"Checking delivery…":"Manager is working…"},true);
+    for(const pending of queue){
+      const {id,created_at,phase,text}=pending;
+      if(text)add({request_id:id,role:"owner",text,status:"done",created_at},true);
+      const workingLabel={sending:"Sending to Studio…",confirming:"Checking delivery…",recovering:"Restoring the message…"}[phase];
+      add({request_id:id,role:"manager",created_at,status:["failed","queued"].includes(phase)?phase:"responding",
+        text:phase==="failed"?pending.error:"",workingLabel},true);
     }
     for(const [key,record] of chatNodes)if(!entries.has(key)){record.node.remove();chatNodes.delete(key);}
+    const ownerTimes=new Map([...entries.values()].filter(r=>r.role==="owner").map(r=>[r.request_id,r.created_at]));
+    const time=entry=>Date.parse(ownerTimes.get(entry.request_id)||entry.created_at)||0;
+    const ordered=[...entries].sort(([,a],[,b])=>time(a)-time(b)||
+      (a.request_id===b.request_id?(a.role==="owner"?-1:1):0));
     let position=0;
-    for(const [key,entry] of entries) {
+    for(const [key,entry] of ordered) {
       const relevant=commissions.filter(c=>c.id===entry.commission_id||rows(entry.commission_ids).includes(c.id));
-      const signature=JSON.stringify([entry,relevant,desks.map(d=>[d.id,d.name])]);
+      const assets=rows(entry.links).filter(ref=>ref?.kind==="preview").map(ref=>reviewed.get(ref.id));
+      const signature=JSON.stringify([entry,relevant,assets,desks.map(d=>[d.id,d.name])]);
       let record=chatNodes.get(key);
       if(!record||record.signature!==signature){
-        const node=chatRow(entry,commissions,desks);
+        const node=chatRow(entry,commissions,desks,reviewed);
         if(record)record.node.replaceWith(node);
         record={node,signature};chatNodes.set(key,record);
       }
@@ -207,8 +302,19 @@
       position++;
     }
     if(atEnd||scrollToLatest)host.scrollTop=host.scrollHeight;scrollToLatest=false;
-    el("send").disabled=Boolean(turn)||!el("prompt").value.trim();el("standup-shortcut").disabled=Boolean(turn);
-    el("recovery").hidden=turn?.phase!=="failed";
+    updateComposer();
+  }
+  function updateComposer(){
+    const pending=activeTurn(), failed=pending?.phase==="failed", waiting=Math.max(0,queue.length-1);
+    const hasCapacity=signed&&queue.length<queueLimit;
+    el("send").disabled=!hasCapacity||!el("prompt").value.trim();el("standup-shortcut").disabled=!hasCapacity;
+    el("recovery").hidden=!failed;el("retry-message").hidden=!pending?.text;
+    const queued=waiting>0?`${waiting} follow-up${waiting===1?"":"s"} queued.`:"";
+    let detail=connectionIssue;
+    if(failed)detail="Retry or dismiss the unsent message to continue.";
+    else if(queue.length>=queueLimit)detail="The send queue is full. Keep typing while the manager catches up.";
+    else if(pending?.phase==="confirming")detail="Checking whether Studio received your message.";
+    message("chat-status",[detail,queued].filter(Boolean).join(" "),Boolean(connectionIssue||failed));
   }
   function drawDesks(data) {
     const desks=rows(data.desks), enabled=desks.filter(d=>d.enabled&&d.mode==="openai");
@@ -462,13 +568,20 @@
         message(actions[kind].status,"Saved receipt loaded.");
       }
     }
-    for(const r of rows(data.conversation))if(r.role==="manager"&&r.status==="done"){
-      previews.delete(r.request_id);if(turn?.id===r.request_id)finishTurn();
+    for(const r of rows(data.conversation))if(r.role==="manager"){
+      const pending=activeTurn();
+      if(r.status==="done"){
+        previews.delete(r.request_id);
+        if(pending?.id===r.request_id)finishTurn(pending);
+      }else if(r.status==="responding"&&pending?.id===r.request_id){
+        markSaved(pending);
+      }
     }
     drawDesks(data);drawChat();drawReviews(data);drawReceipts(data);drawAdmin(data);selectView();
   }
-  function finishTurn(){
-    turn=null;storePending(null);message("announcement","Manager replied.");message("chat-status");
+  function finishTurn(pending){
+    if(activeTurn()!==pending)return;
+    queue.shift();storeQueue();lastRefresh=0;message("announcement","Manager replied.");schedule(0);
   }
   function selectView(){
     const chooser=el("tool-view");
@@ -479,66 +592,66 @@
   function schedule(ms){
     clearTimeout(timer);timer=setTimeout(poll,ms);
   }
-  function receipt(result){
-    if(!result?.reply?.request_id||!result?.owner)return false;
-    const id=result.reply.request_id;
-    if(turn&&turn.id!==id)return false;
+  function markSaved(pending){
+    pending.phase="responding";
+    if(pending.saved)return;
+    pending.saved=true;pending.text=undefined;storeQueue();
+  }
+  function receipt(pending,result){
+    const id=pending.id;
+    if(result?.reply?.request_id!==id||result?.owner?.request_id!==id||!["done","responding"].includes(result.reply.status))return false;
     const alreadySaved=rows(state?.conversation).some(r=>r.request_id===id&&r.role==="manager"&&r.status==="done");
-    if(!alreadySaved)previews.set(id,result);
-    if(turn?.id===id){
-      if(result.reply.status==="done")finishTurn();
-      else{turn.phase="responding";turn.saved=true;message("chat-status");}
+    if(!alreadySaved){
+      previews.set(id,result);
+      if(previews.size>40)previews.delete(previews.keys().next().value);
     }
+    if(result.reply.status==="done"||alreadySaved)finishTurn(pending);
+    else markSaved(pending);
     drawChat();return true;
   }
   async function recover(owner){
-    const pending=turn;
-    if(!pending)return;
+    const pending=activeTurn();
+    if(!pending||pending.phase==="failed")return;
+    if(pending.phase==="queued"){postMessage(pending);return;}
+    if(checking)return;
     const saved=rows(state?.conversation).find(row=>row.role==="manager"&&row.request_id===pending.id);
-    if(saved?.status==="done"){finishTurn();drawChat();return;}
-    if(saved)pending.saved=true;
-    if(pending.phase==="sending"&&saved)return;
+    if(saved?.status==="done"){finishTurn(pending);drawChat();return;}
+    checking=true;
     try{
       const exact=await api("/requests/message/"+encodeURIComponent(pending.id),undefined,owner);
-      if(owner!==epoch||turn!==pending)return;
-      if(exact.result)receipt(exact.result);
+      if(owner!==epoch||activeTurn()!==pending)return;
+      if(exact.result)receipt(pending,exact.result);
     }catch(e){
-      if(owner!==epoch||turn!==pending||e.status!==404)return;
-      if(pending.phase==="confirming"&&!pending.busy&&pending.text){
-        if(pending.replays<1){pending.replays++;postMessage(pending);}
-        else failTurn(pending,"Delivery could not be confirmed. Retry this message to use the same request.");
-      }else if(pending.phase==="recovering"&&!saved)failTurn(pending,"The previous message has no saved receipt. Send it again when ready.");
+      if(owner!==epoch||activeTurn()!==pending||e.status!==404||pending.busy||saved)return;
+      if(!["confirming","recovering"].includes(pending.phase))return;
+      if(pending.text&&!pending.saved&&pending.replays<1){pending.replays++;postMessage(pending);}
+      else failTurn(pending,pending.text?"Studio could not confirm delivery of this message.":"Studio has no saved receipt for the previous message.");
+    }finally{
+      if(owner===epoch)checking=false;
     }
   }
   function failTurn(pending,detail){
-    pending.phase="failed";pending.error=detail;message("announcement",detail);drawChat();
-    el("retry-message").hidden=!pending.text;
+    pending.phase="failed";pending.error=detail;storeQueue();message("announcement",detail);drawChat();
   }
   async function refresh(focus=false) {
-    if(!signed||syncing)return;const owner=epoch;syncing=true;
+    if(!signed||syncing)return;const owner=epoch;syncing=true;lastRefresh=Date.now();
     try{
-      if(state&&turn)await recover(owner);
-      if(owner!==epoch)return;
       const data=await api("",undefined,owner);
       if(owner!==epoch)return;
-      render(data);message("chat-status");message("gate-status");
+      connectionIssue="";render(data);message("gate-status");
       if(focus){message("standup-status","Standup updated.");el("standup-title").focus();}
-      if(turn&&!turn.text)await recover(owner);
     }catch(e){
       if(owner!==epoch)return;
-      message(state?"chat-status":"gate-status","Connection interrupted. Reconnecting…",true);
-      if(state&&turn)await recover(owner);
+      connectionIssue="Connection interrupted. Reconnecting…";updateComposer();
     }finally{if(owner===epoch)syncing=false;}
   }
   async function enterWorkspace(){
     signed=true;pairing=null;el("unlock").disabled=true;el("pairing").hidden=true;
-    const pending=restorePending();
-    if(pending&&!turn)turn={id:pending,phase:"recovering",busy:false,replays:0};
     if(!state){
+      queue=restoreQueue();storeQueue();connectionIssue="Loading conversation…";
       render({conversation:[],commissions:[],desks:[]});
-      message("chat-status","Loading conversation…");
     }
-    await refresh();
+    refresh();schedule(0);
   }
   async function session(owner,fragment=null){
     const result=await api("/session",fragment?{}:undefined,owner);
@@ -554,30 +667,42 @@
   }
   async function poll(){
     const owner=epoch;
-    try{if(signed)await refresh();else if(!pairingBusy)await session(owner);}
+    if(signed){
+      if(Date.now()-lastRefresh>=9000)refresh();
+      recover(owner);
+      schedule(activeTurn()&&activeTurn().phase!=="failed"?900:6000);
+      return;
+    }
+    try{if(!pairingBusy)await session(owner);}
     catch{if(owner===epoch)message("gate-status","Could not reach the local Studio. Reconnecting…",true);}
-    if(owner===epoch)schedule(!signed?1800:turn||rows(state?.conversation).some(r=>r.status==="responding")?1100:9000);
+    if(owner===epoch)schedule(signed?0:1800);
   }
   async function postMessage(pending){
-    if(!signed||turn!==pending||pending.busy)return;
-    const owner=epoch;pending.busy=true;pending.phase="sending";message("chat-status");drawChat();schedule(300);
+    if(!signed||activeTurn()!==pending||pending.busy||!pending.text)return;
+    const owner=epoch;pending.busy=true;pending.phase="sending";storeQueue();drawChat();schedule(250);
     try{
       const result=await api("/message",{text:pending.text,request_id:pending.id},owner);
-      if(owner!==epoch||turn!==pending)return;
-      if(!receipt(result))throw Error("Unconfirmed delivery.");
+      if(owner!==epoch||activeTurn()!==pending)return;
+      if(!receipt(pending,result))throw Error("Unconfirmed delivery.");
     }catch(e){
-      if(owner!==epoch||turn!==pending)return;
-      if(e.status>=400&&e.status<500)failTurn(pending,e.message);
-      else{pending.phase="confirming";drawChat();message("chat-status","Checking whether Studio received your message.");}
+      if(owner!==epoch||activeTurn()!==pending||pending.saved)return;
+      if(e.status>=400&&e.status<500&&![408,429].includes(e.status))failTurn(pending,e.message);
+      else{pending.phase="confirming";storeQueue();drawChat();}
     }finally{
       if(owner===epoch){pending.busy=false;schedule(200);}
     }
   }
-  function sendChat(text,clearDraft){
-    if(turn||!state||!signed||!text.trim())return;
-    turn={id:crypto.randomUUID(),text:text.trim(),created_at:new Date().toISOString(),phase:"sending",busy:false,replays:0};
-    storePending(turn.id);if(clearDraft)el("prompt").value="";
-    scrollToLatest=true;drawChat();message("announcement","Message sent. Manager is working.");postMessage(turn);
+  function sendChat(text,fromComposer){
+    const content=text.trim();
+    if(!state||!signed||!content||queue.length>=queueLimit)return;
+    const prefix=fromComposer&&reviewDraft?reviewPrefix(reviewDraft.id):"";
+    if(content.length>(prefix?feedbackLimit:messageLimit)){message("chat-status",`Use at most ${prefix?feedbackLimit:messageLimit} characters.`,true);return;}
+    const pending={id:crypto.randomUUID(),text:prefix+content,created_at:new Date().toISOString(),phase:"queued",replays:0};
+    queue.push(pending);storeQueue();
+    if(fromComposer){el("prompt").value="";reviewDraft=null;updateReviewDraft();}
+    scrollToLatest=true;drawChat();
+    message("announcement",queue.length===1?"Sending your message.":"Follow-up queued.");
+    if(queue.length===1)postMessage(pending);
   }
   function actionControls(kind) {
     const action=actions[kind], attempt=attempts.get(kind);
@@ -632,7 +757,7 @@
       if(owner!==epoch)return;
       token="";message("gate-status","Could not open this session. You can unlock it on this Mac.",true);
     }
-    if(owner===epoch)schedule(signed&&turn?400:1200);
+    if(owner===epoch)schedule(signed?0:1200);
   }
   async function unlock(){
     if(pairingBusy||!pairing)return;
@@ -651,10 +776,11 @@
     catch{if(owner===epoch)message("chat-status","Lock could not be confirmed. Try Lock manager again.",true);}
   }
   el("chat-form").onsubmit=e=>{e.preventDefault();sendChat(el("prompt").value,true);};
-  el("prompt").oninput=()=>{el("send").disabled=Boolean(turn)||!el("prompt").value.trim();};
-  el("prompt").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendChat(el("prompt").value,true);}};
-  el("retry-message").onclick=()=>{if(turn?.text)postMessage(turn);};
-  el("cancel-message").onclick=()=>{if(turn?.phase==="failed"){turn=null;storePending(null);message("chat-status");drawChat();}};
+  el("prompt").oninput=updateComposer;
+  el("prompt").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&!e.repeat){e.preventDefault();sendChat(el("prompt").value,true);}};
+  el("clear-review-context").onclick=()=>{reviewDraft=null;updateReviewDraft();el("prompt").focus();};
+  el("retry-message").onclick=()=>{const pending=activeTurn();if(pending?.text)postMessage(pending);};
+  el("cancel-message").onclick=()=>{if(activeTurn()?.phase==="failed"){queue.shift();storeQueue();drawChat();schedule(0);}};
   for(const [kind,action] of Object.entries(actions)){
     el(action.form).addEventListener("submit",event=>{event.preventDefault();submit(kind);});
     el(action.cancel).addEventListener("click",()=>{attempts.delete(kind);actionControls(kind);message(action.status);});
@@ -670,6 +796,6 @@
   window.addEventListener("hashchange",activate);
   window.addEventListener("pagehide",()=>lock("",false));
   window.addEventListener("pageshow",e=>{if(e.persisted)activate();});
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden)schedule(0);});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){lastRefresh=0;schedule(0);}});
   activate();
 })();

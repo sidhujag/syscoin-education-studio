@@ -542,6 +542,9 @@ class Swarm:
                 db.execute("ALTER TABLE runs ADD COLUMN editorial_parent TEXT")
             if "editorial_revision" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN editorial_revision TEXT")
+            if "owner_commission" not in columns:
+                db.execute("ALTER TABLE runs ADD COLUMN owner_commission TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS runs_owner_commission ON runs(owner_commission) WHERE owner_commission IS NOT NULL")
             if "model_provider" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN model_provider TEXT NOT NULL DEFAULT 'api'")
                 db.execute("UPDATE runs SET model_provider='local' WHERE mode='demo'")
@@ -591,7 +594,7 @@ class Swarm:
         finally:
             db.close()
 
-    def create_run(self, topic, count, mode, *, persona=None, extra_sources=None, editorial_revision=None):
+    def create_run(self, topic, count, mode, *, persona=None, extra_sources=None, editorial_revision=None, owner_commission=None):
         try:
             topic = _clean(topic, 240, "topic")
         except StepError as error:
@@ -600,7 +603,13 @@ class Swarm:
             raise ValueError(f"Research tasks must be between 1 and {MAX_RESEARCH}.")
         if mode not in ("demo", "openai"):
             raise ValueError("Mode must be demo or openai.")
-        if mode == "openai" and not self.model_configured():
+        if owner_commission is not None and (
+            not isinstance(owner_commission, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", owner_commission)
+            or not persona or editorial_revision is not None
+        ):
+            raise ValueError("An owner commission requires a stable reference and an assigned desk.")
+        configured = mode == "demo" or self.model_configured()
+        if not configured and owner_commission is None:
             raise ValueError(self.model_requirement())
         provider = self.model_provider if mode == "openai" else "local"
         extra = _extra_catalog(extra_sources, self.catalog)
@@ -615,6 +624,22 @@ class Swarm:
         run_id = uuid.uuid4().hex
         now = time.time()
         with self._connection(write=True) as db:
+            if owner_commission is not None:
+                existing = db.execute(
+                    "SELECT id,topic,research_count,mode,persona FROM runs WHERE owner_commission=?",
+                    (owner_commission,),
+                ).fetchone()
+                if existing:
+                    if (existing["topic"], existing["research_count"], existing["mode"],
+                        json.loads(existing["persona"])["id"]) != (topic, count, mode, persona["id"]):
+                        raise ValueError("This commission reference belongs to a different assignment.")
+                    return existing["id"]
+                if not configured:
+                    raise ValueError(self.model_requirement())
+                desk = db.execute("""SELECT p.enabled,p.mode,f.mode AS formed_in FROM personas p
+                    LEFT JOIN persona_formations f ON f.persona_id=p.id WHERE p.id=?""", (persona["id"],)).fetchone()
+                if not desk or not desk["enabled"] or desk["mode"] != mode or (desk["formed_in"] == "demo" and mode != "demo"):
+                    raise ValueError("The commissioned desk is unavailable in the selected mode.")
             parent_id = None
             catalog_json = _packed({**self.catalog, **extra})
             extra_json = _packed(list(extra)) if extra else None
@@ -648,11 +673,11 @@ class Swarm:
                 raise ValueError(f"At most {MAX_ACTIVE_RUNS} active runs are allowed.")
             db.execute(
                 """INSERT INTO runs
-                   (id,topic,mode,status,research_count,catalog,models,persona,extra_sources,editorial_parent,editorial_revision,created_at,updated_at,model_provider)
-                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?,?,?,?)""",
+                   (id,topic,mode,status,research_count,catalog,models,persona,extra_sources,editorial_parent,editorial_revision,created_at,updated_at,model_provider,owner_commission)
+                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     run_id, topic, mode, count, catalog_json, _packed(self.models),
-                    persona_json, extra_json, parent_id, revision_json, now, now, provider,
+                    persona_json, extra_json, parent_id, revision_json, now, now, provider, owner_commission,
                 ),
             )
             run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()

@@ -194,7 +194,7 @@ legend { padding: 0; }
   .shell { width: calc(100% - 28px); }
   .header-inner { min-height: 58px; gap: 12px; }
   .header-inner { flex-wrap: wrap; }
-  .header-inner nav { order: 3; flex: 1 0 100%; gap: 14px; margin: -7px 0 8px; }
+  .header-inner nav { order: 3; flex: 1 0 100%; flex-wrap: wrap; gap: 5px 14px; margin: -7px 0 8px; }
   .brand { font-size: 15px; gap: 7px; }
   .sigil { width: 18px; }
   .connection { padding: 5px 7px; }

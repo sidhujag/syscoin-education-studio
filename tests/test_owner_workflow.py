@@ -34,6 +34,42 @@ class OwnerWorkflowTests(unittest.TestCase):
         res=conn.getresponse();code=res.status;body=json.loads(res.read());conn.close()
         return code,body
 
+    def test_manager_history_and_actions_require_owner_access(self):
+        base = "/api/private/manager"
+        standup = {"request_id": "private-standup-0001", "text": "Daily standup"}
+        commission = {"request_id": "private-work-0001", "desk_id": "core-watch",
+                      "mode": "openai", "count": 2, "topic": "Explain a Syscoin release."}
+        self.assertEqual(403, self.api(base)[0])
+        self.assertEqual(403, self.api(base + "/message", standup)[0])
+        self.assertEqual(403, self.api(base + "/commission", commission)[0])
+        with patch.object(self.app.swarm, "_request", side_effect=AssertionError("Standup must be local")):
+            code, reply = self.api(base + "/message", standup, owner=True)
+            self.assertEqual(200, code, reply)
+            state_code, state = self.api(base, owner=True)
+            self.assertEqual(200, state_code, state)
+            self.assertTrue(state["conversation"])
+        public = json.dumps(self.api("/api/state")[1])
+        self.assertNotIn(standup["request_id"], public)
+        self.assertNotIn(self.app.owner_token, public)
+
+    def test_manager_standup_counts_live_work_and_links_to_private_detail(self):
+        swarm = self.app.swarm
+        demo = swarm.create_run("Demo-only tutorial", 1, "demo")
+        with patch.object(swarm, "model_configured", return_value=True):
+            live = swarm.create_run("Review the Syscoin AuxPoW commitment", 2, "openai")
+        root = "/api/private/manager"
+        code, state = self.api(root, owner=True)
+        self.assertEqual(200, code, state)
+        standup = state["standup"]
+        self.assertEqual("live", standup["scope"])
+        self.assertEqual(1, standup["counts"]["campaigns_started"])
+        self.assertIn(live, [run["id"] for run in standup["active"]])
+        self.assertNotIn(demo, [run["id"] for run in standup["campaigns"]])
+        self.assertIn("AuxPoW commitment", standup["text"])
+        self.assertEqual(403, self.api(root + "/runs/" + live)[0])
+        self.assertEqual(200, self.api(root + "/runs/" + live, owner=True)[0])
+        self.assertEqual(200, self.api(root + "/desks/core-watch", owner=True)[0])
+
     def test_model_handoff_private_alert_and_reversible_distribution_hold(self):
         swarm=self.app.swarm
         with patch.dict(os.environ,{"OPENAI_API_KEY":"mock"}):

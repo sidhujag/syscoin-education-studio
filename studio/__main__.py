@@ -14,7 +14,7 @@ import re
 import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
-from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts
+from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts, manager
 from .swarm import Swarm, model_provider
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +38,7 @@ class Studio:
         interjections.init(self.swarm.db_path)
         triage.init(self.swarm.db_path)
         attention.init(self.swarm.db_path)
+        manager.init(self.swarm.db_path)
         self.owner_token = owner.token(data)
         self.stop = threading.Event()
         self.wake = threading.Event()
@@ -124,6 +125,8 @@ class Studio:
                 if self.swarm.model_provider == "api":
                     credentials.load_key(self.data)
                 credentials.load_postmill(self.data)
+                if manager.process_one(self.swarm):
+                    self.wake.set()
                 personas.check_due(self.swarm)
                 capabilities.sync_audience(self.swarm.db_path,automatic=True)
                 if learning.launch_followup(self.swarm):
@@ -196,6 +199,14 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/private/"):
             if not self.is_owner():
                 return self.json(403, {"error":"Open the private inbox with the local owner command."})
+            if path == "/api/private/manager":
+                return self.json(200, manager.state(self.app.swarm.db_path))
+            if match := re.fullmatch(r"/api/private/manager/(runs|desks)/([A-Za-z0-9_-]{1,100})", path):
+                read_detail = manager.run_details if match[1] == "runs" else manager.desk_details
+                detail = read_detail(self.app.swarm.db_path, match[2])
+                if detail is None:
+                    return self.json(404, {"error": "No matching studio record."})
+                return self.json(200, detail)
             if path=="/api/private/attention":
                 return self.json(200,{"items":attention.list_items(self.app.swarm.db_path),
                     "summary":attention.summary(self.app.swarm.db_path),"sources":community.state(self.app.swarm.db_path),
@@ -215,6 +226,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(404,{"error":"Unknown private route."})
         if path=="/attention/":
             return self.file(ROOT/"web","attention.html")
+        if path == "/manager/":
+            return self.file(ROOT / "web", "manager.html")
+        if path in ("/manager.js", "/manager.css"):
+            return self.file(ROOT / "web", path[1:])
         if path in ("/attention.js","/attention.css"):
             return self.file(ROOT/"web",path[1:])
         if path=="/private-review/":
@@ -295,6 +310,15 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/private/"):
                 if not self.is_owner():
                     return self.json(403,{"error":"Owner credential required."})
+                if path == "/api/private/manager/message":
+                    reply = manager.respond(self.app.swarm, data["text"], data["request_id"])
+                    self.app.wake.set()
+                    return self.json(200, reply)
+                if path == "/api/private/manager/commission":
+                    receipt = manager.dispatch(self.app.swarm, desk_id=data["desk_id"], topic=data["topic"],
+                        count=data.get("count", 4), mode=data.get("mode", "openai"), request_id=data["request_id"])
+                    self.app.wake.set()
+                    return self.json(200, receipt)
                 if path == "/api/private/attention/action":
                     return self.json(200,attention.act(db_path,data["id"],data["action"],note=data.get("note",""),save_voice=data.get("save_voice") is True))
                 if path == "/api/private/attention/add":

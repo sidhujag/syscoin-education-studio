@@ -66,7 +66,8 @@ def process_one(app, port):
     now = int(time.time())
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        candidates = db.execute("""SELECT r.id,r.persona FROM runs r LEFT JOIN media_jobs m ON r.id=m.run_id
+        candidates = db.execute("""SELECT r.id,r.persona,COALESCE(r.owner_commission,parent.owner_commission) AS owner_commission
+            FROM runs r LEFT JOIN runs parent ON parent.id=r.editorial_parent LEFT JOIN media_jobs m ON r.id=m.run_id
             WHERE r.mode='openai' AND r.status='done' AND EXISTS (SELECT 1 FROM editorial_rounds e WHERE e.run_id=r.id AND e.status='complete' AND e.decision='release') AND (m.run_id IS NULL OR
               (m.status='waiting' AND ?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<3))
             ORDER BY r.created_at""",(bool(tools),now-1900))
@@ -92,7 +93,7 @@ def process_one(app, port):
         render(video,[])
         message="Rendered full local H.264 video."
         route_file=app.data/"draft-routes.json"
-        if route_file.is_file() and run["persona"] and editorial.can_release(path, ident):
+        if route_file.is_file() and run["persona"] and run["owner_commission"] is None and editorial.can_release(path, ident):
             from .postmill import export_draft, publish_release, PostmillError
             persona=json.loads(run["persona"])["id"]
             for channel,route in _routes(route_file,persona).items():

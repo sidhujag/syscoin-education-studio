@@ -4,7 +4,7 @@
 <body><header><a href="/">Syscoin Studio</a> / Owner inbox</header><main><h1>Owner inbox</h1>
 <p id="gate">Open <strong>Open Owner Inbox.command</strong> in your private checkout, or run <code>python3 -m studio.owner</code> there.</p>
 <div id="desk" hidden>
-<nav aria-label="Owner tools"><button type="button" id="refresh">Refresh inbox</button> <a id="security" href="#">Security review queue</a></nav>
+<nav aria-label="Owner tools"><button type="button" id="refresh">Refresh inbox</button> <button type="button" id="manager" class="secondary">Studio manager</button> <a id="security" href="#">Security review queue</a></nav>
 <div class="inbox-grid"><aside><div class="inbox-title"><h2>Needs attention</h2><span id="count"></span></div><label for="filter">Show</label><select id="filter"><option value="pending">Open items</option><option value="all">All items</option></select><div id="items"></div></aside>
 <section id="current" aria-label="Selected item" aria-live="polite"></section></div>
 <details><summary>Bring in a discussion</summary><form id="intake"><label>Question or objection<input name="title" maxlength="200" required></label><label>What was said<textarea name="body" maxlength="3500" required></textarea></label><label>Speaker or account, if known<input name="speaker" maxlength="100"></label><label>Original link, if available<input name="ref" type="url" placeholder="https://..."></label><button>Add to private inbox</button></form></details>

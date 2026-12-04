@@ -173,6 +173,7 @@ id("intake").onsubmit=async e=>{e.preventDefault();try{
   selected=r.id;e.target.reset();await reload();message("Discussion added.");}catch(err){message(err.message);}
 };
 id("voice").onsubmit=async e=>{e.preventDefault();try{await api("/voice",{guide:id("guide").value});message("Voice guide saved.");}catch(err){message(err.message);}};
+id("manager").onclick=()=>{if(token&&!id("desk").hidden)location.assign("/manager/#"+encodeURIComponent(token));};
 id("security").onclick=e=>{e.preventDefault();location.href="/private-review/#"+encodeURIComponent(token);};
 function activate(){
   const fragment=location.hash.slice(1);

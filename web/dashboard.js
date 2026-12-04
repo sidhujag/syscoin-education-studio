@@ -147,7 +147,11 @@ function renderConfig() {
   }
   const cap = asCount(cfg.workers);
   get("worker-cap").hidden = cap < 1;
-  if (cap > 0) setText("worker-cap", number.format(cap) + (cap === 1 ? " worker slot" : " worker slots"));
+  if (cap > 0) {
+    const general = cfg.pool?.roles?.general;
+    const capacity = general?.profiles ? " · " + general.available + " API slots available" + (general.cooling_groups ? " · provider cooldown active" : "") : "";
+    setText("worker-cap", number.format(cap) + (cap === 1 ? " worker slot" : " worker slots") + capacity);
+  }
   const count = get("count");
   const max = asCount(cfg.max_assignments);
   if (max > 0) {

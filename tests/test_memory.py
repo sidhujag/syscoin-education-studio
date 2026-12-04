@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from studio import memory
+from studio import memory, triage
 
 
 class MemoryTest(unittest.TestCase):
@@ -26,7 +26,7 @@ class MemoryTest(unittest.TestCase):
                 note TEXT,reason TEXT,evidence TEXT,run_id TEXT,created_at INTEGER);
               CREATE TABLE runs (
                 id TEXT PRIMARY KEY,topic TEXT,mode TEXT,status TEXT,result TEXT,
-                persona TEXT,updated_at INTEGER);
+                persona TEXT,updated_at INTEGER,editorial_parent TEXT);
             """)
 
     def note(self, persona, mode, body):
@@ -137,7 +137,7 @@ class MemoryTest(unittest.TestCase):
         result = {"title": "Shared hash", "sources": [evidence], "next_question": "Which part needs confirmation?"}
         with closing(sqlite3.connect(self.path)) as db, db:
             db.executemany(
-                "INSERT INTO runs VALUES(?,?,'demo',?,?,?,1000)",
+                "INSERT INTO runs VALUES(?,?,'demo',?,?,?,1000,NULL)",
                 [
                     ("complete", "Merge mining", "done", json.dumps(result), json.dumps({"id": "core"})),
                     ("unfinished", "Draft", "running", json.dumps(result), json.dumps({"id": "core"})),
@@ -196,6 +196,46 @@ class MemoryTest(unittest.TestCase):
         state = memory.semantic_state(self.path, "core", "openai")
         self.assertEqual(state["calls"], 1)
         self.assertEqual(state["receipts"][0]["status"], "error")
+
+    def test_quarantine_excludes_descendants_and_existing_derived_memories(self):
+        parent = "a" * 32
+        child = "b" * 32
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany(
+                "INSERT INTO runs VALUES(?,'Held fixture','openai','failed',NULL,NULL,1000,?)",
+                [(parent, None), (child, parent)],
+            )
+        self.decide("Check confidential checkpoint", "https://example.test/checkpoint", run_id=child)
+        self.decide("Check confidential checkpoint", "https://example.test/independent")
+        self.decide("Verify clean commitments", "https://example.test/core")
+        self.decide("Verify clean commitments", "https://example.test/proof")
+        memory.sync(self.path, "core", "openai")
+        cores = self.only("core")
+        self.assertEqual(len(cores), 2)
+        parents = [row["id"] for row in cores]
+        body = "Confidential checkpoint assumptions might inform a future explainer."
+        reflected = memory.reflect(self.path, "core", "openai", body, parents)
+        triage.flag(self.path, "Fixture report", "Private report detail remains on the specialist desk.", parent)
+
+        archive = memory.archive(self.path, "core", "openai")
+        self.assertNotIn(child, json.dumps(archive))
+        self.assertNotIn(reflected["id"], {row["id"] for row in archive})
+        self.assertEqual(len(self.only("core")), 1)
+        with self.assertRaises(ValueError):
+            memory.reflect(self.path, "core", "openai", body, parents)
+        self.decide("Check confidential checkpoint", "https://example.test/late", run_id=child)
+        self.assertEqual(memory.sync(self.path, "core", "openai"), 0)
+
+        def embed(model, inputs, key):
+            self.assertNotIn("future explainer", json.dumps(inputs))
+            self.assertNotIn("Private report detail", json.dumps(inputs))
+            return [[1, 0] for _ in inputs], 20
+
+        with patch.dict(os.environ, {"STUDIO_SEMANTIC_RECALL": "1", "OPENAI_API_KEY": "mocked"}):
+            with patch.object(memory, "_request_embeddings", side_effect=embed):
+                recalled = memory.recall(self.path, "core", "openai", "related editorial notes", mark_used=True)
+        self.assertNotIn(child, json.dumps(recalled))
+        self.assertNotIn(reflected["id"], {row["id"] for row in recalled})
 
 
 if __name__ == "__main__":

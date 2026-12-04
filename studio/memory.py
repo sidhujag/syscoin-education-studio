@@ -1,6 +1,6 @@
 """AiDA-inspired, local editorial memory. Episode originals remain inspectable."""
 
-from . import keypool
+from . import keypool, triage
 from contextlib import closing
 import hashlib
 import json
@@ -179,19 +179,84 @@ def _urls(provenance):
     }
 
 
-def _promote(db, location, inserted_ids, now):
+def _held_runs(path, db):
+    held = set(triage.held_runs(path))
+    if held and "editorial_parent" in _table(db, "runs"):
+        held = {
+            row["id"] for row in db.execute(
+                """WITH RECURSIVE withheld(id) AS (
+                     SELECT value FROM json_each(?) UNION
+                     SELECT r.id FROM runs r JOIN withheld w ON r.editorial_parent=w.id
+                   ) SELECT id FROM withheld""",
+                (json.dumps(sorted(held)),),
+            )
+        }
+    return held
+
+
+def _held_decisions(db, location, held):
+    if not held or not _table(db, "persona_decisions"):
+        return set()
+    return {
+        f"decision:{row['id']}" for row in db.execute(
+            """SELECT id FROM persona_decisions WHERE persona_id=? AND mode=?
+               AND run_id IN (SELECT value FROM json_each(?))""",
+            (*location[:2], _hidden_parameter(held)),
+        )
+    }
+
+
+def _hidden_memory_ids(path, db, location, held=None):
+    held = _held_runs(path, db) if held is None else held
+    if not held:
+        return set()
+    decisions = _held_decisions(db, location, held)
+    rows = db.execute(
+        """SELECT id,origin,context_id,provenance,parent_ids FROM desk_memories
+           WHERE persona_id=? AND mode=? AND scope=?""", location,
+    ).fetchall()
+    dependents = {}
+    blocked = set()
+    for row in rows:
+        provenance = _json(row["provenance"], {})
+        run_id = provenance.get("run_id")
+        from_campaign = run_id in held or row["context_id"] in held or row["origin"].removeprefix("run:") in held
+        from_decision = row["origin"].removeprefix("reflection:") in decisions
+        if from_campaign or from_decision:
+            blocked.add(row["id"])
+        parents = _json(row["parent_ids"], [])
+        if isinstance(provenance.get("original_episode_ids"), list):
+            parents.extend(provenance["original_episode_ids"])
+        for parent in parents:
+            dependents.setdefault(parent, set()).add(row["id"])
+    stack = list(blocked)
+    while stack:
+        children = dependents.get(stack.pop(), set()) - blocked
+        blocked.update(children)
+        stack.extend(children)
+    return blocked
+
+
+def _hidden_parameter(ids):
+    return json.dumps(sorted(ids))
+
+
+def _promote(path, db, location, inserted_ids, now, held):
     """Consolidate recurring topics using independent episodes and primary links."""
     if not inserted_ids:
         return
+    hidden = _hidden_parameter(_hidden_memory_ids(path, db, location, held))
     candidates = db.execute(
         """SELECT * FROM desk_memories WHERE persona_id=? AND mode=? AND scope=?
            AND kind='episodic' AND episode_kind IN ('field_note','reviewed_episode')
+           AND id NOT IN (SELECT value FROM json_each(?))
            ORDER BY created_at DESC,id DESC LIMIT 300""",
-        location,
+        (*location, hidden),
     ).fetchall()
     cores = db.execute(
-        "SELECT * FROM desk_memories WHERE persona_id=? AND mode=? AND scope=? AND kind='core' ORDER BY id DESC LIMIT 200",
-        location,
+        """SELECT * FROM desk_memories WHERE persona_id=? AND mode=? AND scope=? AND kind='core'
+           AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT 200""",
+        (*location, hidden),
     ).fetchall()
     latest = [item for item in candidates if item["id"] in inserted_ids]
     candidate_data = [(row, _json(row["provenance"], {})) for row in candidates]
@@ -243,7 +308,8 @@ def _promote(db, location, inserted_ids, now):
         first = min((item, other), key=lambda row: row["id"])
         body = f"The desk returned to this subject in episodes backed by independent references. {first['topic']}"
         core_id = _insert(
-            db, location, kind="core", episode_kind="recurrence", origin=f"core:{first['id']}",
+            db, location, kind="core", episode_kind="recurrence",
+            origin=f"core:{parent_ids[0]}:{parent_ids[1]}",
             context_id="", topic=first["topic"], body=body, importance=0.88,
             provenance=provenance, parents=parent_ids, created_at=now,
         )
@@ -262,6 +328,8 @@ def sync(path, persona_id, mode):
     inserted = set()
     with closing(_connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        held = _held_runs(path, db)
+        withheld = _hidden_parameter(held)
         profile = db.execute("SELECT beat FROM personas WHERE id=?", (persona_id,)).fetchone() if _table(db, "personas") else None
         beat = profile["beat"] if profile else ""
         columns = _table(db, "persona_notes")
@@ -289,10 +357,11 @@ def sync(path, persona_id, mode):
             decisions = db.execute(
                 """SELECT d.* FROM persona_decisions d WHERE d.persona_id=? AND d.mode=?
                    AND d.action IN ('idle','field_note','research')
+                   AND COALESCE(d.run_id,'') NOT IN (SELECT value FROM json_each(?))
                    AND NOT EXISTS (SELECT 1 FROM desk_memories m WHERE m.persona_id=?
                      AND m.mode=? AND m.scope=? AND m.origin='decision:'||d.id)
                    ORDER BY d.id LIMIT 160""",
-                (persona_id, mode, *location),
+                (persona_id, mode, withheld, *location),
             ).fetchall()
             for decision in decisions:
                 topic = _topic(decision["subject"])
@@ -311,10 +380,11 @@ def sync(path, persona_id, mode):
             runs = db.execute(
                 """SELECT r.id,r.topic,r.result,r.updated_at FROM runs r WHERE r.status='done'
                    AND r.mode=? AND json_extract(r.persona,'$.id')=?
+                   AND r.id NOT IN (SELECT value FROM json_each(?))
                    AND NOT EXISTS (SELECT 1 FROM desk_memories m WHERE m.persona_id=?
                      AND m.mode=? AND m.scope=? AND m.origin='run:'||r.id)
                    ORDER BY r.updated_at LIMIT 160""",
-                (mode, persona_id, *location),
+                (mode, persona_id, withheld, *location),
             ).fetchall()
             for run in runs:
                 result = _json(run["result"], {})
@@ -335,7 +405,7 @@ def sync(path, persona_id, mode):
                                 "interpretation": "Studio-reviewed draft. Follow referenced evidence to verify technical claims."},
                 ))
         inserted.discard(None)
-        _promote(db, location, inserted, int(time.time()))
+        _promote(path, db, location, inserted, int(time.time()), held)
     return len(inserted)
 
 
@@ -355,11 +425,13 @@ def archive(path, persona_id, mode, *, scope="private", limit=60):
     location = _bound(persona_id, mode, scope)
     init(path)
     with closing(_connect(path)) as db:
+        hidden = _hidden_parameter(_hidden_memory_ids(path, db, location))
         return [
             _view(row) for row in db.execute(
                 """SELECT * FROM desk_memories WHERE persona_id=? AND mode=? AND scope=?
+                   AND id NOT IN (SELECT value FROM json_each(?))
                    ORDER BY created_at DESC,id DESC LIMIT ?""",
-                (*location, max(1, min(120, int(limit)))),
+                (*location, hidden, max(1, min(120, int(limit)))),
             )
         ]
 
@@ -454,6 +526,11 @@ def _cosine(left, right):
 def _semantic_scores(path, location, query, candidates, now):
     if not _semantic_enabled(location[1], location[2]) or not query.strip() or not candidates:
         return {}
+    with closing(_connect(path)) as db:
+        hidden = _hidden_memory_ids(path, db, location)
+    candidates = [(row, rank) for row, rank in candidates if row["id"] not in hidden]
+    if not candidates:
+        return {}
     model = _embedding_model()
     recent = [row for row, _ in candidates[:30]]
     prioritized = sorted(candidates, key=lambda pair: (pair[1], pair[0]["importance"]), reverse=True)
@@ -547,9 +624,11 @@ def recall(path, persona_id, mode, query, *, scope="private", context_id=None, l
     query = str(query or "")[:1200]
     query_words = _words(query)
     with closing(_connect(path)) as db:
+        hidden = _hidden_parameter(_hidden_memory_ids(path, db, location))
         rows = db.execute(
             """SELECT * FROM desk_memories WHERE persona_id=? AND mode=? AND scope=?
-               ORDER BY (kind='core') DESC,created_at DESC,id DESC LIMIT 1000""", location,
+               AND id NOT IN (SELECT value FROM json_each(?))
+               ORDER BY (kind='core') DESC,created_at DESC,id DESC LIMIT 1000""", (*location, hidden),
         ).fetchall()
     candidates = []
     for row in rows:
@@ -582,6 +661,8 @@ def recall(path, persona_id, mode, query, *, scope="private", context_id=None, l
     ranked.sort(key=lambda pair: (pair[0], pair[1]["created_at"], pair[1]["id"]), reverse=True)
     recalled = []
     with closing(_connect(path)) as db, db:
+        hidden_ids = _hidden_memory_ids(path, db, location)
+        ranked = [(score, row) for score, row in ranked if row["id"] not in hidden_ids]
         for score, row in ranked[:max(1, min(24, int(limit)))]:
             compact = max(row["summary_count"], _level(row, now))
             record = dict(row)
@@ -620,9 +701,15 @@ def reflect(path, persona_id, mode, body, parent_ids, *, scope="private", topic=
     init(path)
     with closing(_connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        held = _held_runs(path, db)
+        hidden = _hidden_memory_ids(path, db, location, held)
+        if origin in _held_decisions(db, location, held):
+            raise ValueError("The decision that produced this reflection is withheld.")
         records = []
         seen_episodes = set()
         for key in sorted(parent_ids):
+            if key in hidden:
+                raise ValueError("Reflection parents must be visible core memories from this desk and mode.")
             row = db.execute(
                 """SELECT * FROM desk_memories WHERE id=? AND persona_id=? AND mode=?
                    AND scope=? AND kind='core'""", (key, *location),
@@ -655,4 +742,6 @@ def reflect(path, persona_id, mode, body, parent_ids, *, scope="private", topic=
                 "SELECT id FROM desk_memories WHERE persona_id=? AND mode=? AND scope=? AND origin=?",
                 (*location, origin_key),
             ).fetchone()["id"]
+        if reflection_id in hidden:
+            raise ValueError("Reflection lineage is withheld from this desk.")
         return _view(db.execute("SELECT * FROM desk_memories WHERE id=?", (reflection_id,)).fetchone())

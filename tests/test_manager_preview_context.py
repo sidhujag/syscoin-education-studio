@@ -1,9 +1,10 @@
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from studio import manager, preview_review, triage
+from studio import editorial, manager, preview_review, triage
 from studio.__main__ import Studio
 
 
@@ -102,6 +103,75 @@ class ManagerPreviewContextTests(unittest.TestCase):
         self.assertEqual(received["commission"]["status"],"queued")
         self.assertEqual(preview_review.revisions(self.path)[0]["feedback"],direction)
         self.assertEqual(preview_review.revisions(self.path)[0]["preview_request_id"],first["request_id"])
+
+    def test_progress_and_eta_follow_the_revised_cut_from_queue_through_render(self):
+        original = self.prepared(title="Review The Second Receipt")
+        order = self.ask(f"Revise preview [{original['request_id']}]: Give the audience a decision.","commissioned")
+        self.historical("where we at","In the past 24 hours, the live swarm started a campaign.","old-standup")
+        with patch.object(self.swarm,"_request",side_effect=AssertionError("Progress invoked a model")):
+            queued = self.ask("where we at","queued")["reply"]
+            self.assertIn("The Second Receipt",queued["text"])
+            self.assertIn("queued",queued["text"])
+            self.assertEqual(queued["commission_id"],order["commission"]["id"])
+            self.assertTrue(manager.process_one(self.swarm))
+            parent = self.ask("where are we at?","launched")["reply"]["links"][0]["id"]
+            self.swarm.create_run("A different active research campaign",1,"openai")
+            with self.swarm._connection(write=True) as db:
+                db.execute("UPDATE runs SET status='done',result='{}' WHERE id=?",(parent,))
+            child = self.swarm.create_run("Revise the owner’s cut",1,"openai",editorial_revision={
+                "parent_id":parent,"version":"source-version","brief":"Clarify the visual decision."})
+            with self.swarm._connection(write=True) as db:
+                db.execute("UPDATE runs SET status='running' WHERE id=?",(child,))
+                db.execute("UPDATE tasks SET status='running',role='revision' WHERE run_id=?",(child,))
+            current = self.ask("where we at","current")["reply"]
+            wait = self.ask("how much longer","remaining")["reply"]
+            self.assertIn("revising the script",current["text"])
+            self.assertIn("editorial approval and a render",wait["text"])
+            self.assertIn("no reliable time estimate",wait["text"])
+            self.assertNotEqual(current["text"],wait["text"])
+            self.assertEqual([current["links"][0]["id"],wait["links"][0]["id"]],[child,child])
+            self.assertNotIn("past 24 hours",wait["text"])
+            packet = {"title":"The Second Receipt, revised","social":{"x":"Look at the commitment."}}
+            with self.swarm._connection(write=True) as db:
+                db.execute("UPDATE runs SET status='done',result=? WHERE id=?",(json.dumps(packet),child))
+                db.execute("""INSERT INTO editorial_rounds(run_id,version,mode,origin,draft,run_updated,created_at,status,decision)
+                              VALUES(?,?,'openai','delivery',?,1000,1000,'complete','release')""",
+                           (child,editorial.version_of(packet),json.dumps(packet)))
+                db.execute("INSERT INTO media_jobs(run_id,status,updated_at) VALUES(?,'rendering',1100)",(child,))
+            final_stage = self.ask("eta?","rendering")["reply"]
+            self.assertIn("video is rendering",final_stage["text"])
+            self.assertNotIn("needs editorial approval",final_stage["text"])
+            with self.swarm._connection(write=True) as db:
+                db.execute("UPDATE media_jobs SET status='ready' WHERE run_id=?",(child,))
+            self.assertIn("review card still needs to open",self.ask("how much longer?","waiting-for-card")["reply"]["text"])
+            renders = self.path.parent / "renders"
+            renders.mkdir()
+            (renders / (child+".mp4")).write_bytes(b"local test fixture")
+            self.assertTrue(preview_review.process_pending(self.swarm))
+            ready = self.ask("how much longer","card-open")["reply"]
+            self.assertIn("The Second Receipt, revised",ready["text"])
+            self.assertIn("ready to open",ready["text"])
+            self.assertEqual({link["kind"] for link in ready["links"]},{"run","preview"})
+            triage.flag(self.path,"Private owner review","A private review for this fixture.",child)
+            held = self.ask("how much longer","held")["reply"]
+            self.assertIn("private hold",held["text"])
+            self.assertEqual(held["links"],[])
+
+    def test_two_unrelated_campaigns_prompt_for_a_name_and_explicit_standup_still_works(self):
+        self.swarm.create_run("Research one Syscoin question",1,"openai")
+        self.swarm.create_run("Research another Syscoin question",1,"openai")
+        with patch.object(self.swarm,"_request",side_effect=AssertionError("Status invoked a model")):
+            ambiguous = self.ask("how much longer?","ambiguous-jobs")["reply"]
+            standup = self.ask("daily standup","explicit-report")["reply"]
+        self.assertIn("Which campaign or preview",ambiguous["text"])
+        self.assertEqual(ambiguous["links"],[])
+        self.assertIn("past 24 hours",standup["text"])
+
+    def test_unanswered_prompt_does_not_inject_a_standup(self):
+        with patch.object(self.swarm,"model_available",return_value=False):
+            reply = self.ask("Could we talk this through?","unavailable")["reply"]
+        self.assertIn("I couldn’t answer that just now",reply["text"])
+        self.assertNotIn("past 24 hours",reply["text"])
 
     def test_status_does_not_jump_over_an_unrelated_recent_turn(self):
         self.historical("What is Core Watch working on?","Background desk status.","old-desk",

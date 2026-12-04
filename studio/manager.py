@@ -35,6 +35,9 @@ STEER = re.compile(r"^(?:please\s+)?(?:steer|redirect|add direction to)\s+(?:the
 STANDUP = re.compile(r"(?:(?:please\s+)?(?:give|show)\s+me\s+(?:a|the)\s+)?"
                      r"(?:/?(?:daily\s+)?stand[ -]?up|/?status|what(?:'s| is) the (?:studio )?status|"
                      r"what happened (?:today|in the last 24 hours)|what did (?:we|the studio) (?:do|get done) today)[?.!]*\Z", re.I)
+PROGRESS = re.compile(r"(?:where (?:are )?we (?:at|now)|where do we stand|how(?:['’]s| is) it going|any updates?)[?.!]*", re.I)
+ETA = re.compile(r"(?:how much longer(?: (?:will (?:it|that) take|do we need))?|how long (?:will (?:it|that) take|"
+                 r"until (?:it['’]s |it is )?ready)|(?:what(?:['’]s| is) (?:the )?)?eta)[?.!]*", re.I)
 LAST = re.compile(r"\b(?:last|latest|previous)\s+(?:owner\s+)?(?:assignment|commission)\b", re.I)
 FOLLOW = re.compile(r"(?:it|that|(?:the )?(?:same|last|previous) (?:topic|assignment|commission))[.!?]*\Z", re.I)
 FOLLOW_REFERENCE = re.compile(r"\b(?:it|its|that|those|their|the blocker|the issue|the failure|the last run)\b", re.I)
@@ -559,7 +562,7 @@ def run_details(path, ident):
     run["editorial"] = None
     if item:
         def vote(receipt):
-            return {"role":receipt.get("role"), "vote":receipt.get("vote") or receipt.get("decision"),
+            return {"role":receipt.get("role"), "status":receipt.get("status"), "vote":receipt.get("vote") or receipt.get("decision"),
                     "reason":_safe(receipt.get("reason"),260), "blocking":bool(receipt.get("blocking"))}
         run["editorial"] = {"status":item["status"], "decision":item["decision"], "reason":_safe(item["reason"]),
                             "reviews":[vote(r) for r in item["reviews"]],"child_run_id":item["child_run_id"],
@@ -1349,6 +1352,146 @@ def _preview_links(preview):
     return [{"kind":"preview","id":preview["request_id"],"label":"Open preview","run_id":preview.get("run_id")}] if preview else []
 
 
+def _campaign_stage(run, for_preview):
+    """Return the observed stage and outstanding work. Neither field estimates a duration."""
+    board = run["editorial"] or {}
+    decision = board.get("decision")
+    media = (run["media"] or {}).get("status")
+    if decision == "release" and not board["release_eligible"]:
+        return "Editorial approved the draft, but release is on hold.", "The hold needs to clear."
+    if media == "failed":
+        return "The video render failed.", "It needs a successful render before a video is available."
+    if media == "ready":
+        return "The video has finished rendering.", "The owner review card still needs to open." if for_preview else ""
+    if decision in ("discard","salvage"):
+        return ("Editorial declined the draft." if decision=="discard" else "Editorial kept selected material and closed this draft."), ""
+    if run["status"] in ("failed","closed"):
+        return ("The campaign stopped with an error." if run["status"]=="failed" else "The campaign was closed."), ""
+    if decision == "release":
+        if not media and not for_preview:
+            return "Editorial approved the draft.", ""
+        state = {"rendering":"The video is rendering.", "waiting":"The video is waiting for the local renderer."}
+        return state.get(media,"Editorial approved the draft. Rendering has yet to start."), (
+            "The render must finish before the owner review card can open." if for_preview else "The render still has to finish.")
+    if decision == "revise":
+        return "Editorial requested another draft.", "The revised draft needs to clear editorial review."
+    if run["status"] == "done":
+        reading = any(r["status"] in ("running","done") for r in board.get("reviews",[]))
+        return ("Editorial is reviewing the completed draft." if reading else
+                "The draft is complete and awaiting an editorial decision."), (
+                "Editorial approval and a video render are still needed." if for_preview else "An editorial decision is still needed.")
+    step = next((t for t in run["tasks"] if t["status"] in ("running","queued")), {})
+    stages = {"coordinator":"planning the assignments", "researcher":"checking the sources", "replan":"assessing follow-up research",
+              "synthesis":"writing the episode", "critic":"reviewing the draft", "revision":"revising the script",
+              "delivery":"preparing the draft for editorial"}
+    stage = stages.get(step.get("role"))
+    observed = (f"The team is {stage}." if step.get("status")=="running" else f"The next queued step is {stage}.") if stage else "The campaign is in progress."
+    remaining = ("The draft, editorial approval and a render are still ahead." if for_preview else "The draft and an editorial decision are still ahead.")
+    if step.get("role") in ("critic","revision","delivery"):
+        remaining = "It still needs editorial approval and a render." if for_preview else "The editorial decision is still ahead."
+    return observed, remaining
+
+
+def _progress_reply(path, details, *, eta):
+    jobs = details["preview_revisions"]
+    previews = {p["request_id"]:p for p in details["preview_reviews"]}
+    job = run_id = commission_id = preview_id = None
+    choose = {"text":"Which campaign or preview do you mean? Send its name or link."}
+    for owner, reply in _recent_exchanges(details):
+        if reply["text"]=="A private hold restricts this campaign.":
+            return {"text":reply["text"]}
+        commissions = reply["commission_ids"]
+        targets = [link for link in reply["links"] if link["kind"] in ("run","preview")]
+        if len(commissions)>1 or any(sum(link["kind"]==kind for link in targets)>1 for kind in ("run","preview")):
+            return choose
+        if commissions or targets:
+            commission_id = commissions[0] if commissions else None
+            preview_id = next((x["id"] for x in targets if x["kind"]=="preview"),None)
+            run_id = next((x["id"] for x in targets if x["kind"]=="run"),None)
+            break
+        if not (PROGRESS.fullmatch(owner["text"]) or ETA.fullmatch(owner["text"]) or STANDUP.fullmatch(owner["text"])):
+            break
+    if run_id and not commission_id:
+        with closing(connect(path)) as db:
+            origin = db.execute("""SELECT COALESCE(r.owner_commission,p.owner_commission) FROM runs r
+                                LEFT JOIN runs p ON p.id=r.editorial_parent WHERE r.id=?""",(run_id,)).fetchone()
+        commission_id = origin[0] if origin else None
+    if commission_id:
+        job = next((j for j in jobs if j["commission_id"]==commission_id),None)
+    if preview_id and not job:
+        job = next((j for j in jobs if preview_id in (j["preview_request_id"],j["replacement"])),None)
+    if not (job or run_id or commission_id or preview_id):
+        active_jobs = [j for j in jobs if j["status"] in ("in_progress","queued")]
+        active = details["standup"]["active"]
+        if len(active_jobs)==1:
+            job = active_jobs[0]
+            with closing(connect(path)) as db:
+                related = {r[0] for r in db.execute("""SELECT r.id FROM runs r JOIN manager_commissions c
+                          ON r.id=c.run_id OR r.editorial_parent=c.run_id WHERE c.id=?""",(job["commission_id"],))}
+            if any(r["id"] not in related for r in active):
+                return choose
+        elif active_jobs or len(active)>1:
+            return choose
+        elif active:
+            run_id = active[0]["id"]
+        else:
+            pending = _active_previews(path,details)
+            if len(pending)!=1:
+                return choose if pending else {"text":"I don’t see an active campaign. Which piece of work did you want to check?"}
+            preview_id = pending[0]["request_id"]
+    if job:
+        commission_id = job["commission_id"]
+        preview_id = job["replacement"] or job["preview_request_id"]
+    preview = previews.get(preview_id)
+    launch_status = None
+    launch_topic = ""
+    for_preview = bool(job)
+    if commission_id:
+        with closing(connect(path)) as db:
+            row = db.execute("SELECT run_id,status,topic FROM manager_commissions WHERE id=?",(commission_id,)).fetchone()
+            if not for_preview and _table(db,"manager_preview_jobs"):
+                for_preview = bool(db.execute("SELECT 1 FROM manager_preview_jobs WHERE commission_id=?",(commission_id,)).fetchone())
+        if row:
+            run_id = row["run_id"] or run_id
+            launch_status = row["status"]
+            launch_topic = row["topic"]
+    elif not run_id and preview:
+        run_id = preview.get("run_id")
+    if run_id:
+        with closing(connect(path)) as db:
+            child = db.execute("SELECT id FROM runs WHERE editorial_parent=? LIMIT 1",(run_id,)).fetchone()
+        run = run_details(path,child["id"] if child else run_id)
+        if not run or run["status"]=="withheld":
+            return {"text":"A private hold restricts this campaign."} if run else choose
+    else:
+        run = None
+    links = [{"kind":"run","id":run["id"],"label":"View campaign"}] if run else []
+    if preview and (not job or job["status"]=="ready"):
+        links += _preview_links(preview)
+        answer = f"“{preview['title'].removeprefix('Review ')}” is ready to open." if eta else f"Your review card for “{preview['title'].removeprefix('Review ')}” is ready."
+    else:
+        # The revision commission freezes the original title, including after its inbox card ages out.
+        prefix = "Revise the Syscoin presentation for owner review. "
+        subject = launch_topic[len(prefix):].partition(". Subject: ")[0] if job and launch_topic.startswith(prefix) else ""
+        if preview:
+            subject = preview["title"].removeprefix("Review ")
+        elif not subject and run:
+            subject = run["topic"]
+        subject = _safe(subject,110)
+        if run:
+            stage, remaining = _campaign_stage(run,for_preview)
+        elif (job and job["status"]=="failed") or launch_status=="failed":
+            stage, remaining = "The assignment failed before launch.", ""
+        else:
+            stage, remaining = "It is queued for launch.", "The team still has to prepare and review the draft" + (" and render the video." if for_preview else ".")
+        answer = f"For “{subject}”, {stage[0].lower()}{stage[1:]}" if subject else stage
+        if eta and remaining:
+            answer += " " + remaining + " There’s no reliable time estimate yet."
+        elif eta and for_preview and run and (run["editorial"] or {}).get("decision") in ("discard","salvage"):
+            answer += " A new draft would need to pass review before there’s a video."
+    return {"text":answer,"links":links,"linked_commission":commission_id}
+
+
 def _reference_reply(text, details, path):
     if not CHECK_REFERENCE.search(text):
         return None
@@ -1438,6 +1581,8 @@ def respond(swarm, text, request_id):
     details = state(path,catalog=swarm.research_sources(),include_provider=False)
     if STANDUP.fullmatch(text):
         return complete(text=details["standup"]["text"])
+    if PROGRESS.fullmatch(text) or ETA.fullmatch(text):
+        return complete(**_progress_reply(path,details,eta=bool(ETA.fullmatch(text))))
     try:
         if change := _revision_request(path,text,details):
             from . import preview_review
@@ -1528,8 +1673,7 @@ def respond(swarm, text, request_id):
     may_assign = bool(named and named["mode"] == "openai" and named["enabled"] and
                       (directive["verb"].lower() in ("assign","commission","delegate") or ACTION.search(directive["body"])))
     fallback = ("Name an enabled live desk and give it the exact research brief." if directive else
-                "Ask for a daily standup or the status of a named desk, known campaign ID, or your last assignment. "
-                + details["standup"]["text"])
+                "I couldn’t answer that just now. If it’s about work in Studio, tell me which campaign or preview you mean and I’ll check it.")
     usage = (0,0)
     if swarm.model_available():
         details["provider"] = swarm.model_status()

@@ -85,8 +85,9 @@ function eventDate(value) {
   return normalizeTime(value.created_at ?? value.createdAt ?? value.timestamp ?? value.ts ?? value.at ?? value.time);
 }
 
-function runMode(value) {
-  return value === "openai" ? "OpenAI" : "Local demo";
+function runMode(value, provider) {
+  if (value !== "openai") return "Local demo";
+  return provider === "codex" ? "Codex plan" : "OpenAI API";
 }
 
 function ownerName(run) {
@@ -133,23 +134,35 @@ function resultValue(value) {
 function renderConfig() {
   const cfg = snapshot.config;
   const available = cfg.openai_available === true;
+  const codex = cfg.model_provider === "codex";
+  const provider = cfg.provider_status || {};
+  const liveLabel = codex ? "Codex plan" : "OpenAI API";
+  get("openai-label").querySelector("span").textContent = liveLabel;
   openAiInput.disabled = !available;
   if (!available && openAiInput.checked) form.querySelector('[value="demo"]').checked = true;
   const useOpenAi = openAiInput.checked;
-  const models = Array.from(new Set(Object.values(cfg.models || {}).filter((value) => typeof value === "string")));
+  const models = Array.from(new Set(Object.values(cfg.models || {}).filter((value) => typeof value === "string")
+    .map(value => value === "codex-default" ? "Codex CLI default" : value)));
   if (useOpenAi) {
     const modelHint = models.length ? " Active models: " + models.join(", ") + "." : "";
-    setText("mode-hint", "Calls the OpenAI API and uses token credits." + modelHint);
+    setText("mode-hint", (codex ? "Uses the Codex allowance shared with your ChatGPT account." : "Calls the OpenAI API and uses token credits.") + modelHint);
   } else if (available) {
     setText("mode-hint", "Runs with local fixtures and makes zero model calls.");
   } else {
-    setText("mode-hint", "Local fixtures make zero model calls. OpenAI requires a server API key.");
+    setText("mode-hint", codex ? "Live work needs a ChatGPT sign-in in the local Codex CLI." : "Live work needs an OpenAI API key.");
   }
   const cap = asCount(cfg.workers);
   get("worker-cap").hidden = cap < 1;
   if (cap > 0) {
     const general = cfg.pool?.roles?.general;
-    const capacity = general?.profiles ? " · " + general.available + " API slots available" + (general.cooling_groups ? " · provider cooldown active" : "") : "";
+    const windows = (provider.windows || []).map(w => {
+      const label = w.minutes === 10080 ? "weekly" : w.minutes === 300 ? "5-hour" : w.minutes + "-minute";
+      const reset = normalizeTime(w.resets_at);
+      return label + " allowance " + (100 - w.used_percent) + "% remaining" + (reset ? " (resets " + runDate.format(reset) + ")" : "");
+    });
+    const capacity = codex ? " · Codex plan" + (windows.length ? " · " + windows.join(" · ") : "")
+      + (provider.reason ? " · " + provider.reason : "")
+      : general?.profiles ? " · " + general.available + " API slots available" + (general.cooling_groups ? " · provider cooldown active" : "") : "";
     setText("worker-cap", number.format(cap) + (cap === 1 ? " worker slot" : " worker slots") + capacity);
   }
   const count = get("count");
@@ -197,7 +210,7 @@ function renderRuns(runs) {
       const text = element("span");
       text.append(element("span", "row-title", run.topic || "Untitled run"));
       const created = eventDate(run);
-      text.append(element("span", "row-meta", [ownerName(run), runMode(run.mode), created ? runDate.format(created) : ""].filter(Boolean).join(" · ")));
+      text.append(element("span", "row-meta", [ownerName(run), runMode(run.mode, run.model_provider), created ? runDate.format(created) : ""].filter(Boolean).join(" · ")));
       button.append(text, statusTag(run.status));
       button.addEventListener("click", () => chooseRun(run.id));
       return button;
@@ -217,13 +230,16 @@ function renderRunMeta(run) {
     const total = asCount(run.total);
     const done = asCount(run.done);
     const failures = asCount(run.failed);
-    const ownerAndMode = [ownerName(run), runMode(run.mode)].filter(Boolean).join(" · ");
+    const ownerAndMode = [ownerName(run), runMode(run.mode, run.model_provider)].filter(Boolean).join(" · ");
     const line = element("span", null, ownerAndMode + " · " + number.format(done) + " of " + number.format(total) + " complete" + (failures ? " · " + number.format(failures) + " failed" : ""));
     const progress = element("progress", "progress-line");
     progress.max = Math.max(1, total);
     progress.value = Math.min(Math.max(1, total), done + failures);
     progress.setAttribute("aria-label", "Assignments settled");
     section.replaceChildren(line, progress);
+    if (run.paused_for_provider) {
+      section.append(element("span", null, "Waiting for its original provider, " + runMode(run.mode, run.model_provider) + "."));
+    }
     const inputTokens = asCount(run.input_tokens);
     const outputTokens = asCount(run.output_tokens);
     if (inputTokens + outputTokens > 0) {

@@ -1,5 +1,4 @@
 """Persistent editorial desks. An uneventful check-in is a successful outcome."""
-from . import keypool
 from contextlib import closing
 import hashlib
 import json
@@ -11,7 +10,7 @@ import uuid
 from . import memory, editorial
 from .expert_approach import public_reasoning_patterns
 from .capabilities import connect, _public_json, planning_context
-from .swarm import object_schema, STRING, STRINGS, StepError, OWNER_HANDOFF, OWNER_HANDOFF_PROMPT, REASONING_GUIDE
+from .swarm import object_schema, STRING, STRINGS, StepError, OWNER_HANDOFF, OWNER_HANDOFF_PROMPT, REASONING_GUIDE, model_status
 
 DESKS = [
     ("core-watch","Core Watch","Speak as a patient protocol engineer. Start with a block or signature a reader can inspect.",
@@ -32,7 +31,7 @@ CREATE TABLE IF NOT EXISTS persona_interests (
 CREATE TABLE IF NOT EXISTS persona_decisions (id INTEGER PRIMARY KEY, persona_id TEXT NOT NULL, mode TEXT NOT NULL,
  action TEXT NOT NULL, subject TEXT NOT NULL, reason TEXT NOT NULL, note TEXT NOT NULL,
  evidence TEXT NOT NULL, run_id TEXT, created_at INTEGER NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
- syscoin_value TEXT NOT NULL DEFAULT '');
+ syscoin_value TEXT NOT NULL DEFAULT '',model_provider TEXT NOT NULL DEFAULT 'api',model TEXT);
 CREATE TABLE IF NOT EXISTS persona_messages (
  id INTEGER PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT NOT NULL, pair_key TEXT NOT NULL,
  mode TEXT NOT NULL CHECK(mode IN ('demo','openai')),
@@ -84,8 +83,14 @@ def init(path):
             db.execute("ALTER TABLE personas ADD COLUMN interest TEXT NOT NULL DEFAULT ''")
         if "mode" not in [row["name"] for row in db.execute("PRAGMA table_info(persona_notes)")]:
             db.execute("ALTER TABLE persona_notes ADD COLUMN mode TEXT NOT NULL DEFAULT 'demo'")
-        if "syscoin_value" not in [row["name"] for row in db.execute("PRAGMA table_info(persona_decisions)")]:
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(persona_decisions)")}
+        if "syscoin_value" not in columns:
             db.execute("ALTER TABLE persona_decisions ADD COLUMN syscoin_value TEXT NOT NULL DEFAULT ''")
+        if "model_provider" not in columns:
+            db.execute("ALTER TABLE persona_decisions ADD COLUMN model_provider TEXT NOT NULL DEFAULT 'api'")
+            db.execute("UPDATE persona_decisions SET model_provider='local' WHERE mode='demo'")
+        if "model" not in columns:
+            db.execute("ALTER TABLE persona_decisions ADD COLUMN model TEXT")
         db.executemany("INSERT OR IGNORE INTO personas(id,name,voice,beat,repo,hours) VALUES(?,?,?,?,?,?)",DESKS)
         db.execute("""INSERT OR IGNORE INTO persona_interests(persona_id,mode,interest)
                       SELECT id,mode,interest FROM personas WHERE interest<>''""")
@@ -103,7 +108,8 @@ def _profile(db, ident):
     profile["enabled"] = bool(profile["enabled"])
     profile["notes"] = [dict(r) for r in db.execute("SELECT id,body,mode,created_at FROM persona_notes WHERE persona_id=? ORDER BY id DESC LIMIT 12", (ident,))]
     profile["decisions"] = [{**dict(r), "evidence":json.loads(r["evidence"])} for r in db.execute(
-        "SELECT action,subject,reason,note,evidence,run_id,created_at,mode,input_tokens,output_tokens,syscoin_value FROM persona_decisions WHERE persona_id=? ORDER BY id DESC LIMIT 18", (ident,))]
+        """SELECT action,subject,reason,note,evidence,run_id,created_at,mode,input_tokens,output_tokens,
+           syscoin_value,model_provider,model FROM persona_decisions WHERE persona_id=? ORDER BY id DESC LIMIT 18""", (ident,))]
     hidden=set(editorial._held_ids(Path(db.execute("PRAGMA database_list").fetchone()["file"]),db))
     profile["decisions"]=[d for d in profile["decisions"] if d.get("run_id") not in hidden]
     profile["messages"] = [
@@ -140,7 +146,7 @@ def _peers(db, ident, mode, now):
     return directory, messages
 
 
-def state(path):
+def state(path, swarm=None):
     with closing(connect(path)) as db:
         desks = [_profile(db, r["id"]) for r in db.execute("SELECT id FROM personas ORDER BY id")]
     for desk in desks:
@@ -148,7 +154,9 @@ def state(path):
         for mode in ("demo", "openai"):
             memory.sync(path, desk["id"], mode)
             desk["memories"][mode] = memory.archive(path, desk["id"], mode, limit=30)
-    return {"openai_available":keypool.configured("general"), "personas":desks}
+    provider = swarm.model_status() if swarm else model_status()
+    return {"openai_available":provider["configured"], "model_provider":provider["provider"],
+            "provider_status":provider, "personas":desks}
 
 
 def _text(value, length, name, required=True):
@@ -336,15 +344,18 @@ def check(swarm, ident, mode=None, *, scheduled=False):
     now = int(time.time())
     path = swarm.db_path
     token = uuid.uuid4().hex
+    live_ready = mode == "demo" or swarm.model_available()
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         profile = _profile(db,ident)
         mode = mode or profile["mode"]
         if mode not in ("demo","openai"):
             raise ValueError("Choose demo or openai.")
-        if mode=="openai" and not keypool.configured("general"):
+        if mode=="openai" and not live_ready:
             if scheduled: return
-            raise ValueError("An OpenAI key is required for this check-in.")
+            if not swarm.model_configured():
+                raise ValueError(swarm.model_requirement())
+            raise ValueError("The selected live model provider is temporarily unavailable.")
         if scheduled and (not profile["enabled"] or profile["next_due"] > now):
             return
         if db.execute("SELECT lease_until FROM personas WHERE id=?", (ident,)).fetchone()[0] > now:
@@ -455,6 +466,15 @@ def check(swarm, ident, mode=None, *, scheduled=False):
             extra = [release_packet] if release_packet and "latest-release" in refs else []
             run_id=swarm.create_run(subject,4,mode,persona=persona,extra_sources=extra)
     except (StepError, ValueError, TypeError, OSError, RuntimeError) as exc:
+        if isinstance(exc, StepError) and exc.unspent and not claimed:
+            retry_at = int(time.time() + max(5, min(float(exc.wait or 30), 300)))
+            with closing(connect(path)) as db, db:
+                db.execute("""UPDATE personas SET lease=NULL,lease_until=0,
+                           next_due=CASE WHEN ? AND mode=? THEN MAX(next_due,?) ELSE next_due END
+                           WHERE id=? AND lease=?""", (scheduled,mode,retry_at,ident,token))
+            if scheduled:
+                return
+            raise ValueError("The selected live model provider is temporarily unavailable.") from None
         action, subject, reason, note, evidence = "error", "Check-in interrupted", str(exc)[:360], "", []
         value = ""
     with closing(connect(path)) as db, db:
@@ -468,10 +488,12 @@ def check(swarm, ident, mode=None, *, scheduled=False):
                 action, reason = "idle", held
         if claimed:
             _complete_peer(db, peer, saved_peer, token, run_id, now, failed=action == "error")
+        provider = swarm.model_provider if mode == "openai" else "local"
+        model = swarm.models["analyst"] if mode == "openai" else "local"
         decision_id = db.execute("""INSERT INTO persona_decisions
-                   (persona_id,mode,action,subject,reason,note,evidence,run_id,created_at,input_tokens,output_tokens,syscoin_value)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                   (ident,mode,action,subject,reason,note,json.dumps(evidence),run_id,now,incoming,outgoing,value)).lastrowid
+                   (persona_id,mode,action,subject,reason,note,evidence,run_id,created_at,input_tokens,output_tokens,syscoin_value,
+                    model_provider,model) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (ident,mode,action,subject,reason,note,json.dumps(evidence),run_id,now,incoming,outgoing,value,provider,model)).lastrowid
         if action != "error":
             db.execute("""INSERT INTO persona_interests(persona_id,mode,interest) VALUES(?,?,?)
                        ON CONFLICT(persona_id,mode) DO UPDATE SET interest=excluded.interest""",
@@ -485,7 +507,7 @@ def check(swarm, ident, mode=None, *, scheduled=False):
         except ValueError:
             pass  # A rejected hypothesis leaves the underlying journal entry intact.
     return {"action":action,"subject":subject,"reason":reason,"run_id":run_id,
-            "message_id":message_id,"syscoin_value":value}
+            "message_id":message_id,"syscoin_value":value,"model_provider":provider,"model":model}
 
 
 def check_due(swarm):

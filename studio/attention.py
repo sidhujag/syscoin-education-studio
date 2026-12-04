@@ -273,7 +273,9 @@ def process_one(swarm):
     if not job:return bool(_enrich_one(swarm.db_path) or mirrored)
     row,token=job;sources=_evidence(swarm,row);by_id={s["id"]:s for s in sources}
     result=_local(row,sources);receipt={"method":"local","input_tokens":0,"output_tokens":0}
-    if not row["hint"] and row["mode"]=="openai" and keypool.available("general"):
+    if not row["hint"] and row["mode"]=="openai" and swarm.model_available():
+        provider=swarm.model_provider
+        method="codex" if provider=="codex" else "openai"
         voice=get_voice(swarm.db_path)
         ctx={"title":row["title"],"text":row["body"],"origin":row["origin"],"speaker":row["speaker"],"speaker_role":row["speaker_role"],"sources":sources,
              "owner_voice_guide":voice["guide"],"owner_approved_examples":[x["body"] for x in voice["examples"][:4]],
@@ -296,10 +298,10 @@ def process_one(swarm):
                 if any(link.rstrip(".,;)") not in {by_id[s]["url"] for s in selected} for link in links):
                     cat="owner_question";reason="The proposed answer included a link outside its verified citations."
             result={"category":cat,"reason":reason,"draft":draft if cat=="routine" else "","source_ids":selected}
-            receipt={"method":"openai","model":swarm.models["analyst"],"input_tokens":tin,"output_tokens":tout}
+            receipt={"method":method,"provider":provider,"model":swarm.models["analyst"],"input_tokens":tin,"output_tokens":tout}
         except (StepError,ValueError,KeyError,TypeError,AttributeError,OSError,RuntimeError) as error:
             result={"category":"owner_question","reason":"A private classification did not complete. Owner judgment is needed.","draft":"","source_ids":[]}
-            receipt={"method":"openai","status":"incomplete","error_type":type(error).__name__}
+            receipt={"method":method,"provider":provider,"status":"incomplete","error_type":type(error).__name__}
     now=int(time.time())
     with triage._connection(swarm.db_path) as db,db:
         db.execute("BEGIN IMMEDIATE")

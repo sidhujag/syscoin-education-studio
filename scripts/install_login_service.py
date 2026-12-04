@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port",type=int,default=8765)
+    parser.add_argument("--provider",choices=("api","codex"),help="Select the general model provider. Updates preserve the installed provider.")
     args=parser.parse_args()
     if sys.platform!="darwin":
         parser.error("launchd is macOS-specific. Start the studio with python3 -m studio.")
@@ -38,10 +39,25 @@ def main():
     agents=Path.home()/"Library/LaunchAgents"
     agents.mkdir(parents=True,exist_ok=True)
     file=agents/(LABEL+".plist")
+    previous_env={}
     if file.exists():
         old=plistlib.loads(file.read_bytes())
         if old.get("WorkingDirectory")!=str(ROOT) and not Path(old.get("WorkingDirectory", "/")).is_relative_to(support/"versions"):
             parser.error("An existing service uses this label in another checkout.")
+        previous_env=old.get("EnvironmentVariables",{})
+    provider=args.provider or previous_env.get("STUDIO_MODEL_PROVIDER","api")
+    env["STUDIO_MODEL_PROVIDER"]=provider
+    if provider=="codex":
+        binary=shutil.which("codex") or previous_env.get("STUDIO_CODEX_BIN")
+        if not binary or not Path(binary).is_absolute() or not os.access(binary,os.X_OK):
+            parser.error("The Codex CLI must be installed to use your ChatGPT sign-in.")
+        env["STUDIO_CODEX_BIN"]=binary
+        env["STUDIO_WORKERS"]="1"
+        env["STUDIO_SEMANTIC_RECALL"]="0"
+        for key in ("STUDIO_CODEX_MODEL","STUDIO_CODEX_ANALYST_MODEL","STUDIO_CODEX_LEAD_MODEL","STUDIO_CODEX_WORKER_MODEL"):
+            value=os.environ.get(key) or previous_env.get(key)
+            if value:
+                env[key]=value
     uid=f"gui/{os.getuid()}"
     spec={"Label":LABEL,"ProgramArguments":[sys.executable,"-m","studio","--port",str(args.port),"--data",str(service_data)],
           "WorkingDirectory":str(runtime),"RunAtLoad":True,"KeepAlive":{"SuccessfulExit":False},"ThrottleInterval":15,

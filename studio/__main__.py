@@ -15,7 +15,7 @@ import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
 from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts
-from .swarm import Swarm
+from .swarm import Swarm, model_provider
 
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("studio")
@@ -26,7 +26,8 @@ class Studio:
     def __init__(self, data, workers):
         self.data = data
         self._pool_file()
-        credentials.load_key(data)
+        if model_provider() == "api":
+            credentials.load_key(data)
         credentials.load_postmill(data)
         self.swarm = Swarm(data / "studio.sqlite", ROOT / "sources")
         self.workers = min(workers, self.swarm.worker_cap)
@@ -120,7 +121,8 @@ class Studio:
         while not self.stop.is_set():
             try:
                 self._pool_file()
-                credentials.load_key(self.data)
+                if self.swarm.model_provider == "api":
+                    credentials.load_key(self.data)
                 credentials.load_postmill(self.data)
                 personas.check_due(self.swarm)
                 capabilities.sync_audience(self.swarm.db_path,automatic=True)
@@ -133,7 +135,7 @@ class Studio:
     def packet(self, ident):
         if editorial._held(self.swarm.db_path,ident): return None
         with closing(capabilities.connect(self.swarm.db_path)) as db:
-            row = db.execute("SELECT id,topic,mode,status,result FROM runs WHERE id=?", (ident,)).fetchone()
+            row = db.execute("SELECT id,topic,mode,status,result,model_provider FROM runs WHERE id=?", (ident,)).fetchone()
         if not row or not row["result"]:
             return None
         decision=editorial.records(self.swarm.db_path,ident).get(ident)
@@ -238,13 +240,15 @@ class Handler(BaseHTTPRequestHandler):
                 run["directions"] = interjections.for_run(self.app.swarm.db_path,run["id"])
                 run["media"] = rendered.get(run["id"])
             state["config"] = {"openai_available": state["openai_configured"], "models": state["models"],
+                               "model_provider":state["model_provider"], "provider_status":state["provider_status"],
                                "pool":keypool.status(), "workers": self.app.workers, "max_assignments": state["max_research_tasks"]}
             return self.json(200, state)
         if path == "/api/personas":
-            return self.json(200, personas.state(self.app.swarm.db_path))
+            return self.json(200, personas.state(self.app.swarm.db_path, self.app.swarm))
         if path == "/api/learning":
             state = capabilities.learning_state(self.app.swarm.db_path)
-            state["openai_available"] = keypool.configured("general")
+            provider = self.app.swarm.model_status()
+            state.update(openai_available=provider["configured"],model_provider=provider["provider"],provider_status=provider)
             state["postmill_available"] = bool(os.environ.get("POSTMILL_URL") and os.environ.get("POSTMILL_API_KEY"))
             return self.json(200, state)
         if match := re.fullmatch(r"/runs/([0-9a-f]{32})/video.mp4", path):
@@ -370,7 +374,7 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.workers <= 16:
         parser.error("Choose 1–16 workers.")
-    if args.ask_key and not keypool.configured("general"):
+    if args.ask_key and model_provider() == "api" and not keypool.configured("general"):
         os.environ["OPENAI_API_KEY"] = getpass.getpass("OpenAI API key: ").strip()
     app = Studio(args.data, args.workers)
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:

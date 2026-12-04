@@ -3,6 +3,7 @@
   const $=id=>document.getElementById(id);
   const drafts=new Map(), status=new Map(), pending=new Set(), checkModes=new Map();
   let state={personas:[],openai_available:false}, selected="", revision=0, poll=0;
+  function liveLabel(){return state.model_provider==="codex"?"Codex plan":"OpenAI API";}
   let renderedEditor="", timelineSignature="", notesSignature="", inboxSignature="", rosterSignature="", memorySignature="";
   const labels={idle:"Stayed idle",research:"Started research",field_note:"Field note",consult:"Consulted a desk",error:"Decision error"};
   const elem=(tag,text,cls)=>{const e=document.createElement(tag);if(typeof text==="string")e.textContent=text;if(cls)e.className=cls;return e;};
@@ -46,7 +47,7 @@
     records.forEach(record=>{
       const entry=elem("article",null,"entry"), head=elem("div",null,"row");
       const actionName=Object.hasOwn(labels,record.action)?labels[record.action]:"Decision";
-      const modeName=record.mode==="openai"?"OpenAI":record.mode==="demo"?"Local demo":"";
+      const modeName=record.mode==="openai"?(record.model_provider==="codex"?"Codex plan":record.model_provider==="api"?"OpenAI API":"Live"):record.mode==="demo"?"Local demo":"";
       head.append(elem("span",actionName+(modeName?" · "+modeName:""),"action"),elem("time",when(record.created_at),"time"));entry.append(head);
       if(record.subject)entry.append(elem("h3",record.subject));
       if(record.reason)entry.append(elem("p",record.reason));
@@ -63,7 +64,7 @@
     const box=$("notes");box.replaceChildren();
     const entries=chronological(items);
     if(!entries.length){box.append(elem("p","Observations you add will appear here.","empty"));return;}
-    entries.forEach(note=>{const e=elem("article",null,"entry");const scope=note.mode==="openai"?"OpenAI":note.mode==="demo"?"Local demo":"";e.append(elem("time",[scope,when(note.created_at)].filter(Boolean).join(" · "),"time"),elem("p",note.body,"note"));box.append(e);});
+    entries.forEach(note=>{const e=elem("article",null,"entry");const scope=note.mode==="openai"?"Live":note.mode==="demo"?"Local demo":"";e.append(elem("time",[scope,when(note.created_at)].filter(Boolean).join(" · "),"time"),elem("p",note.body,"note"));box.append(e);});
   }
   function inbox(profile){
     const messages=chronological(profile.messages);
@@ -94,7 +95,7 @@
       const head=elem("div",null,"row");
       const direction=message.from===profile.id?"Sent to ":"From ";
       const counterparty=message.from===profile.id?message.to:message.from;
-      const scope=message.mode==="openai"?"OpenAI":"Local demo";
+      const scope=message.mode==="openai"?"Live":"Local demo";
       head.append(elem("span",direction+(names.get(counterparty) || counterparty),"action"),
                   elem("time",[scope,when(message.created_at)].filter(Boolean).join(" · "),"time"));
       article.append(head,elem("h3",message.subject));
@@ -114,12 +115,12 @@
   }
   function memories(){
     const p=current();if(!p)return;
-    $("note-label").textContent="Observation or question · "+($("check-mode").value==="openai"?"OpenAI":"Local demo");
+    $("note-label").textContent="Observation or question · "+($("check-mode").value==="openai"?liveLabel():"Local demo");
     const mode=$("memory-mode").value==="current"?$("check-mode").value:$("memory-mode").value;
     const entries=Array.isArray(p.memories?.[mode])?p.memories[mode]:[];
     const signature=JSON.stringify([p.id,mode,entries]);if(signature===memorySignature)return;
     memorySignature=signature;
-    $("memory-hint").textContent=(mode==="openai"?"OpenAI":"Local demo")+" recall guides the editor’s next decision. Decision records link the sources that support factual claims.";
+    $("memory-hint").textContent=(mode==="openai"?"Live":"Local demo")+" recall guides the editor’s next decision. Decision records link the sources that support factual claims.";
     const box=$("memories");box.replaceChildren();
     if(!entries.length){box.append(elem("p","This editor has no stored memories in this mode.","empty"));return;}
     const index=new Map(entries.map(m=>[String(m.id),m]));
@@ -164,7 +165,7 @@
     const p=current();$("editor").hidden=!p;if(!p)return;
     const switched=p.id!==renderedEditor;
     const next=p.enabled&&p.next_due?when(p.next_due):"";
-    $("schedule-state").textContent=p.enabled?"Checks every "+p.hours+" h"+(p.mode==="openai"&&!state.openai_available?" · Awaiting API key":next?" · Next "+next:""):"Schedule paused";
+    $("schedule-state").textContent=p.enabled?"Checks every "+p.hours+" h"+(p.mode==="openai"&&!state.openai_available?" · Awaiting "+liveLabel()+" access":next?" · Next "+next:""):"Schedule paused";
     $("name").textContent=p.name || p.id;$("beat-copy").textContent=p.beat || "";
     $("voice-copy").textContent=p.voice?"Voice · "+p.voice:"";
     $("interest-copy").textContent=p.interest?"Currently curious about · "+p.interest:"";$("interest-copy").hidden=!p.interest;
@@ -187,6 +188,8 @@
       const fresh=await api("/api/personas");if(attempt!==revision)return;
       if(!Array.isArray(fresh.personas))throw new Error("The persona desk returned an unreadable roster.");
       state=fresh;
+      for(const select of [$("mode"),$("check-mode")])select.querySelector('option[value="openai"]').textContent=liveLabel();
+      $("memory-mode").querySelector('option[value="openai"]').textContent="Live";
       $("connection").textContent=state.personas.length?"":"No editors have been configured.";
       $("connection").classList.remove("error");display(reset);
     }catch(error){if(attempt!==revision)return;$("connection").textContent=error.message || "Could not reach the local persona desk.";$("connection").classList.add("error");}

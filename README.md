@@ -14,12 +14,26 @@ Python 3.11+ with SQLite runs the dashboard, research workers and editorial desk
 python3 -m studio
 ```
 
-Open [the local dashboard](http://127.0.0.1:8765/), [the personas](http://127.0.0.1:8765/personas/) or [the learning loop](http://127.0.0.1:8765/learning/). Demo mode exercises the workflow locally. Choose OpenAI mode for original research and editorial decisions. The app reads `OPENAI_API_KEY` from its server process. To enter your existing key privately for one session, run `python3 -m studio --ask-key`.
+Open [the local dashboard](http://127.0.0.1:8765/), [the personas](http://127.0.0.1:8765/personas/) or [the learning loop](http://127.0.0.1:8765/learning/). Demo mode exercises the workflow locally. For live model work, choose the Codex plan or OpenAI API option shown for your installation. In API mode the app reads `OPENAI_API_KEY` from its server process. To enter your existing key privately for one session, run `python3 -m studio --ask-key`.
+
+### Use your Codex plan
+
+On your Mac, `codex login status` should report a ChatGPT sign-in. If needed, run `codex login` and choose ChatGPT. To enable the personal login service with that account, run:
+
+```sh
+python3 scripts/install_login_service.py --provider codex
+```
+
+For a foreground run use `STUDIO_MODEL_PROVIDER=codex python3 -m studio`. The studio invokes the signed-in Codex CLI for structured general model work. The dashboard displays the plan windows reported by Codex. The service starts one model call at a time and checks the allowance before starting work. At 95% usage in a reported window it holds new requests. Other work on the same account shares these limits. The setting persists across service updates. `--provider api` explicitly switches general model work back to API credentials.
+
+Local memory retrieval works in Codex mode. Private Daybreak reviews use their dedicated API credential. The Codex model defaults to the CLI choice. You can set `STUDIO_CODEX_WORKER_MODEL`, `STUDIO_CODEX_ANALYST_MODEL` and `STUDIO_CODEX_LEAD_MODEL` when installing to use models available to your account. [Non-interactive Codex](https://developers.openai.com/codex/noninteractive/) · [ChatGPT plan usage](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
+
+### Run the API-backed login service
 
 For an always-on personal Mac, the following command installs a per-user login service and starts the local dashboard. The computer must be awake to work. Missed checks are considered on wake. Run the credential command if the service needs its own key.
 
 ```sh
-python3 scripts/install_login_service.py
+python3 scripts/install_login_service.py --provider api
 python3 -m studio.credentials
 ```
 
@@ -34,13 +48,13 @@ The login service runs a versioned copy from `~/Library/Application Support/Sysc
 
 Each desk sees its own notebook and references, prior choices, recent release signals and reader feedback. Its model can stay idle, write a personal field note, launch research or ask another desk for a contribution. The recipient decides whether to accept, reframe, decline or defer. Each message records how it serves Syscoin. The desk chooses its next step and can change its current interest. A field note can express an editor’s preference or uncertainty. Its identity and experience as an AI editor stay visible. A desk that commissions research passes its voice, brief and cited release evidence into the run.
 
-**Starting a keyed studio activates the two default desk schedules and can incur API charges.** Pause desks or change the cadence in Personas. A scheduled decision uses one analyst call and can commission four assignments. An optional, independently configurable campaign follow-up loop starts paused. Offline demonstrations and live desk memories have distinct histories.
+**Starting a studio with live model access activates the two default desk schedules and consumes the selected provider’s allowance.** Pause desks or change the cadence in Personas. A scheduled decision uses one analyst call and can commission four assignments. An optional, independently configurable campaign follow-up loop starts paused. Offline demonstrations and live desk memories have distinct histories.
 
 ## AiDA memory
 
 Jagdeep Sidhu and Ian Moore’s [AiDA whitepaper](https://superdapp.ai/assets/files/aida-whitepaper.pdf), particularly sections 3.1 and 5–6, describes importance, core memories, summarization, contextual retrieval and reflection. The original [Python memory implementation](https://github.com/SuperDappAI/ai-agent-backend/blob/a465691ae16daa2938d14d900f54d288c07388ad/generative_memory.py) scores experiences in context. Its [retriever](https://github.com/SuperDappAI/ai-agent-backend/blob/a465691ae16daa2938d14d900f54d288c07388ad/qdrant_retriever.py) retrieves semantically related memories and adjusts for context.
 
-This implementation uses a local SQLite memory bank for each desk and execution mode. Notebook entries, decisions and reviewed work become episodes. Recurring observations with independent provenance can form a core memory. Recall combines lexical relevance, importance, recency and prior use. The login service enables OpenAI semantic recall for live decisions, using a bounded embeddings batch and cached vectors. Foreground servers can enable it with `STUDIO_SEMANTIC_RECALL=1`. Older material can be condensed on recall while its original record remains traceable. On a live check-in, the model may derive a new hypothesis from two or more recalled core memories. The Personas view exposes those parents. These engineering choices make continuity and provenance testable on a laptop. The original system’s Qdrant and embedding pipeline is a different retrieval implementation.
+This implementation uses a local SQLite memory bank for each desk and execution mode. Notebook entries, decisions and reviewed work become episodes. Recurring observations with independent provenance can form a core memory. Recall combines lexical relevance, importance, recency and prior use. The API-backed login service enables OpenAI semantic recall for live decisions, using a bounded embeddings batch and cached vectors. Foreground servers can enable it with `STUDIO_SEMANTIC_RECALL=1`. Older material can be condensed on recall while its original record remains traceable. On a live check-in, the model may derive a new hypothesis from two or more recalled core memories. The Personas view exposes those parents. These engineering choices make continuity and provenance testable on a laptop. The original system’s Qdrant and embedding pipeline is a different retrieval implementation.
 
 ## How a swarm coordinates
 
@@ -91,7 +105,7 @@ For automatic draft routing after a reviewed live persona episode is rendered, c
 
 Open **Open Owner Inbox.command** from this checkout, or run `python3 -m studio.owner`. Researchers, critics and desks can send you the question they need answered and explain why. The inbox preserves a speaker’s objection and its source, flags requests for your personal position or release authority, and keeps linked work out of distribution while your judgment is pending. Acknowledge an item to mark it read. Resolve it when the editorial question is settled. You can save a response as a voice example for future private classifications by explicitly selecting that option.
 
-In **Your response preferences**, you can inspect attributed examples of how @realSidhuJag handled public technical questions. Desks can borrow a reasoning habit, such as asking how two protocols interface or identifying an assumption for a specialist to examine. Each desk keeps its own voice and verifies technical claims against its assigned sources. Replies you explicitly approve as private examples stay with the owner inbox.
+In **Your response preferences**, you can inspect attributed examples of how @realSidhuJag handled public technical questions, framed a witness-encryption conjecture and argued for a decentralized view of intelligence. Desks can borrow a reasoning habit, such as asking how two protocols interface or identifying a premise on which philosophers could disagree. Each desk keeps its own voice and verifies technical claims against its assigned sources. Replies you explicitly approve as private examples stay with the owner inbox.
 
 The login service checks issue conversations, PR conversations and inline review comments in Syscoin Core, Sysgeth, Pali Wallet and sys-docs every 30 minutes. The first check covers the previous hour. A dashboard badge shows how many items need attention. On macOS, the service also requests a local notification for new items, subject to your notification settings.
 

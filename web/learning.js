@@ -21,9 +21,10 @@ async function refresh() {
   const schedule = data.schedule;
   field("hours").value = schedule.hours;
   field("mode").value = schedule.mode;
+  field("mode").querySelector('option[value="openai"]').textContent = data.model_provider === "codex" ? "Codex plan" : "OpenAI API";
   field("enabled").checked = Boolean(schedule.enabled);
   field("schedule-status").textContent = !schedule.enabled ? "Paused." :
-    schedule.mode === "openai" && !data.openai_available ? "Waiting for an OpenAI API key and a reviewed OpenAI campaign." :
+    schedule.mode === "openai" && !data.openai_available ? "Waiting for live model access and a reviewed campaign." :
     schedule.error ? schedule.error : schedule.last_topic ? "Last follow-up: " + schedule.last_topic : "Waiting for a completed campaign with a new question.";
   field("analytics").disabled = !data.postmill_available;
   field("postmill-status").textContent = data.postmill_available ? "Postmill connection configured." : "Set POSTMILL_URL and POSTMILL_API_KEY to connect your workspace.";

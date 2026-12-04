@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+from .swarm import model_provider
+
 MODES = ("demo", "openai")
 SCOPES = ("private", "project")
 DAY = 86400
@@ -451,6 +453,7 @@ def _semantic_enabled(mode, scope):
     return (
         mode == "openai" and scope == "private"
         and os.environ.get("STUDIO_SEMANTIC_RECALL") == "1"
+        and model_provider() == "api"
         and keypool.configured("general")
     )
 

@@ -7,7 +7,7 @@ import sqlite3
 import time
 import uuid
 
-from . import keypool, triage
+from . import triage
 from .capabilities import connect
 from .swarm import STRING, StepError, object_schema
 
@@ -276,6 +276,7 @@ def _unavailable(editor,reason):
 
 
 def _reserve(swarm):
+    live_ready=swarm.model_available()
     with closing(connect(swarm.db_path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         hidden=pack(_held_ids(swarm.db_path,db))
@@ -286,12 +287,14 @@ def _reserve(swarm):
             result=_unavailable(row["editor"],"Editorial reservation expired before a response was committed.")
             db.execute("UPDATE editorial_votes SET status='done',output=?,token=NULL WHERE run_id=? AND version=? AND editor=?",
                        (pack(result),row["run_id"],row["version"],row["editor"]))
-        for rnd in db.execute("SELECT * FROM editorial_rounds WHERE status='pending' AND run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY created_at",(hidden,)).fetchall():
+        for rnd in db.execute("""SELECT e.*,r.model_provider FROM editorial_rounds e JOIN runs r ON r.id=e.run_id
+                WHERE e.status='pending' AND (e.mode='demo' OR r.model_provider=?)
+                AND e.run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY e.created_at""",(swarm.model_provider,hidden)).fetchall():
             votes={row["editor"]:row for row in db.execute("SELECT * FROM editorial_votes WHERE run_id=? AND version=?",(rnd["run_id"],rnd["version"]))}
             finished=all(role in votes and votes[role]["status"]=="done" for role in EDITORS)
             if finished:
                 _finalize(db,rnd,hidden);return True
-            if rnd["mode"]=="openai" and not keypool.available("general"):
+            if rnd["mode"]=="openai" and not live_ready:
                 continue
             for editor in EDITORS:
                 previous=votes.get(editor)
@@ -351,6 +354,7 @@ def _finalize(db,rnd,hidden):
 
 def _dispatch(swarm):
     now=time.time()
+    live_ready=swarm.model_available()
     with closing(connect(swarm.db_path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         hidden=pack(_held_ids(swarm.db_path,db))
@@ -363,7 +367,8 @@ def _dispatch(swarm):
             return True
         row=db.execute("""SELECT e.*,r.topic,r.research_count FROM editorial_rounds e JOIN runs r ON r.id=e.run_id
             WHERE e.decision='revise' AND e.revision_run_id IS NULL AND e.dispatch_attempts<3 AND e.dispatch_after<=?
-            AND (e.mode='demo' OR ?=1) AND e.run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY e.created_at LIMIT 1""",(now,int(keypool.available("general")),hidden)).fetchone()
+            AND (e.mode='demo' OR (r.model_provider=? AND ?=1))
+            AND e.run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY e.created_at LIMIT 1""",(now,swarm.model_provider,live_ready,hidden)).fetchone()
         if not row:
             return False
         db.execute("UPDATE editorial_rounds SET dispatch_attempts=dispatch_attempts+1,dispatch_after=? WHERE run_id=? AND version=?",
@@ -454,16 +459,18 @@ def _fragment(row):
 def records(path,run_id=None):
     with closing(connect(path)) as db:
         hidden=pack(_held_ids(path,db))
-        sql="SELECT * FROM editorial_rounds WHERE run_id NOT IN (SELECT value FROM json_each(?))"+(" AND run_id=?" if run_id else "")+" ORDER BY created_at DESC LIMIT 60"
+        sql="""SELECT e.*,r.model_provider FROM editorial_rounds e JOIN runs r ON r.id=e.run_id
+            WHERE e.run_id NOT IN (SELECT value FROM json_each(?))"""+(" AND e.run_id=?" if run_id else "")+" ORDER BY e.created_at DESC LIMIT 60"
         result={}
         for row in db.execute(sql,(hidden,run_id) if run_id else (hidden,)):
             ident=row["run_id"];version=row["version"]
             if ident in result: continue
-            info={k:row[k] for k in ("run_id","version","origin","mode","status","decision","reason","brief","revision_run_id","dispatch_error","created_at")}
+            info={k:row[k] for k in ("run_id","version","origin","mode","status","decision","reason","brief","revision_run_id","dispatch_error","created_at","model_provider")}
             info.update(reviews=[],coordinator=None,fragments=[],input_tokens=0,output_tokens=0,child_run_id=info["revision_run_id"])
             for vote in db.execute("SELECT * FROM editorial_votes WHERE run_id=? AND version=? ORDER BY rowid",(ident,version)):
                 detail=json.loads(vote["output"]) if vote["output"] else {}
                 receipt={**detail,**{k:vote[k] for k in ("editor","status","model","input_tokens","output_tokens")}}
+                receipt["model_provider"]=row["model_provider"]
                 receipt["role"]=vote["editor"]
                 receipt["blocking"]=any(o.get("kind") in {"factual","scope"} for o in detail.get("objections",[]))
                 if vote["editor"]=="coordinator":info["coordinator"]=receipt

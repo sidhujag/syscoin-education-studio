@@ -1,5 +1,4 @@
 """Select a new research question from reviewed output or reader feedback."""
-from . import keypool
 from contextlib import closing
 import json
 import os
@@ -17,6 +16,7 @@ def configure(path, enabled, hours, mode):
 
 def launch_followup(swarm, now=None):
     now = int(time.time()) if now is None else now
+    live_ready = swarm.model_available()
     # Reserve the time slot first. A crash can skip a slot but cannot double-charge it.
     with closing(connect(swarm.db_path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -24,9 +24,9 @@ def launch_followup(swarm, now=None):
         if not schedule["enabled"] or now - schedule["last_launch"] < schedule["hours"] * 3600:
             return
         mode = schedule["mode"]
-        if mode == "openai" and not keypool.configured("general"):
+        if mode == "openai" and not live_ready:
             return
-        if db.execute("SELECT 1 FROM runs WHERE status IN ('running','queued') LIMIT 1").fetchone():
+        if db.execute("SELECT 1 FROM runs WHERE status IN ('running','queued') AND (mode='demo' OR model_provider=?) LIMIT 1", (swarm.model_provider,)).fetchone():
             return
         done = db.execute("SELECT id,result FROM runs WHERE mode=? AND status='done' ORDER BY updated_at DESC LIMIT 12", (mode,)).fetchall()
         from .editorial import _held_ids

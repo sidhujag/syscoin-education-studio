@@ -331,7 +331,7 @@
     if(!slides.length)throw new Error("This episode has no readable chapters.");
     (Array.isArray(packet.result.sources)?packet.result.sources:[]).forEach(ref=>{if(typeof ref?.id==="string")references.set(ref.id,ref);});
     byId("title").textContent=packet.result.title || packet.topic || "Field study";document.title=byId("title").textContent+" · Proof Studies";
-    byId("mode").textContent=packet.mode==="demo"?"Local demo":packet.mode==="openai"?"OpenAI episode":"Reviewed episode";
+    byId("mode").textContent=packet.mode==="demo"?"Local demo":packet.mode==="openai"?(packet.model_provider==="codex"?"Codex episode":"OpenAI API episode"):"Reviewed episode";
     byId("audience").textContent=packet.result.audience || "";byId("audience").hidden=!byId("audience").textContent;
     byId("chapters").replaceChildren();
     slides.forEach((slide,i)=>{const b=action(String(i+1).padStart(2,"0"),()=>render(i,true));b.setAttribute("aria-label","Chapter "+(i+1)+". "+slide.headline);b.title=slide.headline;byId("chapters").append(b);});

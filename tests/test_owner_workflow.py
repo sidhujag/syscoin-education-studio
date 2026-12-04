@@ -25,9 +25,10 @@ class OwnerWorkflowTests(unittest.TestCase):
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
 
-    def api(self,route,payload=None,*,owner=False):
+    def api(self,route,payload=None,*,owner=False,manager_client=False):
         headers={"Content-Type":"application/json"}
         if owner: headers["Authorization"]="Bearer "+self.app.owner_token
+        elif manager_client: headers["Authorization"]="Bearer "+self.app.manager_token
         conn=HTTPConnection("127.0.0.1",self.srv.server_port)
         conn.request("POST" if payload is not None else "GET",route,
                      body=None if payload is None else json.dumps(payload),headers=headers)
@@ -69,6 +70,25 @@ class OwnerWorkflowTests(unittest.TestCase):
         self.assertEqual(403, self.api(root + "/runs/" + live)[0])
         self.assertEqual(200, self.api(root + "/runs/" + live, owner=True)[0])
         self.assertEqual(200, self.api(root + "/desks/core-watch", owner=True)[0])
+
+    def test_manager_client_can_add_and_read_but_cannot_dispose_of_owner_inbox(self):
+        api = "/api/private"
+        args = {"action":"add_owner_item", "request_id":"manager-inbox-preservation-check",
+                "arguments":{"title":"Unresolved scope question", "body":"This release question needs the owner's judgment."}}
+        status, receipt = self.api(api + "/manager/admin", args, manager_client=True)
+        self.assertEqual(200, status, receipt)
+        _, inbox = self.api(api + "/manager/inbox", manager_client=True)
+        item = next(item for item in inbox["items"] if item["title"] == args["arguments"]["title"])
+        self.assertTrue(item["unread"])
+        self.assertEqual("open", item["status"])
+        route = api + "/manager/inbox/" + str(item["id"])
+        self.assertEqual(200, self.api(route, manager_client=True)[0])
+        for action in ("acknowledge", "resolve", "delete"):
+            self.assertEqual(403, self.api(api+"/attention/action", {"id":item["id"],"action":action}, manager_client=True)[0])
+        after = self.api(route, manager_client=True)[1]
+        self.assertEqual("open", after["status"])
+        self.assertTrue(after["unread"])
+        self.assertEqual(403, self.api(api+"/voice", manager_client=True)[0])
 
     def test_model_handoff_private_alert_and_reversible_distribution_hold(self):
         swarm=self.app.swarm

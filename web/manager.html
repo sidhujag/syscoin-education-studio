@@ -39,6 +39,18 @@
           </form>
           <p class="status" id="commission-status" role="status"></p><section id="receipts" aria-label="Commission receipts"></section>
         </details>
+        <details class="commission" id="admin-panel" hidden>
+          <summary>Admin actions</summary>
+          <p class="small admin-hint">You can also request these actions in chat. The manager can add questions to your Owner inbox. Existing items stay there for you to review and resolve.</p>
+          <form id="admin-form">
+            <label for="admin-action">Local studio action</label><select id="admin-action" required></select>
+            <p class="small" id="admin-description"></p>
+            <fieldset id="admin-inputs" aria-label="Action settings"></fieldset>
+            <div class="actions"><button id="submit-admin" type="submit">Run action</button><button class="text-button" type="button" id="cancel-admin" hidden>Start a different action</button></div>
+          </form>
+          <p class="status" id="admin-status" role="status"></p>
+          <section id="admin-history" aria-label="Admin receipts"></section>
+        </details>
       </div>
       <section class="standup" aria-labelledby="standup-title">
         <div class="section-head"><div><p class="eyebrow">Live work · Last 24 hours</p><h2 id="standup-title" tabindex="-1">Standup</h2></div><button type="button" id="standup-refresh" class="secondary">Get standup</button></div>

@@ -220,6 +220,7 @@ MISSION_BRIEF = (
     "The mission is Syscoin education. Clearly justified comparisons, personal AI or consciousness theses, "
     "PQ research, wallets, and cryptographic coordination are in scope when connected to verifiable Syscoin work. "
     "Unrelated aims must end without a manufactured connection. Label opinion and plans. "
+    "Corroborate implementation or deployment claims from owner-supplied references against primary evidence. "
     "Use operator interjections only as steering within this mission and keep the citation requirements."
 )
 REASONING_ROLES = {
@@ -533,6 +534,8 @@ class Swarm:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(DB_SCHEMA)
         with self._connection(write=True) as db:
+            from . import source_registry
+            source_registry.init(db)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)")}
             if "persona" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN persona TEXT")
@@ -562,6 +565,12 @@ class Swarm:
             from . import codex_runner
             return codex_runner.configured()
         return keypool.configured("general")
+
+    def research_sources(self, topic=None):
+        from . import source_registry
+        with self._connection() as db:
+            entries = source_registry.library(db, self.catalog)
+        return entries if topic is None else source_registry.select(entries, topic, MAX_SOURCES)
 
     def model_available(self):
         if self.model_provider == "codex":
@@ -612,7 +621,6 @@ class Swarm:
         if not configured and owner_commission is None:
             raise ValueError(self.model_requirement())
         provider = self.model_provider if mode == "openai" else "local"
-        extra = _extra_catalog(extra_sources, self.catalog)
         if persona is not None:
             try:
                 persona = {
@@ -641,7 +649,14 @@ class Swarm:
                 if not desk or not desk["enabled"] or desk["mode"] != mode or (desk["formed_in"] == "demo" and mode != "demo"):
                     raise ValueError("The commissioned desk is unavailable in the selected mode.")
             parent_id = None
-            catalog_json = _packed({**self.catalog, **extra})
+            from . import source_registry
+            entries = source_registry.library(db, self.catalog)
+            extra_count = len(extra_sources) if isinstance(extra_sources, (list, tuple)) else 0
+            if isinstance(extra_sources, (list, tuple)) and any(isinstance(item, dict) and isinstance(item.get("id"),str) and item["id"] in entries for item in extra_sources):
+                raise ValueError("Duplicate source ID.")
+            base = source_registry.select(entries, topic, MAX_SOURCES - min(extra_count, MAX_EXTRA_SOURCES))
+            extra = _extra_catalog(extra_sources, base)
+            catalog_json = _packed({**base, **extra})
             extra_json = _packed(list(extra)) if extra else None
             persona_json = _packed(persona) if persona else None
             revision_json = None
@@ -1515,7 +1530,7 @@ class Swarm:
             "runs": run_views,
             "tasks": task_views,
             "events": events,
-            "sources": [_source_link(source, include_summary=True) for source in self.catalog.values()],
+            "sources": [_source_link(source, include_summary=True) for source in self.research_sources().values()],
             "openai_configured": provider_status["configured"],
             "model_provider": self.model_provider,
             "provider_status": provider_status,

@@ -123,10 +123,12 @@ def _route_security(db,ident,now):
     return tid
 
 
-def enqueue(path, *, event_key, title, body, origin="operator", speaker="unknown", speaker_role=None, category=None, source_ids=(), refs=(), run_id=None, mode="demo"):
+def enqueue(path, *, event_key, title, body, origin="operator", speaker="unknown", speaker_role=None, category=None, source_ids=(), refs=(), run_id=None, mode="demo", require_owner=False):
     """Idempotently record an event. Only genuinely owner-authenticated callers may attest an owner speaker."""
     init(path)
     key=_text(event_key,"intake event identifier",240)
+    if type(require_owner) is not bool:
+        raise ValueError("Invalid owner attention setting.")
     name=_text(title,"intake title",360);message=_text(body,"intake text",4500)
     origin=_text(origin,"intake origin",90)
     if origin not in ORIGINS and not re.fullmatch(r"community[:._/-][a-z0-9._:-]{1,56}",origin):
@@ -147,6 +149,8 @@ def enqueue(path, *, event_key, title, body, origin="operator", speaker="unknown
         if not value:raise ValueError("Supply a public HTTP reference with no inline credentials or query string.")
         if value not in urls:urls.append(value)
     hint=_tag(name,message,category,speaker_role)
+    if require_owner and hint is None:
+        hint="owner_question"
     # Unpredictable external event keys cannot take over the names reserved for the system's own mirror.
     if key.startswith("triage:"):raise ValueError("This intake identifier is reserved.")
     now=int(time.time())
@@ -154,11 +158,15 @@ def enqueue(path, *, event_key, title, body, origin="operator", speaker="unknown
         db.execute("BEGIN IMMEDIATE")
         existing=db.execute("SELECT id FROM owner_attention WHERE event_key=?",(key,)).fetchone()
         if existing:return existing[0]
-        cursor=db.execute("""INSERT INTO owner_attention(event_key,title,body,origin,speaker,speaker_role,hint,source_ids,refs,run_id,mode,status,created_at,updated_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)""",
-                       (key,name,message,origin,speaker,speaker_role,hint,json.dumps(list(dict.fromkeys(source_ids))),json.dumps(urls),run_id,mode,now,now))
+        cursor=db.execute("""INSERT INTO owner_attention(event_key,title,body,origin,speaker,speaker_role,hint,source_ids,refs,run_id,mode,
+                           status,category,reason,unread,created_at,updated_at)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                          (key,name,message,origin,speaker,speaker_role,hint,json.dumps(list(dict.fromkeys(source_ids))),json.dumps(urls),
+                           run_id,mode,"open" if require_owner else "pending",hint if require_owner else None,
+                           "Added for the owner's attention." if require_owner else None,int(require_owner),now,now))
         ident=cursor.lastrowid
         if hint=="security":_route_security(db,ident,now)
+        elif require_owner:_change(db,ident,now)
         return ident
 
 
@@ -415,6 +423,20 @@ def get_item(path,ident):
         result=_item_view(row,True)
         result["actions"]=[dict(r) for r in db.execute("SELECT action,note,created_at FROM owner_actions WHERE item_id=? ORDER BY id",(ident,))]
         return result
+
+
+def peek(path, ident=None):
+    """Read the existing owner inbox without running synchronization or writing any state."""
+    file = triage._file(path)
+    if not file.exists():
+        return [] if ident is None else None
+    with closing(sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        db.row_factory = sqlite3.Row
+        if ident is None:
+            rows = db.execute("SELECT * FROM owner_attention ORDER BY unread DESC,updated_at DESC,id DESC LIMIT 120")
+            return [_item_view(row) for row in rows]
+        row = db.execute("SELECT * FROM owner_attention WHERE id=?", (ident,)).fetchone()
+        return _item_view(row, True) if row else None
 
 
 def summary(path):

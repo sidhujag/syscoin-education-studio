@@ -39,7 +39,11 @@ button.text-button { border: 0; padding: .4rem .3rem; color: var(--mint); backgr
 .entry.owner { padding-left: .8rem; border-left: 2px solid #697c65; }.byline { display: flex; align-items: baseline; gap: .45rem; flex-wrap: wrap; color: var(--mint); }.byline time { margin-left: auto; }
 .body { white-space: pre-wrap; overflow-wrap: anywhere; margin: .28rem 0; }.links { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .7rem; font-size: .8rem; }
 .actions { margin-top: .48rem; }#count { max-width: 9rem; display: block; }
-.commission { border: 1px solid var(--line); padding: .85rem 1rem; background: var(--panel); }.commission summary { cursor: pointer; font-weight: 600; }
+.commission { border: 1px solid var(--line); padding: .85rem 1rem; background: var(--panel); }.commission summary { cursor: pointer; font-weight: 600; }.commission + .commission { margin-top: .7rem; }
+.admin-hint { margin: .7rem 0; } #admin-description { margin: .4rem 0; }
+.source-lookup select { width: auto; max-width: 100%; min-width: 0; flex: 1 1 180px; }.source-lookup button { flex: 0 0 auto; }
+#admin-inputs { border: 0; padding: 0; margin: 0; } #admin-history h3 { margin-top: 1rem; }
+.receipt-data { display:grid; grid-template-columns:max-content 1fr; gap:.2rem .65rem; margin:.45rem 0; font-size:.87rem; }.receipt-data dt { color:var(--muted); }.receipt-data dd { margin:0; }
 .report-group { border-top: 1px solid var(--line); padding: .75rem 0; }.report-group h3 { letter-spacing: .02em; }
 .report-list { list-style: none; padding: 0; margin: .3rem 0 0; }.report-item { padding: .45rem 0; }.report-item+.report-item { border-top: 1px dotted var(--line); }.report-item .body { color: var(--muted); font-size: .92rem; }
 .empty { margin: .35rem 0; color: var(--muted); font-size: .88rem; }

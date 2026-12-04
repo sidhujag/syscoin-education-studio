@@ -14,7 +14,7 @@ import re
 import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
-from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts, manager
+from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts, manager, manager_admin
 from .swarm import Swarm, model_provider
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +39,9 @@ class Studio:
         triage.init(self.swarm.db_path)
         attention.init(self.swarm.db_path)
         manager.init(self.swarm.db_path)
+        manager_admin.init(self.swarm.db_path)
         self.owner_token = owner.token(data)
+        self.manager_token = owner.manager_token(data)
         self.stop = threading.Event()
         self.wake = threading.Event()
 
@@ -197,10 +199,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = unquote(urlsplit(self.path).path)
         if path.startswith("/api/private/"):
-            if not self.is_owner():
+            if not self.can_access_private(path):
                 return self.json(403, {"error":"Open the private inbox with the local owner command."})
             if path == "/api/private/manager":
-                return self.json(200, manager.state(self.app.swarm.db_path))
+                return self.json(200, manager.state(self.app.swarm.db_path, catalog=self.app.swarm.research_sources()))
+            if path == "/api/private/manager/inbox":
+                return self.json(200, {"items": attention.peek(self.app.swarm.db_path)})
+            if match := re.fullmatch(r"/api/private/manager/inbox/([1-9][0-9]{0,15})", path):
+                item = attention.peek(self.app.swarm.db_path, int(match[1]))
+                return self.json(200, item) if item is not None else self.json(404, {"error":"Unknown inbox item."})
             if match := re.fullmatch(r"/api/private/manager/(runs|desks)/([A-Za-z0-9_-]{1,100})", path):
                 read_detail = manager.run_details if match[1] == "runs" else manager.desk_details
                 detail = read_detail(self.app.swarm.db_path, match[2])
@@ -293,6 +300,14 @@ class Handler(BaseHTTPRequestHandler):
         auth=self.headers.get("Authorization","")
         return hmac.compare_digest(auth.encode(),("Bearer "+self.app.owner_token).encode())
 
+    def can_access_private(self, path):
+        if self.is_owner():
+            return True
+        if path != "/api/private/manager" and not path.startswith("/api/private/manager/"):
+            return False
+        auth = self.headers.get("Authorization", "")
+        return hmac.compare_digest(auth.encode(), ("Bearer " + self.app.manager_token).encode())
+
     def do_POST(self):
         if not self.allowed(mutating=True):
             return
@@ -301,14 +316,15 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 2 <= size <= 8_192:
+            max_size = 32_768 if path == "/api/private/manager/admin" else 8_192
+            if not 2 <= size <= max_size:
                 return self.json(413, {"error": "Invalid request size."})
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Expected an object.")
             db_path = self.app.swarm.db_path
             if path.startswith("/api/private/"):
-                if not self.is_owner():
+                if not self.can_access_private(path):
                     return self.json(403,{"error":"Owner credential required."})
                 if path == "/api/private/manager/message":
                     reply = manager.respond(self.app.swarm, data["text"], data["request_id"])
@@ -317,6 +333,10 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/private/manager/commission":
                     receipt = manager.dispatch(self.app.swarm, desk_id=data["desk_id"], topic=data["topic"],
                         count=data.get("count", 4), mode=data.get("mode", "openai"), request_id=data["request_id"])
+                    self.app.wake.set()
+                    return self.json(200, receipt)
+                if path == "/api/private/manager/admin":
+                    receipt = manager_admin.execute(self.app.swarm, data["action"], data["arguments"], data["request_id"])
                     self.app.wake.set()
                     return self.json(200, receipt)
                 if path == "/api/private/attention/action":

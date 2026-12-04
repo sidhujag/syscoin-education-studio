@@ -120,10 +120,11 @@
     const signature=JSON.stringify([profile.id,details,hasDecision,parent?.name]);
     if(signature===formationSignature)return;
     formationSignature=signature;
-    $("desk-type").textContent=details?"Commissioned specialist":"Editorial desk";
+    const ownerSponsored=details?.origin==="owner_manager";
+    $("desk-type").textContent=ownerSponsored?"Owner-sponsored specialist":details?"Commissioned specialist":"Editorial desk";
     box.replaceChildren();box.hidden=!details;
     if(!details)return;
-    const meta=elem("p","Commissioned by ","memory-meta");
+    const meta=elem("p",ownerSponsored?"Formed at Jag’s request · Sponsoring desk ":"Commissioned by ","memory-meta");
     meta.append(deskLink(details.parent_id,details.parent_name,hasDecision?details.decision_id:null));
     const at=when(details.created_at);
     if(at)meta.append(document.createTextNode(" · "+at));
@@ -141,7 +142,7 @@
     records.forEach(record=>{
       const entry=elem("article",null,"entry"), head=elem("div",null,"row");
       if(Number.isSafeInteger(record.id)&&record.id>0){entry.id="decision-"+record.id;entry.tabIndex=-1;}
-      const actionName=Object.hasOwn(labels,record.action)?labels[record.action]:"Decision";
+      const actionName=record.action==="form_desk"&&record.formation_origin==="owner_manager"?"Sponsored a specialist at Jag’s request":Object.hasOwn(labels,record.action)?labels[record.action]:"Decision";
       const modeName=record.mode==="openai"?(record.model_provider==="codex"?"Codex plan":record.model_provider==="api"?"OpenAI API":"Live"):record.mode==="demo"?"Local demo":"";
       head.append(elem("span",actionName+(modeName?" · "+modeName:""),"action"),elem("time",when(record.created_at),"time"));entry.append(head);
       if(record.subject)entry.append(elem("h3",record.subject));

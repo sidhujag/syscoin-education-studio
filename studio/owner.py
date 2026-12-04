@@ -8,7 +8,14 @@ from .credentials import default_data
 
 
 def token(data):
-    path = data/"owner.token"
+    return _credential(data / "owner.token")
+
+
+def manager_token(data):
+    return _credential(data / "manager-client.token")
+
+
+def _credential(path):
     try:
         fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     except FileExistsError:

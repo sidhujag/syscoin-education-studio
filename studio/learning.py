@@ -7,11 +7,15 @@ import time
 from .capabilities import connect
 
 
-def configure(path, enabled, hours, mode):
+def _configure(db, enabled, hours, mode):
     if type(enabled) is not bool or type(hours) is not int or not 1 <= hours <= 168 or mode not in ("demo", "openai"):
         raise ValueError("Choose a mode and an interval from 1 to 168 hours.")
+    db.execute("UPDATE learning_schedule SET enabled=?,hours=?,mode=?,error='' WHERE id=1", (enabled, hours, mode))
+
+
+def configure(path, enabled, hours, mode):
     with closing(connect(path)) as db, db:
-        db.execute("UPDATE learning_schedule SET enabled=?,hours=?,mode=?,error='' WHERE id=1", (enabled, hours, mode))
+        _configure(db, enabled, hours, mode)
 
 
 def launch_followup(swarm, now=None):

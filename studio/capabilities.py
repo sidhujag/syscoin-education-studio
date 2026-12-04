@@ -126,19 +126,23 @@ def invoke(tool, topic, question, sources):
         return {**receipt, "status": "unavailable", "detail": type(exc).__name__, "fallback": "frozen source"}
 
 
-def add_note(db_path, kind, topic, body, run_id=None):
+def _store_note(db, kind, topic, body, run_id=None):
     if kind not in {"operator", "analytics"} or not isinstance(body, str) or not 5 <= len(body.strip()) <= 1800:
         raise ValueError("A learning note must contain 5–1800 characters.")
+    if run_id is not None and (not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id)):
+        raise ValueError("Invalid campaign ID.")
+    if run_id:
+        row = db.execute("SELECT topic FROM runs WHERE id=?", (run_id,)).fetchone()
+        if row is None:
+            raise ValueError("Unknown campaign.")
+        topic = row["topic"]
+    return db.execute("INSERT INTO learning_notes(kind,topic,body,created_at,run_id) VALUES(?,?,?,?,?)",
+                      (kind, str(topic or "")[:350], body.strip(), int(time.time()), run_id)).lastrowid
+
+
+def add_note(db_path, kind, topic, body, run_id=None):
     with closing(connect(db_path)) as db, db:
-        if run_id is not None and (not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id)):
-            raise ValueError("Invalid campaign ID.")
-        if run_id:
-            row = db.execute("SELECT topic FROM runs WHERE id=?", (run_id,)).fetchone()
-            if row is None:
-                raise ValueError("Unknown campaign.")
-            topic = row["topic"]
-        db.execute("INSERT INTO learning_notes(kind,topic,body,created_at,run_id) VALUES(?,?,?,?,?)",
-                   (kind, str(topic or "")[:350], body.strip(), int(time.time()), run_id))
+        _store_note(db, kind, topic, body, run_id)
 
 
 def record_scout(db_path, query):

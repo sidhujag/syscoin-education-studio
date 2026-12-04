@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS persona_formations (
  persona_id TEXT PRIMARY KEY REFERENCES personas(id), parent_id TEXT NOT NULL REFERENCES personas(id),
  decision_id INTEGER NOT NULL UNIQUE REFERENCES persona_decisions(id),
  mode TEXT NOT NULL CHECK(mode IN ('demo','openai')), created_at INTEGER NOT NULL,
- name_key TEXT NOT NULL, beat_key TEXT NOT NULL, UNIQUE(mode,name_key), UNIQUE(mode,beat_key));
+ name_key TEXT NOT NULL, beat_key TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'checkin',
+ UNIQUE(mode,name_key), UNIQUE(mode,beat_key));
 """
 PEER_ACTIONS = ("none", "accept", "reframe", "decline", "defer")
 PEER_DELAY = 12 * 3600
@@ -138,6 +139,8 @@ def init(path):
             db.execute("ALTER TABLE persona_decisions ADD COLUMN model TEXT")
         if "team_assessment" not in columns:
             db.execute("ALTER TABLE persona_decisions ADD COLUMN team_assessment TEXT")
+        if "origin" not in {row["name"] for row in db.execute("PRAGMA table_info(persona_formations)")}:
+            db.execute("ALTER TABLE persona_formations ADD COLUMN origin TEXT NOT NULL DEFAULT 'checkin'")
         db.executemany("INSERT OR IGNORE INTO personas(id,name,voice,beat,repo,hours) VALUES(?,?,?,?,?,?)",DESKS)
         db.execute("""INSERT OR IGNORE INTO persona_interests(persona_id,mode,interest)
                       SELECT id,mode,interest FROM personas WHERE interest<>''""")
@@ -153,7 +156,7 @@ def _profile(db, ident, hidden=None):
     )}
     profile["interest"] = profile["interests"].get(profile["mode"], "")
     profile["enabled"] = bool(profile["enabled"])
-    formation = db.execute("""SELECT f.parent_id,p.name AS parent_name,f.decision_id,f.mode,f.created_at,
+    formation = db.execute("""SELECT f.parent_id,p.name AS parent_name,f.decision_id,f.mode,f.created_at,f.origin,
                                       d.reason,d.evidence
                               FROM persona_formations f JOIN personas p ON p.id=f.parent_id
                               JOIN persona_decisions d ON d.id=f.decision_id WHERE f.persona_id=?""", (ident,)).fetchone()
@@ -165,7 +168,7 @@ def _profile(db, ident, hidden=None):
     profile["decisions"] = [{**dict(r), "evidence":json.loads(r["evidence"]),
                              "team_assessment":json.loads(r["team_assessment"]) if r["team_assessment"] else None} for r in db.execute(
         """SELECT d.id,d.action,d.subject,d.reason,d.note,d.evidence,d.run_id,d.created_at,d.mode,d.input_tokens,d.output_tokens,
-           d.syscoin_value,d.model_provider,d.model,d.team_assessment,f.persona_id AS formed_desk_id
+           d.syscoin_value,d.model_provider,d.model,d.team_assessment,f.persona_id AS formed_desk_id,f.origin AS formation_origin
            FROM persona_decisions d LEFT JOIN persona_formations f ON f.decision_id=d.id
            WHERE d.persona_id=? ORDER BY d.id DESC LIMIT 18""", (ident,))]
     if hidden is None:
@@ -227,28 +230,53 @@ def _text(value, length, name, required=True):
     return value.strip()
 
 
-def configure(path, ident, data):
+def _configure_desk(db, ident, data, next_due):
     if data.get("mode") not in ("openai","demo") or type(data.get("enabled")) is not bool or type(data.get("hours")) is not int or not 1 <= data["hours"] <= 168:
         raise ValueError("Choose a mode and a 1–168 hour check-in interval.")
     voice = _text(data.get("voice"), 1000, "voice")
     beat = _text(data.get("beat"), 1000, "beat")
+    _assert_mode(_profile(db, ident), data["mode"])
+    db.execute("""UPDATE personas SET enabled=?,mode=?,hours=?,voice=?,beat=?,next_due=?,
+               interest=COALESCE((SELECT interest FROM persona_interests WHERE persona_id=? AND mode=?),'') WHERE id=?""",
+               (data["enabled"],data["mode"],data["hours"],voice,beat,next_due,ident,data["mode"],ident))
+
+
+def configure(path, ident, data):
+    hours = data.get("hours")
+    next_due = int(time.time()) + hours * 3600 if type(hours) is int else 0
     with closing(connect(path)) as db, db:
-        _assert_mode(_profile(db, ident), data["mode"])
-        db.execute("""UPDATE personas SET enabled=?,mode=?,hours=?,voice=?,beat=?,next_due=?,
-                   interest=COALESCE((SELECT interest FROM persona_interests WHERE persona_id=? AND mode=?),'') WHERE id=?""",
-                   (data["enabled"],data["mode"],data["hours"],voice,beat,int(time.time())+data["hours"]*3600,ident,data["mode"],ident))
+        _configure_desk(db, ident, data, next_due)
+
+
+def _store_note(db, ident, body, mode, now):
+    note = _text(body, 1500, "notebook entry")
+    profile = _profile(db, ident)
+    mode = mode or profile["mode"]
+    if mode not in ("demo", "openai"):
+        raise ValueError("Choose a notebook mode.")
+    _assert_mode(profile, mode)
+    note_id = db.execute("INSERT INTO persona_notes(persona_id,mode,body,created_at) VALUES(?,?,?,?)",
+                         (ident, mode, note, now)).lastrowid
+    return note_id, mode
 
 
 def add_note(path, ident, body, mode=None):
-    note = _text(body, 1500, "notebook entry")
     with closing(connect(path)) as db, db:
-        profile = _profile(db,ident)
-        mode = mode or profile["mode"]
-        if mode not in ("demo","openai"):
-            raise ValueError("Choose a notebook mode.")
-        _assert_mode(profile, mode)
-        db.execute("INSERT INTO persona_notes(persona_id,mode,body,created_at) VALUES(?,?,?,?)",(ident,mode,note,int(time.time())))
+        _, mode = _store_note(db, ident, body, mode, int(time.time()))
     memory.sync(path,ident,mode)
+
+
+def _set_interest(db, ident, interest, mode):
+    interest = _text(interest, 240, "interest", required=False)
+    profile = _profile(db, ident)
+    mode = mode or profile["mode"]
+    if mode not in ("demo", "openai"):
+        raise ValueError("Choose an interest mode.")
+    _assert_mode(profile, mode)
+    db.execute("""INSERT INTO persona_interests(persona_id,mode,interest) VALUES(?,?,?)
+                  ON CONFLICT(persona_id,mode) DO UPDATE SET interest=excluded.interest""", (ident, mode, interest))
+    db.execute("UPDATE personas SET interest=? WHERE id=? AND mode=?", (interest, ident, mode))
+    return mode
 
 
 def _offline(profile, catalog):
@@ -536,6 +564,31 @@ def _create_desk(db, mode, proposal, now):
     return (ident, name, beat_key), ""
 
 
+def _record_formation(db, formed, parent_id, decision_id, mode, now, *, origin="checkin"):
+    ident, name_key, beat_key = formed
+    db.execute("""INSERT INTO persona_formations(persona_id,parent_id,decision_id,mode,created_at,name_key,beat_key,origin)
+                  VALUES(?,?,?,?,?,?,?,?)""", (ident,parent_id,decision_id,mode,now,name_key,beat_key,origin))
+
+
+def _form_owner_desk(db, proposal, mode, sponsor_id, benefit, evidence, now):
+    """Form a disclosed desk while recording the owner manager as its creator."""
+    sponsor_id = sponsor_id or DESKS[0][0]
+    sponsor = _profile(db, sponsor_id)
+    _assert_mode(sponsor, mode)
+    reason = "The owner manager commissioned this standing mandate. The linked desk supplies roster context."
+    validated = _validate_formation(proposal, proposal["name"], reason, benefit, sponsor, [])
+    formed, held = _create_desk(db, mode, validated, now)
+    if not formed:
+        raise ValueError(held)
+    assessment = {"disposition":"recruit", "reason":"The owner manager authorized the new mandate."}
+    decision_id = db.execute("""INSERT INTO persona_decisions
+         (persona_id,mode,action,subject,reason,note,evidence,created_at,input_tokens,output_tokens,syscoin_value,model_provider,team_assessment)
+         VALUES(?,?,'form_desk',?,?,'',?,?,0,0,?,'local',?)""",
+         (sponsor_id, mode, proposal["name"], reason, json.dumps(evidence), now, benefit, json.dumps(assessment))).lastrowid
+    _record_formation(db, formed, sponsor_id, decision_id, mode, now, origin="owner_manager")
+    return formed[0], decision_id
+
+
 def check(swarm, ident, mode=None, *, scheduled=False):
     now = int(time.time())
     path = swarm.db_path
@@ -572,7 +625,8 @@ def check(swarm, ident, mode=None, *, scheduled=False):
         team_roster = _team_roster(db, mode)
         roster_capacity = _formation_capacity(db)
     profile["notes"] = [n for n in profile["notes"] if n["mode"] == mode]
-    citations = {key:{"id":key,"title":item["title"],"url":item["url"],"status":item["status"]} for key,item in swarm.catalog.items()}
+    desk_catalog = swarm.research_sources(profile["beat"] + " " + profile["interest"])
+    citations = {key:{"id":key,"title":item["title"],"url":item["url"],"status":item["status"]} for key,item in desk_catalog.items()}
     release_packet = None
     run_id = None
     saved_reflection = None
@@ -589,7 +643,7 @@ def check(swarm, ident, mode=None, *, scheduled=False):
     try:
         memory.sync(path,ident,mode)
         if mode == "demo":
-            decision = _offline(profile, swarm.catalog)
+            decision = _offline(profile, desk_catalog)
         else:
             if profile["repo"]:
                 try:
@@ -640,11 +694,11 @@ def check(swarm, ident, mode=None, *, scheduled=False):
         peer = _peer_fields(decision.get("peer"))
         saved_peer = _prepare_peer(peer, action, profile["inbox"], directory)
         if action == "consult":
-            if any(key not in swarm.catalog for key in refs):
+            if any(key not in desk_catalog for key in refs):
                 raise ValueError("Peer consultations require shared public catalog sources.")
             _safe_peer_text((subject, reason, value), profile, recalled)
         if action == "form_desk":
-            if assessment["disposition"] != "recruit" or any(key not in swarm.catalog for key in refs):
+            if assessment["disposition"] != "recruit" or any(key not in desk_catalog for key in refs):
                 raise ValueError("Desk formation needs a recruitment assessment and public catalog evidence.")
             proposal = _validate_formation(decision.get("desk_proposal"), subject, reason, value, profile, recalled, interest=interest)
             note = ""
@@ -662,7 +716,7 @@ def check(swarm, ident, mode=None, *, scheduled=False):
             from . import attention
             attention.enqueue(path,event_key="desk:"+ident+":"+str(now),title=str(handoff["question"])[:220],
                 body=str(handoff["reason"])[:1900],origin="swarm",speaker=profile["name"],category=handoff["category"],
-                refs=[r["url"] for r in evidence],source_ids=[r["id"] for r in evidence if r["id"] in swarm.catalog],mode=mode)
+                refs=[r["url"] for r in evidence],source_ids=[r["id"] for r in evidence if r["id"] in desk_catalog],mode=mode)
             action, run_id, note = "idle", None, ""
             reason="The desk referred an open question to the owner."
         if action == "research":
@@ -681,8 +735,9 @@ def check(swarm, ident, mode=None, *, scheduled=False):
             retry_at = int(time.time() + max(5, min(float(exc.wait or 30), 300)))
             with closing(connect(path)) as db, db:
                 db.execute("""UPDATE personas SET lease=NULL,lease_until=0,
-                           next_due=CASE WHEN ? AND mode=? THEN MAX(next_due,?) ELSE next_due END
-                           WHERE id=? AND lease=?""", (scheduled,mode,retry_at,ident,token))
+                           next_due=CASE WHEN ? AND mode=? AND hours=? AND next_due=? AND enabled=?
+                                        THEN MAX(next_due,?) ELSE next_due END WHERE id=? AND lease=?""",
+                           (scheduled,mode,profile["hours"],profile["next_due"],profile["enabled"],retry_at,ident,token))
             if scheduled:
                 return
             raise ValueError("The selected live model provider is temporarily unavailable.") from None
@@ -700,7 +755,7 @@ def check(swarm, ident, mode=None, *, scheduled=False):
         if action == "form_desk":
             formed, withheld = _create_desk(db, mode, proposal, now)
             if formed:
-                formed_desk_id, name_key, beat_key = formed
+                formed_desk_id = formed[0]
             else:
                 action, reason = "idle", withheld
         if claimed:
@@ -713,14 +768,20 @@ def check(swarm, ident, mode=None, *, scheduled=False):
                    (ident,mode,action,subject,reason,note,json.dumps(evidence),run_id,now,incoming,outgoing,value,provider,model,
                     json.dumps(assessment) if assessment is not None else None)).lastrowid
         if formed_desk_id:
-            db.execute("INSERT INTO persona_formations VALUES(?,?,?,?,?,?,?)",
-                       (formed_desk_id,ident,decision_id,mode,now,name_key,beat_key))
+            _record_formation(db, formed, ident, decision_id, mode, now)
         if action != "error":
-            db.execute("""INSERT INTO persona_interests(persona_id,mode,interest) VALUES(?,?,?)
-                       ON CONFLICT(persona_id,mode) DO UPDATE SET interest=excluded.interest""",
-                       (ident,mode,interest))
-        db.execute("UPDATE personas SET interest=CASE WHEN mode=? AND ?!='error' THEN ? ELSE interest END,lease=NULL,lease_until=0,next_due=CASE WHEN mode=? THEN ? ELSE next_due END WHERE id=? AND lease=?",
-                   (mode,action,interest,mode,now+profile["hours"]*3600,ident,token))
+            current = db.execute("SELECT interest FROM persona_interests WHERE persona_id=? AND mode=?", (ident,mode)).fetchone()
+            current_interest = current["interest"] if current else ""
+            if current_interest == profile["interest"]:
+                db.execute("""INSERT INTO persona_interests(persona_id,mode,interest) VALUES(?,?,?)
+                           ON CONFLICT(persona_id,mode) DO UPDATE SET interest=excluded.interest""", (ident,mode,interest))
+            else:
+                interest = current_interest
+        db.execute("""UPDATE personas SET interest=CASE WHEN mode=? AND ?!='error' THEN ? ELSE interest END,
+                   lease=NULL,lease_until=0,next_due=CASE WHEN mode=? AND hours=? AND next_due=? AND enabled=?
+                   THEN ? ELSE next_due END WHERE id=? AND lease=?""",
+                   (mode,action,interest,mode,profile["hours"],profile["next_due"],profile["enabled"],
+                    now+profile["hours"]*3600,ident,token))
     memory.sync(path,ident,mode)
     if action != "error" and saved_reflection:
         try:

@@ -10,7 +10,7 @@
   };
   const when = value => {
     if (!value) return "";
-    const date = new Date(value);
+    const date = new Date(typeof value==="number"&&Math.abs(value)<1e11?value*1000:value);
     if (Number.isNaN(date.getTime())) return "";
     return date.toLocaleString(undefined, {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"});
   };
@@ -19,8 +19,10 @@
   const actions = {
     message: {form:"chat-form", fields:["prompt"], submit:"send", cancel:"cancel-message", status:"chat-status", normal:"Send message", retry:"Retry message"},
     commission: {form:"commission-form", fields:["desk","topic","count"], submit:"submit-commission", cancel:"cancel-commission", status:"commission-status", normal:"Commission desk", retry:"Retry commission"},
+    admin: {form:"admin-form", fields:["admin-action","admin-inputs"], submit:"submit-admin", cancel:"cancel-admin", status:"admin-status", normal:"Run action", retry:"Retry action"},
   };
   const attempts = new Map();
+  let lastCapabilities="", lastAdminHistory="";
   let token = "", epoch = 0, read = 0, timer = 0, state = null, lastThread = "", lastDesks = "", lastStandup = "", lastReceipts = "";
 
   function message(id,text="",error=false) {
@@ -29,11 +31,11 @@
   function lock(reason="") {
     epoch++;read++;token="";state=null;attempts.clear();clearInterval(timer);
     for (const controller of requests) controller.abort();
-    requests.clear();lastThread="";lastDesks="";lastStandup="";lastReceipts="";
+    requests.clear();lastThread="";lastDesks="";lastStandup="";lastReceipts="";lastCapabilities="";lastAdminHistory="";
     el("workspace").hidden=true;el("owner-nav").hidden=true;el("gate").hidden=false;
-    for (const id of ["thread","standup-report","standup-window","receipts","desk","provider"]) el(id).replaceChildren();
-    for (const id of ["chat-status","commission-status","standup-status"]) message(id);
-    el("chat-form").reset();el("commission-form").reset();el("commission").open=false;el("standup-refresh").disabled=false;
+    for (const id of ["thread","standup-report","standup-window","receipts","desk","provider","admin-inputs","admin-action","admin-description","admin-history"]) el(id).replaceChildren();
+    for (const id of ["chat-status","commission-status","standup-status","admin-status"]) message(id);
+    el("chat-form").reset();el("commission-form").reset();el("commission").open=false;el("admin-panel").open=false;el("admin-panel").hidden=true;el("standup-refresh").disabled=false;
     for(const action of Object.values(actions)) {
       for(const id of action.fields) el(id).disabled=false;
       el(action.submit).textContent=action.normal;el(action.submit).disabled=false;el(action.cancel).hidden=true;
@@ -67,7 +69,7 @@
     } finally {requests.delete(controller);}
   }
   function link(url,label) {
-    const a=make("a",label);a.href=url;a.referrerPolicy="no-referrer";return a;
+    const a=make("a",label);a.href=url;a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";return a;
   }
   function deskLink(id,label,desks) {
     const desk=desks.find(d=>d.id===id);
@@ -118,6 +120,9 @@
       }
       const distinct=new Map(references.filter(Boolean).map(a=>[a.href,a]));
       attachLinks(item,[...distinct.values()]);
+      if(entry.role==="manager"){
+        for(const admin of rows(entry.admin_receipts))item.append(adminReceipt(admin,desks));
+      }
       host.append(item);
     }
     if(atEnd)host.scrollTop=host.scrollHeight;
@@ -141,6 +146,158 @@
     for(const c of [...commissions].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)).slice(0,12)) {
       box.append(commissionRow(c,rows(data.desks)));
     }
+  }
+  function adminDestination(ref,desks) {
+    if(!ref || typeof ref.href!=="string" || !ref.href.startsWith("/") || ref.href.startsWith("//"))return null;
+    let url;
+    try {url=new URL(ref.href,location.origin);} catch {return null;}
+    if(url.origin!==location.origin||url.username||url.password)return null;
+    if(url.pathname==="/attention/"&&!url.search&&!url.hash){
+      const b=make("button",ref.label||"Owner inbox","text-button");b.type="button";b.onclick=openInbox;return b;
+    }
+    if(url.pathname==="/"&&!url.search&&url.hash==="#sources")return link("/#sources",ref.label||"Research sources");
+    if(url.pathname==="/learning/"&&!url.search&&!url.hash)return link("/learning/",ref.label||"Learning lab");
+    if(url.pathname==="/personas/"&&!url.hash)return deskLink(url.searchParams.get("desk"),ref.label,desks);
+    if(url.pathname==="/"&&(!url.hash||url.hash==="#runs"))return runLink(url.searchParams.get("run"),ref.label||"Campaign receipt");
+    return null;
+  }
+  function titleFor(action) {
+    return rows(state?.admin?.capabilities).find(c=>c.action===action)?.title || capital(String(action || "").replaceAll("_"," "));
+  }
+  function adminReceipt(receipt,desks) {
+    const item=make("article",null,"entry");
+    item.append(make("strong",titleFor(receipt.action)||"Studio action"));
+    item.append(make("p",[capital(receipt.status),when(receipt.created_at)].filter(Boolean).join(" · "),"small"));
+    if(receipt.summary)item.append(make("p",receipt.summary,"body"));
+    const recorded=[];
+    if(typeof receipt.enabled==="boolean"){
+      recorded.push(receipt.enabled?"Schedule enabled":"Schedule paused");
+      if(receipt.enabled&&Number.isSafeInteger(receipt.hours))recorded.push("Every "+receipt.hours+" h");
+      if(receipt.enabled&&receipt.next_due)recorded.push("Next "+when(receipt.next_due));
+    }
+    if(Number.isSafeInteger(receipt.item_id))recorded.push("Inbox item #"+receipt.item_id);
+    if(Number.isSafeInteger(receipt.note_id))recorded.push("Note #"+receipt.note_id);
+    if(typeof receipt.source_id==="string")recorded.push("Source "+receipt.source_id);
+    if(recorded.length)item.append(make("p",recorded.join(" · "),"small"));
+    if(receipt.action==="owner_status"&&receipt.overview){
+      const {inbox,desks:roster,learning}=receipt.overview, details=make("dl",null,"receipt-data");
+      if(Number.isSafeInteger(inbox?.open)&&Number.isSafeInteger(inbox?.unread))
+        details.append(make("dt","Owner inbox"),make("dd",inbox.open+" open · "+inbox.unread+" unread"));
+      if(Number.isSafeInteger(roster?.total)&&Number.isSafeInteger(roster?.enabled))
+        details.append(make("dt","Desks"),make("dd",roster.enabled+" enabled of "+roster.total));
+      if(typeof learning?.enabled==="boolean") {
+        const interval=Number.isSafeInteger(learning.hours)?" · every "+learning.hours+" h":"";
+        details.append(make("dt","Learning schedule"),make("dd",learning.enabled?"Enabled"+interval:"Paused"));
+      }
+      if(details.childElementCount)item.append(details);
+    }
+    attachLinks(item,rows(receipt.links).map(r=>adminDestination(r,desks)));
+    return item;
+  }
+  function adminCapability() {
+    return rows(state?.admin?.capabilities).find(c=>c.action===el("admin-action").value);
+  }
+  const argumentLabels={desk_id:"Desk",sponsor_desk_id:"Sponsoring desk",enabled:"Scheduled checks enabled",
+    hours:"Hours between checks",next_check_in_hours:"Hours until the next check",mode:"Mode",voice:"Editorial voice",
+    beat:"Coverage beat",repo:"Repository",syscoin_value:"How this helps Syscoin readers",source_ids:"Public source IDs",
+    body:"Note or question",interest:"Research interest",topic:"Topic",run_id:"Campaign ID",category:"Category"};
+  function adminFields() {
+    const cap=adminCapability(), host=el("admin-inputs");
+    host.replaceChildren();el("admin-description").textContent=cap?.description||"";
+    actions.admin.normal=cap?.mutates===false?"Read status":"Run action";
+    if(!cap)return;
+    const schema=cap.arguments||{}, required=new Set(rows(schema.required));
+    for(const [name,field] of Object.entries(schema.properties||{})) {
+      const label=make("label",(field.title||argumentLabels[name]||capital(name.replaceAll("_"," ")))+(required.has(name)?"":" (optional)"));
+      const domId="admin-field-"+name;label.htmlFor=domId;
+      const deskField=["desk_id","sponsor_desk_id"].includes(name);
+      let input;
+      if(deskField||Array.isArray(field.enum)||field.type==="boolean") {
+        input=make("select");const empty=make("option",required.has(name)?"Choose a value":"Leave unspecified");empty.value="";input.append(empty);
+        const options=deskField?rows(state.desks).map(d=>[d.id,d.name||d.id]):
+          rows(field.enum || [true,false]).filter(v=>v!=="").map(v=>[String(v),typeof v==="boolean"?(v?"Yes":"No"):v==="openai"?"Live":v==="demo"?"Local demo":capital(String(v).replaceAll("_"," "))]);
+        for(const [value,text] of options){const option=make("option",text);option.value=value;input.append(option);}
+      } else if(field.type==="array"||["beat","voice","body","syscoin_value","interest","summary","excerpt"].includes(name)){
+        input=make("textarea");input.rows=name==="excerpt"?6:field.type==="array"?2:3;
+        if(field.type==="array")input.placeholder="One source ID per line";
+      } else {
+        input=make("input");input.type=field.type==="integer"?"number":name==="url"||field.format==="uri"?"url":"text";
+        if(field.type==="integer")input.step="1";
+      }
+      input.id=domId;input.name=name;input.required=required.has(name)&&!(field.type==="string"&&field.minLength===0);input.autocomplete="off";
+      if(Number.isInteger(field.minLength))input.minLength=field.minLength;
+      if(Number.isInteger(field.maxLength))input.maxLength=field.maxLength;
+      if(Number.isFinite(field.minimum))input.min=String(field.minimum);
+      if(Number.isFinite(field.maximum))input.max=String(field.maximum);
+      host.append(label,input);
+      const sources=rows(state.admin?.sources);
+      if(name==="source_ids"&&sources.length){
+        const lookup=make("div",null,"actions source-lookup"), chooser=make("select");
+        chooser.setAttribute("aria-label","Find a public source by title");
+        for(const src of sources){
+          if(typeof src.id!=="string")continue;
+          const opt=make("option",(src.title||src.id)+" · "+src.id);opt.value=src.id;chooser.append(opt);
+        }
+        const add=make("button","Add source","secondary");add.type="button";
+        add.onclick=()=>{
+          const ids=input.value.split(/[\n,]+/).map(v=>v.trim()).filter(Boolean);
+          if(chooser.value&&!ids.includes(chooser.value))ids.push(chooser.value);
+          input.value=ids.join("\n");
+        };
+        lookup.append(chooser,add);host.append(lookup);
+      }
+      if(typeof field.description==="string"&&field.description){
+        const hint=make("p",field.description,"small");hint.id=domId+"-hint";input.setAttribute("aria-describedby",hint.id);host.append(hint);
+      }
+    }
+  }
+  function adminPayload() {
+    const cap=adminCapability();
+    if(!cap)throw Error("Choose an available studio action.");
+    const args={}, schema=cap.arguments||{}, required=new Set(rows(schema.required));
+    for(const [name,field] of Object.entries(schema.properties||{})){
+      const input=el("admin-field-"+name), raw=input.value.trim();
+      if(!raw){
+        if(required.has(name)){
+          if(field.type==="string"&&field.minLength===0)args[name]="";
+          else throw Error("Complete the required action settings.");
+        }
+        continue;
+      }
+      if(field.type==="boolean")args[name]=raw==="true";
+      else if(field.type==="integer")args[name]=Number(raw);
+      else if(field.type==="array"){
+        args[name]=raw.split(/[\n,]+/).map(v=>v.trim()).filter(Boolean);
+        if(field.uniqueItems&&new Set(args[name]).size!==args[name].length)throw Error("Each source ID must appear only once.");
+        if(Number.isInteger(field.maxItems)&&args[name].length>field.maxItems)throw Error("Use at most "+field.maxItems+" source IDs.");
+        if(Number.isInteger(field.minItems)&&args[name].length<field.minItems)throw Error("Choose at least "+field.minItems+" source IDs.");
+      }else args[name]=raw;
+    }
+    return {action:cap.action,arguments:args};
+  }
+  function drawAdmin(data) {
+    const caps=rows(data.admin?.capabilities), history=rows(data.admin?.history);
+    el("admin-panel").hidden=!caps.length&&!history.length;
+    const signature=JSON.stringify([caps,rows(data.desks).map(d=>[d.id,d.name]),rows(data.admin?.sources)]);
+    if(signature!==lastCapabilities&&!attempts.has("admin")){
+      lastCapabilities=signature;const chooser=el("admin-action"),selected=chooser.value;
+      const previous=Object.fromEntries([...el("admin-inputs").querySelectorAll("[name]")].map(input=>[input.name,input.value]));
+      chooser.replaceChildren();const first=make("option","Choose an action");first.value="";chooser.append(first);
+      for(const c of caps){const opt=make("option",c.title||c.action);opt.value=c.action;chooser.append(opt);}
+      if(caps.some(c=>c.action===selected))chooser.value=selected;
+      adminFields();
+      if(chooser.value===selected)for(const input of el("admin-inputs").querySelectorAll("[name]")){
+        if(Object.hasOwn(previous,input.name))input.value=previous[input.name];
+      }
+    }
+    const key=JSON.stringify([history,caps.map(c=>[c.action,c.title]),rows(data.desks).map(d=>[d.id,d.name])]);
+    if(key!==lastAdminHistory){
+      lastAdminHistory=key;const box=el("admin-history");box.replaceChildren();
+      box.append(make("h3","Recent admin receipts"));
+      if(!history.length)box.append(make("p","No recorded admin action yet.","empty"));
+      for(const receipt of [...history].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)).slice(0,12))box.append(adminReceipt(receipt,rows(data.desks)));
+    }
+    actionControls("admin");
   }
   function group(host,title,items,empty,render) {
     const part=make("section",null,"report-group");part.append(make("h3",title));
@@ -217,13 +374,14 @@
     for(const [kind,attempt] of attempts) {
       if(attempt.busy)continue;
       const confirmed=kind==="message"?rows(data.conversation).some(r=>r.request_id===attempt.payload.request_id&&r.role==="manager"&&r.status==="done"):
-        rows(data.commissions).some(r=>r.request_id===attempt.payload.request_id);
+        (kind==="admin"?rows(data.admin?.history):rows(data.commissions)).some(r=>r.request_id===attempt.payload.request_id);
       if(confirmed) {
-        attempts.delete(kind);actionControls(kind);el(kind==="message"?"prompt":"topic").value="";
-        message(actions[kind].status,kind==="message"?"Saved reply loaded.":"Saved commission loaded.");
+        attempts.delete(kind);actionControls(kind);
+        if(kind==="admin")adminFields();else el(kind==="message"?"prompt":"topic").value="";
+        message(actions[kind].status,kind==="message"?"Saved reply loaded.":kind==="admin"?"Saved action receipt loaded.":"Saved commission loaded.");
       }
     }
-    drawDesks(data);drawChat(data);drawStandup(data);drawReceipts(data);
+    drawDesks(data);drawChat(data);drawStandup(data);drawReceipts(data);drawAdmin(data);
   }
   async function refresh(focus=false) {
     if(!token)return;const owner=epoch, version=++read;
@@ -243,7 +401,7 @@
   function actionControls(kind) {
     const action=actions[kind], attempt=attempts.get(kind);
     for(const id of action.fields)el(id).disabled=Boolean(attempt);
-    el(action.submit).disabled=Boolean(attempt?.busy)||(kind==="commission"&&!el("desk").value);
+    el(action.submit).disabled=Boolean(attempt?.busy)||(kind==="commission"&&!el("desk").value)||(kind==="admin"&&!el("admin-action").value);
     el(action.submit).textContent=attempt&&!attempt.busy?action.retry:action.normal;
     el(action.cancel).hidden=!attempt||attempt.busy;
   }
@@ -252,13 +410,17 @@
     let attempt=attempts.get(kind);
     if(attempt?.busy)return;
     if(!attempt){
-      const payload=kind==="message"?{text:el("prompt").value.trim()}:
-        {desk_id:el("desk").value,topic:el("topic").value.trim(),count:Number(el("count").value),mode:"openai"};
-      if(!(payload.text||payload.topic)){message(action.status,"Enter a question first.",true);return;}
+      let payload;
+      try{
+        if(kind==="admin")payload=adminPayload();
+        else if(kind==="message")payload={text:el("prompt").value.trim()};
+        else payload={desk_id:el("desk").value,topic:el("topic").value.trim(),count:Number(el("count").value),mode:"openai"};
+      }catch(error){message(action.status,error.message,true);return;}
+      if(kind!=="admin"&&!(payload.text||payload.topic)){message(action.status,"Enter a question first.",true);return;}
       attempt={payload:{...payload,request_id:crypto.randomUUID()},busy:false};attempts.set(kind,attempt);
     }
     attempt.busy=true;actionControls(kind);
-    message(action.status,kind==="message"?"Waiting for the manager…":"Recording your commission…");
+    message(action.status,kind==="message"?"Waiting for the manager…":kind==="admin"?"Running the local action…":"Recording your commission…");
     try {
       const result=await api("/"+kind,attempt.payload,owner);
       if(owner!==epoch)return;
@@ -268,7 +430,15 @@
         await refresh();return;
       }
       attempts.delete(kind);actionControls(kind);
+      if(kind==="admin"){
+        adminFields();
+        lastAdminHistory="";
+        el("admin-history").prepend(adminReceipt(result,rows(state.desks)));
+        message(action.status,result.summary||"Action receipt recorded.");
+        await refresh();return;
+      }
       el(kind==="message"?"prompt":"topic").value="";
+      if(kind==="message"&&rows(result.admin_receipts).length)el("admin-panel").open=true;
       const commissioned=rows(result.commissions).length || (result.commission?1:0);
       if(kind==="message"&&commissioned)el("commission").open=true;
       message(action.status,kind==="message"?(commissioned?"Message saved. "+commissioned+" research commission"+(commissioned===1?"":"s")+" recorded.":"Message and reply saved."):
@@ -295,6 +465,7 @@
     el(action.form).addEventListener("submit",event=>{event.preventDefault();submit(kind);});
     el(action.cancel).addEventListener("click",()=>{attempts.delete(kind);actionControls(kind);message(action.status);});
   }
+  el("admin-action").onchange=()=>{adminFields();actionControls("admin");message("admin-status");};
   el("standup-refresh").onclick=()=>refresh(true);el("standup-shortcut").onclick=()=>refresh(true);
   el("open-inbox").onclick=openInbox;el("lock").onclick=()=>lock("The manager workspace is locked.");
   window.addEventListener("hashchange",()=>{if(location.hash)activate();else lock();});

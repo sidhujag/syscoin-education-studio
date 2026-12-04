@@ -1,5 +1,96 @@
 "use strict";
-let token="";
+function ownerBrowserSession({ready,clear,message}){
+  const element=name=>document.getElementById(name);
+  const ownerPath="/owner";
+  const gate=element("gate"), pairing=element("owner-pairing"), unlock=element("unlock");
+  const requests=new Set();
+  let epoch=0,timer=0,code=null,signed=false,authenticating=false;
+  const status=text=>{element("gate-status").textContent=text;};
+  async function request(path,data,bearer){
+    const cycle=epoch,controller=new AbortController();requests.add(controller);
+    const timeout=data===undefined?setTimeout(()=>controller.abort(),9000):0;
+    try{
+      const response=await fetch("/api/private"+path,{method:data===undefined?"GET":"POST",credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:controller.signal,
+        headers:{...(bearer?{Authorization:"Bearer "+bearer}:{}),...(data===undefined?{}:{"Content-Type":"application/json"})},
+        ...(data===undefined?{}:{body:JSON.stringify(data)})});
+      const result=await response.json();
+      if(cycle!==epoch)throw new DOMException("Owner access changed.","AbortError");
+      if(!response.ok){
+        if(!path.startsWith(ownerPath+"/")&&[401,403].includes(response.status)){
+          reset("Owner access has ended. Unlock this browser to continue.");schedule(0);
+          throw new DOMException("Owner access ended.","AbortError");
+        }
+        const error=Error(result.error||"The private inbox could not confirm the request.");
+        error.status=response.status;throw error;
+      }
+      return result;
+    }finally{clearTimeout(timeout);requests.delete(controller);}
+  }
+  function reset(text=""){
+    epoch++;clearTimeout(timer);signed=false;authenticating=false;code=null;
+    for(const controller of requests)controller.abort();requests.clear();
+    gate.hidden=false;unlock.disabled=true;pairing.hidden=true;pairing.open=false;
+    element("owner-pair-command").textContent="";
+    status(text);clear();
+  }
+  function report(error){if(error?.name!=="AbortError")message(error.message);}
+  function schedule(wait){clearTimeout(timer);timer=setTimeout(poll,wait);}
+  function receive(result){
+    if(result.authenticated){
+      if(signed)return;
+      signed=true;gate.hidden=true;unlock.disabled=true;pairing.hidden=true;status("");
+      Promise.resolve(ready()).catch(report);schedule(30000);return;
+    }
+    if(signed){reset("Owner access has ended. Unlock this browser to continue.");schedule(1800);}
+    code=/^[A-F0-9]{8}$/.test(result.unlock_code||"")?result.unlock_code:null;
+    pairing.hidden=!code;unlock.disabled=!code||!result.can_unlock||authenticating;
+    const port=/^\d{1,5}$/.test(location.port)&&location.port!=="8765"?" --port "+location.port:"";
+    element("owner-pair-command").textContent=code?"python3 -m studio.local_session approve "+code+" --owner"+port:"";
+    if(code&&!result.can_unlock)pairing.open=true;
+  }
+  async function poll(){
+    if(authenticating)return;
+    const cycle=epoch;
+    try{receive(await request(ownerPath+"/session"));}
+    catch(error){if(cycle===epoch)status("Could not reach the local Studio. Trying again…");}
+    finally{if(cycle===epoch)schedule(signed?30000:1800);}
+  }
+  async function activate(){
+    const fragment=location.hash.slice(1);
+    if(fragment)history.replaceState(null,"",location.pathname+location.search);
+    reset();const cycle=epoch;
+    if(fragment){
+      try{
+        const bearer=decodeURIComponent(fragment);
+        if(!bearer||bearer.length>256)throw Error("Invalid owner link.");
+        receive(await request(ownerPath+"/session",{},bearer));
+      }catch(error){if(cycle===epoch)status("That link could not unlock this browser. Approve access on this Mac.");}
+    }
+    if(cycle===epoch&&!signed)schedule(0);
+  }
+  unlock.onclick=async()=>{
+    if(authenticating||!code)return;
+    const cycle=epoch;authenticating=true;unlock.disabled=true;status("Approve the request on your Mac.");
+    try{
+      const result=await request(ownerPath+"/unlock",{code});
+      receive(result);
+      if(!result.authenticated)status("Unlock was not approved. You can use the pairing code below.");
+    }catch(error){if(cycle===epoch){status(error.message);if(code)pairing.open=true;}}
+    finally{if(cycle===epoch){authenticating=false;if(!signed)schedule(0);}}
+  };
+  element("lock-owner").onclick=async()=>{
+    const cycle=epoch;
+    try{await request(ownerPath+"/logout",{});if(cycle===epoch){reset("Owner access is locked.");schedule(0);}}
+    catch(error){if(cycle===epoch)message("Lock could not be confirmed. Try again.");}
+  };
+  window.addEventListener("hashchange",activate);
+  window.addEventListener("pagehide",()=>reset());
+  window.addEventListener("pageshow",event=>{if(event.persisted)activate();});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!authenticating)schedule(0);});
+  return {request,report,activate};
+}
+
+if(document.getElementById("desk"))(()=>{
 const id=name=>document.getElementById(name);
 const categories={expert_disagreement:"Technical disagreement",owner_question:"Question for you",release_authority:"Release decision",personal_voice:"Your position or wording",security:"Private code concern",routine:"Resolved from sources"};
 let selected=0;
@@ -8,6 +99,15 @@ let generation=0;
 let listGeneration=0;
 let ownerGeneration=0;
 let daybreak=false;
+function selectionFromURL(){
+  const value=new URLSearchParams(location.search).get("item")||"";
+  return /^[1-9][0-9]{0,15}$/.test(value)&&Number.isSafeInteger(Number(value))?Number(value):0;
+}
+function rememberSelection(value){
+  const url=new URL(location.href);
+  if(value)url.searchParams.set("item",String(value));else url.searchParams.delete("item");
+  if(url.href!==location.href)history.replaceState(null,"",url.pathname+url.search);
+}
 function make(tag,text,cls){
   const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n;
 }
@@ -19,17 +119,14 @@ function link(text,url){
   } catch {return make("span",text);}
 }
 function previewLink(text,path){
-  if(typeof path!=="string"||!/^\/(?:episodes\/one-proof\/(?:[A-Za-z0-9_-]{1,64}\.mp4)?|runs\/[0-9a-f]{32}\/(?:episode\/|video\.mp4))$/.test(path))return null;
+  if(typeof path!=="string"||!/^\/(?:episodes\/(?:one-proof|proof-in-motion)\/(?:[A-Za-z0-9_-]{1,64}\.mp4)?|runs\/[0-9a-f]{32}\/(?:episode\/|video\.mp4))$/.test(path))return null;
   const a=make("a",text);a.href=path;a.target="_blank";a.rel="noopener noreferrer";return a;
 }
-async function api(path,data){
-  const r=await fetch("/api/private"+path,{method:data===undefined?"GET":"POST",redirect:"error",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},...(data===undefined?{}:{body:JSON.stringify(data)})});
-  const result=await r.json();if(!r.ok)throw Error(result.error||"Private inbox unavailable.");return result;
-}
+const api=(path,data)=>session.request(path,data);
 function message(text){id("status").textContent=text;}
 function actionButton(label,fn,secondary=false){
   const b=make("button",label, secondary?"secondary":"");
-  b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn();}catch(err){message(err.message);}finally{b.disabled=false;}};return b;
+  b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn();}catch(err){session.report(err);}finally{b.disabled=false;}};return b;
 }
 function section(host,title,content){
   if(!content)return;host.append(make("h3",title),typeof content==="string"?make("div",content,"entry"):content);
@@ -68,12 +165,15 @@ async function drawSecurity(host, item, version){
   }));
 }
 async function inspect(key){
-  selected=Number(key);const version=++generation;renderList();
+  selected=Number(key);rememberSelection(selected);const version=++generation;renderList();
   const host=id("current");host.replaceChildren(make("p","Loading selected item…"));
   let item;
   try{item=await api("/attention/"+selected);}
   catch(err){
-    if(version===generation){host.replaceChildren(make("p","This item could not be opened."));message(err.message);}
+    if(version===generation){
+      host.replaceChildren(make("p",err.status===404?"This inbox item is unavailable.":"This item could not be opened."));
+      if(err.status!==404)session.report(err);
+    }
     return;
   }
   if(version!==generation)return;
@@ -139,19 +239,20 @@ async function inspect(key){
   }
   host.append(row);
 }
-async function reload(){
+async function reload(restoreSelection=false){
   const request=++listGeneration;
   const data=await api("/attention");
   if(request!==listGeneration)return;
   list=data.items;daybreak=data.daybreak;
-  id("desk").hidden=false;id("gate").hidden=true;id("count").textContent=(data.summary.open||0)+" open";
+  id("count").textContent=(data.summary.open||0)+" open";
   const feeds=id("sources");feeds.replaceChildren();
   for(const f of data.sources?.feeds||[])feeds.append(make("p",f.label+" · "+f.status+(f.error?" · "+f.error:"")));
   if(!data.sources?.x_enabled)feeds.append(make("p","Owned X mentions require a read credential."));
+  if(restoreSelection&&list.some(item=>item.id===selected&&item.status==="resolved"))id("filter").value="all";
   const visible=list.filter(v=>id("filter").value==="all"||v.status!=="resolved");
-  if(!visible.some(i=>i.id===selected))selected=visible[0]?.id||0;
+  if((!restoreSelection||!selected)&&!visible.some(i=>i.id===selected))selected=visible[0]?.id||0;
   renderList();
-  if(selected)await inspect(selected);else{id("current").replaceChildren(make("p","New escalations will appear here."));generation++;}
+  if(selected)await inspect(selected);else{rememberSelection(0);id("current").replaceChildren(make("p","New escalations will appear here."));generation++;}
 }
 function drawReasoning(examples){
   const host=id("reasoning-examples");
@@ -179,27 +280,25 @@ async function loadVoice(withGuide=false){
   id("examples").replaceChildren(...(approved.length?approved:[make("p","You haven’t saved any approved replies yet.")]));
   drawReasoning(voice.public_reasoning_examples);
 }
-id("filter").onchange=()=>reload().catch(e=>message(e.message));
-id("refresh").onclick=()=>reload().catch(e=>message(e.message));
+id("filter").onchange=()=>reload().catch(session.report);
+id("refresh").onclick=()=>reload().catch(session.report);
 id("intake").onsubmit=async e=>{e.preventDefault();try{
   const data=Object.fromEntries(new FormData(e.target));const r=await api("/attention/add",data);
-  selected=r.id;e.target.reset();await reload();message("Discussion added.");}catch(err){message(err.message);}
+  selected=r.id;e.target.reset();await reload();message("Discussion added.");}catch(err){session.report(err);}
 };
-id("voice").onsubmit=async e=>{e.preventDefault();try{await api("/voice",{guide:id("guide").value});message("Voice guide saved.");}catch(err){message(err.message);}};
-id("manager").onclick=()=>{if(token&&!id("desk").hidden)location.assign("/manager/#"+encodeURIComponent(token));};
-id("security").onclick=e=>{e.preventDefault();location.href="/private-review/#"+encodeURIComponent(token);};
-function activate(){
-  const fragment=location.hash.slice(1);
-  if(!fragment)return;
-  history.replaceState(null,"","/attention/");
-  const owner=++ownerGeneration;
-  generation++;listGeneration++;selected=0;list=[];
-  id("desk").hidden=true;id("gate").hidden=false;
-  for(const name of ["current","examples","reasoning-examples","items","sources","count"])id(name).replaceChildren();
-  id("guide").value="";message("");
-  try{token=decodeURIComponent(fragment);}
-  catch{token="";message("Open the owner inbox again using your local owner command.");return;}
-  Promise.all([reload(),loadVoice(true)]).catch(err=>{if(owner===ownerGeneration)message(err.message);});
-}
-window.addEventListener("hashchange",activate);
-activate();
+id("voice").onsubmit=async e=>{e.preventDefault();try{await api("/voice",{guide:id("guide").value});message("Voice guide saved.");}catch(err){session.report(err);}};
+const session=ownerBrowserSession({
+  ready:async()=>{
+    selected=selectionFromURL();
+    id("desk").hidden=false;
+    await Promise.all([reload(true),loadVoice(true)]);
+  },
+  clear:()=>{
+    ownerGeneration++;generation++;listGeneration++;selected=0;list=[];daybreak=false;
+    id("desk").hidden=true;id("guide").value="";id("intake").reset();id("filter").value="pending";
+    for(const name of ["current","examples","reasoning-examples","items","sources","count"])id(name).replaceChildren();
+    message("");
+  },message
+});
+session.activate();
+})();

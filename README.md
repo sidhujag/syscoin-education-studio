@@ -123,7 +123,9 @@ New research references carry an owner-supplied label. A campaign keeps the refe
 
 ## When the swarm needs you
 
-Open **Open Owner Inbox.command** from this checkout, or run `python3 -m studio.owner`. Researchers, critics and desks can send you the question they need answered and explain why. The inbox preserves a speaker’s objection and its source, flags requests for your personal position or release authority, and keeps linked work out of distribution while your judgment is pending. Acknowledge an item to mark it read. Resolve it when the editorial question is settled. You can save a response as a voice example for future private classifications by explicitly selecting that option.
+Select **Owner inbox** in Studio, then use **Unlock on this Mac**. To pair a browser from this checkout, use its displayed code with `python3 -m studio.local_session approve CODE --owner`. **Open Owner Inbox.command** and `python3 -m studio.owner` also open the inbox directly. Owner sessions survive refreshes and cover the private review queue in the same browser.
+
+Researchers, critics and desks can send you the question they need answered and explain why. The inbox preserves a speaker’s objection and its source, flags requests for your personal position or release authority, and keeps linked work out of distribution while your judgment is pending. Acknowledge an item to mark it read. Resolve it when the editorial question is settled. You can save a response as a voice example for future private classifications by explicitly selecting that option.
 
 In **Your response preferences**, you can inspect attributed examples of how @realSidhuJag handled public technical questions, framed a witness-encryption conjecture and argued for a decentralized view of intelligence. Desks can borrow a reasoning habit, such as asking how two protocols interface or identifying a premise on which philosophers could disagree. Each desk keeps its own voice and verifies technical claims against its assigned sources. Replies you explicitly approve as private examples stay with the owner inbox.
 

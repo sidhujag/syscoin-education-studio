@@ -1,10 +1,18 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">
 <title>Owner inbox · Syscoin Studio</title><link rel="stylesheet" href="/learning.css"><link rel="stylesheet" href="/attention.css"><script defer src="/attention.js"></script></head>
 <body><header><a href="/">Syscoin Studio</a> / Owner inbox</header><main><h1>Owner inbox</h1>
-<p id="gate">Open <strong>Open Owner Inbox.command</strong> in your private checkout, or run <code>python3 -m studio.owner</code> there.</p>
+<section id="gate" class="owner-gate" aria-labelledby="unlock-title">
+  <h2 id="unlock-title">Unlock the owner inbox</h2>
+  <p>Approve this browser on your Mac to open private discussions and reviews.</p>
+  <button id="unlock" type="button" disabled>Unlock on this Mac</button>
+  <details id="owner-pairing" hidden><summary>Use a local pairing code</summary>
+    <p>Run this command in your private checkout. This page will open when you approve.</p><code id="owner-pair-command"></code>
+  </details>
+  <p id="gate-status" role="status"></p>
+</section>
 <div id="desk" hidden>
-<nav aria-label="Owner tools"><button type="button" id="refresh">Refresh inbox</button> <button type="button" id="manager" class="secondary">Studio manager</button> <a id="security" href="#">Security review queue</a></nav>
+<nav aria-label="Owner tools"><button type="button" id="refresh">Refresh inbox</button> <a id="manager" href="/manager/">Studio manager</a> <a id="security" href="/private-review/">Security review queue</a> <button id="lock-owner" type="button" class="secondary">Lock owner access</button></nav>
 <div class="inbox-grid"><aside><div class="inbox-title"><h2>Needs attention</h2><span id="count"></span></div><label for="filter">Show</label><select id="filter"><option value="pending">Open items</option><option value="all">All items</option></select><div id="items"></div></aside>
 <section id="current" aria-label="Selected item" aria-live="polite"></section></div>
 <details><summary>Bring in a discussion</summary><form id="intake"><label>Question or objection<input name="title" maxlength="200" required></label><label>What was said<textarea name="body" maxlength="3500" required></textarea></label><label>Speaker or account, if known<input name="speaker" maxlength="100"></label><label>Original link, if available<input name="ref" type="url" placeholder="https://..."></label><button>Add to private inbox</button></form></details>

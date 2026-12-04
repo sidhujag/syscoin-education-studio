@@ -9,11 +9,12 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from studio import local_session, owner
+from studio import attention, local_session, owner
 from studio.__main__ import Handler, Studio
 
 
 MANAGER = local_session.MANAGER_PATH
+OWNER = local_session.OWNER_PATH
 
 
 class LocalManagerSessionTests(unittest.TestCase):
@@ -52,8 +53,8 @@ class LocalManagerSessionTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def pairing(self):
-        status, state, cookies = self.request("GET", MANAGER + "/session")
+    def pairing(self, scope=MANAGER):
+        status, state, cookies = self.request("GET", scope + "/session")
         self.assertEqual(200, status)
         self.assertFalse(state["authenticated"])
         self.assertRegex(state["unlock_code"], r"^[A-F0-9]{8}$")
@@ -142,6 +143,88 @@ class LocalManagerSessionTests(unittest.TestCase):
         location = open_page.call_args.args[0]
         self.assertTrue(location.endswith("/manager/#" + self.app.manager_token))
         self.assertNotIn(self.app.owner_token, location)
+
+    def test_owner_exchange_cookie_authorizes_inbox_and_security_independently(self):
+        self.assertEqual(403, self.request("POST", OWNER+"/session", token=self.app.manager_token)[0])
+        status, payload, cookies = self.request("POST", OWNER+"/session", token=self.app.owner_token)
+        self.assertEqual(200, status)
+        self.assertTrue(payload["authenticated"])
+        self.assertIn("Path=/api/private;", cookies[0])
+        self.assertIn("HttpOnly; SameSite=Strict", cookies[0])
+        self.assertNotIn(self.app.owner_token, cookies[0]+json.dumps(payload))
+        owner_cookie = cookies[0].split(";",1)[0]
+        self.assertTrue(owner_cookie.startswith(local_session.OWNER_SESSION_COOKIE+"="))
+        self.assertTrue(self.request("GET", OWNER+"/session", cookie=owner_cookie)[1]["authenticated"])
+        self.assertEqual(200, self.request("GET", "/api/private/attention", cookie=owner_cookie)[0])
+        self.assertEqual(200, self.request("GET", "/api/private/items", cookie=owner_cookie)[0])
+        self.assertEqual(403, self.request("GET", MANAGER, cookie=owner_cookie)[0])
+        self.assertEqual(403, self.request("GET", "/api/private/items", token=self.app.manager_token,cookie=owner_cookie)[0])
+
+        item = attention.enqueue(self.app.swarm.db_path, event_key="owner-session-test", title="Confirm the fixture",
+                                 body="Review the known evidence.", require_owner=True)
+        self.assertEqual(200, self.request("POST", "/api/private/attention/action",cookie=owner_cookie,
+                                          args={"id":item,"action":"acknowledge"})[0])
+        manager_cookie = self.request("POST",MANAGER+"/session",token=self.app.manager_token)[2][0].split(";",1)[0]
+        self.assertEqual(403, self.request("GET", "/api/private/attention",cookie=manager_cookie)[0])
+        forged = local_session.OWNER_SESSION_COOKIE + "=" + manager_cookie.split("=",1)[1]
+        self.assertEqual(403, self.request("GET", "/api/private/items",cookie=forged)[0])
+        status, payload, cleared = self.request("POST",OWNER+"/logout",cookie=owner_cookie)
+        self.assertEqual(200,status)
+        self.assertFalse(payload["authenticated"])
+        self.assertTrue(all("Path=/api/private; Max-Age=0" in value for value in cleared))
+        self.assertEqual(403, self.request("GET", "/api/private/attention",cookie=owner_cookie)[0])
+        self.assertEqual(200, self.request("GET", MANAGER,cookie=manager_cookie)[0])
+
+    def test_owner_cli_approval_claims_only_matching_nonce_and_origin(self):
+        code, nonce = self.pairing(OWNER)
+        _, other = self.pairing(OWNER)
+        manager_code, _ = self.pairing(MANAGER)
+        self.assertEqual(403,self.request("POST",OWNER+"/approve",args={"code":code})[0])
+        self.assertEqual(403,self.request("POST",OWNER+"/approve",token=self.app.manager_token,args={"code":code},browser=False)[0])
+        self.assertEqual(404,self.request("POST",OWNER+"/approve",token=self.app.owner_token,args={"code":manager_code},browser=False)[0])
+        self.assertEqual(404,self.request("POST",MANAGER+"/approve",token=self.app.owner_token,args={"code":code},browser=False)[0])
+        result = subprocess.run([sys.executable,"-m","studio.local_session","approve",code,"--owner",
+                                 "--port",str(self.server.server_port),"--data",str(self.app.data)],
+                                capture_output=True,text=True,timeout=5,check=True)
+        self.assertIn("Approved",result.stdout)
+        self.assertNotIn(self.app.owner_token,result.stdout+result.stderr)
+        alias = f"localhost:{self.server.server_port}"
+        self.assertFalse(self.request("GET",OWNER+"/session",cookie=nonce,
+                                     headers={"Host":alias,"Origin":"http://"+alias})[1]["authenticated"])
+        self.assertFalse(self.request("GET",OWNER+"/session",cookie=other)[1]["authenticated"])
+        status, body, cookies = self.request("GET",OWNER+"/session",cookie=nonce)
+        self.assertEqual(200,status)
+        self.assertTrue(body["authenticated"])
+        owner_cookie = cookies[0].split(";",1)[0]
+        self.assertEqual(200,self.request("GET","/api/private/items",cookie=owner_cookie)[0])
+        self.assertFalse(self.request("GET",OWNER+"/session",cookie=nonce)[1]["authenticated"])
+        self.assertEqual(404,self.request("POST",OWNER+"/approve",args={"code":code},token=self.app.owner_token,browser=False)[0])
+
+    def test_owner_native_confirmation_is_bound_to_nonce_and_names_owner_inbox(self):
+        code, nonce = self.pairing(OWNER)
+        with patch.object(local_session,"native_confirmation",return_value=True) as prompt:
+            self.assertEqual(409,self.request("POST",OWNER+"/unlock",args={"code":code})[0])
+            prompt.assert_not_called()
+            self.assertEqual(200,self.request("POST",OWNER+"/unlock",cookie=nonce,args={"code":code})[0])
+            prompt.assert_called_once_with(code,local_session.OWNER_SCOPE)
+        with patch.object(local_session,"can_unlock",return_value=True), \
+                patch.object(local_session.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertTrue(local_session.native_confirmation(code,local_session.OWNER_SCOPE))
+        self.assertEqual(run.call_args.args[0][-2:],["Owner Inbox",code])
+
+    def test_owner_cookie_rejects_cross_origin_and_expires(self):
+        clock = [1_900_000_000]
+        self.app.owner_sessions = local_session.BrowserSessions(clock=lambda:clock[0],scope=local_session.OWNER_SCOPE)
+        status, payload, cookies = self.request("POST",OWNER+"/session",token=self.app.owner_token)
+        self.assertEqual(200,status)
+        cookie = cookies[0].split(";",1)[0]
+        self.assertEqual(403,self.request("GET",OWNER+"/session",cookie=cookie,browser=False)[0])
+        self.assertEqual(403,self.request("GET","/api/private/attention",cookie=cookie,headers={"Sec-Fetch-Site":"same-site"})[0])
+        self.assertEqual(403,self.request("POST",OWNER+"/logout",cookie=cookie,headers={"Origin":"https://foreign.invalid"})[0])
+        clock[0] = payload["expires_at"] - 1
+        self.assertEqual(200,self.request("GET","/api/private/attention",cookie=cookie)[0])
+        clock[0] += 1
+        self.assertEqual(403,self.request("GET","/api/private/attention",cookie=cookie)[0])
 
 
 if __name__ == "__main__":

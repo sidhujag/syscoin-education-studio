@@ -1,1 +1,24 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Private review · Syscoin Studio</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/learning.css"><script defer src="/triage.js"></script></head><body><header><a href="/">Syscoin Studio</a> / Private review</header><main><h1>Private review</h1><p>Check an observation about your own code or a public advisory. Findings stay in the local owner inbox. Assigning a run places a hold on its episode.</p><p id="gate">Open this page with <code>python3 -m studio.owner</code> from your private checkout.</p><div id="panel" hidden><form id="flag"><label for="title">Observation</label><input id="title" maxlength="160" required><label for="evidence">Evidence and affected version</label><textarea id="evidence" minlength="12" maxlength="5000" required></textarea><label for="origin">Associated studio run ID (optional)</label><input id="origin" pattern="[0-9a-f]{32}"><button>Save privately</button></form><h2>Review queue</h2><div id="list"></div></div><output aria-live="polite" id="status"></output></main></body></html>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Private review · Syscoin Studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">
+<link rel="stylesheet" href="/learning.css"><link rel="stylesheet" href="/attention.css">
+<script defer src="/attention.js"></script><script defer src="/triage.js"></script></head>
+<body><header><a href="/">Syscoin Studio</a> / Private review</header><main><h1>Private review</h1>
+<p>Check an observation about your own code or a public advisory. Findings stay in the local owner inbox. Assigning a run places a hold on its episode.</p>
+<section id="gate" class="owner-gate" aria-labelledby="unlock-title">
+  <h2 id="unlock-title">Unlock private review</h2>
+  <p>Approve this browser on your Mac to open the security review queue.</p>
+  <button id="unlock" type="button" disabled>Unlock on this Mac</button>
+  <details id="owner-pairing" hidden><summary>Use a local pairing code</summary>
+    <p>Run this command in your private checkout. This page will open when you approve.</p><code id="owner-pair-command"></code>
+  </details>
+  <p id="gate-status" role="status"></p>
+</section>
+<div id="panel" hidden>
+  <nav aria-label="Owner tools"><a href="/attention/">Open owner inbox</a><button id="lock-owner" type="button" class="secondary">Lock owner access</button></nav>
+  <p id="review-provider" role="status"></p>
+  <form id="flag"><label for="title">Observation</label><input id="title" maxlength="160" required>
+    <label for="evidence">Evidence and affected version</label><textarea id="evidence" minlength="12" maxlength="5000" required></textarea>
+    <label for="origin">Associated studio run ID (optional)</label><input id="origin" pattern="[0-9a-f]{32}">
+    <button>Save privately</button></form><h2>Review queue</h2><div id="list"></div>
+</div><output aria-live="polite" id="status"></output></main></body></html>

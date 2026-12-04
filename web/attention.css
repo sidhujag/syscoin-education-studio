@@ -1,5 +1,6 @@
 main{max-width:1180px}h1{font-size:clamp(3rem,6vw,5.3rem)}
 #gate{max-width:54ch;color:#c9d7cb}nav{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+[hidden]{display:none!important}.owner-gate{margin:24px 0}.owner-gate>p{margin:.55rem 0}.owner-gate code{display:block;padding:.6rem .8rem;background:#1d2b21;color:#d9ecd4;border-radius:4px;overflow-wrap:anywhere}#gate-status:empty{display:none}
 .inbox-grid{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2fr);gap:36px;margin:22px 0}
 .inbox-grid>*{min-width:0;overflow-wrap:anywhere}
 aside,#current{border-top:1px solid #56715c;padding:16px 0}

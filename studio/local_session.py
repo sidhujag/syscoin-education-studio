@@ -1,4 +1,4 @@
-"""Local browser sessions and owner-approved pairing for the Studio manager."""
+"""Scoped Studio browser sessions and local owner-approved pairing."""
 
 import argparse
 from dataclasses import dataclass
@@ -20,6 +20,10 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 MANAGER_PATH = "/api/private/manager"
 SESSION_COOKIE = "syscoin_manager_session"
 PAIRING_COOKIE = "syscoin_manager_pairing"
+OWNER_PATH = "/api/private/owner"
+OWNER_COOKIE_PATH = "/api/private"
+OWNER_SESSION_COOKIE = "syscoin_owner_session"
+OWNER_PAIRING_COOKIE = "syscoin_owner_pairing"
 SESSION_TTL = 8 * 60 * 60
 PAIRING_TTL = 10 * 60
 MAX_PAIRINGS = 48
@@ -27,6 +31,7 @@ MAX_SESSIONS = 32
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 _CODE = re.compile(r"[A-F0-9]{8}\Z")
 _SWIFT = "/usr/bin/swift"
+_NATIVE_PROMPT = threading.Lock()
 _AUTH_PROGRAM = """
 import Foundation
 import LocalAuthentication
@@ -38,12 +43,26 @@ context.touchIDAuthenticationAllowableReuseDuration = 0
 var error: NSError?
 guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { exit(2) }
 let code = CommandLine.arguments.last ?? ""
-let reason = "Unlock the Syscoin Studio Manager for the browser showing code \\(code)."
+let section = CommandLine.arguments.dropLast().last ?? "Manager"
+let reason = "Unlock the Syscoin Studio \\(section) for the browser showing code \\(code)."
 context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
     exit(success ? 0 : 1)
 }
 dispatchMain()
 """
+
+
+@dataclass(frozen=True)
+class BrowserScope:
+    path: str
+    cookie_path: str
+    session_cookie: str
+    pairing_cookie: str
+    label: str
+
+
+MANAGER_SCOPE = BrowserScope(MANAGER_PATH, MANAGER_PATH, SESSION_COOKIE, PAIRING_COOKIE, "Manager")
+OWNER_SCOPE = BrowserScope(OWNER_PATH, OWNER_COOKIE_PATH, OWNER_SESSION_COOKIE, OWNER_PAIRING_COOKIE, "Owner Inbox")
 
 
 class PairingBusy(Exception):
@@ -72,8 +91,8 @@ def cookie_value(headers, name):
     return values[0] if len(values) == 1 and _TOKEN.fullmatch(values[0]) else None
 
 
-def cookie_header(name, token=None, max_age=0):
-    return ("Set-Cookie", f"{name}={token or ''}; Path={MANAGER_PATH}; "
+def cookie_header(name, token=None, max_age=0, *, path=MANAGER_PATH):
+    return ("Set-Cookie", f"{name}={token or ''}; Path={path}; "
             f"Max-Age={max_age}; HttpOnly; SameSite=Strict")
 
 
@@ -81,13 +100,13 @@ def _key(token):
     return hashlib.sha256(token.encode("ascii")).digest() if token else None
 
 
-class ManagerSessions:
-    def __init__(self, clock=time.time):
+class BrowserSessions:
+    def __init__(self, clock=time.time, *, scope=MANAGER_SCOPE):
+        self.scope = scope
         self._clock = clock
         self._lock = threading.Lock()
         self._sessions = {}
         self._pairings = {}
-        self._prompt_open = False
 
     def _prune(self, now):
         self._sessions = {key: value for key, value in self._sessions.items() if value[1] > now}
@@ -98,6 +117,12 @@ class ManagerSessions:
             self._prune(int(self._clock()))
             session = self._sessions.get(_key(token))
             return session[1] if session and session[0] == origin else None
+
+    def _pairing_code(self):
+        raw = secrets.token_hex(4).upper()
+        # Leave different code ranges for the two approval commands.
+        prefix = (int(raw[0], 16) & 7) | (8 if self.scope is OWNER_SCOPE else 0)
+        return f"{prefix:X}" + raw[1:]
 
     def pairing(self, token, origin):
         """Return this browser's challenge, creating one if necessary."""
@@ -110,9 +135,9 @@ class ManagerSessions:
             if len(self._pairings) >= MAX_PAIRINGS:
                 raise PairingBusy
             used_codes = {value.code for value in self._pairings.values()}
-            code = secrets.token_hex(4).upper()
+            code = self._pairing_code()
             while code in used_codes:
-                code = secrets.token_hex(4).upper()
+                code = self._pairing_code()
             token = secrets.token_urlsafe(32)
             self._pairings[_key(token)] = Pairing(origin, code, now + PAIRING_TTL)
             return token, code, PAIRING_TTL
@@ -138,14 +163,12 @@ class ManagerSessions:
                 raise ValueError("This pairing request expired. Get the current code and try again.")
             if item.approved:
                 return True
-            if self._prompt_open:
+            if not _NATIVE_PROMPT.acquire(blocking=False):
                 raise PairingBusy
-            self._prompt_open = True
         try:
-            success = native_confirmation(code)
+            success = native_confirmation(code) if self.scope is MANAGER_SCOPE else native_confirmation(code, self.scope)
         finally:
-            with self._lock:
-                self._prompt_open = False
+            _NATIVE_PROMPT.release()
         if not success:
             return False
         with self._lock:
@@ -197,16 +220,19 @@ class ManagerSessions:
             self._discard(origin, session_token, pairing_token)
 
 
+ManagerSessions = BrowserSessions
+
+
 def can_unlock():
     return sys.platform == "darwin" and os.access(_SWIFT, os.X_OK)
 
 
-def native_confirmation(code):
+def native_confirmation(code, scope=MANAGER_SCOPE):
     if not can_unlock():
         raise UnlockUnavailable
     try:
         with tempfile.TemporaryDirectory(prefix="studio-mac-unlock-") as scratch:
-            result = subprocess.run([_SWIFT, "-e", _AUTH_PROGRAM, code],
+            result = subprocess.run([_SWIFT, "-e", _AUTH_PROGRAM, scope.label, code],
                                     env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                                          "TMPDIR": scratch, "CLANG_MODULE_CACHE_PATH": scratch,
                                          "SWIFT_MODULECACHE_PATH": scratch},
@@ -230,24 +256,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("approve",))
     parser.add_argument("code", help="Non-secret pairing code shown in the locked browser.")
+    parser.add_argument("--owner", action="store_true", help="Approve pairing for Owner Inbox and private review.")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data", type=Path, default=credentials.default_data())
     args = parser.parse_args()
     code = args.code.strip().upper()
     if not _CODE.fullmatch(code) or not 1 <= args.port <= 65535:
         parser.error("Use the current eight-character browser pairing code and a valid local port.")
-    if not (args.data / "manager-client.token").is_file():
-        parser.exit(1, "The local manager credential is unavailable. Start the Studio and check its data directory.\n")
-    request = Request(f"http://127.0.0.1:{args.port}{MANAGER_PATH}/approve", method="POST",
+    scope = OWNER_SCOPE if args.owner else MANAGER_SCOPE
+    credential = "owner.token" if args.owner else "manager-client.token"
+    if not (args.data / credential).is_file():
+        parser.exit(1, f"The local {scope.label} credential is unavailable. Start the Studio and check its data directory.\n")
+    bearer = owner.token(args.data) if args.owner else owner.manager_token(args.data)
+    request = Request(f"http://127.0.0.1:{args.port}{scope.path}/approve", method="POST",
                       data=json.dumps({"code": code}).encode(),
-                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + owner.manager_token(args.data)})
+                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + bearer})
     try:
         with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=5) as response:
             approved = json.loads(response.read(4_096)).get("approved") is True
     except (OSError, URLError, ValueError, AttributeError):
         approved = False
     if not approved:
-        parser.exit(1, "No matching browser pairing was approved. Refresh the locked manager to get its current code.\n")
+        parser.exit(1, f"No matching browser pairing was approved. Refresh the locked {scope.label} to get its current code.\n")
     print("Approved. Return to the browser displaying that code.")
 
 

@@ -43,6 +43,7 @@ class Studio:
         self.owner_token = owner.token(data)
         self.manager_token = owner.manager_token(data)
         self.manager_sessions = local_session.ManagerSessions()
+        self.owner_sessions = local_session.BrowserSessions(scope=local_session.OWNER_SCOPE)
         self.stop = threading.Event()
         self.wake = threading.Event()
 
@@ -205,8 +206,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         path = unquote(urlsplit(self.path).path)
-        if path == local_session.MANAGER_PATH + "/session":
-            return self.manager_session_status()
+        for scope in (local_session.MANAGER_SCOPE, local_session.OWNER_SCOPE):
+            if path == scope.path + "/session":
+                return self.browser_session_status(scope)
         if path.startswith("/api/private/"):
             if not self.can_access_private(path):
                 return self.json(403, {"error":"Open the private inbox with the local owner command."})
@@ -317,89 +319,95 @@ class Handler(BaseHTTPRequestHandler):
         self.json(404, {"error": "Unknown route."})
 
     def is_owner(self):
-        auth=self.headers.get("Authorization","")
-        return hmac.compare_digest(auth.encode(),("Bearer "+self.app.owner_token).encode())
+        auth = self.headers.get_all("Authorization", [])
+        return len(auth)==1 and hmac.compare_digest(auth[0].encode(),("Bearer "+self.app.owner_token).encode())
 
     def is_manager_bearer(self):
-        auth = self.headers.get("Authorization", "")
-        return hmac.compare_digest(auth.encode(), ("Bearer " + self.app.manager_token).encode())
+        auth = self.headers.get_all("Authorization", [])
+        return len(auth)==1 and hmac.compare_digest(auth[0].encode(), ("Bearer " + self.app.manager_token).encode())
 
     def local_origin(self):
         return "http://" + self.headers["Host"]
 
-    def same_manager_browser(self):
+    def same_local_browser(self):
         origins = self.headers.get_all("Origin", [])
         sites = self.headers.get_all("Sec-Fetch-Site", [])
         if origins:
             return origins == [self.local_origin()] and sites in ([], ["same-origin"])
         return self.command == "GET" and sites == ["same-origin"]
 
-    def manager_cookies(self):
-        return (local_session.cookie_value(self.headers, local_session.SESSION_COOKIE),
-                local_session.cookie_value(self.headers, local_session.PAIRING_COOKIE))
+    def browser_cookies(self, scope):
+        return (local_session.cookie_value(self.headers, scope.session_cookie),
+                local_session.cookie_value(self.headers, scope.pairing_cookie))
+
+    def browser_sessions(self, scope):
+        return self.app.owner_sessions if scope is local_session.OWNER_SCOPE else self.app.manager_sessions
 
     def can_access_private(self, path):
         if self.is_owner():
             return True
-        if path != local_session.MANAGER_PATH and not path.startswith(local_session.MANAGER_PATH + "/"):
-            return False
+        manager_path = path == local_session.MANAGER_PATH or path.startswith(local_session.MANAGER_PATH + "/")
         if self.is_manager_bearer():
-            return True
-        return self.same_manager_browser() and bool(self.app.manager_sessions.expiry(self.manager_cookies()[0], self.local_origin()))
+            return manager_path
+        scope = local_session.MANAGER_SCOPE if manager_path else local_session.OWNER_SCOPE
+        return self.same_local_browser() and bool(self.browser_sessions(scope).expiry(self.browser_cookies(scope)[0], self.local_origin()))
 
-    def manager_session_payload(self, expiry=None, code=None):
+    def browser_session_payload(self, expiry=None, code=None):
         return {"authenticated": expiry is not None, "expires_at": expiry,
                 "can_unlock": local_session.can_unlock(), "unlock_code": code}
 
-    def send_manager_session(self, session):
+    def send_browser_session(self, scope, session):
         token, expiry = session
-        return self.json(200, self.manager_session_payload(expiry), (
-            local_session.cookie_header(local_session.SESSION_COOKIE, token, local_session.SESSION_TTL),
-            local_session.cookie_header(local_session.PAIRING_COOKIE),
+        return self.json(200, self.browser_session_payload(expiry), (
+            local_session.cookie_header(scope.session_cookie, token, local_session.SESSION_TTL, path=scope.cookie_path),
+            local_session.cookie_header(scope.pairing_cookie, path=scope.cookie_path),
         ))
 
-    def manager_session_status(self):
-        if not self.same_manager_browser():
+    def browser_session_status(self, scope):
+        if not self.same_local_browser():
             return self.json(403, {"error":"Use the same local Studio browser origin."})
-        sessions = self.app.manager_sessions
+        sessions = self.browser_sessions(scope)
         origin = self.local_origin()
-        token, pending = self.manager_cookies()
+        token, pending = self.browser_cookies(scope)
         expiry = sessions.expiry(token, origin)
         if expiry:
-            return self.json(200, self.manager_session_payload(expiry))
+            return self.json(200, self.browser_session_payload(expiry))
         if session := sessions.claim(pending, origin):
-            return self.send_manager_session(session)
+            return self.send_browser_session(scope, session)
         try:
             nonce, code, seconds = sessions.pairing(pending, origin)
         except local_session.PairingBusy:
             return self.json(429, {"error":"Local browser pairing is busy. Try again in a few minutes."})
-        return self.json(200, self.manager_session_payload(code=code), (
-            local_session.cookie_header(local_session.PAIRING_COOKIE, nonce, seconds),
+        return self.json(200, self.browser_session_payload(code=code), (
+            local_session.cookie_header(scope.pairing_cookie, nonce, seconds, path=scope.cookie_path),
         ))
 
-    def manager_session_action(self, action, data):
-        sessions = self.app.manager_sessions
+    def browser_session_action(self, scope, action, data):
+        sessions = self.browser_sessions(scope)
+        allowed_bearer = self.is_owner() or (scope is local_session.MANAGER_SCOPE and self.is_manager_bearer())
         if action == "approve":
-            if not (self.is_owner() or self.is_manager_bearer()):
+            if (self.headers.get_all("Origin", []) or self.headers.get_all("Sec-Fetch-Site", [])) and not self.same_local_browser():
+                return self.json(403, {"error":"Use the same local Studio browser origin."})
+            if not allowed_bearer:
                 return self.json(403, {"error":"Use the local owner launcher to approve pairing."})
             if set(data) != {"code"} or not sessions.approve(data["code"]):
                 return self.json(404, {"error":"No matching pending browser pairing."})
             return self.json(200, {"approved":True})
-        if not self.same_manager_browser():
+        if not self.same_local_browser():
             return self.json(403, {"error":"Use the same local Studio browser origin."})
         origin = self.local_origin()
-        token, pending = self.manager_cookies()
+        token, pending = self.browser_cookies(scope)
         if action == "session":
-            if data or not (self.is_owner() or self.is_manager_bearer()):
-                return self.json(403, {"error":"Use the local manager launcher to exchange its credential."})
-            return self.send_manager_session(sessions.issue(origin, token, pending))
+            if data or not allowed_bearer:
+                return self.json(403, {"error":f"Use the local {scope.label} launcher to exchange its credential."})
+            return self.send_browser_session(scope, sessions.issue(origin, token, pending))
         if action == "logout":
             if data:
                 return self.json(400, {"error":"Unexpected logout arguments."})
             sessions.revoke(origin, token, pending)
-            return self.json(200, self.manager_session_payload(), (
-                local_session.cookie_header(local_session.SESSION_COOKIE),
-                local_session.cookie_header(local_session.PAIRING_COOKIE),
+            return self.json(200, self.browser_session_payload(), (
+                local_session.cookie_header(scope.session_cookie, path=scope.cookie_path),
+                local_session.cookie_header(scope.pairing_cookie, path=scope.cookie_path),
             ))
         if set(data) != {"code"} or not isinstance(data["code"], str):
             return self.json(400, {"error":"Provide the current browser pairing code."})
@@ -413,8 +421,8 @@ class Handler(BaseHTTPRequestHandler):
         except local_session.UnlockUnavailable:
             return self.json(503, {"error":"Mac confirmation is unavailable. Approve this browser's code with the local launcher."})
         if session := sessions.claim(pending, origin):
-            return self.send_manager_session(session)
-        return self.json(409, {"error":"This pairing request expired. Refresh the local manager."})
+            return self.send_browser_session(scope, session)
+        return self.json(409, {"error":f"This pairing request expired. Refresh the local {scope.label}."})
 
     def do_POST(self):
         if not self.allowed(mutating=True):
@@ -430,8 +438,11 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Expected an object.")
-            if path in {local_session.MANAGER_PATH + "/" + action for action in ("session", "approve", "unlock", "logout")}:
-                return self.manager_session_action(path.rsplit("/", 1)[1], data)
+            prefix, _, action = path.rpartition("/")
+            if action in ("session", "approve", "unlock", "logout"):
+                for scope in (local_session.MANAGER_SCOPE, local_session.OWNER_SCOPE):
+                    if prefix == scope.path:
+                        return self.browser_session_action(scope, action, data)
             db_path = self.app.swarm.db_path
             if path.startswith("/api/private/"):
                 if not self.can_access_private(path):

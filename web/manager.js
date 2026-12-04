@@ -79,7 +79,11 @@
     message("gate-status",reason);
   }
   function openInbox() {
-    if(signed)location.assign(token?"/attention/#"+encodeURIComponent(token):"/attention/");
+    if(signed)location.assign("/attention/");
+  }
+  function inboxItemPath(value) {
+    const id=String(value??"");
+    return /^[1-9][0-9]{0,15}$/.test(id)&&Number.isSafeInteger(Number(id))?"/attention/?item="+id:"/attention/";
   }
   async function api(suffix,body,owner) {
     const controller=new AbortController();requests.add(controller);
@@ -157,6 +161,9 @@
       const preview=link(reviewAsset(item),"Open preview");preview.className="review-primary";
       actions.append(preview);
       const video=reviewAsset(item,true);if(video)actions.append(link(video,"Watch MP4"));
+      if(Number.isSafeInteger(item.attention_id)&&item.attention_id>0){
+        actions.append(link(inboxItemPath(item.attention_id),"View in Owner inbox"));
+      }
       if(reviewId.test(item.request_id||"")){
         const revise=make("button","Request changes","text-button");revise.type="button";
         revise.onclick=()=>openReviewDraft(item);actions.append(revise);
@@ -230,7 +237,8 @@
       return link(ref.id,ref.label||"Verified deck mirror");
     }
     if(ref?.kind==="inbox"){
-      const button=make("button","Open owner inbox","text-button");button.type="button";button.onclick=openInbox;
+      const button=make("button",ref.label||"Open owner inbox","text-button");button.type="button";
+      button.onclick=()=>{if(signed)location.assign(inboxItemPath(ref.id));};
       return button;
     }
     return null;

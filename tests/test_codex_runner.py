@@ -64,7 +64,9 @@ class CodexTests(unittest.TestCase):
             self.assertNotIn("private-field", str(args))
             for flag in ("--ignore-user-config", "--ignore-rules", "--ephemeral", "--strict-config", "--no-daemon"):
                 self.assertIn(flag, args)
-            for item in ('forced_login_method="chatgpt"', 'default_permissions="studio_inference"',
+            self.assertFalse(any('api.openai.com' in part for part in args))
+            for item in ('openai_base_url="https://chatgpt.com/backend-api/codex"',
+                         'forced_login_method="chatgpt"', 'default_permissions="studio_inference"',
                          'permissions.studio_inference.network.enabled=false', 'agents.enabled=false',
                          'features.multi_agent_v2={enabled=false,disable_native_tools=true,disable_direct_message=true}',
                          'web_search="disabled"', 'mcp_servers={}', 'shell_environment_policy.inherit="none"'):

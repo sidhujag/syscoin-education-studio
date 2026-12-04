@@ -169,7 +169,9 @@ def available():
 def _config(cwd, control, budget, effort):
     configs = [
         'model_provider="openai"', 'chatgpt_base_url="https://chatgpt.com/backend-api/"',
-        'openai_base_url="https://api.openai.com/v1"', 'forced_login_method="chatgpt"', 'approval_policy="never"',
+        # ModelProviderInfo gives an explicit base URL precedence over the auth-specific
+        # default. The built-in ChatGPT model endpoint differs from the account API.
+        'openai_base_url="https://chatgpt.com/backend-api/codex"', 'forced_login_method="chatgpt"', 'approval_policy="never"',
         'service_tier="default"', 'default_permissions="studio_inference"',
         'permissions.studio_inference.filesystem={"/"="deny",' + json.dumps(str(cwd)) + '="read"}',
         'permissions.studio_inference.network.enabled=false', 'web_search="disabled"', 'mcp_servers={}',

@@ -9,6 +9,7 @@ const runDate = new Intl.DateTimeFormat("en-US", {
 });
 const complete = new Set(["done", "complete", "completed", "success", "succeeded"]);
 const failed = new Set(["failed", "error"]);
+const modelTiers = { worker: "Worker", analyst: "Analyst", lead: "Lead" };
 const signatures = new Map();
 const form = get("run-form");
 const openAiInput = get("openai-mode");
@@ -131,6 +132,18 @@ function resultValue(value) {
   return "";
 }
 
+function modelLabel(model) {
+  if (typeof model !== "string") return "";
+  if (model === "codex-default") return "Codex CLI default";
+  if (model === "local") return "Local step";
+  return model;
+}
+
+function taskModel(task) {
+  const tier = Object.hasOwn(modelTiers, task.model_tier) ? modelTiers[task.model_tier] + " tier" : "";
+  return [tier, modelLabel(task.model)].filter(Boolean).join(" · ");
+}
+
 function renderConfig() {
   const cfg = snapshot.config;
   const available = cfg.openai_available === true;
@@ -141,10 +154,13 @@ function renderConfig() {
   openAiInput.disabled = !available;
   if (!available && openAiInput.checked) form.querySelector('[value="demo"]').checked = true;
   const useOpenAi = openAiInput.checked;
-  const models = Array.from(new Set(Object.values(cfg.models || {}).filter((value) => typeof value === "string")
-    .map(value => value === "codex-default" ? "Codex CLI default" : value)));
+  const tiers = Object.entries(modelTiers)
+    .map(([key, label]) => [label, modelLabel(cfg.models?.[key])])
+    .filter(([, model]) => model);
   if (useOpenAi) {
-    const modelHint = models.length ? " Active models: " + models.join(", ") + "." : "";
+    const modelHint = tiers.length === 3 && tiers.every(([, model]) => model === tiers[0][1])
+      ? " All tiers use " + tiers[0][1] + "."
+      : tiers.length ? " " + tiers.map(([label, model]) => label + " uses " + model).join(" · ") + "." : "";
     setText("mode-hint", (codex ? "Uses the Codex allowance shared with your ChatGPT account." : "Calls the OpenAI API and uses token credits.") + modelHint);
   } else if (available) {
     setText("mode-hint", "Runs with local fixtures and makes zero model calls.");
@@ -196,8 +212,8 @@ function chooseRun(id) {
 function renderRuns(runs) {
   get("run-count").hidden = false;
   setText("run-count", number.format(runs.length));
-  block("run-list", [runs.map(({ id, topic, status, mode, created_at, createdAt, persona }) =>
-    ({ id, topic, status, mode, created_at, createdAt, persona })), activeRunId], (host) => {
+  block("run-list", [runs.map(({ id, topic, status, mode, model_provider, created_at, createdAt, persona }) =>
+    ({ id, topic, status, mode, model_provider, created_at, createdAt, persona })), activeRunId], (host) => {
     if (!runs.length) {
       empty(host, "No runs yet. Enter a research question above.");
       return;
@@ -226,7 +242,7 @@ function renderRunMeta(run) {
   if (!run) return;
   badge.dataset.state = statusValue(run.status);
   badge.textContent = statusLabel(run.status);
-  block("run-meta", [run.id, run.done, run.failed, run.total, run.mode, run.status, run.result, run.persona, run.input_tokens, run.output_tokens, run.media, run.editorial], (section) => {
+  block("run-meta", [run.id, run.done, run.failed, run.total, run.mode, run.model_provider, run.paused_for_provider, run.status, run.result, run.persona, run.input_tokens, run.output_tokens, run.media, run.editorial], (section) => {
     const total = asCount(run.total);
     const done = asCount(run.done);
     const failures = asCount(run.failed);
@@ -347,7 +363,8 @@ function renderTasks(tasks, run) {
   if (!tasks.some((task) => task.id === activeTaskId)) {
     activeTaskId = tasks.find((task) => task.role === "lead")?.id ?? tasks[0]?.id ?? null;
   }
-  block("task-list", [run?.id, tasks.map(({ id, title, role, status, model }) => ({ id, title, role, status, model })), activeTaskId], (host) => {
+  const rows = tasks.map(task => [task.id, taskName(task), task.status, task.wave, task.role, taskModel(task)]);
+  block("task-list", [run?.id, rows, activeTaskId], (host) => {
     if (!tasks.length) {
       empty(host, run ? "Waiting for assignments in this run." : "Start a run to see its assignments.");
       return;
@@ -359,7 +376,7 @@ function renderTasks(tasks, run) {
       button.dataset.focusKey = "task-" + task.id;
       const text = element("span");
       text.append(element("span", "row-title", taskName(task)));
-      text.append(element("span", "row-meta", [task.wave === 2 ? "Delegated follow-up" : task.role, task.model].filter(Boolean).join(" · ")));
+      text.append(element("span", "row-meta", [task.wave === 2 ? "Delegated follow-up" : task.role, taskModel(task)].filter(Boolean).join(" · ")));
       button.append(text, statusTag(task.status));
       button.addEventListener("click", () => {
         activeTaskId = task.id;
@@ -374,29 +391,34 @@ function renderResult(task) {
   const source = task && (task.result ?? task.error);
   copiedResult = resultValue(source);
   get("copy-result").hidden = !copiedResult;
-  block("result-body", [task?.id, task?.status, copiedResult], (host) => {
+  const effort = ["low", "medium", "high"].includes(task?.model_effort) ? task.model_effort + " reasoning effort" : "";
+  const model = [task ? taskModel(task) : "", effort].filter(Boolean).join(" · ");
+  const reason = typeof task?.model_reason === "string" ? task.model_reason : "";
+  block("result-body", [task?.id, task?.title, task?.status, task?.parent_id, task?.why, model, reason, copiedResult], (host) => {
     if (!task) {
       empty(host, "Select an assignment to inspect its result.");
       return;
     }
     const title = element("h3", "result-title", taskName(task));
-    const lineage = [];
+    const details = [];
+    if (model) details.push(element("p", "row-meta", model));
+    if (reason) details.push(element("p", "row-meta", reason));
     if (task.parent_id) {
       const parent = snapshot.tasks.find(item => item.id === task.parent_id);
-      lineage.push(element("p","row-meta","Delegated from " + (parent?.title || task.parent_id) + ". " + (task.why || "")));
+      details.push(element("p","row-meta","Delegated from " + (parent?.title || task.parent_id) + ". " + (task.why || "")));
       if (parent) {
         const trace=element("button","quiet-button","Inspect originating assignment");
         trace.onclick=()=>{activeTaskId=parent.id;render();};
-        lineage.push(trace);
+        details.push(trace);
       }
     }
     if (!copiedResult) {
-      host.replaceChildren(title, ...lineage, element("p", "empty", "This assignment has no result yet."));
+      host.replaceChildren(title, ...details, element("p", "empty", "This assignment has no result yet."));
       return;
     }
     const preview = element("pre", "result-copy");
     appendLinkedText(preview, copiedResult);
-    host.replaceChildren(title, ...lineage, preview);
+    host.replaceChildren(title, ...details, preview);
   });
 }
 

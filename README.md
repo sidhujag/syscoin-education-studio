@@ -68,8 +68,12 @@ This implementation uses a local SQLite memory bank for each desk and execution 
 | Job | Default OpenAI model | Environment override |
 | --- | --- | --- |
 | Desk decisions and coordination | `gpt-6.2-sol` | `STUDIO_ANALYST_MODEL` |
-| Evidence extraction | `gpt-6-luna` | `STUDIO_WORKER_MODEL` |
+| Evidence extraction by default | `gpt-6-luna` | `STUDIO_WORKER_MODEL` |
 | Creative direction, critique and revision | `gpt-6.2-astra` | `STUDIO_LEAD_MODEL` |
+
+The lead tier handles creative direction and review by default. The planner can select the worker, analyst or lead tier for a research assignment and record why it fits the question. A researcher can recommend a tier for a follow-up. The coordinator decides whether to accept that choice, assign another tier or defer the follow-up within the existing assignment and call budgets. This choice is part of the planning or coordination call already being made.
+
+Each campaign keeps the model configuration it started with. For a higher-capability model on every live assignment, set all three tiers to that model if it is available to your account. The coordinator can still direct the work and choose a tier. In Codex research assignments, the worker, analyst and lead tiers use low, medium and high reasoning effort respectively, including when they share a model. The dashboard shows configured models for new live runs and the recorded model, tier, reasoning effort and selection reason for each assignment when available. Demo mode illustrates tier choices locally.
 
 All personas serve one Syscoin mission. A credential group describes an OpenAI quota boundary. Keys from the same organization or project that share limits use the same group. Credentials cannot increase a provider’s granted token allowance. To provision several credentials, use the hidden prompts in `python3 -m studio.credentials --pool`. Choose the general role for education and daybreak only for an approved defensive credential. The runtime balances requests across available authorized capacity, pauses a group on 429 responses, and stops the affected request on hard quota or revoked access.
 

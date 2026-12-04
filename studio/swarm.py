@@ -29,6 +29,8 @@ MAX_REQUEST_BYTES = 320_000
 MAX_SOURCE_BYTES = 16_000
 MAX_SOURCES = 12
 MAX_EXTRA_SOURCES = 2
+MODEL_TIERS = ("worker", "analyst", "lead")
+CODEX_RESEARCH_EFFORT = {"worker":"low", "analyst":"medium", "lead":"high"}
 ROLE_MODELS = {
     "replan": "analyst",
     "coordinator": "analyst",
@@ -88,6 +90,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     status TEXT NOT NULL,
     ordinal INTEGER NOT NULL,
     model TEXT NOT NULL,
+    model_tier TEXT,
+    model_reason TEXT,
+    model_effort TEXT,
     payload TEXT NOT NULL,
     result TEXT,
     error TEXT,
@@ -124,6 +129,7 @@ def object_schema(**properties):
 
 STRING = {"type": "string"}
 STRINGS = {"type": "array", "items": STRING}
+MODEL_TIER = {"type":"string", "enum":list(MODEL_TIERS)}
 INTERACTION_KINDS = ("sequence", "compare", "checkpoint")
 INTERACTION_SCHEMA = object_schema(
     kind={"type": "string", "enum": list(INTERACTION_KINDS)},
@@ -148,7 +154,8 @@ EPISODE_SCHEMA = object_schema(
     next_source_ids=STRINGS,
 )
 MISSION = object_schema(decision={"type":"string","enum":["proceed","out_of_scope"]}, reason=STRING)
-FOLLOWUP = object_schema(question=STRING, reason=STRING, source_id=STRING, tool=STRING)
+FOLLOWUP = object_schema(question=STRING, reason=STRING, source_id=STRING, tool=STRING,
+                         model_tier=MODEL_TIER, model_reason=STRING)
 OWNER_HANDOFF = {"anyOf":[object_schema(
     category={"type":"string","enum":["owner_question","personal_voice","expert_disagreement","release_authority"]},
     question=STRING, reason=STRING), {"type":"null"}]}
@@ -160,14 +167,15 @@ OWNER_HANDOFF_PROMPT = (
 )
 SCHEMAS = {
     "replan": object_schema(decision={"type":"string","enum":["fanout","narrow","stop"]}, reason=STRING,
-                            parent_ids=STRINGS),
+                            parent_ids=STRINGS, model_choices={"type":"array", "items":object_schema(
+                                parent_id=STRING, model_tier=MODEL_TIER, model_reason=STRING)}),
     "coordinator": object_schema(
         mission=MISSION, objective=STRING,
         lenses={
             "type": "array",
             "items": object_schema(
                 title=STRING, question=STRING, source_ids=STRINGS,
-                tool=STRING,
+                tool=STRING, model_tier=MODEL_TIER, model_reason=STRING,
             ),
         },
     ),
@@ -207,6 +215,11 @@ REASONING_GUIDE = (
     "infer the owner's private beliefs, or imply that an author endorses the campaign. Leave any unresolved personal "
     "judgment to the owner through the normal review path."
 )
+MODEL_TIER_GUIDE = (
+    " Choose worker for a bounded lookup or simple verification, analyst for a comparison or multistep reasoning, "
+    "and lead for a material conflict or especially difficult inference. Use the lowest tier appropriate for the work. "
+    "Give a specific model_reason under 180 characters."
+)
 
 
 INSTRUCTIONS = {
@@ -215,7 +228,10 @@ INSTRUCTIONS = {
         "its originating finding and caveat, and the available frozen sources. Drop unrelated proposals even if their source is eligible. Read the interjections. "
         "Select only distinct, consequential questions whose proposed source and tool can help. Use fanout "
         "for multiple selected parent_ids, narrow for one, stop for none. Explain the scope decision. "
-        "The selected parent_ids must identify actual proposing assignments. Keep within remaining_slots."
+        "The selected parent_ids must identify actual proposing assignments. Keep within remaining_slots. "
+        "Omit deferred proposals; provide one model_choices entry for each selected parent_id. "
+        "A proposal's recommended tier is advisory. Confirm it or set a different tier based on the work."
+        + MODEL_TIER_GUIDE
     ),
     "coordinator": (
         "First return an explicit mission decision and why. Set out_of_scope and an empty lens array for an unrelated goal. "
@@ -224,7 +240,8 @@ INSTRUCTIONS = {
         "Return one objective and two to eight distinct questions. Assign one or two "
         "catalog source IDs to each question. Keep deployed capabilities, proposals, "
         "and experiments distinct. Choose source_lookup by default. Select other tools "
-        "only by exact name from the available manifest when a reported gap benefits."
+        "only by exact name from the available manifest when a reported gap benefits. Set model_tier for each lens."
+        + MODEL_TIER_GUIDE
     ),
     "researcher": (
         "Answer the assigned question based only on the source excerpt. Identify one "
@@ -234,7 +251,9 @@ INSTRUCTIONS = {
         "question, explain the boundary in caveat. Use tool receipts only as follow-up "
         "leads. Do not promote auxiliary observations to product claims. If a gap uncovered by your evidence merits "
         "delegation, propose one distinct next question, reason, frozen catalog source_id and eligible tool from delegation. "
+        "Recommend model_tier for the follow-up for the coordinator to review. "
         "Return null for followup if the question is already answered, the proposed source cannot help, or delegation is unavailable."
+        + MODEL_TIER_GUIDE
     ),
     "synthesis": (
         "Propose a clear interactive educational episode with two to six slides. "
@@ -292,6 +311,20 @@ def _clean(value, max_len, label, *, min_len=1):
     if not isinstance(value, str) or not min_len <= len(value.strip()) <= max_len:
         raise StepError(f"Invalid {label} in the model result.")
     return value.strip()
+
+
+def _default_model_choice(role):
+    tier = ROLE_MODELS.get(role)
+    return {"model_tier":tier, "model_reason":"Default for this workflow role." if tier else "Local delivery step."}
+
+
+def _research_model_choice(item):
+    if "model_tier" not in item and "model_reason" not in item:
+        return _default_model_choice("researcher")
+    tier = item.get("model_tier")
+    if tier not in MODEL_TIERS:
+        raise StepError("Invalid research model tier in the model result.")
+    return {"model_tier":tier, "model_reason":_clean(item.get("model_reason"), 180, "model choice rationale")}
 
 
 def _bounded_items(value, low, high, label):
@@ -438,6 +471,13 @@ class Swarm:
             if "model_provider" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN model_provider TEXT NOT NULL DEFAULT 'api'")
                 db.execute("UPDATE runs SET model_provider='local' WHERE mode='demo'")
+            task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+            if "model_tier" not in task_columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN model_tier TEXT")
+            if "model_reason" not in task_columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN model_reason TEXT")
+            if "model_effort" not in task_columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN model_effort TEXT")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS editorial_child ON runs(editorial_parent) WHERE editorial_parent IS NOT NULL")
 
     def model_configured(self):
@@ -558,18 +598,22 @@ class Swarm:
             (run_id, task_id, message, time.time()),
         )
 
-    def _enqueue(self, db, run, ordinal, role, title, payload=None):
+    def _enqueue(self, db, run, ordinal, role, title, payload=None, *, model_choice=None):
+        choice = _research_model_choice(model_choice) if role == "researcher" and model_choice else _default_model_choice(role)
+        tier = choice["model_tier"]
         model = (
-            json.loads(run["models"])[ROLE_MODELS[role]]
-            if run["mode"] == "openai" and role in ROLE_MODELS
+            json.loads(run["models"])[tier]
+            if run["mode"] == "openai" and tier
             else "local"
         )
+        effort = CODEX_RESEARCH_EFFORT[tier] if role == "researcher" and run["model_provider"] == "codex" else None
         now = time.time()
         db.execute(
             """INSERT INTO tasks
-               (id,run_id,role,title,status,ordinal,model,payload,created_at,updated_at)
-               VALUES(?,?,?,?,'queued',?,?,?,?,?)""",
-            (uuid.uuid4().hex, run["id"], role, title, ordinal, model, _packed(payload or {}), now, now),
+               (id,run_id,role,title,status,ordinal,model,model_tier,model_reason,model_effort,payload,created_at,updated_at)
+               VALUES(?,?,?,?,'queued',?,?,?,?,?,?,?,?)""",
+            (uuid.uuid4().hex, run["id"], role, title, ordinal, model, tier, choice["model_reason"], effort,
+             _packed(payload or {}), now, now),
         )
 
     def _abort(self, db, run_id, message):
@@ -752,6 +796,7 @@ class Swarm:
                 return
             replan=json.loads(last["result"])
             proposals={p["parent_id"]:p for p in _proposals(workers)}
+            choices={choice["parent_id"]:choice for choice in replan.get("model_choices", [])}
             catalog=json.loads(run["catalog"])
             auxiliary=sum(json.loads(w["payload"]).get("tool","source_lookup")!="source_lookup" for w in workers)
             self._event(db,run_id,last["id"],f"Research decision: {replan['decision']}. {replan['reason']}")
@@ -765,7 +810,8 @@ class Swarm:
                          "source_status":catalog[proposal["source_id"]]["status"],"assignment":len(workers)+number,
                          "tool":tool,"wave":2,"parent_id":proposal["parent_id"],"why":proposal["reason"],
                          "approved_by":last["id"]}
-                self._enqueue(db,run,last["ordinal"]+number,"researcher",proposal["question"][:180],payload)
+                self._enqueue(db,run,last["ordinal"]+number,"researcher",proposal["question"][:180],payload,
+                              model_choice=choices.get(proposal["parent_id"]))
             if not selected:
                 self._enqueue(db,run,last["ordinal"]+1,"synthesis","Synthesize the episode")
             return
@@ -804,6 +850,7 @@ class Swarm:
                         "wave": 1,
                         "tool": tool,
                     },
+                    model_choice=lens,
                 )
             self._event(
                 db, run_id, None,
@@ -865,7 +912,8 @@ class Swarm:
                     delegate=payload.get("wave")==1 and _reserve_followups(run)>0
                     delegation={"sources":{sid:{"title":s["title"],"status":s["status"]} for sid,s in catalog.items()},
                                 "tools":available} if delegate else None
-                    return {**common,"delegation":delegation,"source":source,"tool_receipt":self._task_receipt(task,run,payload,source)}
+                    return {**common,"delegation":delegation,"source":source,"tool_receipt":self._task_receipt(task,run,payload,source),
+                            "assignment_model_tier":task.get("model_tier") or ROLE_MODELS["researcher"]}
                 peers=db.execute("SELECT * FROM tasks WHERE run_id=? AND role='researcher' ORDER BY ordinal",(run["id"],)).fetchall()
                 return {**common,"objective":plan.get("objective",""),"mission":plan.get("mission",{}),
                         "remaining_slots":max(0,run["research_count"]-len(peers)),"proposals":_proposals(peers),
@@ -964,6 +1012,7 @@ class Swarm:
         return self._request(
             role, task["model"], context, SCHEMAS[role], instructions,
             output_tokens=OUTPUT_TOKENS[role], timeout=REQUEST_TIMEOUTS[role],
+            effort=task.get("model_effort"),
         )
 
     def persona_decision(self, context, schema, instructions):
@@ -1059,7 +1108,8 @@ class Swarm:
                 "mission": {"decision":"proceed","reason":"Local fixture explores its assigned reference pack for a Syscoin education example."},
                 "objective": f"Explain {context['topic']} with explicit source and release scope.",
                 "lenses": [
-                    {"title": source["title"][:180], "question": f"What can the reader verify in {source['title']}?", "source_ids": [source["id"]]}
+                    {"title": source["title"][:180], "question": f"What can the reader verify in {source['title']}?", "source_ids": [source["id"]],
+                     "model_tier":"worker", "model_reason":"Check a clearly scoped statement in one source."}
                     for source in sources
                 ][:8],
             }
@@ -1075,10 +1125,11 @@ class Swarm:
                 "source_ids": [source["id"]],
             }
         if role=="replan":
-            selected=[p["parent_id"] for p in context["proposals"][:context["remaining_slots"]]]
+            proposals=context["proposals"][:context["remaining_slots"]]
+            selected=[p["parent_id"] for p in proposals]
             choice="fanout" if len(selected)>1 else "narrow" if selected else "stop"
             return {"decision":choice,"reason":"Follow the independently testable gap in how mining work and chain inclusion are checked." if selected else "The first wave produced no distinct, scoped question.",
-                    "parent_ids":selected}
+                    "parent_ids":selected, "model_choices":[{"parent_id":p["parent_id"], **_research_model_choice(p)} for p in proposals]}
         if role == "critic":
             if context["payload"].get("recheck"):
                 return {"verdict": "approve", "feedback": ["Source IDs and source-status reminders are present."]}
@@ -1145,6 +1196,7 @@ class Swarm:
                             "question": _clean(lens["question"], 500, "research question"),
                             "source_ids": _refs(lens["source_ids"], context["catalog"]),
                             "tool": _available_tool(lens.get("tool"), context["planning"]),
+                            **_research_model_choice(lens),
                         }
                         for lens in _bounded_items(raw["lenses"], 1, 8, "research lenses")
                     ],
@@ -1159,7 +1211,16 @@ class Swarm:
                         or (choice=="stop" and selected) or (choice=="narrow" and len(selected)!=1)
                         or (choice=="fanout" and len(selected)<2)):
                     raise StepError("The grouped research decision selected an ineligible assignment.")
-                return {"decision":choice,"reason":_clean(raw["reason"],500,"replanning justification"),"parent_ids":selected}
+                choices = {}
+                if "model_choices" in raw:
+                    for item in _bounded_items(raw["model_choices"], len(selected), len(selected), "follow-up model choices"):
+                        parent = item["parent_id"]
+                        if parent not in selected or parent in choices:
+                            raise StepError("A model choice did not match a selected follow-up.")
+                        choices[parent] = _research_model_choice(item)
+                return {"decision":choice,"reason":_clean(raw["reason"],500,"replanning justification"),"parent_ids":selected,
+                        "model_choices":[{"parent_id":parent, **choices.get(parent, _default_model_choice("researcher"))}
+                                         for parent in selected]}
             if role == "researcher":
                 quote = _clean(raw["evidence_quote"], 220, "evidence quote", min_len=8)
                 source = context["source"]
@@ -1272,6 +1333,10 @@ class Swarm:
                             "input_tokens", "output_tokens")
             }
             task["model_provider"] = providers[row["run_id"]] if row["model"] != "local" else "local"
+            default = _default_model_choice(row["role"])
+            task["model_tier"] = row["model_tier"] or default["model_tier"]
+            task["model_reason"] = row["model_reason"] or default["model_reason"]
+            task["model_effort"] = row["model_effort"]
             task["result"] = json.loads(row["result"]) if row["result"] else None
             if row["role"]=="researcher":
                 payload=json.loads(row["payload"])
@@ -1489,15 +1554,24 @@ def _demo_followup(ctx):
         return None
     sid=ctx["source"]["id"]
     candidates={
-        "auxpow-core":("auxpow-validation","Which comparison in Syscoin Core lets a parent hash exactly equal to the target pass?","The overview explains shared work; the boundary case calls for the tagged verifier."),
-        "auxpow-validation":("auxpow-core","What evidence would establish that this valid AuxPoW parent entered Bitcoin’s active chain?","Checking the work threshold alone leaves the Bitcoin inclusion question unanswered."),
+        "auxpow-core":(
+            "auxpow-validation", "Which comparison in Syscoin Core lets a parent hash exactly equal to the target pass?",
+            "The overview explains shared work; the boundary case calls for the tagged verifier.", "worker",
+            "Read one comparison in the tagged verifier.",
+        ),
+        "auxpow-validation":(
+            "auxpow-core", "What evidence would establish that this valid AuxPoW parent entered Bitcoin’s active chain?",
+            "Checking the work threshold alone leaves the Bitcoin inclusion question unanswered.", "analyst",
+            "Distinguish a work threshold from evidence of Bitcoin active-chain inclusion.",
+        ),
     }
     if sid not in candidates:
         return None
-    source,question,reason=candidates[sid]
+    source,question,reason,tier,model_reason=candidates[sid]
     if source not in delegation["sources"]:
         return None
-    return {"source_id":source,"question":question,"reason":reason,"tool":"source_lookup"}
+    return {"source_id":source,"question":question,"reason":reason,"tool":"source_lookup", "model_tier":tier,
+            "model_reason":model_reason}
 
 
 def _validate_followup(proposal,ctx):
@@ -1511,11 +1585,12 @@ def _validate_followup(proposal,ctx):
     try:
         question=_clean(proposal["question"],280,"follow-up question",min_len=10)
         reason=_clean(proposal["reason"],300,"follow-up rationale",min_len=12)
+        model_choice=_research_model_choice(proposal)
     except (StepError,KeyError,TypeError):
         return None
     if _question_key(question) in {_question_key(ctx["topic"]),_question_key(ctx["payload"]["question"])}:
         return None
-    return {"question":question,"reason":reason,"source_id":source,"tool":tool}
+    return {"question":question,"reason":reason,"source_id":source,"tool":tool,**model_choice}
 
 
 def _question_key(text):

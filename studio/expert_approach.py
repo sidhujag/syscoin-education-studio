@@ -28,6 +28,18 @@ def examples():
             "approach": "Describe a concrete case that the proposed rule must handle. Then identify who pays each cost and which cost matters for the system’s intended use.",
             "url": "https://x.com/realSidhuJag/status/2128506105915695234",
         },
+        {
+            "title": "Start a philosophical argument from its premises",
+            "context": "Jag proposed thinking about truth and decentralized intelligence through observers, the physical cost of information and ethics.",
+            "approach": "Name the premises first. Show which conclusions follow from them and where another person could reasonably disagree.",
+            "url": "https://x.com/realSidhuJag/status/1962298133003812906",
+        },
+        {
+            "title": "Give a conjecture a concrete use case",
+            "context": "Exploring witness encryption, Jag proposed a possible way to condition an ordinary Bitcoin signature on an off-chain proof and expressed uncertainty about whether it would work.",
+            "approach": "Explain what the idea would let someone do if it held. Identify the proof or assumption that would justify the next step.",
+            "url": "https://x.com/realSidhuJag/status/1975267406198284596",
+        },
     ]
 
 

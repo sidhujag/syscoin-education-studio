@@ -76,5 +76,21 @@
     "status": "2023 architecture paper",
     "summary": "Jagdeep Sidhu and Ian Moore describe episodic memory, importance, summarization, retrieval and reflection. The architecture can inspire tests of continuity across interactions. Its analogy to human cognition is an interpretation.",
     "path": "aida-memory.md"
+  },
+  {
+    "id": "decentralized-intelligence",
+    "title": "Observer impact and decentralized intelligence",
+    "url": "https://x.com/realSidhuJag/status/1962298133003812906",
+    "status": "attributed philosophical hypothesis",
+    "summary": "Jagdeep Sidhu proposes considering observers, the physical cost of information and decentralized ethics together when reasoning about intelligence and alignment.",
+    "path": "decentralized-intelligence.md"
+  },
+  {
+    "id": "witness-kem-research",
+    "title": "Witness encryption and the extraction question",
+    "url": "https://github.com/syscoin/PVUGC/pull/1",
+    "status": "draft cryptography research",
+    "summary": "The Syscoin PVUGC draft describes a conditional mathematical extraction result and identifies the stronger security reduction still needed for its proposed post-quantum witness KEM.",
+    "path": "witness-kem-research.md"
   }
 ]

@@ -171,16 +171,18 @@ function renderConfig() {
   get("worker-cap").hidden = cap < 1;
   if (cap > 0) {
     const general = cfg.pool?.roles?.general;
-    const windows = (provider.windows || []).map(w => {
-      const label = w.minutes === 10080 ? "weekly" : w.minutes === 300 ? "5-hour" : w.minutes + "-minute";
-      const reset = normalizeTime(w.resets_at);
-      return label + " allowance " + (100 - w.used_percent) + "% remaining" + (reset ? " (resets " + runDate.format(reset) + ")" : "");
-    });
-    const capacity = codex ? " · Codex plan" + (windows.length ? " · " + windows.join(" · ") : "")
-      + (provider.reason ? " · " + provider.reason : "")
+    const capacity = codex ? " · Codex plan"
       : general?.profiles ? " · " + general.available + " API slots available" + (general.cooling_groups ? " · provider cooldown active" : "") : "";
     setText("worker-cap", number.format(cap) + (cap === 1 ? " worker slot" : " worker slots") + capacity);
   }
+  const windows = (provider.windows || []).map(w => {
+    const label = w.minutes === 10080 ? "Weekly" : w.minutes === 300 ? "5-hour" : w.minutes + "-minute";
+    const reset = normalizeTime(w.resets_at);
+    return label + " allowance · " + (100 - w.used_percent) + "% remaining" + (reset ? " · Resets " + runDate.format(reset) : "");
+  });
+  const allowance = codex ? [...windows, provider.reason].filter(Boolean).join("\n") : "";
+  setText("codex-allowance", allowance);
+  get("codex-allowance").hidden = !allowance;
   const count = get("count");
   const max = asCount(cfg.max_assignments);
   if (max > 0) {

@@ -2,10 +2,12 @@
 (() => {
   const $=id=>document.getElementById(id);
   const drafts=new Map(), status=new Map(), pending=new Set(), checkModes=new Map();
-  let state={personas:[],openai_available:false}, selected="", revision=0, poll=0;
+  let state={personas:[],openai_available:false}, selected=new URLSearchParams(location.search).get("desk") || "", revision=0, poll=0;
+  const perPage=12;
+  let rosterPage=0, initialized=false;
   function liveLabel(){return state.model_provider==="codex"?"Codex plan":"OpenAI API";}
-  let renderedEditor="", timelineSignature="", notesSignature="", inboxSignature="", rosterSignature="", memorySignature="";
-  const labels={idle:"Stayed idle",research:"Started research",field_note:"Field note",consult:"Consulted a desk",error:"Decision error"};
+  let renderedEditor="", timelineSignature="", notesSignature="", inboxSignature="", rosterSignature="", memorySignature="", formationSignature="";
+  const labels={idle:"Stayed idle",research:"Started research",field_note:"Field note",consult:"Consulted a desk",form_desk:"Commissioned a specialist",error:"Decision error"};
   const elem=(tag,text,cls)=>{const e=document.createElement(tag);if(typeof text==="string")e.textContent=text;if(cls)e.className=cls;return e;};
   function when(value){
     if(value===undefined||value===null||value==="")return "";
@@ -18,6 +20,77 @@
     return (Array.isArray(items)?[...items]:[]).sort((a,b)=>time(b.created_at)-time(a.created_at));
   }
   function current(){return state.personas.find(p=>p.id===selected);}
+  function deskUrl(id){
+    const u=new URL("/personas/", location.origin);
+    u.searchParams.set("desk",id);
+    return u.pathname+u.search;
+  }
+  function chooseDesk(id,focus=false){
+    if(!state.personas.some(p=>p.id===id))return;
+    if(selected!==id){
+      retain();
+      selected=id;
+      history.pushState(null,"",deskUrl(id));
+    }
+    const matches=matchingDesks();
+    let index=matches.findIndex(d=>d.id===id);
+    if(index<0){
+      $("desk-search").value="";
+      index=state.personas.findIndex(d=>d.id===id);
+    }
+    rosterPage=Math.floor(index/perPage);
+    display();
+    if(focus)$("name").focus();
+  }
+  function deskLink(id,label,decisionId=null){
+    const target=state.personas.find(p=>p.id===id);
+    if(!target)return elem("span",label || id || "");
+    const link=elem("a",label || target.name || id);
+    const decision=Number.isSafeInteger(decisionId)&&decisionId>0?"decision-"+decisionId:"";
+    link.href=deskUrl(id)+(decision?"#"+decision:"");
+    link.addEventListener("click",event=>{
+      if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.button!==0)return;
+      event.preventDefault();
+      chooseDesk(id,true);
+      if(decision){
+        const entry=$(decision);
+        if(entry){
+          history.replaceState(null,"",link.href);
+          entry.focus();
+        }
+      }
+    });
+    return link;
+  }
+  function matchingDesks(){
+    const query=$("desk-search").value.trim().toLocaleLowerCase();
+    return query?state.personas.filter(p=>[p.name,p.id,p.beat].some(text=>typeof text==="string"&&text.toLocaleLowerCase().includes(query))):state.personas;
+  }
+  function renderRoster(){
+    const list=matchingDesks();
+    if(!initialized&&selected){
+      const index=list.findIndex(p=>p.id===selected);
+      if(index>=0)rosterPage=Math.floor(index/perPage);
+    }
+    initialized=true;
+    const last=Math.max(0,Math.ceil(list.length/perPage)-1);
+    rosterPage=Math.min(Math.max(rosterPage,0),last);
+    const offset=rosterPage*perPage, page=list.slice(offset,offset+perPage);
+    const capacity=Number.isSafeInteger(state.roster_limit)&&state.roster_limit>=state.personas.length?state.roster_limit:0;
+    const signature=JSON.stringify([selected,offset,list.length,state.personas.length,capacity,page.map(p=>[p.id,p.name])]);
+    if(signature===rosterSignature)return;
+    rosterSignature=signature;
+    const roster=$("roster");roster.replaceChildren();
+    const total=state.personas.length;
+    const summary=list.length!==total?list.length+" of "+total+" desks":capacity?total+" of "+capacity+" roster places":total+" "+(total===1?"desk":"desks");
+    $("roster-count").textContent=!list.length?"No matching desks.":last?summary+" · showing "+(offset+1)+"–"+(offset+page.length):summary;
+    $("pages").hidden=!last;$("previous").disabled=!rosterPage;$("next").disabled=rosterPage>=last;
+    for(const p of page){
+      const b=elem("button",p.name || p.id);b.type="button";b.dataset.editor=p.id;
+      b.setAttribute("aria-current",String(p.id===selected));b.addEventListener("click",()=>chooseDesk(p.id,true));
+      roster.append(b);
+    }
+  }
   function key(kind,id=selected){return id+":"+kind;}
   function setMessage(id,kind,message,error=false){
     status.set(key(kind,id),{message,error});if(id===selected)showMessages();
@@ -40,21 +113,53 @@
       const a=elem("a",ref.title || "Source");a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";return a;
     }catch{return null;}
   }
+  function formation(profile){
+    const box=$("commission"), details=profile.formation;
+    const parent=state.personas.find(d=>d.id===details?.parent_id);
+    const hasDecision=Boolean(details&&parent?.decisions?.some(d=>d.id===details.decision_id));
+    const signature=JSON.stringify([profile.id,details,hasDecision,parent?.name]);
+    if(signature===formationSignature)return;
+    formationSignature=signature;
+    $("desk-type").textContent=details?"Commissioned specialist":"Editorial desk";
+    box.replaceChildren();box.hidden=!details;
+    if(!details)return;
+    const meta=elem("p","Commissioned by ","memory-meta");
+    meta.append(deskLink(details.parent_id,details.parent_name,hasDecision?details.decision_id:null));
+    const at=when(details.created_at);
+    if(at)meta.append(document.createTextNode(" · "+at));
+    meta.append(document.createTextNode(details.mode==="demo"?" · Local demo":" · Live"));
+    box.append(meta);
+    if(details.reason)box.append(elem("p",details.reason));
+    for(const ref of Array.isArray(details.sources)?details.sources:[]){
+      const a=evidence(ref);if(a)box.append(a);
+    }
+  }
   function decisions(items){
     const box=$("decisions");box.replaceChildren();
     const records=chronological(items);
     if(!records.length){box.append(elem("p","The first check will appear here.","empty"));return;}
     records.forEach(record=>{
       const entry=elem("article",null,"entry"), head=elem("div",null,"row");
+      if(Number.isSafeInteger(record.id)&&record.id>0){entry.id="decision-"+record.id;entry.tabIndex=-1;}
       const actionName=Object.hasOwn(labels,record.action)?labels[record.action]:"Decision";
       const modeName=record.mode==="openai"?(record.model_provider==="codex"?"Codex plan":record.model_provider==="api"?"OpenAI API":"Live"):record.mode==="demo"?"Local demo":"";
       head.append(elem("span",actionName+(modeName?" · "+modeName:""),"action"),elem("time",when(record.created_at),"time"));entry.append(head);
       if(record.subject)entry.append(elem("h3",record.subject));
       if(record.reason)entry.append(elem("p",record.reason));
       if(record.note)entry.append(elem("p",record.note,"note"));
+      const assessment=record.team_assessment;
+      const teamLabels={keep:"Current team is sufficient",reuse:"An existing desk can help",recruit:"A new specialist is warranted"};
+      if(assessment&&Object.hasOwn(teamLabels,assessment.disposition)){
+        entry.append(elem("p","Team assessment · "+teamLabels[assessment.disposition],"memory-meta"));
+        if(assessment.reason)entry.append(elem("p",assessment.reason));
+      }
       if(record.syscoin_value)entry.append(elem("p","Reader benefit · "+record.syscoin_value,"memory-meta"));
       if(/^[a-f0-9]{32}$/.test(record.run_id || "")){
         const link=elem("a","Follow research run ↗");link.href="/?run="+record.run_id+"#runs";entry.append(link);
+      }
+      if(record.formed_desk_id){
+        const formed=state.personas.find(d=>d.id===record.formed_desk_id);
+        if(formed)entry.append(deskLink(formed.id,"Open "+formed.name+" ↗"));
       }
       if(Array.isArray(record.evidence))record.evidence.forEach(ref=>{const a=evidence(ref);if(a)entry.append(a);});
       box.append(entry);
@@ -157,12 +262,9 @@
     const people=state.personas;
     if(!people.some(p=>p.id===selected))selected=people[0]?.id||"";
     $("workspace").hidden=!people.length;
-    const signature=JSON.stringify(people.map(p=>[p.id,p.name]));
-    if(signature!==rosterSignature){rosterSignature=signature;$("roster").replaceChildren();
-      people.forEach(p=>{const b=elem("button",p.name || p.id);b.type="button";b.dataset.editor=p.id;b.addEventListener("click",()=>{if(selected!==p.id){retain();selected=p.id;display();}});$("roster").append(b);});
-    }
-    [...$("roster").children].forEach(b=>b.setAttribute("aria-current",String(b.dataset.editor===selected)));
+    renderRoster();
     const p=current();$("editor").hidden=!p;if(!p)return;
+    formation(p);
     const switched=p.id!==renderedEditor;
     const next=p.enabled&&p.next_due?when(p.next_due):"";
     $("schedule-state").textContent=p.enabled?"Checks every "+p.hours+" h"+(p.mode==="openai"&&!state.openai_available?" · Awaiting "+liveLabel()+" access":next?" · Next "+next:""):"Schedule paused";
@@ -176,11 +278,20 @@
       $("check-mode").value=checkModes.get(selected) || (p.mode==="openai"&&state.openai_available?"openai":"demo");
       $("note").value=draft?.note || "";renderedEditor=p.id;
     }
-    Array.from($("check-mode").options).find(o=>o.value==="openai").disabled=!state.openai_available;
+    const demoOnly=p.formation?.mode==="demo";
+    $("mode").querySelector('option[value="openai"]').disabled=demoOnly;
+    $("check-mode").querySelector('option[value="openai"]').disabled=demoOnly||!state.openai_available;
+    if(demoOnly){
+      $("mode").value="demo";
+      $("check-mode").value="demo";
+    }
     const d=JSON.stringify(p.decisions || []),n=JSON.stringify(p.notes || []);
     if(switched||timelineSignature!==d){timelineSignature=d;decisions(p.decisions);}
     if(switched||notesSignature!==n){notesSignature=n;notebook(p.notes);}
     inbox(p);memories();showMessages();
+    if(switched&&/^#decision-\d+$/.test(location.hash)){
+      $(location.hash.slice(1))?.scrollIntoView({block:"nearest"});
+    }
   }
   async function load(reset=false){
     const attempt=++revision;
@@ -205,6 +316,13 @@
     }catch(err){setMessage(id,kind,err.message || "Request failed.",true);}
     finally{pending.delete(k);if(id===selected)showMessages();}
   }
+  $("desk-search").addEventListener("input",()=>{rosterPage=0;renderRoster();});
+  $("previous").addEventListener("click",()=>{rosterPage--;renderRoster();});
+  $("next").addEventListener("click",()=>{rosterPage++;renderRoster();});
+  window.addEventListener("popstate",()=>{
+    retain();selected=new URLSearchParams(location.search).get("desk") || state.personas[0]?.id || "";
+    $("desk-search").value="";initialized=false;display();
+  });
   $("check-mode").addEventListener("change",()=>{checkModes.set(selected,$("check-mode").value);memories();showMessages();});
   $("memory-mode").addEventListener("change",memories);
   $("check-form").addEventListener("submit",e=>{

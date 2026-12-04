@@ -12,13 +12,23 @@
     <div class="intro"><p class="kicker">Editorial desk</p><h1>Personas<span>.</span></h1><p>Give each editor a beat, a voice and observations to work from. Follow the decisions they make between assignments.</p></div>
     <p id="connection" class="message" role="status">Opening the local persona desk…</p>
     <div id="workspace" class="workspace" hidden>
-      <aside class="roster"><h2>Editors</h2><nav id="roster" aria-label="Select an editor"></nav></aside>
+      <aside class="roster">
+        <h2>Editors</h2>
+        <label for="desk-search" class="kicker">Find a desk</label><br>
+        <input id="desk-search" type="search" size="16" placeholder="Name or beat" autocomplete="off">
+        <p id="roster-count" class="hint" role="status"></p>
+        <nav id="roster" aria-label="Select an editor"></nav>
+        <div id="pages" class="check" aria-label="Desk list pages" hidden>
+          <button type="button" id="previous">Previous</button><button type="button" id="next">Next</button>
+        </div>
+      </aside>
       <div id="editor" hidden>
         <section class="identity" aria-labelledby="name">
-          <div class="identity-head"><div><p class="kicker">Selected editor</p><h2 id="name"></h2></div><p id="schedule-state" class="schedule"></p></div>
+          <div class="identity-head"><div><p class="kicker" id="desk-type">Selected editor</p><h2 id="name" tabindex="-1"></h2></div><p id="schedule-state" class="schedule"></p></div>
           <p class="beat" id="beat-copy"></p><p id="voice-copy" class="voice"></p><p id="interest-copy" class="interest" hidden></p>
+          <div id="commission" class="entry" hidden></div>
           <form id="check-form" class="check"><label for="check-mode">Decision mode</label><select id="check-mode"><option value="demo">Local demo</option><option value="openai">OpenAI</option></select><button class="primary" id="check" type="submit">Check now ↗</button></form>
-          <p id="check-description" class="hint">On a check, the editor can start research, leave a field note or stay idle.</p>
+          <p id="check-description" class="hint">Every check considers whether the current team covers the work, another desk can contribute, or a new specialist would serve Syscoin readers. The decision record explains why.</p>
           <p id="check-status" class="message" role="status"></p>
         </section>
         <div class="columns">

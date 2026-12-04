@@ -45,6 +45,11 @@ def main():
         if old.get("WorkingDirectory")!=str(ROOT) and not Path(old.get("WorkingDirectory", "/")).is_relative_to(support/"versions"):
             parser.error("An existing service uses this label in another checkout.")
         previous_env=old.get("EnvironmentVariables",{})
+    roster_limit = os.environ.get("STUDIO_PERSONA_LIMIT", previous_env.get("STUDIO_PERSONA_LIMIT"))
+    if roster_limit is not None:
+        if not roster_limit.isascii() or not roster_limit.isdigit() or not 2 <= int(roster_limit) <= 256:
+            parser.error("STUDIO_PERSONA_LIMIT must be a whole number from 2 to 256.")
+        env["STUDIO_PERSONA_LIMIT"] = roster_limit
     provider=args.provider or previous_env.get("STUDIO_MODEL_PROVIDER","api")
     env["STUDIO_MODEL_PROVIDER"]=provider
     if provider=="codex":

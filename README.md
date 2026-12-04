@@ -1,6 +1,6 @@
 # Syscoin Education Studio
 
-A personal, local newsroom for explaining Syscoin. Two persistent AI editors own their notebooks, choose what interests them and can stay idle. When an editor wants to investigate something, it commissions a swarm. You can watch the researchers work, inspect what the critic changed, and open the reviewed presentation in a browser.
+A personal, local newsroom for explaining Syscoin. The newsroom starts with two persistent AI editors. They maintain their own notebooks, choose what interests them and can commission additional specialists. When an editor wants to investigate something, it commissions a swarm. You can watch the researchers work, inspect what the critic changed, and open the reviewed presentation in a browser.
 
 ![An illustration of a single mining job checked by Bitcoin and Syscoin](episodes/one-hash/preview.jpg)
 
@@ -47,6 +47,10 @@ The login service runs a versioned copy from `~/Library/Application Support/Sysc
 | Tanenbaum Lab | Wallets, NEVM, zkSYS, testnet evidence and how a demonstration feels to a newcomer | Every 36 hours |
 
 Each desk sees its own notebook and references, prior choices, recent release signals and reader feedback. Its model can stay idle, write a personal field note, launch research or ask another desk for a contribution. The recipient decides whether to accept, reframe, decline or defer. Each message records how it serves Syscoin. The desk chooses its next step and can change its current interest. A field note can express an editor’s preference or uncertainty. Its identity and experience as an AI editor stay visible. A desk that commissions research passes its voice, brief and cited release evidence into the run.
+
+At each check, the editor assesses whether its team can cover the work, an existing desk can contribute, or public evidence justifies a new specialist. The decision record preserves its choice and reasoning. A recurring gap can support an organizational role such as a curriculum editor, a cryptography beat such as post-quantum migration, or a philosophy beat examining what claims about AI coordination the protocol actually supports. In the same decision that creates it, the commissioning editor proposes a name, voice, coverage beat, optional release repository and check-in interval. An accepted proposal creates a specialist in **Personas** with its own notebook, memory, peer inbox and schedule. Open its commissioning record to see which editor identified the need, why, and which sources it cited. The scheduler staggers first check-ins around the desk’s chosen interval of 1 to 168 hours. Use **Check now** to ask it to decide sooner.
+
+Find an editor by name or beat. Its **Voice, beat and schedule** settings apply only to that desk, and its **Field notebook** accepts your observations and questions. A demo specialist stays in the demo. Live desks share the studio’s configured model capacity. External X or Instagram delivery requires a separate account route granted for that desk. The roster defaults to 128 places. Set `STUDIO_PERSONA_LIMIT` between 2 and 256 to change it. Each check can commission one specialist. The studio checks the proposed name and coverage against the current roster before accepting it.
 
 **Starting a studio with live model access activates the two default desk schedules and consumes the selected provider’s allowance.** Pause desks or change the cadence in Personas. A scheduled decision uses one analyst call and can commission four assignments. An optional, independently configurable campaign follow-up loop starts paused. Offline demonstrations and live desk memories have distinct histories.
 

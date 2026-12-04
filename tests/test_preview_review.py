@@ -9,6 +9,7 @@ from unittest.mock import patch
 from studio import attention, editorial, manager, preview_review, triage
 from studio.__main__ import Studio
 from studio.manager_dispatch import dispatch_owner_commission
+from studio.swarm import SCROLL_STORY
 
 
 class PreviewReviewTests(unittest.TestCase):
@@ -131,6 +132,68 @@ class PreviewReviewTests(unittest.TestCase):
         context = self.swarm._context(row)
         self.assertEqual(feedback, context["owner_revision_feedback"])
         self.assertTrue(context["presentation_overview"])
+
+    def test_revision_of_a_standalone_story_retains_the_interactive_format(self):
+        stage = self.path.parent / "episodes" / "syscoin-story"
+        stage.mkdir()
+        stage.joinpath("index.html").write_text("<title>Scroll story fixture</title>")
+        stage.joinpath("screening.mp4").write_bytes(b"standalone-screening-fixture")
+        review = self.queue(preview_path=preview_review.STORY, video_path=None,
+                            title="Review Why build on Syscoin?", request_id="fixture-story",
+                            presentation_format=SCROLL_STORY)
+        self.assertEqual(review["presentation_format"],SCROLL_STORY)
+        video_review = self.queue(preview_path=preview_review.STORY, video_path=preview_review.STORY+"screening.mp4",
+                                  title="Review Why build on Syscoin?", request_id="fixture-story-video",
+                                  presentation_format=SCROLL_STORY)
+        self.assertEqual(video_review["video_path"],preview_review.STORY+"screening.mp4")
+        self.assertNotIn("proposed X profile",attention.peek(self.path,review["attention_id"])["body"])
+        with self.assertRaisesRegex(ValueError,"trusted scroll story"):
+            self.queue(presentation_format=SCROLL_STORY)
+        revision = preview_review.queue_revision(self.swarm,preview_request_id=review["request_id"],
+            feedback="Give the settlement reveal more time.",request_id="fixture-story-revision")
+        with patch.object(self.swarm,"model_available",return_value=True), patch.object(self.swarm,"model_configured",return_value=True):
+            self.assertTrue(manager.process_one(self.swarm))
+        with self.swarm._connection() as db:
+            row = db.execute("""SELECT t.* FROM tasks t JOIN runs r ON r.id=t.run_id
+                                WHERE r.owner_commission=? AND t.role='coordinator'""",(revision["commission_id"],)).fetchone()
+        context = self.swarm._context(dict(row))
+        self.assertTrue(context["presentation_overview"])
+        self.assertEqual(context["presentation_format"],SCROLL_STORY)
+
+    def test_released_website_story_opens_owner_review_without_video(self):
+        prompt = ("Could you create a scroll-driven presentation for our website about why Syscoin publishes batch data on Core? "
+                  "Let me review it first.")
+        with patch.object(self.swarm,"_request",side_effect=AssertionError("Manager invoked inference")):
+            response = manager.respond(self.swarm,prompt,"request-web-story")
+            self.assertEqual(response,manager.respond(self.swarm,prompt,"request-web-story"))
+        self.assertEqual(len(response["commissions"]),1)
+        self.assertIn("website story for local review",response["reply"]["text"])
+        self.assertNotIn("@realSidhuJag",response["reply"]["text"])
+        commission = response["commission"]["id"]
+        with patch.object(self.swarm,"model_available",return_value=True), patch.object(self.swarm,"model_configured",return_value=True):
+            self.assertTrue(manager.process_one(self.swarm))
+        with self.swarm._connection(write=True) as db:
+            run = db.execute("SELECT id,presentation_format FROM runs WHERE owner_commission=?",(commission,)).fetchone()
+            self.assertEqual(run["presentation_format"],SCROLL_STORY)
+            packet = {"presentation_format":SCROLL_STORY,"title":"Why batch data gets published"}
+            encoded = json.dumps(packet)
+            db.execute("UPDATE runs SET status='done',result=? WHERE id=?",(encoded,run["id"]))
+        self.assertFalse(preview_review.process_pending(self.swarm))
+        with self.swarm._connection(write=True) as db:
+            db.execute("""INSERT INTO editorial_rounds(run_id,version,mode,origin,draft,run_updated,created_at,status,decision)
+                          VALUES(?,?,'openai','delivery',?,1000,1000,'complete','release')""",
+                       (run["id"],editorial.version_of(packet),encoded))
+            self.assertIsNone(db.execute("SELECT 1 FROM media_jobs WHERE run_id=?",(run["id"],)).fetchone())
+        self.assertTrue(preview_review.process_pending(self.swarm))
+        self.assertFalse(preview_review.process_pending(self.swarm))
+        review, = manager.state(self.path,include_provider=False)["preview_reviews"]
+        self.assertEqual(review["presentation_format"],SCROLL_STORY)
+        self.assertEqual(review["preview_path"],f"/runs/{run['id']}/episode/")
+        self.assertIsNone(review["video_path"])
+        self.assertIsNone(review["caption"])
+        owner_item = attention.peek(self.path,review["attention_id"])
+        self.assertEqual(owner_item["status"],"open")
+        self.assertNotIn("proposed X profile",owner_item["body"])
 
     def test_only_real_prepared_local_media_for_the_intended_profile_can_be_reviewed(self):
         options = (

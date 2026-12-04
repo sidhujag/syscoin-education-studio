@@ -268,8 +268,10 @@ function renderRunMeta(run) {
       const headline = element("h3", null, run.result.title || "Generated episode");
       const decision = run.editorial?.decision;
       const released = decision === "release";
+      const story = run.result.presentation_format === "scroll-story";
       const actions = element("div", "episode-actions");
-      const link = element("a", "quiet-button episode-link", released ? "Open reviewed presentation ↗" : "Open draft presentation ↗");
+      const linkLabel = story && released ? "Open scroll story ↗" : released ? "Open reviewed presentation ↗" : "Open draft presentation ↗";
+      const link = element("a", "quiet-button episode-link", linkLabel);
       link.href = "/runs/" + encodeURIComponent(run.id) + "/episode/";
       actions.append(link);
       if (released && run.media?.status === "ready") {

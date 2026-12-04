@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from studio.swarm import Swarm
+from studio.swarm import SCROLL_STORY, Swarm, TextFormatError, VISUAL_FIELD
 
 
 class SwarmTest(unittest.TestCase):
@@ -104,6 +104,65 @@ class SwarmTest(unittest.TestCase):
         self.assertIn("Source status", state["runs"][0]["result"]["slides"][0]["explanation"])
         self.assertNotIn("Changed later", json.dumps(state["runs"][0]["result"]))
         self.assertTrue(any("lease expired" in event["message"] for event in state["events"]))
+
+    def test_scroll_story_flows_through_review_delivery_and_an_editorial_child(self):
+        ident = self.swarm.create_run("Create a scroll-driven presentation about Syscoin evidence",4,"demo")
+        self.drain()
+        state = self.swarm.snapshot(ident)
+        run = state["runs"][0]
+        self.assertEqual(run["presentation_format"],SCROLL_STORY)
+        self.assertEqual(run["status"],"done")
+        self.assertEqual(run["api_calls"],0)
+        packet = run["result"]
+        self.assertEqual(packet["presentation_format"],SCROLL_STORY)
+        self.assertTrue(all(slide["interaction"]["states"] and slide["source_ids"] for slide in packet["slides"]))
+        self.assertGreaterEqual(len({slide["visual"]["kind"] for slide in packet["slides"]}),2)
+        child = self.swarm.create_run("Clarify the comparison",2,"demo",editorial_revision={
+            "parent_id":ident,"version":"fixture-release","brief":"Give the reader the assumptions behind the reveal."})
+        with self.swarm._connection() as db:
+            task = db.execute("SELECT * FROM tasks WHERE run_id=?",(child,)).fetchone()
+        context = self.swarm._context(dict(task))
+        self.assertEqual(context["presentation_format"],SCROLL_STORY)
+        self.assertEqual(context["editorial_revision"]["prior_slides"][0]["visual"],packet["slides"][0]["visual"])
+        self.drain()
+        self.assertEqual(self.swarm.snapshot(child)["runs"][0]["result"]["presentation_format"],SCROLL_STORY)
+
+    def test_only_story_runs_preserve_valid_plain_visuals(self):
+        task = {"role":"synthesis"}
+        context = {"topic":"Test an interactive web story","payload":{},
+                   "catalog":{source["id"]:source for source in self.catalog},
+                   "presentation_format":SCROLL_STORY}
+        draft = self.swarm._local(task,context)
+        draft["presentation_format"] = "untrusted-attempt"
+        draft["slides"][1]["visual"] = None
+        story = self.swarm._validate(task,context,draft)
+        self.assertEqual(story["presentation_format"],SCROLL_STORY)
+        self.assertNotIn("visual",story["slides"][1])
+        standard = self.swarm._validate(task,{k:v for k,v in context.items() if k!="presentation_format"},draft)
+        self.assertNotIn("presentation_format",standard)
+        self.assertNotIn("visual",standard["slides"][0])
+        original = draft["slides"][0]["visual"]
+        for invalid in (None, original | {"kind":"iframe"}, original | {"hero":"<script>alert(1)</script>"},
+                        original | {"transition":"https://example.test"}, original | {"onclick":"evil"},
+                        original | {"kind":"compare"}, original | {"hero":"X"*81}):
+            with self.subTest(visual=invalid), self.assertRaises(TextFormatError) as error:
+                draft["slides"][0]["visual"] = invalid
+                self.swarm._validate(task,context,draft)
+            self.assertEqual(error.exception.field,VISUAL_FIELD)
+
+    def test_scroll_story_synthesis_and_critique_receive_targeted_instructions(self):
+        context = {"presentation_format":SCROLL_STORY}
+        task = {"role":"synthesis","model":"test-model","attempts":2,
+                "payload":json.dumps({"text_format_field":VISUAL_FIELD})}
+        with patch.object(self.swarm,"_request",return_value=({},(0,0))) as model:
+            self.swarm._openai(task,context)
+            _,_,_,schema,prompt = model.call_args.args
+            self.assertIn("visual",schema["properties"]["slides"]["items"]["required"])
+            self.assertIn("previous visual metadata",prompt)
+            self.swarm._openai(task | {"role":"critic"},context)
+            self.assertIn("Check every visual label and value",model.call_args.args[-1])
+            self.swarm._openai(task,{})
+            self.assertNotIn("visual",model.call_args.args[3]["properties"]["slides"]["items"]["required"])
 
     def test_unknown_source_and_unmatched_quotes_fail_delivery(self):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "local-test-credential"}):

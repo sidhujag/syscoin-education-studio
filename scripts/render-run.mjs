@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 const FPS = 24;
-const wideScreen = new Set(["proof-in-motion", "syscoin-stack"]);
+const wideScreen = new Set(["proof-in-motion", "syscoin-stack", "syscoin-story"]);
 const CHROME = process.env.CHROME_PATH || (
   process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "chromium"
 );
@@ -110,12 +110,15 @@ function chromeClient(profile) {
   return { send, close };
 }
 
-function encoderClient(target) {
+function encoderClient(target, soundtrack) {
+  const audio = soundtrack
+    ? ["-i", soundtrack, "-map", "0:v:0", "-map", "1:a:0", "-c:a", "copy", "-shortest"]
+    : ["-an"];
   const process = spawn(
     FFMPEG,
     [
       "-hide_banner", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS),
-      "-c:v", "mjpeg", "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "veryfast",
+      "-c:v", "mjpeg", "-i", "pipe:0", ...audio, "-c:v", "libx264", "-preset", "veryfast",
       "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-n", target,
     ],
     { stdio: ["pipe", "ignore", "inherit"] },
@@ -176,7 +179,10 @@ async function render(runID, filename, previewSeconds, social) {
     const tab = (method, params) => browser.send(method, params, sessionId);
     async function evaluate(expression) {
       const result = await tab("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-      if (result.exceptionDetails) throw new Error("The episode could not render its current frame.");
+      if (result.exceptionDetails) {
+        const reason = (result.exceptionDetails.exception?.description || result.exceptionDetails.text).split("\n", 1)[0];
+        throw new Error("The presentation renderer failed during " + expression + ". " + reason);
+      }
       return result.result.value;
     }
     await tab("Page.enable");
@@ -192,7 +198,8 @@ async function render(runID, filename, previewSeconds, social) {
       throw new Error("The completed episode did not load a valid vertical timeline.");
     }
     await evaluate("document.fonts.ready.then(() => true)");
-    encoder = encoderClient(intermediate);
+    const soundtrack = runID === "syscoin-story" ? fileURLToPath(new URL("../episodes/syscoin-story/score.m4a", import.meta.url)) : null;
+    encoder = encoderClient(intermediate, soundtrack);
     if (social && duration > 90) throw new Error("The social edition exceeds its 90-second ceiling.");
     const frames = Math.ceil(Math.min(duration, previewSeconds) * FPS);
     for (let frame = 0; frame < frames; frame += 1) {
@@ -222,7 +229,7 @@ try {
   const [runID, filename] = positionals;
   if (positionals.length > 2) throw new Error("Provide one run ID and optional output filename.");
   if (values.help || !runID) {
-    console.log("Usage: node scripts/render-run.mjs RUN_ID|one-proof|proof-in-motion|syscoin-stack [output.mp4] [--social] [--seconds N]");
+    console.log("Usage: node scripts/render-run.mjs RUN_ID|one-proof|proof-in-motion|syscoin-stack|syscoin-story [output.mp4] [--social] [--seconds N]");
     console.log("Use --social for the short 720×1280 edition or --seconds for a preview. Optional environment: STUDIO_URL, CHROME_PATH, FFMPEG_PATH.");
   } else {
     const previewSeconds = values.seconds === undefined ? Infinity : Number(values.seconds);

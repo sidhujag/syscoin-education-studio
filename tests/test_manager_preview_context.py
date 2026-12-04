@@ -37,6 +37,80 @@ class ManagerPreviewContextTests(unittest.TestCase):
         token,_ = manager._reserve_turn(self.path,prompt,request_id)
         return manager._complete_turn(self.path,request_id,token,text=reply,links=links)
 
+    def overview(self, slug, title):
+        path = f"/episodes/{slug}/"
+        directory = preview_review.ROOT / "episodes" / slug
+        directory.mkdir()
+        (directory / "index.html").write_text(f"<title>{title}</title>",encoding="utf-8")
+        decks = (*preview_review.STANDALONE_DECKS,path)
+        with patch.object(preview_review,"STANDALONE_DECKS",decks):
+            return preview_review.queue_preview(self.swarm,preview_path=path,profile=preview_review.PROFILE,
+                                                request_id=f"standalone:brief:{slug}",title=title)
+
+    def test_live_quality_followups_recover_the_brief_and_judge_the_actual_preview(self):
+        prior = self.overview("syscoin-stack","Review What happens after Send?")
+        brief = self.historical("Build a scroll-driven presentation showing the whole Syscoin stack and why a builder "
+                                "would choose it. Let me review the quality before publication.",
+                                "I’ll collect a review draft.","scroll-original")
+        for index in range(70):
+            self.historical("ok","Okay.",f"quality-filler-{index}")
+        self.assertFalse(any(row["request_id"]==brief["request_id"] for row in manager.state(self.path)["conversation"]))
+        comparison = ("then its not done and is it sufficient quality compared to the twitter one "
+                      "is that one not a presentation? you scroll down and it made it animate")
+        messages = (comparison,"then this shoudl be too","your not making sense","your hand waving go read what im saying")
+        with patch.object(self.swarm,"model_available",side_effect=AssertionError("Quality response probed provider")), \
+                patch.object(self.swarm,"_request",side_effect=AssertionError("Quality response invoked inference")):
+            old_context = self.ask("then this shoudl be too","quality-after-displacement")["reply"]
+            replies = [self.ask(text,f"quality-chain-{index}") for index,text in enumerate(messages)]
+            self.assertEqual(self.ask(messages[-1],"quality-chain-3"),replies[-1])
+            replacement = self.overview("syscoin-story","Review Why build on Syscoin?")
+            latest = self.ask(comparison,"comparison-with-scroll")["reply"]
+        bodies = [row["reply"]["text"] for row in replies]
+        self.assertIn("wouldn’t call it ready",bodies[0])
+        self.assertIn("buttons or swipes",bodies[0])
+        self.assertIn("scrolling should drive each reveal",bodies[1].lower())
+        self.assertIn("just because it opened",bodies[2])
+        self.assertIn("I reread your brief",bodies[3])
+        self.assertIn("worth choosing",bodies[3])
+        self.assertEqual(old_context["links"][0]["id"],prior["request_id"])
+        self.assertIn("scrolling should drive each reveal",old_context["text"].lower())
+        self.assertEqual(len(set(bodies)),len(messages))
+        for row in replies:
+            self.assertEqual(row["reply"]["links"][0]["id"],prior["request_id"])
+            self.assertEqual(row["commissions"],[])
+        self.assertEqual(latest["links"][0]["id"],replacement["request_id"])
+        self.assertIn("as you scroll",latest["text"])
+        self.assertIn("fewer blobs",latest["text"])
+        self.assertIn("cost of retaining the data",latest["text"])
+        self.assertIn("for you to compare",latest["text"])
+
+    def test_model_recall_keeps_relevant_older_brief_and_omits_private_turns(self):
+        brief = ("Explain the traced Gateway decision for a newcomer by showing what one Syscoin transaction "
+                 "depends on and why a builder would choose the stack.")
+        self.historical(brief,"A transaction trace gives us a concrete example.","recall-brief")
+        for index in range(70):
+            self.historical("ok","Okay.",f"recall-filler-{index}")
+        ident = self.swarm.create_run("Held replay fixture",1,"openai")
+        self.historical("Include the held-fixture-codenote in the traced Gateway decision.","Owner only.","recall-held",
+                        [{"kind":"run","id":ident,"label":"Open campaign"}])
+        triage.flag(self.path,"Private owner review","A private review for this fixture.",ident)
+        self.historical("Read my inbox about the traced Gateway decision.","private-inbox-fixture-codenote","recall-inbox",
+                        [{"kind":"inbox","id":"1","label":"Open inbox"}])
+        fixture_credential = "ghp_" + "TestPlaceholder" * 3
+        self.historical("A historical authentication string was " + fixture_credential,"Okay.","recall-credential")
+        self.historical("The private notes on Gateway have fixture-confidential-codenote.","Okay.","recall-note")
+        with patch.object(self.swarm,"_request",return_value=(
+                {"action":"reply","reply":"Show the two receipt records side by side.","desk_id":"","topic":""},(1,1))) as model:
+            answer = self.ask("Could the traced Gateway decision be explained more clearly?","recall-model")
+        model.assert_called_once()
+        context = model.call_args.args[2]
+        self.assertEqual(answer["reply"]["text"],"Show the two receipt records side by side.")
+        self.assertTrue(any(item["owner"]==brief for item in context["relevant_history"]))
+        self.assertLessEqual(len(context["relevant_history"]),7)
+        packed = json.dumps(context)
+        for private in (ident,"held-fixture-codenote","private-inbox-fixture-codenote",fixture_credential,"fixture-confidential-codenote"):
+            self.assertNotIn(private,packed)
+
     def test_actual_external_followup_uses_the_verified_mirror_and_keeps_old_turn(self):
         older = self.historical("Tell me about the AuxPoW assignment.","Tanenbaum Lab is checking AuxPoW.","old-auxpow",
                                 [{"kind":"desk","id":"tanenbaum-lab","label":"View desk"}])

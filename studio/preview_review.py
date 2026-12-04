@@ -12,6 +12,7 @@ import time
 
 from . import attention, editorial, triage
 from .community import INLINE_SECRET
+from .swarm import SCROLL_STORY, requested_presentation_format
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,23 +20,41 @@ PROFILE = "@realSidhuJag"
 DECK = "/episodes/one-proof/"
 PRESENTATION = "/episodes/proof-in-motion/"
 STACK = "/episodes/syscoin-stack/"
-STANDALONE_DECKS = (DECK, PRESENTATION, STACK)
+STORY = "/episodes/syscoin-story/"
+OVERVIEW_DECKS = (STACK, STORY)
+STANDALONE_DECKS = (DECK, PRESENTATION, *OVERVIEW_DECKS)
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 DECK_VIDEO = re.compile(r"[A-Za-z0-9_-]{1,64}\.mp4\Z")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 DDL = """CREATE TABLE IF NOT EXISTS preview_reviews (
  request_id TEXT PRIMARY KEY, event_key TEXT NOT NULL UNIQUE, details TEXT NOT NULL, created_at INTEGER NOT NULL);"""
 COMMISSION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_jobs (
- commission_id TEXT PRIMARY KEY, reference TEXT, attention_id INTEGER);"""
+ commission_id TEXT PRIMARY KEY, reference TEXT, attention_id INTEGER, presentation_format TEXT);"""
 REVISION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_revisions (
  request_id TEXT PRIMARY KEY, preview_request_id TEXT NOT NULL, feedback TEXT NOT NULL,
  commission_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
  presentation_overview INTEGER NOT NULL DEFAULT 0);"""
 
 
-def register_commission(db, commission_id, reference):
+def register_commission(db, commission_id, reference, presentation_format=None):
+    if presentation_format not in (None,SCROLL_STORY):
+        raise ValueError("Unsupported preview presentation format.")
     db.execute(COMMISSION_DDL)
-    db.execute("INSERT INTO manager_preview_jobs(commission_id,reference) VALUES(?,?)", (commission_id, reference))
+    if not _format_column(db):
+        db.execute("ALTER TABLE manager_preview_jobs ADD COLUMN presentation_format TEXT")
+    db.execute("INSERT INTO manager_preview_jobs(commission_id,reference,presentation_format) VALUES(?,?,?)",
+               (commission_id, reference, presentation_format))
+
+
+def _format_column(db):
+    return any(row["name"]=="presentation_format" for row in db.execute("PRAGMA table_info(manager_preview_jobs)"))
+
+
+def commission_presentation_format(db, commission_id):
+    if not _format_column(db):
+        return None
+    row = db.execute("SELECT presentation_format FROM manager_preview_jobs WHERE commission_id=?",(commission_id,)).fetchone()
+    return SCROLL_STORY if row and row["presentation_format"]==SCROLL_STORY else None
 
 
 def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference=None):
@@ -68,12 +87,14 @@ def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference
                             ORDER BY (id='core-watch') DESC,id LIMIT 1""").fetchone()
         if not desk:
             raise ValueError("Enable a live desk before requesting changes.")
-        previous = db.execute("SELECT topic,owner_commission,editorial_parent FROM runs WHERE id=?",
+        previous = db.execute("SELECT topic,owner_commission,editorial_parent,presentation_format FROM runs WHERE id=?",
                               (base["run_id"],)).fetchone() if base["run_id"] else None
-        overview = base["preview_path"] == STACK
+        overview = base["preview_path"] in OVERVIEW_DECKS
+        presentation = SCROLL_STORY if base["preview_path"]==STORY else requested_presentation_format(feedback)
         if previous:
             inherited = revision_context(db, previous["owner_commission"], previous["editorial_parent"])
             overview = bool(inherited.get("presentation_overview"))
+            presentation = previous["presentation_format"] or presentation
         if overview:
             subject = "The Syscoin stack from wallet to settlement, including Core, NEVM, data availability, zkSYS and the PQ roadmap"
         elif previous:
@@ -86,7 +107,7 @@ def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference
         count = 8 if overview else 4
         commission = manager._queue(db, path, desk_id=desk["id"], topic=topic, count=count, mode="openai",
                                     request_id=child_key, turn_request_id=request_id)
-        register_commission(db, commission["id"], reference)
+        register_commission(db, commission["id"], reference, presentation)
         fields = (request_id, preview_request_id, feedback, commission["id"], int(time.time()))
         db.execute("""INSERT INTO manager_preview_revisions
                       (request_id,preview_request_id,feedback,commission_id,created_at,presentation_overview)
@@ -144,32 +165,37 @@ def revisions(path):
 
 
 def process_pending(swarm):
-    """Open owner review when an explicitly commissioned social draft has rendered."""
+    """Open review for a released scroll story or a finished legacy video."""
     from .capabilities import connect
     path = swarm.db_path
     with closing(connect(path)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='manager_preview_jobs'").fetchone():
             return False
-        rows = db.execute("""SELECT j.commission_id,r.id,r.result FROM manager_preview_jobs j
+        rows = db.execute("""SELECT j.commission_id,r.id,r.result,r.presentation_format FROM manager_preview_jobs j
             JOIN manager_commissions c ON c.id=j.commission_id
             JOIN runs r ON r.id=c.run_id OR r.editorial_parent=c.run_id
-            JOIN media_jobs m ON m.run_id=r.id
-            WHERE j.attention_id IS NULL AND m.status='ready' AND r.status='done' AND r.result IS NOT NULL
-            ORDER BY c.created_at,r.created_at DESC""").fetchall()
+            LEFT JOIN media_jobs m ON m.run_id=r.id
+            WHERE j.attention_id IS NULL AND r.status='done' AND r.result IS NOT NULL
+              AND (r.presentation_format=? OR m.status='ready')
+            ORDER BY c.created_at,r.created_at DESC""",(SCROLL_STORY,)).fetchall()
     for row in rows:
         ident = row["id"]
         if not editorial.can_release(path, ident):
             continue
         result = json.loads(row["result"])
+        story = row["presentation_format"]==SCROLL_STORY
+        if story and result.get("presentation_format")!=SCROLL_STORY:
+            continue
         with closing(connect(path)) as db:
             revision = db.execute("SELECT preview_request_id FROM manager_preview_revisions WHERE commission_id=?",
                                   (row["commission_id"],)).fetchone() if db.execute(
                                       "SELECT 1 FROM sqlite_master WHERE name='manager_preview_revisions'").fetchone() else None
         try:
-            receipt = queue_preview(swarm, run_id=ident, preview_path=f"/runs/{ident}/episode/", video_path=f"/runs/{ident}/video.mp4",
-                caption=(result.get("social") or {}).get("x") or None, profile=PROFILE,
+            receipt = queue_preview(swarm, run_id=ident, preview_path=f"/runs/{ident}/episode/",
+                video_path=None if story else f"/runs/{ident}/video.mp4",
+                caption=None if story else (result.get("social") or {}).get("x") or None, profile=PROFILE,
                 title=("Review " + result.get("title", "the Syscoin presentation"))[:160], request_id="commission:" + row["commission_id"],
-                replaces=revision["preview_request_id"] if revision else None)
+                replaces=revision["preview_request_id"] if revision else None,presentation_format=SCROLL_STORY if story else None)
         except ValueError:
             # Readiness or a hold can change between selection and validation.
             continue
@@ -191,7 +217,7 @@ def _text(value, limit, label, *, optional=False):
     return text
 
 
-def _details(preview_path, caption, profile, video_path, run_id, title, replaces):
+def _details(preview_path, caption, profile, video_path, run_id, title, replaces, presentation_format):
     if not isinstance(profile, str) or profile.strip().casefold() != PROFILE.casefold():
         raise ValueError("This preview review is for Jag's X profile.")
     if run_id is not None:
@@ -209,6 +235,10 @@ def _details(preview_path, caption, profile, video_path, run_id, title, replaces
     details = {"title": _text(title, 180, "title"), "profile": PROFILE,
                "caption": _text(caption, 280, "caption", optional=True),
                "preview_path": preview_path, "video_path": video_path, "run_id": run_id}
+    if presentation_format is not None:
+        if presentation_format!=SCROLL_STORY or (not run_id and preview_path!=STORY):
+            raise ValueError("Choose a trusted scroll story.")
+        details["presentation_format"] = SCROLL_STORY
     if replaces is not None:
         if not isinstance(replaces, str) or not REQUEST_ID.fullmatch(replaces):
             raise ValueError("Invalid original preview ID.")
@@ -229,10 +259,14 @@ def _assert_prepared(swarm, details):
     video = details["video_path"]
     if run_id:
         with swarm._connection() as db:
-            run = db.execute("""SELECT r.status,r.result,COALESCE(r.owner_commission,p.owner_commission) AS commission
+            run = db.execute("""SELECT r.status,r.result,r.presentation_format,COALESCE(r.owner_commission,p.owner_commission) AS commission
                                   FROM runs r LEFT JOIN runs p ON p.id=r.editorial_parent WHERE r.id=?""", (run_id,)).fetchone()
         if not run or run["status"] != "done" or not run["result"] or not run["commission"] or editorial._held(swarm.db_path, run_id):
             raise ValueError("A generated preview must be a completed local owner commission.")
+        if details.get("presentation_format")==SCROLL_STORY or run["presentation_format"]==SCROLL_STORY:
+            if (run["presentation_format"]!=SCROLL_STORY or json.loads(run["result"]).get("presentation_format")!=SCROLL_STORY
+                    or not editorial.can_release(swarm.db_path,run_id)):
+                raise ValueError("The generated scroll story has not cleared review.")
         if video and (not editorial.can_release(swarm.db_path, run_id)
                       or not _file_inside(Path(swarm.db_path).parent / "renders", run_id + ".mp4")):
             raise ValueError("The campaign video is not ready for local review.")
@@ -258,13 +292,13 @@ def _view(row):
 
 
 def queue_preview(swarm, *, preview_path, profile, request_id, caption=None, video_path=None, run_id=None,
-                  title="Review the prepared Syscoin preview", replaces=None):
+                  title="Review the prepared Syscoin preview", replaces=None, presentation_format=None):
     """Attach prepared output to one genuine owner inbox item. This records a request for review."""
     if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id) or triage.SECRET.search(request_id):
         raise ValueError("Invalid preview review request ID.")
     if replaces == request_id:
         raise ValueError("A replacement requires a new preview ID.")
-    details = _details(preview_path, caption, profile, video_path, run_id, title, replaces)
+    details = _details(preview_path, caption, profile, video_path, run_id, title, replaces,presentation_format)
     packed = json.dumps(details, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     path = swarm.db_path
     attention.init(path)
@@ -283,9 +317,11 @@ def queue_preview(swarm, *, preview_path, profile, request_id, caption=None, vid
         if not row:
             db.execute("INSERT INTO preview_reviews VALUES(?,?,?,?)", (request_id, event_key, packed, int(time.time())))
     # The fixed event key lets a retry reuse a completed inbox intake.
-    attention.enqueue(path, event_key=event_key, title=details["title"],
-                      body="Review the attached creative preview and leave editorial feedback. "
-                           "The proposed X profile is " + PROFILE + ". This request is for review.",
+    body = ("Review the scroll-driven website draft and leave any changes here. This request is for local review."
+            if presentation_format==SCROLL_STORY else
+            "Review the attached creative preview and leave editorial feedback. "
+            "The proposed X profile is " + PROFILE + ". This request is for review.")
+    attention.enqueue(path, event_key=event_key, title=details["title"],body=body,
                       origin="operator", speaker="Owner manager · AI", speaker_role="agent", category="release_authority",
                       mode="openai", require_owner=True)
     with triage._connection(path) as db:

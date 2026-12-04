@@ -15,11 +15,11 @@ import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
 from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts, manager, manager_admin, local_session
-from .swarm import Swarm, model_provider
+from .swarm import SCROLL_STORY, Swarm, model_provider
 
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("studio")
-RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/)")
+RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/|story/)")
 
 
 class Studio:
@@ -145,7 +145,7 @@ class Studio:
     def packet(self, ident):
         if editorial._held(self.swarm.db_path,ident): return None
         with closing(capabilities.connect(self.swarm.db_path)) as db:
-            row = db.execute("SELECT id,topic,mode,status,result,model_provider FROM runs WHERE id=?", (ident,)).fetchone()
+            row = db.execute("SELECT id,topic,mode,status,result,model_provider,presentation_format FROM runs WHERE id=?", (ident,)).fetchone()
         if not row or not row["result"]:
             return None
         decision=editorial.records(self.swarm.db_path,ident).get(ident)
@@ -297,7 +297,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(404, {"error": "A reviewed episode is not available for that run."})
             if match[2] == "packet":
                 return self.json(200, packet)
-            return self.file(ROOT / "web", "reader.html")
+            result = packet["result"]
+            story = (packet["presentation_format"] == SCROLL_STORY and isinstance(result, dict)
+                     and result.get("presentation_format") == SCROLL_STORY)
+            if match[2] == "story/" and not story:
+                return self.json(404, {"error": "A scroll presentation is unavailable for that run."})
+            return self.file(ROOT / "web", "story-player.html" if story else "reader.html")
         if path.startswith("/episodes/one-hash/"):
             return self.file(ROOT / "episodes/one-hash", path.removeprefix("/episodes/one-hash/") or "index.html")
         if path.startswith("/episodes/one-proof/"):
@@ -312,13 +317,18 @@ class Handler(BaseHTTPRequestHandler):
             asset = path.removeprefix("/episodes/syscoin-stack/") or "index.html"
             if asset in {"index.html", "stage.css", "stage.js", "atlas.js", "screening.mp4"}:
                 return self.file(ROOT / "episodes/syscoin-stack", asset)
+        if path.startswith("/episodes/syscoin-story/"):
+            asset = path.removeprefix("/episodes/syscoin-story/") or "index.html"
+            if asset in {"index.html", "story.css", "story.js", "world.js", "sound.js", "score.m4a", "screening.mp4"}:
+                return self.file(ROOT / "episodes/syscoin-story", asset)
         if path == "/personas/":
             return self.file(ROOT / "web", "personas.html")
         if path == "/learning/":
             return self.file(ROOT / "web", "learning.html")
         if path == "/":
             return self.file(ROOT / "web", "index.html")
-        if path in {"/dashboard.js","/dashboard.css","/learning.js","/learning.css","/reader.js","/reader.css","/personas.js","/personas.css"}:
+        if path in {"/dashboard.js","/dashboard.css","/learning.js","/learning.css","/reader.js","/reader.css",
+                    "/personas.js","/personas.css","/story-player.js","/story-player.css"}:
             return self.file(ROOT / "web", path[1:])
         self.json(404, {"error": "Unknown route."})
 

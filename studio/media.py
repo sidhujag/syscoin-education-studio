@@ -10,6 +10,7 @@ import time
 
 from .capabilities import connect
 from . import editorial
+from .swarm import SCROLL_STORY
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,9 +69,11 @@ def process_one(app, port):
         db.execute("BEGIN IMMEDIATE")
         candidates = db.execute("""SELECT r.id,r.persona,COALESCE(r.owner_commission,parent.owner_commission) AS owner_commission
             FROM runs r LEFT JOIN runs parent ON parent.id=r.editorial_parent LEFT JOIN media_jobs m ON r.id=m.run_id
-            WHERE r.mode='openai' AND r.status='done' AND EXISTS (SELECT 1 FROM editorial_rounds e WHERE e.run_id=r.id AND e.status='complete' AND e.decision='release') AND (m.run_id IS NULL OR
+            WHERE r.mode='openai' AND r.status='done'
+              AND COALESCE(r.presentation_format,'')<>?
+              AND EXISTS (SELECT 1 FROM editorial_rounds e WHERE e.run_id=r.id AND e.status='complete' AND e.decision='release') AND (m.run_id IS NULL OR
               (m.status='waiting' AND ?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<3))
-            ORDER BY r.created_at""",(bool(tools),now-1900))
+            ORDER BY r.created_at""",(SCROLL_STORY,bool(tools),now-1900))
         run = next((r for r in candidates if editorial.can_release(path,r["id"])),None)
         if not run:
             return False

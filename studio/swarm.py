@@ -49,6 +49,17 @@ TEXT_FORMAT_FIELDS = {
 }
 OPTIONAL_TEXT_FIELDS = {("researcher", "caveat")}
 SLIDE_TEXT_LIMITS = {"headline": 200, "explanation": 1250, "prompt": 180, "label": 48, "detail": 380}
+SCROLL_STORY = "scroll-story"
+STORY_REQUEST = re.compile(
+    r"\b(?:scrollytelling|scroll(?:[- ](?:driven|led|animated))?\s+(?:(?:web|website)\s+)?"
+    r"(?:stor(?:y|ies)|presentations?|decks?|episodes?|explainers?|sections?)|"
+    r"interactive\s+(?:(?:web|website)\s+(?:stor(?:y|ies)|presentations?|explainers?|sections?)|"
+    r"story\s+for\b.{0,35}\b(?:web|website))|"
+    r"(?:make|keep|turn|convert)\b[^.!?]{0,45}\b(?:it|story|deck|presentation|page)\s+scroll[- ]driven)\b", re.I)
+VISUAL_KINDS = ("stack", "split", "compare", "timeline", "branch", "network", "reveal")
+VISUAL_TRANSITIONS = ("unfold", "route", "compress", "lock", "settle")
+VISUAL_TEXT_LIMITS = {"hero":80, "left_label":48, "right_label":48, "left_value":42, "right_value":42}
+VISUAL_FIELD = "slides[].visual"
 MODEL_TIERS = ("worker", "analyst", "lead")
 CODEX_RESEARCH_EFFORT = {"worker":"low", "analyst":"medium", "lead":"high"}
 ROLE_MODELS = {
@@ -100,7 +111,8 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     api_calls INTEGER NOT NULL DEFAULT 0,
-    model_provider TEXT NOT NULL DEFAULT 'api'
+    model_provider TEXT NOT NULL DEFAULT 'api',
+    presentation_format TEXT
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
@@ -153,6 +165,7 @@ MODEL_TIER = {"type":"string", "enum":list(MODEL_TIERS)}
 INTERACTION_KINDS = ("sequence", "compare", "checkpoint")
 EPISODE_SLIDE_LIMIT = 6
 OVERVIEW_SLIDE_LIMIT = 12
+STORY_SLIDE_LIMIT = 10
 INTERACTION_SCHEMA = object_schema(
     kind={"type": "string", "enum": list(INTERACTION_KINDS)},
     prompt=STRING,
@@ -175,6 +188,18 @@ EPISODE_SCHEMA = object_schema(
     next_question=STRING,
     next_source_ids=STRINGS,
 )
+STORY_VISUAL_SCHEMA = object_schema(
+    kind={"type":"string","enum":list(VISUAL_KINDS)},
+    transition={"type":"string","enum":list(VISUAL_TRANSITIONS)},
+    **dict.fromkeys(VISUAL_TEXT_LIMITS,STRING),
+)
+STORY_EPISODE_SCHEMA = object_schema(**{
+    **EPISODE_SCHEMA["properties"],
+    "slides":{"type":"array","items":object_schema(
+        **EPISODE_SCHEMA["properties"]["slides"]["items"]["properties"],
+        visual={"anyOf":[STORY_VISUAL_SCHEMA,{"type":"null"}]},
+    )},
+})
 MISSION = object_schema(decision={"type":"string","enum":["proceed","out_of_scope"]}, reason=STRING)
 FOLLOWUP = object_schema(question=STRING, reason=STRING, source_id=STRING, tool=STRING,
                          model_tier=MODEL_TIER, model_reason=STRING)
@@ -253,6 +278,36 @@ SLIDE_TEXT_GUIDE = (
     " The maximum character counts for slide text are "
     + ", ".join(f"{field} {limit}" for field, limit in SLIDE_TEXT_LIMITS.items())
     + ". Use nonblank text and distinct interaction state labels."
+)
+STORY_DIRECTIONS = {
+    "coordinator": (
+        "Plan an interactive website story for the requested part of the site. Find a hook, a concrete example readers can follow, "
+        "the evidence behind at least one meaningful visual change, and what the reader should learn or decide. "
+        "Use like-for-like evidence for comparisons. Research a trade-off or limits where important."
+    ),
+    "synthesis": (
+        "Author a scroll-led website story with an original visual hook and a sequence of meaningful reveals. Each scroll step "
+        "should show what changed or why it matters. Retain the click interaction so a reader can inspect alternative states. "
+        "For a comparison, explain exactly what is held constant, what the evidence supports, and the trade-off."
+    ),
+    "critic": (
+        "Review the scroll story as well as the prose. Its visual hook and progression should teach the requested topic. "
+        "Check every visual label and value against the slide evidence. Require comparable units and scope and an explicit "
+        "trade-off where a comparison would otherwise mislead. Check that motion helps explain the claim."
+    ),
+    "revision": (
+        "Address the critique in a complete scroll story. Keep a concrete hook and make each visual change serve the explanation. "
+        "Retain the source-backed click states and any necessary caveats."
+    ),
+}
+STORY_VISUAL_GUIDE = (
+    " Include a visual on the opening slide and use meaningful layout and motion changes elsewhere when useful. "
+    "Use null for a bridge slide without its own visual. Choose kind from stack (layers), split (two paths), compare (two measured "
+    "or otherwise comparable cases), timeline (order), branch (alternatives), network (participants), or reveal (single discovery). "
+    "Choose transition unfold, route, compress, lock, or settle according to what actually changes. "
+    "Use source-backed plain text only. hero 80 characters, side labels 48, and side values 42. "
+    "For compare, give two distinct named cases and matching values. Other kinds may leave side text empty. "
+    "Do not include markup, scripts or URLs in visual fields."
 )
 
 
@@ -358,6 +413,10 @@ def _clean(value, max_len, label, *, min_len=1):
     if not isinstance(value, str) or not min_len <= len(value.strip()) <= max_len:
         raise StepError(f"Invalid {label} in the model result.")
     return value.strip()
+
+
+def requested_presentation_format(text):
+    return SCROLL_STORY if isinstance(text,str) and STORY_REQUEST.search(text) else None
 
 
 def _task_text(value, role, field):
@@ -555,6 +614,8 @@ class Swarm:
             if "model_provider" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN model_provider TEXT NOT NULL DEFAULT 'api'")
                 db.execute("UPDATE runs SET model_provider='local' WHERE mode='demo'")
+            if "presentation_format" not in columns:
+                db.execute("ALTER TABLE runs ADD COLUMN presentation_format TEXT")
             task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
             if "model_tier" not in task_columns:
                 db.execute("ALTER TABLE tasks ADD COLUMN model_tier TEXT")
@@ -607,7 +668,8 @@ class Swarm:
         finally:
             db.close()
 
-    def create_run(self, topic, count, mode, *, persona=None, extra_sources=None, editorial_revision=None, owner_commission=None):
+    def create_run(self, topic, count, mode, *, persona=None, extra_sources=None, editorial_revision=None,
+                   owner_commission=None, presentation_format=None):
         try:
             topic = _clean(topic, 240, "topic")
         except StepError as error:
@@ -616,6 +678,9 @@ class Swarm:
             raise ValueError(f"Research tasks must be between 1 and {MAX_RESEARCH}.")
         if mode not in ("demo", "openai"):
             raise ValueError("Mode must be demo or openai.")
+        if presentation_format not in (None,SCROLL_STORY):
+            raise ValueError("Unsupported presentation format.")
+        selected_format = presentation_format or requested_presentation_format(topic)
         if owner_commission is not None and (
             not isinstance(owner_commission, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", owner_commission)
             or not persona or editorial_revision is not None
@@ -638,12 +703,13 @@ class Swarm:
         with self._connection(write=True) as db:
             if owner_commission is not None:
                 existing = db.execute(
-                    "SELECT id,topic,research_count,mode,persona FROM runs WHERE owner_commission=?",
+                    "SELECT id,topic,research_count,mode,persona,presentation_format FROM runs WHERE owner_commission=?",
                     (owner_commission,),
                 ).fetchone()
                 if existing:
                     if (existing["topic"], existing["research_count"], existing["mode"],
-                        json.loads(existing["persona"])["id"]) != (topic, count, mode, persona["id"]):
+                        json.loads(existing["persona"])["id"]) != (topic, count, mode, persona["id"]) or (
+                        presentation_format is not None and presentation_format!=existing["presentation_format"]):
                         raise ValueError("This commission reference belongs to a different assignment.")
                     return existing["id"]
                 if not configured:
@@ -652,6 +718,8 @@ class Swarm:
                     LEFT JOIN persona_formations f ON f.persona_id=p.id WHERE p.id=?""", (persona["id"],)).fetchone()
                 if not desk or not desk["enabled"] or desk["mode"] != mode or (desk["formed_in"] == "demo" and mode != "demo"):
                     raise ValueError("The commissioned desk is unavailable in the selected mode.")
+                from .preview_review import commission_presentation_format
+                selected_format = commission_presentation_format(db,owner_commission) or selected_format
             parent_id = None
             from . import source_registry
             entries = source_registry.library(db, self.catalog)
@@ -680,9 +748,14 @@ class Swarm:
                 prior = db.execute("SELECT id FROM runs WHERE editorial_parent=?", (parent_id,)).fetchone()
                 if prior:
                     return prior["id"]
+                selected_format = parent["presentation_format"]
                 catalog_json, extra_json, persona_json = parent["catalog"], parent["extra_sources"], parent["persona"]
                 prior_draft = json.loads(parent["result"]) if parent["result"] else {}
                 prior_slides = [{"headline":s["headline"],"explanation":s["explanation"][:520],"source_ids":s["source_ids"]} for s in prior_draft.get("slides", [])]
+                if selected_format==SCROLL_STORY:
+                    for previous,slide in zip(prior_draft.get("slides",[]),prior_slides):
+                        if "visual" in previous:
+                            slide["visual"] = previous["visual"]
                 revision_json = _packed({"parent_id":parent_id, "version":version, "brief":brief, "prior_slides":prior_slides})
             active = db.execute(
                 "SELECT COUNT(*) FROM runs WHERE status IN ('queued','running') AND (mode='demo' OR model_provider=?)",
@@ -692,11 +765,11 @@ class Swarm:
                 raise ValueError(f"At most {MAX_ACTIVE_RUNS} active runs are allowed.")
             db.execute(
                 """INSERT INTO runs
-                   (id,topic,mode,status,research_count,catalog,models,persona,extra_sources,editorial_parent,editorial_revision,created_at,updated_at,model_provider,owner_commission)
-                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?,?,?,?,?)""",
+                   (id,topic,mode,status,research_count,catalog,models,persona,extra_sources,editorial_parent,editorial_revision,created_at,updated_at,model_provider,owner_commission,presentation_format)
+                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     run_id, topic, mode, count, catalog_json, _packed(self.models),
-                    persona_json, extra_json, parent_id, revision_json, now, now, provider, owner_commission,
+                    persona_json, extra_json, parent_id, revision_json, now, now, provider, owner_commission, selected_format,
                 ),
             )
             run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
@@ -1017,6 +1090,8 @@ class Swarm:
                             if key not in ("tool_receipt", "text_format_field", "plan_format_field")},
                 "persona": json.loads(run["persona"]) if run["persona"] else None,
             }
+            if run["presentation_format"]==SCROLL_STORY:
+                common["presentation_format"] = SCROLL_STORY
             if run["mode"] == "openai" and role in REASONING_ROLES:
                 common["public_reasoning_patterns"] = public_reasoning_patterns()
             common["operator_interjections"]=[]
@@ -1152,15 +1227,24 @@ class Swarm:
               "Never invent personal or lived experiences for the persona."
         )
         overview = context.get("presentation_overview") is True
+        scroll_story = context.get("presentation_format")==SCROLL_STORY
+        if scroll_story and role in STORY_DIRECTIONS:
+            instructions += " " + STORY_DIRECTIONS[role]
         if overview and role in ("coordinator", "synthesis", "revision"):
             instructions += (" Keep the whole stack in view. Follow one concrete transaction across execution, data publication, "
                              "Core security and finality, and settlement. Separate the deployed network and the post-quantum roadmap. "
                              "Give each scene a decision or reveal that advances that story. Use an explicit gap when evidence is limited.")
         if role in ("synthesis", "revision"):
-            slide_limit = OVERVIEW_SLIDE_LIMIT if overview else EPISODE_SLIDE_LIMIT
-            instructions += f" Include between 2 and {slide_limit} slides."
+            instructions += f" Include between 2 and {_slide_limit(context)} slides."
             if overview:
                 instructions += " Aim for 8 or more materially distinct scenes when the frozen evidence supports them."
+            if scroll_story:
+                schema = STORY_EPISODE_SCHEMA
+                instructions += STORY_VISUAL_GUIDE
+                if task.get("attempts",1)>1 and json.loads(task["payload"]).get("text_format_field")==VISUAL_FIELD:
+                    instructions += (" Return a complete corrected story. The previous visual metadata was missing or invalid. "
+                                     "Use the exact visual enum choices and fields, verify the character limits, supply an opening "
+                                     "visual and omit extra visual text on bridge slides by using null.")
         if role in TEXT_FORMAT_FIELDS and task["attempts"] > 1:
             payload = json.loads(task["payload"])
             field = payload.get("text_format_field", payload.get("plan_format_field"))
@@ -1324,6 +1408,16 @@ class Swarm:
                 "source_ids": [source["id"]],
                 "interaction": _scope_interaction(source, "checkpoint"),
             })
+        if context.get("presentation_format")==SCROLL_STORY:
+            for index,slide in enumerate(slides):
+                first,last = slide["interaction"]["states"][0],slide["interaction"]["states"][-1]
+                slide["visual"] = {
+                    "kind":("stack","timeline","split","branch","reveal")[index%5],
+                    "transition":VISUAL_TRANSITIONS[index%5],
+                    "hero":slide["headline"][:VISUAL_TEXT_LIMITS["hero"]],
+                    "left_label":first["label"],"right_label":last["label"],
+                    "left_value":"","right_value":"",
+                }
         label = context["topic"][:145].rstrip()
         return {
             "title": context["topic"],
@@ -1414,13 +1508,13 @@ class Swarm:
                 if sum(map(len, feedback)) > MAX_REVIEW_CHARS:
                     raise StepError("Review feedback exceeded its local size limit.")
                 return {"verdict":raw["verdict"], "feedback":[item for item in feedback if item]}
-            slide_limit = OVERVIEW_SLIDE_LIMIT if context.get("presentation_overview") is True else EPISODE_SLIDE_LIMIT
+            scroll_story = context.get("presentation_format")==SCROLL_STORY
             episode = {
                 "title": _clean(raw["title"], 245, "episode title"),
                 "audience": _clean(raw["audience"], 240, "audience"),
                 "slides": [
-                    _validate_slide(slide, context["catalog"], legacy=role == "delivery")
-                    for slide in _bounded_items(raw["slides"], 2, slide_limit, "slides")
+                    _validate_slide(slide, context["catalog"], legacy=role == "delivery", scroll_story=scroll_story)
+                    for slide in _bounded_items(raw["slides"], 2, _slide_limit(context), "slides")
                 ],
                 "social": {
                     "x": _clean(raw["social"]["x"], 270, "X caption"),
@@ -1436,6 +1530,10 @@ class Swarm:
                 ),
                 "next_source_ids": _refs(raw["next_source_ids"], context["catalog"]) if raw.get("next_source_ids") else [],
             }
+            if scroll_story:
+                if "visual" not in episode["slides"][0]:
+                    raise TextFormatError(VISUAL_FIELD,"opening story visual")
+                episode["presentation_format"] = SCROLL_STORY
             allowed_urls = {source["url"] for source in context["catalog"].values()}
             prose = [
                 episode["title"], episode["audience"], episode["next_question"], *episode["social"].values(),
@@ -1528,7 +1626,7 @@ class Swarm:
         for row in runs:
             view = {
                 key: row[key]
-                for key in ("id", "topic", "mode", "status", "research_count", "error", "api_calls")
+                for key in ("id", "topic", "mode", "status", "research_count", "error", "api_calls", "presentation_format")
             }
             view["result"] = json.loads(row["result"]) if row["result"] else None
             view["model_provider"] = providers[row["id"]]
@@ -1569,7 +1667,35 @@ def _source_link(source, *, include_summary=False):
     return {key: source[key] for key in fields}
 
 
-def _validate_slide(slide, sources, *, legacy=False):
+def _slide_limit(context):
+    if context.get("presentation_overview") is True:
+        return OVERVIEW_SLIDE_LIMIT
+    return STORY_SLIDE_LIMIT if context.get("presentation_format")==SCROLL_STORY else EPISODE_SLIDE_LIMIT
+
+
+def _validate_visual(raw):
+    from .triage import SECRET
+
+    try:
+        if (not isinstance(raw,dict) or raw.keys()!=STORY_VISUAL_SCHEMA["properties"].keys() or
+                raw["kind"] not in VISUAL_KINDS or raw["transition"] not in VISUAL_TRANSITIONS):
+            raise StepError("Invalid visual choice.")
+        visual = {"kind":raw["kind"],"transition":raw["transition"]}
+        for field,limit in VISUAL_TEXT_LIMITS.items():
+            value = _clean(raw[field],limit,"story visual",min_len=int(field=="hero" or raw["kind"]=="compare"))
+            if SECRET.search(value) or re.search(r"[<>\x00-\x1f\x7f]|(?:https?://|javascript:|data:|file:)",value,re.I):
+                raise StepError("Invalid story visual text.")
+            visual[field] = value
+        if visual["kind"]=="compare" and visual["left_label"].casefold()==visual["right_label"].casefold():
+            raise StepError("Visual comparisons need distinct case labels.")
+        return visual
+    except (StepError,TypeError):
+        raise TextFormatError(VISUAL_FIELD,"story visual") from None
+
+
+def _validate_slide(slide, sources, *, legacy=False, scroll_story=False):
+    if not isinstance(slide,dict):
+        raise StepError("Invalid slide in the model result.")
     refs = _refs(slide["source_ids"], sources)
     interaction = slide.get("interaction")
     if interaction is None and legacy:
@@ -1585,7 +1711,7 @@ def _validate_slide(slide, sources, *, legacy=False):
     ]
     if len({state["label"].casefold() for state in states}) != len(states):
         raise StepError("Slide interaction states must have distinct labels.")
-    return {
+    result = {
         "headline": _clean(slide["headline"], SLIDE_TEXT_LIMITS["headline"], "slide headline"),
         "explanation": _clean(slide["explanation"], SLIDE_TEXT_LIMITS["explanation"], "slide explanation"),
         "source_ids": refs,
@@ -1595,6 +1721,9 @@ def _validate_slide(slide, sources, *, legacy=False):
             "states": states,
         },
     }
+    if scroll_story and slide.get("visual") is not None:
+        result["visual"] = _validate_visual(slide["visual"])
+    return result
 
 
 DEMO_INTERACTIONS = {

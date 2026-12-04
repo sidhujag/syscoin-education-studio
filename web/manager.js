@@ -117,7 +117,7 @@
       if(!/^[a-f0-9]{32}$/.test(item.run_id))return null;
       return path==="/runs/"+item.run_id+(video?"/video.mp4":"/episode/")?path:null;
     }
-    const deck=/^\/episodes\/(one-proof|proof-in-motion|syscoin-stack)\/(?:index\.html)?$/.exec(item.preview_path||"");
+    const deck=/^\/episodes\/(one-proof|proof-in-motion|syscoin-stack|syscoin-story)\/(?:index\.html)?$/.exec(item.preview_path||"");
     if(!deck)return null;
     const prefix="/episodes/"+deck[1]+"/";
     if(video)return path.startsWith(prefix)&&/^[A-Za-z0-9_-]{1,64}\.mp4$/.test(path.slice(prefix.length))?path:null;
@@ -158,7 +158,7 @@
     function entry(item) {
       const box=make("article",null,"review-item"),title=make("h3",item.title||"Presentation preview");
       const actions=make("div",null,"review-actions");
-      const preview=link(reviewAsset(item),"Open preview");preview.className="review-primary";
+      const preview=link(reviewAsset(item),item.presentation_format==="scroll-story"?"Open scroll presentation":"Open preview");preview.className="review-primary";
       actions.append(preview);
       const video=reviewAsset(item,true);if(video)actions.append(link(video,"Watch MP4"));
       if(Number.isSafeInteger(item.attention_id)&&item.attention_id>0){

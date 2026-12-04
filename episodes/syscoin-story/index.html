@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Why might an Ethereum-compatible app choose Syscoin? Scroll inside a public transaction to inspect its data, finality and settlement."
+    />
+    <meta name="theme-color" content="#0d151a" />
+    <title>Why build on Syscoin?</title>
+    <link rel="stylesheet" href="./story.css" />
+    <script defer src="./world.js"></script>
+    <script defer src="./story.js"></script>
+    <script defer src="./sound.js"></script>
+  </head>
+  <body>
+    <div id="journey">
+      <main id="stage" aria-label="Why build on Syscoin? A scroll-led architectural presentation">
+        <canvas id="world" aria-hidden="true"></canvas>
+        <header>
+          <span class="brand">SYSCOIN <i></i> Architecture</span>
+          <div class="utilities">
+            <button id="sound-toggle" type="button" aria-pressed="false">Sound off</button
+            ><button id="sources" aria-haspopup="dialog" type="button">Sources</button
+            ><button id="expand" type="button" aria-label="Full screen" title="Full screen">
+              <svg viewBox="0 0 20 20"><path d="M2 7V2h5m6 0h5v5m0 6v5h-5m-6 0H2v-5" /></svg>
+            </button>
+          </div>
+        </header>
+        <div id="passages"></div>
+        <footer>
+          <button id="contents" type="button" title="Choose a chapter" aria-haspopup="dialog">
+            <span id="number">01 / 10</span><span id="place">The choice</span>
+          </button>
+          <div id="strip" aria-hidden="true"><i></i></div>
+          <div class="transport">
+            <button id="back" type="button" aria-label="Previous chapter">↑</button
+            ><button id="forward" type="button" aria-label="Next chapter">
+              <span id="advance-word">Scroll to open</span> ↓
+            </button>
+          </div>
+        </footer>
+      </main>
+    </div>
+    <dialog id="drawer" aria-labelledby="drawer-title">
+      <div class="drawer-head">
+        <small id="drawer-label"></small
+        ><button id="close" type="button" aria-label="Close dialog">×</button>
+      </div>
+      <div id="drawer-content"></div>
+    </dialog>
+    <div class="sr" id="notice" role="status" aria-live="polite"></div>
+    <noscript
+      >This visual story requires JavaScript.
+      <a href="https://docs.syscoin.org/docs/reference/zksys#trace-a-public-testnet-transaction"
+        >Read the documented transaction trace.</a
+      ></noscript
+    >
+  </body>
+</html>

@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import queue
 from pathlib import Path
 import re
 import shutil
@@ -25,6 +26,7 @@ _state_lock = threading.RLock()
 _cached = {}
 _cooldown_until = 0
 _cooldown_reason = ""
+_guard_verified = None
 _BUNDLED = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _DISABLED = (
@@ -178,7 +180,7 @@ def _config(cwd, control, budget, effort):
         'skills.include_instructions=false', 'features.skip_host_skill_discovery=true', 'project_doc_max_bytes=0',
         'include_environment_context=false', 'include_apps_instructions=false', 'allow_login_shell=false',
         'shell_environment_policy.inherit="none"', 'analytics.enabled=false', 'history.persistence="none"',
-        'log_dir=' + json.dumps(str(control)), 'sqlite_home=' + json.dumps(str(control)),
+        'log_dir=' + json.dumps(str(control)),
         'features.rollout_budget={enabled=true,enforce_limit=true,prefill_token_weight=0.0,'
         'sampling_token_weight=1.0,reminder_at_context_start=false,reminder_at_remaining_tokens=[],limit_tokens='
         + str(budget) + '}',
@@ -189,6 +191,53 @@ def _config(cwd, control, budget, effort):
     if effort:
         configs.append("model_reasoning_effort=" + json.dumps(effort))
     return [arg for flag in _DISABLED for arg in ("--disable", flag)] + [arg for key in configs for arg in ("-c", key)]
+
+
+def _guard_ready(binary):
+    # Re-check the fixed policy once for every CLI update. This private offline
+    # app-server uses an empty credential store and never starts a model thread.
+    global _guard_verified
+    try:
+        disk = os.stat(binary)
+        identity = (binary, disk.st_dev, disk.st_ino, disk.st_size, disk.st_mtime_ns)
+        if identity == _guard_verified:
+            return True
+        with tempfile.TemporaryDirectory(prefix="studio-codex-policy-") as temp:
+            root = Path(temp).resolve()
+            cwd, control = root / "working", root / "control"
+            cwd.mkdir(mode=0o700)
+            control.mkdir(mode=0o700)
+            blank = {"HOME": str(root), "CODEX_HOME": str(control), "TMPDIR": str(control), "PATH": "/usr/bin:/bin"}
+            args = [binary, "--strict-config", "--no-daemon", *_config(cwd, control, 256, None),
+                    "-c", 'chatgpt_base_url="http://127.0.0.1:1/"', "-c", 'openai_base_url="http://127.0.0.1:1/v1"',
+                    "-c", 'cli_auth_credentials_store="file"', "app-server", "--listen", "stdio://"]
+            with subprocess.Popen(args, cwd=cwd, env=blank, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+                messages = queue.Queue()
+                reader = threading.Thread(target=codex_quota._read_messages, args=(proc.stdout, messages), daemon=True)
+                reader.start()
+                try:
+                    end = time.monotonic() + 5
+                    codex_quota._send(proc.stdin, {"id": 1, "method": "initialize", "params": {
+                        "clientInfo": {"name": "studio_policy", "version": "1"}}})
+                    if codex_quota._result(messages, 1, end) is None:
+                        return False
+                    codex_quota._send(proc.stdin, {"method": "initialized"})
+                    codex_quota._send(proc.stdin, {"id": 2, "method": "hooks/list", "params": {"cwds": [str(cwd)]}})
+                    data = codex_quota._result(messages, 2, end) or {}
+                    groups = data.get("data", [])
+                    hooks = [hook for group in groups for hook in group.get("hooks", []) if hook.get("enabled")]
+                    if (len(hooks) != 1 or hooks[0].get("trustStatus") != "trusted"
+                            or hooks[0].get("source") != "sessionFlags" or hooks[0].get("command") != _DENY
+                            or any(group.get("errors") for group in groups)):
+                        return False
+                finally:
+                    _stop(proc)
+                    reader.join(0.5)
+        _guard_verified = identity
+        return True
+    except (OSError, ValueError, TypeError, queue.Empty, subprocess.SubprocessError):
+        return False
 
 
 def _read_result(output):
@@ -354,6 +403,10 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
         if reason:
             _backoff(reason, wait)
             raise StepError(reason, retryable=True, wait=max(1, int(wait)), unspent=True)
+        if not _guard_ready(binary):
+            msg = "Waiting for the Codex CLI to verify its restricted execution policy."
+            _backoff(msg, 60)
+            raise StepError(msg, retryable=True, wait=60, unspent=True)
         with tempfile.TemporaryDirectory(prefix="studio-codex-") as root:
             root = Path(root).resolve()
             cwd, control = root / "working", root / "control"

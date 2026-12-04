@@ -35,9 +35,12 @@ class CodexQuotaTests(unittest.TestCase):
         }}
         program = self.executable(f"""
 import json, os, sys
-assert sys.argv[1:4] == ['app-server', '--listen', 'stdio://']
+assert sys.argv[1:5] == ['--no-daemon', 'app-server', '--listen', 'stdio://']
 assert 'chatgpt_base_url="https://chatgpt.com/backend-api/"' in sys.argv
 assert 'openai_base_url="https://api.openai.com/v1"' in sys.argv
+assert all(not arg.startswith('sqlite_home=') for arg in sys.argv)
+assert sys.argv[-1].startswith('log_dir=')
+assert os.path.samefile(json.loads(sys.argv[-1].split('=', 1)[1]), os.getcwd())
 assert 'OPENAI_API_KEY' not in os.environ
 assert 'HTTPS_PROXY' not in os.environ and 'OPENAI_BASE_URL' not in os.environ
 init = json.loads(sys.stdin.readline())

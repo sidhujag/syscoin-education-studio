@@ -15,14 +15,13 @@ _TIMEOUT = 8.0
 _MAX_FRAME = 128 * 1024
 _MAX_MESSAGES = 64
 _ARGS = (
-    "app-server", "--listen", "stdio://",
+    "--no-daemon", "app-server", "--listen", "stdio://",
     "--disable", "hooks", "--disable", "plugins", "--disable", "apps",
     "--disable", "respect_system_proxy", "--disable", "system_proxy_fallback",
     "-c", "notify=[]", "-c", "mcp_servers={}",
     "-c", "analytics.enabled=false", "-c", 'model_provider="openai"',
     "-c", 'chatgpt_base_url="https://chatgpt.com/backend-api/"',
     "-c", 'openai_base_url="https://api.openai.com/v1"',
-    "-c", 'log_dir="."', "-c", 'sqlite_home="."',
 )
 _ENV_NAMES = frozenset({
     "PATH", "HOME", "CODEX_HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL",
@@ -49,8 +48,11 @@ def read_windows(binary, env: Mapping[str, str]) -> list[dict[str, int | float]]
 
 def _read_account(executable, environment, cwd):
     deadline = time.monotonic() + _TIMEOUT
+    # A separate SQLite home causes the signed-in macOS app-server to hang
+    # before initialization. Keep its state directory and isolate only logs.
+    log_dir = "log_dir=" + json.dumps(str(cwd))
     with subprocess.Popen(
-        [executable, *_ARGS], cwd=cwd, env=environment,
+        [executable, *_ARGS, "-c", log_dir], cwd=cwd, env=environment,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     ) as process:
         messages = queue.Queue()

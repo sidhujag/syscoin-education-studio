@@ -36,6 +36,7 @@ class CodexTests(unittest.TestCase):
             "STUDIO_X_TOKEN": "sample-social", "HOME": self.temp,
         }, clear=True))
         self.enterContext(patch.object(tempfile, "tempdir", self.temp))
+        self.guard = self.enterContext(patch.object(runner, "_guard_ready", return_value=True))
         self.auth = self.enterContext(patch.object(runner, "_auth", return_value=True))
         self.week = {"minutes": 10080, "used_percent": 10, "resets_at": int(time.time()) + 3600}
         self.quota = self.enterContext(patch.object(runner.codex_quota, "read_windows", return_value=[self.week]))
@@ -123,6 +124,13 @@ class CodexTests(unittest.TestCase):
             self.request()
         self.assertTrue(error.exception.unspent and error.exception.retryable)
         self.quota.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_unrecognized_cli_guard_stops_before_launch(self):
+        self.guard.return_value = False
+        with self.assertRaisesRegex(StepError, "restricted execution policy") as error:
+            self.request()
+        self.assertTrue(error.exception.unspent)
         self.launch.assert_not_called()
 
     def test_nonselected_transport_never_uses_api_fallback(self):

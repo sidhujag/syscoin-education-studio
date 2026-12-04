@@ -58,7 +58,7 @@ class DynamicSwarmTests(unittest.TestCase):
         seen=[];followup_notes=[]
         def provider(task,ctx):
             role=task["role"];seen.append(role);raw=self.swarm._local(task,ctx)
-            if role=="researcher" and ctx["delegation"]:
+            if role=="researcher" and ctx["delegation"] and ctx["payload"]["wave"] == 1:
                 index=ctx["payload"]["assignment"]
                 raw["followup"]={"question":"Which Syscoin certificate authenticates roster view "+str(index)+"?",
                                  "reason":"The current source leaves the roster dependency open.","source_id":"pq-plan","tool":"source_lookup"}
@@ -91,6 +91,35 @@ class DynamicSwarmTests(unittest.TestCase):
         self.swarm.create_run("How does the Syscoin wallet work?",5,"openai");state=self.drain()
         self.assertEqual(seen.count("researcher"),4);self.assertEqual(seen.count("replan"),1)
         self.assertEqual(state["runs"][0]["status"],"done")
+
+    def test_new_evidence_can_call_another_coordinator_without_reusing_old_proposals(self):
+        reviews = []
+        def provider(task, context):
+            raw = self.swarm._local(task, context)
+            if task["role"] == "researcher" and context["delegation"]:
+                wave = context["payload"]["wave"]
+                raw["followup"] = {"question": f"Which Syscoin witness validates the field in stage {wave}?",
+                                   "source_id": "pq-plan", "tool": "source_lookup",
+                                   "reason": "The newly collected evidence exposes a different verification step."}
+            if task["role"] == "replan":
+                self.assertEqual(len(context["proposals"]), 1)
+                self.assertEqual(set(range(1, len(reviews) + 2)),
+                                 {finding["wave"] for finding in context["campaign_findings"]})
+                self.assertTrue(all(finding["quote"] for finding in context["campaign_findings"]))
+                proposal = context["proposals"][0]
+                reviews.append(proposal["parent_id"])
+                raw = {"decision": "narrow", "reason": "Investigate this newly identified verification step.",
+                       "parent_ids": [proposal["parent_id"]]}
+            return raw, (5, 2)
+        self.swarm._openai = provider
+        self.swarm.create_run("Explain how Syscoin finality votes are checked", 11, "openai")
+        state = self.drain()
+        workers = [task for task in state["tasks"] if task["role"] == "researcher"]
+        self.assertEqual([9, 1, 1], [sum(task["wave"] == wave for task in workers) for wave in (1, 2, 3)])
+        third = next(task for task in workers if task["wave"] == 3)
+        self.assertEqual(reviews[-1], third["parent_id"])
+        self.assertEqual(2, len(reviews))
+        self.assertEqual("done", state["runs"][0]["status"])
 
     def test_ambiguous_replan_failure_resumes_synthesis_without_second_call(self):
         calls=[]

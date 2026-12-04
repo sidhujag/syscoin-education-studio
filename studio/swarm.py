@@ -257,6 +257,7 @@ INSTRUCTIONS = {
     "replan": (
         "You coordinate one optional research wave. Judge each proposed question against the campaign mission, "
         "its originating finding and caveat, and the available frozen sources. Drop unrelated proposals even if their source is eligible. Read the interjections. "
+        "Use campaign_findings to check what previous waves established and to recognize evidence that supports stopping. "
         "Select only distinct, consequential questions whose proposed source and tool can help. Use fanout "
         "for multiple selected parent_ids, narrow for one, stop for none. Explain the scope decision. "
         "The selected parent_ids must identify actual proposing assignments. Keep within remaining_slots. "
@@ -696,6 +697,9 @@ class Swarm:
                 ),
             )
             run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if owner_commission is not None:
+                from .personas import _wake_standby
+                _wake_standby(db, persona["id"], mode, now, reason="Woke for an owner commission.")
             self._enqueue(db, run, 0, "coordinator", "Define the research plan")
             self._event(db, run_id, None, f"Queued {count} source-backed research assignments.")
         return run_id
@@ -903,7 +907,8 @@ class Swarm:
             failed = sum(row["status"] == "failed" for row in workers)
             self._event(db, run_id, None, f"Research finished with {len(workers) - failed} successful assignments.")
             spare = run["research_count"] - len(workers)
-            if spare and not any(row["role"]=="replan" for row in rows):
+            previous_reviews = sum(row["role"] == "replan" for row in rows)
+            if spare and (not previous_reviews or (previous_reviews < 3 and _proposals(workers))):
                 self._enqueue(db,run,last["ordinal"]+1,"replan","Decide which research gaps merit follow-up")
                 self._event(db,run_id,None,f"Coordinator is reviewing research gaps for up to {spare} follow-up assignments.")
             else:
@@ -921,6 +926,7 @@ class Swarm:
             auxiliary=sum(json.loads(w["payload"]).get("tool","source_lookup")!="source_lookup" for w in workers)
             self._event(db,run_id,last["id"],f"Research decision: {replan['decision']}. {replan['reason']}")
             selected=[proposals[ident] for ident in replan["parent_ids"] if ident in proposals][:max(0,run["research_count"]-len(workers))]
+            wave = 1 + _latest_wave(workers)
             for number,proposal in enumerate(selected,1):
                 tool=proposal["tool"]
                 if tool!="source_lookup":
@@ -928,7 +934,7 @@ class Swarm:
                     else:auxiliary+=1
                 payload={"source_id":proposal["source_id"],"question":proposal["question"],"focus":"Follow-up investigation",
                          "source_status":catalog[proposal["source_id"]]["status"],"assignment":len(workers)+number,
-                         "tool":tool,"wave":2,"parent_id":proposal["parent_id"],"why":proposal["reason"],
+                         "tool":tool,"wave":wave,"parent_id":proposal["parent_id"],"why":proposal["reason"],
                          "approved_by":last["id"]}
                 self._enqueue(db,run,last["ordinal"]+number,"researcher",proposal["question"][:180],payload,
                               model_choice=choices.get(proposal["parent_id"]))
@@ -1031,7 +1037,10 @@ class Swarm:
                 if role=="researcher":
                     source=catalog[payload["source_id"]]
                     passages = _evidence_spans(source["excerpt"])
-                    delegate=payload.get("wave")==1 and _reserve_followups(run)>0
+                    worker_count = db.execute("SELECT count(*) FROM tasks WHERE run_id=? AND role='researcher'",
+                                              (run["id"],)).fetchone()[0]
+                    delegate = (_reserve_followups(run) > 0 and payload.get("wave", 1) <= 3
+                                and worker_count < run["research_count"])
                     delegation={"sources":{sid:{"title":s["title"],"status":s["status"]} for sid,s in catalog.items()},
                                 "tools":available} if delegate else None
                     return {**common,"delegation":delegation,"source":source,"tool_receipt":self._task_receipt(task,run,payload,source),
@@ -1040,6 +1049,7 @@ class Swarm:
                 peers=db.execute("SELECT * FROM tasks WHERE run_id=? AND role='researcher' ORDER BY ordinal",(run["id"],)).fetchall()
                 return {**common,"objective":plan.get("objective",""),"mission":plan.get("mission",{}),
                         "remaining_slots":max(0,run["research_count"]-len(peers)),"proposals":_proposals(peers),
+                        "campaign_findings":_replan_findings(peers, catalog),
                         "sources":{sid:_source_link(s,include_summary=True) for sid,s in catalog.items()}}
             rows = db.execute(
                 """SELECT role,status,result FROM tasks WHERE run_id=?
@@ -1741,11 +1751,33 @@ def _question_key(text):
     return " ".join(re.findall(r"[\w]+",str(text).casefold()))
 
 
+def _latest_wave(workers):
+    return max((json.loads(worker["payload"]).get("wave", 1) for worker in workers), default=1)
+
+
+def _replan_findings(workers, catalog):
+    groups = {}
+    for worker in workers:
+        if worker["status"] != "done" or not worker["result"]:
+            continue
+        report = json.loads(worker["result"])
+        source_id = report["source_ids"][0]
+        wave = json.loads(worker["payload"]).get("wave", 1)
+        group = groups.setdefault((wave, source_id), [])
+        group.append({"task_id":worker["id"], "wave":wave, "source_id":source_id,
+                      "url":catalog[source_id]["url"], "status":catalog[source_id]["status"],
+                      "finding":report["finding"][:360], "quote":report["evidence_quote"],
+                      "caveat":report.get("caveat", "")[:220]})
+    ordered = sorted(groups.items(), key=lambda pair: pair[0][0], reverse=True)
+    return [report for index in range(16) for _, group in ordered for report in group[index:index + 1]][:16]
+
+
 def _proposals(workers):
     seen={_question_key(json.loads(w["payload"])["question"]) for w in workers}
     proposals=[]
+    wave = _latest_wave(workers)
     for w in workers:
-        if w["status"]!="done" or not w["result"]:
+        if w["status"]!="done" or not w["result"] or json.loads(w["payload"]).get("wave", 1) != wave:
             continue
         report=json.loads(w["result"]);suggestion=report.get("followup")
         if not suggestion:

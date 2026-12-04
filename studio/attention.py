@@ -415,12 +415,21 @@ def list_items(path):
             ORDER BY unread DESC,updated_at DESC,id DESC LIMIT 120""")]
 
 
+def _item_detail(db, row):
+    from . import preview_review
+
+    result = _item_view(row, True)
+    if preview := preview_review.for_attention(db, row["id"]):
+        result["preview_review"] = preview
+    return result
+
+
 def get_item(path,ident):
     ident=triage._item_id(ident);mirror_triage(path)
     with triage._connection(path) as db:
         row=db.execute("SELECT * FROM owner_attention WHERE id=?",(ident,)).fetchone()
         if not row:raise ValueError("Owner inbox item not found.")
-        result=_item_view(row,True)
+        result=_item_detail(db,row)
         result["actions"]=[dict(r) for r in db.execute("SELECT action,note,created_at FROM owner_actions WHERE item_id=? ORDER BY id",(ident,))]
         return result
 
@@ -436,7 +445,7 @@ def peek(path, ident=None):
             rows = db.execute("SELECT * FROM owner_attention ORDER BY unread DESC,updated_at DESC,id DESC LIMIT 120")
             return [_item_view(row) for row in rows]
         row = db.execute("SELECT * FROM owner_attention WHERE id=?", (ident,)).fetchone()
-        return _item_view(row, True) if row else None
+        return _item_detail(db,row) if row else None
 
 
 def summary(path):

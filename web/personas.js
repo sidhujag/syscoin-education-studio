@@ -268,7 +268,8 @@
     formation(p);
     const switched=p.id!==renderedEditor;
     const next=p.enabled&&p.next_due?when(p.next_due):"";
-    $("schedule-state").textContent=p.enabled?"Checks every "+p.hours+" h"+(p.mode==="openai"&&!state.openai_available?" · Awaiting "+liveLabel()+" access":next?" · Next "+next:""):"Schedule paused";
+    $("schedule-state").textContent=p.lifecycle?.state==="standby"?"On standby"+(p.lifecycle.reason?" · "+p.lifecycle.reason:""):
+      p.enabled?"Checks every "+p.hours+" h"+(p.mode==="openai"&&!state.openai_available?" · Awaiting "+liveLabel()+" access":next?" · Next "+next:""):"Schedule paused by owner";
     $("name").textContent=p.name || p.id;$("beat-copy").textContent=p.beat || "";
     $("voice-copy").textContent=p.voice?"Voice · "+p.voice:"";
     $("interest-copy").textContent=p.interest?"Currently curious about · "+p.interest:"";$("interest-copy").hidden=!p.interest;

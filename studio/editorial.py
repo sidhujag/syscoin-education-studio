@@ -15,6 +15,9 @@ from .swarm import MAX_EVIDENCE_QUOTE, MIN_EVIDENCE_QUOTE, STRING, StepError, ob
 DECISIONS = ("release", "revise", "salvage", "discard")
 EDITORS = ("protocol", "teaching", "coordinator")
 LEASE_SECONDS = 150
+LATEST_REVIEW = """SELECT CASE WHEN review.status='complete' THEN review.decision END
+                   FROM editorial_rounds review WHERE review.run_id=r.id
+                   ORDER BY review.created_at DESC,review.rowid DESC LIMIT 1"""
 DDL = """
 CREATE TABLE IF NOT EXISTS editorial_rounds(
  run_id TEXT NOT NULL,version TEXT NOT NULL,mode TEXT NOT NULL,origin TEXT NOT NULL,

@@ -32,16 +32,20 @@ def launch_followup(swarm, now=None):
             return
         if db.execute("SELECT 1 FROM runs WHERE status IN ('running','queued') AND (mode='demo' OR model_provider=?) LIMIT 1", (swarm.model_provider,)).fetchone():
             return
-        done = db.execute("SELECT id,result FROM runs WHERE mode=? AND status='done' ORDER BY updated_at DESC LIMIT 12", (mode,)).fetchall()
-        from .editorial import _held_ids
+        from .editorial import LATEST_REVIEW, _held_ids
+        has_board = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='editorial_rounds'").fetchone()
+        approved = f"AND ({LATEST_REVIEW})='release'" if has_board else ""
+        done = db.execute(f"""SELECT r.id,r.result FROM runs r WHERE r.mode=? AND r.status='done'
+                             {approved} ORDER BY r.updated_at DESC LIMIT 12""", (mode,)).fetchall()
         held=set(_held_ids(swarm.db_path,db))
         done=[r for r in done if r["id"] not in held]
-        if not done:
-            return
         seen = {row["topic"].strip().casefold() for row in db.execute("SELECT topic FROM runs WHERE mode=?", (mode,))}
         # An explicit reader question has priority over the editor's proposed next episode.
         questions = [row["body"].strip() for row in db.execute(
-            "SELECT body FROM learning_notes WHERE kind='operator' AND body LIKE '%?' ORDER BY id DESC LIMIT 24")]
+            """SELECT n.body FROM learning_notes n LEFT JOIN runs r ON r.id=n.run_id
+               WHERE n.kind='operator' AND n.body LIKE '%?' AND (n.run_id IS NULL OR r.mode=?)
+               AND COALESCE(n.run_id,'') NOT IN (SELECT value FROM json_each(?))
+               ORDER BY n.id DESC LIMIT 24""", (mode, json.dumps(sorted(held))))]
         questions.extend(json.loads(row["result"]).get("next_question", "") for row in done)
         topic = next((q.strip() for q in questions if isinstance(q, str) and 8 <= len(q.strip()) <= 240
                       and q.strip().casefold() not in seen), None)

@@ -210,7 +210,8 @@ def _held_decisions(db, location, held):
 
 def _hidden_memory_ids(path, db, location, held=None):
     held = _held_runs(path, db) if held is None else held
-    if not held:
+    unapproved = _unapproved_episodes(db, location)
+    if not held and not unapproved:
         return set()
     decisions = _held_decisions(db, location, held)
     rows = db.execute(
@@ -223,6 +224,8 @@ def _hidden_memory_ids(path, db, location, held=None):
         provenance = _json(row["provenance"], {})
         run_id = provenance.get("run_id")
         from_campaign = run_id in held or row["context_id"] in held or row["origin"].removeprefix("run:") in held
+        if row["origin"].startswith("run:") and row["origin"][4:] in unapproved:
+            from_campaign = True
         from_decision = row["origin"].removeprefix("reflection:") in decisions
         if from_campaign or from_decision:
             blocked.add(row["id"])
@@ -323,6 +326,16 @@ def _table(db, name):
     return {row["name"] for row in db.execute(f"PRAGMA table_info({name})")}
 
 
+def _unapproved_episodes(db, location):
+    if not _table(db, "editorial_rounds"):
+        return set()
+    from .editorial import LATEST_REVIEW
+    return {row["id"] for row in db.execute(
+        f"""SELECT r.id FROM runs r WHERE r.mode=? AND json_extract(r.persona,'$.id')=?
+            AND COALESCE(({LATEST_REVIEW}),'')!='release'""", (location[1], location[0]),
+    )}
+
+
 def sync(path, persona_id, mode):
     """Import trusted existing desk rows under their recorded persona and mode."""
     location = _bound(persona_id, mode, "private")
@@ -379,6 +392,7 @@ def sync(path, persona_id, mode):
                                 "interpretation": "Recorded desk decision or field note."},
                 ))
         if "persona" in _table(db, "runs"):
+            unapproved = _unapproved_episodes(db, location)
             runs = db.execute(
                 """SELECT r.id,r.topic,r.result,r.updated_at FROM runs r WHERE r.status='done'
                    AND r.mode=? AND json_extract(r.persona,'$.id')=?
@@ -386,7 +400,7 @@ def sync(path, persona_id, mode):
                    AND NOT EXISTS (SELECT 1 FROM desk_memories m WHERE m.persona_id=?
                      AND m.mode=? AND m.scope=? AND m.origin='run:'||r.id)
                    ORDER BY r.updated_at LIMIT 160""",
-                (mode, persona_id, withheld, *location),
+                (mode, persona_id, _hidden_parameter(held | unapproved), *location),
             ).fetchall()
             for run in runs:
                 result = _json(run["result"], {})

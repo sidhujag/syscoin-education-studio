@@ -6,6 +6,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import time
 
 LABEL = "io.sidhujag.syscoin-education-studio"
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +71,16 @@ def main():
           "StandardOutPath":str(service_data/"service.log"),"StandardErrorPath":str(service_data/"service-errors.log")}
     file.write_bytes(plistlib.dumps(spec))
     subprocess.run(["launchctl","bootout",uid+"/"+LABEL],capture_output=True)
-    subprocess.run(["launchctl","bootstrap",uid,str(file)],check=True)
+    for attempt in range(3):
+        result = subprocess.run(["launchctl", "bootstrap", uid, str(file)], capture_output=True, text=True)
+        if result.returncode == 0:
+            break
+        if result.returncode != 5 or attempt == 2:
+            if result.stderr:
+                print(result.stderr.rstrip(), file=sys.stderr)
+            result.check_returncode()
+        # launchd can briefly retain the former job's registration after bootout.
+        time.sleep(0.4 * (attempt + 1))
     print(f"Installed {LABEL} on http://127.0.0.1:{args.port}/")
 
 

@@ -166,20 +166,28 @@ def planning_context(db_path, mode, topic):
     init(db_path)
     state = learning_state(db_path)
     words = _words(topic)
-    ranked = sorted(state["notes"], key=lambda n: -len(words & _words(n["topic"] + " " + n["body"])))
+    from .editorial import _held_ids, reusable
     with closing(connect(db_path)) as db:
+        held = set(_held_ids(db_path, db))
+        modes = dict(db.execute("SELECT id,mode FROM runs"))
+        notes = [note for note in state["notes"]
+                 if not note["run_id"] or (note["run_id"] not in held and modes.get(note["run_id"]) == mode)]
         reviews = db.execute("""SELECT r.id,r.topic,t.result FROM tasks t JOIN runs r ON t.run_id=r.id
             WHERE t.role='critic' AND t.status='done' AND r.mode=? AND r.status='done'
             ORDER BY t.updated_at DESC LIMIT 16""", (mode,)).fetchall()
-    from .editorial import _held_ids
-    with closing(connect(db_path)) as db:
-        held=set(_held_ids(db_path,db))
+        board = []
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='editorial_rounds'").fetchone():
+            board = db.execute("""SELECT r.id,r.topic,e.decision,e.reason FROM runs r
+                JOIN editorial_rounds e ON e.run_id=r.id WHERE r.mode=? AND e.status='complete'
+                ORDER BY e.created_at DESC LIMIT 32""", (mode,)).fetchall()
+    ranked = sorted(notes, key=lambda n: -len(words & _words(n["topic"] + " " + n["body"])))
     reviews=[r for r in reviews if r["id"] not in held]
     relevant = sorted(reviews, key=lambda row: -len(words & _words(row["topic"])))[:4]
-    from .editorial import reusable
     fragments = reusable(db_path, mode, topic)
     return {"reusable_fragments": fragments[:4], "tools": manifest(), "feedback": [{"topic": n["topic"], "note": n["body"][:600], "kind": n["kind"]} for n in ranked[:6]],
             "past_reviews": [{"topic": row["topic"], "feedback": json.loads(row["result"]).get("feedback", [])[:2]} for row in relevant],
+            "editorial_outcomes": [{"topic": row["topic"], "decision": row["decision"], "reason": (row["reason"] or "")[:550]}
+                for row in sorted((r for r in board if r["id"] not in held), key=lambda r: -len(words & _words(r["topic"])))[:4]],
             "scouted_tools": [card["repo"] for row in state["discoveries"][:3] for card in row["results"][:2]]}
 
 

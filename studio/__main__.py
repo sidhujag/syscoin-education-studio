@@ -68,6 +68,9 @@ class Studio:
     def _render(self, port):
         while not self.stop.is_set():
             try:
+                from .preview_review import process_pending
+                if process_pending(self.swarm):
+                    continue
                 if media.process_one(self, port):
                     continue
             except Exception:
@@ -295,6 +298,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(ROOT / "web", "reader.html")
         if path.startswith("/episodes/one-hash/"):
             return self.file(ROOT / "episodes/one-hash", path.removeprefix("/episodes/one-hash/") or "index.html")
+        if path.startswith("/episodes/one-proof/"):
+            asset = path.removeprefix("/episodes/one-proof/") or "index.html"
+            if asset in {"index.html", "film.css", "film.js", "plate.js", "first-cut.mp4"}:
+                return self.file(ROOT / "episodes/one-proof", asset)
         if path == "/personas/":
             return self.file(ROOT / "web", "personas.html")
         if path == "/learning/":

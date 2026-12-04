@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from studio import memory, triage
+from studio import editorial, memory, triage
 
 
 class MemoryTest(unittest.TestCase):
@@ -52,6 +52,25 @@ class MemoryTest(unittest.TestCase):
             row for row in memory.archive(self.path, persona, mode)
             if row["kind"] == kind
         ]
+
+    def test_draft_memory_requires_an_approved_editorial_decision(self):
+        run_id = "1" * 32
+        packet = json.dumps({"title":"Syscoin AuxPoW draft", "next_question":"Which check happens next?"})
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO runs VALUES(?,?,?,'done',?,?,1000,NULL)",
+                       (run_id, "Syscoin merge mining", "openai", packet, json.dumps({"id":"core"})))
+        # Upgraded studios may have imported a draft before tracking board outcomes.
+        self.assertEqual(1, memory.sync(self.path, "core", "openai"))
+        editorial.init(self.path)
+        self.assertEqual([], memory.archive(self.path, "core", "openai"))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""INSERT INTO editorial_rounds(run_id,version,mode,origin,draft,run_updated,created_at,status,decision)
+                          VALUES(?,?,'openai','delivery',?,1000,1000,'complete','discard')""",
+                       (run_id, editorial.version_of(json.loads(packet)), packet))
+        self.assertEqual([], memory.recall(self.path, "core", "openai", "Syscoin merge mining"))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE editorial_rounds SET decision='release' WHERE run_id=?", (run_id,))
+        self.assertEqual(1, len(memory.archive(self.path, "core", "openai")))
 
     def test_persona_mode_and_scope_isolation_including_legacy_notes(self):
         self.note("core", "demo", "demo-only book entry")

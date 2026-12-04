@@ -339,7 +339,7 @@ def _expire_replies(db, now):
 
 
 def state(path, *, catalog=None, include_provider=True):
-    from . import manager_admin
+    from . import manager_admin, preview_review
 
     now = time.time()
     open_attention = _inbox_snapshot(path)["open"]
@@ -354,7 +354,7 @@ def state(path, *, catalog=None, include_provider=True):
         desks = _desk_rows(db)
     return {"standup":standup, "conversation":conversation, "commissions":commissions, "desks":desks,
             "max_assignments":MAX_ASSIGNMENTS, "provider":model_status() if include_provider else None,
-            "integrations":_integrations(path),
+            "integrations":_integrations(path), "preview_reviews":preview_review.history(path),
             "admin":{"capabilities":manager_admin.capabilities(), "history":manager_admin.history(path),
                      "sources":[{"id":item["id"],"title":_safe(item["title"],220)}
                                 for item in list((catalog or {}).values())[:128]]}}
@@ -547,11 +547,14 @@ def run_details(path, ident):
 
 
 def desk_details(path, ident):
+    from .personas import _lifecycle
     with closing(connect(path)) as db:
-        row = db.execute("SELECT id,name,mode,enabled,hours,next_due FROM personas WHERE id=?", (ident,)).fetchone()
+        row = db.execute("""SELECT id,name,mode,enabled,hours,next_due,standby_since,lifecycle_reason,lifecycle_at
+                            FROM personas WHERE id=?""", (ident,)).fetchone()
         if not row:
             return None
         desk = {**dict(row), "name":_safe(row["name"],100), "enabled":bool(row["enabled"]), "next_due":_stamp(row["next_due"])}
+        desk["lifecycle"] = _lifecycle(row)
         hidden = json.dumps(editorial._held_ids(path, db))
         desk["activity"] = [{**dict(x), "reason":_safe(x["reason"],240), "team_reason":_safe(x["team_reason"],220),
                             "created_at":_stamp(x["created_at"])} for x in db.execute(
@@ -604,9 +607,13 @@ def _desk_match(text, desks):
 
 
 def _desk_text(desk):
-    timing = f"checks every {desk['hours']} hours" if desk["enabled"] else "has its schedule paused"
+    status = desk["lifecycle"]["state"]
+    timing = {"active":f"checks every {desk['hours']} hours", "standby":"is on standby",
+              "owner_paused":"has its schedule paused"}[status]
     text = f"{desk['name']} {timing} in {desk['mode']}."
-    if desk["enabled"] and desk["next_due"]:
+    if desk["lifecycle"]["reason"]:
+        text += " " + _safe(desk["lifecycle"]["reason"], 240)
+    if status == "active" and desk["next_due"]:
         text += f" Next scheduled check: {desk['next_due']}."
     if desk["activity"]:
         item = desk["activity"][0]
@@ -812,7 +819,7 @@ def _steer_target(text, details):
     return recent[0]["run_id"], note
 
 
-def _complete_turn(path, request_id, token, *, text, source="local", links=(), usage=(0,0), assignments=(), steer=None, admin_receipts=()):
+def _complete_turn(path, request_id, token, *, text, source="local", links=(), usage=(0,0), assignments=(), steer=None, admin_receipts=(), review=None):
     now = time.time()
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -831,6 +838,12 @@ def _complete_turn(path, request_id, token, *, text, source="local", links=(), u
                 commission_id = commissions[0]["id"]
                 briefs = "\n".join(f"{c['desk_name']}: {c['topic']} ({c['research_count']} research assignments)." for c in commissions)
                 text = "Queued the following work. Campaign links appear after launch.\n" + briefs
+                if review is not None:
+                    from . import preview_review
+                    preview_review.register_commission(db, commission_id, review.get("reference"))
+                    text = ("An animated Syscoin explainer is a good fit for one concrete verification question. "
+                            "I’ll bring you the draft, caption, and video for review before anything goes to @realSidhuJag. "
+                            + ("I saved the X link as a creative reference. " if review.get("reference") else "") + "\n" + text)
                 links = [{"kind":"desk","id":c["desk_id"],"label":c["desk_name"]} for c in commissions]
             if steer:
                 interjections.record(db,path,*steer,now)
@@ -1187,6 +1200,31 @@ def _plan_admin(swarm, command, details):
     return [],"local",usage
 
 
+def _creative_brief(text, details):
+    if not re.match(r"^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+                    r"(?:make|draft|create|prepare|produce|adapt|mimic[k]?|build|design)\b", text, re.I):
+        return None
+    if not re.search(r"\b(?:slide\s*show|slide\s*deck|presentation|animated\s+video)\b", text, re.I):
+        return None
+    if not re.search(r"\b(?:syscoin|zksys|auxpow|chainlocks?)\b", text, re.I):
+        return None
+    if not re.search(r"\b(?:(?:review|approve|see)\s+(?:it|the draft)\s+first|"
+                     r"before\s+(?:you\s+)?(?:post|publish)|draft\s+for\s+(?:my\s+)?review)\b", text, re.I):
+        return None
+    deck = next((desk for desk in details["desks"]
+                 if desk["id"] == "core-watch" and desk["enabled"] and desk["mode"] == "openai"), None)
+    deck = deck or next((desk for desk in details["desks"] if desk["enabled"] and desk["mode"] == "openai"), None)
+    if not deck:
+        raise ValueError("Enable a live desk before commissioning the presentation.")
+    reference = re.search(r"https://(?:www\.)?x\.com/[A-Za-z0-9_]{1,15}/status/[0-9]{8,22}", text, re.I)
+    topic = re.split(r"\s+(?:and\s+use|before\s+(?:you\s+)?(?:post|publish))\b|\n", text, maxsplit=1, flags=re.I)[0]
+    topic = re.sub(r"https?://\S+", "", topic).strip(" .?!()")
+    if re.search(r"\b(?:the last|the previous|that)\s+(?:slide\s*show|presentation)\b", topic, re.I):
+        topic = "An animated explainer showing how to distinguish a Syscoin merge-mining proof from Bitcoin active-chain inclusion"
+    return ({"desk_id":deck["id"], "topic":f"Draft for owner review: {topic[:210]}.", "count":4, "mode":"openai"},
+            {"reference": reference[0] if reference else None})
+
+
 def respond(swarm, text, request_id):
     """Record one owner turn and safely answer or commit its explicit local directive."""
     text, request_id = _text(text, MAX_MESSAGE, "a message"), _id(request_id)
@@ -1206,6 +1244,18 @@ def respond(swarm, text, request_id):
     details = state(path,catalog=swarm.research_sources(),include_provider=False)
     if STANDUP.fullmatch(text):
         return complete(text=details["standup"]["text"])
+    if re.search(r"\b(?:what|where|show|status|ready|review)\b", text, re.I) and re.search(
+            r"\b(?:needs? (?:my )?review|review queue|slideshow|presentation|creative draft)\b", text, re.I):
+        if re.match(r"^(?:what|where|show|is|status|which)\b", text, re.I):
+            pending = next((item for item in details["preview_reviews"] if item["inbox_status"] in ("open","acknowledged","pending")), None)
+            if pending:
+                return complete(text=f"Your draft “{pending['title'].removeprefix('Review ')}” is ready in the review card above. "
+                                     f"The proposed destination is {pending['profile']}. Open the preview and check the caption before deciding.")
+    try:
+        if creative := _creative_brief(text, details):
+            return complete(text="", assignments=[creative[0]], review=creative[1])
+    except ValueError as error:
+        return complete(text=str(error))
     command = _admin_command(text)
     if _inbox_scope(command,details):
         if INBOX_CHANGE.search(command):

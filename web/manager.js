@@ -21,7 +21,7 @@
     admin: {form:"admin-form", fields:["admin-action","admin-inputs"], submit:"submit-admin", cancel:"cancel-admin", status:"admin-status", normal:"Run action", retry:"Retry action"},
   };
   const attempts = new Map();
-  let lastCapabilities="", lastAdminHistory="";
+  let lastCapabilities="", lastAdminHistory="", lastReviews="";
   let token="", epoch=0, timer=0, state=null, signed=false, pairing=null, pairingBusy=false;
   let syncing=false, turn=null, lastDesks="", lastStandup="", lastReceipts="", scrollToLatest=true;
   const previews=new Map(), chatNodes=new Map();
@@ -42,6 +42,7 @@
     for (const controller of requests) controller.abort();
     requests.clear();lastDesks="";lastStandup="";lastReceipts="";lastCapabilities="";lastAdminHistory="";scrollToLatest=true;
     el("workspace").hidden=true;el("owner-nav").hidden=true;el("gate").hidden=false;
+    el("review-alert").hidden=true;el("review-list").replaceChildren();lastReviews="";
     for (const id of ["thread","standup-report","standup-window","receipts","desk","admin-inputs","admin-action","admin-description","admin-history","pair-command"]) el(id).replaceChildren();
     for (const id of ["chat-status","announcement","commission-status","standup-status","admin-status"])message(id);
     el("chat-form").reset();el("commission-form").reset();el("tools").open=false;el("tool-view").selectedIndex=0;
@@ -79,6 +80,49 @@
   }
   function link(url,label) {
     const a=make("a",label);a.href=url;a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";return a;
+  }
+  function reviewAsset(item,video=false) {
+    const path=video?item.video_path:item.preview_path;
+    if(typeof path!=="string")return null;
+    if(item.run_id){
+      if(!/^[a-f0-9]{32}$/.test(item.run_id))return null;
+      return path==="/runs/"+item.run_id+(video?"/video.mp4":"/episode/")?path:null;
+    }
+    if(video)return /^\/episodes\/one-proof\/[A-Za-z0-9_-]{1,64}\.mp4$/.test(path)?path:null;
+    return path==="/episodes/one-proof/"||path==="/episodes/one-proof/index.html"?path:null;
+  }
+  function drawReviews(data) {
+    const open=rows(data.preview_reviews).filter(item=>item&&["pending","open","acknowledged"].includes(item.inbox_status)&&reviewAsset(item));
+    const signature=JSON.stringify(open);
+    if(signature===lastReviews)return;
+    const alert=el("review-alert"),host=el("review-list"), known=new Set();
+    for(const details of host.querySelectorAll("details[open]"))known.add(details.dataset.id);
+    const newReview=open.length&&alert.hidden;
+    lastReviews=signature;alert.hidden=!open.length;host.replaceChildren();
+    if(!open.length)return;
+    function entry(item) {
+      const box=make("article",null,"review-item"),title=make("h3",item.title||"Presentation preview");
+      const actions=make("div",null,"review-actions");
+      const preview=link(reviewAsset(item),"Open preview");preview.className="review-primary";
+      actions.append(preview);
+      const video=reviewAsset(item,true);if(video)actions.append(link(video,"Watch MP4"));
+      box.append(title,actions);
+      if(item.caption){
+        const detail=make("details"),id="caption-"+item.request_id;
+        detail.dataset.id=id;detail.open=known.has(id);
+        detail.append(make("summary",item.profile?"Draft caption for "+item.profile:"Draft caption"),make("p",item.caption,"body"));
+        box.append(detail);
+      }
+      return box;
+    }
+    host.append(entry(open[0]));
+    if(open.length>1){
+      const more=make("details",null,"review-more");more.dataset.id="more";more.open=known.has("more");
+      more.append(make("summary",String(open.length-1)+" more preview"+(open.length===2?"":"s")));
+      for(const item of open.slice(1))more.append(entry(item));
+      host.append(more);
+    }
+    if(newReview)message("announcement","A presentation is ready for your review.");
   }
   function deskLink(id,label,desks) {
     const desk=desks.find(d=>d.id===id);
@@ -421,7 +465,7 @@
     for(const r of rows(data.conversation))if(r.role==="manager"&&r.status==="done"){
       previews.delete(r.request_id);if(turn?.id===r.request_id)finishTurn();
     }
-    drawDesks(data);drawChat();drawReceipts(data);drawAdmin(data);selectView();
+    drawDesks(data);drawChat();drawReviews(data);drawReceipts(data);drawAdmin(data);selectView();
   }
   function finishTurn(){
     turn=null;storePending(null);message("announcement","Manager replied.");message("chat-status");

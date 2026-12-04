@@ -18,6 +18,10 @@ function link(text,url){
     const a=make("a",text);a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";return a;
   } catch {return make("span",text);}
 }
+function previewLink(text,path){
+  if(typeof path!=="string"||!/^\/(?:episodes\/one-proof\/(?:[A-Za-z0-9_-]{1,64}\.mp4)?|runs\/[0-9a-f]{32}\/(?:episode\/|video\.mp4))$/.test(path))return null;
+  const a=make("a",text);a.href=path;a.target="_blank";a.rel="noopener noreferrer";return a;
+}
 async function api(path,data){
   const r=await fetch("/api/private"+path,{method:data===undefined?"GET":"POST",redirect:"error",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},...(data===undefined?{}:{body:JSON.stringify(data)})});
   const result=await r.json();if(!r.ok)throw Error(result.error||"Private inbox unavailable.");return result;
@@ -78,6 +82,15 @@ async function inspect(key){
   const quote=make("blockquote",item.body);section(host,"What prompted this",quote);
   if(attribution)host.append(make("small",attribution));
   section(host,"Why it reached you",item.reason);
+  if(item.preview_review){
+    const review=item.preview_review,box=make("div");
+    box.append(make("p","Intended X profile · "+review.profile));
+    for(const link of [previewLink("Open presentation preview",review.preview_path),previewLink("Watch MP4",review.video_path)]){
+      if(link){const row=make("p");row.append(link);box.append(row);}
+    }
+    if(review.caption){box.append(make("p","Caption for review"),make("blockquote",review.caption));}
+    section(host,"Prepared preview",box);
+  }
   if(item.refs?.length){
     const discussions=make("ul");
     for(const url of item.refs){const row=make("li");row.append(link(url,url));discussions.append(row);}

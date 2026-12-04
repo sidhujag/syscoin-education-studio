@@ -65,6 +65,7 @@ class PlanFormatTest(unittest.TestCase):
         def request(role, model, context, schema, instructions, **settings):
             prompts.append(instructions)
             self.assertNotIn("plan_format_field", context["payload"])
+            self.assertNotIn("text_format_field", context["payload"])
             plan = self.swarm._local({"role":role}, context)
             if len(prompts) == 1:
                 plan["lenses"][0]["question"] = "  \n  "
@@ -80,6 +81,11 @@ class PlanFormatTest(unittest.TestCase):
         before = next(run for run in self.swarm.snapshot(run_id)["runs"] if run["id"] == run_id)
         self.assertEqual((before["model_calls"], before["input_tokens"], before["output_tokens"]), (1, *initial_usage))
 
+        # Simulate a coordinator retry already queued by the preceding version.
+        with self.swarm._connection(write=True) as db:
+            db.execute("""UPDATE tasks SET payload=json_remove(json_set(payload,'$.plan_format_field',
+                       json_extract(payload,'$.text_format_field')),'$.text_format_field')
+                       WHERE run_id=? AND role='coordinator'""", (run_id,))
         self.swarm = Swarm(self.path, ROOT / "sources")
         self.make_ready(run_id)
         with patch.object(self.swarm, "_request", side_effect=request):

@@ -34,6 +34,8 @@ MAX_REVIEW_CHARS = 24_000
 MAX_SOURCES = 12
 MAX_EXTRA_SOURCES = 2
 MAX_MODEL_REASON = 180
+MAX_RESEARCH_FINDING = 1_600
+MAX_RESEARCH_CAVEAT = 600
 PLAN_TEXT_FIELDS = {
     "mission.reason": ("mission reason", 500),
     "objective": ("objective", 450),
@@ -41,6 +43,12 @@ PLAN_TEXT_FIELDS = {
     "lenses[].question": ("research question", 1_200),
     "lenses[].model_reason": ("model choice rationale", MAX_MODEL_REASON),
 }
+TEXT_FORMAT_FIELDS = {
+    "coordinator": PLAN_TEXT_FIELDS,
+    "researcher": {"finding": ("finding", MAX_RESEARCH_FINDING), "caveat": ("caveat", MAX_RESEARCH_CAVEAT)},
+}
+OPTIONAL_TEXT_FIELDS = {("researcher", "caveat")}
+SLIDE_TEXT_LIMITS = {"headline": 200, "explanation": 1250, "prompt": 180, "label": 48, "detail": 380}
 MODEL_TIERS = ("worker", "analyst", "lead")
 CODEX_RESEARCH_EFFORT = {"worker":"low", "analyst":"medium", "lead":"high"}
 ROLE_MODELS = {
@@ -237,6 +245,11 @@ PLAN_TEXT_GUIDE = (
     + ", ".join(f"{field} {limit}" for field, (_, limit) in PLAN_TEXT_FIELDS.items())
     + ". Keep each research question focused on one checkable question and move the wider context to the objective."
 )
+SLIDE_TEXT_GUIDE = (
+    " The maximum character counts for slide text are "
+    + ", ".join(f"{field} {limit}" for field, limit in SLIDE_TEXT_LIMITS.items())
+    + ". Use nonblank text and distinct interaction state labels."
+)
 
 
 INSTRUCTIONS = {
@@ -263,10 +276,12 @@ INSTRUCTIONS = {
     "researcher": (
         "Answer the assigned question using the numbered passages in evidence_spans from the assigned source. "
         "Identify one useful finding and any qualification. Set evidence_id to the ID of the passage that directly supports the finding. "
+        f"Return a nonblank finding of at most {MAX_RESEARCH_FINDING} characters and a caveat of at most {MAX_RESEARCH_CAVEAT} characters. "
+        "Use an empty caveat only when no qualification applies. "
         "Flag needs_private_review only for a potentially sensitive Syscoin code or advisory observation that should be privately triaged. "
         "Keep the finding documentary and omit credentials and operational reproduction steps. Attribute only the assigned source. "
-        "If the passages do not answer the full "
-        "question, explain the boundary in caveat. Use tool receipts only as follow-up "
+        "If the source does not resolve the question, state only what the selected passage establishes and explain the gap in caveat. "
+        "Use tool receipts only as follow-up "
         "leads. Do not promote auxiliary observations to product claims. If a gap uncovered by your evidence merits "
         "delegation, propose one distinct next question, reason, frozen catalog source_id and eligible tool from delegation. "
         "Recommend model_tier for the follow-up for the coordinator to review. "
@@ -285,6 +300,7 @@ INSTRUCTIONS = {
         "links or unsupported claims. Keep X under 270 characters. Include caveats as needed. "
         "Propose one specific falsifiable next_question distinct from the current topic, "
         "with optional next_source_ids from the supplied findings."
+        + SLIDE_TEXT_GUIDE
     ),
     "critic": (
         "Check the episode against the supplied findings. Revise if it misstates a "
@@ -303,6 +319,7 @@ INSTRUCTIONS = {
         "the X caption under 270 characters. "
         "Do not add unsupported claims, investment calls, or arbitrary links. Preserve or "
         "improve the falsifiable next_question and its source IDs."
+        + SLIDE_TEXT_GUIDE
     ),
 }
 
@@ -321,9 +338,8 @@ class StepError(Exception):
         self.usage = usage
 
 
-class PlanFormatError(StepError):
-    def __init__(self, field):
-        label, _ = PLAN_TEXT_FIELDS[field]
+class TextFormatError(StepError):
+    def __init__(self, field, label):
         super().__init__(f"Invalid {label} in the model result.")
         self.field = field
 
@@ -339,12 +355,13 @@ def _clean(value, max_len, label, *, min_len=1):
     return value.strip()
 
 
-def _plan_text(value, field):
-    label, limit = PLAN_TEXT_FIELDS[field]
+def _task_text(value, role, field):
+    label, limit = TEXT_FORMAT_FIELDS[role][field]
+    min_len = 0 if (role, field) in OPTIONAL_TEXT_FIELDS else 1
     try:
-        return _clean(value, limit, label)
+        return _clean(value, limit, label, min_len=min_len)
     except StepError:
-        raise PlanFormatError(field) from None
+        raise TextFormatError(field, label) from None
 
 
 def _default_model_choice(role):
@@ -359,7 +376,7 @@ def _research_model_choice(item, *, plan=False):
     if tier not in MODEL_TIERS:
         raise StepError("Invalid research model tier in the model result.")
     reason = item.get("model_reason")
-    reason = _plan_text(reason, "lenses[].model_reason") if plan else _clean(reason, MAX_MODEL_REASON, "model choice rationale")
+    reason = _task_text(reason, "coordinator", "lenses[].model_reason") if plan else _clean(reason, MAX_MODEL_REASON, "model choice rationale")
     return {"model_tier":tier, "model_reason":reason}
 
 
@@ -793,8 +810,8 @@ class Swarm:
             if error and error.unspent:
                 db.execute("UPDATE runs SET api_calls=MAX(0,api_calls-1) WHERE id=?",(task["run_id"],))
                 db.execute("UPDATE tasks SET attempts=MAX(0,attempts-1) WHERE id=?",(task["id"],))
-            plan_retry = isinstance(error, PlanFormatError) and task["mode"] == "openai"
-            retry = error is not None and (error.retryable or plan_retry) and (
+            text_retry = isinstance(error, TextFormatError) and task["mode"] == "openai"
+            retry = error is not None and (error.retryable or text_retry) and (
                 error.unspent or (task["role"] != "replan" and task["attempts"] < MAX_ATTEMPTS)
             )
             status = "queued" if retry else "failed" if error else "done"
@@ -808,8 +825,8 @@ class Swarm:
                     now + max(1, error.wait or 2 * task["attempts"]) if retry else now, task["id"],
                 ),
             )
-            if retry and plan_retry:
-                db.execute("UPDATE tasks SET payload=json_set(payload,'$.plan_format_field',?) WHERE id=?",
+            if retry and text_retry:
+                db.execute("UPDATE tasks SET payload=json_set(payload,'$.text_format_field',?) WHERE id=?",
                            (error.field, task["id"]))
             db.execute("UPDATE runs SET updated_at=? WHERE id=?", (now, task["run_id"]))
             if error:
@@ -947,7 +964,8 @@ class Swarm:
             role = task["role"]
             common = {
                 "topic": run["topic"],
-                "payload": {key: value for key, value in payload.items() if key not in ("tool_receipt", "plan_format_field")},
+                "payload": {key: value for key, value in payload.items()
+                            if key not in ("tool_receipt", "text_format_field", "plan_format_field")},
                 "persona": json.loads(run["persona"]) if run["persona"] else None,
             }
             if run["mode"] == "openai" and role in REASONING_ROLES:
@@ -1077,13 +1095,17 @@ class Swarm:
             + " If an attributed persona is present, honor its editorial voice and beat. "
               "Never invent personal or lived experiences for the persona."
         )
-        if role == "coordinator" and task["attempts"] > 1:
-            field = json.loads(task["payload"]).get("plan_format_field")
-            if isinstance(field, str) and field in PLAN_TEXT_FIELDS:
-                _, limit = PLAN_TEXT_FIELDS[field]
+        if role in TEXT_FORMAT_FIELDS and task["attempts"] > 1:
+            payload = json.loads(task["payload"])
+            field = payload.get("text_format_field", payload.get("plan_format_field"))
+            if isinstance(field, str) and field in TEXT_FORMAT_FIELDS[role]:
+                _, limit = TEXT_FORMAT_FIELDS[role][field]
+                optional = (role, field) in OPTIONAL_TEXT_FIELDS
+                form = "a string" if optional else "a nonblank string"
                 instructions += (f" The previous response failed the {field} formatting check. "
-                                 f"Return a complete new plan and make every required {field} a nonblank string "
-                                 f"of at most {limit} characters.")
+                                 f"Return a complete new response and make every required {field} {form} of at most {limit} characters.")
+                if optional:
+                    instructions += " Use an empty caveat only when no qualification applies."
         if role in REASONING_ROLES:
             instructions += REASONING_GUIDE + " " + REASONING_ROLES[role]
         return self._request(
@@ -1259,19 +1281,19 @@ class Swarm:
                 decision=raw["mission"]["decision"]
                 if decision not in ("proceed","out_of_scope"):
                     raise StepError("Invalid education mission decision.")
-                mission={"decision":decision,"reason":_plan_text(raw["mission"]["reason"],"mission.reason")}
+                mission={"decision":decision,"reason":_task_text(raw["mission"]["reason"],role,"mission.reason")}
                 if decision=="out_of_scope":
                     return {"mission":mission,"objective":"","lenses":[],"tools":[]}
                 manifest=context["planning"].get("tools",{})
                 tools=list(dict.fromkeys(["source_lookup",*(k for k in manifest if isinstance(k,str))]))[:28] if isinstance(manifest,dict) else ["source_lookup"]
                 return {
                     "mission":mission, "tools":tools,
-                    "objective": _plan_text(raw["objective"], "objective"),
+                    "objective": _task_text(raw["objective"], role, "objective"),
                     "lenses": [
                         {
                             "source_ids": _refs(lens["source_ids"], context["catalog"]),
-                            "title": _plan_text(lens["title"], "lenses[].title"),
-                            "question": _plan_text(lens["question"], "lenses[].question"),
+                            "title": _task_text(lens["title"], role, "lenses[].title"),
+                            "question": _task_text(lens["question"], role, "lenses[].question"),
                             "tool": _available_tool(lens.get("tool"), context["planning"]),
                             **_research_model_choice(lens, plan=True),
                         }
@@ -1309,11 +1331,12 @@ class Swarm:
                     quote = _clean(raw["evidence_quote"], MAX_EVIDENCE_QUOTE, "evidence quote", min_len=MIN_EVIDENCE_QUOTE)
                     if " ".join(quote.split()) not in " ".join(source["excerpt"].split()):
                         raise StepError("The evidence quote did not match its assigned excerpt.")
+                source_ids = _refs(raw["source_ids"], {source["id"]})
                 return {
-                    "finding": _clean(raw["finding"], 900, "finding"),
+                    "finding": _task_text(raw["finding"], role, "finding"),
                     "evidence_quote": quote,
-                    "caveat": _clean(raw["caveat"], 420, "caveat", min_len=0),
-                    "source_ids": _refs(raw["source_ids"], {source["id"]}),
+                    "caveat": _task_text(raw["caveat"], role, "caveat"),
+                    "source_ids": source_ids,
                     "tool_receipt": context["tool_receipt"],
                     "followup":_validate_followup(raw.get("followup"),context),
                 }
@@ -1490,20 +1513,20 @@ def _validate_slide(slide, sources, *, legacy=False):
         raise StepError("Invalid slide interaction in the model result.")
     states = [
         {
-            "label": _clean(state["label"], 48, "interaction label"),
-            "detail": _clean(state["detail"], 380, "interaction detail"),
+            "label": _clean(state["label"], SLIDE_TEXT_LIMITS["label"], "interaction label"),
+            "detail": _clean(state["detail"], SLIDE_TEXT_LIMITS["detail"], "interaction detail"),
         }
         for state in _bounded_items(interaction["states"], 2, 4, "interaction states")
     ]
     if len({state["label"].casefold() for state in states}) != len(states):
         raise StepError("Slide interaction states must have distinct labels.")
     return {
-        "headline": _clean(slide["headline"], 200, "slide headline"),
-        "explanation": _clean(slide["explanation"], 1250, "slide explanation"),
+        "headline": _clean(slide["headline"], SLIDE_TEXT_LIMITS["headline"], "slide headline"),
+        "explanation": _clean(slide["explanation"], SLIDE_TEXT_LIMITS["explanation"], "slide explanation"),
         "source_ids": refs,
         "interaction": {
             "kind": interaction["kind"],
-            "prompt": _clean(interaction["prompt"], 180, "interaction prompt"),
+            "prompt": _clean(interaction["prompt"], SLIDE_TEXT_LIMITS["prompt"], "interaction prompt"),
             "states": states,
         },
     }

@@ -308,6 +308,10 @@ class Handler(BaseHTTPRequestHandler):
             asset = path.removeprefix("/episodes/proof-in-motion/") or "index.html"
             if asset in {"index.html", "stage.css", "stage.js", "art.js", "screening.mp4"}:
                 return self.file(ROOT / "episodes/proof-in-motion", asset)
+        if path.startswith("/episodes/syscoin-stack/"):
+            asset = path.removeprefix("/episodes/syscoin-stack/") or "index.html"
+            if asset in {"index.html", "stage.css", "stage.js", "atlas.js", "screening.mp4"}:
+                return self.file(ROOT / "episodes/syscoin-stack", asset)
         if path == "/personas/":
             return self.file(ROOT / "web", "personas.html")
         if path == "/learning/":

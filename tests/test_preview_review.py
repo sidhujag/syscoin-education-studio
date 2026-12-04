@@ -112,6 +112,26 @@ class PreviewReviewTests(unittest.TestCase):
         self.assertEqual("ready", status["status"])
         self.assertEqual(2, len(attention.peek(self.path)))
 
+    def test_prepared_stack_keeps_the_overview_scope_on_revision(self):
+        stage = self.path.parent / "episodes" / "syscoin-stack"
+        stage.mkdir()
+        stage.joinpath("index.html").write_text("<title>Stack overview fixture</title>")
+        review = self.queue(preview_path=preview_review.STACK, video_path=None,
+                            title="Review What happens after Send?", request_id="fixture-stack")
+        feedback = "Give the settlement reveal more time."
+        receipt = preview_review.queue_revision(self.swarm, preview_request_id=review["request_id"],
+                                                feedback=feedback, request_id="fixture-stack-revision")
+        with patch.object(self.swarm,"model_available",return_value=True), patch.object(self.swarm,"model_configured",return_value=True):
+            self.assertTrue(manager.process_one(self.swarm))
+        with self.swarm._connection() as db:
+            row = db.execute("""SELECT t.*, r.topic, r.research_count FROM tasks t JOIN runs r ON r.id=t.run_id
+                                WHERE r.owner_commission=? AND t.role='coordinator'""", (receipt["commission_id"],)).fetchone()
+        self.assertIn("wallet to settlement", row["topic"])
+        self.assertEqual(8, row["research_count"])
+        context = self.swarm._context(row)
+        self.assertEqual(feedback, context["owner_revision_feedback"])
+        self.assertTrue(context["presentation_overview"])
+
     def test_only_real_prepared_local_media_for_the_intended_profile_can_be_reviewed(self):
         options = (
             {"preview_path":"https://example.test/deck"}, {"video_path":"/episodes/one-proof/../video.mp4"},

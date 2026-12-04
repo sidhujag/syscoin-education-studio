@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 const FPS = 24;
+const wideScreen = new Set(["proof-in-motion", "syscoin-stack"]);
 const CHROME = process.env.CHROME_PATH || (
   process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "chromium"
 );
@@ -18,7 +19,7 @@ const localEncoder = (await fs.readdir(binaryDir).catch(() => [])).find(name => 
 const FFMPEG = process.env.FFMPEG_PATH || (localEncoder && path.join(binaryDir, localEncoder)) || "ffmpeg";
 
 function episodeURL(runID, edition) {
-  const standalone = ["one-proof", "proof-in-motion"].includes(runID);
+  const standalone = runID === "one-proof" || wideScreen.has(runID);
   if (!standalone && !/^[0-9a-f]{32}$/.test(runID)) throw new Error("Provide a completed Studio run ID or a known presentation.");
   const origin = new URL(process.env.STUDIO_URL || "http://127.0.0.1:8765");
   if (
@@ -152,7 +153,7 @@ function encoderClient(target) {
 }
 
 async function render(runID, filename, previewSeconds, social) {
-  const edition = social ? "social" : runID === "proof-in-motion" ? "screening" : "vertical";
+  const edition = social ? "social" : wideScreen.has(runID) ? "screening" : "vertical";
   const url = episodeURL(runID, edition);
   const [width, height] = { social: [720, 1280], screening: [1280, 720], vertical: [1080, 1920] }[edition];
   if (!/\.mp4$/i.test(filename)) throw new Error("Use an output path ending in .mp4.");
@@ -221,7 +222,7 @@ try {
   const [runID, filename] = positionals;
   if (positionals.length > 2) throw new Error("Provide one run ID and optional output filename.");
   if (values.help || !runID) {
-    console.log("Usage: node scripts/render-run.mjs RUN_ID|one-proof|proof-in-motion [output.mp4] [--social] [--seconds N]");
+    console.log("Usage: node scripts/render-run.mjs RUN_ID|one-proof|proof-in-motion|syscoin-stack [output.mp4] [--social] [--seconds N]");
     console.log("Use --social for the short 720×1280 edition or --seconds for a preview. Optional environment: STUDIO_URL, CHROME_PATH, FFMPEG_PATH.");
   } else {
     const previewSeconds = values.seconds === undefined ? Infinity : Number(values.seconds);

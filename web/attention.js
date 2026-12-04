@@ -119,7 +119,7 @@ function link(text,url){
   } catch {return make("span",text);}
 }
 function previewLink(text,path){
-  if(typeof path!=="string"||!/^\/(?:episodes\/(?:one-proof|proof-in-motion)\/(?:[A-Za-z0-9_-]{1,64}\.mp4)?|runs\/[0-9a-f]{32}\/(?:episode\/|video\.mp4))$/.test(path))return null;
+  if(typeof path!=="string"||!/^\/(?:episodes\/(?:one-proof|proof-in-motion|syscoin-stack)\/(?:[A-Za-z0-9_-]{1,64}\.mp4)?|runs\/[0-9a-f]{32}\/(?:episode\/|video\.mp4))$/.test(path))return null;
   const a=make("a",text);a.href=path;a.target="_blank";a.rel="noopener noreferrer";return a;
 }
 const api=(path,data)=>session.request(path,data);

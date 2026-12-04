@@ -151,6 +151,8 @@ STRING = {"type": "string"}
 STRINGS = {"type": "array", "items": STRING}
 MODEL_TIER = {"type":"string", "enum":list(MODEL_TIERS)}
 INTERACTION_KINDS = ("sequence", "compare", "checkpoint")
+EPISODE_SLIDE_LIMIT = 6
+OVERVIEW_SLIDE_LIMIT = 12
 INTERACTION_SCHEMA = object_schema(
     kind={"type": "string", "enum": list(INTERACTION_KINDS)},
     prompt=STRING,
@@ -292,7 +294,7 @@ INSTRUCTIONS = {
         + MODEL_TIER_GUIDE
     ),
     "synthesis": (
-        "Propose a clear interactive educational episode with two to six slides. "
+        "Propose a clear interactive educational episode. "
         "Each slide needs a brief headline, a concrete plain-language explanation "
         "and IDs from the supplied findings. Give each slide an actual interactive concept "
         "diagram: an ordered cause-and-effect sequence, a comparison of distinct cases, or "
@@ -318,7 +320,7 @@ INSTRUCTIONS = {
     "revision": (
         "Fix the review feedback with a revised complete episode. Use only the "
         "supplied findings and their source IDs. Keep all source distinctions, "
-        "include two to six slides with source-grounded interactive states, and keep "
+        "include slides with source-grounded interactive states, and keep "
         "the X caption under 270 characters. "
         "Do not add unsupported claims, investment calls, or arbitrary links. Preserve or "
         "improve the falsifiable next_question and its source IDs."
@@ -1023,8 +1025,7 @@ class Swarm:
                 common["operator_interjections"]=for_run(self.db_path,run["id"])[-5:]
             if run["owner_commission"] or run["editorial_parent"]:
                 from .preview_review import revision_context
-                if feedback := revision_context(db, run["owner_commission"], run["editorial_parent"]):
-                    common["owner_revision_feedback"] = feedback
+                common.update(revision_context(db, run["owner_commission"], run["editorial_parent"]))
             if run["editorial_revision"]:
                 common["editorial_revision"] = json.loads(run["editorial_revision"])
             if role == "coordinator":
@@ -1150,6 +1151,16 @@ class Swarm:
             + " If an attributed persona is present, honor its editorial voice and beat. "
               "Never invent personal or lived experiences for the persona."
         )
+        overview = context.get("presentation_overview") is True
+        if overview and role in ("coordinator", "synthesis", "revision"):
+            instructions += (" Keep the whole stack in view. Follow one concrete transaction across execution, data publication, "
+                             "Core security and finality, and settlement. Separate the deployed network and the post-quantum roadmap. "
+                             "Give each scene a decision or reveal that advances that story. Use an explicit gap when evidence is limited.")
+        if role in ("synthesis", "revision"):
+            slide_limit = OVERVIEW_SLIDE_LIMIT if overview else EPISODE_SLIDE_LIMIT
+            instructions += f" Include between 2 and {slide_limit} slides."
+            if overview:
+                instructions += " Aim for 8 or more materially distinct scenes when the frozen evidence supports them."
         if role in TEXT_FORMAT_FIELDS and task["attempts"] > 1:
             payload = json.loads(task["payload"])
             field = payload.get("text_format_field", payload.get("plan_format_field"))
@@ -1403,12 +1414,13 @@ class Swarm:
                 if sum(map(len, feedback)) > MAX_REVIEW_CHARS:
                     raise StepError("Review feedback exceeded its local size limit.")
                 return {"verdict":raw["verdict"], "feedback":[item for item in feedback if item]}
+            slide_limit = OVERVIEW_SLIDE_LIMIT if context.get("presentation_overview") is True else EPISODE_SLIDE_LIMIT
             episode = {
                 "title": _clean(raw["title"], 245, "episode title"),
                 "audience": _clean(raw["audience"], 240, "audience"),
                 "slides": [
                     _validate_slide(slide, context["catalog"], legacy=role == "delivery")
-                    for slide in _bounded_items(raw["slides"], 2, 6, "slides")
+                    for slide in _bounded_items(raw["slides"], 2, slide_limit, "slides")
                 ],
                 "social": {
                     "x": _clean(raw["social"]["x"], 270, "X caption"),

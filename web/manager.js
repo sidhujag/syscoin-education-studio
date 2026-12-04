@@ -117,7 +117,7 @@
       if(!/^[a-f0-9]{32}$/.test(item.run_id))return null;
       return path==="/runs/"+item.run_id+(video?"/video.mp4":"/episode/")?path:null;
     }
-    const deck=/^\/episodes\/(one-proof|proof-in-motion)\/(?:index\.html)?$/.exec(item.preview_path||"");
+    const deck=/^\/episodes\/(one-proof|proof-in-motion|syscoin-stack)\/(?:index\.html)?$/.exec(item.preview_path||"");
     if(!deck)return null;
     const prefix="/episodes/"+deck[1]+"/";
     if(video)return path.startsWith(prefix)&&/^[A-Za-z0-9_-]{1,64}\.mp4$/.test(path.slice(prefix.length))?path:null;

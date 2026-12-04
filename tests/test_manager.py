@@ -90,7 +90,8 @@ class ManagerTest(unittest.TestCase):
         with patch.object(self.swarm,"_request",side_effect=AssertionError("Known fact spent")):
             initial = self.ask(f"What happened to {run_id}?","known-run")
             followed = self.ask("Why did that stall?","follow-run")
-        self.assertIn("Invalid research question",initial["reply"]["text"])
+        self.assertIn("Coordinator schema mismatch",initial["reply"]["text"])
+        self.assertNotIn("Invalid research question",initial["reply"]["text"])
         self.assertIn("Coordinator schema mismatch",followed["reply"]["text"])
         self.assertEqual(followed["reply"]["links"][0]["id"],run_id)
         self.assertEqual(followed["commissions"],[])

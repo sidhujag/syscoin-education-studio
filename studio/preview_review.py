@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILE = "@realSidhuJag"
 DECK = "/episodes/one-proof/"
 PRESENTATION = "/episodes/proof-in-motion/"
+STACK = "/episodes/syscoin-stack/"
+STANDALONE_DECKS = (DECK, PRESENTATION, STACK)
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 DECK_VIDEO = re.compile(r"[A-Za-z0-9_-]{1,64}\.mp4\Z")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -27,7 +29,8 @@ COMMISSION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_jobs (
  commission_id TEXT PRIMARY KEY, reference TEXT, attention_id INTEGER);"""
 REVISION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_revisions (
  request_id TEXT PRIMARY KEY, preview_request_id TEXT NOT NULL, feedback TEXT NOT NULL,
- commission_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);"""
+ commission_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
+ presentation_overview INTEGER NOT NULL DEFAULT 0);"""
 
 
 def register_commission(db, commission_id, reference):
@@ -51,6 +54,9 @@ def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute(REVISION_DDL)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(manager_preview_revisions)")}
+        if "presentation_overview" not in columns:
+            db.execute("ALTER TABLE manager_preview_revisions ADD COLUMN presentation_overview INTEGER NOT NULL DEFAULT 0")
         existing = db.execute("SELECT * FROM manager_preview_revisions WHERE request_id=?", (request_id,)).fetchone()
         if existing:
             if (existing["preview_request_id"], existing["feedback"]) != (preview_request_id, feedback):
@@ -62,28 +68,45 @@ def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference
                             ORDER BY (id='core-watch') DESC,id LIMIT 1""").fetchone()
         if not desk:
             raise ValueError("Enable a live desk before requesting changes.")
-        previous = db.execute("SELECT topic FROM runs WHERE id=?", (base["run_id"],)).fetchone() if base["run_id"] else None
-        subject = previous["topic"] if previous else "AuxPoW and Bitcoin active-chain inclusion"
+        previous = db.execute("SELECT topic,owner_commission,editorial_parent FROM runs WHERE id=?",
+                              (base["run_id"],)).fetchone() if base["run_id"] else None
+        overview = base["preview_path"] == STACK
+        if previous:
+            inherited = revision_context(db, previous["owner_commission"], previous["editorial_parent"])
+            overview = bool(inherited.get("presentation_overview"))
+        if overview:
+            subject = "The Syscoin stack from wallet to settlement, including Core, NEVM, data availability, zkSYS and the PQ roadmap"
+        elif previous:
+            subject = previous["topic"]
+        else:
+            subject = "AuxPoW and Bitcoin active-chain inclusion"
         topic = ("Revise the Syscoin presentation for owner review. " + base["title"].removeprefix("Review ")
                  + ". Subject: " + subject)[:240]
         child_key = "revision-" + hashlib.sha256(request_id.encode()).hexdigest()
-        commission = manager._queue(db, path, desk_id=desk["id"], topic=topic, count=4, mode="openai",
+        count = 8 if overview else 4
+        commission = manager._queue(db, path, desk_id=desk["id"], topic=topic, count=count, mode="openai",
                                     request_id=child_key, turn_request_id=request_id)
         register_commission(db, commission["id"], reference)
         fields = (request_id, preview_request_id, feedback, commission["id"], int(time.time()))
-        db.execute("INSERT INTO manager_preview_revisions VALUES(?,?,?,?,?)", fields)
+        db.execute("""INSERT INTO manager_preview_revisions
+                      (request_id,preview_request_id,feedback,commission_id,created_at,presentation_overview)
+                      VALUES(?,?,?,?,?,?)""", (*fields, int(overview)))
     return _revision_view(dict(zip(("request_id","preview_request_id","feedback","commission_id","created_at"), fields)), "queued")
 
 
 def revision_context(db, commission_id, parent_id):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='manager_preview_revisions'").fetchone():
-        return None
+        return {}
     if commission_id is None and parent_id:
         parent = db.execute("SELECT owner_commission FROM runs WHERE id=?", (parent_id,)).fetchone()
         commission_id = parent["owner_commission"] if parent else None
-    row = db.execute("""SELECT v.feedback FROM manager_preview_revisions v WHERE v.commission_id=?""",
-                     (commission_id,)).fetchone()
-    return row["feedback"] if row else None
+    row = db.execute("SELECT * FROM manager_preview_revisions WHERE commission_id=?", (commission_id,)).fetchone()
+    if not row:
+        return {}
+    context = {"owner_revision_feedback": row["feedback"]}
+    if "presentation_overview" in row.keys() and row["presentation_overview"]:
+        context["presentation_overview"] = True
+    return context
 
 
 def _revision_view(row, status, replacement=None):
@@ -177,7 +200,7 @@ def _details(preview_path, caption, profile, video_path, run_id, title, replaces
         if preview_path != f"/runs/{run_id}/episode/" or video_path not in (None, f"/runs/{run_id}/video.mp4"):
             raise ValueError("Choose only media belonging to the selected campaign.")
     else:
-        directory = next((base for base in (DECK, PRESENTATION) if preview_path in (base, base + "index.html")), None)
+        directory = next((base for base in STANDALONE_DECKS if preview_path in (base, base + "index.html")), None)
         if directory is None or (video_path is not None and
             (not isinstance(video_path, str) or not video_path.startswith(directory) or
              not DECK_VIDEO.fullmatch(video_path.removeprefix(directory)))):

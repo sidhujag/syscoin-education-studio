@@ -57,6 +57,14 @@ class ManagerPreviewContextTests(unittest.TestCase):
         self.assertEqual(manager.request_status(self.path,"message",older["request_id"])["result"],older)
         self.assertEqual(manager.request_status(self.path,"message",first["request_id"])["result"],first)
 
+    def test_rechecking_same_reference_keeps_the_link_without_retelling_the_deck(self):
+        with patch.object(self.swarm,"_request",side_effect=AssertionError("Reference reply invoked model")):
+            first = self.ask("Check " + manager.VERIFIED_REFERENCE,"reference-first")["reply"]
+            again = self.ask("Can you watch it again?","reference-again")["reply"]
+        self.assertIn("typing reveal",first["text"])
+        self.assertEqual(again["text"],"No change since the last check.")
+        self.assertEqual(again["links"],first["links"])
+
     def test_different_x_post_does_not_borrow_original_verified_observations(self):
         other = "https://x.com/other_reference/status/2125622238481371372"
         with patch.object(self.swarm,"_request",side_effect=AssertionError("Unknown remote reference needs evidence")):
@@ -126,7 +134,7 @@ class ManagerPreviewContextTests(unittest.TestCase):
             current = self.ask("where we at","current")["reply"]
             wait = self.ask("how much longer","remaining")["reply"]
             self.assertIn("revising the script",current["text"])
-            self.assertIn("editorial approval and a render",wait["text"])
+            self.assertIn("approval and a video render",wait["text"])
             self.assertIn("no reliable time estimate",wait["text"])
             self.assertNotEqual(current["text"],wait["text"])
             self.assertEqual([current["links"][0]["id"],wait["links"][0]["id"]],[child,child])
@@ -156,6 +164,42 @@ class ManagerPreviewContextTests(unittest.TestCase):
             held = self.ask("how much longer","held")["reply"]
             self.assertIn("private hold",held["text"])
             self.assertEqual(held["links"],[])
+
+    def test_done_and_updates_are_local_and_only_repeat_when_work_changes(self):
+        ident = self.swarm.create_run("Teach the verification path",1,"openai")
+        with patch.object(self.swarm,"_request",side_effect=AssertionError("Status invoked a model")):
+            queued = self.ask("done?","brief-queued")["reply"]
+            again = self.ask("Any updates?","brief-unchanged")["reply"]
+            with self.swarm._connection(write=True) as db:
+                db.execute("UPDATE runs SET status='running' WHERE id=?",(ident,))
+                db.execute("UPDATE tasks SET status='running',role='synthesis' WHERE run_id=?",(ident,))
+            started = self.ask("where we at","brief-started")["reply"]
+            unchanged = self.ask("is it done yet?","brief-repeat-started")["reply"]
+        self.assertIn("queued",queued["text"])
+        self.assertIn("writing the episode",started["text"])
+        self.assertEqual(again["text"],"No change since the last check.")
+        self.assertEqual(unchanged["text"],again["text"])
+        for message in (queued,again,started,unchanged):
+            self.assertNotIn(ident,message["text"])
+            self.assertNotIn("task",message["text"])
+            self.assertEqual(message["links"][0]["id"],ident)
+
+    def test_latest_opens_newest_preview_even_after_an_unrelated_failed_campaign(self):
+        old = self.prepared(title="Review old explainer")
+        ident = self.swarm.create_run("Old revision that failed",1,"openai")
+        self.historical("What happened to the old revision?","The campaign stopped.","old-failure",
+                        [{"kind":"run","id":ident,"label":"View campaign"}])
+        new = self.prepared("standalone:proof:new-stack",title="Review Syscoin’s two-layer stack")
+        with patch.object(self.swarm,"_request",side_effect=AssertionError("Status invoked a model")):
+            latest = self.ask("where is the latest the 4 slides? wtf is that","latest-link")["reply"]
+            repeat = self.ask("where’s the latest presentation?","repeat-latest-link")["reply"]
+            done = self.ask("done?","latest-done")["reply"]
+        self.assertIn("Syscoin’s two-layer stack",latest["text"])
+        self.assertNotIn(old["request_id"],json.dumps(latest))
+        self.assertEqual(latest["links"][0]["id"],new["request_id"])
+        for message in (repeat,done):
+            self.assertEqual(message["text"],"No change since the last check.")
+            self.assertEqual(message["links"],latest["links"])
 
     def test_two_unrelated_campaigns_prompt_for_a_name_and_explicit_standup_still_works(self):
         self.swarm.create_run("Research one Syscoin question",1,"openai")

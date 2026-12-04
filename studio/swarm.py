@@ -51,7 +51,7 @@ OPTIONAL_TEXT_FIELDS = {("researcher", "caveat")}
 SLIDE_TEXT_LIMITS = {"headline": 200, "explanation": 1250, "prompt": 180, "label": 48, "detail": 380}
 SCROLL_STORY = "scroll-story"
 STORY_REQUEST = re.compile(
-    r"\b(?:scrollytelling|scroll(?:[- ](?:driven|led|animated))?\s+(?:(?:web|website)\s+)?"
+    r"\b(?:scrollytelling|scroll(?:[- ](?:driven|led|animated))?\s+(?:(?:syscoin|zksys)\s+)?(?:(?:web|website)\s+)?"
     r"(?:stor(?:y|ies)|presentations?|decks?|episodes?|explainers?|sections?)|"
     r"interactive\s+(?:(?:web|website)\s+(?:stor(?:y|ies)|presentations?|explainers?|sections?)|"
     r"story\s+for\b.{0,35}\b(?:web|website))|"

@@ -161,7 +161,7 @@ class PreviewReviewTests(unittest.TestCase):
         self.assertEqual(context["presentation_format"],SCROLL_STORY)
 
     def test_released_website_story_opens_owner_review_without_video(self):
-        prompt = ("Could you create a scroll-driven presentation for our website about why Syscoin publishes batch data on Core? "
+        prompt = ("Could you create a scroll-driven Syscoin website presentation about publishing batch data on Core? "
                   "Let me review it first.")
         with patch.object(self.swarm,"_request",side_effect=AssertionError("Manager invoked inference")):
             response = manager.respond(self.swarm,prompt,"request-web-story")

@@ -2,6 +2,8 @@
 
 Pinned upstream source: https://github.com/syscoin/syscoin/blob/ff8df9b44d603faf3cf78af28c633a066a8ec9a7/src/auxpow.cpp
 
+Release tag v5.1.3 resolves to commit ff8df9b44d603faf3cf78af28c633a066a8ec9a7. Verified against https://api.github.com/repos/syscoin/syscoin/commits/v5.1.3
+
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2011 Vince Durham
 // Copyright (c) 2009-2014 The Bitcoin developers

@@ -10,6 +10,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1] / "sources"
 DOCS = "syscoin/sys-docs"
 CORE_COMMIT = "ff8df9b44d603faf3cf78af28c633a066a8ec9a7"
+CORE_TAG = "v5.1.3"
 
 
 def fetch(url):
@@ -25,10 +26,15 @@ def refresh(ref):
     items = json.loads((ROOT / "catalog.json").read_text())
     prepared = {}
     for item in items:
+        release_note = ""
         if item.get("github_path"):
             repo, revision, path = DOCS, commit, item["github_path"]
         elif item["id"] == "auxpow-validation":
             repo, revision, path = "syscoin/syscoin", CORE_COMMIT, "src/auxpow.cpp"
+            tag_url = f"https://api.github.com/repos/{repo}/commits/{CORE_TAG}"
+            if json.loads(fetch(tag_url)).get("sha") != revision:
+                raise RuntimeError("The Core release tag does not resolve to the pinned source commit.")
+            release_note = f"Release tag {CORE_TAG} resolves to commit {revision}. Verified against {tag_url}\n\n"
         else:
             continue
         raw = fetch(f"https://raw.githubusercontent.com/{repo}/{revision}/{path}")
@@ -39,7 +45,7 @@ def refresh(ref):
         # Source pack is deliberately bounded; preserve whole lines and cite the full original.
         clipped = raw.encode()[:11_000].decode(errors="ignore").rsplit("\n", 1)[0].strip()
         pin = f"https://github.com/{repo}/blob/{revision}/{path}"
-        prepared[item["path"]] = f"# {item['title']}\n\nPinned upstream source: {pin}\n\n{clipped}\n"
+        prepared[item["path"]] = f"# {item['title']}\n\nPinned upstream source: {pin}\n\n{release_note}{clipped}\n"
     for name, body in prepared.items():
         with tempfile.NamedTemporaryFile(dir=ROOT, delete=False, mode="w") as out:
             out.write(body)

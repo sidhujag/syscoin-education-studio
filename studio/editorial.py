@@ -1,4 +1,5 @@
 """An independent protocol and teaching review followed by a recorded editorial decision."""
+from bisect import bisect_right
 from contextlib import closing
 import hashlib
 import json
@@ -9,7 +10,7 @@ import uuid
 
 from . import triage
 from .capabilities import connect
-from .swarm import STRING, StepError, object_schema
+from .swarm import MAX_EVIDENCE_QUOTE, MIN_EVIDENCE_QUOTE, STRING, StepError, object_schema
 
 DECISIONS = ("release", "revise", "salvage", "discard")
 EDITORS = ("protocol", "teaching", "coordinator")
@@ -145,17 +146,122 @@ def _find_duplicates(db, rnd, slides, hidden):
     return repeats
 
 
+def _research_quotes(db, run_id, cited_ids):
+    """Read only completed, single-source assignments from this same campaign."""
+    quotes = {sid: {} for sid in cited_ids}
+    rows = db.execute("""SELECT id,payload,result FROM tasks
+                         WHERE run_id=? AND role='researcher' AND status='done' AND result IS NOT NULL
+                         ORDER BY ordinal,id""", (run_id,))
+    for row in rows:
+        try:
+            report = json.loads(row["result"])
+            payload = json.loads(row["payload"] or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(report, dict) or not isinstance(payload, dict):
+            continue
+        refs = report.get("source_ids")
+        if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str):
+            continue
+        sid = refs[0]
+        quote = report.get("evidence_quote")
+        if (sid in quotes and payload.get("source_id", sid) == sid and isinstance(quote, str)
+                and MIN_EVIDENCE_QUOTE <= len(quote) <= MAX_EVIDENCE_QUOTE):
+            quotes[sid].setdefault(quote, row["id"])
+    return quotes
+
+
+def _source_passages(text, query, reports):
+    """Select contiguous windows from the stored excerpt, with its original spelling and whitespace."""
+    if not isinstance(text, str) or not text.strip():
+        return "", []
+    lines = text.splitlines(keepends=True)
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    relevance = [len(_tokens(line) & query) for line in lines]
+
+    # A legacy researcher could submit a whitespace-normalized quote. Always
+    # recover and present the source's exact characters before treating it as a quote.
+    verified = {}
+    for quote, task_id in reports.items():
+        start = text.find(quote)
+        end = start + len(quote)
+        if start < 0:
+            pattern = r"\s+".join(re.escape(word) for word in quote.split())
+            match = re.search(pattern, text) if pattern else None
+            if not match or match.end() - match.start() > 2 * MAX_EVIDENCE_QUOTE:
+                continue
+            start, end = match.span()
+        verified.setdefault((start, end), task_id)
+
+    def strength(span):
+        first = bisect_right(starts, span[0]) - 1
+        last = bisect_right(starts, span[1] - 1) - 1
+        return -max(relevance[first:last + 1]), -sum(relevance[max(0,first-2):last+3]), span
+
+    quoted = sorted(verified, key=strength)
+    max_chars = 750
+    anchors = [(span, True) for span in quoted]
+    matched_lines = sorted((i for i,line in enumerate(lines) if line.strip()),
+                           key=lambda i: (-relevance[i], i))
+    for i in matched_lines:
+        start, end = starts[i], starts[i+1]
+        if end-start > max_chars:
+            # An entire prose paragraph may be on one line. Anchor its window
+            # on a term from the cited slide rather than clipping the paragraph's start.
+            term = next((m for m in re.finditer(r"\w+", lines[i]) if m.group().lower() in query), None)
+            if term:
+                start, end = start+term.start(), start+term.end()
+            else:
+                end = start + max_chars
+        anchors.append(((start, end), False))
+    windows = []
+    for (start, end), from_report in anchors:
+        if from_report and len(windows) >= 2:
+            continue  # Reserve a passage for the slide's language even with many reports.
+        if any(left <= start < right for left, right in windows):
+            continue
+        first = bisect_right(starts, start) - 1
+        last = bisect_right(starts, end - 1) - 1
+        left, right = starts[max(0,first-3)], starts[min(len(lines),last+4)]
+        if right - left > max_chars:
+            left = min(max(left, start - max(0,(max_chars - (end-start))//2)),right-max_chars)
+            right = left + max_chars
+        if any(left < finish and begin < right for begin,finish in windows):
+            continue
+        windows.append((left, right))
+        if len(windows) == 3:
+            break
+
+    extracts = []
+    for left, right in sorted(windows):
+        first, last = bisect_right(starts,left), bisect_right(starts,right-1)
+        extracts.append(f"[Frozen excerpt lines {first}–{last}]\n" + text[left:right])
+    receipts = []
+    for start, end in quoted:
+        if any(left <= start and end <= right for left, right in windows):
+            receipts.append({"task_id": verified[start,end], "quote": text[start:end],
+                             "first_line": bisect_right(starts,start), "last_line": bisect_right(starts,end-1)})
+        if len(receipts) == 4:
+            break
+    return "\n".join(extracts), receipts
+
+
 def _context(db, rnd, editor, hidden):
     draft=json.loads(rnd["draft"]); slides=draft.get("slides") or []
     run=db.execute("SELECT topic,catalog FROM runs WHERE id=?", (rnd["run_id"],)).fetchone()
     catalog=json.loads(run["catalog"]); ids={sid for slide in slides for sid in slide.get("source_ids",[])}
     evidence={}
-    for sid in ids & catalog.keys():
+    quoted = _research_quotes(db, rnd["run_id"], ids)
+    for sid in sorted(ids & catalog.keys()):
         src=catalog[sid]
-        query=_tokens(" ".join(s.get("explanation","") for s in slides if sid in s.get("source_ids",[])))
-        lines=sorted((s for s in src.get("excerpt","").splitlines() if s.strip()),key=lambda x:-len(query & _tokens(x)))
+        relevant = [slide for slide in slides if sid in slide.get("source_ids", [])]
+        query = _tokens(" ".join(str(slide.get("headline",""))+" "+str(slide.get("explanation",""))
+                                 +" "+pack(slide.get("interaction") or {}) for slide in relevant))
+        extract, receipts = _source_passages(src.get("excerpt", ""), query, quoted[sid])
         evidence[sid]={"id":sid,"title":src.get("title",""),"url":src.get("url",""),"status":src.get("status",""),
-                       "summary":src.get("summary",""),"extract":"\n".join(line[:750] for line in lines[:4])[:2400],
+                       "summary":src.get("summary",""),"extract":extract,"verified_quotes":receipts,
                        "source_version":version_of(src)}
     data={"topic":run["topic"],"origin":rnd["origin"],"title":draft.get("title",""),"audience":draft.get("audience",""),
           "slides":slides,"caveats":draft.get("caveats",[]),"social":draft.get("social",{}),"sources":evidence,

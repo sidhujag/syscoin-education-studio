@@ -57,6 +57,59 @@ class EditorialTests(unittest.TestCase):
         self.swarm.persona_decision=decide
         return contexts
 
+    def test_panel_receives_multiline_auxpow_condition_and_only_frozen_matching_quotes(self):
+        source_id = "auxpow-validation"
+        packet = copy.deepcopy(self.packet)
+        packet["slides"][0].update(headline="Parent coinbase verification",
+                                   explanation="Syscoin checks the parent coinbase Merkle branch at index zero.",
+                                   source_ids=[source_id])
+        run = self.candidate("openai", packet)
+        frozen = self.swarm.catalog[source_id]
+        guard = ('if (CheckMerkleBranch(coinbaseTx->GetHash(), vMerkleBranch, 0)\n'
+                 '          != parentBlock.hashMerkleRoot)')
+        block = guard + '\n        return error("Aux POW merkle root incorrect");'
+        self.assertIn(block, frozen["excerpt"])
+        normalized = " ".join(guard.split())
+        with closing(connect(self.path)) as db, db:
+            tasks = (
+                ("guard", "done", source_id, source_id, normalized),
+                ("diagnostic", "done", source_id, source_id, 'return error("Aux POW merkle root incorrect");'),
+                ("wrong-source", "done", "pq-plan", source_id, guard),
+                ("failed", "failed", source_id, source_id, guard),
+                ("fabricated", "done", source_id, source_id, "This sentence is missing from the frozen source."),
+            )
+            for ordinal, (task, status, assigned, cited, quote) in enumerate(tasks, 1):
+                db.execute("""INSERT INTO tasks(id,run_id,role,title,status,ordinal,model,payload,result,created_at,updated_at)
+                              VALUES(?,?,'researcher','checked assignment',?,?,'local',?,?,0,0)""",
+                           (task, run, status, ordinal, json.dumps({"source_id": assigned}),
+                            json.dumps({"source_ids": [cited], "evidence_quote": quote})))
+
+        # Review the run snapshot, even if the in-memory catalog has since changed.
+        self.swarm.catalog[source_id] = {**frozen, "excerpt": "A subsequent revision of the source."}
+        contexts = self.scripted()
+        self.settle()
+        self.assertEqual(len(contexts), 3)
+        for context in contexts:
+            evidence = context["sources"][source_id]
+            self.assertEqual(evidence["source_version"], board.version_of(frozen))
+            self.assertIn(block, evidence["extract"])
+            self.assertLessEqual(len(evidence["extract"]), 2400)
+            reports = {q["task_id"]: q for q in evidence["verified_quotes"]}
+            self.assertEqual(set(reports), {"guard", "diagnostic"})
+            self.assertEqual(reports["guard"]["quote"], guard)
+            self.assertEqual(reports["guard"]["last_line"], reports["guard"]["first_line"]+1)
+        self.assertEqual(contexts[0]["sources"], contexts[2]["sources"])
+
+    def test_historical_campaign_without_quotes_retains_neighbouring_lines(self):
+        source = self.swarm.catalog["auxpow-validation"]["excerpt"]
+        query = board._tokens("Aux POW merkle root incorrect")
+        extract, quotes = board._source_passages(source, query, {})
+        self.assertIn("if (CheckMerkleBranch(coinbaseTx->GetHash(), vMerkleBranch, 0)\n"
+                      "          != parentBlock.hashMerkleRoot)\n"
+                      '        return error("Aux POW merkle root incorrect");', extract)
+        self.assertEqual(quotes, [])
+        self.assertLessEqual(len(extract), 2400)
+
     def test_independence_stylistic_dissent_receipts_and_version_gate(self):
         ident=self.candidate("openai");ctx=self.scripted()
         self.assertFalse(board.can_release(self.path,ident))

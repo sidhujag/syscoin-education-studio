@@ -33,6 +33,14 @@ MAX_REVIEW_NOTES = 8
 MAX_REVIEW_CHARS = 24_000
 MAX_SOURCES = 12
 MAX_EXTRA_SOURCES = 2
+MAX_MODEL_REASON = 180
+PLAN_TEXT_FIELDS = {
+    "mission.reason": ("mission reason", 500),
+    "objective": ("objective", 450),
+    "lenses[].title": ("research title", 180),
+    "lenses[].question": ("research question", 1_200),
+    "lenses[].model_reason": ("model choice rationale", MAX_MODEL_REASON),
+}
 MODEL_TIERS = ("worker", "analyst", "lead")
 CODEX_RESEARCH_EFFORT = {"worker":"low", "analyst":"medium", "lead":"high"}
 ROLE_MODELS = {
@@ -222,7 +230,12 @@ REASONING_GUIDE = (
 MODEL_TIER_GUIDE = (
     " Choose worker for a bounded lookup or simple verification, analyst for a comparison or multistep reasoning, "
     "and lead for a material conflict or especially difficult inference. Use the lowest tier appropriate for the work. "
-    "Give a specific model_reason under 180 characters."
+    f"Give a specific model_reason of at most {MAX_MODEL_REASON} characters."
+)
+PLAN_TEXT_GUIDE = (
+    " Use a nonblank mission reason, and nonblank objective and lens text when proceeding. The maximum character counts are "
+    + ", ".join(f"{field} {limit}" for field, (_, limit) in PLAN_TEXT_FIELDS.items())
+    + ". Keep each research question focused on one checkable question and move the wider context to the objective."
 )
 
 
@@ -238,14 +251,14 @@ INSTRUCTIONS = {
         + MODEL_TIER_GUIDE
     ),
     "coordinator": (
-        "First return an explicit mission decision and why. Set out_of_scope and an empty lens array for an unrelated goal. "
+        "First return an explicit mission decision and why. Set out_of_scope with an empty objective and lens array for an unrelated goal. "
         "When proceeding, ensure every individual lens has an explicit educational link to the campaign mission. "
         "Plan a source-backed educational episode for an interested general audience. "
-        "Return one objective and two to eight distinct questions. Assign one or two "
+        "Return one objective and one to eight distinct questions. Assign one or two "
         "catalog source IDs to each question. Keep deployed capabilities, proposals, "
         "and experiments distinct. Choose source_lookup by default. Select other tools "
         "only by exact name from the available manifest when a reported gap benefits. Set model_tier for each lens."
-        + MODEL_TIER_GUIDE
+        + MODEL_TIER_GUIDE + PLAN_TEXT_GUIDE
     ),
     "researcher": (
         "Answer the assigned question using the numbered passages in evidence_spans from the assigned source. "
@@ -308,6 +321,13 @@ class StepError(Exception):
         self.usage = usage
 
 
+class PlanFormatError(StepError):
+    def __init__(self, field):
+        label, _ = PLAN_TEXT_FIELDS[field]
+        super().__init__(f"Invalid {label} in the model result.")
+        self.field = field
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -319,18 +339,28 @@ def _clean(value, max_len, label, *, min_len=1):
     return value.strip()
 
 
+def _plan_text(value, field):
+    label, limit = PLAN_TEXT_FIELDS[field]
+    try:
+        return _clean(value, limit, label)
+    except StepError:
+        raise PlanFormatError(field) from None
+
+
 def _default_model_choice(role):
     tier = ROLE_MODELS.get(role)
     return {"model_tier":tier, "model_reason":"Default for this workflow role." if tier else "Local delivery step."}
 
 
-def _research_model_choice(item):
+def _research_model_choice(item, *, plan=False):
     if "model_tier" not in item and "model_reason" not in item:
         return _default_model_choice("researcher")
     tier = item.get("model_tier")
     if tier not in MODEL_TIERS:
         raise StepError("Invalid research model tier in the model result.")
-    return {"model_tier":tier, "model_reason":_clean(item.get("model_reason"), 180, "model choice rationale")}
+    reason = item.get("model_reason")
+    reason = _plan_text(reason, "lenses[].model_reason") if plan else _clean(reason, MAX_MODEL_REASON, "model choice rationale")
+    return {"model_tier":tier, "model_reason":reason}
 
 
 def _bounded_items(value, low, high, label):
@@ -763,7 +793,10 @@ class Swarm:
             if error and error.unspent:
                 db.execute("UPDATE runs SET api_calls=MAX(0,api_calls-1) WHERE id=?",(task["run_id"],))
                 db.execute("UPDATE tasks SET attempts=MAX(0,attempts-1) WHERE id=?",(task["id"],))
-            retry = error is not None and error.retryable and (error.unspent or (task["role"]!="replan" and task["attempts"] < MAX_ATTEMPTS))
+            plan_retry = isinstance(error, PlanFormatError) and task["mode"] == "openai"
+            retry = error is not None and (error.retryable or plan_retry) and (
+                error.unspent or (task["role"] != "replan" and task["attempts"] < MAX_ATTEMPTS)
+            )
             status = "queued" if retry else "failed" if error else "done"
             db.execute(
                 """UPDATE tasks SET status=?,result=?,error=?,input_tokens=input_tokens+?,
@@ -775,6 +808,9 @@ class Swarm:
                     now + max(1, error.wait or 2 * task["attempts"]) if retry else now, task["id"],
                 ),
             )
+            if retry and plan_retry:
+                db.execute("UPDATE tasks SET payload=json_set(payload,'$.plan_format_field',?) WHERE id=?",
+                           (error.field, task["id"]))
             db.execute("UPDATE runs SET updated_at=? WHERE id=?", (now, task["run_id"]))
             if error:
                 suffix = " A bounded retry is queued." if retry else ""
@@ -911,7 +947,7 @@ class Swarm:
             role = task["role"]
             common = {
                 "topic": run["topic"],
-                "payload": {key: value for key, value in payload.items() if key != "tool_receipt"},
+                "payload": {key: value for key, value in payload.items() if key not in ("tool_receipt", "plan_format_field")},
                 "persona": json.loads(run["persona"]) if run["persona"] else None,
             }
             if run["mode"] == "openai" and role in REASONING_ROLES:
@@ -1041,6 +1077,13 @@ class Swarm:
             + " If an attributed persona is present, honor its editorial voice and beat. "
               "Never invent personal or lived experiences for the persona."
         )
+        if role == "coordinator" and task["attempts"] > 1:
+            field = json.loads(task["payload"]).get("plan_format_field")
+            if isinstance(field, str) and field in PLAN_TEXT_FIELDS:
+                _, limit = PLAN_TEXT_FIELDS[field]
+                instructions += (f" The previous response failed the {field} formatting check. "
+                                 f"Return a complete new plan and make every required {field} a nonblank string "
+                                 f"of at most {limit} characters.")
         if role in REASONING_ROLES:
             instructions += REASONING_GUIDE + " " + REASONING_ROLES[role]
         return self._request(
@@ -1216,21 +1259,21 @@ class Swarm:
                 decision=raw["mission"]["decision"]
                 if decision not in ("proceed","out_of_scope"):
                     raise StepError("Invalid education mission decision.")
-                mission={"decision":decision,"reason":_clean(raw["mission"]["reason"],500,"mission reason")}
+                mission={"decision":decision,"reason":_plan_text(raw["mission"]["reason"],"mission.reason")}
                 if decision=="out_of_scope":
                     return {"mission":mission,"objective":"","lenses":[],"tools":[]}
                 manifest=context["planning"].get("tools",{})
                 tools=list(dict.fromkeys(["source_lookup",*(k for k in manifest if isinstance(k,str))]))[:28] if isinstance(manifest,dict) else ["source_lookup"]
                 return {
                     "mission":mission, "tools":tools,
-                    "objective": _clean(raw["objective"], 450, "objective"),
+                    "objective": _plan_text(raw["objective"], "objective"),
                     "lenses": [
                         {
-                            "title": _clean(lens["title"], 180, "research title"),
-                            "question": _clean(lens["question"], 500, "research question"),
                             "source_ids": _refs(lens["source_ids"], context["catalog"]),
+                            "title": _plan_text(lens["title"], "lenses[].title"),
+                            "question": _plan_text(lens["question"], "lenses[].question"),
                             "tool": _available_tool(lens.get("tool"), context["planning"]),
-                            **_research_model_choice(lens),
+                            **_research_model_choice(lens, plan=True),
                         }
                         for lens in _bounded_items(raw["lenses"], 1, 8, "research lenses")
                     ],

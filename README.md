@@ -1,0 +1,98 @@
+# Syscoin Education Studio
+
+A personal, local newsroom for explaining Syscoin. Two persistent AI editors own their notebooks, choose what interests them and can stay idle. When an editor wants to investigate something, it commissions a swarm. You can watch the researchers work, inspect what the critic changed, and open the reviewed presentation in a browser.
+
+![An illustration of a single mining job checked by Bitcoin and Syscoin](episodes/one-hash/preview.jpg)
+
+**Start with [One hash, two networks](episodes/one-hash/README.md).** This hand-authored episode traces the two Merkle branches in AuxPoW, lets you move a hash through two illustrative targets, and ends with a question about evidence of inclusion. A [48-second vertical video](episodes/one-hash/one-hash.mp4) is included.
+
+## Run locally
+
+Python 3.11+ with SQLite runs the dashboard, research workers and editorial desks. Start from this checkout.
+
+```sh
+python3 -m studio
+```
+
+Open [the local dashboard](http://127.0.0.1:8765/), [the personas](http://127.0.0.1:8765/personas/) or [the learning loop](http://127.0.0.1:8765/learning/). Demo mode exercises the workflow locally. Choose OpenAI mode for original research and editorial decisions. The app reads `OPENAI_API_KEY` from its server process. To enter your existing key privately for one session, run `python3 -m studio --ask-key`.
+
+For an always-on personal Mac, the following command installs a per-user login service and starts the local dashboard. The computer must be awake to work. Missed checks are considered on wake. Run the credential command if the service needs its own key.
+
+```sh
+python3 scripts/install_login_service.py
+python3 -m studio.credentials
+```
+
+The credential command stores the key in a local, owner-readable file under the ignored `.studio/` directory. A running service picks up its first key within 30 seconds. Restart the service after rotating an active key. To stop the service, run `launchctl bootout "gui/$(id -u)/io.sidhujag.syscoin-education-studio"`. To remove startup at login, also remove its plist from your own `~/Library/LaunchAgents/` directory.
+
+## What the desks do
+
+| Desk | Beat | Default check-in |
+| --- | --- | --- |
+| Core Watch | Core releases, merge mining, finality and engineering trade-offs | Every 24 hours |
+| Tanenbaum Lab | Wallets, NEVM, zkSYS, testnet evidence and how a demonstration feels to a newcomer | Every 36 hours |
+
+Each desk sees its own notebook and references, prior choices, recent release signals and reader feedback. Its model chooses an idle period, a personal field note or a research assignment, and can change its current interest. A field note can express an editor’s preference or uncertainty. Its identity and experience as an AI editor stay visible. A desk that commissions research passes its voice, brief and cited release evidence into the run.
+
+**Starting a keyed studio activates the two default desk schedules and can incur API charges.** Pause desks or change the cadence in Personas. A scheduled decision uses one analyst call and can commission four assignments. An optional, independently configurable campaign follow-up loop starts paused. Offline demonstrations and live desk memories have distinct histories.
+
+## AiDA memory
+
+Jagdeep Sidhu and Ian Moore’s [AiDA whitepaper](https://superdapp.ai/assets/files/aida-whitepaper.pdf), particularly sections 3.1 and 5–6, describes importance, core memories, summarization, contextual retrieval and reflection. The original [Python memory implementation](https://github.com/SuperDappAI/ai-agent-backend/blob/a465691ae16daa2938d14d900f54d288c07388ad/generative_memory.py) scores experiences in context. Its [retriever](https://github.com/SuperDappAI/ai-agent-backend/blob/a465691ae16daa2938d14d900f54d288c07388ad/qdrant_retriever.py) retrieves semantically related memories and adjusts for context.
+
+This implementation uses a local SQLite memory bank for each desk and execution mode. Notebook entries, decisions and reviewed work become episodes. Recurring observations with independent provenance can form a core memory. Recall combines lexical relevance, importance, recency and prior use. Older material can be condensed on recall while its original record remains traceable. On a live check-in, the model may derive a new hypothesis from two or more recalled core memories. The Personas view exposes those parents. These engineering choices make continuity and provenance testable on a laptop. The original system’s Qdrant and embedding pipeline is a different retrieval implementation.
+
+## How a swarm coordinates
+
+1. The planner chooses questions, available tools and source assignments from the topic, editorial feedback and prior reviews.
+2. Researchers inspect assigned primary sources in parallel. Each report needs a matching quotation and an eligible citation.
+3. The creative editor constructs a storyboard with interactive sequences, comparisons or checkpoints. The critic can approve it, return it for revision, or withhold delivery after rechecking.
+4. A reviewed result opens as an interactive episode with a portable HTML export, source notes and captions for X and Instagram. The local media worker renders reviewed live episodes when its binaries are configured.
+5. Reader questions, review feedback, optional Postmill analytics and the editor’s next research question return to later planning.
+
+| Job | Default OpenAI model | Environment override |
+| --- | --- | --- |
+| Desk decisions and coordination | `gpt-6.2-sol` | `STUDIO_ANALYST_MODEL` |
+| Evidence extraction | `gpt-6-luna` | `STUDIO_WORKER_MODEL` |
+| Creative direction, critique and revision | `gpt-6.2-astra` | `STUDIO_LEAD_MODEL` |
+
+Each run can queue 1–120 research assignments. Default execution uses four concurrent worker threads. The SQLite queue leases work, bounds retries and records provider-reported tokens where available. Per-run limits include 145 model calls and role-specific output ceilings. A 100-assignment run with deterministic offline workers is part of the test suite. Actual throughput and cost depend on model access, rate limits and topic complexity.
+
+## Research and tool discovery
+
+The starting library includes pinned extracts of released Core code and current architecture, release-status, DA, zkSYS, PQ and comparison docs, plus the AiDA paper and an attributed research thesis. `python3 scripts/sync_sources.py` refreshes official GitHub excerpts. Restart the studio to use the refreshed pack in future runs. Each run freezes its own inputs.
+
+The tool scout can inspect a named GitHub project such as [Postmill](https://github.com/postmill-ai/postmill-app) or search for a capability. Planners can choose local source lookup, inspect an upstream document for drift, or scout a tool. Additional working adapters appear when their entry-point digest and required binaries match their manifest in `adapters/`. The included `git_refs` adapter uses the installed Git client to verify release tags. To add an adapter, implement the JSON-in/JSON-out protocol shown in that directory and pin its SHA-256 in its manifest. Discovery records a candidate’s upstream identity, license and activity. Registering a candidate as an executable capability is a separate operation under the owner’s control.
+
+## Video and distribution
+
+Generated-episode video export uses Node 22+, Chromium and an H.264-capable FFmpeg. The renderer works locally and supports `CHROME_PATH`, `FFMPEG_PATH` and `STUDIO_URL`. The macOS login service also discovers an optional pinned FFmpeg wheel installed into the checkout’s ignored tools directory.
+
+```sh
+python3 -m pip install --target .studio/tools imageio-ffmpeg==0.8.2
+node scripts/render-run.mjs RUN_ID ./episode.mp4
+```
+
+For Postmill, connect your owned profiles in your self-hosted Postmill instance and set `POSTMILL_URL` and `POSTMILL_API_KEY` in the running studio’s environment. Use the dashboard to import audience metrics, or use the CLI.
+
+```sh
+python3 -m studio.postmill accounts
+python3 -m studio.postmill analytics --days 14
+python3 -m studio.postmill draft --run RUN_ID --account INTEGRATION_ID --channel instagram --media ./episode.mp4
+```
+
+For automatic draft routing after a reviewed live persona episode is rendered, create local `.studio/draft-routes.json` with a mapping such as `{"core-watch":{"instagram":"YOUR_INTEGRATION_ID"}}`. Each configured route creates a draft under that specific integration. Public release happens in Postmill. The local ledger deduplicates exports and records uncertain delivery.
+
+## Editorial charter
+
+Teach a mechanism the reader can inspect. Identify the network, release and threat model. Treat current mainnet facts, regtest implementation, proposed rules and attributed beliefs according to their evidence.
+
+The project owner’s hypothesis is that autonomous agents may benefit from durable, independently verifiable commitments that survive changes in cryptographic assumptions. The studio can investigate which guarantees Syscoin provides, what depends on activation, and how other designs compare under the same criteria. Subjective sentience and the uniqueness of a blockchain design remain separate questions requiring their own evidence.
+
+## Verify
+
+```sh
+python3 -m unittest discover -v
+```
+
+Git contains the code, source pack, authored first episode and its video. Local memories, API credentials, campaign state, generated output and account mappings live under the ignored `.studio/` directory. Back up that directory privately if you want editorial memory to survive a machine change.

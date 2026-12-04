@@ -1,0 +1,88 @@
+"""Materialize reviewed live episodes as local videos and optionally route named persona drafts."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+from .capabilities import connect
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def init(path):
+    with closing(connect(path)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS media_jobs (
+            run_id TEXT PRIMARY KEY, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 1)""")
+
+
+def receipts(path):
+    with closing(connect(path)) as db:
+        return {r["run_id"]:dict(r) for r in db.execute("SELECT * FROM media_jobs ORDER BY updated_at DESC LIMIT 60")}
+
+
+def binaries():
+    node = shutil.which("node")
+    chrome = os.getenv("CHROME_PATH") or shutil.which("chromium") or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    ffmpeg = os.getenv("FFMPEG_PATH") or shutil.which("ffmpeg")
+    if not ffmpeg:
+        ffmpeg = next((str(p) for p in (ROOT/".studio/tools/imageio_ffmpeg/binaries").glob("ffmpeg-*") if os.access(p, os.X_OK)), None)
+    if node and ffmpeg and Path(chrome).is_file() and Path(ffmpeg).is_file():
+        return node, chrome, ffmpeg
+    return None
+
+
+def _finish(path, ident, status, detail):
+    with closing(connect(path)) as db, db:
+        db.execute("UPDATE media_jobs SET status=?,detail=?,updated_at=? WHERE run_id=?", (status,detail[:550],int(time.time()),ident))
+
+
+def process_one(app, port):
+    tools = binaries()
+    path = app.swarm.db_path
+    now = int(time.time())
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        run = db.execute("""SELECT r.id,r.persona FROM runs r LEFT JOIN media_jobs m ON r.id=m.run_id
+            WHERE r.mode='openai' AND r.status='done' AND (m.run_id IS NULL OR
+              (m.status='waiting' AND ?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<3))
+            ORDER BY r.created_at LIMIT 1""",(bool(tools),now-1900)).fetchone()
+        if not run:
+            return False
+        ident = run["id"]
+        db.execute("""INSERT INTO media_jobs(run_id,status,updated_at) VALUES(?,'rendering',?)
+            ON CONFLICT(run_id) DO UPDATE SET status='rendering',updated_at=excluded.updated_at,attempts=attempts+1""",(ident,now))
+    if not tools:
+        _finish(path,ident,"waiting","Waiting for local Node, Chromium and H.264 FFmpeg.")
+        return False
+    node,chrome,ffmpeg = tools
+    folder=app.data/"renders"; folder.mkdir(parents=True,exist_ok=True)
+    video=folder/(ident+".mp4")
+    try:
+        if not video.exists():
+            # The renderer writes a temporary file and links it into place only after FFmpeg succeeds.
+            runtime_env = {k:v for k,v in os.environ.items() if k in {"PATH","HOME","TMPDIR","TEMP","LANG","LC_ALL","TZ","XDG_RUNTIME_DIR","XDG_CONFIG_HOME"}}
+            subprocess.run([node,str(ROOT/"scripts/render-run.mjs"),ident,str(video)],
+                           env={**runtime_env,"STUDIO_URL":f"http://127.0.0.1:{port}",
+                                "CHROME_PATH":chrome,"FFMPEG_PATH":ffmpeg},
+                           cwd=ROOT,timeout=1800,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        message="Rendered local H.264 video."
+        route_file=app.data/"draft-routes.json"
+        if route_file.is_file() and run["persona"]:
+            from .postmill import export_draft, PostmillError
+            routes=json.loads(route_file.read_text()).get(json.loads(run["persona"])["id"], {})
+            for channel,account in routes.items():
+                if channel not in ("x","instagram") or not isinstance(account,str):
+                    raise ValueError("Invalid persona draft route.")
+                try:
+                    export_draft(app.packet(ident),account=account,channel=channel,media=video,ledger=app.data/"postmill-drafts.sqlite3")
+                    message += f" {channel} draft created."
+                except PostmillError as exc:
+                    message += f" {channel} draft needs attention: {exc}."
+        _finish(path,ident,"ready",message)
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        _finish(path,ident,"ready" if video.exists() else "failed",f"Local media workflow interrupted: {type(exc).__name__}.")
+    return True

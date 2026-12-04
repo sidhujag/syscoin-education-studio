@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>One hash, two networks · Syscoin Proof Studies</title>
+  <meta name="description" content="Follow a merge-mining commitment from a Syscoin candidate to its parent header, then try the two-target experiment.">
+  <link rel="stylesheet" href="episode.css">
+  <script src="art.js" defer></script><script src="episode.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#story">Skip to chapter</a>
+  <header class="mast">
+    <span class="imprint"><span class="mark" aria-hidden="true">∿</span> Proof Studies</span>
+    <span class="series">Syscoin <b> / </b> Field notes</span>
+    <button id="sources" aria-haspopup="dialog" class="source-button">Sources <span aria-hidden="true">↗</span></button>
+  </header>
+  <main id="story" tabindex="-1">
+    <section class="spread" aria-labelledby="headline">
+      <div class="story">
+        <p class="kicker"><span class="line"></span><span id="eyebrow">Field study 01 · Merge-mining</span></p>
+        <h1 id="headline">One hash,<br><em>two networks.</em></h1>
+        <p id="summary">A pool can use the work of hashing one Bitcoin-compatible header to propose a block to Syscoin. Follow the commitment, then try the two targets yourself.</p>
+        <div id="interact"></div>
+      </div>
+      <figure class="plate" aria-labelledby="plate-label">
+        <div class="plate-top"><span id="plate-label">The parent header</span><span id="plate-count" aria-hidden="true">Fig. 01</span></div>
+        <canvas id="field" aria-hidden="true"></canvas>
+        <figcaption id="caption"><span class="key gold"></span>Bitcoin parent <span class="key aqua"></span>Syscoin candidate</figcaption>
+      </figure>
+    </section>
+  </main>
+  <footer class="rail">
+    <nav aria-label="Chapters" id="chapters"></nav>
+    <div class="pager"><button id="back" aria-label="Previous chapter">←</button><button id="next">Begin study <span aria-hidden="true">→</span></button></div>
+  </footer>
+  <p class="sr" role="status" id="announce"></p>
+  <dialog id="references" aria-labelledby="sources-title">
+    <div class="dialog-head"><h2 id="sources-title">Field references</h2><button id="close" aria-label="Close sources">×</button></div>
+    <p>Implementation references use the Syscoin Core v5.1.3 release. The numerical experiment uses illustrative eight-bit values.</p>
+    <ol>
+      <li><a href="https://docs.syscoin.org/docs/architecture/core" target="_blank" rel="noopener">Syscoin Core and NEVM ↗</a><small>Merge-mining, independent validation and ChainLocks.</small></li>
+      <li><a href="https://github.com/syscoin/syscoin/blob/v5.1.3/src/auxpow.cpp#L39-L113" target="_blank" rel="noopener">AuxPoW verification ↗</a><small>The auxiliary root, parent coinbase and Merkle branch checks.</small></li>
+      <li><a href="https://github.com/syscoin/syscoin/blob/v5.1.3/src/validation.cpp#L1833-L1880" target="_blank" rel="noopener">Header validation ↗</a><small>The parent header hash is tested against the child block's target.</small></li>
+      <li><a href="https://github.com/syscoin/syscoin/blob/v5.1.3/src/pow.cpp#L133-L150" target="_blank" rel="noopener">Target comparison ↗</a><small>A hash equal to the target passes the work check.</small></li>
+      <li><a href="https://docs.syscoin.org/docs/architecture/post-quantum" target="_blank" rel="noopener">Post-quantum ChainLocks ↗</a><small>Separate from mining. The documented proposal changes how Sentry votes authenticate finality.</small></li>
+    </ol>
+  </dialog>
+  <noscript><p class="noscript">Enable JavaScript for the proof path and target lab. <a href="https://docs.syscoin.org/docs/architecture/core">Read the Syscoin Core explanation.</a></p></noscript>
+</body>
+</html>

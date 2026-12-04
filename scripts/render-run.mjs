@@ -1,0 +1,233 @@
+// Node.js 22+, Chrome or Chromium, and FFmpeg with libx264.
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs/promises";
+import os from "node:os";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { parseArgs } from "node:util";
+
+const WIDTH = 1080;
+const HEIGHT = 1920;
+const FPS = 24;
+const CHROME = process.env.CHROME_PATH || (
+  process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "chromium"
+);
+const binaryDir = fileURLToPath(new URL("../.studio/tools/imageio_ffmpeg/binaries/", import.meta.url));
+const localEncoder = (await fs.readdir(binaryDir).catch(() => [])).find(name => name.startsWith("ffmpeg-"));
+const FFMPEG = process.env.FFMPEG_PATH || (localEncoder && path.join(binaryDir, localEncoder)) || "ffmpeg";
+
+function episodeURL(runID) {
+  if (!/^[0-9a-f]{32}$/.test(runID)) throw new Error("Provide a completed Studio run ID.");
+  const origin = new URL(process.env.STUDIO_URL || "http://127.0.0.1:8765");
+  if (
+    !["http:", "https:"].includes(origin.protocol) ||
+    !["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname) ||
+    origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash
+  ) {
+    throw new Error("Set STUDIO_URL to the Studio loopback origin.");
+  }
+  return new URL("/runs/" + runID + "/episode/?render=vertical", origin).href;
+}
+
+function chromeClient(profile) {
+  const process = spawn(
+    CHROME,
+    [
+      "--headless", "--disable-gpu", "--disable-background-networking", "--disable-component-update",
+      "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
+      "--remote-debugging-pipe", "--user-data-dir=" + profile, "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] },
+  );
+  const calls = new Map();
+  let sequence = 0;
+  let buffer = "";
+  let failure = null;
+
+  function fail(error) {
+    if (failure) return;
+    failure = error;
+    for (const callback of calls.values()) {
+      clearTimeout(callback.timer);
+      callback.reject(error);
+    }
+    calls.clear();
+  }
+
+  process.on("error", () => fail(new Error("Chrome could not start. Set CHROME_PATH to a working Chrome binary.")));
+  process.on("exit", (code, signal) => fail(new Error("Chrome closed during rendering (" + (signal ?? code) + ").")));
+  process.stdio[3].on("error", () => fail(new Error("The Chrome debugging pipe closed.")));
+  process.stdio[4].on("error", () => fail(new Error("The Chrome debugging pipe closed.")));
+  process.stdio[4].setEncoding("utf8");
+  process.stdio[4].on("data", (chunk) => {
+    buffer += chunk;
+    let boundary = buffer.indexOf("\0");
+    while (boundary >= 0) {
+      const message = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 1);
+      let packet;
+      try {
+        packet = JSON.parse(message);
+      } catch {
+        fail(new Error("Chrome sent an invalid debugging response."));
+        return;
+      }
+      const callback = calls.get(packet.id);
+      if (callback) {
+        calls.delete(packet.id);
+        clearTimeout(callback.timer);
+        if (packet.error) callback.reject(new Error("Chrome could not " + callback.method + "."));
+        else callback.resolve(packet.result);
+      }
+      boundary = buffer.indexOf("\0");
+    }
+  });
+
+  function send(method, params = {}, sessionId) {
+    if (failure) return Promise.reject(failure);
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        calls.delete(id);
+        reject(new Error("Chrome timed out during " + method + "."));
+      }, 15000);
+      calls.set(id, { resolve, reject, method, timer });
+      process.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
+    });
+  }
+
+  async function close() {
+    if (process.exitCode !== null || process.signalCode !== null || !process.pid) return;
+    const finished = once(process, "close").catch(() => {});
+    process.kill();
+    await Promise.race([finished, delay(1500)]);
+  }
+
+  return { send, close };
+}
+
+function encoderClient(target) {
+  const process = spawn(
+    FFMPEG,
+    [
+      "-hide_banner", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS),
+      "-c:v", "mjpeg", "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "veryfast",
+      "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-n", target,
+    ],
+    { stdio: ["pipe", "ignore", "inherit"] },
+  );
+  let failure;
+  const finished = new Promise((resolve, reject) => {
+    process.on("error", () => reject(new Error("FFmpeg could not start. Set FFMPEG_PATH to a working binary.")));
+    process.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error("FFmpeg exited with status " + code + "."));
+    });
+  });
+  finished.catch((error) => { failure = error; });
+  process.stdin.on("error", () => { failure ||= new Error("FFmpeg stopped accepting frames."); });
+
+  async function write(jpeg) {
+    if (failure) throw failure;
+    await new Promise((resolve, reject) => {
+      process.stdin.write(jpeg, (error) => {
+        if (error) reject(failure ?? new Error("FFmpeg stopped accepting frames."));
+        else resolve();
+      });
+    });
+  }
+
+  return {
+    write,
+    async finish() { process.stdin.end(); await finished; },
+    async close() {
+      if (process.exitCode !== null || process.signalCode !== null || !process.pid) return;
+      process.kill();
+      await Promise.race([finished.catch(() => {}), delay(1500)]);
+    },
+  };
+}
+
+async function render(runID, filename, previewSeconds) {
+  const url = episodeURL(runID);
+  if (!/\.mp4$/i.test(filename)) throw new Error("Use an output path ending in .mp4.");
+  const output = path.resolve(filename);
+  try {
+    await fs.access(output);
+    throw new Error("The output already exists. Choose a fresh filename.");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const intermediate = path.join(path.dirname(output), "." + path.basename(output) + "." + randomUUID() + ".mp4");
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), "syscoin-studio-render-"));
+  let browser;
+  let encoder;
+
+  try {
+    browser = chromeClient(profile);
+    const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
+    const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
+    const tab = (method, params) => browser.send(method, params, sessionId);
+    async function evaluate(expression) {
+      const result = await tab("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+      if (result.exceptionDetails) throw new Error("The episode could not render its current frame.");
+      return result.result.value;
+    }
+    await tab("Page.enable");
+    await tab("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+    const navigation = await tab("Page.navigate", { url });
+    if (navigation.errorText) throw new Error("Open Studio on loopback before rendering.");
+    let duration;
+    for (let attempt = 0; attempt < 100 && !duration; attempt += 1) {
+      duration = await evaluate("typeof window.readerSeek === 'function' ? (typeof window.readerDuration === 'function' ? window.readerDuration() : window.readerDuration) : 0");
+      if (!duration) await delay(100);
+    }
+    if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) {
+      throw new Error("The completed episode did not load a valid vertical timeline.");
+    }
+    await evaluate("document.fonts.ready.then(() => true)");
+    encoder = encoderClient(intermediate);
+    const frames = Math.ceil(Math.min(duration, previewSeconds) * FPS);
+    for (let frame = 0; frame < frames; frame += 1) {
+      await evaluate("window.readerSeek(" + (frame / FPS) + ")");
+      const { data } = await tab("Page.captureScreenshot", {
+        format: "jpeg", quality: 93, fromSurface: true, captureBeyondViewport: false,
+      });
+      await encoder.write(Buffer.from(data, "base64"));
+    }
+    await encoder.finish();
+    // A hard link publishes the completed video atomically without replacing an existing output.
+    await fs.link(intermediate, output);
+    console.log("Wrote " + output + " (" + (frames / FPS).toFixed(2) + "s, " + WIDTH + "×" + HEIGHT + ", " + FPS + " fps" + (previewSeconds < duration ? ", preview" : "") + ").");
+  } finally {
+    await encoder?.close();
+    await browser?.close();
+    await fs.rm(intermediate, { force: true });
+    await fs.rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+  }
+}
+
+try {
+  const { values, positionals } = parseArgs({
+    options: { help: { type: "boolean", short: "h" }, seconds: { type: "string" } },
+    allowPositionals: true,
+  });
+  const [runID, filename] = positionals;
+  if (positionals.length > 2) throw new Error("Provide one run ID and optional output filename.");
+  if (values.help || !runID) {
+    console.log("Usage: node scripts/render-run.mjs RUN_ID [output.mp4] [--seconds N]");
+    console.log("Set --seconds to render a preview. Optional environment: STUDIO_URL, CHROME_PATH, FFMPEG_PATH.");
+  } else {
+    const previewSeconds = values.seconds === undefined ? Infinity : Number(values.seconds);
+    if (values.seconds !== undefined && (!Number.isFinite(previewSeconds) || previewSeconds <= 0)) {
+      throw new Error("Set --seconds to a positive number.");
+    }
+    await render(runID, filename ?? (runID + ".mp4"), previewSeconds);
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}

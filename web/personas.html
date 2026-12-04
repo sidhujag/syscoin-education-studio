@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
+  <title>Personas · Syscoin Education Studio</title>
+  <link rel="stylesheet" href="/personas.css"><script src="/personas.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to personas</a>
+  <header class="mast"><a class="brand" href="/">Syscoin <strong>Studio</strong></a><nav aria-label="Workspace"><a href="/">Dashboard</a><a href="/personas/" aria-current="page">Personas</a><a href="/learning/">Learning lab</a></nav></header>
+  <main id="main">
+    <div class="intro"><p class="kicker">Editorial desk</p><h1>Personas<span>.</span></h1><p>Give each editor a beat, a voice and observations to work from. Follow the decisions they make between assignments.</p></div>
+    <p id="connection" class="message" role="status">Opening the local persona desk…</p>
+    <div id="workspace" class="workspace" hidden>
+      <aside class="roster"><h2>Editors</h2><nav id="roster" aria-label="Select an editor"></nav></aside>
+      <div id="editor" hidden>
+        <section class="identity" aria-labelledby="name">
+          <div class="identity-head"><div><p class="kicker">Selected editor</p><h2 id="name"></h2></div><p id="schedule-state" class="schedule"></p></div>
+          <p class="beat" id="beat-copy"></p><p id="voice-copy" class="voice"></p><p id="interest-copy" class="interest" hidden></p>
+          <form id="check-form" class="check"><label for="check-mode">Decision mode</label><select id="check-mode"><option value="demo">Local demo</option><option value="openai">OpenAI</option></select><button class="primary" id="check" type="submit">Check now ↗</button></form>
+          <p id="check-description" class="hint">On a check, the editor can start research, leave a field note or stay idle.</p>
+          <p id="check-status" class="message" role="status"></p>
+        </section>
+        <div class="columns">
+          <section class="journal" aria-labelledby="decisions-heading"><p class="kicker">Editorial record</p><h2 id="decisions-heading">Decisions</h2><div id="decisions"></div></section>
+          <section class="notebook" aria-labelledby="notes-heading"><p class="kicker">Owner input</p><h2 id="notes-heading">Field notebook</h2><form id="note-form"><label for="note" id="note-label">Observation or question</label><textarea id="note" rows="3" maxlength="1500" required placeholder="What should this editor look into?"></textarea><button id="add-note" type="submit">Add observation</button></form><p id="note-status" class="message" role="status"></p><div id="notes"></div></section>
+        </div>
+        <section class="memory" aria-labelledby="memory-heading">
+          <div class="memory-head"><div><p class="kicker">AiDA memory</p><h2 id="memory-heading">What this editor remembers</h2></div><div><label for="memory-mode">Memory view</label><select id="memory-mode"><option value="current">Current decision mode</option><option value="demo">Local demo</option><option value="openai">OpenAI</option></select></div></div>
+          <p class="hint" id="memory-hint"></p><div id="memories"></div>
+        </section>
+        <details class="settings"><summary>Voice, beat and schedule</summary>
+          <form id="settings-form">
+            <label for="voice">Voice</label><textarea id="voice" rows="3" maxlength="1000" required></textarea>
+            <label for="beat">Coverage beat</label><textarea id="beat" rows="3" maxlength="1000" required></textarea>
+            <label class="enable"><input type="checkbox" id="enabled"> Run scheduled checks</label>
+            <div class="setting-pair"><div><label for="mode">Scheduled mode</label><select id="mode"><option value="demo">Local demo</option><option value="openai">OpenAI</option></select></div><div><label for="hours">Hours between checks</label><input id="hours" type="number" min="1" max="168" step="1" required></div></div>
+            <button id="save" type="submit">Save editor settings</button><p id="config-status" class="message" role="status"></p>
+          </form>
+        </details>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

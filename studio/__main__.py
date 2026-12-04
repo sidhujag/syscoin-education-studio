@@ -1,0 +1,252 @@
+"""Run the personal education studio on loopback."""
+import argparse
+from contextlib import closing
+import getpass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import mimetypes
+import os
+from pathlib import Path
+import re
+import threading
+from urllib.parse import unquote, urlsplit, parse_qs
+
+from . import capabilities, learning, personas, credentials, media
+from .swarm import Swarm
+
+ROOT = Path(__file__).resolve().parents[1]
+LOG = logging.getLogger("studio")
+RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/)")
+
+
+class Studio:
+    def __init__(self, data, workers):
+        self.data = data
+        credentials.load_key(data)
+        self.swarm = Swarm(data / "studio.sqlite", ROOT / "sources")
+        self.workers = min(workers, self.swarm.worker_cap)
+        capabilities.init(self.swarm.db_path)
+        personas.init(self.swarm.db_path)
+        media.init(self.swarm.db_path)
+        self.stop = threading.Event()
+        self.wake = threading.Event()
+
+    def start(self, port):
+        threading.Thread(target=self._render, args=(port,),daemon=True).start()
+        for _ in range(self.workers):
+            threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._manage, daemon=True).start()
+
+    def _render(self, port):
+        while not self.stop.is_set():
+            try:
+                if media.process_one(self, port):
+                    continue
+            except Exception:
+                LOG.exception("Media worker interrupted.")
+            self.stop.wait(20)
+
+    def _worker(self):
+        while not self.stop.is_set():
+            try:
+                if self.swarm.tick():
+                    self.wake.set()
+                    continue
+            except Exception:
+                LOG.exception("Worker interrupted; queue lease will recover pending work.")
+            self.wake.wait(0.5)
+            self.wake.clear()
+
+    def _manage(self):
+        while not self.stop.is_set():
+            try:
+                credentials.load_key(self.data)
+                personas.check_due(self.swarm)
+                if learning.launch_followup(self.swarm):
+                    self.wake.set()
+            except Exception:
+                LOG.exception("Could not start a follow-up campaign.")
+            self.stop.wait(30)
+
+    def packet(self, ident):
+        with closing(capabilities.connect(self.swarm.db_path)) as db:
+            row = db.execute("SELECT id,topic,mode,status,result FROM runs WHERE id=?", (ident,)).fetchone()
+        if not row or not row["result"]:
+            return None
+        return {**dict(row), "result": json.loads(row["result"])}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "SyscoinStudio/1"
+
+    @property
+    def app(self):
+        return self.server.app
+
+    def send(self, status, body, kind):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def json(self, status, data):
+        self.send(status, data, "application/json; charset=utf-8")
+
+    def allowed(self, mutating=False):
+        hosts = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+        if self.headers.get("Host", "") not in hosts:
+            self.json(403, {"error": "Open the local dashboard on localhost."})
+            return False
+        origin = self.headers.get("Origin")
+        if mutating and (origin and origin not in {"http://" + h for h in hosts} or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+            self.json(403, {"error": "Cross-origin changes are disabled."})
+            return False
+        return True
+
+    def file(self, base, name):
+        path = (base / name).resolve()
+        if not path.is_relative_to(base.resolve()) or not path.is_file():
+            return self.json(404, {"error": "File not found."})
+        self.send(200, path.read_bytes(), mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        path = unquote(urlsplit(self.path).path)
+        if path == "/api/state":
+            picked = parse_qs(urlsplit(self.path).query).get("run", [""])[0]
+            state = self.app.swarm.snapshot(run_id=picked) if re.fullmatch(r"[0-9a-f]{32}", picked) else self.app.swarm.snapshot()
+            rendered = media.receipts(self.app.swarm.db_path)
+            for run in state["runs"]:
+                run["media"] = rendered.get(run["id"])
+            state["config"] = {"openai_available": state["openai_configured"], "models": state["models"],
+                               "workers": self.app.workers, "max_assignments": state["max_research_tasks"]}
+            return self.json(200, state)
+        if path == "/api/personas":
+            return self.json(200, personas.state(self.app.swarm.db_path))
+        if path == "/api/learning":
+            state = capabilities.learning_state(self.app.swarm.db_path)
+            state["openai_available"] = bool(os.environ.get("OPENAI_API_KEY"))
+            state["postmill_available"] = bool(os.environ.get("POSTMILL_URL") and os.environ.get("POSTMILL_API_KEY"))
+            return self.json(200, state)
+        if match := re.fullmatch(r"/runs/([0-9a-f]{32})/video.mp4", path):
+            return self.file(self.app.data/"renders", match[1]+".mp4")
+        if match := RUN_ROUTE.fullmatch(path):
+            packet = self.app.packet(match[1])
+            if not packet:
+                return self.json(404, {"error": "A reviewed episode is not available for that run."})
+            if match[2] == "packet":
+                return self.json(200, packet)
+            return self.file(ROOT / "web", "reader.html")
+        if path.startswith("/episodes/one-hash/"):
+            return self.file(ROOT / "episodes/one-hash", path.removeprefix("/episodes/one-hash/") or "index.html")
+        if path == "/personas/":
+            return self.file(ROOT / "web", "personas.html")
+        if path == "/learning/":
+            return self.file(ROOT / "web", "learning.html")
+        if path == "/":
+            return self.file(ROOT / "web", "index.html")
+        if path in {"/dashboard.js","/dashboard.css","/learning.js","/learning.css","/reader.js","/reader.css","/personas.js","/personas.css"}:
+            return self.file(ROOT / "web", path[1:])
+        self.json(404, {"error": "Unknown route."})
+
+    def do_POST(self):
+        if not self.allowed(mutating=True):
+            return
+        if self.headers.get_content_type() != "application/json":
+            return self.json(415, {"error": "Expected application/json."})
+        path = urlsplit(self.path).path
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 2 <= size <= 8_192:
+                return self.json(413, {"error": "Invalid request size."})
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError("Expected an object.")
+            db_path = self.app.swarm.db_path
+            if path == "/api/runs":
+                ident = self.app.swarm.create_run(data["topic"], data["count"], data["mode"])
+                self.app.wake.set()
+                return self.json(201, {"id": ident})
+            if path == "/api/personas/check":
+                result = personas.check(self.app.swarm, data["id"], data["mode"])
+                self.app.wake.set()
+                return self.json(200, result)
+            if path == "/api/personas/note":
+                personas.add_note(db_path, data["id"], data["body"], data.get("mode"))
+                return self.json(201, {"saved": True})
+            if path == "/api/personas/config":
+                personas.configure(db_path, data["id"], data)
+                return self.json(200, {"saved": True})
+            if path == "/api/learning/notes":
+                capabilities.add_note(db_path, "operator", data.get("topic"), data["body"], data.get("run_id"))
+                return self.json(201, {"saved": True})
+            if path == "/api/learning/discover":
+                if not isinstance(data["query"], str) or len(data["query"]) > 160:
+                    raise ValueError("Enter a short GitHub capability query.")
+                return self.json(200, {"results": capabilities.record_scout(db_path, data["query"])})
+            if path == "/api/learning/schedule":
+                learning.configure(db_path, data["enabled"], data["hours"], data["mode"])
+                return self.json(200, {"saved": True})
+            if path == "/api/postmill/sync":
+                from .postmill import analytics, PostmillError
+                try:
+                    summary = analytics()
+                except PostmillError as exc:
+                    return self.json(502, {"error": str(exc)[:200]})
+                lines = [f"Postmill from {summary['from']} to {summary['to']}."]
+                for item in summary.get("kpis", [])[:5]:
+                    lines.append(f"{item.get('label') or item.get('metric')}: {item.get('total')} (previous {item.get('previousTotal', 'unknown')}).")
+                capabilities.add_note(db_path,"analytics","Audience observations"," ".join(lines)[:590])
+                return self.json(200, {"saved": True})
+            self.json(404, {"error": "Unknown route."})
+        except (KeyError, ValueError, TypeError, RuntimeError) as exc:
+            self.json(400, {"error": str(exc)[:240]})
+        except OSError:
+            self.json(503, {"error": "Upstream unavailable. Try again later."})
+
+    def log_message(self, fmt, *args):
+        if args and len(args) > 1 and str(args[1]).startswith(("4","5")):
+            LOG.warning("%s", args[0])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--data", type=Path, default=ROOT / ".studio")
+    parser.add_argument("--workers", type=int, default=int(os.getenv("STUDIO_WORKERS", "4")))
+    parser.add_argument("--ask-key", action="store_true", help="Prompt privately for an OpenAI key for this process.")
+    args = parser.parse_args()
+    if not 1 <= args.workers <= 16:
+        parser.error("Choose 1–16 workers.")
+    if args.ask_key and not os.environ.get("OPENAI_API_KEY"):
+        os.environ["OPENAI_API_KEY"] = getpass.getpass("OpenAI API key: ").strip()
+    app = Studio(args.data, args.workers)
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.app = app
+        app.start(server.server_port)
+        print(f"Syscoin Education Studio  http://127.0.0.1:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            app.stop.set()
+            app.wake.set()
+
+
+if __name__ == "__main__":
+    main()

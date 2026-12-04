@@ -1,0 +1,61 @@
+# How Bitcoin merge mining works
+
+Pinned upstream source: https://github.com/syscoin/sys-docs/blob/534a636764829659892690ddad6eb98e10ef9d0d/docs/architecture/core.mdx
+
+import {CoreExecutionFigure} from '@site/src/components/ProtocolFigures';
+
+Syscoin Core validates SYS payments, data publications, and the proof of work that orders them. Sentry Nodes sign ChainLocks that finalize Core history. NEVM is Syscoin’s Ethereum-compatible execution layer. It executes smart contracts and follows the block order established by Core. Each layer has its own transaction records, block hashes, and RPC interface.
+
+
+
+## What Bitcoin merge-mining contributes
+
+A mining pool adds a commitment to its Syscoin block candidate in the Bitcoin-compatible mining job. Auxiliary proof of work (AuxPoW) links that candidate to the parent header through the parent coinbase transaction and two Merkle proofs. Core checks the proofs and tests the parent header’s hash against the **Syscoin** target. A pool that also meets Bitcoin’s target can submit the parent block to Bitcoin. Match the parent header hash to a block on Bitcoin’s active chain to verify that this happened. AuxPoW verification · Block validation
+
+| Commitment | What it binds | Where to find it |
+| --- | --- | --- |
+| Merged-mining root | The candidate Syscoin block, through its auxiliary-chain Merkle proof. | Parent coinbase input script. |
+| `sys` reference | A recent Syscoin ancestor and its height. | Parent coinbase output script, supplied as `coinbasescript` by `createauxblock`. |
+
+For a Syscoin parent at height `p`, Core expects a reference to the largest multiple of ten at or below `p − 5`. For example, a template extending height 12,348 references height 12,340. Several successive templates can reference the same ancestor. Qualifying references published in Bitcoin also provide evidence for proposed Bitcoin-anchored fork detection. Mining RPC
+
+## Why Bitcoin and Syscoin fit together
+
+Pools can reuse the same SHA-256 work on both networks. Bitcoin applies its own validation, difficulty, and fork choice rules to determine which blocks pay BTC. Syscoin applies its own rules to determine which blocks pay SYS. The rollup data and contract calls published on Syscoin are validated on Syscoin. Each network can accept blocks independently. Bitcoin proof of work · Syscoin validation · Miner and beneficiary payments
+
+## Why Core synchronizes headers first
+
+A new node checks a candidate history’s proof of work before downloading its block bodies. Each Syscoin block header is 80 bytes. For a merge-mined block, the peer also sends the AuxPoW wrapper with the parent coinbase, Merkle proofs, and parent header. This is enough for a node to check header continuity, the difficulty required at each height, and the work and commitments in the AuxPoW proof. A header message can carry up to 2,000 headers, with a 6 MiB serialized-size limit for peers that negotiate it. Wire format · Header processing
+
+During initial sync, Core may ask for headers in two passes. The first pass establishes sufficient cumulative work while storing only sparse commitments in memory. The second checks headers against those commitments before processing them normally. Core then downloads or reconstructs blocks and validates the transactions and ChainLocks. Header presynchronization
+
+Near the tip, a peer can send a compact block with six-byte short transaction IDs. The receiver fills in transactions it already knows and requests missing positions. A recent blob publication still requires the full data. Compact block reconstruction · Blob relay
+
+## Proof of work and finality
+
+Proof of work gives Core the basis for choosing among valid candidate histories. Once a node accepts and enforces a ChainLock, it also requires new blocks to descend from the locked block. A node can therefore follow a growing tip while blocks above the last ChainLock are still awaiting finality. To determine whether a deposit is covered, check its block hash and confirm that it is an ancestor of the accepted ChainLock. ChainLock implementation · Core commands
+
+## What survives a finality outage
+
+| Condition | Core behavior |
+| --- | --- |
+| The node has no accepted ChainLock | It selects the valid chain with the most work. |
+| New ChainLocks stall | It can accept valid descendants of the last locked block. Confirmation by a fresh ChainLock waits for Sentry voting to recover. |
+| A candidate conflicts with an enforced ChainLock | It rejects the candidate regardless of its accumulated work. |
+
+Near the tip, an incoming certificate must share the active chain’s ancestor five blocks before its target. A competing history that respects the existing ChainLock can still win by cumulative work and become eligible for a new certificate. Mainnet ancestry rule
+
+## Choosing the right record for a transaction
+
+| Question | What to check |
+| --- | --- |
+| Did a SYS payment enter a block? | Find the UTXO transaction and verify its block hash on the Core active chain. |
+| Is the Core block finalized? | Read Core’s accepted ChainLock and check that the lock covers the block’s history. |
+| Did an NEVM call execute? | Query the NEVM transaction receipt. It gives the execution status, block, and logs. Follow that block’s correspondence to Core when checking finality. |
+| Can I recover a published blob? | Retrieve the payload from Core or an archive and recompute its digest. |
+
+NEVM’s `latest` tag refers to its execution head. When using `safe` or `finalized`, check the returned block and your node’s finality information. Finality information can lag during synchronization or recovery. NEVM RPC commands
+
+## Released behavior
+
+Mainnet ChainLocks use BLS quorum signatures and distributed key generation (DKG). The post-quantum ChainLock design replaces the signing mechanism with hash-based signatures. See network and release status for deployment details.

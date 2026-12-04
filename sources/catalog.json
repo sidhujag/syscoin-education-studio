@@ -1,0 +1,80 @@
+[
+  {
+    "id": "auxpow-core",
+    "title": "How Bitcoin merge mining works",
+    "url": "https://docs.syscoin.org/docs/architecture/core",
+    "status": "mainnet",
+    "summary": "A miner builds one Bitcoin-compatible parent header. Its coinbase commits to the candidate Syscoin block via an auxiliary Merkle root. The parent header commits to its coinbase through the parent transaction tree. Syscoin tests that parent hash against its own target and verifies the proofs. Bitcoin separately applies Bitcoin\u2019s target and its other validation rules. Check Bitcoin\u2019s active chain before saying a particular parent was mined on Bitcoin.",
+    "path": "auxpow-core.md",
+    "github_path": "docs/architecture/core.mdx"
+  },
+  {
+    "id": "auxpow-validation",
+    "title": "Syscoin Core v5.1.3 AuxPoW validation",
+    "url": "https://github.com/syscoin/syscoin/blob/ff8df9b44d603faf3cf78af28c633a066a8ec9a7/src/auxpow.cpp",
+    "status": "released implementation",
+    "summary": "CAuxPow::check reconstructs the chain Merkle root from the child block hash and the auxiliary branch. It checks the parent coinbase branch against the parent header Merkle root, and the merged-mining root in the coinbase input. Target verification belongs to the surrounding block validation path. The auxiliary tree binds the child header, while the parent transaction tree binds the coinbase.",
+    "path": "auxpow-validation.md"
+  },
+  {
+    "id": "pq-plan",
+    "title": "Post-quantum ChainLocks",
+    "url": "https://docs.syscoin.org/docs/architecture/post-quantum",
+    "status": "regtest design",
+    "summary": "Syscoin\u2019s proposed ChainLocks authenticate Sentry identities with SLH-DSA and scheduled finality votes with WOTS+. A Core node verifies individual signatures against a registry snapshot and checks ancestry. The signer must preserve one-time leaf state across crashes. The design concerns finality votes. Spending, data publication, and execution proofs each have separate assumptions. Refer to network and release status before describing activation.",
+    "path": "pq-plan.md",
+    "github_path": "docs/architecture/post-quantum.mdx"
+  },
+  {
+    "id": "network-status",
+    "title": "Network and release status",
+    "url": "https://docs.syscoin.org/docs/intro/status",
+    "status": "deployment status",
+    "summary": "The December 2026 documentation lists Core and NEVM on mainnet, Tanenbaum NEVM chain ID 5700 and zkSYS Genesis chain ID 57057 on testnet. Core mainnet uses BLS ChainLocks. PQ ChainLocks are on regtest and their mainnet activation height is unset. The worked Genesis example uses a mock settlement proof. Establish a deployment\u2019s specific verifier before making claims about a batch.",
+    "path": "network-status.md",
+    "github_path": "docs/intro/status.mdx"
+  },
+  {
+    "id": "data-availability",
+    "title": "What a hash establishes about data availability",
+    "url": "https://docs.syscoin.org/docs/architecture/data-availability",
+    "status": "documented protocol",
+    "summary": "Syscoin identifies a blob with a BLAKE2s digest. Given the bytes, a verifier can recompute the digest and compare it to the registered identifier. A matching hash establishes integrity. Recovering bytes later still depends on an available copy. For a published performance result, identify the workload and operation it measures.",
+    "path": "data-availability.md",
+    "github_path": "docs/architecture/data-availability.mdx"
+  },
+  {
+    "id": "zksys",
+    "title": "Follow a zkSYS batch through settlement",
+    "url": "https://docs.syscoin.org/docs/architecture/zksys",
+    "status": "deployment dependent",
+    "summary": "zkSYS separates execution, the batch proof, data publication, and settlement. Genesis is on testnet. A reader can inspect a specific batch on the settlement layer to identify the verifier and proof type. Testnet examples must identify mock proofs where used.",
+    "path": "zksys.md",
+    "github_path": "docs/architecture/zksys.mdx"
+  },
+  {
+    "id": "comparison",
+    "title": "Compare modular blockchain designs",
+    "url": "https://docs.syscoin.org/docs/architecture/comparison",
+    "status": "comparative analysis",
+    "summary": "Compare systems against explicit criteria such as data recovery, certificate verification, dependencies, and operational cost. Cite competing systems directly before a comparative claim. The best choice depends on the threat model and trade-offs. A scoped benchmark cannot demonstrate general superiority.",
+    "path": "comparison.md",
+    "github_path": "docs/architecture/comparison.mdx"
+  },
+  {
+    "id": "thesis",
+    "title": "Operator\u2019s research question on agent coordination",
+    "url": "https://github.com/sidhujag/syscoin-education-studio#editorial-charter",
+    "status": "author hypothesis",
+    "summary": "Jag proposes that long-lived autonomous agents could benefit from independently verifiable, quantum-resistant records of shared commitments. Explore by specifying who signs, what others can verify, and how the system fails. This is an attributed hypothesis. Necessity for consciousness and uniqueness among all chains have not been established.",
+    "path": "thesis.md"
+  },
+  {
+    "id": "aida-memory",
+    "title": "AiDA memory, retrieval and reflection",
+    "url": "https://superdapp.ai/assets/files/aida-whitepaper.pdf",
+    "status": "2023 architecture paper",
+    "summary": "Jagdeep Sidhu and Ian Moore describe episodic memory, importance, summarization, retrieval and reflection. The architecture can inspire tests of continuity across interactions. Its analogy to human cognition is an interpretation.",
+    "path": "aida-memory.md"
+  }
+]

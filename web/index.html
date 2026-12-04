@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Syscoin Education Studio</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to workspace</a>
+  <header class="masthead">
+    <div class="shell header-inner">
+      <a class="brand" href="/" aria-label="Syscoin Education Studio home">
+        <span class="sigil" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Syscoin <strong>Studio</strong></span>
+      </a>
+      <nav aria-label="Workspace">
+        <a href="/personas/">Personas</a>
+        <a href="#runs">Runs</a>
+        <a href="#sources">Sources</a>
+        <a href="/learning/">Learning loop</a>
+      </nav>
+      <div id="connection" class="connection" role="status" data-state="loading"><span></span><span id="connection-text">Connecting</span></div>
+    </div>
+  </header>
+
+  <main id="main" class="shell">
+    <div class="intro">
+      <div>
+        <p class="eyebrow intro-kicker"><span aria-hidden="true"></span> Research workspace</p>
+        <h1>Education studio<span>.</span></h1>
+      </div>
+      <p class="intro-note">Follow an assignment from the research queue to its evidence. Turn verified findings into interactive lessons.</p>
+    </div>
+
+    <section class="launch-grid" aria-label="Start research or preview an episode">
+      <div class="panel composer">
+        <div class="section-heading">
+          <div><p class="eyebrow">Research</p><h2>Start a run</h2></div>
+          <span id="worker-cap" class="quiet-tag" hidden></span>
+        </div>
+        <form id="run-form">
+          <label for="topic">Research question</label>
+          <textarea id="topic" name="topic" rows="2" required maxlength="500" placeholder="Enter a research question">How can one mining hash satisfy two networks?</textarea>
+          <div class="form-grid">
+            <fieldset>
+              <legend>Execution mode</legend>
+              <div class="mode-options">
+                <label class="mode"><input type="radio" name="mode" value="demo" checked><span>Local demo</span></label>
+                <label class="mode" id="openai-label"><input id="openai-mode" type="radio" name="mode" value="openai" disabled><span>OpenAI</span></label>
+              </div>
+            </fieldset>
+            <div class="count-field">
+              <label for="count">Assignments</label>
+              <input id="count" type="number" name="count" value="6" min="1" step="1" required>
+            </div>
+          </div>
+          <div class="composer-footer">
+            <p id="mode-hint">Runs with local fixtures and makes zero model calls.</p>
+            <button class="primary" type="submit" id="submit-run">Start run <span aria-hidden="true">↗</span></button>
+          </div>
+          <p id="form-error" role="alert" hidden></p>
+        </form>
+      </div>
+
+      <article class="episode-card">
+        <div class="episode-copy">
+          <p class="eyebrow">Interactive episode</p>
+          <h2>One hash,<br>two networks.</h2>
+          <p>Explore how Bitcoin and Syscoin decide whether the same mining work meets their own targets.</p>
+        </div>
+        <div class="episode-visual" aria-hidden="true">
+          <i class="orbit orbit-outer"></i><i class="orbit orbit-inner"></i>
+          <i class="orbit-axis axis-a"></i><i class="orbit-axis axis-b"></i>
+          <i class="core"></i><i class="orb orb-one"></i><i class="orb orb-two"></i>
+        </div>
+        <div class="episode-actions">
+          <a class="episode-action" href="/episodes/one-hash/">Open episode <span aria-hidden="true">↗</span></a>
+          <a class="episode-action" href="/episodes/one-hash/one-hash.mp4">Watch vertical cut <span aria-hidden="true">▶</span></a>
+        </div>
+      </article>
+    </section>
+
+    <section class="metrics" aria-label="Research totals">
+      <div><span>Runs</span><strong id="metric-runs">—</strong></div>
+      <div><span>Run tasks</span><strong id="metric-tasks">—</strong></div>
+      <div><span>Completed</span><strong id="metric-done">—</strong></div>
+      <div><span>Failed</span><strong id="metric-failed">—</strong></div>
+    </section>
+
+    <div id="runs" class="operations-grid">
+      <section class="panel run-browser" aria-labelledby="runs-heading">
+        <div class="section-heading"><h2 id="runs-heading">Run history</h2><span id="run-count" class="quiet-tag" hidden></span></div>
+        <div id="run-list" class="run-list"><p class="empty">Waiting for the local service.</p></div>
+      </section>
+
+      <section class="panel assignment-panel" aria-labelledby="task-heading">
+        <div class="section-heading">
+          <div><p class="eyebrow">Selected run</p><h2 id="task-heading">Assignments</h2></div>
+          <span class="state-tag" id="run-state" hidden></span>
+        </div>
+        <div id="run-meta" class="run-meta" hidden></div>
+        <div id="task-list" class="task-list"><p class="empty">Start a run to see its assignments.</p></div>
+      </section>
+    </div>
+
+    <div class="detail-grid">
+      <section class="panel result-panel" aria-labelledby="result-heading">
+        <div class="section-heading"><h2 id="result-heading">Assignment result</h2><button id="copy-result" class="quiet-button" type="button" hidden>Copy</button></div>
+        <div id="result-body"><p class="empty">Select an assignment to inspect its result.</p></div>
+        <p id="copy-message" class="sr-only" role="status"></p>
+      </section>
+
+      <section class="panel event-panel" aria-labelledby="event-heading">
+        <div class="section-heading"><h2 id="event-heading">Activity</h2></div>
+        <div id="event-list"><p class="empty">Activity appears when a run starts.</p></div>
+      </section>
+    </div>
+
+    <section id="sources" class="panel source-panel" aria-labelledby="source-heading">
+      <div class="section-heading"><div><p class="eyebrow">Evidence</p><h2 id="source-heading">Research sources</h2></div></div>
+      <div id="source-list" class="source-list"><p class="empty">Waiting for the source catalog.</p></div>
+    </section>
+
+    <footer class="footer"><span>Syscoin Education Studio</span><a href="#main">Back to top ↑</a></footer>
+  </main>
+</body>
+</html>

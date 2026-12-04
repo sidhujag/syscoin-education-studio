@@ -14,7 +14,7 @@ import re
 import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
-from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts, manager, manager_admin
+from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts, manager, manager_admin, local_session
 from .swarm import Swarm, model_provider
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +42,7 @@ class Studio:
         manager_admin.init(self.swarm.db_path)
         self.owner_token = owner.token(data)
         self.manager_token = owner.manager_token(data)
+        self.manager_sessions = local_session.ManagerSessions()
         self.stop = threading.Event()
         self.wake = threading.Event()
 
@@ -156,7 +157,7 @@ class Handler(BaseHTTPRequestHandler):
     def app(self):
         return self.server.app
 
-    def send(self, status, body, kind):
+    def send(self, status, body, kind, headers=()):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode()
         elif isinstance(body, str):
@@ -168,18 +169,21 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cache-Control", "no-store")
+        for key, value in headers:
+            self.send_header(key, value)
         self.end_headers()
         try:
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def json(self, status, data):
-        self.send(status, data, "application/json; charset=utf-8")
+    def json(self, status, data, headers=()):
+        self.send(status, data, "application/json; charset=utf-8", headers)
 
     def allowed(self, mutating=False):
         hosts = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
-        if self.headers.get("Host", "") not in hosts:
+        incoming = self.headers.get_all("Host", [])
+        if len(incoming) != 1 or incoming[0] not in hosts:
             self.json(403, {"error": "Open the local dashboard on localhost."})
             return False
         origin = self.headers.get("Origin")
@@ -198,6 +202,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         path = unquote(urlsplit(self.path).path)
+        if path == local_session.MANAGER_PATH + "/session":
+            return self.manager_session_status()
         if path.startswith("/api/private/"):
             if not self.can_access_private(path):
                 return self.json(403, {"error":"Open the private inbox with the local owner command."})
@@ -205,6 +211,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(200, manager.state(self.app.swarm.db_path, catalog=self.app.swarm.research_sources()))
             if path == "/api/private/manager/inbox":
                 return self.json(200, {"items": attention.peek(self.app.swarm.db_path)})
+            if match := re.fullmatch(r"/api/private/manager/requests/(message|commission|admin)/([A-Za-z0-9_.:-]{1,128})", path):
+                receipt = manager.request_status(self.app.swarm.db_path, match[1], match[2])
+                return self.json(200, receipt) if receipt is not None else self.json(404, {"error":"Unknown manager request."})
             if match := re.fullmatch(r"/api/private/manager/inbox/([1-9][0-9]{0,15})", path):
                 item = attention.peek(self.app.swarm.db_path, int(match[1]))
                 return self.json(200, item) if item is not None else self.json(404, {"error":"Unknown inbox item."})
@@ -300,13 +309,101 @@ class Handler(BaseHTTPRequestHandler):
         auth=self.headers.get("Authorization","")
         return hmac.compare_digest(auth.encode(),("Bearer "+self.app.owner_token).encode())
 
+    def is_manager_bearer(self):
+        auth = self.headers.get("Authorization", "")
+        return hmac.compare_digest(auth.encode(), ("Bearer " + self.app.manager_token).encode())
+
+    def local_origin(self):
+        return "http://" + self.headers["Host"]
+
+    def same_manager_browser(self):
+        origins = self.headers.get_all("Origin", [])
+        sites = self.headers.get_all("Sec-Fetch-Site", [])
+        if origins:
+            return origins == [self.local_origin()] and sites in ([], ["same-origin"])
+        return self.command == "GET" and sites == ["same-origin"]
+
+    def manager_cookies(self):
+        return (local_session.cookie_value(self.headers, local_session.SESSION_COOKIE),
+                local_session.cookie_value(self.headers, local_session.PAIRING_COOKIE))
+
     def can_access_private(self, path):
         if self.is_owner():
             return True
-        if path != "/api/private/manager" and not path.startswith("/api/private/manager/"):
+        if path != local_session.MANAGER_PATH and not path.startswith(local_session.MANAGER_PATH + "/"):
             return False
-        auth = self.headers.get("Authorization", "")
-        return hmac.compare_digest(auth.encode(), ("Bearer " + self.app.manager_token).encode())
+        if self.is_manager_bearer():
+            return True
+        return self.same_manager_browser() and bool(self.app.manager_sessions.expiry(self.manager_cookies()[0], self.local_origin()))
+
+    def manager_session_payload(self, expiry=None, code=None):
+        return {"authenticated": expiry is not None, "expires_at": expiry,
+                "can_unlock": local_session.can_unlock(), "unlock_code": code}
+
+    def send_manager_session(self, session):
+        token, expiry = session
+        return self.json(200, self.manager_session_payload(expiry), (
+            local_session.cookie_header(local_session.SESSION_COOKIE, token, local_session.SESSION_TTL),
+            local_session.cookie_header(local_session.PAIRING_COOKIE),
+        ))
+
+    def manager_session_status(self):
+        if not self.same_manager_browser():
+            return self.json(403, {"error":"Use the same local Studio browser origin."})
+        sessions = self.app.manager_sessions
+        origin = self.local_origin()
+        token, pending = self.manager_cookies()
+        expiry = sessions.expiry(token, origin)
+        if expiry:
+            return self.json(200, self.manager_session_payload(expiry))
+        if session := sessions.claim(pending, origin):
+            return self.send_manager_session(session)
+        try:
+            nonce, code, seconds = sessions.pairing(pending, origin)
+        except local_session.PairingBusy:
+            return self.json(429, {"error":"Local browser pairing is busy. Try again in a few minutes."})
+        return self.json(200, self.manager_session_payload(code=code), (
+            local_session.cookie_header(local_session.PAIRING_COOKIE, nonce, seconds),
+        ))
+
+    def manager_session_action(self, action, data):
+        sessions = self.app.manager_sessions
+        if action == "approve":
+            if not (self.is_owner() or self.is_manager_bearer()):
+                return self.json(403, {"error":"Use the local owner launcher to approve pairing."})
+            if set(data) != {"code"} or not sessions.approve(data["code"]):
+                return self.json(404, {"error":"No matching pending browser pairing."})
+            return self.json(200, {"approved":True})
+        if not self.same_manager_browser():
+            return self.json(403, {"error":"Use the same local Studio browser origin."})
+        origin = self.local_origin()
+        token, pending = self.manager_cookies()
+        if action == "session":
+            if data or not (self.is_owner() or self.is_manager_bearer()):
+                return self.json(403, {"error":"Use the local manager launcher to exchange its credential."})
+            return self.send_manager_session(sessions.issue(origin, token, pending))
+        if action == "logout":
+            if data:
+                return self.json(400, {"error":"Unexpected logout arguments."})
+            sessions.revoke(origin, token, pending)
+            return self.json(200, self.manager_session_payload(), (
+                local_session.cookie_header(local_session.SESSION_COOKIE),
+                local_session.cookie_header(local_session.PAIRING_COOKIE),
+            ))
+        if set(data) != {"code"} or not isinstance(data["code"], str):
+            return self.json(400, {"error":"Provide the current browser pairing code."})
+        try:
+            if not sessions.confirm_on_mac(pending, origin, data["code"]):
+                return self.json(403, {"error":"Unlock was not approved on this Mac."})
+        except ValueError as exc:
+            return self.json(409, {"error":str(exc)})
+        except local_session.PairingBusy:
+            return self.json(429, {"error":"Another local Mac confirmation is already open."})
+        except local_session.UnlockUnavailable:
+            return self.json(503, {"error":"Mac confirmation is unavailable. Approve this browser's code with the local launcher."})
+        if session := sessions.claim(pending, origin):
+            return self.send_manager_session(session)
+        return self.json(409, {"error":"This pairing request expired. Refresh the local manager."})
 
     def do_POST(self):
         if not self.allowed(mutating=True):
@@ -322,6 +419,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Expected an object.")
+            if path in {local_session.MANAGER_PATH + "/" + action for action in ("session", "approve", "unlock", "logout")}:
+                return self.manager_session_action(path.rsplit("/", 1)[1], data)
             db_path = self.app.swarm.db_path
             if path.startswith("/api/private/"):
                 if not self.can_access_private(path):
@@ -406,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         if args and len(args) > 1 and str(args[1]).startswith(("4","5")):
-            LOG.warning("%s", args[0])
+            LOG.warning("Local Studio request returned %s", args[1])
 
 
 def main():

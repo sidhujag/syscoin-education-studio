@@ -9,28 +9,40 @@
 <body>
   <a class="skip" href="#main">Skip to manager</a>
   <header class="mast"><a class="brand" href="/">Syscoin <strong>Studio</strong></a>
-    <nav aria-label="Owner tools" id="owner-nav" hidden><button class="text-button" id="standup-shortcut" type="button">Standup</button><button class="text-button" id="open-inbox" type="button">Owner inbox</button><button class="text-button" id="lock" type="button">Lock</button></nav>
+    <nav aria-label="Owner tools" id="owner-nav" hidden><button class="text-button" id="lock" type="button">Lock manager</button></nav>
   </header>
   <main id="main">
-    <div class="title"><div><p class="eyebrow">Owner workspace</p><h1>Studio manager<span>.</span></h1></div></div>
-    <section id="gate" class="gate" aria-label="Owner access"><h2>Open your private workspace</h2>
-      <p>Open <strong>Open Studio Manager.command</strong> in your private checkout, or run <code>python3 -m studio.owner --manager</code>. You can also reach the manager from your unlocked Owner inbox.</p>
+    <div class="title"><h1>Studio manager<span>.</span></h1></div>
+    <section id="gate" class="gate" aria-labelledby="gate-title">
+      <h2 id="gate-title">Unlock your conversation</h2>
+      <p>Approve access on this Mac to talk to your manager in this browser.</p>
+      <button id="unlock" type="button" disabled>Unlock on this Mac</button>
+      <details id="pairing"><summary>Use the local pairing code</summary>
+        <p>Run this command in your private checkout. This page will open when you approve.</p>
+        <code id="pair-command"></code>
+      </details>
       <p id="gate-status" role="status"></p>
     </section>
-    <div id="workspace" class="layout" hidden>
-      <div class="primary-column">
-        <section class="chat" aria-labelledby="chat-title">
-          <div class="section-head"><h2 id="chat-title">Conversation</h2><span class="small" id="provider"></span></div>
-          <div id="thread" tabindex="0" aria-label="Saved manager conversation"></div>
-          <form id="chat-form">
-            <label for="prompt">Message the manager</label>
-            <textarea id="prompt" name="text" maxlength="2000" rows="3" required placeholder="What is blocking release of the latest episode?" autocomplete="off"></textarea>
-            <div class="actions"><button id="send" type="submit">Send message</button><button class="text-button" id="cancel-message" type="button" hidden>Start a different message</button></div>
-          </form>
-          <p class="status" id="chat-status" role="status"></p>
-        </section>
-        <details class="commission" id="commission">
-          <summary>Commission research</summary>
+    <div id="workspace" hidden>
+      <section class="chat" aria-label="Manager conversation">
+        <div id="thread" role="log" aria-live="off" tabindex="0" aria-label="Conversation"></div>
+        <form id="chat-form">
+          <label for="prompt" class="sr-only">Message the manager</label>
+          <textarea id="prompt" name="text" maxlength="2000" rows="2" placeholder="Message the manager…" autocomplete="off"></textarea>
+          <div class="composer-bar"><button type="button" id="standup-shortcut" class="quick">Daily standup</button>
+            <button id="send" type="submit">Send <span aria-hidden="true">↑</span></button></div>
+        </form>
+        <p class="status" id="chat-status" role="status"></p>
+        <span class="sr-only" id="announcement" role="status"></span>
+        <div class="actions" id="recovery" hidden><button class="secondary" id="retry-message" type="button">Retry message</button><button class="text-button" id="cancel-message" type="button">Dismiss</button></div>
+      </section>
+      <details id="tools" class="tools">
+        <summary>Studio tools</summary>
+        <div class="tool-content">
+          <label for="tool-view">View</label><select id="tool-view">
+            <option value="standup">Detailed standup</option><option value="commission">Research commissions</option><option value="admin-panel">Admin actions and receipts</option>
+          </select>
+          <section id="commission" hidden>
           <form id="commission-form">
             <label for="desk">Editorial desk</label><select id="desk" required></select>
             <label for="topic">Research question</label><textarea id="topic" rows="2" maxlength="240" required placeholder="Which Syscoin commitment can a node independently verify?" autocomplete="off"></textarea>
@@ -38,9 +50,8 @@
             <div class="actions"><button type="submit" id="submit-commission">Commission desk</button><button class="text-button" type="button" id="cancel-commission" hidden>Start a different commission</button></div>
           </form>
           <p class="status" id="commission-status" role="status"></p><section id="receipts" aria-label="Commission receipts"></section>
-        </details>
-        <details class="commission" id="admin-panel" hidden>
-          <summary>Admin actions</summary>
+          </section>
+          <section id="admin-panel" hidden>
           <p class="small admin-hint">You can also request these actions in chat. The manager can add questions to your Owner inbox. Existing items stay there for you to review and resolve.</p>
           <form id="admin-form">
             <label for="admin-action">Local studio action</label><select id="admin-action" required></select>
@@ -50,14 +61,16 @@
           </form>
           <p class="status" id="admin-status" role="status"></p>
           <section id="admin-history" aria-label="Admin receipts"></section>
-        </details>
-      </div>
-      <section class="standup" aria-labelledby="standup-title">
-        <div class="section-head"><div><p class="eyebrow">Live work · Last 24 hours</p><h2 id="standup-title" tabindex="-1">Standup</h2></div><button type="button" id="standup-refresh" class="secondary">Get standup</button></div>
+          </section>
+      <section id="standup" class="standup" aria-labelledby="standup-title">
+        <div class="section-head"><div><h2 id="standup-title" tabindex="-1">Last 24 hours</h2></div><button type="button" id="standup-refresh" class="secondary">Update report</button></div>
         <p class="small" id="standup-window"></p>
         <div id="standup-report"></div>
         <p class="status" id="standup-status" role="status"></p>
       </section>
+          <button type="button" class="text-button" id="open-inbox">Open owner inbox</button>
+        </div>
+      </details>
     </div>
   </main>
 </body>

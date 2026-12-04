@@ -19,6 +19,7 @@ MAX_MESSAGE = 2_000
 MAX_ASSIGNMENTS = 12
 MAX_DESKS_PER_TURN = 6
 MAX_ADMIN_OPERATIONS = 6
+INTERRUPTED_REPLY = "The reply was interrupted. No model retry was issued. Use an explicit request to continue."
 DEFAULT_ASSIGNMENTS = 4
 WINDOW = 24 * 60 * 60
 LEASE = 150
@@ -333,12 +334,11 @@ def _inbox_reply(path, text):
 
 
 def _expire_replies(db, now):
-    db.execute("""UPDATE manager_turns SET status='done',token=NULL,updated_at=?,
-                  reply='The reply was interrupted. No model retry was issued. Use an explicit request to continue.'
-                  WHERE status='responding' AND deadline<=? AND admin_plan='[]'""", (now, now))
+    db.execute("""UPDATE manager_turns SET status='done',token=NULL,updated_at=deadline,reply=?
+                  WHERE status='responding' AND deadline<=? AND admin_plan='[]'""", (INTERRUPTED_REPLY,now))
 
 
-def state(path, *, catalog=None):
+def state(path, *, catalog=None, include_provider=True):
     from . import manager_admin
 
     now = time.time()
@@ -353,7 +353,8 @@ def state(path, *, catalog=None):
         conversation = [message for row in reversed(turns) for message in _turn_messages(db,row,hidden)[0]]
         desks = _desk_rows(db)
     return {"standup":standup, "conversation":conversation, "commissions":commissions, "desks":desks,
-            "max_assignments":MAX_ASSIGNMENTS, "provider":model_status(), "integrations":_integrations(path),
+            "max_assignments":MAX_ASSIGNMENTS, "provider":model_status() if include_provider else None,
+            "integrations":_integrations(path),
             "admin":{"capabilities":manager_admin.capabilities(), "history":manager_admin.history(path),
                      "sources":[{"id":item["id"],"title":_safe(item["title"],220)}
                                 for item in list((catalog or {}).values())[:128]]}}
@@ -438,6 +439,46 @@ def _turn_result(db, path, row):
     return {"request_id":row["request_id"], "owner":owner, "reply":reply,
             "commission":commissions[0] if commissions else None, "commissions":commissions,
             "admin_receipts":reply["admin_receipts"]}
+
+
+def request_status(path, kind, request_id):
+    """Read one manager receipt without building a report, probing a provider or replaying its operation."""
+    pattern = REQUEST_ID
+    if kind == "admin":
+        from . import manager_admin
+        pattern = manager_admin.REQUEST_ID
+    if not isinstance(request_id,str) or not pattern.fullmatch(request_id):
+        return None
+    with closing(connect(path)) as db:
+        db.execute("PRAGMA query_only=ON")
+        if kind == "message":
+            row = db.execute("SELECT * FROM manager_turns WHERE request_id=?",(request_id,)).fetchone()
+            if not row:
+                return None
+            if row["status"]=="responding" and row["deadline"]<=time.time() and row["admin_plan"]=="[]":
+                row = {**dict(row),"status":"done","token":None,"updated_at":row["deadline"],"reply":INTERRUPTED_REPLY}
+            result = _turn_result(db,path,row)
+            status = result["reply"]["status"]
+        elif kind == "commission":
+            row = db.execute("SELECT * FROM manager_commissions WHERE request_id=?",(request_id,)).fetchone()
+            if not row:
+                return None
+            result = _commission(db,row,editorial._held_ids(path,db))
+            status = result["status"]
+        elif kind == "admin":
+            if not _table(db,"manager_admin_receipts"):
+                return None
+            row = db.execute("SELECT action,created_at,receipt FROM manager_admin_receipts WHERE request_id=?",(request_id,)).fetchone()
+            if not row:
+                return None
+            result = json.loads(row["receipt"]) if row["receipt"] else {
+                "action":row["action"],"request_id":request_id,"status":"pending","created_at":row["created_at"],
+                "summary":"Waiting for the inbox command to finish recording.","links":[],
+            }
+            status = result["status"]
+        else:
+            return None
+    return {"kind":kind,"request_id":request_id,"status":status,"result":result}
 
 
 def _reserve_turn(path, text, request_id):
@@ -1162,7 +1203,7 @@ def respond(swarm, text, request_id):
             withheld = _references_hidden(text,editorial._held_ids(path,db))
         if withheld:
             return complete(text="A private hold restricts this campaign.")
-    details = state(path,catalog=swarm.research_sources())
+    details = state(path,catalog=swarm.research_sources(),include_provider=False)
     if STANDUP.fullmatch(text):
         return complete(text=details["standup"]["text"])
     command = _admin_command(text)
@@ -1205,6 +1246,7 @@ def respond(swarm, text, request_id):
     if found:
         return complete(text=found[0], links=found[1])
     if re.search(r"\b(?:quota|allowance|capacity|integrations?|intake|configuration)\b",text,re.I) and not directive:
+        details["provider"] = swarm.model_status()
         return complete(text=_operational_text(details))
 
     named = _desk_match(text, details["desks"]) if directive else None
@@ -1215,6 +1257,7 @@ def respond(swarm, text, request_id):
                 + details["standup"]["text"])
     usage = (0,0)
     if swarm.model_available():
+        details["provider"] = swarm.model_status()
         try:
             raw, usage = swarm._request("owner_manager",swarm.models["analyst"],_model_context(details,text,named,may_assign),
                                         REPLY_SCHEMA,REPLY_INSTRUCTIONS,output_tokens=900,timeout=40,effort="low")

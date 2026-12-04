@@ -33,7 +33,7 @@ def main():
     destination.add_argument("--security",action="store_true",help="Open the defensive review queue directly.")
     destination.add_argument("--manager",action="store_true",help="Open your private studio manager.")
     args=parser.parse_args()
-    credential=token(args.data)
+    credential=manager_token(args.data) if args.manager else token(args.data)
     section = "manager" if args.manager else "private-review" if args.security else "attention"
     webbrowser.open(f"http://127.0.0.1:{args.port}/{section}/#{credential}")
 

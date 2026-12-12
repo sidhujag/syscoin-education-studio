@@ -44,12 +44,26 @@ PLAN_TEXT_FIELDS = {
     "lenses[].question": ("research question", 1_200),
     "lenses[].model_reason": ("model choice rationale", MAX_MODEL_REASON),
 }
+EPISODE_TEXT_FIELDS = {
+    "title": ("episode title", 245),
+    "audience": ("audience", 240),
+    "social.x": ("X caption", 270),
+    "social.instagram": ("Instagram caption", 1800),
+    "caveats[]": ("episode caveat", 420),
+    "next_question": ("next question", 240),
+    "slides[].headline": ("slide headline", 200),
+    "slides[].explanation": ("slide explanation", 1250),
+    "slides[].interaction.prompt": ("interaction prompt", 180),
+    "slides[].interaction.states[].label": ("interaction label", 48),
+    "slides[].interaction.states[].detail": ("interaction detail", 380),
+}
 TEXT_FORMAT_FIELDS = {
+    "synthesis": EPISODE_TEXT_FIELDS,
+    "revision": EPISODE_TEXT_FIELDS,
     "coordinator": PLAN_TEXT_FIELDS,
     "researcher": {"finding": ("finding", MAX_RESEARCH_FINDING), "caveat": ("caveat", MAX_RESEARCH_CAVEAT)},
 }
 OPTIONAL_TEXT_FIELDS = {("researcher", "caveat")}
-SLIDE_TEXT_LIMITS = {"headline": 200, "explanation": 1250, "prompt": 180, "label": 48, "detail": 380}
 SCROLL_STORY = "scroll-story"
 STORY_REQUEST = re.compile(
     r"\b(?:scrollytelling|scroll(?:[- ](?:driven|led|animated))?\s+(?:(?:syscoin|zksys)\s+)?(?:(?:web|website)\s+)?"
@@ -275,9 +289,9 @@ PLAN_TEXT_GUIDE = (
     + ", ".join(f"{field} {limit}" for field, (_, limit) in PLAN_TEXT_FIELDS.items())
     + ". Keep each research question focused on one checkable question and move the wider context to the objective."
 )
-SLIDE_TEXT_GUIDE = (
-    " The maximum character counts for slide text are "
-    + ", ".join(f"{field} {limit}" for field, limit in SLIDE_TEXT_LIMITS.items())
+EPISODE_TEXT_GUIDE = (
+    " The maximum character counts for episode text are "
+    + ", ".join(f"{field} {limit}" for field, (_, limit) in EPISODE_TEXT_FIELDS.items())
     + ". Use nonblank text and distinct interaction state labels."
 )
 STORY_DIRECTIONS = {
@@ -361,7 +375,7 @@ INSTRUCTIONS = {
         "links or unsupported claims. Keep X under 270 characters. Include caveats as needed. "
         "Propose one specific falsifiable next_question distinct from the current topic, "
         "with optional next_source_ids from the supplied findings."
-        + SLIDE_TEXT_GUIDE
+        + EPISODE_TEXT_GUIDE
     ),
     "critic": (
         "Check the episode against the supplied findings. Revise if it misstates a "
@@ -380,7 +394,7 @@ INSTRUCTIONS = {
         "the X caption under 270 characters. "
         "Do not add unsupported claims, investment calls, or arbitrary links. Preserve or "
         "improve the falsifiable next_question and its source IDs."
-        + SLIDE_TEXT_GUIDE
+        + EPISODE_TEXT_GUIDE
     ),
 }
 
@@ -427,6 +441,14 @@ def _task_text(value, role, field):
         return _clean(value, limit, label, min_len=min_len)
     except StepError:
         raise TextFormatError(field, label) from None
+
+
+def _episode_text(value, role, field):
+    # Delivery validates the approved draft locally. Only model tasks can repair it.
+    if role == "delivery":
+        label, limit = EPISODE_TEXT_FIELDS[field]
+        return _clean(value, limit, label)
+    return _task_text(value, role, field)
 
 
 def _default_model_choice(role):
@@ -1246,7 +1268,7 @@ class Swarm:
                     instructions += (" Return a complete corrected story. The previous visual metadata was missing or invalid. "
                                      "Use the exact visual enum choices and fields, verify the character limits, supply an opening "
                                      "visual and omit extra visual text on bridge slides by using null.")
-        if role in TEXT_FORMAT_FIELDS and task["attempts"] > 1:
+        if role in TEXT_FORMAT_FIELDS and task.get("attempts", 1) > 1:
             payload = json.loads(task["payload"])
             field = payload.get("text_format_field", payload.get("plan_format_field"))
             if isinstance(field, str) and field in TEXT_FORMAT_FIELDS[role]:
@@ -1521,23 +1543,23 @@ class Swarm:
                 return {"verdict":raw["verdict"], "feedback":[item for item in feedback if item]}
             scroll_story = context.get("presentation_format")==SCROLL_STORY
             episode = {
-                "title": _clean(raw["title"], 245, "episode title"),
-                "audience": _clean(raw["audience"], 240, "audience"),
+                "title": _episode_text(raw["title"], role, "title"),
+                "audience": _episode_text(raw["audience"], role, "audience"),
                 "slides": [
-                    _validate_slide(slide, context["catalog"], legacy=role == "delivery", scroll_story=scroll_story)
+                    _validate_slide(slide, context["catalog"], role=role, scroll_story=scroll_story)
                     for slide in _bounded_items(raw["slides"], 2, _slide_limit(context), "slides")
                 ],
                 "social": {
-                    "x": _clean(raw["social"]["x"], 270, "X caption"),
-                    "instagram": _clean(raw["social"]["instagram"], 1800, "Instagram caption"),
+                    "x": _episode_text(raw["social"]["x"], role, "social.x"),
+                    "instagram": _episode_text(raw["social"]["instagram"], role, "social.instagram"),
                 },
                 "caveats": [
-                    _clean(item, 420, "episode caveat")
+                    _episode_text(item, role, "caveats[]")
                     for item in _bounded_items(raw["caveats"], 0, 8, "episode caveats")
                 ],
-                "next_question": _clean(
+                "next_question": _episode_text(
                     raw.get("next_question", f"What evidence supports {raw['title'][:135]}?"),
-                    240, "next question",
+                    role, "next_question",
                 ),
                 "next_source_ids": _refs(raw["next_source_ids"], context["catalog"]) if raw.get("next_source_ids") else [],
             }
@@ -1711,31 +1733,31 @@ def _validate_visual(raw):
         raise TextFormatError(VISUAL_FIELD,"story visual") from None
 
 
-def _validate_slide(slide, sources, *, legacy=False, scroll_story=False):
+def _validate_slide(slide, sources, *, role, scroll_story=False):
     if not isinstance(slide,dict):
         raise StepError("Invalid slide in the model result.")
     refs = _refs(slide["source_ids"], sources)
     interaction = slide.get("interaction")
-    if interaction is None and legacy:
+    if interaction is None and role == "delivery":
         interaction = _scope_interaction(sources[refs[0]], "checkpoint")
     if not isinstance(interaction, dict) or interaction.get("kind") not in INTERACTION_KINDS:
         raise StepError("Invalid slide interaction in the model result.")
     states = [
         {
-            "label": _clean(state["label"], SLIDE_TEXT_LIMITS["label"], "interaction label"),
-            "detail": _clean(state["detail"], SLIDE_TEXT_LIMITS["detail"], "interaction detail"),
+            "label": _episode_text(state["label"], role, "slides[].interaction.states[].label"),
+            "detail": _episode_text(state["detail"], role, "slides[].interaction.states[].detail"),
         }
         for state in _bounded_items(interaction["states"], 2, 4, "interaction states")
     ]
     if len({state["label"].casefold() for state in states}) != len(states):
         raise StepError("Slide interaction states must have distinct labels.")
     result = {
-        "headline": _clean(slide["headline"], SLIDE_TEXT_LIMITS["headline"], "slide headline"),
-        "explanation": _clean(slide["explanation"], SLIDE_TEXT_LIMITS["explanation"], "slide explanation"),
+        "headline": _episode_text(slide["headline"], role, "slides[].headline"),
+        "explanation": _episode_text(slide["explanation"], role, "slides[].explanation"),
         "source_ids": refs,
         "interaction": {
             "kind": interaction["kind"],
-            "prompt": _clean(interaction["prompt"], SLIDE_TEXT_LIMITS["prompt"], "interaction prompt"),
+            "prompt": _episode_text(interaction["prompt"], role, "slides[].interaction.prompt"),
             "states": states,
         },
     }

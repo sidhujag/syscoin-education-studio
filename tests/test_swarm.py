@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from studio.swarm import SCROLL_STORY, Swarm, TextFormatError, VISUAL_FIELD
+from studio.swarm import EPISODE_TEXT_FIELDS, SCROLL_STORY, StepError, Swarm, TextFormatError, VISUAL_FIELD
 
 
 class SwarmTest(unittest.TestCase):
@@ -149,6 +149,57 @@ class SwarmTest(unittest.TestCase):
                 draft["slides"][0]["visual"] = invalid
                 self.swarm._validate(task,context,draft)
             self.assertEqual(error.exception.field,VISUAL_FIELD)
+
+    def test_revision_can_correct_an_overlong_audience_once(self):
+        revisions = []
+
+        def request(role, model, context, schema, instructions, **settings):
+            result = self.swarm._local({"role": role}, context)
+            if role in ("synthesis", "revision"):
+                self.assertIn("audience 240", instructions)
+            if role == "revision":
+                revisions.append(instructions)
+                self.assertNotIn("text_format_field", context["payload"])
+                result["audience"] = "A" * (241 if len(revisions) == 1 else 240)
+            return result, (10, 5)
+
+        with patch.object(self.swarm, "model_configured", return_value=True), \
+                patch.object(self.swarm, "model_available", return_value=True), \
+                patch.object(self.swarm, "_invoke", return_value={}), \
+                patch.object(self.swarm, "_request", side_effect=request):
+            run_id = self.swarm.create_run("Check an agent payment", 1, "openai")
+            self.drain()
+            with self.swarm._connection(write=True) as db:
+                row = db.execute("SELECT status,error FROM tasks WHERE run_id=? AND role='revision'", (run_id,)).fetchone()
+                self.assertEqual(tuple(row), ("queued", "Invalid audience in the model result."))
+                db.execute("UPDATE tasks SET available_at=0 WHERE run_id=? AND role='revision'", (run_id,))
+            self.drain()
+        self.assertEqual(len(revisions), 2)
+        self.assertIn("previous response failed the audience formatting check", revisions[1])
+        self.assertIn("at most 240 characters", revisions[1])
+        state = self.swarm.snapshot(run_id)
+        revision = next(t for t in state["tasks"] if t["role"] == "revision")
+        self.assertEqual((revision["attempts"], revision["input_tokens"], revision["output_tokens"]), (2, 20, 10))
+        self.assertEqual(state["runs"][0]["result"]["audience"], "A" * 240)
+
+    def test_episode_text_errors_identify_the_field_only_for_model_tasks(self):
+        context = {"topic": "Check a payment", "payload": {}, "catalog": {s["id"]: s for s in self.catalog}}
+        for field, (_, limit) in EPISODE_TEXT_FIELDS.items():
+            with self.subTest(field=field):
+                draft = self.swarm._local({"role": "synthesis"}, context)
+                draft["caveats"] = ["Check the scope."]
+                target = draft
+                *parents, key = field.replace("[]", ".0").split(".")
+                for part in parents:
+                    target = target[0 if part == "0" else part]
+                target[0 if key == "0" else key] = "z" * (limit + 1)
+                for role in ("synthesis", "revision"):
+                    with self.assertRaises(TextFormatError) as error:
+                        self.swarm._validate({"role": role}, context, draft)
+                    self.assertEqual(error.exception.field, field)
+                with self.assertRaises(StepError) as error:
+                    self.swarm._validate({"role": "delivery"}, context, draft)
+                self.assertNotIsInstance(error.exception, TextFormatError)
 
     def test_scroll_story_synthesis_and_critique_receive_targeted_instructions(self):
         context = {"presentation_format":SCROLL_STORY}

@@ -10,7 +10,7 @@ import sqlite3
 import stat
 import time
 
-from . import attention, editorial, triage
+from . import attention, editorial, media, triage
 from .community import INLINE_SECRET
 from .swarm import SCROLL_STORY, requested_presentation_format
 
@@ -267,8 +267,9 @@ def _assert_prepared(swarm, details):
             if (run["presentation_format"]!=SCROLL_STORY or json.loads(run["result"]).get("presentation_format")!=SCROLL_STORY
                     or not editorial.can_release(swarm.db_path,run_id)):
                 raise ValueError("The generated scroll story has not cleared review.")
-        if video and (not editorial.can_release(swarm.db_path, run_id)
-                      or not _file_inside(Path(swarm.db_path).parent / "renders", run_id + ".mp4")):
+        renders = Path(swarm.db_path).parent / "renders"
+        if video and (not _file_inside(renders, run_id + ".mp4")
+                      or not media.available(swarm.db_path, run_id, renders / (run_id + ".mp4"))):
             raise ValueError("The campaign video is not ready for local review.")
         return
     folder = ROOT / details["preview_path"].strip("/")

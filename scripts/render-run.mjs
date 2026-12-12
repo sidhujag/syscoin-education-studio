@@ -155,11 +155,12 @@ function encoderClient(target, soundtrack) {
   };
 }
 
-async function render(runID, filename, previewSeconds, social) {
+async function render(runID, filename, previewSeconds, social, board, direction) {
   const edition = social ? "social" : wideScreen.has(runID) ? "screening" : "vertical";
   const url = episodeURL(runID, edition);
   const [width, height] = { social: [720, 1280], screening: [1280, 720], vertical: [1080, 1920] }[edition];
-  if (!/\.mp4$/i.test(filename)) throw new Error("Use an output path ending in .mp4.");
+  if (board && path.basename(filename)!=="storyboard.json") throw new Error("Use storyboard.json for preflight.");
+  if (!board && !/\.mp4$/i.test(filename)) throw new Error("Use an output path ending in .mp4.");
   const output = path.resolve(filename);
   try {
     await fs.access(output);
@@ -198,6 +199,33 @@ async function render(runID, filename, previewSeconds, social) {
       throw new Error("The completed episode did not load a valid vertical timeline.");
     }
     await evaluate("document.fonts.ready.then(() => true)");
+    if (board || direction) {
+      const plan = await evaluate("window.readerStoryboard");
+      if (!plan?.shots?.length) throw new Error("Only generated films have a Studio storyboard.");
+      Object.assign(plan, { fps: FPS, edition, frames: Math.ceil(duration*FPS), width, height });
+      if (board) {
+        // Three real frames per direction. Include a decision with its alternatives visible.
+        const focus = plan.shots.find(s => s.active >= 0) || plan.shots[Math.floor(plan.shots.length/2)];
+        plan.stills = [plan.shots[0], focus, plan.shots.at(-1)].map(s => (s.start+s.end)/2);
+        for (const style of plan.directions) {
+          await evaluate("window.readerDirection("+JSON.stringify(style)+")");
+          for (const [index,t] of plan.stills.entries()) {
+            await evaluate("window.readerSeek("+t+")");
+            const { data } = await tab("Page.captureScreenshot", {
+              format: "jpeg", quality: 88, fromSurface: true, clip:{x:0,y:0,width,height,scale:540/width},
+            });
+            await fs.writeFile(path.join(path.dirname(output), style+"-"+index+".jpg"), Buffer.from(data,"base64"));
+          }
+        }
+        await fs.writeFile(output, JSON.stringify(plan,null,2), {flag:"wx"});
+        return;
+      }
+      if (!plan.directions.includes(direction)) throw new Error("Invalid motion direction.");
+      const expected = JSON.parse(await fs.readFile(path.join(path.dirname(output),"storyboard.json"), "utf8"));
+      delete expected.stills;
+      if (JSON.stringify(plan) !== JSON.stringify(expected)) throw new Error("Film changed after direction selection.");
+      await evaluate("window.readerDirection("+JSON.stringify(direction)+")");
+    }
     const soundtrack = runID === "syscoin-story" ? fileURLToPath(new URL("../episodes/syscoin-story/score.m4a", import.meta.url)) : null;
     encoder = encoderClient(intermediate, soundtrack);
     if (social && duration > 90) throw new Error("The social edition exceeds its 90-second ceiling.");
@@ -223,7 +251,7 @@ async function render(runID, filename, previewSeconds, social) {
 
 try {
   const { values, positionals } = parseArgs({
-    options: { social: { type: "boolean", default: false }, help: { type: "boolean", short: "h" }, seconds: { type: "string" } },
+    options: { board: {type:"boolean"}, direction: {type:"string"}, social: { type: "boolean", default: false }, help: { type: "boolean", short: "h" }, seconds: { type: "string" } },
     allowPositionals: true,
   });
   const [runID, filename] = positionals;
@@ -236,7 +264,7 @@ try {
     if (values.seconds !== undefined && (!Number.isFinite(previewSeconds) || previewSeconds <= 0)) {
       throw new Error("Set --seconds to a positive number.");
     }
-    await render(runID, filename ?? (runID + (values.social ? "-social.mp4" : ".mp4")), previewSeconds, values.social);
+    await render(runID, filename ?? (runID + (values.social ? "-social.mp4" : ".mp4")), previewSeconds, values.social, values.board, values.direction);
   }
 } catch (error) {
   console.error(error.message);

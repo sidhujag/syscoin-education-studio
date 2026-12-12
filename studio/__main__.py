@@ -288,7 +288,8 @@ class Handler(BaseHTTPRequestHandler):
             state["postmill_available"] = bool(os.environ.get("POSTMILL_URL") and os.environ.get("POSTMILL_API_KEY"))
             return self.json(200, state)
         if match := re.fullmatch(r"/runs/([0-9a-f]{32})/video.mp4", path):
-            if not editorial.can_release(self.app.swarm.db_path, match[1]):
+            video = self.app.data/"renders"/(match[1]+".mp4")
+            if not media.available(self.app.swarm.db_path, match[1], video):
                 return self.json(404,{"error":"A release video is unavailable."})
             return self.file(self.app.data/"renders", match[1]+".mp4")
         if match := RUN_ROUTE.fullmatch(path):

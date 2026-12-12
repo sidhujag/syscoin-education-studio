@@ -91,6 +91,20 @@ The tool scout can inspect a named GitHub project such as [Postmill](https://git
 
 ## Video and distribution
 
+For each new live generated film, Studio saves a timed storyboard and nine stills in
+`.studio/renders/<run>.motion/`. The lead compares three layouts before the full render.
+A separate analyst request checks the actual H.264 output against the storyboard at
+half-second intervals, including the last partial contact sheet. These are sampled
+visual checks. They cannot rule out defects between samples. The same process runs
+independently for the social cut when routed.
+
+The selected provider receives the episode text and JPEG stills. Each cut uses one
+direction call plus one review call per 32 seconds, rounded up, within the existing
+run budget. The dashboard includes reported motion token use. A busy provider can resume completed checks. A rejection, missing review
+or file change blocks automatic delivery. Inspect `review.json` for the time, expected
+result and visible evidence. Local command-line exports below bypass visual review
+and do not count as approved. Authored films and scroll stories are unchanged.
+
 Generated-episode video export uses Node 22+, Chromium and an H.264-capable FFmpeg. The renderer works locally and supports `CHROME_PATH`, `FFMPEG_PATH` and `STUDIO_URL`. The macOS login service also discovers an optional pinned FFmpeg wheel installed into the checkout’s ignored tools directory.
 
 ```sh

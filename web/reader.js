@@ -291,6 +291,24 @@
       sub=node("p",null,"film-text");traces=node("ol",null,"film-trace");progress=node("div",null,"film-line");body.append(kind,head,sub,traces,progress);
       foot=node("div",null,"film-foot");caption=node("span",null,"film-source");counter=node("span");foot.append(caption,counter);stage.append(bar,body,foot);document.body.append(stage);
     }
+    // Use the very same clock for preflight, rendering and the editor's shot list.
+    const directions = ["route", "contrast", "checkpoint"];
+    let direction = "route";
+    window.readerStoryboard = {
+      directions,
+      shots: frames.map((f,i) => ({
+        start: f.start, end: i===frames.length-1 ? duration : f.end,
+        headline: f.head, text: f.body, kind: f.kind,
+        labels: f.states.map(s=>s.label), active: f.state,
+        sourceStatus: [...new Set(f.sources.map(s=>s.status).filter(Boolean))],
+        goal: f.state < 0 ? "Keep the full claim and source status readable." :
+          "Highlight “"+f.states[f.state].label+"” while keeping the other outcomes visible.",
+      })),
+    };
+    window.readerDirection = name => {
+      if (!directions.includes(name)) throw new Error("Unknown film direction.");
+      direction=name;
+    };
     window.readerDuration=duration;
     window.readerSeek=secs=>{
       if(!stage)makeStage();
@@ -309,7 +327,14 @@
         caption.textContent=statuses.length?statuses.join(" · "):(packet.mode==="demo"?"Local demo":"Reviewed episode");
         counter.textContent=social?"Field study · "+(i+1)+" / "+frames.length:f.chapter>=0&&f.chapter<slides.length?"Chapter "+(f.chapter+1)+" / "+slides.length:f.kind;
       }
-      progress.style.background="linear-gradient(90deg, #347258 "+(100*t/duration)+"%, #bfcbaf "+(100*t/duration)+"%)";
+      stage.dataset.direction=direction;
+      // No CSS transition timers. A cut can be sought in either direction.
+      const ease=x=>1-Math.pow(1-Math.max(0,Math.min(1,x)),3);
+      const arrival=ease((t-f.start)/.52);
+      const shift=(1-arrival)*1.6;
+      head.style.transform=direction==="contrast" ? "translateX("+shift+"vw)" : "translateY("+shift+"vh)";
+      traces.style.setProperty("--reveal",String(arrival));
+      progress.style.setProperty("--through",100*t/duration+"%");
       return {seconds:t,chapter:f.chapter,state:f.state};
     };
     if(edition==="vertical"||social)window.readerSeek(0);

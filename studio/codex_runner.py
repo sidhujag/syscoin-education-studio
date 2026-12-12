@@ -372,7 +372,7 @@ def _matches(value, schema):
     return True
 
 
-def request(name, model, context, schema, instructions, *, output_tokens, timeout, effort=None):
+def request(name, model, context, schema, instructions, *, output_tokens, timeout, effort=None, images=()):
     if not enabled():
         raise StepError("The Codex subscription provider is not selected.", fatal=True, unspent=True)
     if (not isinstance(model, str) or not _MODEL_NAME.fullmatch(model)
@@ -422,6 +422,10 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
                     "--json", "--output-schema", str(schema_file), *_config(cwd, control, output_tokens, effort)]
             if model != "codex-default":
                 args.extend(["--model", model])
+            for i,jpeg in enumerate(images):
+                still = cwd / f"frame-{i}.jpg"
+                still.write_bytes(jpeg)
+                args.extend(["--image", str(still)])
             args.append("-")
             try:
                 result, usage = _run(args, prompt, cwd, env, timeout, windows)

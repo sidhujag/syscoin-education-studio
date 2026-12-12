@@ -51,6 +51,19 @@ class CodexTests(unittest.TestCase):
         return runner.request("researcher", kwargs.pop("model", "codex-default"), {"evidence": "private-field"},
                               SCHEMA, "Explain the materials.", output_tokens=1600, timeout=20, **kwargs)
 
+    def test_stills_exist_only_inside_this_temporary_job(self):
+        frames = [b"\xff\xd8one", b"\xff\xd8two"]
+        files = []
+        def receive(args, prompt, cwd, env, timeout, windows):
+            files.extend(Path(args[i+1]) for i, flag in enumerate(args) if flag=="--image")
+            self.assertTrue(all(p.parent == cwd for p in files))
+            self.assertEqual([p.read_bytes() for p in files], frames)
+            self.assertEqual(args[-1], "-")
+            return {"message":"hello"}, (1,2)
+        self.launch.side_effect = receive
+        self.request(images=frames)
+        self.assertFalse(any(p.exists() for p in files))
+
     def test_fresh_allowance_and_safe_launch_boundaries(self):
         self.assertTrue(runner.status()["available"])
         def receive(args, prompt, cwd, env, timeout, windows):

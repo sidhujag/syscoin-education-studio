@@ -9,8 +9,8 @@ import subprocess
 import time
 
 from .capabilities import connect
-from . import editorial
-from .swarm import SCROLL_STORY
+from . import editorial, motion
+from .swarm import SCROLL_STORY, StepError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,6 +20,26 @@ def init(path):
         db.execute("""CREATE TABLE IF NOT EXISTS media_jobs (
             run_id TEXT PRIMARY KEY, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
             updated_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 1)""")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(media_jobs)")}
+        # NULL preserves existing files. An empty digest denotes a pending, protected cut.
+        if "motion_sha256" not in columns:
+            db.execute("ALTER TABLE media_jobs ADD COLUMN motion_sha256 TEXT")
+        if "input_tokens" not in columns:
+            db.execute("ALTER TABLE media_jobs ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0")
+        if "output_tokens" not in columns:
+            db.execute("ALTER TABLE media_jobs ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0")
+
+
+def available(path, ident, video):
+    """Apply the same release gate to HTTP playback and owner review requests."""
+    if not editorial.can_release(path, ident):
+        return False
+    with closing(connect(path)) as db:
+        job = db.execute("SELECT status,motion_sha256 FROM media_jobs WHERE run_id=?", (ident,)).fetchone()
+    if not job or job["motion_sha256"] is None:
+        return not video.with_suffix(".motion").exists() and video.is_file()
+    return (job["status"] == "ready" and bool(job["motion_sha256"])
+            and motion.reviewed(video, expected=job["motion_sha256"]))
 
 
 def receipts(path):
@@ -72,14 +92,15 @@ def process_one(app, port):
             WHERE r.mode='openai' AND r.status='done'
               AND COALESCE(r.presentation_format,'')<>?
               AND EXISTS (SELECT 1 FROM editorial_rounds e WHERE e.run_id=r.id AND e.status='complete' AND e.decision='release') AND (m.run_id IS NULL OR
-              (m.status='waiting' AND ?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<3))
-            ORDER BY r.created_at""",(SCROLL_STORY,bool(tools),now-1900))
+              (m.status='waiting' AND ? AND m.updated_at<=?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<3))
+            ORDER BY r.created_at""",(SCROLL_STORY,bool(tools),now,now-1900))
         run = next((r for r in candidates if editorial.can_release(path,r["id"])),None)
         if not run:
             return False
         ident = run["id"]
-        db.execute("""INSERT INTO media_jobs(run_id,status,updated_at) VALUES(?,'rendering',?)
-            ON CONFLICT(run_id) DO UPDATE SET status='rendering',updated_at=excluded.updated_at,attempts=attempts+1""",(ident,now))
+        db.execute("""INSERT INTO media_jobs(run_id,status,updated_at,motion_sha256) VALUES(?,'rendering',?,'')
+            ON CONFLICT(run_id) DO UPDATE SET status='rendering',updated_at=excluded.updated_at,
+            attempts=attempts+1,motion_sha256=''""",(ident,now))
     if not tools:
         _finish(path,ident,"waiting","Waiting for local Node, Chromium and H.264 FFmpeg.")
         return False
@@ -93,8 +114,8 @@ def process_one(app, port):
             if not asset.is_file():
                 subprocess.run([node,str(ROOT/"scripts/render-run.mjs"),ident,str(asset),*flags],
                                env=env,cwd=ROOT,timeout=1800,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        render(video,[])
-        message="Rendered full local H.264 video."
+        motion.produce(app.swarm, ident, video, [], render, ffmpeg, env)
+        message="Rendered H.264 video passed visual review at half-second intervals."
         route_file=app.data/"draft-routes.json"
         if route_file.is_file() and run["persona"] and run["owner_commission"] is None and editorial.can_release(path, ident):
             from .postmill import export_draft, publish_release, PostmillError
@@ -105,9 +126,9 @@ def process_one(app, port):
                 account,action=_destination(route)
                 def still_authorized():
                     return (_routes(route_file,persona).get(channel)==route and
-                            editorial.can_release(path,ident))
+                            editorial.can_release(path,ident) and motion.reviewed(social_video))
                 social_video=folder/(ident+"-social.mp4")
-                render(social_video,["--social"])
+                motion.produce(app.swarm, ident, social_video, ["--social"], render, ffmpeg, env)
                 kwargs={"account":account,"channel":channel,"media":social_video,"ledger":app.data/"postmill-drafts.sqlite3"}
                 try:
                     if not still_authorized():
@@ -120,7 +141,23 @@ def process_one(app, port):
                         message += f" {channel} draft created."
                 except PostmillError as exc:
                     message += f" {channel} needs attention: {exc}."
-        _finish(path,ident,"ready",message)
-    except (OSError,ValueError,subprocess.SubprocessError) as exc:
-        _finish(path,ident,"ready" if video.exists() else "failed",f"Local media workflow interrupted: {type(exc).__name__}.")
+        fingerprint = motion.digest(video)
+        if not motion.reviewed(video, expected=fingerprint) or not editorial.can_release(path, ident):
+            raise motion.Hold("Video or editorial decision changed. Review required.")
+        with closing(connect(path)) as db, db:
+            db.execute("""UPDATE media_jobs SET status='ready', detail=?, updated_at=?, motion_sha256=?
+                WHERE run_id=?""", (message[:550], int(time.time()), fingerprint, ident))
+    except motion.Hold as exc:
+        _finish(path,ident,"failed",str(exc))
+    except StepError as exc:
+        if exc.unspent and exc.retryable:
+            retry_at = int(time.time()) + max(15, int(exc.wait or 60))
+            with closing(connect(path)) as db, db:
+                db.execute("""UPDATE media_jobs SET status='waiting', detail=?, updated_at=?,
+                    attempts=attempts-1 WHERE run_id=?""",
+                    ("Waiting for the visual reviewer.",retry_at,ident))
+        else:
+            _finish(path,ident,"failed","Visual review unavailable. Video withheld.")
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as exc:
+        _finish(path,ident,"failed",f"Local media workflow interrupted: {type(exc).__name__}.")
     return True

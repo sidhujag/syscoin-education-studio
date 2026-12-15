@@ -34,7 +34,7 @@ Marketing writes separate X, Reddit and Instagram drafts. Aster reviews them and
 
 ## Let Aster improve Studio
 
-In **Daily work → Studio fixes**, check the registered Studio commit and choose local testing or PR submission. The permission applies to this checkout and commit only. Switching it off prevents future assignments. Cancel an existing job separately on its case.
+Register the Studio checkout on `main` with `--target main`. In **Daily work → Studio fixes**, check the registered Studio commit and choose local testing or PR submission. The permission applies to this checkout and commit only. Switching it off prevents future assignments. Cancel an existing job separately on its case.
 
 Aster can propose a small change when the same kind of failure recurs or a reviewed weekly result misses its target. She writes a design and a testable criterion. Engineering receives the aggregate evidence and a request to reproduce the problem with synthetic data. Each assignment uses the regular organization allowance, up to five calls. The limit is one new automatic case per rolling day and one unresolved case at a time. A failed or cancelled job can be closed without a fix or clarified and retried.
 

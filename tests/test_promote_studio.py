@@ -144,6 +144,7 @@ class Promotion(TestCase):
         return promote.promote(1, HEAD, apply=True)
 
     def test_dry_run_has_no_git_changes_or_install(self):
+        self.assertEqual(promote.TARGET,"main")
         self.assertEqual(promote.promote(1, HEAD), MERGE)
         self.assertEqual(self.head, BASE)
         self.origin.assert_called_once_with(self.root,promote.REPO)
@@ -167,7 +168,7 @@ class Promotion(TestCase):
                 promote.promote(1, head, apply=True)
         for change in ("DELETE FROM org_code_reviews", "UPDATE org_coding SET status='opened'",
                        "UPDATE org_repositories SET registration='new'", "UPDATE org_repositories SET can_submit=0",
-                       "UPDATE org_repositories SET target='main'", "UPDATE org_cases SET revision=3",
+                       "UPDATE org_repositories SET target='codex/studio-direction'", "UPDATE org_cases SET revision=3",
                        "UPDATE org_engineering_receipts SET evidence=replace(evidence,'passed','failed')",
                        "UPDATE org_coding SET pr_url=replace(pr_url,'42','55')"):
             with self.subTest(change=change):
@@ -181,7 +182,7 @@ class Promotion(TestCase):
     def test_refuse_unmerged_or_retargeted_pr_and_changed_tree_or_tip(self):
         original = deepcopy(self.remote)
         for key, values in (("/pulls/42",dict(merged=False)),("/pulls/42",dict(merge_commit_sha="x")),
-                            ("/pulls/42",dict(base=dict(repo=dict(full_name=promote.REPO),ref="main",sha=BASE))),
+                            ("/pulls/42",dict(base=dict(repo=dict(full_name=promote.REPO),ref="codex/studio-direction",sha=BASE))),
                             ("/pulls/42",dict(head=dict(repo=dict(full_name="other/fork"),ref=BRANCH,sha=HEAD))),
                             ("/git/commits/"+HEAD,dict(parents=[dict(sha=MERGE)])),
                             ("/git/commits/"+MERGE,dict(tree=dict(sha=BASE))),
@@ -212,7 +213,7 @@ class Promotion(TestCase):
         self.installer.assert_not_called()
 
     def test_dirty_wrong_branch_and_ignored_files_block_even_preflight(self):
-        for field, value in (("branch","main"),("dirty",b" M file"),("head",HEAD)):
+        for field, value in (("branch","codex/studio-direction"),("dirty",b" M file"),("head",HEAD)):
             with patch.object(self,field,value), self.assertRaises(ValueError):
                 self.run_apply()
         (self.root/"studio/ignored.py").write_text("untracked")

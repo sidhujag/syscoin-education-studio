@@ -26,7 +26,7 @@ from studio.org_engineering import Refused
 
 
 REPO = "sidhujag/syscoin-education-studio"
-TARGET = "codex/studio-direction"
+TARGET = "main"
 API = "repos/" + REPO
 ROOT = install.ROOT
 

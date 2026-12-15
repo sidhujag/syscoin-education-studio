@@ -764,6 +764,8 @@
         field("note",revise?"Requested changes":"Review note (optional)","textarea","",800).required=revise;
         field("approved",revise?"I reviewed this patch and want these changes.":"I reviewed this patch and accept the work.","checkbox");
       }
+      if (c?.draft && op==="plan")
+        hint.textContent="Changing the lead, acceptance criteria or next action clears the draft and citation. Editing the due date or call estimate keeps both.";
       if (c?.draft && (op==="wait" || op==="link"))
         hint.textContent="This can clear the current draft. Copy anything you want to keep before continuing.";
       if (op==="create" || op==="link") {

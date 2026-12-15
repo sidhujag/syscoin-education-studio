@@ -210,6 +210,7 @@ test("Linked comments survive a lead change and awaiting a decision blocks verif
   assert.match(await p.locator(".oc-card>summary").innerText(),/Lead retired/);
   assert.equal(await btn(p,"Verify public reply").count(),0);
   await op(p,"plan");
+  assert.equal(await p.getByText(/clears the draft and citation/).isVisible(),true);
   await field(p,"lead_id").selectOption("support");
   await btn(p,"Save").click();
   assert.deepEqual(await values(p),[{action:"case_update",case_id:3,revision:4,operation:"plan",lead_id:"support"}]);

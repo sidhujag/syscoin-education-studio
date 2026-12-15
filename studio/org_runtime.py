@@ -4,7 +4,7 @@ import json
 import logging
 import time
 
-from . import org_agenda, org_chat, org_coordination, org_direction, org_lineage, org_personality, org_recall, org_room
+from . import org_agenda, org_chat, org_coordination, org_decisions, org_direction, org_lineage, org_personality, org_recall, org_room
 from . import codex_runner, org_growth, org_brain as brain, org_roster as roster, org_work as work
 from .org_store import DAY, clean, compact, database, event, hire, member, remember, retire, settings
 from .swarm import StepError
@@ -336,6 +336,7 @@ def _claim(db, _studio_models, now, *, swarm=None):
     from . import org_coding
     coding = [r[0] for r in db.execute("""SELECT engineer_id FROM org_coding
         WHERE status IN ('working','testing','submitting') AND deadline>?""",(now,))] if org_coding.installed(db) else []
+    decision = org_decisions.pending(db,now)
     chosen = db.execute("""WITH pending AS (
               SELECT peer_id, max(CASE WHEN member_id='owner' AND kind IN ('message','review','decision','control','project')
                      THEN 1 ELSE 0 END) AS direct, min(created_at) AS oldest
@@ -346,7 +347,8 @@ def _claim(db, _studio_models, now, *, swarm=None):
             )
         SELECT m.id,m.rank FROM org_members m JOIN org_minds b ON m.id=b.id
         LEFT JOIN pending p ON p.peer_id=m.id
-        WHERE m.active AND (b.next_at<=? OR (m.rank!='staff' AND b.review_at BETWEEN 1 AND ?))
+        WHERE m.active AND (b.next_at<=? OR (m.rank!='staff' AND b.review_at BETWEEN 1 AND ?)
+                            OR (m.id='coordinator' AND ?))
           AND m.id NOT IN (SELECT value FROM json_each(?))
           AND NOT (? AND m.id='coordinator')
           AND NOT EXISTS(SELECT 1 FROM org_questions q WHERE q.status='pending' AND q.member_id=m.id)
@@ -359,7 +361,7 @@ def _claim(db, _studio_models, now, *, swarm=None):
                ELSE coalesce(b.last_at,m.created_at) END,
           CASE WHEN m.rank='coordinator' THEN 0 WHEN m.parent_id='coordinator' THEN 1
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
-               (now-900,now,now,compact(coding),joined,recipients,recipients,now)).fetchone()
+               (now-900,now,now,decision is not None,compact(coding),joined,recipients,recipients,now)).fetchone()
     if not chosen:
         if priority_only and not active:
             db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
@@ -413,7 +415,7 @@ def _check_context(db, now, context, revisions):
     from . import org_cases
     if (revisions != _project_revisions(db,context) or not org_cases.current(db,context)
             or not org_coordination.current(db,now,context) or not org_chat.current(db,context)
-            or not org_direction.current(db,context)):
+            or not org_direction.current(db,context) or not org_decisions.current(db,context,now)):
         raise Interrupted()
 
 
@@ -455,6 +457,8 @@ def _sending(path, key, now, question_context=None, *, brief_context=None, input
                 raise Interrupted()
         if public_lookup:
             db.execute("UPDATE org_reasoning SET effort='low',reason='Spoken public lookup' WHERE turn_id=?", (key,))
+        if brief_context and (decision := brief_context.get("decision_request")):
+            db.execute("UPDATE org_decision_queue SET attempt_id=? WHERE event_id=?",(key,decision["event_id"]))
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
 
 
@@ -517,6 +521,8 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, membe
                 interruption = event(db,now,turn["member_id"],"interruption","Turn needs another look",message)
                 db.execute("INSERT INTO org_counted_failures(event_id,turn_id) VALUES(?,?)", (interruption,key))
                 db.execute("UPDATE org_minds SET next_at=?,review_at=0 WHERE id=?", (now+900,turn["member_id"]))
+                if turn["member_id"]=="coordinator":
+                    db.execute("UPDATE org_decision_queue SET retry_at=? WHERE attempt_id=?",(now+900,key))
                 # Keep the member's natural retry and the three-failure stop.
                 # A malformed work field does not impose a new provider hold
                 # or replace an active one. On stop, show the deciding error.
@@ -677,7 +683,17 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if held:
         # A proposed status change and its success claim must never outrun the board.
         title, report, signal = "Project change held", held, "blocked"
-    report_id = event(db,now,actor,signal,title,report,attention=signal=="owner",sources=links,work_id=work_id)
+    if not held and actor=="coordinator":
+        outcome = org_decisions.answer(db,now,context,result)
+        if signal=="owner" and outcome=="escalate":
+            signal = "blocked"  # The original question already carries Aster's escalation.
+    elif held and context.get("decision_request"):
+        db.execute("UPDATE org_decision_queue SET retry_at=? WHERE attempt_id=?",(max(now+300,next_at),key))
+    if signal=="delegate" and not org_decisions.enabled(db):
+        signal = "owner"
+    report_id = event(db,now,actor,signal,title,report,attention=signal in ("owner","delegate"),sources=links,work_id=work_id)
+    if signal=="delegate":
+        org_decisions.queue(db,now,report_id)
     org_chat.answer(db,actor,report_id,context["messages"])
     org_chat.mark_received(db,actor,context)
     reflection = None
@@ -845,6 +861,10 @@ def process_one(swarm, *, clock=time.time):
             else:
                 context, schema, instructions = brain.prepare(db,who,swarm.catalog,now,
                                 index=index,trace=trace)
+                if (actor=="coordinator" and who["next_at"]>now and not 0<who["review_at"]<=now
+                        and "decision_request" not in context):
+                    # Withdrawn between reservation and the read snapshot.
+                    raise Interrupted()
                 instructions += _repair_hint(db,actor,key)
             inputs = org_lineage.Inputs()
             inputs.prepare(db,now,context,trace)

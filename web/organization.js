@@ -23,6 +23,8 @@
   let rooms = {}, data, members = new Map(), locked = true, sending = false, planVersion;
   let epoch = 0, seq = 0, logSeq = 0, pollTimer, feedbackTimer, logLast = 0, logFirst = 0;
   const retries = new Map();
+  const decisionRows=new WeakMap(), answered=new Set();
+  let delegationChange, historyKey;
   const client = ownerBrowserSession({ready,clear,message:notice});
   const request = (path, data, options) => client.request(path, data, undefined, options);
 
@@ -37,6 +39,8 @@
     clearTimeout(pollTimer);
     for (const room of Object.values(rooms)) room.destroy();
     rooms = {}; data = null; members.clear(); retries.clear();
+    answered.clear();
+    resetDelegation();
     $("chat-badge").hidden = true;
     $("chat-badge").textContent = "";
     selected = "coordinator"; sending = false; logLast = logFirst = 0;
@@ -113,6 +117,7 @@
       $("running").textContent = "Connection interrupted";
       $("running").classList.remove("on");
       if (data && view==="team") rooms.tree.update(data.members,selected,data.now,{enabled:false});
+      if (data && view==="decisions") decisions();
       $("run").disabled = !data?.config.enabled;
     } finally {
       if (serial===seq) schedule();
@@ -445,6 +450,75 @@
     if (focused) (results.find(btn=>btn.dataset.person===focused)||find).focus({preventScroll:true});
     else matches.scrollTop=0;
   }
+  function resetDelegation() {
+    delegationChange=historyKey=null;
+    if (!$("delegation")) return;
+    $("delegation").hidden=true;
+    $("decision-scope").hidden=false;
+    $("decision-history").open=false;
+    for (const id of ["delegation-control","delegation-count","decision-records","delegation-feedback"])
+      $(id).replaceChildren();
+  }
+  function delegation() {
+    if (!$("delegation")) return;
+    const policy=data.delegation;
+    if (typeof policy?.enabled!=="boolean") { resetDelegation(); return; }
+    $("delegation").hidden=false;
+    $("decision-scope").hidden=true;
+    const {enabled,waiting}=policy, version=data.config.version;
+    const status=$("delegation-feedback");
+    if (delegationChange?.waiting && (delegationChange.enabled===enabled || delegationChange.version!==version)) {
+      status.textContent=delegationChange.enabled===enabled?"":"The setting changed again. Review the current choice.";
+      delegationChange=null;
+    }
+    const key=version+"-"+enabled;
+    let control=$("delegate");
+    if (control?.dataset.key!==key) {
+      // Replace the switch so releasing a held key cannot reverse another owner's choice.
+      control=press("Let Aster handle routine questions",async e=>{
+        if (!e.isTrusted || locked || sending || delegationChange || view!=="decisions" ||
+            control.disabled || !control.isConnected || version!==data.config.version ||
+            enabled!==data.delegation?.enabled) return;
+        control.disabled=true;
+        const pending=delegationChange={enabled:!enabled,version};
+        status.textContent="Saving…";
+        try {
+          // Include the reviewed version in the retry key, including after an off/on cycle.
+          await act({action:"delegate_decisions",enabled:!enabled,version});
+          if (delegationChange!==pending) return;
+          pending.waiting=true;
+          status.textContent="Waiting for the latest settings…";
+        } catch (error) {
+          if (delegationChange!==pending) return;
+          delegationChange=null;
+          status.textContent=data.delegation?.enabled===!enabled ? "" : error.message;
+        }
+        if (!locked) delegation();
+      });
+      control.id="delegate";
+      control.dataset.key=key;
+      control.setAttribute("role","switch");
+      control.setAttribute("aria-checked",String(enabled));
+      control.setAttribute("aria-describedby","delegation-policy");
+      control.onkeydown=e=>{ if (e.repeat && (e.key==="Enter" || e.key===" ")) e.preventDefault(); };
+      $("delegation-control").replaceChildren(control);
+    }
+    control.disabled=!!delegationChange || !!$("notice").dataset.offline || !Number.isSafeInteger(version);
+    $("delegation-count").textContent=enabled ?
+      "On · "+waiting+" with Aster"+(data.config.enabled?"":" · Paused") : "Off";
+    const records=(policy.history || []).slice(0,6);
+    $("decision-history").hidden=!records.length;
+    const names=records.map(r=>members.get(r.member_id)?.name || "Team member");
+    const signature=JSON.stringify([records,names]);
+    if (signature===historyKey) return;
+    historyKey=signature;
+    $("decision-records").replaceChildren(...records.map((r,i)=>{
+      const entry=node("article");
+      entry.append(node("div",(r.action==="resolve"?"Answered":"Escalated")+" · "+names[i]+" · "+time(r.created_at),"log-caption"),
+        node("strong",r.title),node("p",r.body));
+      return entry;
+    }));
+  }
   function logEntry(entry, decision=false) {
     const row=node("details",null,"log-item");
     const name=(entry.simulated?"Simulation · ":"")+entry.name+(entry.peer_name?" → "+entry.peer_name:"");
@@ -456,43 +530,103 @@
     if (buttons.children.length) row.append(buttons);
     if (decision) {
       row.open=true;
+      const owner=node("span",null,"decision-owner"), reason=node("p",null,"decision-reason");
+      title.append(owner);
+      title.after(reason);
       const form=node("form"), reply=node("textarea");
+      form.onsubmit=e=>e.preventDefault();
       reply.placeholder="Give a decision or ask for a revision";
       reply.maxLength=1200;reply.setAttribute("aria-label","Reply to "+entry.name);
-      const send=node("button","Send decision","primary");
-      send.type="submit";
-      const close=press("Dismiss",()=>resolve(""));
-      const feedback=node("p","","muted");
-      async function resolve(body) {
-        if (send.disabled) return;
-        send.disabled=close.disabled=reply.disabled=true;
+      const send=press("Send decision",e=>submit(e,"reply"),"primary");
+      const ask=press("Ask Aster",e=>submit(e,"delegate"));
+      ask.title=entry.kind==="owner"?"Get Aster’s recommendation. You keep the approval decision.":
+        "Send the question and attached work to Aster. Your draft stays here.";
+      const dismiss=press("Dismiss",e=>submit(e,"dismiss"));
+      const discard=press("Discard draft",e=>{
+        if (e.isTrusted && !discard.hidden && !busy) {row.remove(); decisions();}
+      });
+      const feedback=node("p","","muted"), draft=node("p","","draft-status");
+      draft.role=feedback.role="status";
+      let busy=false, awaiting;
+      const matches=item=>item && ["id","member_id","title","body","created_at"].every(k=>entry[k]===item[k]);
+      const eligible=item=>data.delegation?.enabled===true && members.has(entry.member_id) && item.can_delegate===true &&
+        !item.with_aster && !item.escalation;
+      const latest=()=>data.decisions.find(item=>item.id===entry.id);
+      async function submit(event,choice) {
+        if (!event.isTrusted || locked || busy || sending || view!=="decisions" ||
+            !row.isConnected || $("notice").dataset.offline) return;
+        const item=latest(), delegate=choice==="delegate";
+        if (!matches(item) || answered.has(entry.id) || (delegate && (!eligible(item) || awaiting!=null))) return;
+        if (choice==="reply" && (!members.has(entry.member_id) || !reply.value.trim())) return reply.focus();
+        const version=data.config.version;
+        const command=delegate?{action:"delegate_decision",event_id:entry.id}:
+          {action:"resolve",event_id:entry.id,body:choice==="reply"?reply.value.trim():""};
+        const active=epoch;
+        busy=true;
+        feedback.textContent="";
+        update(item);
         try {
-          await act({action:"resolve",event_id:entry.id,body});
-          row.remove();
+          const result=await act({...command,version});
+          if (active!==epoch) return;
+          if (result?.event_id!==entry.id) feedback.textContent="Couldn’t confirm this decision. Check the latest queue.";
+          else if (delegate) awaiting=version;
+          else {
+            answered.add(entry.id);
+            row.remove();
+          }
         } catch(error) {
-          feedback.textContent=error.message;
-          send.disabled=close.disabled=reply.disabled=false;
+          if (active===epoch && !(delegate && latest()?.with_aster)) feedback.textContent=error.message;
+        } finally {
+          busy=false;
+          if (active===epoch && view==="decisions") decisions();
         }
       }
-      form.onsubmit=e=>{ e.preventDefault(); if (reply.value.trim()) resolve(reply.value.trim()); else reply.focus(); };
-      if (members.has(entry.member_id)) form.append(reply,send);
-      else form.append(node("p","This member has left. Their question is preserved in Activity.","muted"));
-      form.append(close,feedback);
+      function update(item) {
+        const live=!!matches(item), member=members.has(entry.member_id);
+        if (!live && !reply.value) { row.remove(); return false; }
+        const queued=live && item.with_aster===true;
+        owner.textContent=queued?"With Aster":live && item.escalation?"For you":"";
+        owner.classList.toggle("with-aster",queued);
+        reason.textContent=live && item.escalation ? "Aster’s recommendation · "+item.escalation : "";
+        reason.hidden=!reason.textContent;
+        if (awaiting!=null && (!live || !eligible(item) || data.config.version!==awaiting)) awaiting=null;
+        const hint=!live?"This question is no longer in this view. Copy your draft or discard it here.":
+          !member?"This member has left. Their question is preserved in Activity.":
+          awaiting!=null?"Waiting for Aster’s queue to refresh.":"";
+        if (draft.textContent!==hint) draft.textContent=hint;
+        draft.hidden=!draft.textContent;
+        reply.readOnly=!live || !member;
+        reply.hidden=!member && !reply.value;
+        reply.disabled=busy;
+        send.hidden=reply.readOnly;
+        dismiss.hidden=!live;
+        ask.hidden=!live || !eligible(item);
+        discard.hidden=live;
+        send.disabled=dismiss.disabled=busy || !live || !!$("notice").dataset.offline;
+        ask.disabled=dismiss.disabled || awaiting!=null;
+        discard.disabled=busy;
+        return live;
+      }
+      form.append(draft,reply,send,ask,dismiss,discard,feedback);
       row.append(form);
+      decisionRows.set(row,update);
+      update(entry);
     }
     return row;
   }
   function decisions() {
-    const box=$("questions"), live=new Set(data.decisions.map(r=>String(r.id)));
+    delegation();
+    const box=$("questions"), live=new Map(data.decisions.filter(r=>!answered.has(r.id)).map(r=>[String(r.id),r]));
     for (const old of [...box.children]) {
-      if (!live.has(old.dataset.key) && !old.querySelector("textarea")?.value) old.remove();
+      const update=decisionRows.get(old);
+      if (!update) old.remove();
+      else if (update(live.get(old.dataset.key))) live.delete(old.dataset.key);
     }
-    if (!data.decisions.length && !box.children.length) box.append(node("p","Nothing needs your decision.","muted"));
-    for (const item of data.decisions) {
-      if (box.querySelector('[data-key="'+item.id+'"]')) continue;
+    for (const item of live.values()) {
       const row=logEntry(item,true);
       row.dataset.key=item.id;box.append(row);
     }
+    if (!box.children.length) box.append(node("p","Nothing needs your decision.","muted"));
   }
   async function loadLog(older=false) {
     const serial=++logSeq;

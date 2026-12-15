@@ -36,6 +36,16 @@
     marketing:"Marketing", check_marketing:"Draft review", owner:"Your review",
     accepted:"Accepted locally", archived:"Closed"
   };
+  function acceptedByAster(item) {
+    const receipt=item.local_review;
+    return item.local_accepted===true && item.phase==="owner" && item.status==="done" && !item.issue &&
+      item.last_author==="coordinator" && receipt?.revision===item.revision &&
+      ["engineering","marketing"].every(team=>{
+        const work=item.work[team];
+        return (work?.id??null)===receipt[team+"_work"] &&
+          ((item.track!==team && item.track!=="joint") || !!work?.current);
+      });
+  }
   const network = {
     pending:"Waiting for samples", off:"Monitor off", stale:"Readings expired",
     check_progress:"Check block progress", check_services:"Check RPC and explorers",
@@ -85,8 +95,9 @@
         el("p","muted",counts.owner ? "Check the evidence and see what the team has prepared." :
           s.media?.delivery_attention ? "Check the affected channel in Postmill before retrying." :
           "Give Aster an outcome. Choose a technical finding, a draft or both."));
+      if (counts.local) summary.append(el("p","muted",count(counts.local,"brief")+" accepted by Aster for private use."));
       if (reviews) summary.append(button("Show all open briefs",()=>browse(false),"jump"));
-      else if (counts.owner && (history || counts.owner>1 || !data.items.some(x=>x.phase==="owner")))
+      else if (counts.owner && (history || counts.owner>1 || !data.items.some(x=>x.phase==="owner"&&!acceptedByAster(x))))
         summary.append(button("Show my reviews",()=>browse(false,[],true),"jump"));
       header.replaceChildren(headline,summary);
     }
@@ -213,9 +224,10 @@
       actions.append(save,result);
     }
     function card(item) {
-      const key=item.project_id, phase=item.phase;
+      const key=item.project_id, phase=item.phase, local=acceptedByAster(item);
       const held=["blocked","paused"].includes(item.status) && phase!=="archived";
-      const status=held ? (item.status==="blocked"?"Blocked":"Paused") : stages[phase];
+      const status=held ? (item.status==="blocked"?"Blocked":"Paused") :
+        local ? "Aster accepted privately" : stages[phase];
       const point=el("span","ad-phase",status);
       if (held||item.issue) point.classList.add("ad-warn");
       const id=el("span","ad-id","#"+key);
@@ -227,7 +239,7 @@
                   ...(item.track==="engineering"?[]:["marketing"]),"owner"];
       const spot=phase==="accepted"?"owner":phase.replace("check_","");
       for (const step of route) {
-        const name={plan:"Aster",engineering:"Engineering",marketing:"Marketing",owner:"You"}[step];
+        const name={plan:"Aster",engineering:"Engineering",marketing:"Marketing",owner:local?"Private use":"You"}[step];
         const mark=el("li",route.indexOf(step)<route.indexOf(spot)?"passed":"",name);
         if (step===spot) mark.setAttribute("aria-current","step");
         rail.append(mark);
@@ -252,6 +264,9 @@
         const view=artifact(item,team);
         if (view) body.append(view);
       }
+      if (local) body.append(el("p","muted","Aster accepted this version for private use on "+when(item.local_review.accepted_at)+
+        ". No further action is needed. Your separate sign-off enables a local export."+
+        (checked && item.work.marketing?" A public edition needs its own review.":"")));
       const actions=el("div","ad-actions");
       if (phase==="accepted" && !item.issue) {
         if (checked && ["marketing","joint"].includes(item.track) && item.work.marketing?.current)
@@ -259,7 +274,8 @@
         saveHandoff(item,actions);
       }
       if (!closed) {
-        if (phase==="owner" && !item.issue) actions.append(button("Review outcome",()=>review(item,"accept"),"primary"));
+        if (phase==="owner" && !item.issue) actions.append(
+          button(local?"Add owner sign-off":"Review outcome",()=>review(item,"accept"),local?"":"primary"));
         if (item.issue!=="source") actions.append(button("Request changes",()=>review(item,"return")));
         actions.append(button("Close brief",()=>review(item,"archive"),"jump"));
       }
@@ -384,6 +400,7 @@
           const attempt=++verify;
           const fresh=data.items.find(i=>i.project_id===item.project_id);
           if (fresh) changedItem=fresh.revision!==item.revision || fresh.issue!==item.issue ||
+            acceptedByAster(fresh)!==acceptedByAster(item) ||
             (preview && (fresh.phase!=="accepted" || !fresh.work.marketing?.current ||
              fresh.work.marketing.id!==item.work.marketing.id || fresh.work.marketing.version!==item.work.marketing.version ||
              fresh.source?.id!==item.source.id || fresh.source.version!==item.source.version));
@@ -579,7 +596,7 @@
       goal.rows=4;
       goal.placeholder="What should the team bring back? Include what would convince you.";
       const track=el("select","");
-      for (const [key,text] of [["joint","Engineering, then Marketing"],["engineering","Engineering"],["marketing","Marketing"]]) {
+      for (const [key,text] of [["engineering","Engineering"],["joint","Engineering, then Marketing"],["marketing","Marketing"]]) {
         const option=el("option","",text);
         option.value=key;
         track.append(option);
@@ -665,7 +682,8 @@
     }
 
     function review(item,decision) {
-      const names={accept:"Review outcome",return:"Request changes",archive:"Close brief"};
+      const local=acceptedByAster(item);
+      const names={accept:local?"Add owner sign-off":"Review outcome",return:"Request changes",archive:"Close brief"};
       const {body,submit,current,hint,note:mode,enabled}=sheet(names[decision],item);
       body.append(el("h3","",item.title));
       const note=el("textarea","");
@@ -678,14 +696,16 @@
         body.append(el("p","","This ends the assignment. You can still read its history and previous work."));
       }
       const descriptions={accept:"Accepted for local use.",return:"Returned to Aster.",archive:"Closed. History preserved."};
-      submit(decision==="accept"?"Accept locally":names[decision],()=>{
+      submit(decision==="accept"?(local?"Sign off as owner":"Accept locally"):names[decision],()=>{
         if (decision==="return"&&!note.reportValidity()) return;
         return {action:"review_brief",decision,project_id:item.project_id,revision:item.revision,
                 ...(decision==="return"?{body:note.value.trim()}:{})};
       },()=>descriptions[decision]);
       if (decision!=="accept") return;
       enabled(false);
-      body.append(el("p","",item.update_text),el("p","muted","Accepting records your review here. It cannot post, deploy or transfer funds."));
+      body.append(el("p","",item.update_text),el("p","muted",local ?
+        "Aster already accepted this work for private use. Your sign-off enables local export. It cannot publish, deploy or transfer funds." :
+        "Accepting records your review here. It cannot post, deploy or transfer funds."));
       const work=Object.values(item.work).filter(Boolean);
       Promise.all(work.map(async piece=>{
         const reply=await request("/organization/work?history="+piece.id);
@@ -718,6 +738,11 @@
           for (const u of page.updates) {
             const name=(u.kind==="create"||u.member_id==="studio"&&u.kind==="update")?"Owner":u.name;
             const block=el("div","ad-proof",el("p","eyebrow",name+" · "+when(u.created_at)),el("p","ad-copy",u.body));
+            const local=u.member_id==="coordinator" && item.local_history?.find(r=>r.revision===u.id);
+            if (local) {
+              const works=[local.engineering_work,local.marketing_work].filter(Boolean).map(id=>"Work #"+id);
+              block.append(el("p","muted","Aster accepted "+works.join(" and ")+" for private use · "+when(local.accepted_at)));
+            }
             if (u.work_id) block.append(button("View "+u.work_title+" · v"+u.work_version,()=>{
               dialog.close();
               openWork(u.work_id);

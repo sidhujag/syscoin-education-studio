@@ -246,7 +246,10 @@ test("The optional Marketing brief is bound to PR approval and the selected repo
   await approved.check();
   await marketing.check();
   assert.equal(await approved.isChecked(),false);
-  assert.match(await p.locator("dialog").innerText(),/After PR confirmation.*X, Reddit and Instagram.*Aster reviews first.*organization turns.*No posts are published/);
+  const scope=await p.locator("dialog").innerText();
+  assert.match(scope,/Optional.*Marketing drafts after PR confirmation.*release, adoption or design.*Skip routine fixes/);
+  assert.match(scope,/Marketing chooses the angle and channels.*Aster reviews.*private use.*delegate review/);
+  assert.match(scope,/Only you can approve publication.*organization turns.*No posts are published/);
   await pr.uncheck();
   assert.ok(await marketing.isHidden());
   await pr.check();
@@ -334,6 +337,10 @@ for (const accepted of [false,true]) test("An "+(accepted?"accepted":"open")+" P
   const p=await app(t,{cases:[item],coding_enabled:false},320);
   if (accepted) await btn(p,"Recently completed 1").click();
   await open(p);
+  const actions=p.locator(".oc-card[open] .oc-actions button[data-operation]");
+  assert.ok(await actions.count()>1);
+  assert.equal(await actions.last().getAttribute("data-operation"),"brief_code");
+  assert.doesNotMatch(await actions.last().getAttribute("class") || "",/\bprimary\b/);
   if (!accepted) assert.match(await p.locator(".oc-coding").innerText(),/No brief yet.*Send to Marketing/);
   await btn(p,"Send to Marketing").click();
   const dialog=p.locator("dialog"), submit=btn(p,"Create brief");
@@ -353,7 +360,7 @@ for (const accepted of [false,true]) test("An "+(accepted?"accepted":"open")+" P
   assert.equal(await btn(p,"Send to Marketing").count(),0);
   const saved={...job,request_id:"exact-receipt",marketing_requested:true,marketing_project:23};
   await change(p,{cases:[{...item,coding:{...saved,marketing_phase:"owner"}}]});
-  assert.match(await p.locator(".oc-coding").innerText(),/Aster brief #23.*Your review.*Open/);
+  assert.match(await p.locator(".oc-coding").innerText(),/Aster brief #23.*Available for your review.*Open/);
   await change(p,{cases:[{...item,coding:{...saved,marketing_phase:"accepted"}}]});
   assert.match(await p.locator(".oc-coding").innerText(),/Aster brief #23.*History/);
   assert.ok(await btn(p,"View case").isVisible());

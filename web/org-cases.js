@@ -29,9 +29,11 @@
     ["opened","accepted"].includes(job.status) && !job.marketing_project;
   const projectId=id=>Number.isSafeInteger(id) && id>0;
   const canCloseFix=j=>j?.closeable===true && projectId(j.id) && projectId(j.case_id) && projectId(j.case_revision);
-  const marketingScope="Marketing drafts posts for X, Reddit and Instagram. Aster reviews first, then you. Drafting uses separate organization turns. No posts are published.";
+  const marketingScope="Use this for release, adoption or design work. Skip routine fixes. "+
+    "Marketing chooses the angle and channels. Aster reviews drafts and can accept them for private use if you delegate review. "+
+    "Only you can approve publication. Drafting uses separate organization turns. No posts are published.";
   const briefStages={plan:"With Aster",marketing:"With Marketing",check_marketing:"Draft review",
-    owner:"Your review",accepted:"Accepted locally",archived:"Closed"};
+    owner:"Available for your review",accepted:"Accepted locally",archived:"Closed"};
   const completed=c=>c.status==="answered" && !c.threads?.length;
   const reviewed=job=>["accepted","revision_requested"].includes(job.status);
   const history={create:"Case opened",plan:"Plan changed",link:"Thread linked",evidence:"Evidence added",
@@ -325,7 +327,7 @@
       }
       if (canReview(c,true)) operations.unshift("revise_code");
       if (canReview(c)) operations.unshift("accept_code");
-      if (canBrief(job)) operations.unshift("brief_code");
+      if (canBrief(job)) operations.push("brief_code");
       for (const op of operations) {
         const label=op==="retry_pr" && job.status==="uncertain"?"Check and retry PR":labels[op];
         const b=button(label,()=>edit(op,c),["resolve","verify","accept_code"].includes(op)?"primary":"");
@@ -633,8 +635,9 @@
         return node;
       }
       function marketingOption(pending=false) {
-        const node=field("marketing",(pending?"Already requested. ":"")+"After PR confirmation, "+
-          marketingScope,"checkbox");
+        const label=pending?"Already requested. Marketing drafts wait for PR confirmation.":
+          "Optional. Request Marketing drafts after PR confirmation.";
+        const node=field("marketing",label+" "+marketingScope,"checkbox");
         node.required=false;
         node.checked=node.disabled=pending;
         return node;

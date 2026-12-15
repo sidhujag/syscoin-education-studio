@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS org_coding(
  summary TEXT NOT NULL DEFAULT '', drafts TEXT NOT NULL DEFAULT '[]', patch TEXT NOT NULL DEFAULT '',
  pr_url TEXT NOT NULL DEFAULT '', lease TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL DEFAULT 0,
  turn_id INTEGER REFERENCES org_turns(id), attempt INTEGER NOT NULL DEFAULT 0,
- marketing_requested INTEGER NOT NULL DEFAULT 0, marketing_project INTEGER REFERENCES org_projects(id)
+ marketing_requested INTEGER NOT NULL DEFAULT 0, marketing_project INTEGER REFERENCES org_projects(id),
+ failure_event_id INTEGER REFERENCES org_events(id)
 );
 CREATE TABLE IF NOT EXISTS org_code_reviews(
  job_id INTEGER PRIMARY KEY REFERENCES org_coding(id), head TEXT NOT NULL,
@@ -53,7 +54,8 @@ def installed(db):
 def upgrade(db):
     columns = {r[1] for r in db.execute("PRAGMA table_info(org_coding)")}
     for name, definition in (("marketing_requested","INTEGER NOT NULL DEFAULT 0"),
-                             ("marketing_project","INTEGER REFERENCES org_projects(id)")):
+                             ("marketing_project","INTEGER REFERENCES org_projects(id)"),
+                             ("failure_event_id","INTEGER REFERENCES org_events(id)")):
         if name not in columns:
             db.execute(f"ALTER TABLE org_coding ADD COLUMN {name} {definition}")
 
@@ -351,6 +353,68 @@ def pr_proof(url,number,head):
     return sha256(compact(dict(url=url,number=number,head=head)).encode()).hexdigest()
 
 
+def _recovered(db, failed, now):
+    # Verify a historical success against that job's own receipt. A later
+    # checkout registration or case revision can change the current head.
+    rows = db.execute("""SELECT r.*,j.status,j.submit_pr,j.pr_url,j.repo
+        FROM org_coding j JOIN org_engineering_receipts r ON r.id=j.receipt_id
+        WHERE j.case_id=? AND j.id>? AND j.status IN ('ready','opened','accepted')
+          AND r.case_id=j.case_id AND r.case_revision=j.revision AND r.lead_id=j.lead
+          AND r.phase='tested' AND r.base=j.base AND r.head=j.head
+          AND r.at BETWEEN ? AND j.updated_at AND j.updated_at<=?
+        ORDER BY j.id""", (failed["case_id"],failed["job_id"],failed["created_at"],now))
+    for row in rows:
+        try:
+            receipt = eng._receipt(row,eng._case(db,row["case_id"]),detail=True,latest=False)
+            if not receipt:
+                continue
+            checks = receipt["recorded_evidence"]
+            if not all(checks.get(k,{}).get("status")=="passed" for k in eng._LOCAL):
+                continue
+            evidence = json.loads(row["evidence"])
+            if evidence.get("automated") is not True:
+                continue
+            if row["submit_pr"] or row["status"]=="opened":
+                match = re.fullmatch(r"https://github\.com/"+re.escape(row["repo"])+r"/pull/([1-9][0-9]{0,17})",
+                                     row["pr_url"], re.I)
+                pr = checks.get("draft_pr",{})
+                if (not match or not row["submit_pr"] or row["status"]=="ready" or pr.get("status")!="open"
+                        or pr["record_sha256"]!=pr_proof(row["pr_url"],int(match[1]),row["head"])):
+                    continue
+            return True
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            continue
+    return False
+
+
+def reconcile_failures(db, now, *, case_id=None):
+    """Resolve only superseded coding failures in the caller's transaction."""
+    if not installed(db) or not db.execute("""SELECT 1 FROM org_events
+            WHERE attention=1 AND resolved_at IS NULL AND kind='case' AND title GLOB 'Case #* · failed'
+            LIMIT 1""").fetchone():
+        return 0
+    # Legacy notices have no job link. Require an unambiguous one-to-one
+    # match even if an owner already handled one same-second lookalike.
+    matches = db.execute("""SELECT * FROM (
+        SELECT e.id,e.created_at,e.resolved_at,j.id AS job_id,j.case_id,j.failure_event_id,
+            count(*) OVER (PARTITION BY j.id) AS events,count(*) OVER (PARTITION BY e.id) AS jobs
+        FROM org_events e JOIN org_coding j
+          ON e.title='Case #'||j.case_id||' · failed' AND e.created_at=j.updated_at
+         AND e.member_id=j.engineer_id AND e.peer_id=j.lead AND e.body=j.detail
+        WHERE e.attention=1 AND e.kind='case'
+          AND e.work_id IS NULL AND e.reply_to IS NULL AND e.sources='[]'
+          AND j.status='failed' AND (j.failure_event_id IS NULL OR j.failure_event_id=e.id)
+          AND (? IS NULL OR j.case_id=?)) WHERE resolved_at IS NULL""", (case_id,case_id)).fetchall()
+    count = 0
+    for row in matches:
+        if row["failure_event_id"] is None and (row["events"]!=1 or row["jobs"]!=1):
+            continue
+        if _recovered(db,row,now):
+            count += db.execute("UPDATE org_events SET resolved_at=? WHERE id=? AND resolved_at IS NULL",
+                                (now,row["id"])).rowcount
+    return count
+
+
 def marketing_payload(db,job):
     """Use only PR facts bound to the exact GitHub and local verification receipts."""
     receipt = eng.summary(db,job["case_id"])
@@ -369,14 +433,14 @@ def marketing_payload(db,job):
             proof["draft_pr"]["record_sha256"]!=pr_proof(url,number,head)):
         raise Conflict("The pull request no longer matches the engineering receipt.")
     # Never pass the original issue, patch, private review, local drafts or test logs.
-    title = f"Social drafts · {job['repo'].split('/')[-1][:65]} #{number} · {head[:10]}"
+    title = f"Announcement brief · {job['repo'].split('/')[-1][:65]} #{number} · {head[:10]}"
     intro = (f"Engineering submitted {url} for review. Tested commit {head}. "
              "The regression failed on the base and passed with the patch. Only the configured local checks are verified. "
              "Describe it as proposed. Do not imply a merge, release or deployment. "
-             "Marketing, write three distinct, ready-to-review drafts in one text deliverable. "
-             "Label X (under 280 characters), Reddit (title and body), and Instagram (caption). "
-             "Explain the user benefit in plain language and link the PR. Return to Aster, then the owner. "
-             "Keep all drafts private. No posting.\nEngineering summary\n")
+             "Marketing, choose the angle and channels that fit the audience. One channel is enough. "
+             "If this is a routine fix with no announcement value, explain why to Aster instead. "
+             "Otherwise, label each draft by channel in one deliverable. Explain the user benefit in plain language and link the PR. "
+             "Send drafts to Aster for private review. Only the owner can approve publication. No posting.\nEngineering summary\n")
     summary = " ".join(job["summary"].split())
     room = 1200-len(intro)
     if len(summary)>room:
@@ -424,6 +488,8 @@ def report(db,now,job,status,detail,*,owner=False):
                (job["engineer_id"],job["lead"],len(title),title))
     store.event(db,now,"owner" if owner else job["engineer_id"],"case",
                 title+status,detail,peer=job["lead"],notify=True)
+    if status in ("ready","opened","accepted"):
+        reconcile_failures(db,now,case_id=job["case_id"])
 
 
 def _review(db,now,data,case,job):

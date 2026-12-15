@@ -70,6 +70,16 @@ def supersede(db, project, now, assignment=None):
     refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=?
               UNION SELECT ?"""
     params = (project,assignment)
+    # Aster must not answer a question against the owner's old brief. Keep the
+    # original report and any escalation that already reached the owner.
+    db.execute(f"""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
+                AND id IN ({refs}) AND id IN
+                (SELECT event_id FROM org_decision_queue WHERE action IS NULL)""",(now,*params))
+    # Keep still-open human questions visible, but never forward an old
+    # question against a replacement assignment.
+    db.execute(f"""INSERT OR IGNORE INTO org_decision_queue(event_id,queued_at,action)
+                SELECT id,?,'superseded' FROM org_events WHERE attention=1 AND resolved_at IS NULL
+                AND id IN ({refs})""",(now,*params))
     peers = db.execute(f"""SELECT DISTINCT peer_id FROM org_events
                           WHERE unread=1 AND id IN ({refs})""",params).fetchall()
     db.execute(f"DELETE FROM org_held_events WHERE event_id IN ({refs})",params)
@@ -194,6 +204,10 @@ class Inputs:
             return
         messages = context["messages"]
         actor = context["you"]["id"]
+        if request := context.get("decision_request"):
+            self.filter(db,now,"event",[request["event_id"]])
+            self.filter(db,now,"work",[request.get("work_id")])
+            self.scope = set(self.used)
         explicit = {m["project_id"] for m in messages if m.get("project_id")}
         briefs = context.get("studio",{}).get("briefs",())
         for brief in briefs:

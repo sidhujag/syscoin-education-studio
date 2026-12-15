@@ -311,10 +311,10 @@ class Assignment:
                 detail = "The Codex turn was interrupted. Review usage and retry."
             elif isinstance(exc,runtime.Interrupted):
                 detail = "Assignment interrupted. Check the team, checkout and allowance before retrying."
-            db.execute("UPDATE org_coding SET status=?,detail=?,updated_at=?,lease='',deadline=0 WHERE id=?",
-                       (status,detail,now,self.key))
-            store.event(db,now,row["engineer_id"],"case",f"Case #{row['case_id']} · {status}",detail,
-                        peer=row["lead"],attention=True)
+            notice = store.event(db,now,row["engineer_id"],"case",f"Case #{row['case_id']} · {status}",detail,
+                                 peer=row["lead"],attention=True)
+            db.execute("""UPDATE org_coding SET status=?,detail=?,updated_at=?,lease='',deadline=0,
+                          failure_event_id=? WHERE id=?""", (status,detail,now,notice,self.key))
 
 
 def process(swarm,clock):

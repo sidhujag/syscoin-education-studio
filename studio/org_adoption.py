@@ -6,8 +6,8 @@ from . import org_coding, org_engineering, org_standalone, org_weekly
 _GOALS = {
     "successful_quickstarts": ("Successful quickstarts", "Test one revised setup step with a newcomer.",
                                "Give a newcomer a runnable example and watch where they get stuck."),
-    "returning_readers": ("Returning readers", "Test a follow-up that answers one reader question.",
-                          "Try a recurring Q&A series on the same account and compare returning-reader counts."),
+    "returning_readers": ("Returning readers", "Choose a real reader question for a follow-up draft.",
+                          "Plan a recurring Q&A series and compare returning-reader counts on the same account."),
     "repeat_questions": ("Repeat questions", "Try a worked example for one recurring question.",
                          "Test a short hint at the step where people first encounter the problem."),
     "response_seconds": ("Mean verification time in seconds", "Test a shorter handoff from intake to owner review.",
@@ -160,9 +160,9 @@ def snapshot(db, now):
         return plan("Check whether the result holds", "The target was met. The cause is still unknown.",
                     "Repeat the test for another seven days with the same measure.", measure)
     if pulls:
-        return plan("Verify the user outcome", "Passing local tests does not show whether users succeeded.",
-                    "Check one PR’s availability, then observe a user trying the affected task.",
-                    "Successful completions and attempts on the verified version")
+        return plan("Check the user outcome", "Release status and user benefit each need evidence beyond local tests.",
+                    "Check whether user guidance changes before proposing any docs or website work.",
+                    "Reported task completions and attempts on a confirmed release")
     return plan("Test one quickstart", "No reviewed outcome establishes a baseline yet.",
                 "Ask one newcomer to try the documented setup and record the first obstacle.",
                 "Successful quickstarts in seven days, out of observed attempts")

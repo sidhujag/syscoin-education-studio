@@ -178,6 +178,13 @@ def save(db, now, who, spec, links, reader=""):
             spec["input_data"],spec["output"],spec["ok"],compact(spec["chart"]),compact(links),reader,compact(story))).lastrowid
     if not root:
         db.execute("UPDATE org_work SET root=id WHERE id=?", (key,))
+    else:
+        # A manager's old request cannot decide a replacement draft. Human
+        # review requests remain visible, with forwarding of stale work disabled.
+        db.execute("""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
+                      AND work_id=? AND kind='delegate' AND id IN
+                      (SELECT event_id FROM org_decision_queue WHERE action IS NULL)""",
+                   (now,spec["revision_of"]))
     event(db,now,who["id"],"work",spec["title"],spec["body"],work_id=key,sources=links)
     return key
 

@@ -97,6 +97,13 @@ def cancel(db, now, ident=None, *, actor=None, issue="Reply cancelled."):
     return {"item_id":entry["id"]}
 
 
+def _held(db, items, now):
+    from . import org_coordination, org_lineage
+    if not org_coordination.integrated(db):
+        return set()
+    return org_lineage.Inputs().filter(db,now,"question",items)
+
+
 def read(db, provider, now):
     reason = _pause(db, provider, now)
     from . import org_transcribe
@@ -107,17 +114,24 @@ def read(db, provider, now):
                          FROM org_questions q JOIN org_members m ON m.id=q.member_id
                          LEFT JOIN org_question_requests r ON r.question_id=q.id
                          ORDER BY q.id DESC LIMIT 50""")
+    items = [{**dict(r),**org_voice.profile(r["member_id"])} for r in rows]
+    hidden = _held(db,(item["id"] for item in items if item["status"]=="answered"),now)
+    for item in items:
+        if item["id"] in hidden:
+            item.update(status="withheld",answer="",issue="Source on hold. Check the investigation before playback.")
     return {"can_listen":org_transcribe.available(), "enabled":bool(settings(db)["enabled"]), "can_ask":not reason, "reason":reason,
             "next_at":next_meeting(now),
-            "items":[{**dict(r), **org_voice.profile(r["member_id"])} for r in rows]}
+            "items":items}
 
 
-def selected(db, item):
+def selected(db, item, now):
     line = db.execute("""SELECT q.id,q.member_id,m.name,m.role,q.answer FROM org_questions q
                          JOIN org_members m ON m.id=q.member_id
                          WHERE q.id=? AND q.status='answered'""", (item,)).fetchone()
     if not line:
         raise ValueError("Choose a completed standup reply.")
+    if _held(db,[item],now):
+        raise Conflict("The source for this reply needs review.")
     return dict(line)
 
 
@@ -140,9 +154,24 @@ def _projects(db, context):
     return projects
 
 
-def assert_current(db, context):
+def _team(db, who):
+    from . import org_lineage
+    return org_lineage.team_focus(db,[dict(r) for r in db.execute("""SELECT m.id,m.name,m.role,b.focus,b.last_at
+            FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active AND m.parent_id=?
+            ORDER BY b.last_at DESC,m.rowid LIMIT 16""", (who,))])
+
+
+def assert_current(db, context, now=None, *, answer=""):
     """Revalidate the visible evidence in the send and completion transactions."""
-    if "projects" in context and context["projects"] != _projects(db, context):
+    from . import org_coordination
+    projects = _projects(db,context) if "projects" in context else None
+    hidden = {b["project_id"] for b in context.get("studio",{}).get("briefs",()) if b.get("issue")=="source"}
+    for project in projects or ():
+        if project["id"] in hidden:
+            org_coordination.conceal(project)
+    team = _team(db,context["you"]["id"]) if "team" in context else None
+    if (context.get("team") != team or context.get("projects") != projects or not org_coordination.current(
+            db,now if now is not None else context.get("at"),context,standup=True,answer=answer)):
         from .org_runtime import Interrupted
         raise Interrupted()
 
@@ -156,7 +185,7 @@ def prepare(db, who, question, now, index, trace):
     context = {
         "you":person, "at":now, "contacts":[], "agenda":org_agenda.describe(db,key,now),
         "messages":[{"sender":"owner","body":question["question"]}],
-        "earlier":[dict(r) for r in db.execute("""SELECT question,answer,at FROM org_questions
+        "earlier":[dict(r) for r in db.execute("""SELECT id,question,answer,at FROM org_questions
                       WHERE member_id=? AND status='answered' ORDER BY id DESC LIMIT 3""", (key,))],
     }
     if reader:
@@ -166,15 +195,13 @@ def prepare(db, who, question, now, index, trace):
         context["you"] = {"id":key, "traits":person["traits"],
                           **{k:person[k] for k in ("personality","interests","outlook") if _neutral(person[k])}}
     else:
-        context["recent"] = [dict(r) for r in db.execute("""SELECT kind,title,substr(body,1,520) AS detail,
-            created_at FROM org_events WHERE member_id=? AND kind IN ('progress','blocked','reading','waiting','owner')
-            ORDER BY id DESC LIMIT 6""", (key,))]
+        from . import org_coordination
+        context["recent"] = org_coordination.recent(db, key, standup=True)
         context["projects"] = _projects(db, context)
         if who["rank"]!="staff":
+            org_coordination.attach(db,who,now,context,standup=True)
             context.update(direction=settings(db)["goal"],charter=org_brain.CHARTER)
-            context["team"] = [dict(r) for r in db.execute("""SELECT m.name,m.role,b.focus,b.last_at
-                FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active AND m.parent_id=?
-                ORDER BY b.last_at DESC LIMIT 16""", (key,))]
+            context["team"] = _team(db,key)
         if who["rank"]=="coordinator":
             context["overview"] = org_brain._overview(db, now)
     org_recall.prepare(db, who, context, index, now, trace)
@@ -186,8 +213,8 @@ def finish(db, turn, now, context, result, trace):
     if not entry:
         from .org_runtime import Interrupted
         raise Interrupted()
-    assert_current(db, context)
     answer = clean(result["answer"], 800, "spoken answer")
+    assert_current(db, context, now, answer=answer)
     key = entry["member_id"]
     if context.get("simulation"):
         from .org_readers import _claimed_experience

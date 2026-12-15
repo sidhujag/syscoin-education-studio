@@ -75,6 +75,7 @@ def approval_command(code, port, data):
 def page(web):
     """Use the shared organization view, replacing links to unrelated desks."""
     template = (web / "organization.html").read_text(encoding="utf-8")
+    template = "".join(line for line in template.splitlines(keepends=True) if "data-full-studio" not in line)
     head, _, tail = template.partition("<!-- Studio links -->")
     _, boundary, rest = tail.partition("<!-- /Studio links -->")
     if not boundary:

@@ -90,6 +90,12 @@ class EngineeringTests(Offline):
             db.execute("UPDATE operations_samples SET detail='excluded-text' WHERE check_id='sequencer'")
         self.assertEqual(shared, self.read(include_operator=False))
         self.assertIn("sequencer unknown", self.read()["body"])
+        with closing(ops.connect(self.path)) as db, db:
+            db.execute("UPDATE operations_samples SET observed_at='invalid-time' WHERE check_id='sequencer'")
+        self.assertEqual(shared, self.read(include_operator=False))
+        public = ops.state(self.path, now=NOW, include_operator=False)
+        self.assertTrue(set(ops.OPERATOR).isdisjoint(r["id"] for r in public["checks"]))
+        self.assertNotIn("operator", public["summary"])
 
     def test_fresh_operator_heartbeat_cannot_renew_an_expired_public_reading(self):
         self.monitor.write_report(sequencer="idle")
@@ -113,6 +119,19 @@ class EngineeringTests(Offline):
         self.assertIn("Genesis testnet explorer", check["body"])
         self.assertIn("USDC unknown", check["body"])
         self.assertIn("Sepolia → Tanenbaum — USDC and tSYS unpaused", check["body"])
+        self.assertIn(ops.BRIDGE_SOURCE, [link["url"] for link in check["sources"]])
+
+    def test_mainnet_cannot_refresh_testnet_in_existing_transaction(self):
+        self.monitor.poll()
+        later = NOW + ops.STALE_AFTER + 1
+        with closing(ops.connect(self.path)) as db, db:
+            db.execute("UPDATE operations_samples SET at=?,observed_at=? WHERE check_id='nevm_rpc'", (later, later))
+            with patch.object(ops, "connect", side_effect=AssertionError("Reuse the caller's snapshot")):
+                self.assertEqual(ops.state(self.path, now=later, db=db)["checked_at"], later)
+                stale = self.read(later, include_operator=False, db=db)
+                self.assertIn("stale", stale["title"])
+                self.assertNotIn("unpaused", stale["body"])
+                self.assertTrue(db.in_transaction)
 
     def test_bridge_disagreement_old_heads_and_incomplete_flags_are_actionable(self):
         reverse = self.monitor.responses[ops.SEPOLIA[1]]
@@ -128,7 +147,8 @@ class EngineeringTests(Offline):
         self.monitor.poll(NOW+60)
         self.assertIn("Tanenbaum → Sepolia — pause settings unknown", self.read(NOW+60)["body"])
         with closing(ops.connect(self.path)) as db, db:
-            db.execute("UPDATE operations_samples SET detail='excluded-text' WHERE check_id='bridge_routes'")
+            db.execute("UPDATE operations_samples SET detail='excluded-text' WHERE check_id=?",
+                       (ops.sample_id("bridge_routes"),))
         self.assertIn("Sepolia → Tanenbaum — pause settings unavailable", self.read(NOW+60)["body"])
 
     def test_head_movement_is_distinct_from_service_health(self):

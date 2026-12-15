@@ -149,8 +149,8 @@ def _overview(db, now):
 def prepare(db, who, catalog, now, *, index=None, trace=None):
     ctl = settings(db)
     manager = who["rank"] != "staff"
-    from . import org_delivery, org_projects
-    incoming, attachments, projects = org_delivery.packet(db, who["id"])
+    from . import org_coordination, org_delivery, org_projects
+    incoming, attachments, projects = org_delivery.packet(db, who["id"], now=now)
     contacts = _contacts(db, who)
     reads = {k:v for k,v in work.READS.items() if ctl["testnet"] or k not in work.TESTNET}
     context = {
@@ -163,10 +163,9 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
         "earlier_owner_messages":[dict(m) for m in db.execute("""SELECT id,kind,title,body,created_at
              FROM org_events WHERE peer_id=? AND member_id='owner' AND unread=0 AND kind IN ('message','decision')
              ORDER BY id DESC LIMIT 4""",(who["id"],))],
-        "last_moves":[dict(m) for m in db.execute("""SELECT kind,title,substr(body,1,400) AS body,peer_id,created_at
-           FROM org_events WHERE member_id=? AND kind!='standup' ORDER BY id DESC LIMIT 5""",(who["id"],))],
+        "last_moves":org_coordination.recent(db, who["id"]),
     }
-    context["practice"] = [dict(m) for m in db.execute("""SELECT title,detail,work_id FROM org_milestones
+    context["practice"] = [dict(m) for m in db.execute("""SELECT id,title,detail,work_id FROM org_milestones
         WHERE member_id=? ORDER BY id DESC LIMIT 4""",(who["id"],))]
     if manager:
         context.update(charter=CHARTER, direction=ctl["goal"], review_due=0<who["review_at"]<=now,
@@ -184,10 +183,11 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
         instruction += org_inboxes.prepare(db,who["id"],context,spec,now)
         return context, spec, instruction + _personal(db,who,context,now,index,trace)
     context["projects"] = projects
+    guidance = org_coordination.attach(db,who,now,context) if manager else ""
     spec = schema(manager,reads)
     text = {"type":"string"}
     spec["properties"]["project"] = _object(action=_choice("","update","create") if manager else _choice("","update"),
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
     account = org_inboxes.prepare(db,who["id"],context,spec,now)
-    return context, spec, COMMON + ("\n"+MANAGE if manager else "") + account + _personal(db,who,context,now,index,trace)
+    return context, spec, COMMON + ("\n"+MANAGE if manager else "") + guidance + account + _personal(db,who,context,now,index,trace)

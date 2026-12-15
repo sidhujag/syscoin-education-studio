@@ -164,6 +164,20 @@ class Investigation(unittest.TestCase):
         self.swarm.tick()
         self.assertIn("observation-bridge-routes", self.calls[0][1]["catalog"])
 
+    def test_queued_investigation_with_an_archived_pause_observation_stops_before_provider_call(self):
+        ident = self.start("Investigate why the Syscoin bridge is paused.")
+        catalog = json.loads(self.row(ident)["catalog"])
+        sid = "observation-bridge-routes"
+        catalog[sid] = {"id": sid, "title": "Sepolia to Tanenbaum pause flags", "summary": "USDC paused."}
+        with self.swarm._connection(write=True) as db:
+            db.execute("UPDATE runs SET catalog=? WHERE id=?", (json.dumps(catalog), ident))
+        self.assertTrue(self.swarm.tick())
+        run = self.row(ident)
+        self.assertEqual((run["status"], run["api_calls"]), ("failed", 0))
+        self.assertIn("older bridge controls", run["error"])
+        self.assertEqual(json.loads(run["catalog"])[sid], catalog[sid])
+        self.assertEqual(self.calls, [])
+
     def test_waiting_head_is_evidence_of_an_observation_not_an_outage(self):
         sample = {"observed_at": int(time.time()), "head": 12003}
         with patch.object(operations, "state", return_value={

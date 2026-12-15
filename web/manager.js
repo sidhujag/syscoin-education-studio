@@ -349,7 +349,12 @@
       return link("/columns/"+(ref.contributor_id?"?contributor="+ref.contributor_id:""),ref.label||"Write a column");
     }
     if(ref?.kind==="audience"&&!ref.id)return link("/audience/",ref.label||"Audience");
-    if(ref?.kind==="organization"&&ref.id==="")return link("/organization/","Open Organization");
+    if(ref?.kind==="organization"){
+      if(ref.id===""&&ref.run_id==null)return link("/organization/","Open Organization");
+      if(ref.id!=="studio"||ref.run_id!=null&&
+          (typeof ref.run_id!=="string"||!/^[a-f0-9]{32}$/.test(ref.run_id)))return null;
+      return link("/organization/?view=studio"+(ref.run_id?"&source="+ref.run_id:""),ref.label||"Open Aster’s overview");
+    }
     if(ref?.kind==="pulse"&&!ref.id)return link("/#pulse",ref.label||"View studio activity");
     if(ref?.kind==="outreach"||ref?.kind==="profiles"){
       if(ref.channel!=null&&!["x","instagram","telegram","discord","reddit","developer","media","partnership"].includes(ref.channel))return null;

@@ -71,7 +71,7 @@ class ReadingTests(unittest.TestCase):
         key = "observation-bridge-routes"
         source = investigation.scope_sources(self.path, "Why is the inbound bridge paused?", {})[key]
         self.day = source["status"].split(" · ")[1].split()[0]
-        self.answer["sources"] = [{k: source[k] for k in ("id", "title", "url", "status")}]
+        self.answer["sources"] = [{k: source[k] for k in ("id", "title", "url", "status", "source_pin")}]
         self.answer["evidence"][0].update(source_id=key, quote=source["summary"])
         with self.swarm._connection(write=True) as db:
             db.execute("UPDATE runs SET catalog=?, result=? WHERE id=?",
@@ -81,10 +81,11 @@ class ReadingTests(unittest.TestCase):
     def sample(self, flag="paused", block=9900, latency=19):
         # The other route stays paused so recovery need not change the aggregate status.
         detail = (f"USDC {flag} · tSYS paused · latest block {block:,} · "
-                  f"finalized reading agrees · {latency} ms from this host")
+                  f"finalized reading agrees at block {block - 1:,} · {latency} ms from this host")
         with self.swarm._connection(write=True) as db:
             db.execute("""INSERT INTO operations_samples(check_id,at,observed_at,status,detail,head)
-                          VALUES('bridge_routes',?,?,'warning',?,?)""", (self.now, self.now, detail, block))
+                          VALUES(?,?,?,'warning',?,?)""",
+                       (operations.sample_id("bridge_routes"), self.now, self.now, detail, block))
 
     def infer(self, name, *args, **kwargs):
         draft, usage = fixtures.OutreachTests.infer(self, name, *args, **kwargs)

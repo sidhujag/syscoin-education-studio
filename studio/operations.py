@@ -5,7 +5,7 @@ are sent. A moving application head alone says nothing about bridge delivery.
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from http.client import HTTPException, HTTPSConnection
 import json
@@ -36,23 +36,28 @@ EXPLORERS = {
     "tanenbaum_explorer": ("Tanenbaum NEVM testnet explorer", "explorer.tanenbaum.io", "tanenbaum_rpc"),
 }
 EXPLORER_PATH = "/api?module=block&action=eth_block_number&id=1"
-# Public destinationSplitPausableIsm contracts from syscoin/zksys-bridge
-# 20ceaab28220dce7c6b6a0d8fb53054adc180eb9, scripts/watchdog/config.tanenbaum-testnet.json
-# and scripts/deployments/tanenbaum-testnet/deployment.yaml (both directions).
-# scripts/watchdog/src/pause.ts isPaused() reads paused() (selector 0x5c975abb).
+# Destination SplitPausableIsm contracts. The July watchdog and registry
+# templates are historical. Use the accepted table and v32Deployment.test.ts.
+# Change the storage namespace with any change of deployment.
+BRIDGE_DEPLOYMENT = "v32"
+BRIDGE_SOURCE = ("https://github.com/syscoin/zksys-bridge/blob/20ceaab28220dce7c6b6a0d8fb53054adc180eb9/"
+                 "scripts/deployments/tanenbaum-testnet/README.md#L74-L91")
 INBOUND = {
-    "USDC": "0x948D218BDa2e52Fd9Ac9Bf2445270CB50F5a478b",
-    "tSYS": "0xA735291439cEDb7dDC079713D01c1A2f56563E07",
+    "USDC": "0x8ab9e56ef85de16530b1c6e7c9e8eb3b4eea16f9",
+    "tSYS": "0xaac4ae4ff4ca74bb653fa36c1586c3bc1a8f7be4",
 }
 OUTBOUND = {
-    "USDC": "0x8E85Da9DF7501E691BdF3f97F11b69024380C30a",
-    "tSYS": "0xa8856947cb3e263F262f9258d7aef16F7eb2b4B6",
+    "USDC": "0xf3764b4bc99a8500e9b3e05d3ad5a9ec1574b3f8",
+    "tSYS": "0x6cf4616a1156760a2af6cabb42cf6003cd966923",
 }
 # Same Sepolia endpoint as the pinned deployment, also published by
 # https://ethereum.publicnode.com/. No credentials or alternative upstream.
-SEPOLIA = ("Tanenbaum to Sepolia pause flags", "ethereum-sepolia-rpc.publicnode.com", 11155111)
+SEPOLIA = (f"Tanenbaum to Sepolia {BRIDGE_DEPLOYMENT} pause flags", "ethereum-sepolia-rpc.publicnode.com", 11155111)
 ROUTE_READS = {"tanenbaum_rpc": INBOUND, "bridge_reverse": OUTBOUND}
 BRIDGE_CHECKS = frozenset(("bridge_routes", "bridge_reverse"))
+BRIDGE_OBSERVATIONS = frozenset("observation-" + key.replace("_", "-") for key in BRIDGE_CHECKS)
+ARCHIVED_BRIDGE = ("This investigation used older bridge controls. "
+                   f"Check the {BRIDGE_DEPLOYMENT} pause flags for current status.")
 RPC_HOSTS = {entry[1] for entry in RPC.values()} | {SEPOLIA[1]}
 GET_PATHS = {entry[1]: "/api/v2" for entry in BLOCKBOOK.values()}
 GET_PATHS.update({entry[1]: EXPLORER_PATH for entry in EXPLORERS.values()})
@@ -66,7 +71,7 @@ OPERATOR = {
 }
 CHECKS = {key: (label, host) for key, (label, host, _) in RPC.items()}
 CHECKS["zksys_head"] = ("zkSYS Genesis testnet head", RPC["zksys_rpc"][1])
-CHECKS["bridge_routes"] = ("Sepolia to Tanenbaum pause flags", RPC["tanenbaum_rpc"][1])
+CHECKS["bridge_routes"] = (f"Sepolia to Tanenbaum {BRIDGE_DEPLOYMENT} pause flags", RPC["tanenbaum_rpc"][1])
 CHECKS["bridge_reverse"] = SEPOLIA[:2]
 CHECKS.update({key: (label, host) for key, (label, host, _) in EXPLORERS.items()})
 for _key, (_label, _host, _, _) in BLOCKBOOK.items():
@@ -89,6 +94,20 @@ CREATE TABLE IF NOT EXISTS operations_samples(
  PRIMARY KEY(check_id,at));
 CREATE INDEX IF NOT EXISTS operations_time ON operations_samples(at);
 """
+
+
+def sample_id(key):
+    """Preserve public IDs while isolating samples and alerts for each deployment."""
+    return f"{key}@{BRIDGE_DEPLOYMENT}" if key in BRIDGE_CHECKS else key
+
+
+def has_archived_bridge(sources):
+    """Previously frozen citations have no deployment pin. Keep them historical."""
+    return any(isinstance(source, dict) and isinstance(source.get("id"), str) and source["id"] in BRIDGE_OBSERVATIONS
+               and source.get("source_pin") != BRIDGE_SOURCE for source in sources or ())
+
+
+_SAMPLE_KEYS = {sample_id(key): key for key in CHECKS}
 
 
 def init(db_path):
@@ -191,46 +210,93 @@ def _flags(results, routes, start):
     return flags
 
 
-def _routes(results, routes, now, head, timestamp, delta, since):
+_FLAG = r"(paused|unpaused|unknown)"
+_PAUSE_READING = re.compile(
+    rf"USDC {_FLAG} · tSYS {_FLAG} · latest block ([0-9,]+) · "
+    rf"(?:recent finalized state unavailable|finalized reading (?:agrees|shows USDC {_FLAG}, tSYS {_FLAG})"
+    r" at block ([0-9,]+))(?: · [0-9]+ ms from this host)?")
+
+
+def bridge_flags(row):
+    """Decode only the monitor's exact pause format for summaries and engineering."""
+    match = _PAUSE_READING.fullmatch(row["detail"])
+    if not match or type(row["head"]) is not int or match[3] != f"{row['head']:,}":
+        return None
+    latest = {"USDC": match[1], "tSYS": match[2]}
+    final = {}
+    if match[6]:
+        number = match[6].replace(",", "")
+        if not 1 <= len(number) <= 16 or int(number) > row["head"] or f"{int(number):,}" != match[6]:
+            return None
+        final = {"USDC": match[4], "tSYS": match[5]} if match[4] else latest
+        if int(number) == row["head"] and latest != final:
+            return None
+    if row["status"] != _flag_status(latest, final):
+        return None
+    return latest, final
+
+
+def _flag_status(latest, final):
+    if "paused" in latest.values() or "paused" in final.values():
+        return "warning"
+    if "unknown" in latest.values():
+        return "unavailable"
+    if not final or "unknown" in final.values():
+        return "waiting"
+    return "healthy"
+
+
+def _block_ref(header):
+    digest = header["hash"]
+    if not isinstance(digest, str) or not re.fullmatch(r"0x[0-9a-fA-F]{64}", digest) or not int(digest, 16):
+        raise ValueError()
+    return _quantity(header["number"]), _quantity(header["timestamp"]), digest.lower()
+
+
+def _routes(host, chain, routes, headers, now, delta, since):
+    # Resolve each tag once. Pin calls to those numeric heights and compare
+    # their hashes with the original headers in the second batch. This
+    # checks a single endpoint, not an independent finality or delivery proof.
+    current = _block_ref(headers[2])
+    head, timestamp, _ = current
+    blocks = [current]
+    try:
+        settled = _block_ref(headers[3])
+        height, stamp, _ = settled
+        if height < head and settled[2] != current[2] and 0 < stamp <= timestamp and now - stamp <= 3600:
+            blocks.append(settled)
+    except (KeyError, ValueError, TypeError):
+        settled = None
+    calls = [("eth_chainId", [])]
+    for number, _, _ in blocks:
+        calls.append(("eth_getBlockByNumber", [hex(number), False]))
+        calls += [("eth_call", [{"to": address, "data": "0x5c975abb"}, hex(number)])
+                  for address in routes.values()]
+    results = _rpc_results(host, chain, calls)
+    if _block_ref(results[2]) != current:
+        raise _Unavailable("The latest block changed during the check. Pause settings are unknown.")
     latest = _flags(results, routes, 3)
     detail = " · ".join(f"{token} {flag}" for token, flag in latest.items())
-    try:
-        finalized = _quantity(results[5]["number"])
-        finalized_time = _quantity(results[5]["timestamp"])
-        if finalized > head or finalized_time > timestamp or now - finalized_time > 3600:
-            raise ValueError()
-        final = _flags(results, routes, 6)
-    except (KeyError, ValueError, TypeError):
-        final = {}
-    # These are independent tag reads, not a proof of settlement or relay activity.
-    status = "healthy"
-    if "paused" in latest.values() or "paused" in final.values():
-        status = "warning"
-    elif "unknown" in latest.values():
-        status = "unavailable"
-    elif not final or "unknown" in final.values():
-        status = "waiting"
+    final = latest if settled == current else {}
+    if len(blocks) == 2:
+        try:
+            if _block_ref(results[5]) == settled:
+                final = _flags(results, routes, 6)
+        except (KeyError, ValueError, TypeError):
+            pass
+    status = _flag_status(latest, final)
     if not final:
         note = "recent finalized state unavailable"
     elif latest == final and "unknown" not in final.values():
         note = "finalized reading agrees"
     else:
         note = "finalized reading shows " + ", ".join(f"{k} {v}" for k, v in final.items())
+    if final:
+        note += f" at block {settled[0]:,}"
     return _sample(status, f"{detail} · latest block {head:,} · {note}", now, head, delta, since)
 
 
-def _rpc(key, prior, now):
-    _, host, chain = SEPOLIA if key == "bridge_reverse" else RPC[key]
-    calls = [("eth_chainId", []), ("eth_getBlockByNumber", ["latest", False])]
-    genesis = key == "zksys_rpc"
-    if genesis:
-        calls += [("eth_syncing", []), ("eth_getBlockByNumber", ["finalized", False])]
-    elif key in ROUTE_READS:
-        for tag in ("latest", "finalized"):
-            if tag == "finalized":
-                calls.append(("eth_getBlockByNumber", [tag, False]))
-            calls += [("eth_call", [{"to": address, "data": "0x5c975abb"}, tag])
-                      for address in ROUTE_READS[key].values()]
+def _rpc_results(host, chain, calls):
     replies = _fetch(host, calls)
     if not isinstance(replies, list):
         raise ValueError()
@@ -243,6 +309,18 @@ def _rpc(key, prior, now):
         results[ident] = None if "error" in item else item.get("result")
     if _quantity(results[1]) != chain:
         raise _Unavailable(f"Unexpected network. Expected chain {chain}.")
+    return results
+
+
+def _rpc(key, prior, now):
+    _, host, chain = SEPOLIA if key == "bridge_reverse" else RPC[key]
+    calls = [("eth_chainId", []), ("eth_getBlockByNumber", ["latest", False])]
+    genesis = key == "zksys_rpc"
+    if genesis:
+        calls.append(("eth_syncing", []))
+    if genesis or key in ROUTE_READS:
+        calls.append(("eth_getBlockByNumber", ["finalized", False]))
+    results = _rpc_results(host, chain, calls)
     head = _quantity(results[2]["number"])
     block_time = _quantity(results[2]["timestamp"])
     if not block_time or block_time > now + 120:
@@ -258,7 +336,12 @@ def _rpc(key, prior, now):
         if key in ROUTE_READS:
             route_id = "bridge_routes" if key == "tanenbaum_rpc" else key
             if status == "healthy":
-                readings[route_id] = _routes(results, ROUTE_READS[key], now, head, block_time, delta, since)
+                try:
+                    readings[route_id] = _routes(host, chain, ROUTE_READS[key], results, now, delta, since)
+                except _Unavailable as error:
+                    readings[route_id] = _sample("unavailable", str(error), now)
+                except (KeyError, TypeError, ValueError, RecursionError, AttributeError):
+                    readings[route_id] = _sample("unavailable", "Could not verify the pause settings at this block.", now)
             else:
                 network = "Sepolia" if key == "bridge_reverse" else "Tanenbaum"
                 reason = f"height fell by {-delta:,}" if (delta or 0) < 0 else "stale block"
@@ -352,6 +435,10 @@ def _public(key, prior, now):
     return result
 
 
+class OperatorReportError(ValueError):
+    """Only fixed diagnostics are safe to show in the monitor and CLI."""
+
+
 def _operator_fields(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):
@@ -359,42 +446,71 @@ def _operator_fields(pairs):
     return fields
 
 
-def _operator(path, now):
-    """Read only the allowlisted testnet report. A watcher may explicitly
-    supply "sequencer": "idle" for a healthy service awaiting transactions.
-    No public block age or missing operator report establishes that condition.
-    """
+def _operator_constant(_):
+    # Python's decoder otherwise accepts NaN and Infinity outside JSON.
+    raise ValueError()
+
+
+def _operator_json(file, limit=4096):
+    """Bounded local JSON only. Never echo an external path, key or value."""
+    def opener(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
     try:
-        fd = os.open(Path(path).parent / OPERATOR_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
+        with open(file, "rb", opener=opener) as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError()
-            raw = stream.read(4097)
-        if len(raw) > 4096:
-            raise ValueError()
-        report = json.loads(raw, object_pairs_hook=_operator_fields)
-        at = report["observed_at"]
-        if (type(at) is not int or not 0 < at <= now or type(report["chain_id"]) is not int
-                or report["chain_id"] != 57057 or set(report) - set(OPERATOR) - {"chain_id", "observed_at"}):
-            raise ValueError()
+                raise OSError()
+            raw = stream.read(limit + 1)
     except FileNotFoundError:
-        return {key: _sample("unavailable", "No operator report connected.") for key in OPERATOR}
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        return {key: _sample("unavailable", "Invalid or unreadable testnet report.") for key in OPERATOR}
+        raise
+    except OSError:
+        raise OperatorReportError("Unreadable operator report. Use a readable regular file without a symlink.") from None
+    if len(raw) > limit:
+        raise OperatorReportError(f"Operator report too large. Keep it within {limit // 1024} KiB.")
+    try:
+        report = json.loads(raw, object_pairs_hook=_operator_fields, parse_constant=_operator_constant)
+    except (ValueError, RecursionError):
+        raise OperatorReportError("Invalid operator report. Use valid JSON with no repeated fields.") from None
+    if not isinstance(report, dict) or type(report.get("chain_id")) is not int or report["chain_id"] != 57057:
+        raise OperatorReportError("Unverified network. Supply a Genesis testnet report with chain_id 57057.")
+    return report
+
+
+def _operator_readings(report, now):
+    at = report.get("observed_at")
+    if type(at) is not int or at <= 0:
+        raise OperatorReportError("Missing or invalid observed_at. Provide the original sample time in Unix seconds.")
+    if at > now:
+        raise OperatorReportError("Operator report is future-dated. Check the clocks and use Unix seconds.")
+    if set(report) - set(OPERATOR) - {"chain_id", "observed_at"}:
+        raise OperatorReportError("Unexpected fields. Export only the documented operator summary.")
     readings = {}
-    for key in OPERATOR:
+    for key, label in OPERATOR.items():
         value = report.get(key)
         idle = key == "sequencer" and value == "idle"
-        if not idle and value not in ("healthy", "degraded", "paused", "down", "unknown"):
-            readings[key] = _sample("unavailable", "No valid operator reading.")
+        if key not in report:
+            readings[key] = _sample("unavailable", f"No reading for {label} in this report. Health is unknown.")
+        elif not idle and value not in ("healthy", "degraded", "paused", "down", "unknown"):
+            readings[key] = _sample("unavailable", "Invalid operator status. Check the allowed values.")
         elif now - at > REPORT_TTL:
-            readings[key] = _sample("stale", "Operator report expired.", at)
+            readings[key] = _sample("stale", "Operator report expired. Check the observer for a new sample.", at)
         elif idle:
             readings[key] = _sample("healthy", IDLE_REPORT, at)
         else:
             status = {"healthy": "healthy", "unknown": "unavailable"}.get(value, "warning")
             readings[key] = _sample(status, f"Operator reports {value}.", at)
     return readings
+
+
+def _operator(path, now):
+    """Only an explicit operator observation can confirm on-demand idle."""
+    try:
+        return _operator_readings(_operator_json(Path(path).parent / OPERATOR_FILE), now)
+    except FileNotFoundError:
+        detail = "No operator report connected. Provide operator-health.json in the Studio data folder."
+    except OperatorReportError as error:
+        detail = str(error)
+    return {key: _sample("unavailable", detail) for key in OPERATOR}
 
 
 def poll(swarm, *, now=None):
@@ -411,8 +527,9 @@ def poll(swarm, *, now=None):
         if last and last["started"] <= now and (last["lease_until"] > now or now - last["started"] < INTERVAL):
             return False
         db.execute("REPLACE INTO operations_poll VALUES(1,?,?,?)", (token, now + 90, now))
-        prior = {r["check_id"]: r for r in db.execute(
-            "SELECT * FROM operations_samples WHERE at=(SELECT max(at) FROM operations_samples)")}
+        prior = {_SAMPLE_KEYS[r["check_id"]]: r for r in db.execute(
+            "SELECT * FROM operations_samples WHERE at=(SELECT max(at) FROM operations_samples)")
+            if r["check_id"] in _SAMPLE_KEYS}
     readings = _operator(path, now)
     sources = [*RPC, *BLOCKBOOK, *EXPLORERS, "bridge_reverse"]
     with ThreadPoolExecutor(max_workers=len(sources)) as pool:
@@ -434,12 +551,26 @@ def poll(swarm, *, now=None):
     with closing(connect(path)) as db, db:
         if not db.execute("UPDATE operations_poll SET lease_until=0, token=NULL WHERE token=?", (token,)).rowcount:
             return False
-        db.execute("DELETE FROM operations_samples WHERE at < ? OR at >= ?", (now - KEEP, now))
+        db.execute("""DELETE FROM operations_samples WHERE at < ?
+                      OR (at >= ? AND check_id IN (SELECT value FROM json_each(?)))""",
+                   (now - KEEP, now, json.dumps(list(_SAMPLE_KEYS))))
         db.executemany("""INSERT INTO operations_samples
             (check_id, at, observed_at, status, detail, head, delta, since_at)
             VALUES (:id,:at,:observed_at,:status,:detail,:head,:delta,:since_at)""",
-            [dict(reading, id=key, at=now) for key, reading in readings.items()])
+            [dict(reading, id=sample_id(key), at=now) for key, reading in readings.items()])
     return True
+
+
+def _operator_gap(row):
+    """Keep an explicit unknown distinct from a missing or expired reading."""
+    if row and row["observed_at"]:
+        if row["status"] in ("healthy", "warning"):
+            return None
+        if row["status"] == "stale":
+            return "expired"
+        if row["status"] == "unavailable" and row["detail"] == "Operator reports unknown.":
+            return "unknown"
+    return "missing"
 
 
 def _summary(checks):
@@ -451,51 +582,70 @@ def _summary(checks):
     warnings = sum(row["status"] == "warning" for row in checks.values())
     unavailable = sum(row["status"] in ("unavailable", "stale") for key, row in checks.items()
                       if key not in OPERATOR)
-    missing = sum(checks[key]["status"] in ("unavailable", "stale") for key in OPERATOR)
+    gaps = [_operator_gap(checks[key]) for key in OPERATOR if key in checks]
     pauses = []
     for key, direction in (("bridge_routes", "Inbound"), ("bridge_reverse", "Outbound")):
         routes = checks[key]
         if routes["status"] == "warning":
-            latest = routes["detail"].split(" · latest")[0]
-            paused = [token for token in INBOUND if f"{token} paused" in latest]
-            if paused:
-                pauses.append(f"{direction} {' and '.join(paused)} paused")
+            flags = bridge_flags(routes)
+            if flags:
                 warnings -= 1
+                latest, final = flags
+                paused = " and ".join(k for k, flag in latest.items() if flag == "paused")
+                if final == latest:
+                    pauses.append(f"{direction} {paused} paused")
+                elif paused:
+                    note = "finalized flags differ" if final else "finalized flags unavailable"
+                    notes.append(f"{direction} {paused} paused at latest, {note}")
+                else:
+                    settled = " and ".join(k for k, flag in final.items() if flag == "paused")
+                    notes.append(f"{direction} {settled} paused at finalized, latest flags differ")
         elif routes["status"] == "waiting":
-            notes.append(f"{direction} finalized reading pending")
+            notes.append(f"{direction} finalized reading pending" if routes["observed_at"]
+                         else f"{direction} {BRIDGE_DEPLOYMENT} pause check pending")
         elif routes["status"] == "stale":
             notes.append(f"{direction} pause settings unavailable")
             unavailable -= 1
-    if len(pauses) == 2 and all("USDC and tSYS" in note for note in pauses):
-        notes.append("USDC and tSYS paused both ways")
+    same_poll = checks["bridge_routes"]["observed_at"] == checks["bridge_reverse"]["observed_at"]
+    if same_poll and len(pauses) == 2 and all("USDC and tSYS" in note for note in pauses):
+        notes.append(f"{BRIDGE_DEPLOYMENT} USDC and tSYS paused both ways")
+    elif same_poll and all(checks[key]["status"] == "healthy" and bridge_flags(checks[key])
+                           for key in BRIDGE_CHECKS):
+        notes.append(f"{BRIDGE_DEPLOYMENT} USDC and tSYS flags unpaused both ways")
     else:
         notes.extend(pauses)
     if warnings:
         notes.append(f"{warnings} warning" + ("s" if warnings != 1 else ""))
     if unavailable:
         notes.append(f"{unavailable} public check" + ("s" if unavailable != 1 else "") + " unavailable")
-    if missing:
-        notes.append(f"{missing} operator signal" + ("s" if missing != 1 else "") + " missing")
+    for gap in ("missing", "expired", "unknown"):
+        count = gaps.count(gap)
+        if count:
+            notes.append(f"{count} operator signal{'s' if count != 1 else ''} {gap}")
     return " · ".join(notes)
 
 
-def state(db_path, *, now=None):
+def state(db_path, *, now=None, db=None, include_operator=True):
     """Return local observations. Age the last pass even if the sampler has stopped."""
     now = int(time.time()) if now is None else now
     enabled = _enabled()
-    history = {key: [] for key in CHECKS}
+    keys = {sid: key for sid, key in _SAMPLE_KEYS.items() if include_operator or key not in OPERATOR}
+    history = {key: [] for key in keys.values()}
     checked = None
-    if enabled and Path(db_path).is_file():
-        with closing(connect(db_path)) as db:
+    if enabled and (db is not None or Path(db_path).is_file()):
+        with (nullcontext(db) if db is not None else closing(connect(db_path))) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='operations_samples'").fetchone():
-                for row in db.execute("SELECT * FROM operations_samples ORDER BY at DESC LIMIT ?",
-                                      (HISTORY * len(CHECKS),)):
-                    if row["check_id"] in history:
-                        history[row["check_id"]].append(row)
-                        checked = checked or row["at"]
+                # Keep archived readings under normal retention. Filter before
+                # pagination so a retiring sampler cannot displace this history.
+                for row in db.execute("""SELECT * FROM operations_samples
+                        WHERE check_id IN (SELECT value FROM json_each(?)) ORDER BY at DESC LIMIT ?""",
+                                      (json.dumps(list(keys)), HISTORY * len(keys))):
+                    history[keys[row["check_id"]]].append(row)
+                    checked = checked or row["at"]
     checks = {}
-    for key, (label, source) in CHECKS.items():
-        rows = history[key][:HISTORY]
+    for key, records in history.items():
+        label, source = CHECKS[key]
+        rows = records[:HISTORY]
         if not enabled:
             item = _sample("disabled", "Monitoring is off.")
         elif not rows:
@@ -512,6 +662,11 @@ def state(db_path, *, now=None):
             **{field: item[field] for field in ("status", "detail", "observed_at", "head", "delta")},
             "history": [{f: r[f] for f in ("at", "observed_at", "head", "status")} for r in reversed(rows)],
         }
+        if key in BRIDGE_CHECKS:
+            inbound = key == "bridge_routes"
+            checks[key].update(deployment=BRIDGE_DEPLOYMENT, source_pin=BRIDGE_SOURCE,
+                               chain_id=RPC["tanenbaum_rpc"][2] if inbound else SEPOLIA[2],
+                               pause_controls=dict(INBOUND if inbound else OUTBOUND))
     if not enabled:
         summary = "Network monitoring is off."
     elif checked is None:
@@ -550,10 +705,13 @@ def _topics(text):
             r"upstream|releases?|road ?map|planned|plans|news|prs?|pull requests?|development|merged|"
             r"review|commits?|versions?|design|whitepaper|repo|github|draft|updates?|capacity|throughput)\b", text)):
         return set()
+    # The deployment number by itself also appears in ordinary release questions.
+    controls = re.search(rf"\b{re.escape(BRIDGE_DEPLOYMENT)} (?:(?:inbound|outbound|reverse) )?"
+                         r"(?:controls|pause (?:controls|flags|settings))\b", text)
     idle = IDLE_INTENT.search(text)
     followup = re.fullmatch(r"(?:what|how) about (?:the |our )?(?:(?:mainnet|testnet|syscoin|zksys|genesis|"
                             r"nevm|tanenbaum|gateway) )*(?:rpcs?|explorers?|sequencers?|full nodes?)\s*[?.!]*", text)
-    if (not idle and re.search(r"\b(latest|new|happening|going on|progress|current)\b", text)
+    if (not (idle or controls) and re.search(r"\b(latest|new|happening|going on|progress|current)\b", text)
             and not re.search(r"\b(networks?|health|status|up|down|rpcs?|sequenc\w*|blocks?|heads?|heights?|"
                               r"nodes?|fullnodes?|explorers?|blockbook|validators?|bridge|servers?|gateway|"
                               r"(?:outbound|inbound|reverse) routes?)\b", text)):
@@ -561,9 +719,10 @@ def _topics(text):
     status = re.search(r"\b(status|health|healthy|healthcheck|up|down|ok|okay|issues?|working|running|"
                        r"online|offline|live|alive|stuck|stalled|stale|in sync|out of sync|"
                        r"advancing|progress|moving|lagging|behind|"
-                       r"syncing|synced|outages?|paused|producing|sequencing|produced|current|latest|check|"
+                       r"syncing|synced|outages?|(?:un)?paused|pause (?:flags?|settings|controls?)|"
+                       r"producing|sequencing|produced|current|latest|check|"
                        r"doing|happening|going on|how (?:is|are)|how['’]s|head|height|alerts?|latency|responding)\b", text)
-    if not (idle or followup or status):
+    if not (idle or followup or status or controls):
         return set()
     if gateway_only(text):
         return {"unsupported_gateway"}
@@ -573,8 +732,8 @@ def _topics(text):
         selected.update(("zksys_rpc", "zksys_head", "sequencer"))
     if re.search(r"\brpcs?\b", text):
         selected.update(("zksys_rpc",) if genesis else RPC)
-    if (re.search(r"\b(bridge|validators?|watchdog|relayer|sepolia|(?:reverse|inbound|outbound) routes?)\b", text)
-            or re.search(r"\b(usdc|tsys)\b", text) and re.search(r"\b(paused|routes?|both ways)\b", text)):
+    if (controls or re.search(r"\b(bridge|validators?|watchdog|relayer|sepolia|(?:reverse|inbound|outbound) routes?)\b", text)
+            or re.search(r"\b(usdc|tsys)\b", text) and re.search(r"\b((?:un)?paused?|routes?|both ways)\b", text)):
         selected.update(bridge_checks(text), ("bridge", "validators"))
     if re.search(r"\bservers?\b", text):
         selected.add("servers")
@@ -612,30 +771,34 @@ def _bridge_brief(checks):
         row = checks[key]
         if row["head"] is None or not row["observed_at"] or row["status"] not in ("healthy", "warning"):
             return ""
-        flag = "paused" if row["status"] == "warning" else "unpaused"
-        # _public appends the request duration to the outbound reading.
-        detail = re.sub(r" · \d+ ms from this host$", "", row["detail"])
-        if detail != f"USDC {flag} · tSYS {flag} · latest block {row['head']:,} · finalized reading agrees":
+        pair = bridge_flags(row)
+        if not pair or pair[0] != pair[1] or len(set(pair[0].values())) != 1:
             return ""
-        flags.append(flag)
+        flags.append(pair[0]["USDC"])
     if len(set(flags)) > 1:
         return ""
     direction = "in both directions" if len(routes) == 2 else names[routes[0]]
-    sentences = [f"USDC and tSYS are {flags[0]} {direction} on the testnet bridge."]
-    if flags[0] == "paused":
-        sentences.append("The latest and finalized readings agree.")
-    reports, missing = [], []
+    sentences = [f"The {BRIDGE_DEPLOYMENT} testnet controls show USDC and tSYS are {flags[0]} {direction}.",
+                 "The latest and finalized pause flags agree."]
+    reports, uncertain, missing = [], [], []
     for key, subject in (("bridge", "the bridge is"), ("validators", "the validators are")):
         row = checks.get(key)
-        if row and row["status"] in ("healthy", "warning") and row["observed_at"]:
+        gap = _operator_gap(row)
+        if gap is None:
             condition = row["detail"].removeprefix("Operator reports ").removesuffix(".")
             reports.append(f"{subject} {condition}")
+        elif gap == "unknown":
+            uncertain.append("bridge" if key == "bridge" else "validator")
         elif key == "validators":
-            missing.append("Validator health is unknown.")
+            missing.append("Validator health is unknown because the reading expired." if gap == "expired"
+                           else "Validator health is unknown because no valid reading was provided.")
         else:
-            missing.append("There’s no current bridge operator report.")
+            missing.append("There’s no current bridge operator report." +
+                           (" The last one expired." if gap == "expired" else ""))
     if reports:
         sentences.append("The operator reports " + " and ".join(reports) + ".")
+    if uncertain:
+        sentences.append("The current operator report lists " + " and ".join(uncertain) + " health as unknown.")
     sentences.extend(missing)
     sentences.append("I can’t verify individual transfers.")
     return " ".join(sentences)
@@ -652,7 +815,8 @@ def _sequencer_brief(checks, *, asking_idle=False):
         return ""
     activity = "advanced to" if head["status"] == "healthy" else "RPC responded at"
     observed = f"testnet {activity} block {head['head']:,}."
-    if operator["status"] in ("healthy", "warning") and operator["observed_at"]:
+    gap = _operator_gap(operator)
+    if gap is None:
         condition = operator["detail"].removeprefix("Operator reports ")
         lead = f"The operator reports the zkSYS Genesis sequencer is {condition} The {observed}"
         if operator["status"] == "warning" or operator["detail"] == IDLE_REPORT:
@@ -662,8 +826,8 @@ def _sequencer_brief(checks, *, asking_idle=False):
         if head["status"] == "waiting":
             return lead + " Genesis produces blocks on demand. No new block was confirmed."
         return lead
-    reason = ("The operator report expired." if operator["status"] == "stale"
-              else "There’s no current operator report.")
+    reason = {"expired": "The operator report expired.", "missing": "There’s no current operator report.",
+              "unknown": "The current operator report lists sequencer status as unknown."}[gap]
     lead = f"The zkSYS Genesis {observed} {reason}"
     if head["status"] == "waiting":
         return lead + " Genesis produces blocks on demand. I can’t tell whether the sequencer is idle or stalled."
@@ -694,6 +858,7 @@ def answer(db_path, text):
     if all(signal_status(row["id"], row) == "stale" for row in rows):
         return scope + f"Last check at {stamp}. These readings are stale. Current health is unknown."
     checks = {row["id"]: row for row in rows}
+    gaps = {key: _operator_gap(row) for key, row in checks.items() if key in OPERATOR}
     brief = _bridge_brief(checks) or _sequencer_brief(checks, asking_idle=bool(IDLE_INTENT.search(text)))
     # A separate lead paragraph lets both clients fold the underlying readings.
     lead = scope + (brief + "\n\n" if brief else "")
@@ -711,25 +876,32 @@ def answer(db_path, text):
             lines.append("Healthy checks — " + " · ".join(groups))
         visible = [row for row in rows if row["id"] in ("bridge_routes", "bridge_reverse", "zksys_head")
                    or row["status"] != "healthy" or row["id"] in OPERATOR]
-        missing = [row for row in visible if row["id"] in OPERATOR and row["status"] in ("unavailable", "stale")]
-        if missing:
-            visible = [row for row in visible if row not in missing]
-            lines.append("No current operator data for " + ", ".join(OPERATOR[row["id"]] for row in missing) + ".")
+        visible = [row for row in visible if not gaps.get(row["id"])]
+        for gap, prefix in (("missing", "No current operator data for "),
+                            ("expired", "Operator readings expired for "),
+                            ("unknown", "The operator reports unknown status for ")):
+            names = [OPERATOR[key] for key, value in gaps.items() if value == gap]
+            if names:
+                lines.append(prefix + ", ".join(names) + ".")
     for item in sorted(visible, key=lambda row: row["status"] != "warning"):
-        reading = f"{item['label']} ({item['status']}) — {item['detail']}"
+        status = "unknown" if gaps.get(item["id"]) == "unknown" else item["status"]
+        reading = f"{item['label']} ({status}) — {item['detail']}"
         if item["id"] in OPERATOR and item["observed_at"]:
             when = datetime.fromtimestamp(item["observed_at"], timezone.utc).strftime("%H:%M:%S UTC")
             reading += f" Reported at {when}."
         lines.append(reading)
     if "zksys_head" in selected:
-        if IDLE_INTENT.search(text) and not any(row["id"] == "sequencer" and row["detail"] == IDLE_REPORT for row in rows):
-            lines.append("No fresh operator report confirms that the sequencer is idle.")
+        if IDLE_INTENT.search(text) and checks.get("sequencer", {}).get("detail") != IDLE_REPORT:
+            if gaps.get("sequencer") == "unknown":
+                lines.append("The current report cannot confirm whether the sequencer is idle.")
+            else:
+                lines.append("No fresh operator report confirms that the sequencer is idle.")
         lines.append("Genesis produces blocks on demand. An idle testnet can go without new blocks. "
                      "The public height alone cannot show pending transactions or confirm sequencer uptime.")
     if selected.intersection(BRIDGE_CHECKS):
         lines.append("These checks read pause settings. They cannot confirm delivery or validator health.")
     if selected.intersection(("core_node", "testnet_node")):
         lines.append("Core readings cover Blockbook’s backend, with no direct check of operator-owned nodes.")
-    if any(row["id"] in OPERATOR and row["status"] in ("unavailable", "stale") for row in rows):
-        lines.append("Private services need a fresh operator-health.json report.")
+    if any(value in ("missing", "expired") for value in gaps.values()):
+        lines.append("For missing or expired readings, check operator-health.json.")
     return "\n".join(lines)

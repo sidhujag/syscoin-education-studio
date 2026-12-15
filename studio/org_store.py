@@ -111,7 +111,13 @@ def init(path, now=None):
         db.executescript(roster.SCHEMA + knowledge.SCHEMA + SCHEMA + org_readers.SCHEMA + org_projects.SCHEMA + org_growth.SCHEMA
                          + org_semantic.SCHEMA + org_personality.SCHEMA + org_agenda.SCHEMA
                          + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA)
+        full = db.execute("SELECT 1 FROM sqlite_master WHERE name='runs' AND type='table'").fetchone()
+        if full:
+            from . import org_coordination, org_lineage
+            db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
+        if full:
+            org_coordination.upgrade(db)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
@@ -158,6 +164,9 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
         created_at,unread,attention,sources,work_id,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
         (actor, peer, kind, title, body, now, int(notify), int(attention),
          compact(sources), work_id, reply_to)).lastrowid
+    if reply_to:
+        from . import org_lineage
+        org_lineage.inherit(db,"event",reply_to,key)
     if notify:
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?", (now, peer))
     return key
@@ -256,6 +265,8 @@ def retire(db, now, target, reason, replace, *, owner=False):
             successor = knowledge.remember(db, sector=target["sector"], group_id=replacement,
                 kind=note["kind"], title=note["title"], body=note["body"], source=note["source"], now=now)
             db.execute("INSERT INTO org_authors VALUES(?,?)", (successor, note["author"] or key))
+            from . import org_lineage
+            org_lineage.inherit(db,"note",note["id"],successor)
             knowledge.withdraw(db, note["id"], now=now)
     pending = db.execute("SELECT count(*) FROM org_events WHERE peer_id=? AND unread=1", (key,)).fetchone()[0]
     db.execute("UPDATE org_events SET unread=0 WHERE peer_id=? AND unread=1", (key,))

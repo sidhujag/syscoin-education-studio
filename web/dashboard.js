@@ -144,7 +144,7 @@ function active(run) {
 }
 
 function eligible(run) {
-  if (run.mode !== "openai" || !run.result || run.outreach_eligible !== true) return false;
+  if (run.archive_notice || run.mode !== "openai" || !run.result || run.outreach_eligible !== true) return false;
   return isInvestigation(run) ? run.status === "answered"
     : run.status === "done" && run.editorial?.decision === "release";
 }
@@ -393,7 +393,7 @@ function renderNetwork(ops) {
     const summary = element("span");
     for (const phrase of title.split(" · ")) {
       if (summary.childNodes.length) summary.append(" · ");
-      const warning = /paused|regressed|warning|unavailable|stale/.test(phrase);
+      const warning = /\bpaused\b|regressed|warning|unavailable|stale/.test(phrase);
       summary.append(element("span", warning ? "caution" : "", phrase));
     }
     host.replaceChildren(summary);
@@ -427,6 +427,13 @@ function renderNetwork(ops) {
       item.append(heading, element("p", "", check.detail));
       const source = check.source === "operator-health.json" ? "Local operator report" : check.source;
       item.append(element("p", "meta", list([source, when(check.observed_at)])));
+      if (check.deployment && check.pause_controls) {
+        const pin = sourceLink(check.source_pin, check.deployment + " controls on chain " + check.chain_id + " ↗");
+        const scope = element("p", "meta");
+        if (pin) scope.append(pin, " · ");
+        scope.append("Pause flags alone cannot confirm transfer delivery or operator health.");
+        item.append(scope);
+      }
       host.append(item);
     }
     if (!host.childElementCount) host.append(element("p", "empty", "No network observations are available."));
@@ -482,6 +489,7 @@ function renderFeed(feed) {
 }
 
 function outcome(run) {
+  if (run.archive_notice) return "Historical";
   if (run.paused_for_provider) return "Waiting for " + mode(run);
   if (run.status === "failed") return "Failed";
   if (run.status === "done") {
@@ -537,7 +545,7 @@ function renderWork() {
   setText("show-all", showAll ? "Show less" : "Show all " + number.format(recent.length));
   const rows = (runs, live) => runs.map(run => {
     const tasks = live && snapshot.tasks.filter(task => task.run_id === run.id);
-    const description = live ? stage(run, tasks) : run.result?.reviewed === false ? run.result.limit : run.result?.answer;
+    const description = run.archive_notice || (live ? stage(run, tasks) : run.result?.reviewed === false ? run.result.limit : run.result?.answer);
     const byline = list([
       run.mode === "demo" ? "Local demo" : run.persona?.name || (isInvestigation(run) ? "Research" : "Lesson"),
       run.editorial_parent && "Revision", when(run.updated_at || run.created_at),
@@ -579,17 +587,23 @@ function renderWork() {
 function renderAnswer(run) {
   const result = isInvestigation(run) && ["answered", "unresolved"].includes(run.status) && run.result;
   const notes = result && sourceNotes(run);
-  block("answer", [run.id, result, run.status, notes && [notes, run.updated_at, run.topic]], host => {
+  block("answer", [run.id, result, run.status, run.archive_notice, notes && [notes, run.updated_at, run.topic]], host => {
     host.replaceChildren();
     if (!result) return;
     const body = element("section", "finding");
     const heading = element("div", "section-heading");
     const disputed = run.status === "unresolved" && result.reviewed === false;
     const conclusion = disputed ? "Changes requested" : run.status === "answered" ? "Answer" : "What we know";
-    heading.append(element("h2", "", conclusion));
-    if (!disputed && result.answer) heading.append(copyButton("answer", result.answer));
+    heading.append(element("h2", "", run.archive_notice ? "Historical answer" : conclusion));
+    if (!disputed && !run.archive_notice && result.answer) heading.append(copyButton("answer", result.answer));
     body.append(heading);
-    if (disputed) {
+    if (run.archive_notice) {
+      body.append(element("p", "warning", run.archive_notice));
+      const prior = disclosure("historical", "Original explanation");
+      prior.append(element("p", "answer-paragraph", result.answer));
+      if (result.limit) prior.append(element("p", "answer-paragraph", result.limit));
+      body.append(prior);
+    } else if (disputed) {
       const objections = (result.reviews || []).filter(review => review.verdict === "revise");
       for (const review of objections) {
         body.append(element("h3", "", human(review.focus)), element("p", "answer-paragraph", review.note));
@@ -599,7 +613,7 @@ function renderAnswer(run) {
       body.append(element("p", "answer-text", result.answer));
       if (result.limit) body.append(element("h3", "", "Limits"), element("p", "answer-paragraph", result.limit));
     }
-    if (result.next_check) body.append(element("h3", "", "What to check next"), element("p", "answer-paragraph", result.next_check));
+    if (!run.archive_notice && result.next_check) body.append(element("h3", "", "What to check next"), element("p", "answer-paragraph", result.next_check));
     if (run.status === "unresolved") {
       const refine = element("button", "link-button", "Refine this question →");
       refine.type = "button";
@@ -617,7 +631,7 @@ function renderAnswer(run) {
       };
       body.append(refine);
     }
-    if (disputed) {
+    if (!run.archive_notice && disputed) {
       const draft = disclosure("draft", "Inspect unapproved draft");
       draft.append(element("p", "answer-paragraph", result.answer));
       body.append(draft);
@@ -928,7 +942,12 @@ function renderSelected(loading = false) {
   get("run-heading").classList.toggle("short", !get("expand-question").hidden && get("expand-question").getAttribute("aria-expanded") === "false");
   block("run-links", [run.id, eligible(run), run.editorial_parent, run.editorial?.child_run_id], host => {
     host.replaceChildren();
-    if (eligible(run)) host.append(outreachLink(run));
+    if (eligible(run)) {
+      if (isInvestigation(run)) {
+        host.append(link("/organization/?view=studio&source="+encodeURIComponent(run.id), "Brief Aster →", "aster-link"));
+      }
+      host.append(outreachLink(run));
+    }
     if (run.editorial_parent) host.append(runLink(run.editorial_parent, "View original"));
     if (run.editorial?.child_run_id) host.append(runLink(run.editorial.child_run_id, "View revision →"));
   });

@@ -4,7 +4,7 @@ import json
 import logging
 import time
 
-from . import org_agenda, org_personality, org_recall, org_room
+from . import org_agenda, org_coordination, org_lineage, org_personality, org_recall, org_room
 from . import codex_runner, org_growth, org_brain as brain, org_roster as roster, org_work as work
 from .org_store import DAY, clean, compact, database, event, hire, member, remember, retire, settings
 from .swarm import StepError
@@ -35,7 +35,7 @@ def _eligible(db, ctl, now):
     if ctl["budget"] and used["recent"] >= burst and not db.execute(
             """SELECT 1 FROM org_events e JOIN org_minds b ON e.peer_id=b.id
                JOIN org_members m ON m.id=b.id WHERE e.unread=1 AND e.member_id='owner'
-               AND m.active AND e.kind IN ('control','message','review','decision')
+               AND m.active AND e.kind IN ('control','message','review','decision','project')
                AND b.next_at<=? LIMIT 1""", (now,)).fetchone():
         return used["earliest"]+3600, "Spacing out turns to keep capacity for later."
     return ctl["next_at"], ctl["issue"]
@@ -72,10 +72,11 @@ def _claim(db, _studio_models, now):
     if next_at>now:
         db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
         return
+    org_coordination.resume_ready(db, now)
     # Oldest unserved work gains priority. A constant exchange on one branch
     # cannot permanently consume the whole allowance. Owner messages take precedence.
     chosen = db.execute("""WITH pending AS (
-              SELECT peer_id, max(CASE WHEN member_id='owner' AND kind IN ('message','review','decision','control')
+              SELECT peer_id, max(CASE WHEN member_id='owner' AND kind IN ('message','review','decision','control','project')
                      THEN 1 ELSE 0 END) AS direct, min(created_at) AS oldest
                 FROM org_events WHERE unread=1 GROUP BY peer_id
             ), recent AS (
@@ -122,11 +123,15 @@ def _live(db, key, now, status="working"):
     return row["member_id"]
 
 
-def _sending(path, key, now, question_context=None):
+def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None):
     with database(path,write=True) as db:
         _live(db,key,now,"preparing")
+        if inputs and not inputs.current(db,now):
+            raise Interrupted()
         if question_context is not None:
-            org_room.assert_current(db,question_context)
+            org_room.assert_current(db,question_context,now)
+        if brief_context is not None and not org_coordination.current(db,now,brief_context):
+            raise Interrupted()
         ctl = settings(db)
         if _interactive_work(db) or (ctl["budget"] and allowance(db,now)["calls"] >= ctl["budget"]):
             raise Interrupted()
@@ -222,6 +227,8 @@ def _decision(db, now, who, proposal, context):
 
 def _finish(db, key, now, context, result, usage, observation, spec, trace=(), invited_through=0):
     actor = _live(db,key,now)
+    if not org_coordination.current(db,now,context):
+        raise Interrupted()
     who = member(db,actor)
     manager = who["rank"] != "staff"
     ctl = settings(db)
@@ -237,13 +244,17 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     # An unread item arriving while the member was thinking is not acknowledged.
     from . import org_delivery
-    org_delivery.acknowledge(db,actor,context,report)
+    org_delivery.acknowledge(db,actor,context,report,decision=result.get("project"),now=now)
     from . import org_inboxes
     org_inboxes.acknowledge(db,actor,now,context,result)
     # Prose is written before the new reading is fetched. Only a calculation
     # actually supplied with that observation may cite it as its input.
     computed = spec and spec["kind"] in ("program","chart")
     links = work.sources(observation if computed else context.get("last_read",{}))
+    action = result.get("project",{})
+    scoped = action.get("action") == "update" and org_coordination.brief(db,action.get("id"))
+    if scoped:
+        db.execute("SAVEPOINT brief_submission")
     work_id = work.save(db,now,who,spec,links,result["read"] if computed else "")
     held = ""
     project_id = None
@@ -251,13 +262,19 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         from . import org_projects
         db.execute("SAVEPOINT project")
         try:
-            project_id = org_projects.apply(db,who,now,result["project"],work_id)
+            project_id = org_projects.apply(db,who,now,result["project"],work_id,context=context)
         except ValueError as error:
             db.execute("ROLLBACK TO project")
             held = f"Project change not applied. {error}"
             event(db,now,actor,"returned","Project change held",str(error))
         finally:
             db.execute("RELEASE project")
+    if scoped:
+        if held:
+            db.execute("ROLLBACK TO brief_submission")
+            work_id = None
+            event(db,now,actor,"returned","Studio submission held",held)
+        db.execute("RELEASE brief_submission")
     if not held:
         org_growth.capture(db,who,now,context,work_id,project_id,result["read"],observation)
     if held:
@@ -372,17 +389,21 @@ def process_one(swarm, *, clock=time.time):
             else:
                 context, schema, instructions = brain.prepare(db,who,swarm.catalog,now,
                                 index=index,trace=trace)
+            inputs = org_lineage.Inputs()
+            inputs.prepare(db,now,context,trace)
         result, usage = codex_runner.request("organization_reply" if question else "organization_turn",
             model,context,schema,instructions,
             output_tokens=550 if question else 3400, timeout=90 if question else 230, effort=effort,
-            before_send=lambda:_sending(path,key,int(clock()),context if question else None))
+            before_send=lambda:_sending(path,key,int(clock()),context if question else None,
+                                         brief_context=None if question else context,inputs=inputs))
         if not codex_runner._matches(result,schema):
             raise ValueError("The turn did not match the member's role.")
         if question:
             with database(path,write=True) as db:
                 ended = int(clock())
                 _live(db,key,ended)
-                org_room.finish(db,key,ended,context,result,trace)
+                with inputs.recording(db,ended,question=question["id"]):
+                    org_room.finish(db,key,ended,context,result,trace)
                 _receipt(db,key,ended,usage,"completed","Standup reply")
             return True
         with database(path) as db:
@@ -394,7 +415,9 @@ def process_one(swarm, *, clock=time.time):
             _live(db,key,int(clock()))
         spec = work.prepare(result["deliverable"],observation)
         with database(path,write=True) as db:
-            _finish(db,key,int(clock()),context,result,usage,observation,spec,trace,invited_through)
+            ended = int(clock())
+            with inputs.recording(db,ended,actor=who["id"]):
+                _finish(db,key,ended,context,result,usage,observation,spec,trace,invited_through)
     except Interrupted:
         with database(path,write=True) as db:
             _receipt(db,key,int(clock()),usage,"interrupted")

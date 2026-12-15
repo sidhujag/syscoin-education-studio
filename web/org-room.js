@@ -797,7 +797,7 @@
         const ready=item.status==="answered" && Boolean(item.answer?.trim());
         text(row.answer,ready ? item.answer : item.status==="cancelled" ? item.issue || "Question cancelled." :
           item.status==="pending" ? (legacyHold() ? "On hold while Studio is stopped." : "Waiting for an Astra turn…") :
-          "No answer was recorded.");
+          item.issue || "No answer was recorded.");
         row.actions.hidden=!ready;
         cancellationButton(row);
         playbackButtons(row);
@@ -825,7 +825,7 @@
         const seen=new Set();
         for (const item of result.items) {
           if (!valid(item?.id) || seen.has(item.id) || !item.member_id ||
-              !["answered","pending","cancelled"].includes(item.status)) throw Error();
+              !["answered","pending","cancelled","withheld"].includes(item.status)) throw Error();
           seen.add(item.id);
         }
         const prior=pending();

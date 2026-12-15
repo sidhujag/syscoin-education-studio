@@ -26,6 +26,8 @@
   <script defer src="/org-work.js"></script>
   <script defer src="/org-listen.js"></script>
   <script defer src="/org-room.js"></script>
+  <link rel="stylesheet" href="/org-studio.css" data-full-studio>
+  <script defer src="/org-studio.js" data-full-studio></script>
   <script defer src="/organization.js"></script>
 </head>
 <body>
@@ -76,6 +78,7 @@
       <p id="running" class="status"></p>
       <p id="issue" role="status" hidden></p>
       <div class="sections" role="group" aria-label="Workspace">
+        <button type="button" data-view="studio" aria-pressed="false" data-full-studio>Aster</button>
         <button type="button" data-view="team" aria-pressed="true">Team</button>
         <button type="button" data-view="room" aria-pressed="false">Standup</button>
         <button type="button" data-view="work" aria-pressed="false">Work</button>
@@ -83,6 +86,7 @@
         <button type="button" data-view="activity" aria-pressed="false">Activity</button>
         <button type="button" data-view="decisions" aria-pressed="false">Decisions <span id="badge" hidden></span></button>
       </div>
+      <section data-section="studio" id="studio-overview" aria-label="Aster’s desk" data-full-studio hidden></section>
       <section data-section="team" aria-label="Team structure">
         <div class="team-bar">
           <button type="button" class="jump" id="home">All teams</button>

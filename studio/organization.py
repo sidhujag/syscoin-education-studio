@@ -135,16 +135,31 @@ def read(swarm, page="", query=None, *, now=None):
     if page == "voice":
         from . import org_voice
         with database(swarm.db_path) as db:
-            line = org_room.selected(db, _cursor(query, "item"))
+            line = org_room.selected(db, _cursor(query, "item"), now)
         # Synthesis may take seconds. Don't hold a read transaction open.
-        return org_voice.speak(line["member_id"],line["answer"])
+        audio = org_voice.speak(line["member_id"],line["answer"])
+        with database(swarm.db_path) as db:
+            org_room.selected(db,line["id"],int(time.time()))
+        return audio
     with database(swarm.db_path) as db:
         if not page:
             return state(db,now,swarm.model_provider)
+        if page == "studio":
+            from . import org_coordination
+            return org_coordination.board(db,now,before=_cursor(query,"before"),
+                history=query.get("history")=="1",reviews=query.get("reviews")=="1",project_id=_cursor(query,"project_id"))
+        if page == "handoff":
+            from . import org_coordination
+            return org_coordination.handoff(db,now,_cursor(query,"project_id"),_cursor(query,"revision"))
+        if page == "sources":
+            from . import org_coordination, org_source
+            if not org_coordination.integrated(db):
+                raise ValueError("Open the full Studio to select an investigation.")
+            return org_source.choices(db,now,before=_cursor(query,"before"),run_id=query.get("run_id"))
         if page == "room":
             return org_room.read(db, swarm.model_provider, now)
         if page == "stage":
-            return org_room.selected(db, _cursor(query, "item"))
+            return org_room.selected(db, _cursor(query, "item"), now)
         if page == "member":
             return _member(db,_id(query.get("id")),now)
         index = getattr(swarm, "org_index", None)
@@ -215,6 +230,11 @@ def _modify(db, ctl, data, provider, now):
     action = data.get("action")
     if action in ("start","stop","configure"):
         return _configure(db,ctl,action,data,provider,now)
+    if action in ("brief","review_brief"):
+        from . import org_coordination
+        if action=="brief":
+            return org_coordination.create(db,now,data)
+        return org_coordination.owner_review(db,now,data)
     if action=="cancel_ask":
         return org_room.cancel(db,now,integer(data.get("item_id"),1,2**63-1,"question"))
     if action=="resolve":

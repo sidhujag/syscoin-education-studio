@@ -49,6 +49,7 @@
       <div class="title-bar">
         <h1>Owner inbox</h1>
         <button type="button" id="back" class="plain">← Back to inbox</button>
+        <button type="button" id="activity-back" class="plain" hidden>← Review groups</button>
         <div class="tools">
           <button type="button" class="plain" id="refresh" title="Refresh inbox" aria-label="Refresh inbox">
             <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 9a8 8 0 1 0 .5 5M19 4v5h-5"/></svg>
@@ -64,6 +65,7 @@
           <button type="button" data-view="discussion" aria-pressed="false">Discussions <span></span></button>
           <button type="button" data-view="unread" aria-pressed="false">Unread <span></span></button>
           <button type="button" data-view="resolved" aria-pressed="false">Resolved <span></span></button>
+          <button type="button" data-view="activity" aria-pressed="false" title="GitHub PR review requests grouped by repository and author" hidden>Activity <span></span></button>
           <button type="button" data-view="all" aria-pressed="false">All <span></span></button>
         </div>
         <form id="search" role="search" autocomplete="off">

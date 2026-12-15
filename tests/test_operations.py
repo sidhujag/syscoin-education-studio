@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import operations as ops
+from studio import operations as ops, runtime
 
 
 NOW = 1_798_000_000
@@ -30,7 +31,9 @@ class OperationsTests(TestCase):
                 results += [False, {"number": "0x62"}]
             elif key in ops.ROUTE_READS:
                 values = ["0x" + "0" * 64, "0x" + "0" * 64]
-                results += [*values, {"number": "0x62", "timestamp": hex(NOW-900)}, *values]
+                results[1]["hash"] = "0x" + "ab" * 32
+                results += [*values, {"number": "0x62", "timestamp": hex(NOW-900), "hash": "0x" + "cd" * 32},
+                            *values]
             self.responses[host] = [{"id": n, "jsonrpc": "2.0", "result": result}
                                     for n, result in enumerate(results, 1)]
         for _, host, coin, chain in ops.BLOCKBOOK.values():
@@ -40,7 +43,16 @@ class OperationsTests(TestCase):
             self.responses[host] = {"jsonrpc": "2.0", "id": "1", "result": "0x64"}
         self.genesis = self.responses["rpc-zk.tanenbaum.io"]
 
+    def headers(self, host):
+        return [{**row, "id": 3 if row["id"] == 5 else row["id"]}
+                for row in self.responses[host] if row["id"] in (1, 2, 5)]
+
     def lookup(self, host, calls=None):
+        if host in (ops.RPC["tanenbaum_rpc"][1], ops.SEPOLIA[1]):
+            # Header batch, then numeric pause reads. Preserve out-of-order replies.
+            if calls[1][1][0] == "latest":
+                return self.headers(host)
+            return [row for row in self.responses[host] if row["id"] <= len(calls)]
         return self.responses[host]
 
     def poll(self, timestamp=NOW):
@@ -302,6 +314,106 @@ class OperationsTests(TestCase):
         self.poll(NOW+120)
         self.assertEqual(self.checks(NOW+120)["bridge_routes"]["status"], "unavailable")
 
+    def test_accepted_v32_destinations_and_fixed_height_calls(self):
+        expected = {
+            "bridge_routes": ("rpc.tanenbaum.io", 5700, {
+                "USDC": "0x8ab9e56ef85de16530b1c6e7c9e8eb3b4eea16f9",
+                "tSYS": "0xaac4ae4ff4ca74bb653fa36c1586c3bc1a8f7be4"}),
+            "bridge_reverse": ("ethereum-sepolia-rpc.publicnode.com", 11155111, {
+                "USDC": "0xf3764b4bc99a8500e9b3e05d3ad5a9ec1574b3f8",
+                "tSYS": "0x6cf4616a1156760a2af6cabb42cf6003cd966923"}),
+        }
+        with patch.object(ops, "_request", side_effect=self.lookup) as request:
+            self.assertTrue(ops.poll(self.swarm, now=NOW))
+        rows = self.checks()
+        for key, (host, chain_id, controls) in expected.items():
+            row = rows[key]
+            self.assertEqual((row["source"], row["chain_id"], row["deployment"]), (host, chain_id, "v32"))
+            self.assertEqual(row["pause_controls"], controls)
+            self.assertIn("20ceaab28220dce7c6b6a0d8fb53054adc180eb9", row["source_pin"])
+            self.assertIn("README.md#L74-L91", row["source_pin"])
+            self.assertIn("latest block 100", row["detail"])
+            self.assertIn("finalized reading agrees at block 98", row["detail"])
+            reads = [params for call in request.call_args_list if call.args[0] == host
+                     for method, params in call.args[1] if method == "eth_call"]
+            self.assertEqual(reads, [[{"to": address, "data": "0x5c975abb"}, tag]
+                                     for tag in ("0x64", "0x62") for address in controls.values()])
+        self.assertIn("v32", self.headline("Is the bridge unpaused?"))
+        self.assertIn("cannot confirm delivery", self.reply("Are USDC and tSYS unpaused?"))
+
+    def test_changed_hash_or_network_never_endorses_an_unverified_block(self):
+        def changed(host, calls):
+            replies = self.lookup(host, calls)
+            if host == ops.RPC["tanenbaum_rpc"][1] and len(calls) == 7:
+                if change == "chain":
+                    replies[0] = {**replies[0], "result": "0x1"}
+                else:
+                    idx = 1 if change == "latest" else 4
+                    replies[idx] = {**replies[idx], "result": {**replies[idx]["result"], "hash": "0x" + "ef"*32}}
+            return replies
+        for i, change in enumerate(("chain", "latest", "finalized")):
+            now = NOW + i * 60
+            with patch.object(ops, "_request", side_effect=changed):
+                self.assertTrue(ops.poll(self.swarm, now=now))
+            rows = self.checks(now)
+            row = rows["bridge_routes"]
+            self.assertEqual(rows["tanenbaum_rpc"]["status"], "healthy")
+            self.assertEqual(rows["bridge_reverse"]["status"], "healthy")
+            if change == "finalized":
+                self.assertEqual(row["status"], "waiting")
+                self.assertIn("finalized state unavailable", row["detail"])
+            else:
+                self.assertEqual(row["status"], "unavailable")
+                self.assertNotIn("unpaused", row["detail"])
+            self.assertNotIn("finalized reading agrees", row["detail"])
+            self.assertNotIn("both directions", self.reply("Is the bridge paused?", now))
+
+    def test_equal_heights_must_match_and_share_one_set_of_flags(self):
+        rows = self.responses[ops.SEPOLIA[1]]
+        rows[4]["result"] = dict(rows[1]["result"])
+        with patch.object(ops, "_request", side_effect=self.lookup) as request:
+            self.assertTrue(ops.poll(self.swarm, now=NOW))
+        self.assertEqual(sum(method == "eth_call" for call in request.call_args_list
+                             if call.args[0] == ops.SEPOLIA[1] for method, _ in call.args[1]), 2)
+        self.assertIn("agrees at block 100", self.checks()["bridge_reverse"]["detail"])
+        rows[4]["result"]["hash"] = "0x" + "aa" * 32
+        self.poll(NOW + 60)
+        self.assertEqual(self.checks(NOW + 60)["bridge_reverse"]["status"], "waiting")
+
+    def test_upgrade_preserves_untagged_rows_without_reusing_them_for_health_or_investigations(self):
+        from studio import investigation, org_observations
+        ops.init(self.path)
+        detail = "USDC paused · tSYS paused · latest block 999 · finalized reading agrees"
+        with closing(ops.connect(self.path)) as db, db:
+            db.executemany("""INSERT INTO operations_samples(check_id, at, observed_at, status, detail, head)
+                              VALUES(?,?,?,'warning',?,999)""",
+                           [(key, at, at, detail) for key in ops.BRIDGE_CHECKS
+                            for at in (NOW - 120, NOW - 60, NOW)])
+        self.assertIsNone(ops.state(self.path, now=NOW)["checked_at"])
+        self.assertNotIn("USDC paused", self.reply("Is the bridge paused?"))
+        with closing(ops.connect(self.path)) as db, db:
+            db.execute("""INSERT INTO operations_samples(check_id, at, observed_at, status, detail, head)
+                          VALUES('zksys_rpc',?,?,'healthy','Genesis test',100)""", (NOW - 60, NOW - 60))
+        for key in ops.BRIDGE_CHECKS:
+            self.assertEqual(self.checks()[key]["history"], [])
+            self.assertEqual(self.checks()[key]["status"], "waiting")
+        self.assertNotIn("USDC paused", self.reply("Is the bridge paused?"))
+        self.assertNotIn("tSYS paused", org_observations.engineering(self.path, NOW)["body"])
+        with patch.object(ops.time, "time", return_value=NOW):
+            self.assertFalse(investigation.scope_sources(self.path, "Why is the bridge paused?", {}))
+            self.poll()
+            evidence = investigation.scope_sources(self.path, "Why is the bridge unpaused?", {})
+        self.assertEqual(set(evidence), ops.BRIDGE_OBSERVATIONS)
+        for source in evidence.values():
+            self.assertEqual(source["source_pin"], ops.BRIDGE_SOURCE)
+            self.assertIn("tSYS unpaused", source["excerpt"])
+        for key in ops.BRIDGE_CHECKS:
+            row = self.checks()[key]
+            self.assertIsNone(row["delta"])
+            self.assertEqual([item["head"] for item in row["history"]], [100])
+        with closing(ops.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM operations_samples WHERE detail=?", (detail,)).fetchone()[0], 6)
+
     def test_both_directions_and_finalized_agreement(self):
         for host in ("rpc.tanenbaum.io", "ethereum-sepolia-rpc.publicnode.com"):
             for index in (2, 3, 5, 6):
@@ -373,6 +485,7 @@ class OperationsTests(TestCase):
         self.assertEqual(row["status"], "warning")
         self.assertIn("tSYS unpaused", row["detail"])
         self.assertIn("finalized reading shows USDC unpaused, tSYS paused", row["detail"])
+        self.assertIn("Outbound tSYS paused at finalized, latest flags differ", ops.state(self.path, now=NOW)["summary"])
         reverse[4]["result"] = None
         self.poll(NOW + 60)
         row = self.checks(NOW + 60)["bridge_reverse"]
@@ -428,6 +541,51 @@ class OperationsTests(TestCase):
         expired = self.checks(NOW + 60 + ops.STALE_AFTER + 1)["bridge_reverse"]
         self.assertIsNone(expired["head"])
         self.assertEqual(ops.signal_status("bridge_reverse", expired), "stale")
+
+    def test_current_unknown_operator_reports_are_visible_without_implying_idle_or_alerting(self):
+        runtime.init(self.path)
+        with patch.object(runtime.attention, "enqueue") as inbox:
+            for at in (NOW, NOW + 60, NOW + 120):
+                self.write_report(observed_at=at, **dict.fromkeys(ops.OPERATOR, "unknown"))
+                self.assertTrue(self.poll(at))
+                state = ops.state(self.path, now=at)
+                with patch.object(ops.time, "time", return_value=at):
+                    runtime.signal_changes(self.path, state)
+            inbox.assert_not_called()
+        self.assertIn("4 operator signals unknown", state["summary"])
+        self.assertNotIn("missing", state["summary"])
+        overview = self.reply("Check my network alerts", at)
+        self.assertIn("unknown status for sequencer process, bridge, bridge validators, servers", overview)
+        self.assertNotIn("No current operator data", overview)
+        for prompt in ("Is zkSYS idle?", "Is the bridge paused?", "Are the servers down?"):
+            answer = self.reply(prompt, at)
+            self.assertIn("Operator reports unknown.", answer)
+            self.assertNotIn("no current", answer.lower())
+            self.assertNotIn("operator-health.json", answer)
+        self.assertIn("bridge and validator health as unknown", self.headline("Is the bridge paused?", at))
+        lead = self.headline("Is zkSYS idle?", at)
+        self.assertIn("sequencer status as unknown", lead)
+        self.assertNotIn("The operator reports the zkSYS Genesis sequencer is idle", lead)
+        self.assertNotIn("operator", ops.state(self.path, now=at, include_operator=False)["summary"])
+
+    def test_missing_unknown_and_expired_operator_readings_stay_separate(self):
+        self.write_report(observed_at=NOW - ops.REPORT_TTL, bridge="unknown", sequencer="healthy",
+                          servers="invalid")
+        self.poll()
+        summary = ops.state(self.path, now=NOW)["summary"]
+        self.assertIn("2 operator signals missing", summary)
+        self.assertIn("1 operator signal unknown", summary)
+        overview = self.reply("Check my network alerts")
+        self.assertIn("No current operator data for bridge validators, servers.", overview)
+        self.assertIn("unknown status for bridge.", overview)
+        expired = ops.state(self.path, now=NOW+1)["summary"]
+        self.assertIn("2 operator signals missing", expired)
+        self.assertIn("2 operator signals expired", expired)
+        self.assertNotIn("unknown", expired)
+        self.assertIn("Operator readings expired for sequencer process, bridge.",
+                      self.reply("Check my network alerts", NOW+1))
+        self.assertIn("expired", self.headline("Is the bridge paused?", NOW+1))
+        self.assertIn("expired", self.headline("Is zkSYS idle?", NOW+1))
 
     def test_operator_report_expires_from_its_own_timestamp(self):
         self.write_report(observed_at=NOW-250, bridge="paused", validators="down",
@@ -499,8 +657,8 @@ class OperationsTests(TestCase):
         with patch.object(ops, "_request", side_effect=read) as req, patch.object(ops.time, "sleep"):
             self.assertTrue(ops.poll(self.swarm, now=NOW))
             self.assertFalse(ops.poll(self.swarm, now=NOW+59))
-            self.assertEqual(req.call_count, 9)
-            self.assertEqual(sum(call.args[0] == ops.SEPOLIA[1] for call in req.call_args_list), 1)
+            self.assertEqual(req.call_count, 11)
+            self.assertEqual(sum(call.args[0] == ops.SEPOLIA[1] for call in req.call_args_list), 2)
         rows = self.checks()
         self.assertEqual(rows["nevm_rpc"]["status"], "unavailable")
         self.assertEqual(rows["tanenbaum_rpc"]["status"], "healthy")
@@ -531,13 +689,21 @@ class OperationsTests(TestCase):
             self.assertEqual(failed["testnet_node"]["status"], "unavailable")
             ops._public("zksys_explorer", {}, NOW)
             self.assertEqual(client.request.call_args.args, ("GET", ops.EXPLORER_PATH))
+            response.status = 200
             for key, routes in ops.ROUTE_READS.items():
+                host = ops.SEPOLIA[1] if key == "bridge_reverse" else ops.RPC[key][1]
+                response.read.side_effect = [json.dumps(self.headers(host)).encode(),
+                                             json.dumps(self.responses[host]).encode()]
                 ops._public(key, {}, NOW)
+                headers = json.loads(client.request.call_args_list[-2].args[2])
+                self.assertEqual([(item["method"], item["params"]) for item in headers], [
+                    ("eth_chainId", []), ("eth_getBlockByNumber", ["latest", False]),
+                    ("eth_getBlockByNumber", ["finalized", False])])
                 reads = json.loads(client.request.call_args.args[2])
                 self.assertEqual([r["method"] for r in reads], [
                     "eth_chainId", "eth_getBlockByNumber", "eth_call", "eth_call",
                     "eth_getBlockByNumber", "eth_call", "eth_call"])
-                for offset, tag in ((1, "latest"), (4, "finalized")):
+                for offset, tag in ((1, "0x64"), (4, "0x62")):
                     self.assertEqual(reads[offset]["params"], [tag, False])
                     self.assertEqual([r["params"] for r in reads[offset+1:offset+3]], [
                         [{"to": address, "data": "0x5c975abb"}, tag] for address in routes.values()])

@@ -1263,7 +1263,9 @@ class Swarm:
             if run["editorial_revision"]:
                 common["editorial_revision"] = json.loads(run["editorial_revision"])
             if run["presentation_format"] == INVESTIGATION:
-                from . import investigation
+                from . import investigation, operations
+                if operations.has_archived_bridge(catalog.values()):
+                    raise StepError(operations.ARCHIVED_BRIDGE, unspent=True, fatal=True)
                 if role in investigation.ANSWER_ROLES:
                     return investigation.context(db, run, common, role, catalog)
                 if role == "coordinator":
@@ -1851,6 +1853,10 @@ class Swarm:
                 for key in ("id", "topic", "mode", "status", "research_count", "error", "api_calls", "presentation_format")
             }
             view["result"] = json.loads(row["result"]) if row["result"] else None
+            if row["presentation_format"] == INVESTIGATION and view["result"]:
+                from . import operations
+                if operations.has_archived_bridge(view["result"].get("sources", [])):
+                    view["archive_notice"] = operations.ARCHIVED_BRIDGE
             view["model_provider"] = providers[row["id"]]
             view["model_calls"] = view["api_calls"]
             view["paused_for_provider"] = (row["mode"] == "openai" and row["status"] in ("queued","running")

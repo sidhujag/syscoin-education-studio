@@ -405,6 +405,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(403, {"error":"Open the private inbox with the local owner command."})
             if match := ORG_ROUTE.fullmatch(path):
                 return _organization_response(self,match[1] or "")
+            if path in ("/api/private/organization/studio", "/api/private/organization/sources",
+                        "/api/private/organization/handoff"):
+                return _organization_response(self,path.rsplit("/",1)[1])
             if path == "/api/private/contributor-desk":
                 return _contributor_response(self, private=True)
             if path == "/api/private/manager":
@@ -451,7 +454,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(ROOT / "web","org-stage.html")
         if path == "/organization/":
             return self.file(ROOT / "web","organization.html")
-        if ORG_ASSET.fullmatch(path):
+        if ORG_ASSET.fullmatch(path) or path in ("/org-studio.css","/org-studio.js"):
             return self.file(ROOT / "web",path[1:])
         if path=="/attention/":
             return self.file(ROOT/"web","attention.html")

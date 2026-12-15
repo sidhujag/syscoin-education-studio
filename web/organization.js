@@ -50,6 +50,7 @@
     locked = false;
     selected = new URLSearchParams(location.search).get("member") || "coordinator";
     $("inside").hidden = $("lock-owner").hidden = false;
+    if (window.AsterDesk) rooms.studio = AsterDesk.mount($("studio-overview"), {request,act,select,openWork,navigate});
     if (window.StudioRoom) rooms.room = StudioRoom.mount($("room"),{request,act,select,onSpeaker});
     rooms.tree = StudioTree.mount($("tree"), id=>select(id,false));
     rooms.info = StudioInspector.mount($("profile"), {request,act,select,memory,openWork});
@@ -204,6 +205,8 @@
       else message = "Running · choosing the next member";
     } else if (view==="room") {
       message = "Background work is stopped. You can ask one person at a time here.";
+    } else if (view==="studio") {
+      message = "Organization stopped. Studio desks keep their own schedules.";
     } else if (!config.started_at) message = "Ready when you are. Start to give your coordinator the first turn.";
     if (data.finishing) message += " Waiting for a previous call to finish. Its decisions won’t be applied.";
     $("running").textContent = message;
@@ -233,6 +236,8 @@
     for (const panel of document.querySelectorAll("[data-section]")) panel.hidden=panel.dataset.section!==view;
     if (view==="room") rooms.room?.update(data,selected);
     else rooms.room?.hide();
+    if (view==="studio") rooms.studio?.update(data);
+    else rooms.studio?.hide();
     if (view==="team") team();
     else if (view==="memory" || view==="work") rooms[view].update(data.members,selected,data.now);
     else if (view==="activity") {

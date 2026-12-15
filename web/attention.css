@@ -94,6 +94,11 @@ body:not(.inbox) button.secondary{background:#304936;color:#e6f0e6}
 #notice output { max-height: 25vh; overflow: auto; }
 .inbox-grid { display: grid; grid-template-columns: minmax(310px,36%) minmax(0,1fr); flex: 1; min-height: 0; border-top: 1px solid var(--line); }
 .inbox-grid aside { display: grid; grid-template-rows: minmax(0,1fr) auto; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.inbox #activity-back { margin: 0 auto 0 .8rem; color: var(--mint); }
+#items .activity-count { display: block; margin-top: .3rem; font-size: .86rem; color: var(--mint); }
+#current .original-decision { margin-top: 1rem; color: var(--muted); font-size: .9rem; }
+#current .original-decision p { margin-top: .4rem; }
+#current .network-notice { margin-top: .9rem; border-left: 2px solid var(--amber); padding-left: .8rem; color: var(--amber); }
 #items,#current { min-height: 0; overflow: auto; overflow-wrap: anywhere; scrollbar-color: #476459 transparent; scrollbar-width: thin; overscroll-behavior: contain; }
 #items:focus-visible,#current:focus-visible,#items button:focus-visible { outline-offset: -2px; }
 #items button.item { display: block; text-align: left; width: 100%; background: transparent; border-radius: 0; padding: .9rem 1rem .95rem; border: none; border-bottom: 1px solid var(--line); color: var(--ink); font-size: .96rem; font-weight: 450; }
@@ -153,6 +158,8 @@ body:not(.inbox) button.secondary{background:#304936;color:#e6f0e6}
   #current { display: none; padding: 1.1rem .15rem 2rem; }
   .reading #current,.reading #back { display: block; }
   .reading .controls,.reading aside,.reading h1 { display: none; }
+  .title-bar:has(#activity-back:not([hidden])) h1,.reading #activity-back { display: none; }
+  .inbox #activity-back { margin-left: 0; padding-inline: .35rem; }
   .reading #back { padding-inline: .35rem; color: var(--mint); }
   .reading .title-bar { padding-block: .3rem; }
 }
@@ -162,6 +169,8 @@ body:not(.inbox) button.secondary{background:#304936;color:#e6f0e6}
   .mast .brand { font-size: 17px; gap: 6px; }
   .brand img { width: 26px; height: 26px; }
   #filter { display: grid; grid-template-columns: 1fr 1.1fr 1.35fr; gap: .2rem; }
+  #filter:has([data-view=activity]:not([hidden])) { display: flex; }
+  #filter:has([data-view=activity]:not([hidden])) button { flex: 1 0 auto; }
   #filter button { font-size: .85rem; padding-inline: .1rem; min-height: 38px; }
   #filter span { margin-left: .1rem; font-size: .77rem; }
   .tools { gap: .2rem; }

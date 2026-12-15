@@ -75,7 +75,17 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
     return key
 
 
-def apply(db, who, now, decision, work_id=None):
+def apply(db, who, now, decision, work_id=None, *, context=None):
+    """Ordinary projects and Studio briefs share one board and revision log."""
+    if isinstance(decision, dict) and decision.get("action") == "update":
+        from . import org_coordination
+        row = org_coordination.brief(db, decision.get("id"))
+        if row:
+            return org_coordination.advance(db, who, now, decision, work_id, row, context)
+    return _apply(db, who, now, decision, work_id)
+
+
+def _apply(db, who, now, decision, work_id=None):
     """Only the owning manager directs a project. Its lead may append progress."""
     fields = {"action","id","title","body","status","lead_id"}
     if not isinstance(decision, dict) or set(decision) != fields:
@@ -181,6 +191,13 @@ def reassign(db, old_id, successor_id, now):
             project["lead_id"] = successor_id
         _lead(db,project["manager_id"],project["lead_id"],assigning=assigned)
         body = f"{successor['name']} took over {old['name']}’s project responsibilities."
+        if assigned:
+            from . import org_coordination
+            brief = org_coordination.brief(db,project["id"])
+            if brief:
+                # Only an active delivery belongs to the successor. In review,
+                # the notification and original submission stay with Aster.
+                assigned = brief["phase"] in org_coordination.HEADS and project["status"]=="active"
         _record(db,project,now,None,"reassign",body,assigned=assigned)
     return len(items)
 

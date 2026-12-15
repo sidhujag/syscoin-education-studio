@@ -16,7 +16,13 @@ Open the [dashboard](http://127.0.0.1:8765/) on the host Mac. The links below us
 
 **Ask the swarm** uses saved readings for status questions. **Investigate further** and new research use your configured model allowance. The settings beside **Ask** control the number of research assignments. Planning, follow-ups, writing and review also consume calls. Local demo mode uses no model.
 
-Open [Manager](http://127.0.0.1:8765/manager/) for a standup, to direct the desks, or to follow a prior conversation. Use [Inbox](http://127.0.0.1:8765/attention/) for decisions and persistent problems. [Outreach](http://127.0.0.1:8765/outreach/) prepares local drafts and artwork.
+Open [Manager](http://127.0.0.1:8765/manager/) for a written briefing, to direct the desks, or to follow a prior conversation. Use [Inbox](http://127.0.0.1:8765/attention/) for decisions and persistent problems. [Outreach](http://127.0.0.1:8765/outreach/) prepares local drafts and artwork.
+
+## Work with Aster
+
+Open [Aster’s overview](http://127.0.0.1:8765/organization/?view=studio) in the full Studio. One brief can go from Engineering through Aster’s technical review to Marketing and back to you. View the evidence and exact work at each step. You can prepare briefs with the team stopped. Starting the team and using your allowance are separate decisions.
+
+The [owner guide](docs/studio-coordination.md) covers the private Standup, local acceptance, the difference between a public check and an operator report, and the [offline rehearsal for separate workspaces](docs/stage-organization.md).
 
 ## What makes an answer usable
 
@@ -65,7 +71,8 @@ The login service runs a versioned copy from `~/Library/Application Support/Sysc
 
 The Mac login service enables public checks and document updates by default. For a foreground server with the same public readers, use `STUDIO_MONITOR=1 STUDIO_SYNC_DOCS=1 python3 -m studio`. Set either switch to `0` to disable it. The installer retains these choices across updates.
 
-* **About once a minute**, Studio reads Syscoin NEVM, Tanenbaum and zkSYS Genesis RPCs, both testnet Blockscout explorers and the mainnet and testnet Blockbook indexes and backends. It reads the bridge pause flags at the latest and finalized tags. A responding RPC can sit at an old head. A quiet testnet may be idle. A pause flag cannot show whether a particular transfer arrived.
+* **About once a minute**, Studio reads Syscoin NEVM, Tanenbaum and zkSYS Genesis RPCs, both testnet Blockscout explorers and the mainnet and testnet Blockbook indexes and backends. A responding RPC can sit at an old head. A quiet testnet may be idle.
+* **Bridge pause checks** use the [accepted v32 testnet controls](https://github.com/syscoin/zksys-bridge/blob/20ceaab28220dce7c6b6a0d8fb53054adc180eb9/scripts/deployments/tanenbaum-testnet/README.md#L74-L91) for USDC and tSYS on each destination. Studio reads the latest and finalized heights on each public RPC, calls the controls at those heights and compares the block hashes again. Older deployments stay out of current history and alerts. Each chain has one public source. The flags cannot confirm delivery, operator health or public launch approval.
 * **Three distinct bad readings** create a grouped owner alert. Three healthy readings rearm the alert without resolving your inbox item. Repeated reads of the same operator report count once. Missing private telemetry is shown as unknown. Public health checks never sign, submit a transaction, restart a process or change a bridge setting.
 * **Hourly**, the development reader samples the six most recently updated pull requests and latest release per repository in [its public list](studio/research_feed.py). It warms up gradually and backs off on limits. For an individual change use an exact `owner/repo#number` or a canonical GitHub pull-request URL. The investigation compares metadata before and after reading the first 80 file records. It quotes up to eight eligible files, states coverage and pins the head. This cannot establish CI results or deployment. It never executes pulled code. A 15-minute cache and three fresh lookups per hour bound on-demand reads. Ask about one PR at a time. A request for a particular head must match the observed commit. A merge alone does not prove a change is running on mainnet.
 * **Every six hours**, Studio checks [Syscoin documentation](https://github.com/syscoin/sys-docs). A complete matching revision replaces the prior reading set for future runs. Failed refreshes keep the last complete copy. In-flight work retains the sources and models it started with.

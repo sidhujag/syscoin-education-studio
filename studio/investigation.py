@@ -45,7 +45,7 @@ def scope_sources(path, question, entries):
     # even when "why" or "investigate" kept it out of the quick-answer path.
     testnet = not re.search(r"\bmainnet\b", question, re.I) or re.search(r"\b(testnet|tanenbaum)\b", question, re.I)
     if testnet and (operations.IDLE_INTENT.search(question) or re.search(
-            r"\b(pause[ds]?|health|outage|offline|stuck|down|stale|stalled|unchanged|"
+            r"\b((?:un)?pause[ds]?|health|outage|offline|stuck|down|stale|stalled|unchanged|"
             r"not (?:moving|advancing|producing)|lagging|behind)\b", question, re.I)):
         if re.search(r"\b(bridge|usdc|tsys|sepolia|(?:outbound|inbound|reverse) routes?)\b", question, re.I):
             selected.update(operations.bridge_checks(question))
@@ -54,7 +54,7 @@ def scope_sources(path, question, entries):
     if not selected or "unsupported_mainnet" in selected:
         return pinned
     # Never attach private owner reports or an inferred process status.
-    snapshot = operations.state(path)
+    snapshot = operations.state(path, include_operator=False)
     if not snapshot["enabled"] or not snapshot["checked_at"]:
         return pinned
     now = int(time.time())
@@ -76,6 +76,8 @@ def scope_sources(path, question, entries):
                        "excerpt": line + " This reading alone does not establish process uptime, the cause "
                                   "of a pause, validator state or end-to-end delivery. An idle testnet can "
                                   "go without new blocks. Recheck before acting."}
+        if item["id"] in operations.BRIDGE_CHECKS:
+            pinned[key]["source_pin"] = operations.BRIDGE_SOURCE
     return pinned
 
 
@@ -142,6 +144,7 @@ def plan_guide(context):
 
 def prior_work(db, path, run):
     """Recall open questions so the next planner can address gaps without reusing unverified claims."""
+    from . import operations
     from .capabilities import _words
     from .editorial import _held_ids
     hidden = set(_held_ids(path, db))
@@ -153,7 +156,8 @@ def prior_work(db, path, run):
     ranked = [(len(terms & _words(r["topic"])), r) for r in candidates if r["id"] not in hidden]
     return [{"question": r["topic"][:260], "limit": result["limit"], "next_check": result["next_check"]}
             for score, r in sorted(ranked, key=lambda pair: -pair[0])[:3] if score >= min(2, len(terms))
-            for result in [json.loads(r["result"])] if result and "limit" in result and "next_check" in result]
+            for result in [json.loads(r["result"])] if result and "limit" in result and "next_check" in result
+            and not operations.has_archived_bridge(result.get("sources", []))]
 
 
 def _evidence(rows, catalog):

@@ -170,6 +170,7 @@ class StandaloneOrganization(TestCase):
         for path in set(re.findall(r'(?:src|href)="(/[^"]*)"',page)):
             self.assertEqual(self.request(path)[0],200,path)
         for path in ("/api/state","/dashboard.js","/api/private/attention","/manager/","/api/private/manager",
+                     "/api/private/organization/studio","/api/private/organization/sources",
                      "/api/private/manager/session","/api/private/organization/other","/api/outreach","/attention/"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path,bearer=self.app.owner_token)[0],404)

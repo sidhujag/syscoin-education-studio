@@ -41,7 +41,7 @@ def observe(swarm, who, read, reference, now):
                     "body":"Use the main Studio for live service health. This workspace has no RPC samples.",
                     "items":[], "attention":False, "sources":[]}
         pack = org_observations.engineering(path, now, include_operator=False)
-        items = operations.state(path, now=now)["checks"]
+        items = operations.state(path, now=now, include_operator=False)["checks"]
         pack["items"] = [{k:item[k] for k in ("id","label","status","head","delta","observed_at","history")}
                          for item in items if item["id"] not in operations.OPERATOR]
         return pack

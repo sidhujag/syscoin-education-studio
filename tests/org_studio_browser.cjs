@@ -1,0 +1,210 @@
+// Owner navigation and receipt handling with no socket, audio, or provider.
+const {test,before,after}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+
+const origin="http://127.0.0.1:39840";
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(async()=>{await browser?.close();});
+const now=1800000000;
+const source={id:"b".repeat(32), title:"What do Bitcoin miners contribute to Syscoin?",version:"4".repeat(64),at:now-1200};
+function member(id,name,role) {
+  return {id,name,role,parent_id:id==="coordinator"?null:"coordinator",sector:id==="coordinator"?"studio":id,
+          rank:id==="coordinator"?"coordinator":"manager",working:false,region:"Global",pending:0,attention:0};
+}
+function work(id,member_id,name,title) {
+  return {id,member_id,name,title,version:1,current:1,created_at:now-180,kind:"brief",
+          body:id===1?"Syscoin checks the parent header against its own difficulty target.":
+            "One mining attempt can secure two networks. Each checks the work for itself."};
+}
+function card() {
+  return {project_id:7,track:"joint",phase:"owner",status:"done",revision:17,updated_at:now-60,
+    title:"One hash, two networks", body:"Give new miners an accurate explanation of merged mining.",
+    last_author:"coordinator",update_text:"Mika verified the two target checks. Romi’s draft keeps the distinction clear.",
+    work:{engineering:work(1,"engineering","Mika Soren","How Core checks the work"),
+          marketing:work(2,"marketing","Romi Tejada","A short explanation for miners")},source};
+}
+async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable=false,drop=false}={}) {
+  const p=await browser.newPage({viewport:{width,height},isMobile:width<=500,hasTouch:width<=500,serviceWorkers:"block"});
+  p.setDefaultTimeout(3500);
+  const members=[member("coordinator","Aster Venn","Studio coordinator"),member("marketing","Romi Tejada","Marketing lead"),
+                 member("engineering","Mika Soren","Engineering manager")];
+  const data={now,members,metrics:{decisions:0},charter:[],provider:"codex",config:{version:1,enabled:false},
+    decisions:[],activity:[],usage:{calls:0,input_tokens:0,output_tokens:0}};
+  const board={at:now,heads:{engineering:"engineering",marketing:"marketing"},counts:empty?{}:{owner:1},
+    items:empty?[]:[card()],signals:{
+      outreach:{active:0,review:1},research:{fresh:20,total:20},jobs:{running:0,queued:0},inbox:{open:11,unread:8,activity:153},
+      desks:{enabled:0,standby:0,paused:2},testnet:{status:"observed",summary:"Both testnet directions show unpaused flags."},
+      operator:{reported:0,missing:3,old:0,unknown:["sequencer"],observed_at:{sequencer:now,bridge:null,validators:null,servers:null}}
+    }};
+  const errors=[],writes=[];
+  let authorized=true;
+  p.on("pageerror",e=>errors.push(e.message));
+  t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
+  await p.route("**/*",route=>{
+    const req=route.request(),u=new URL(req.url()),key=u.pathname.split("/").at(-1);
+    const reply=json=>route.fulfill({json});
+    if(u.origin===origin) {
+      if(req.method()==="POST") {
+        if(key==="logout"){ authorized=false; return reply({ok:true}); }
+        if(key==="organization") {
+          const command=req.postDataJSON();
+          writes.push(command);
+          if(drop&&writes.length===1) return route.abort();
+          if(command.action==="review_brief" && command.revision!==board.items[0].revision)
+            return route.fulfill({status:409,json:{error:"This brief has changed. Review the latest handoff first."}});
+          return reply({ok:true,project_id:7});
+        }
+      }
+      if(req.method()==="GET") {
+        if(key==="session") return reply({authenticated:authorized});
+        if(key==="organization") return reply(data);
+        if(key==="studio") return reply(board);
+        if(key==="handoff") {
+          const item=board.items.find(r=>r.project_id===Number(u.searchParams.get("project_id")));
+          if(!item || item.issue || item.phase!=="accepted" || item.revision!==Number(u.searchParams.get("revision")))
+            return route.fulfill({status:409,json:{error:"Review the current evidence."}});
+          return reply({project_id:item.project_id,revision:item.revision,scope:"Local",review:{},work:item.work});
+        }
+        if(key==="sources") {
+          if(u.searchParams.has("run_id")) return reply({items:unavailable?[]:[source]});
+          return reply(u.searchParams.has("before")?{items:[source]}:{items:[],next_before:48});
+        }
+        if(key==="work") return reply({items:[...Object.values(card().work).filter(item=>item.id===Number(u.searchParams.get("history")))]});
+        if(key==="projects") return reply({items:[{updates:[{name:"Aster Venn",kind:"update",created_at:now,body:"Reviewed the second version."}]}]});
+        const file=u.pathname==="/organization/"?"organization.html":u.pathname.slice(1);
+        if (/^(?:(?:organization|org-[a-z-]+|attention)\.(?:css|html|js)|syscoin-mark\.svg)$/.test(file))
+          return route.fulfill({path:path.resolve(__dirname,"../web",file)});
+      }
+    }
+    errors.push(req.method()+" "+req.url());
+    return route.abort();
+  });
+  await p.goto(origin+"/organization/?view=studio"+query);
+  await p.locator(".ad-side .ad-operator").waitFor();
+  return {p,writes,board,data};
+}
+async function widthOK(p) {
+  const tooWide=await p.evaluate(()=>[...document.querySelectorAll("body,.sections,.ad-dialog,.ad-card,button,.ad-main,.ad-side")]
+    .filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.className||n.id||n.textContent.slice(0,26)));
+  assert.deepEqual(tooWide,[]);
+}
+function btn(p,name) { return p.getByRole("button",{name,exact:true}); }
+async function capture(p,name) {
+  if (process.env.STUDIO_TEST_SCREENSHOTS) await p.screenshot({path:path.join(process.env.STUDIO_TEST_SCREENSHOTS,name+".png"),fullPage:true});
+}
+
+for(const width of [320,390,620,1280])test("owner overview "+width+"px keeps private work local",async t=>{
+  const {p,writes}=await pageFor(t,{width,height:width===320?465:935});
+  assert.match(await p.locator("#running").innerText(),/Start|stopped/);
+  await widthOK(p);
+  await capture(p,"desk-"+width);
+  await p.locator(".ad-operator summary").click();
+  assert.match(await p.locator(".ad-operator").innerText(),/Sequencer.*Unknown/);
+  await p.locator(".ad-card").getByRole("button",{name:"History"}).click();
+  await p.getByText("Reviewed the second version.").waitFor();
+  await btn(p,"Close").click();
+  await btn(p,"Review outcome").click();
+  await p.getByText(/One mining attempt/).waitFor();
+  await p.getByText(/Syscoin checks the parent/).waitFor();
+  await widthOK(p);
+  await capture(p,"review-"+width);
+  assert.deepEqual(writes,[]);
+  await btn(p,"Accept locally").click();
+  await p.getByText("Accepted for local use.").waitFor();
+  assert.equal(writes.length,1);
+  assert.deepEqual([writes[0].action,writes[0].project_id,writes[0].revision,writes[0].decision],["review_brief",7,17,"accept"]);
+  await btn(p,"Lock").click();
+  await p.locator("#gate").waitFor();
+  assert.equal(await p.locator("#studio-overview").textContent(),"");
+});
+test("selected source and lost POST never turn Enter or retry into a second request",async t=>{
+  const {p,writes}=await pageFor(t,{width:390,query:"&source="+source.id,drop:true});
+  const goal=p.getByLabel("Outcome");
+  await p.getByText("Checked source",{exact:true}).waitFor();
+  assert.equal(await p.getByRole("dialog").getByLabel("Title",{exact:true}).inputValue(),source.title);
+  await goal.fill("Explain the two targets in a short script.");
+  await p.getByRole("dialog").getByLabel("Title",{exact:true}).press("Enter");
+  await capture(p,"composer-390");
+  assert.equal(writes.length,0);
+  await btn(p,"Save brief").click();
+  await p.getByText(/Repeat the same request/).waitFor();
+  await btn(p,"Save brief").click();
+  await p.getByText(/Saved brief #7/).waitFor();
+  assert.equal(writes.length,2);
+  assert.deepEqual(writes[0],writes[1]);
+  assert.equal(writes[0].source_id,source.id);
+  assert.equal(writes[0].source_version,source.version);
+  assert.equal(writes[0].action,"brief");
+});
+test("explicit unavailable link never substitutes a different answer",async t=>{
+  const {p,writes}=await pageFor(t,{query:"&source="+source.id,unavailable:true});
+  await p.getByText(/unavailable for team use/).waitFor();
+  assert.ok(await btn(p,"Save brief").isDisabled());
+  await btn(p,"Choose another").click();
+  await btn(p,"Older").click();
+  await btn(p,source.title).click();
+  await p.getByLabel("Outcome").fill("Produce a plain-language explanation.");
+  await btn(p,"Save brief").click();
+  await p.getByText(/Saved brief/).waitFor();
+  assert.equal(writes[0].source_id,source.id);
+});
+test("newer review elsewhere cannot be silently accepted",async t=>{
+  const {p,writes,board}=await pageFor(t);
+  await btn(p,"Review outcome").click();
+  await p.getByText(/One mining attempt/).waitFor();
+  board.items[0].revision=22;
+  await btn(p,"Accept locally").click();
+  await p.getByText(/This brief has changed/).waitFor();
+  assert.equal(writes[0].revision,17);
+  assert.ok(await p.locator(".ad-dialog").isVisible());
+});
+test("brief instructions stay intact while data refreshes",async t=>{
+  const {p,board,writes}=await pageFor(t,{width:320,height:520,empty:true});
+  await btn(p,"Brief Aster").click();
+  await p.getByRole("dialog").getByLabel("Title",{exact:true}).fill("Testnet readiness");
+  await p.getByLabel("Outcome").fill("Give me the latest verified readings.");
+  await p.getByRole("dialog").getByLabel("Team",{exact:true}).selectOption("engineering");
+  board.signals.inbox.open=5;
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await p.getByText("5 open · 8 unread",{exact:true}).waitFor({state:"attached"});
+  await widthOK(p);
+  await btn(p,"Save brief").click();
+  await p.getByText(/Saved brief/).waitFor();
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].track,"engineering");
+  assert.equal(writes[0].body,"Give me the latest verified readings.");
+});
+
+test("accepted briefs can be saved locally and a later hold blocks another copy",async t=>{
+  const {p,board,writes}=await pageFor(t,{width:320,height:600});
+  const item=board.items[0];
+  const outreach=p.getByRole("link",{name:"Open source in Outreach"});
+  assert.equal(await outreach.count(),0);
+  assert.equal(await btn(p,"Save handoff").count(),0);
+  item.phase="accepted";
+  board.counts={accepted:1};
+  await p.locator(".ad-toggle button").last().click();
+  const save=btn(p,"Save handoff");
+  await p.getByText("Accepted locally",{exact:true}).waitFor();
+  if(!await save.isVisible()) await p.locator(".ad-card summary").click();
+  assert.equal(await outreach.getAttribute("href"),"/outreach/?run="+source.id);
+  await widthOK(p);
+  const next=p.waitForEvent("download");
+  await save.click();
+  const file=await next;
+  assert.equal(file.suggestedFilename(),"studio-brief-7-review-17.json");
+  const packet=JSON.parse(await require("node:fs/promises").readFile(await file.path(),"utf8"));
+  assert.equal(packet.work.engineering.id,1);
+  assert.equal(packet.work.marketing.id,2);
+  const later=[];
+  p.on("download",d=>later.push(d));
+  item.issue="source";
+  await save.click();
+  await p.getByText(/Couldn’t save this revision/).waitFor();
+  await widthOK(p);
+  assert.equal(later.length,0);
+  assert.deepEqual(writes,[]);
+});

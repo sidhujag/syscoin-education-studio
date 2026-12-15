@@ -17,8 +17,10 @@ _NETWORKS = {
     "tanenbaum": ("Tanenbaum NEVM", "rpc.tanenbaum.io", 5700, "https://docs.syscoin.org/docs/reference/nevm"),
 }
 _STATUS = {"title": "Syscoin networks and explorers", "url": "https://docs.syscoin.org/docs/intro/status"}
-_ROUTES = {"title": "Genesis bridge routes and receipts", "url": _NETWORKS["zksys"][3]}
+_ROUTES = {"title": f"Tanenbaum and Sepolia {ops.BRIDGE_DEPLOYMENT} pause controls", "url": ops.BRIDGE_SOURCE}
 _CALL = {"title": "Read-only eth_call", "url": "https://ethereum.org/developers/docs/apis/json-rpc/#eth_call"}
+TESTNET_CHECKS = ("zksys_rpc", "zksys_head", "zksys_explorer", "tanenbaum_rpc", "tanenbaum_explorer",
+                  "testnet_explorer", "testnet_node", "bridge_routes", "bridge_reverse")
 
 
 def _explorer(chain):
@@ -55,37 +57,26 @@ def _operator(row, now):
     return "unknown"
 
 
-# Exact formats emitted by operations._routes, including the optional timing
-# suffix. Partial or old readings never become affirmative pause settings.
-_FLAG = r"(paused|unpaused|unknown)"
-_FLAGS = re.compile(
-    rf"USDC {_FLAG} · tSYS {_FLAG} · latest block ([0-9,]+) · "
-    rf"(finalized reading agrees|recent finalized state unavailable|finalized reading shows USDC {_FLAG}, tSYS {_FLAG})"
-    r"(?: · [0-9]+ ms from this host)?")
-
-
 def _flags(row, now):
     """Return the latest and finalized reading for one direction and its priority."""
     if row.get("status") == "stale":
         return "pause settings unknown (stale reading)", True
     if not _fresh(row.get("observed_at"), now, ops.STALE_AFTER):
         return "no current pause reading", bool(row.get("observed_at"))
-    match = _FLAGS.fullmatch(row["detail"])
-    if not match or type(row["head"]) is not int or match[3] != f"{row['head']:,}":
+    flags = ops.bridge_flags(row)
+    if not flags:
         return "pause settings unavailable", True
 
-    def pair(usdc, tsys):
+    def pair(values):
+        if not values:
+            return "unknown"
+        usdc, tsys = values["USDC"], values["tSYS"]
         return f"USDC and tSYS {usdc}" if usdc == tsys else f"USDC {usdc}, tSYS {tsys}"
 
-    latest = pair(match[1], match[2])
-    if match[4] == "finalized reading agrees":
-        flags = match[1], match[2]
-        paused = "paused" in flags
-        if "unknown" in flags or row["status"] != ("warning" if paused else "healthy"):
-            return "inconsistent pause readings", True
-        return f"{latest} at latest and finalized blocks", paused
-    final = pair(match[5], match[6]) if match[5] else "unknown"
-    return f"latest {latest}, finalized {final}", True
+    latest, final = flags
+    if latest == final and "unknown" not in latest.values():
+        return f"{pair(latest)} at latest and finalized blocks", "paused" in latest.values()
+    return f"latest {pair(latest)}, finalized {pair(final)}", True
 
 
 def _genesis(rows, now):
@@ -108,19 +99,19 @@ def _genesis(rows, now):
     return f"RPC responded at {height}. Block progress is unconfirmed.", True
 
 
-def engineering(db_path, now, *, include_operator=True):
+def engineering(db_path, now, *, include_operator=True, db=None):
     """Read the monitor only. Regenerate with include_operator=False before sharing."""
     try:
-        snapshot = ops.state(db_path, now=now)
+        snapshot = ops.state(db_path, now=now, db=db, include_operator=include_operator)
     except (sqlite3.Error, OSError):
         return _result("Network readings unavailable", "Check the local monitor and wait for a complete reading.",
                        [_STATUS], True)
     if not snapshot["enabled"]:
         return _result("Network monitoring is off", "Enable monitoring before assessing current service health.",
                        [_STATUS], False)
-    # An operator heartbeat alone must not refresh the public observation time.
+    # Neither an operator heartbeat nor a mainnet poll dates this testnet summary.
     at = max((row["history"][-1]["at"] for row in snapshot["checks"]
-              if row["id"] not in ops.OPERATOR and row["history"]), default=None)
+              if row["id"] in TESTNET_CHECKS and row["history"]), default=None)
     if at is None:
         return _result("Waiting for the first network check", "Check again after the next monitor cycle.",
                        [_STATUS], False)
@@ -137,7 +128,7 @@ def engineering(db_path, now, *, include_operator=True):
         flags, issue = _flags(rows[key], now)
         lines.append(f"{direction} — {flags}.")
         check_routes |= issue
-    lines.append("Pause settings cannot confirm transfer delivery.")
+    lines.append(f"{ops.BRIDGE_DEPLOYMENT} pause settings cannot confirm transfer delivery or operator health.")
     other = [ops.CHECKS[key][0] for key in ("zksys_explorer", "tanenbaum_rpc", "tanenbaum_explorer",
                                            "testnet_explorer", "testnet_node")
              if rows[key]["status"] in ("warning", "unavailable", "stale")]

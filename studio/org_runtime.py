@@ -48,9 +48,13 @@ def _interactive_work(db):
            AND status IN ('running','queued') LIMIT 1""").fetchone()
 
 
-def _claim(db, _studio_models, now):
+def _expire_turns(db, now):
     db.execute("""UPDATE org_turns SET status='expired',result='No receipt before timeout'
                   WHERE status IN ('preparing','working') AND deadline<=?""", (now,))
+
+
+def _claim(db, _studio_models, now):
+    _expire_turns(db, now)
     ctl = settings(db)
     if db.execute("SELECT 1 FROM org_turns WHERE status IN ('preparing','working')").fetchone():
         return
@@ -68,6 +72,12 @@ def _claim(db, _studio_models, now):
         db.execute("UPDATE org_questions SET turn_id=? WHERE id=?", (claim[0],question["id"]))
         return claim
     if not ctl["enabled"] or ctl["next_at"]>now:
+        return
+    # A long background turn can outlast every caption in a live conversation.
+    # Let the participant take its next turn until it leaves or its heartbeat lapses.
+    if db.execute("""SELECT 1 FROM org_voice_presence WHERE source='participant'
+                     AND epoch=? AND state='joined' AND at>? AND at<=?""",
+                  (ctl["epoch"], now-30, now)).fetchone():
         return
     next_at, reason = _eligible(db,ctl,now)
     if next_at>now:

@@ -43,8 +43,13 @@ class Invitation(TestCase):
     def wait(self, seconds=600):
         invite.wait_for_host(self.path, seconds, self.api, self.render)
 
+    def test_shared_chat_is_optional_for_invitation(self):
+        invite.wait_for_host(self.path, 600, self.api, self.render, shared_chat=True)
+        self.assertTrue(self.attend.call_args.kwargs["shared_chat"])
+
     def test_only_fresh_coordinator_email_hands_off_stopped_once(self):
         self.wait()
+        self.assertFalse(self.attend.call_args.kwargs["shared_chat"])
         self.confirm.assert_called_once_with(90)
         self.attend.assert_called_once()
         room, api, code, render = self.attend.call_args.args

@@ -36,6 +36,61 @@ class Meeting(TestCase):
     def tick(self):
         self.room.consider(lambda:list(self.rows), self.render, self.audio.append)
 
+    def test_live_call_defers_background_only_until_heartbeat_expires(self):
+        meet._report(self.f.path, self.epoch, "participant", "joined", self.f.now)
+        with org_store.database(self.f.path, write=True) as db:
+            self.assertIsNone(org_runtime._claim(db, None, self.f.now+29))
+            self.assertIsNotNone(org_runtime._claim(db, None, self.f.now+30))
+
+    def test_busy_slot_does_not_consume_fresh_question_or_wait_for_background_schedule(self):
+        self.f.update("UPDATE org_control SET next_at=?", self.f.now+100)
+        with org_store.database(self.f.path, write=True) as db:
+            org_runtime._reserve(db, org_store.settings(db), "coordinator", self.f.now)
+        self.tick()
+        self.f.request.assert_not_called()
+        self.f.update("UPDATE org_turns SET deadline=?", self.f.now)
+        self.tick()
+        self.tick()
+        self.f.request.assert_called_once()
+        self.assertEqual(self.f.request.call_args.kwargs["effort"], "low")
+        self.assertEqual(self.f.one("SELECT effort FROM org_reasoning ORDER BY turn_id DESC LIMIT 1")[0], "low")
+        self.assertEqual(len(self.audio), 1)
+
+    def test_shared_chat_question_excludes_private_and_old_chat(self):
+        t = self.f.now * 1000
+        messages = [{"timestamp_ms":t-500, "text":"@Aster what is next?", "to":"everyone"},
+                    {"timestamp_ms":t-400, "text":"Private", "to":"someone"},
+                    {"timestamp_ms":t-400, "text":"https://example.org", "to":"everyone"},
+                    {"timestamp_ms":t-5000, "text":"Old", "to":"everyone"}, None]
+        def read():
+            return meet.discussion(lambda path: {"results":messages} if path.endswith("chat_messages")
+                                   else [], "/bot_test", t-1000)
+        self.room.consider(read, self.render, self.audio.append)
+        self.assertEqual(self.f.request.call_args.args[2]["discussion"], [
+            {"speaker":"participant","via":"chat","text":"Aster what is next?"}])
+        self.assertEqual(len(self.audio), 1)
+
+    def test_corrected_caption_during_generation_uses_latest_text_once(self):
+        def revise(line):
+            self.rows[-1] = dict(self.rows[-1], transcription={"transcript":"Aster, what is next?"})
+            return b"mp3"
+        self.render.side_effect = revise
+        self.tick()
+        self.assertFalse(self.audio)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.f.request.call_count, 2)
+        self.assertEqual(len(self.audio), 1)
+
+    def test_provider_preflight_waits_for_check_only(self):
+        with patch.object(meet.codex_runner, "available", return_value=False), \
+             patch.object(meet.codex_runner, "status", side_effect=[
+                 {"auth":"checking"}, {"auth":"chatgpt","available":True},
+                 {"auth":"unavailable","available":False}]), patch.object(meet.time, "sleep") as sleep:
+            self.assertTrue(meet.provider_ready())
+            self.assertFalse(meet.provider_ready())
+            sleep.assert_called_once()
+
     def rehearsal(self):
         self.f.update("UPDATE org_control SET enabled=0")
         self.room = meet.Conversation(self.f.path, self.epoch, self.f.now+1800, "",

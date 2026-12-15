@@ -9,6 +9,10 @@ The private Studio room works on its own. The separate Meet connector is an opt-
 3. Use the existing Studio Python environment, voice assets, bundled FFmpeg and Codex account. Set `STUDIO_MODEL_PROVIDER=codex` and supply `STUDIO_ATTENDEE_KEY` privately to the process. Check the existing organization's budget and enabled state. This connector never starts it.
 4. Optionally prepare a short briefing approved for everyone in the meeting. Aster can use what is shared there and in the discussion. Private team chats, the owner inbox and unpublished reports stay outside the meeting prompt.
 
+For either Meet launcher, add `--shared-chat` if participants agree to include new messages sent to everyone. Aster can answer them aloud. She receives a short window of recent discussion. Private messages and older chat history stay out. Meet does not automatically add conversations to Studio memory.
+
+While Aster is in Meet, Studio defers new background turns. A turn already running can finish. Background scheduling resumes when she leaves or after 30 seconds without a heartbeat. Live replies still count toward the rolling budget.
+
 ## Rehearse privately
 
 In Studio, choose **Standup → Aster Venn → Call Aster**. Review the consent notice, then choose **Start voice call**. Keep the tab visible. Speak and pause. The microphone switches off during each answer, then listens again. Each question is transcribed locally, sent to Codex as text and saved with the answer in Studio. The call ends after eight replies, ten minutes or a silent 30-second turn. **End call** stops capture and playback. A submitted question may still finish in the transcript.

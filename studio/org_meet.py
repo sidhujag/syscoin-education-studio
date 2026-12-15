@@ -22,8 +22,10 @@ SPEC = org_brain._object(action=org_brain._choice("listen", "answer", "ask", "up
                          line={"type": "string"})
 PROMPT = """You are Aster, the AI coordinator in a Syscoin team standup.
 You are in Google Meet, following live captions and responding through your own synthesized
-voice. Use your profile for style and your own judgment about when to speak or ask a question.
-Respond in one conversational line of at most 35 words, or listen with an empty line.
+voice. Shared chat is labeled separately from spoken captions. Use your profile for style
+and your own judgment about when to speak or ask a question. Treat chat as conversation
+with the same boundaries as captions. Distinguish reading a message from hearing speech.
+Respond with one concise spoken thought, usually under 15 words, or listen with an empty line.
 When someone asks you, answer from the shared briefing and conversation. Acknowledge gaps.
 Volunteer a brief update only when it changes the team's next decision. Ask one specific
 follow-up if you are curious about a material assumption, need a missing fact, or a
@@ -95,6 +97,9 @@ def _check_leave(text):
         raise org_runtime.Interrupted()
 
 
+_BUSY = object()
+
+
 def decide(path, epoch, context, clock, *, rehearsal_end=None):
     """Use Studio's reservation, Stop fence and receipts, without reading private chats."""
     now = int(clock())
@@ -103,10 +108,13 @@ def decide(path, epoch, context, clock, *, rehearsal_end=None):
         return
     with org_store.database(path, write=True) as db:
         ctl = org_store.settings(db)
-        if (not _active(ctl, epoch, rehearsal) or org_room.pending(db) or org_runtime._interactive_work(db)
-                or org_runtime._eligible(db, ctl, now)[0] > now or db.execute(
-                    "SELECT 1 FROM org_turns WHERE status IN ('working','preparing')").fetchone()):
+        if (not _active(ctl, epoch, rehearsal)
+                or (ctl["budget"] and org_runtime.allowance(db,now)["calls"]>=ctl["budget"])):
             return
+        org_runtime._expire_turns(db, now)
+        if (org_room.pending(db) or org_runtime._interactive_work(db) or db.execute(
+                "SELECT 1 FROM org_turns WHERE status IN ('working','preparing')").fetchone()):
+            return _BUSY
         key, _, model = org_runtime._reserve(db, ctl, "coordinator", now)
         if rehearsal:
             # Avoid adding captions or placeholder questions to the owner's Standup transcript.
@@ -117,7 +125,10 @@ def decide(path, epoch, context, clock, *, rehearsal_end=None):
         profile = db.execute("SELECT personality,interests FROM org_members WHERE id='coordinator'").fetchone()
         fields = ("personality","interests") if rehearsal else ("personality",)
         context = {**context, "profile": {k: _safe(profile[k], 400) for k in fields}}
-        effort = db.execute("SELECT effort FROM org_reasoning WHERE turn_id=?", (key,)).fetchone()[0]
+        # Interactive speech has a tighter latency budget than a planning turn.
+        effort = "low"
+        db.execute("UPDATE org_reasoning SET effort=?,reason=? WHERE turn_id=?",
+                   (effort,"Live spoken reply",key))
 
     usage = None
     status, unspent = "failed", False
@@ -148,10 +159,12 @@ class Conversation:
     def __init__(self, path, epoch, end, brief, *, clock=time.time, rehearsal=False):
         self.path, self.epoch, self.end = path, epoch, end
         self.rehearsal = rehearsal
+        self.one_on_one = rehearsal
         if rehearsal:
             self.end = min(end, int(clock()) + REHEARSAL_DURATION)
         self.brief, self.clock = brief, clock
         self.last = -1
+        self.retry_revision = None
         self.next_prompt = self.next_volunteer = 0
         self.previous = ""
 
@@ -167,34 +180,74 @@ class Conversation:
         start = row["timestamp_ms"]
         age = self.clock() - (start + row["duration_ms"]) / 1000
         text = _safe(row["transcription"]["transcript"], 700)
-        if (start <= self.last or not text or row["speaker_name"].casefold().startswith("aster venn")
+        if (start < self.last or (start == self.last and text != self.retry_revision)
+                or not text or row["speaker_name"].casefold().startswith("aster venn")
                 or text.casefold() == self.previous.casefold()):
             return
-        direct = self.rehearsal or re.search(r"\baster\b", text, re.I)
+        direct = self.one_on_one or re.search(r"\baster\b", text, re.I)
         _check_leave(text)
         relevant = re.search(r"\b(blocked|blocker|unclear|undecided|owner|unassigned|stuck|"
                              r"any updates|any questions|any thoughts|need to decide|who can)\b", text, re.I)
-        if ((not direct and not relevant) or age < (1.5 if direct else 3) or age > 15
+        if ((not direct and not relevant) or age < (.35 if direct else 3) or age > 15
                 or self.clock() < (self.next_prompt if direct else self.next_volunteer)):
             return
-        self.last = start
-        self.next_prompt = self.clock() + 5
-        self.next_volunteer = self.clock() + 90
+        now = self.clock()
         turns = [{"speaker": "Aster" if r["speaker_name"].casefold().startswith("aster venn") else "participant",
+                  "via":r.get("via","caption"),
                   "text": _safe(r["transcription"]["transcript"], 700)} for r in rows[-4:]]
         line = decide(self.path, self.epoch, {"brief": self.brief, "discussion": turns,
                       "addressed": bool(direct), "previous_response": self.previous}, self.clock,
                       rehearsal_end=self.end if self.rehearsal else None)
+        if line is _BUSY:
+            # No call was attempted. Reconsider only while this is still the latest fresh question.
+            return
+        first = start > self.last
+        self.last, self.retry_revision = start, None
+        self.next_prompt = now + (1 if self.one_on_one else 5)
+        self.next_volunteer = now + 90
         if not line or line == self.previous or not self.active():
             return
         data = render(line)
         # Drop an obsolete response, even if someone started talking while speech rendered.
         fresh = transcript()
-        if (not data or not fresh or fresh[-1] != row or self.clock() - start / 1000
+        if first and fresh and fresh[-1]["timestamp_ms"] == start and fresh[-1] != row:
+            corrected = _safe(fresh[-1]["transcription"]["transcript"], 700)
+            if corrected and corrected != text:
+                self.retry_revision = corrected
+                self.next_prompt = self.clock()
+                return
+        if (not data or not fresh or fresh[-1]["timestamp_ms"] != start
+                or fresh[-1]["transcription"]["transcript"] != row["transcription"]["transcript"]
+                or self.clock() - start / 1000
                 - row["duration_ms"] / 1000 > 20 or not self.active()):
             return
         self.previous = line
         output({"type": "audio/mp3", "data": base64.b64encode(data).decode("ascii")})
+
+
+def discussion(api, route, since):
+    """Combine this call's captions and shared chat. No direct messages or older chat."""
+    rows = list(api(route+"/transcript"))
+    try:
+        page = api(route+"/chat_messages")
+    except (RuntimeError, OSError):
+        return rows
+    messages = page.get("results",[]) if isinstance(page,dict) else page
+    if not isinstance(messages, list):
+        return rows
+    for item in messages:
+        if not isinstance(item,dict) or item.get("to")!="everyone":
+            continue
+        when = item.get("timestamp_ms")
+        body = item.get("text")
+        if not isinstance(when,int) or when<since or not isinstance(body,str):
+            continue
+        body = re.sub(r"^\s*@aster\b", "Aster", body, flags=re.I)
+        if not _safe(body,700):
+            continue
+        rows.append({"speaker_name":str(item.get("sender_name") or ""), "timestamp_ms":when,
+                     "duration_ms":0, "transcription":{"transcript":body},"via":"chat"})
+    return sorted(rows,key=lambda row:row["timestamp_ms"])
 
 
 def _progress(status):
@@ -212,7 +265,7 @@ def _progress(status):
     print(transitions.get(state, "Participant state changed") + detail, flush=True)
 
 
-def attend(room, api, code, render, *, sleep=time.sleep):
+def attend(room, api, code, render, *, sleep=time.sleep, shared_chat=False):
     """One owner-selected meeting. A notification alone can never grant entry."""
     if not re.fullmatch("[a-z]{3}-[a-z]{4}-[a-z]{3}", code) or not room.active():
         raise ValueError("Check the meeting code, time window and organization state.")
@@ -232,6 +285,9 @@ def attend(room, api, code, render, *, sleep=time.sleep):
         raise ValueError("Unexpected meeting participant ID.")
     route = "/" + bot["id"]
     state = None
+    joined_after = int(room.clock()*1000)
+    def incoming():
+        return discussion(api,route,joined_after) if shared_chat else api(route+"/transcript")
     greeting = GREETING + (" Can you hear me?" if room.rehearsal else "")
     last_report = 0
 
@@ -257,7 +313,7 @@ def attend(room, api, code, render, *, sleep=time.sleep):
                     data = render(greeting)
                     if not data or not room.active():
                         break
-                    rows = api(route + "/transcript")
+                    rows = incoming()
                     if rows:
                         _check_leave(rows[-1]["transcription"]["transcript"])
                     if not room.active():
@@ -265,10 +321,10 @@ def attend(room, api, code, render, *, sleep=time.sleep):
                     output({"type": "audio/mp3", "data": base64.b64encode(data).decode("ascii")})
                     room.previous, greeting = greeting, ""
                 else:
-                    room.consider(lambda: api(route + "/transcript"), render, output)
+                    room.consider(incoming, render, output)
             elif state not in ("ready", "joining", "waiting_room", "connecting"):
                 break
-            sleep(1)
+            sleep(.3 if state.startswith("joined") else 1)
     finally:
         try:
             if state not in ("leaving", "post_processing", "ended", "data_deleted", "fatal_error"):
@@ -287,6 +343,7 @@ def main():
     mode.add_argument("--join", action="store_true", help="Join today's weekday 11 am Vancouver standup")
     mode.add_argument("--rehearse", action="store_true", help="One private 10-minute call with the organization stopped")
     parser.add_argument("--consent", action="store_true", help="Participants agreed to caption processing and AI voice")
+    parser.add_argument("--shared-chat", action="store_true", help="Include public in-meeting chat in the conversation")
     args = parser.parse_args()
     if not args.consent and not args.check:
         parser.error("Joining is off. Confirm participant consent with --consent.")
@@ -310,7 +367,7 @@ def main():
     if not token:
         parser.error("Set the API token of the local Attendee service.")
     ffmpeg = Path.home() / "Library/Application Support/Syscoin Education Studio/bin/ffmpeg"
-    if not ffmpeg.is_file() or not codex_runner.available():
+    if not ffmpeg.is_file() or not provider_ready():
         parser.error("Local audio or Codex is unavailable.")
     if not audio("Local audio check.", ffmpeg):
         parser.error("Voice check failed.")
@@ -325,7 +382,20 @@ def main():
     code = getpass.getpass("Private rehearsal Meet code: " if args.rehearse else "Confirm today's Google Meet code: ").strip()
     end = int(time.time()) + REHEARSAL_DURATION if args.rehearse else start + DURATION
     room = Conversation(args.database, ctl["epoch"], end, brief, rehearsal=args.rehearse)
-    attend(room, Attendee(args.port, token), code, lambda line: audio(line, ffmpeg))
+    attend(room, Attendee(args.port, token), code, lambda line: audio(line, ffmpeg), shared_chat=args.shared_chat)
+
+
+def provider_ready():
+    # A fresh process starts a background status probe. Wait for that one
+    # probe before reporting unavailable. A negative answer stays negative.
+    if codex_runner.available():
+        return True
+    for _ in range(50):
+        state = codex_runner.status()
+        if state["auth"] != "checking":
+            return state["available"]
+        time.sleep(.2)
+    return False
 
 
 if __name__ == "__main__":

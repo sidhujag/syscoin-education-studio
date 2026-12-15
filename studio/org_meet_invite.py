@@ -81,7 +81,7 @@ def _confirm(seconds):
     return bool(ready) and sys.stdin.readline().strip() == "Y"
 
 
-def wait_for_host(path, wait, api, render):
+def wait_for_host(path, wait, api, render, *, shared_chat=False):
     with org_store.database(path) as db:
         identity = _identity(db)
     _check(path, identity)
@@ -123,7 +123,7 @@ def wait_for_host(path, wait, api, render):
     code = item["url"].rsplit("/", 1)[1]
     room = org_meet.Conversation(path, identity[0], int(time.time()) + org_meet.REHEARSAL_DURATION,
                                  "", rehearsal=True, clock=time.time)
-    org_meet.attend(room, api, code, render)
+    org_meet.attend(room, api, code, render, shared_chat=shared_chat)
 
 
 def main():
@@ -132,6 +132,7 @@ def main():
     parser.add_argument("--port", type=int, default=18765)
     parser.add_argument("--wait", type=int, default=600, help="New invitation window in seconds (61–600)")
     parser.add_argument("--consent", action="store_true", help="Participants consent to captions and AI voice")
+    parser.add_argument("--shared-chat", action="store_true", help="Include public in-meeting chat in the conversation")
     args = parser.parse_args()
     if not args.consent or not sys.stdin.isatty():
         parser.error("Confirm participant agreement with --consent and use an interactive terminal.")
@@ -141,14 +142,15 @@ def main():
         parser.error("Select the existing Studio database and Codex provider.")
     token = os.environ.pop("STUDIO_ATTENDEE_KEY", "")
     ffmpeg = Path.home() / "Library/Application Support/Syscoin Education Studio/bin/ffmpeg"
-    if not token or not ffmpeg.is_file() or not codex_runner.available():
+    if not token or not ffmpeg.is_file() or not org_meet.provider_ready():
         parser.error("Check the local Attendee key, audio setup and Codex availability.")
     api = org_meet.Attendee(args.port, token)
     if not isinstance(api("?deduplication_key=studio-aster-preflight").get("results"), list):
         parser.error("Unexpected participant service response.")
     if not org_meet.audio("Local audio check.", ffmpeg):
         parser.error("Voice check failed.")
-    wait_for_host(args.database, args.wait, api, lambda line: org_meet.audio(line, ffmpeg))
+    wait_for_host(args.database, args.wait, api, lambda line: org_meet.audio(line, ffmpeg),
+                  shared_chat=args.shared_chat)
 
 
 if __name__ == "__main__":

@@ -55,7 +55,7 @@ If several readers hit the same error, open a separate brief. For example, ask �
 
 In **History**, open an accepted brief with current Marketing work and a checked investigation. Choose **Draft from accepted revision**. Check the public text, frames and sources, then **Approve for Outreach**. Approval costs no model calls and posts nothing. The optional reminder schedules a review only.
 
-**Open edition in Outreach** carries the approved material and checked research. **Open source in Outreach** uses just the investigation. Generating channel drafts uses model calls. Review and approve each draft separately. **Withdraw approval** puts that edition’s drafts on hold. Exported copies remain outside Studio.
+**Open edition in Outreach** carries the approved material and checked research. **Open source in Outreach** uses just the investigation. Generating channel drafts uses model calls. Review and approve each draft separately. If a request ends with unknown token usage, Outreach keeps the saved draft and counts the request while awaiting a receipt. Check usage before explicitly retrying. **Withdraw approval** puts that edition’s drafts on hold. Exported copies remain outside Studio.
 
 ## Review the week
 

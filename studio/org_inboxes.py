@@ -349,12 +349,17 @@ def coverage(db):
             marketing["total"] += 1
             marketing["email"] += row["linked"]
             marketing["attention"] += row["attention"]
-    for row in db.execute("""SELECT a.channel,count(*) AS linked,count(*) FILTER(WHERE a.issue!='') AS issues
+    # The host serves every sector. Keep the Marketing breakdown separate.
+    services = dict(email=mail["linked"], x=0, reddit=0, attention=mail["attention"])
+    for row in db.execute("""SELECT m.sector,a.channel,count(*) AS linked,count(*) FILTER(WHERE a.issue!='') AS issues
             FROM org_accounts a JOIN org_members m ON a.member_id=m.id
-            WHERE m.active AND m.sector='marketing' AND a.channel IN ('x','reddit') GROUP BY a.channel"""):
-        marketing[row["channel"]] = row["linked"]
-        marketing["attention"] += row["issues"]
-    return {"email":mail, "marketing":marketing}
+            WHERE m.active AND a.channel IN ('x','reddit') GROUP BY m.sector,a.channel"""):
+        services[row["channel"]] += row["linked"]
+        services["attention"] += row["issues"]
+        if row["sector"]=="marketing":
+            marketing[row["channel"]] = row["linked"]
+            marketing["attention"] += row["issues"]
+    return {"email":mail, "marketing":marketing, "services":services}
 
 
 def view(db, actor, now):
@@ -394,11 +399,11 @@ def view(db, actor, now):
     return {"accounts":accounts,"items":items,"unread":unread}
 
 
-def prepare(db, actor, context, schema, now):
+def prepare(db, actor, context, schema, now, *, allow_setup=True):
     """Separate untrusted messages and private account details from all inference."""
     accounts = [dict(r) for r in db.execute("""SELECT channel,checked_at,issue!='' AS unavailable
                                             FROM org_accounts WHERE member_id=?""",(actor,))]
-    task = _email_state(db,actor)
+    task = _email_state(db,actor) if allow_setup else None
     instruction = ""
     if task and task["state"]=="choosing":
         schema["properties"]["email_plan"] = {"type":"string"}

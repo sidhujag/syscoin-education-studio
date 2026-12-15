@@ -388,6 +388,28 @@ test("owner lock removes private DOM, draft guards and late async responses on r
   assert.equal(await page.textContent("#host"),"");
 });
 
+test("regional team pins show real recall scope and exclude simulated readers",async t=>{
+  const app=await fixture(t,{selected:"other",width:300,viewport:320}),{page}=app,form=editor(page);
+  await page.evaluate(()=>{
+    const state=window.fixture;
+    state.members.push({id:"local",name:"Team lead",parent_id:"studio",sector:"community",rank:"manager"},
+      {id:"blind",name:"Private reader",parent_id:"local",sector:"community",rank:"staff"});
+    state.view.update(state.members,"other",state.clock);
+  });
+  await button(page,"Add note").click();
+  await form.getByLabel("Share with").selectOption("team");
+  await form.getByLabel("Manager",{exact:true}).selectOption("local");
+  await form.getByLabel("Kind").selectOption("core");
+  await waitText(page,"latest pin from the closest team");
+  await form.locator(".sm-audience summary").click();
+  await waitText(page,"Simulated readers stay separate");
+  assert.deepEqual(await form.locator(".sm-audience .sm-person").allTextContents(),["Team lead"]);
+  await app.fits();
+  await form.getByLabel("Kind").selectOption("lesson");
+  assert.equal(await form.getByText(/latest pin/).count(),0);
+  assert.deepEqual(await writes(page),[]);
+});
+
 test("coordinator team is limited to Studio reporting lines and does not include external sector leads",async t=>{
   const app=await fixture(t,{selected:"assistant"}), {page}=app, form=editor(page);
   await filters(page).getByLabel("Scope").selectOption("team");

@@ -101,6 +101,18 @@ def _notes(db, who, context, query, vector, now, trace):
         for item in knowledge.search(db,"",**scope,limit=limit,**extra):
             selected[item["id"]] = item
 
+    # A general editorial update must not displace a local group's preferences.
+    # Keep one pin, nearest manager first, within the existing team visibility rules.
+    if not reader and who["sector"] in ("community","marketing"):
+        for group in scope["group_ids"]:
+            pins = knowledge.search(db,"",sector=who["sector"],group_ids=(group,),
+                                    only_scope="team",kind="core",limit=1)
+            if pins:
+                pin = pins[0]
+                pin["reason"] = "Pinned for the team."
+                selected[pin["id"]] = pin
+                break
+
     def allowed(item):
         if not reader:
             return True

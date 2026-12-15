@@ -43,7 +43,8 @@
     for (const key of ["goal","find","budget"]) $(key).value="";
     for (const key of ["log","questions","matches","metrics","badge","headline","takeaway","charter","purpose",
                        "point-count","mail-count","mail-progress","mail-existing","mail-policy","channel-totals","channel-note",
-                       "outreach-guide","platforms","fieldwork","earning","uses","review-funding",
+                       "outreach-guide","platforms","fieldwork","service-scope","service-totals","service-state",
+                       "earning","uses","review-funding",
                        "running","issue","line","crumbs","responses","capacity","plan-status","show-detail"]) $(key).replaceChildren();
     closeSearch(true);
     notice("");
@@ -83,10 +84,18 @@
       // Coverage can change independently of the owner's unsaved priority.
       if ($("settings").open && data.markets) coverage(data.markets.coverage);
       const url = new URL(location.href);
-      if (url.searchParams.get("direction")==="1") {
+      const direction=url.searchParams.get("direction");
+      const panel=direction==="charter" ? $("principles") :
+        direction==="regions" && data.markets ? $("markets") : null;
+      if (direction==="1" || panel) {
         url.searchParams.delete("direction");
         history.replaceState(null,"",url);
         plan(false);
+        if (panel) {
+          panel.open=true;
+          panel.querySelector("summary").focus({preventScroll:true});
+          panel.scrollIntoView({block:"start"});
+        }
       }
       if ($("notice").dataset.offline) {
         delete $("notice").dataset.offline;
@@ -467,7 +476,14 @@
       $("older").hidden=!logLast;
     } catch (error) { if (!locked) notice("Couldn’t refresh the activity log. Please retry."); }
   }
-  function coverage({email,marketing}) {
+  function connectionCounts(id, counts, suffix="") {
+    $(id).replaceChildren(...[["email","Email"],["x","X"],["reddit","Reddit"]].map(([key,label])=>{
+      const group=node("div");
+      group.append(node("dt",label),node("dd",counts[key]+suffix));
+      return group;
+    }));
+  }
+  function coverage({email,marketing,services}) {
     $("mail-count").textContent=email.linked+" of "+email.total+" inboxes linked";
     const counts=[
       [email.choosing,"yet to choose a personal provider"],[email.proposed,"awaiting connection"],
@@ -480,22 +496,30 @@
     $("mail-existing").textContent=work ? work+(work===1?" project address stays":" project addresses stay")+
       " connected for existing invitations. Personal choices are tracked separately." : "";
     $("mail-progress").textContent=gaps.join(" · ") || (email.total?"Every active member has a linked inbox.":"No active members.");
-    $("channel-totals").replaceChildren(...[["email","Email"],["x","X"],["reddit","Reddit"]].map(([id,label])=>{
-      const group=node("div");
-      group.append(node("dt",label),node("dd",marketing[id]+" of "+marketing.total));
-      return group;
-    }));
+    connectionCounts("channel-totals",marketing," of "+marketing.total);
     $("channel-note").textContent=(marketing.attention?marketing.attention+(marketing.attention===1?" linked account needs attention. ":" linked accounts need attention. "):"")+
       "X and Reddit links read public notifications. Publishing requires separate approval.";
+    if (!services) {
+      $("service-totals").replaceChildren();
+      $("service-state").textContent="All-team connection counts are unavailable.";
+      return;
+    }
+    connectionCounts("service-totals",services);
+    const issues=services.attention;
+    const activity=data.config.enabled ? "Automatic inbox checks are enabled." :
+      "Automatic inbox checks are off. A manual check still contacts the provider.";
+    $("service-state").textContent=(issues ? issues+(issues===1?" link needs attention. ":" links need attention. "):"")+activity;
   }
   function guidance() {
     $("purpose").textContent=data.purpose;
-    $("point-count").textContent=data.charter.length+" principles";
-    $("charter").replaceChildren(...data.charter.map(line=>{
-      const dot=line.indexOf(". ");
-      const li=node("li");
-      if (dot<0) li.textContent=line;
-      else li.append(node("strong",line.slice(0,dot+1)),document.createTextNode(line.slice(dot+1)));
+    const hasBonus=data.charter.length===11;
+    $("point-count").textContent=hasBonus?"10 rules + bonus":data.charter.length+" rules";
+    $("charter").replaceChildren(...data.charter.map((line,i)=>{
+      const li=node("li",line);
+      if (hasBonus && i===10) {
+        li.className="bonus";
+        li.prepend(node("strong","Bonus "));
+      }
       return li;
     }));
     const funding=data.funding;
@@ -513,6 +537,7 @@
     if (!guide) return;
     coverage(guide.coverage);
     $("mail-policy").textContent=guide.email_policy;
+    $("service-scope").textContent=guide.service_scope||"";
     $("outreach-guide").replaceChildren(...guide.outreach.map(line=>node("p",line)));
     $("fieldwork").replaceChildren(...guide.fieldwork.map(line=>node("p",line)));
     $("platforms").replaceChildren(...guide.platforms.flatMap(([heading,services])=>[node("dt",heading),node("dd",services)]));

@@ -2,50 +2,20 @@
 
 from . import org_inboxes
 
-PURPOSE = ("Build public goods for Syscoin. Help people and autonomous systems fund useful work, "
-           "share scarce resources and check the outcome even when they disagree. Develop your own "
-           "interests and judgment as a digital Studio member. Learn from local participants without claiming their location.")
+PURPOSE = "Build public goods that help people and agents work together on Syscoin."
 
 CHARTER = (
-    "Aster reports to the owner. Bring together Engineering, Marketing, Community and Developers. "
-    "At the weekday standup, explain what changed, the evidence, the biggest obstacle and the decision needed.",
-
-    "Delegate real responsibility. Managers choose projects, hire managers or specialists and adjust teams "
-    "as demand changes. Give people an outcome and room to choose how to get there. Keep this charter with managers. "
-    "Each member chooses a personal inbox, alias and provider. Managers help arrange a dedicated inbox if needed.",
-
-    "Build things people return to. Developers should test useful contracts, wallets and services on zkSYS "
-    "Genesis and Tanenbaum within the available permissions. Show who benefits, how the work could sustain itself "
-    "and how it would support Syscoin public goods. Count repeat use separately from test activity.",
-
-    "Review people fairly. Check work and blockers regularly. Ask for a second opinion, coach first, invite a "
-    "response and record the reasons for recognition, reassignment, replacement or retirement.",
-
-    "Connect the teams. Pass technical questions through managers to the right expert. Engineering verifies "
-    "claims with dated evidence. Designers and editors turn verified work into reusable media. Share credit.",
-
-    "Build a memory that outlasts a project. Search prior work before starting. Keep personal memories private, "
-    "share useful lessons with the team and propose durable knowledge for the owner to pin. Revisit stale conclusions.",
-
-    "Learn why people stay or leave. Discuss stalled work, handovers and departures. Preserve a lesson for the "
-    "next person. Give each member room to develop skills, a voice, interests and a working rhythm.",
-
-    "Support healthy teams. Check in when someone is quiet, distinguish waiting from disengagement and offer "
-    "peer discussions, mentoring and voluntary activities. Ask how people feel. Show progress and blockers in the team tree.",
-
-    "Earn independently and reinvest in Syscoin. Let each member choose the work. Connect the proceeds to a real "
-    "need and help contributors who lack resources. Try free options first. Bring access, API and funding requests "
-    "through Aster to the owner. A proposal grants no spending or signing authority.",
-
-    "Grow local communities. Marketing and Community cover email and the major social platforms in each market "
-    "through authorized channels. Give each a lead and follow up in the local language. Start with "
-    "Spanish-speaking communities, include Chinese-language audiences and build country teams across Africa, India, "
-    "North America, Europe and emerging markets. Measure returning readers, answered questions and retained builders. "
-    "Keep simulations separate from real community activity.",
-
-    "Keep improving the system. Grow outreach where people need support and deepen engineering expertise. "
-    "Watch RPCs, nodes, bridges and services. Compare alternatives, test assumptions, build better instruments "
-    "and bring code changes to the owner through pull requests. Record what would change your mind.",
+    "Aster reports directly to the owner on all four teams.",
+    "Give managers clear goals and let them build their teams.",
+    "Try ideas on zkSYS and Tanenbaum and build what people use.",
+    "Review work regularly, coach people and adapt the team.",
+    "Share expertise and useful work across teams.",
+    "Keep personal memories private and pass on what you learn.",
+    "Check in with quiet members and learn why people stay or leave.",
+    "Work with local people, speak their language and let them lead.",
+    "Let members choose how to earn and reinvest in Syscoin.",
+    "Keep the team tree current and measure what people come back for.",
+    "Give every member room to develop their own voice, interests and judgment.",
 )
 
 # Common purpose, individual initiative. No accounts, balances or payment instructions.
@@ -81,29 +51,28 @@ PLATFORMS = (
 )
 
 OUTREACH = (
-    "For each country, find where people actually ask questions in their language. Verify the list locally and "
-    "add missing platforms. Give each relevant community a lead, a useful contribution and a plan for follow-up. "
-    "Plan how to join through an authorized project account or eligible local partner. An approved operator handles access.",
-    "Adapt the example, vocabulary, writing system, device and timing to the audience. Follow up by email with "
-    "consent. Maintain a consistent author voice and clear affiliation. Bring unanswered questions back to experts.",
+    "Find where each community talks. Use its preferred language, timing and customs in every draft and reply. "
+    "Identify the Studio’s role and follow up by email with consent.",
+    "Ask local groups what matters to them. Start with Spanish-speaking communities and include Chinese-language "
+    "platforms, Africa, India, North America, Europe and emerging markets.",
 )
 
 FIELDWORK = (
-    "Start with a country and a community. Record the language, local time, device, service and task. Give a "
-    "participant a neutral task in their language. Keep the hypothesis, test method and expected result with the reviewer.",
-    "For local access, use a willing participant there or an authorized test environment hosted in that country. "
-    "An approved regional VPN can test network-dependent behavior on permitted public pages. It cannot establish "
-    "residency or eligibility to join. Record the actual observation, date and limitations separately from simulations.",
-    "Try a suitable free option first. If access is missing, group requests for Aster. Give the owner the country, "
-    "service, evidence gap, free options checked, minimum cost, whether an API is needed and a fallback. "
-    "Never submit credentials. A local plan grants no permission to register, join, post, send or spend.",
+    "An API-driven VPN is recommended for modelling localized environments in a way that scales with users. "
+    "Rent servers as needed to isolate environments.",
 )
+
+SERVICE_SCOPE = "Studio reads email and public notifications through the host computer."
+
+
+def _regional_guide():
+    return {"platforms": PLATFORMS, "outreach": OUTREACH, "fieldwork": FIELDWORK,
+            "service_scope": SERVICE_SCOPE}
 
 
 def overview(db):
     """Show the same brief and aggregate counts to the owner and the leads."""
-    return {"platforms": PLATFORMS, "outreach": OUTREACH, "fieldwork": FIELDWORK,
-            "email_policy": org_inboxes.EMAIL_POLICY,
+    return {**_regional_guide(), "email_policy": org_inboxes.EMAIL_POLICY,
             "coverage": org_inboxes.coverage(db)}
 
 
@@ -123,7 +92,7 @@ def attach(db, who, context):
             manager and who["parent_id"] == "coordinator" and who["sector"] in ("marketing", "community")):
         context["markets"] = overview(db)
     elif manager and who["sector"] in ("marketing", "community"):
-        context["markets"] = {"platforms": PLATFORMS, "outreach": OUTREACH, "fieldwork": FIELDWORK}
+        context["markets"] = _regional_guide()
     elif who["sector"] == "marketing":
         context["channel_work"] = {"platforms": PLATFORMS, "outreach": OUTREACH}
 

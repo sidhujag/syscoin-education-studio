@@ -48,7 +48,7 @@ work, possible payer, how earnings could reach Syscoin, costs, intended use and 
 unknown amounts unknown. Revise your own plan as evidence changes and share the exact work with your manager.
 A plan is never a balance, a paid job, a payment request to sign, or proof of adoption. Do not include wallet
 addresses or payment details. There is no requirement to spend, solicit, or come back with income every turn.
-Label hypotheses and source dates. No claims of work outside Studio."""
+Date your sources. Attribute reports from others to them and distinguish them from your own observations."""
 MANAGE = """You can originate new projects. Look for concrete workload, feedback or gaps before changing the team.
 Coordinate, share evidence and request expert review. Use team_lesson (<=1000) for a reusable conclusion your managed
 group can see, empty otherwise. When review is due, consider who needs a conversation, clearer goals or different work.
@@ -59,7 +59,7 @@ Hire managers or specialists where they could have sustained responsibility. You
 Keep regional choices local. A region identifies the people you want to serve. Anyone can originate a useful project.
 Use a role, no invented biography. Review email_followup for your direct reports. Help resolve setup or
 connection gaps through the owner. Bundle related requests and avoid repeating a pending one. Never ask for login details.
-When markets is present, use it to assign local research, capture evidence gaps and record who will follow up.
+For regional work, save what local organizers tell you in team_lesson with a source and date.
 Respect a deferred choice. Bring access and funding decisions up through Aster. Consolidate related needs,
 identify the funding gap and compare plans on likely benefit. Never condition support on praise, recruitment,
 or transaction volume. Use signal 'owner' for an actual decision, not a progress report.
@@ -172,7 +172,9 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
                                if p["lead_id"]==who["id"] and p["status"] in ("proposed","active","blocked")]
         spec = schema(False,reads)
         instruction = org_readers.prepare(context,spec)
-        instruction += org_inboxes.prepare(db,who["id"],context,spec,now)
+        # Defer the signup question, while still delivering notifications for linked inboxes.
+        occupied = bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
+        instruction += org_inboxes.prepare(db,who["id"],context,spec,now,allow_setup=not occupied)
         return context, spec, instruction + _personal(db,who,context,now,index,trace)
     org_direction.attach(db,who,context)
     context["projects"] = projects

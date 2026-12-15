@@ -60,11 +60,97 @@ class Direction(TestCase):
                 self.assertNotIn(key,ctx)
             self.assertNotIn("channel_work",self.prompt("auxpow",room=room))
 
+    def test_host_api_totals_cover_all_active_teams_but_do_not_establish_a_location(self):
+        f = self.f
+        self.link("engineering")
+        self.link("visual","x")
+        self.link("community-africa","x",issue="sensitive connection error")
+        self.link("community-india","reddit")
+        self.link("wallet-dev","reddit",issue="archived")
+        with org_store.database(f.path,write=True) as db:
+            org_store.retire(db,f.now,org_store.member(db,"wallet-dev"),"Fixture retirement.",False,owner=True)
+        f.restart()
+        state = self.view()
+        expected = dict(email=1,x=2,reddit=1,attention=1)
+        self.assertEqual(state["markets"]["coverage"]["services"],expected)
+        self.assertEqual(state["markets"]["coverage"]["marketing"],dict(total=10,email=0,x=1,reddit=0,attention=0))
+        for room in (True,False):
+            for key in ("coordinator","community","marketing","community-africa","design"):
+                guide = self.prompt(key,room=room)["markets"]
+                self.assertIn("host computer",guide["service_scope"])
+                self.assertEqual(guide["fieldwork"],(
+                    "An API-driven VPN is recommended for modelling localized environments in a way that scales "
+                    "with users. Rent servers as needed to isolate environments.",
+                ))
+                self.assertNotIn("VPN",guide["service_scope"])
+                if key in ("coordinator","community","marketing"):
+                    self.assertEqual(guide["coverage"]["services"],expected)
+                else:
+                    self.assertNotIn("coverage",guide)
+                for secret in ("example.invalid","sensitive connection error","private-credential","private-id-"):
+                    self.assertNotIn(secret,str(guide))
+        self.assertFalse(org_readers._neutral(org_direction.SERVICE_SCOPE))
+        self.assertFalse(state["config"]["enabled"])
+        f.request.assert_not_called()
+
+    def test_a_change_outside_marketing_invalidates_an_outdated_standup_summary(self):
+        from studio.org_runtime import Interrupted
+        answer = self.prompt("coordinator",room=True)
+        self.link("community-europe","x")
+        with org_store.database(self.f.path) as db:
+            with self.assertRaises(Interrupted):
+                org_room.assert_current(db,answer,self.f.now)
+        self.f.request.assert_not_called()
+
+    def test_team_preference_survives_noise_and_handoff_without_reaching_a_blind_reader(self):
+        f = self.f
+        text = "The organizers requested Portuguese captions for Thursday sessions."
+        def recalled(actor,room):
+            return [n for n in self.prompt(actor,room=room)["memory"] if text in n["body"]]
+        with org_store.database(f.path,write=True) as db:
+            manager = org_store.member(db,"community-africa")
+            org_store.remember(db,f.now,"owner","team",manager,"core","Group preference",text,"Organizer minutes")
+            for i in range(10):
+                org_store.remember(db,f.now+i+1,"owner","team",manager,"note","Design "+str(i),"Border width.","Design guide")
+                org_store.remember(db,f.now+i+1,"owner","shared",manager,"core","General "+str(i),"Heading size.","Editorial guide")
+        f.restart()
+        for room in (True,False):
+            pin, = recalled("community-africa",room)
+            self.assertEqual((pin["source"],pin["scope"],pin["detail"]),("Organizer minutes","group","full"))
+            for key in ("africa-workshops","community-spanish","coordinator","community","marketing"):
+                self.assertFalse(recalled(key,room))
+        with org_store.database(f.path,write=True) as db:
+            replacement = org_store.retire(db,f.now+20,org_store.member(db,"community-africa"),
+                                           "Change of manager",True,owner=True)
+        f.restart()
+        pin, = recalled(replacement,False)
+        self.assertEqual(pin["source"],"Organizer minutes")
+        self.assertFalse(recalled("africa-workshops",False))
+        organization.act(f.swarm,dict(action="withdraw",note_id=pin["id"],version=self.view()["config"]["version"],
+                                      request_id="retire-pin"),now=f.now+21)
+        for room in (True,False):
+            self.assertFalse(recalled(replacement,room))
+        f.request.assert_not_called()
+
+    def test_marketing_uses_its_own_team_pin_even_with_newer_parent_notes(self):
+        f = self.f
+        with org_store.database(f.path,write=True) as db:
+            design = org_store.member(db,"design")
+            manager = org_store.member(db,"marketing")
+            key = org_store.remember(db,f.now,"owner","team",design,"core","Group convention",
+                                     "本地小组希望提供字幕。","Workshop feedback")
+            for i in range(8):
+                org_store.remember(db,f.now+i+1,"owner","team",manager,"core","Topic "+str(i),"Layout.","Review")
+        for room in (True,False):
+            self.assertEqual([n["id"] for n in self.prompt("visual",room=room)["memory"]].count(key),1)
+            self.assertNotIn(key,[n["id"] for n in self.prompt("media",room=room)["memory"]])
+        f.request.assert_not_called()
+
     def test_blind_reader_receives_neutral_local_task_and_no_review_instructions(self):
         r = self.f
         task = "用手机查找如何试用 zkSYS。哪一步最难理解？"
         r.ask("africa-workshops",task)
-        r.ask("africa-workshops",org_direction.FIELDWORK[1])
+        r.ask("africa-workshops",org_direction.FIELDWORK[0])
         turn = self.prompt("africa-workshops")
         self.assertTrue(turn["simulation"])
         self.assertIn(task,str(turn))
@@ -72,6 +158,45 @@ class Direction(TestCase):
         for ctx in (turn,self.prompt("africa-workshops",room=True)):
             for blocked in ("charter","direction","markets","email_followup","channel_work","VPN","expected result"):
                 self.assertNotIn(blocked,json.dumps(ctx))
+
+    def test_reader_question_keeps_setup_pending_for_a_separate_visit(self):
+        f,actor = self.f,"africa-workshops"
+        question = "¿Qué te llamó la atención en esta página?"
+        org_inboxes.onboard(f.path,f.now)
+        f.ask(actor,question)
+        with org_store.database(f.path,write=True) as db:
+            ctx,spec,prompt = org_brain.prepare(db,org_store.member(db,actor),[],f.now)
+            self.assertIn(question,str(ctx["messages"]))
+            self.assertNotIn("email_setup",ctx)
+            self.assertNotIn("email_plan",spec["properties"])
+            self.assertNotIn("email_plan",spec["required"])
+            for subject in ("mailbox","earnings","money","syscoin","promotion","expected result"):
+                self.assertNotIn(subject,prompt.lower())
+            org_inboxes.acknowledge(db,actor,f.now,ctx,{})
+            db.execute("UPDATE org_events SET unread=0 WHERE peer_id=?",(actor,))
+        f.restart()
+        self.assertIsNone(f.one("SELECT decided_at FROM org_enrollment WHERE member_id=?",actor)[0])
+        self.assertIn("email_setup",self.prompt(actor))
+        f.request.assert_not_called()
+
+    def test_reader_can_receive_an_invitation_while_setup_is_deferred(self):
+        f,actor = self.f,"africa-workshops"
+        self.link(actor)
+        f.update("UPDATE org_accounts SET handle='studio-reader@example.invalid' WHERE member_id=?",actor)
+        org_inboxes.onboard(f.path,f.now)
+        f.update("""INSERT INTO org_notifications
+            (member_id,channel,source,at,received_at,sender,title,body,url,redacted,calendar)
+            VALUES(?,'email','fixture',?,?,'','private title','private message','',0,1)""",actor,f.now,f.now)
+        f.ask(actor,"Which step was confusing?")
+        ctx = self.prompt(actor)
+        self.assertNotIn("email_setup",ctx)
+        self.assertNotIn("private message",str(ctx))
+        self.assertEqual(ctx["inbox"]["notifications"][0]["kind"],"calendar invitation")
+        with org_store.database(f.path,write=True) as db:
+            org_inboxes.acknowledge(db,actor,f.now,ctx,{})
+        self.assertEqual(f.one("SELECT seen_at FROM org_notifications WHERE member_id=?",actor)[0],f.now)
+        self.assertIsNone(f.one("SELECT decided_at FROM org_enrollment WHERE member_id=?",actor)[0])
+        f.request.assert_not_called()
 
     def test_save_preserves_custom_priority_and_leaves_stopped_on_restart(self):
         state = self.view()

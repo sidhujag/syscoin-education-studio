@@ -39,8 +39,9 @@ async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable
     purpose:"Build public goods.",charter:Array.from({length:11},(_,i)=>"Point "+(i+1)+". A real outcome."),
     config:{...data.config,staffing:true,testnet:false,budget:6,goal:"Help newcomers test a wallet."},
     markets:{platforms:[["Local communities","微信 WeChat · Bilibili"]],email_policy:"Choose an individual inbox.",
-      outreach:["Check local use."],fieldwork:["Record evidence."],
+      outreach:["Check local use."],fieldwork:["Regional simulation."],service_scope:"Studio host connection.",
       coverage:{email:{total:42,linked:5,personal:0,choosing:40,needs_manager:1,proposed:1,attention:0,unassigned:0},
+                services:{email:5,x:2,reddit:1,attention:1},
                 marketing:{total:10,email:1,x:0,reddit:0,attention:0}}}
   });
   const board={at:now,heads:{engineering:"engineering",marketing:"marketing"},counts:empty?{}:{owner:1},
@@ -259,6 +260,46 @@ for (const width of [320,390,1280]) test("Direction is private and saves without
   for (const id of ["purpose","charter","earning","uses","review-funding","mail-count","mail-existing","mail-policy","channel-totals","platforms","fieldwork"])
     assert.equal(await p.locator("#"+id).textContent(),"");
   assert.equal(await p.locator("#goal").inputValue(),"");
+});
+
+test("the charter link opens ten rules and a separate bonus without starting",async t=>{
+  const {p,writes}=await pageFor(t,{width:390,query:"&direction=charter",direction:true});
+  await p.locator("#principles[open]").waitFor();
+  assert.equal(await p.locator("#point-count").innerText(),"10 rules + bonus");
+  assert.equal(await p.locator("#charter li:not(.bonus)").count(),10);
+  assert.match(await p.locator("#charter li.bonus").innerText(),/^Bonus/);
+  assert.equal(await p.locator("#principles summary").evaluate(el=>el===document.activeElement),true);
+  assert.equal(await p.locator("#go").isVisible(),false);
+  assert.equal(await p.locator("#settings").evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  await p.locator("#close").click();
+  assert.deepEqual(writes,[]);
+});
+
+for (const width of [320,390,1280]) test("regional API access opens privately and polls without posting at "+width+"px",async t=>{
+  const {p,writes,data}=await pageFor(t,{width,height:width===320?520:844,query:"&direction=regions",direction:true});
+  const dialog=p.locator("#settings");
+  await p.locator("#markets[open]").waitFor();
+  assert.equal(new URL(p.url()).searchParams.has("direction"),false);
+  assert.equal(await p.locator("#go").isVisible(),false);
+  assert.equal(await p.locator("#markets summary").evaluate(el=>el===document.activeElement),true);
+  const title=await p.locator("#markets summary").boundingBox();
+  const header=await p.locator("#settings .section-heading").boundingBox();
+  assert.ok(title.y>=header.y+header.height-1);
+  assert.match(await p.locator("#service-scope").innerText(),/Studio host/);
+  assert.deepEqual(await p.locator("#fieldwork p").allTextContents(),data.markets.fieldwork);
+  assert.deepEqual(await p.locator("#service-totals dd").allTextContents(),["5","2","1"]);
+  assert.match(await p.locator("#service-state").innerText(),/1 link needs attention.+checks are off/);
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  data.markets.coverage.services={email:5,x:1,reddit:0,attention:0};
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await p.locator("#service-state").filter({hasNotText:"attention"}).waitFor();
+  assert.deepEqual(await p.locator("#service-totals dd").allTextContents(),["5","1","0"]);
+  await p.locator("#close").click();
+  assert.deepEqual(writes,[]);
+  await p.locator("#lock-owner").click();
+  await p.locator("#inside").waitFor({state:"hidden"});
+  for(const id of ["service-totals","service-state","service-scope","fieldwork"])
+    assert.equal(await p.locator("#"+id).textContent(),"");
 });
 
 test("Start requires an explicit confirmation and respects the original budget",async t=>{

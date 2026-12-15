@@ -126,10 +126,13 @@ dialog::backdrop { background:#030908c9; backdrop-filter:blur(5px); }
 #charter li { padding:9px 0 9px 4px; color:#ccd9d2; }
 #charter strong { color:var(--ink); }
 #charter li::marker { color:var(--mint); font-variant-numeric:tabular-nums; }
-#channel-totals { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:8px 0; }
-#channel-totals div { padding-block:8px; border-block:1px solid var(--line); }
-#channel-totals dt { font-size:13px; color:var(--muted); }
-#channel-totals dd { font-weight:600; font-variant-numeric:tabular-nums; }
+#charter li.bonus { list-style:none; margin:6px 0 0 -26px; padding:12px 0 0; border-top:1px solid var(--line); }
+#charter li.bonus strong { color:var(--mint); margin-right:.25em; }
+.connection-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:8px 0; }
+.connection-counts div { padding-block:8px; border-block:1px solid var(--line); }
+.connection-counts dt { font-size:13px; color:var(--muted); }
+.connection-counts dd { font-weight:600; font-variant-numeric:tabular-nums; }
+#plan #markets summary span { color:var(--amber); }
 #platforms dt,#uses dt { font-weight:600; margin-top:12px; }
 #platforms dd,#uses dd { color:#ccd9d2; }
 @media (max-width:500px) {

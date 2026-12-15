@@ -6,6 +6,7 @@
   const scopes = {all: "All notes", personal: "Personal", team: "Manager’s team", sector: "Sector", shared: "Everyone"};
   const kinds = {note: "Note", lesson: "Lesson", core: "Pinned preference"};
   const manages = member => member?.rank === "manager" || member?.rank === "coordinator";
+  const takesTeamNotes = member => member.sector !== "community" || member.rank !== "staff";
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -73,8 +74,8 @@
       return manages(lead) && lead.sector === member.sector ? lead.id : "";
     }
     function readers(scope, key) {
-      if (scope === "shared") return [...members.values()];
-      if (scope === "sector") return bySector.get(key) || [];
+      if (scope === "shared") return [...members.values()].filter(takesTeamNotes);
+      if (scope === "sector") return (bySector.get(key) || []).filter(takesTeamNotes);
       const member = members.get(key);
       if (!member) return [];
       if (scope === "personal") return [member];
@@ -88,7 +89,7 @@
           result.push(child);
         }
       }
-      return result;
+      return result.filter(takesTeamNotes);
     }
     function describe(scope, key) {
       const member = members.get(key);
@@ -110,9 +111,9 @@
         if (closed || !details.isConnected || !details.open || details.childElementCount > 1) return;
         const names = element("div", "sm-readers");
         const rule = {
-          shared: "All active members can use this note.",
-          sector: "Every active member in this sector can use this note.",
-          team: "The manager and everyone reporting to them in the same sector can use this note.",
+          shared: "Active members can use this note. Simulated readers stay separate.",
+          sector: "Active members in this sector can use this note. Simulated readers stay separate.",
+          team: "The manager and their reports in the same sector can use this note. Simulated readers stay separate.",
           personal: "Only this member can use the note in their work.",
         }[scope];
         details.append(element("p", "sm-muted", people.length ? rule : "No active member has access."), names);
@@ -229,12 +230,17 @@
       destination.replaceChildren(element("strong", null, "Who can use this note"));
       if (valid) destination.append(audience(scope, key));
       else destination.append(element("p", "sm-warning", "Choose an active destination before saving."));
+      if (valid && scope === "team" && type.value === "core" && ["community", "marketing"].includes(members.get(key)?.sector)) {
+        destination.append(element("p", "sm-muted",
+          "Studio keeps the latest pin from the closest team in work and Standup. Include the group’s preferences, source and date."));
+      }
       if (audienceChanged && valid) {
         destination.append(element("p", "sm-warning", "The team changed while you were writing. Check who can use this note."),
           button("Confirm updated audience", "sm-secondary", () => { audienceChanged = false; showAudience(); }));
       }
       save.disabled = !valid || audienceChanged;
     }
+    type.onchange = showAudience;
     function edit(open) {
       if (pending || closed) return;
       if (open && !dirty()) {

@@ -298,6 +298,7 @@ test("overview, current work, monitoring and source receipts on desktop and mobi
     assert.equal(await page.locator("#run-list .work").count(), 2);
     await page.locator('#run-list [data-run="' + id + '"]').click();
     assert.equal(await page.locator("#run-links .outreach-link").getAttribute("href"), "/outreach/?run=" + id);
+    assert.equal(await page.locator("#run-links .aster-link").getAttribute("href"), "/organization/?view=studio&source=" + id);
     assert.match(await page.locator("#answer").innerText(), /digest/);
     await fits(page);
     await app.shot("answer-" + width);
@@ -322,6 +323,28 @@ test("overview, current work, monitoring and source receipts on desktop and mobi
     assert.equal(await page.locator("#topic").inputValue(), "My unsent question");
     assert.equal(app.posts.length, 0);
   }
+});
+
+test("both investigation actions stay reachable above the evidence on a short phone", async t => {
+  const app = await fixture(t, {width:320, run:id});
+  const {page} = app;
+  await page.setViewportSize({width:320, height:360});
+  await page.getByText("How the swarm reached this conclusion").tap();
+  await page.getByRole("button", {name:"Show evidence 1"}).tap();
+  await app.refresh();
+  await fits(page);
+  const evidence = await page.locator(".receipts summary").first().boundingBox();
+  for (const selector of [".aster-link", ".outreach-link"]) {
+    const action = page.locator("#run-links " + selector);
+    const box = await action.boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= 320);
+    assert.ok(box.y >= 0 && box.y + box.height <= evidence.y && evidence.y + evidence.height <= 360);
+    assert.ok(await action.evaluate(el => {
+      const {x, y, width, height} = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }), selector + " is tappable without scrolling");
+  }
+  assert.equal(app.posts.length, 0);
 });
 
 test("ambiguous send retries the same investigation, steering survives polls and stopping requires confirmation", async t => {
@@ -436,6 +459,31 @@ test("offline state is explicit, automatic recovery preserves text and live mode
   const { request_id, ...payload } = app.posts[0].body;
   assert.match(request_id, /^[a-f0-9]{32}$/);
   assert.deepEqual(payload, { topic: "Explain the two networks.", count: 6, mode: "demo" });
+});
+
+test("v32 controls cite the deployment, unpaused is neutral and the older answer stays historical", async t => {
+  const data = state(), run = data.runs[0];
+  const pin = "https://github.com/syscoin/zksys-bridge/blob/sample/scripts/deployments/tanenbaum-testnet/README.md#L74-L91";
+  data.operations.summary = "v32 USDC and tSYS flags unpaused both ways";
+  data.operations.checks.push({ id: "bridge_routes", label: "Sepolia to Tanenbaum v32 pause flags",
+    status: "healthy", detail: "USDC unpaused · tSYS unpaused · latest block 100 · finalized reading agrees at block 98",
+    source: "sample.example", source_pin: pin, deployment: "v32", chain_id: 5700, pause_controls: {} });
+  run.archive_notice = "This investigation used older bridge controls. Check the v32 flags for current status.";
+  run.result.answer = "An older answer said USDC was paused.";
+  const app = await fixture(t, { width: 320, run: id, data });
+  const { page } = app;
+  assert.match(await page.locator("#answer").innerText(), /Historical answer[\s\S]+older bridge controls/);
+  assert.doesNotMatch(await page.locator("#answer").innerText(), /USDC was paused/);
+  assert.doesNotMatch(await page.locator("#run-list").innerText(), /USDC was paused/);
+  assert.equal(await page.locator("#copy-sources, #run-links .outreach-link").count(), 0);
+  await page.getByText("Original explanation").click();
+  assert.match(await page.locator("#answer").innerText(), /USDC was paused/);
+  assert.equal(await page.locator("#network-summary .caution").count(), 0);
+  const deployment = page.locator("#network-details a");
+  assert.equal(await deployment.getAttribute("href"), pin);
+  assert.match(await deployment.textContent(), /v32 controls on chain 5700/);
+  assert.match(await page.locator("#network-details").textContent(), /cannot confirm transfer delivery/);
+  await fits(page);
 });
 
 test("network warnings come first and stale sources remain clearly marked", async t => {

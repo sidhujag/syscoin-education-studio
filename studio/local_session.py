@@ -121,7 +121,7 @@ class BrowserSessions:
     def _pairing_code(self):
         raw = secrets.token_hex(4).upper()
         # Leave different code ranges for the two approval commands.
-        prefix = (int(raw[0], 16) & 7) | (8 if self.scope is OWNER_SCOPE else 0)
+        prefix = (int(raw[0], 16) & 7) | (8 if self.scope.path == OWNER_PATH else 0)
         return f"{prefix:X}" + raw[1:]
 
     def pairing(self, token, origin):
@@ -258,12 +258,14 @@ def main():
     parser.add_argument("code", help="Non-secret pairing code shown in the locked browser.")
     parser.add_argument("--owner", action="store_true", help="Approve pairing for Owner Inbox and private review.")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--data", type=Path, default=credentials.default_data())
+    parser.add_argument("--data", type=Path)
     args = parser.parse_args()
     code = args.code.strip().upper()
     if not _CODE.fullmatch(code) or not 1 <= args.port <= 65535:
         parser.error("Use the current eight-character browser pairing code and a valid local port.")
     scope = OWNER_SCOPE if args.owner else MANAGER_SCOPE
+    if args.data is None:
+        args.data = credentials.default_data()
     credential = "owner.token" if args.owner else "manager-client.token"
     if not (args.data / credential).is_file():
         parser.exit(1, f"The local {scope.label} credential is unavailable. Start the Studio and check its data directory.\n")

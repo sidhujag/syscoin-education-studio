@@ -4,11 +4,7 @@ from contextlib import closing
 from copy import deepcopy
 import hashlib
 import json
-import os
-from pathlib import Path
 import re
-import sqlite3
-import stat
 import time
 from urllib.parse import quote
 
@@ -202,19 +198,8 @@ def _configure_learning(swarm, db, args, now):
 
 
 def _inbox_counts(path):
-    private = triage._file(Path(path))
-    try:
-        info = private.lstat()
-    except FileNotFoundError:
-        return {"open": 0, "unread": 0}
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("The owner inbox database must be a local owner-only file.")
-    with closing(sqlite3.connect(private.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_attention'").fetchone():
-            return {"open": 0, "unread": 0}
-        opened, unread = db.execute("""SELECT COUNT(CASE WHEN status IN ('open','acknowledged') THEN 1 END),
-                                       COALESCE(SUM(unread),0) FROM owner_attention""").fetchone()
-        return {"open": opened, "unread": unread}
+    counts = attention.inbox_overview(path)
+    return {"open": counts["open"], "unread": counts["unread"]}
 
 
 def _owner_status(swarm, db, args, now):

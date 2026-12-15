@@ -94,6 +94,30 @@ class ManagerInvestigationTests(unittest.TestCase):
         triage.flag(self.path,"Hold source","Do not share the previous version.",first)
         self.assertNotIn(link["set_id"],json.dumps(self.ask(text,"draft")))
 
+    def test_legacy_bridge_answer_remains_historical_on_followup_without_model_or_outreach_reuse(self):
+        ident = self.launch()["run_id"]
+        old = {**ANSWER, "answer": "At the old deployment USDC was paused.", "limit": "Outdated limit",
+               "sources": [{"id": "observation-bridge-reverse", "title": "Tanenbaum to Sepolia pause flags"}]}
+        self.settle(ident, "answered", old)
+        for i, text in enumerate(("What did you find?", "Explain that more simply.", "Show me the evidence",
+                                  f"Show me {ident}")):
+            reply = self.ask(text, f"archived-{i}")["reply"]
+            self.assertIn("older bridge controls", reply["text"])
+            self.assertNotIn(old["answer"], reply["text"])
+        with self.swarm._connection(write=True) as db:
+            db.execute("UPDATE manager_turns SET reply=? WHERE request_id=?",
+                       (old["answer"], "investigation-chat-archived-3"))
+            run = db.execute("SELECT * FROM runs WHERE id=?", (ident,)).fetchone()
+            self.assertEqual(manager.investigation.prior_work(db, self.path, run), [])
+        self.assertNotIn(old["answer"], json.dumps(manager._owner_history(self.path)))
+        saved = next(r for r in self.swarm.snapshot()["runs"] if r["id"] == ident)
+        self.assertEqual(saved["result"], old)
+        self.assertIn("older bridge controls", saved["archive_notice"])
+        self.assertFalse(outreach.eligible(self.path, ident))
+        with self.assertRaisesRegex(ValueError, "older bridge controls"):
+            outreach.submit(self.swarm, {"run_id": ident, "channels": ["x"]})
+        self.assertFalse(self.draft_sets())
+
     def test_no_implicit_draft_for_stale_competing_unconfirmed_or_held_results(self):
         first,other = self.answered(),self.answered()
         def request(key):

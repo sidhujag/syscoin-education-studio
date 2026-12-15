@@ -95,7 +95,7 @@ def _observation(db, source, quote, text):
     # The public citation stores a UTC minute. Match the exact sample by its
     # quoted text, then use the original second-resolution time for expiry.
     samples = db.execute("""SELECT at,observed_at,status,detail FROM operations_samples
-                            WHERE check_id=? AND at>=? ORDER BY at""", (key, start)).fetchall()
+                            WHERE check_id=? AND at>=? ORDER BY at""", (operations.sample_id(key), start)).fetchall()
     if not samples:
         raise EvidenceError(READING_ERROR)
     first = samples[0]
@@ -112,6 +112,7 @@ def _observation(db, source, quote, text):
             detail = re.sub(r" · \d+ ms from this host", "", detail)
         if key in operations.BRIDGE_CHECKS and not BLOCK.search(text):
             detail = re.sub(r" · latest block [\d,]+", "", detail)
+            detail = re.sub(r" at block [\d,]+", "", detail)
         return row["status"], detail
     if any(item["observed_at"] != item["at"] or item["observed_at"] > now or meaning(item) != meaning(first)
            for item in samples[1:]):
@@ -120,6 +121,8 @@ def _observation(db, source, quote, text):
 
 def check(packet, piece, db=None):
     """Each headline, body and slide must be supported by its own citations."""
+    if operations.has_archived_bridge(packet["sources"]):
+        raise EvidenceError(operations.ARCHIVED_BRIDGE)
     sources = {s["id"]: s for s in packet["sources"]}
     evidence = {e["id"]: e for e in packet["evidence"]}
     for unit in [piece, *piece["slides"]]:

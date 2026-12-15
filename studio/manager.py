@@ -379,6 +379,8 @@ def _investigation_result(db, run, hidden):
         values = result.get(key)
         return [v for v in values if isinstance(v,dict)] if isinstance(values,list) else []
 
+    if operations.has_archived_bridge(items("sources")):
+        return {"archived": True}
     finding = {key:plain(result.get(key), 650) for key in ("limit","next_check")}
     # An open question may pass both checks. A rejected draft must never
     # become the manager's answer or be quoted as an explanation.
@@ -398,6 +400,8 @@ def _investigation_result(db, run, hidden):
 
 
 def _finding_text(status, finding, intent):
+    if finding.get("archived"):
+        return operations.ARCHIVED_BRIDGE
     unresolved = status=="unresolved"
     prefix = "Still unresolved. " if unresolved else ""
     if finding.get("reviewed") is False:
@@ -608,36 +612,32 @@ def _integrations(path):
             "postmill_configured":postmill.configured()}
 
 
-def _inbox_snapshot(path, *, items=False, item_id=None):
+def _inbox_snapshot(path, *, items=False, item_id=None, view="all"):
     empty = {"open":0,"unread":0,"items":[]}
-    if not triage._file(path).exists():
-        return empty
-    with triage._connection(path) as db:
-        if not _table(db,"owner_attention"):
+    with attention._private_reader(path) as db:
+        if db is None or not _table(db,"owner_attention"):
             return empty
-        counts = db.execute("SELECT COUNT(CASE WHEN status IN ('open','acknowledged') THEN 1 END),COALESCE(SUM(unread),0) FROM owner_attention").fetchone()
-        result = {"open":counts[0],"unread":counts[1],"items":[]}
+        result = {**attention.inbox_counts(db), "items":[]}
         if items or item_id is not None:
-            result["items"] = [dict(row) for row in db.execute(
-                """SELECT id,status,unread,CASE WHEN category='security' OR hint='security' OR triage_id IS NOT NULL
-                   THEN 'Private security review' ELSE title END AS title,
-                   CASE WHEN category='security' OR hint='security' OR triage_id IS NOT NULL THEN '' ELSE reason END AS reason
-                   FROM owner_attention WHERE (? IS NULL OR id=?)
-                   ORDER BY unread DESC,updated_at DESC,id DESC LIMIT 6""", (item_id,item_id))]
+            result["items"] = attention.manager_items(db, item_id, view)
         return result
 
 
 def _inbox_reply(path, text):
     selected = re.search(r"(?:\b(?:item|entry)\s*#?\s*|#)(\d{1,10})\b",text,re.I)
     ident = int(selected.group(1)) if selected else None
-    view = _inbox_snapshot(path,items=True,item_id=ident)
-    answer = f"The owner inbox has {view['open']} open items and {view['unread']} unread."
+    words = set(TERMS.findall(text.casefold()))
+    scope = next((v for v in ("unread","resolved","priority","open") if v in words), "all")
+    view = _inbox_snapshot(path,items=True,item_id=ident,view=scope)
+    answer = f"The owner inbox has {view['open']} open item{'s' if view['open'] != 1 else ''} and {view['unread']} unread."
     if ident and not view["items"]:
         answer += f" Item #{ident} was not found."
     for item in view["items"]:
         title = _safe(item["title"],150)
         answer += f"\n#{item['id']} {title} ({item['status']}{', unread' if item['unread'] else ''})."
-        if ident and item["reason"]:
+        if item.get("network_notice"):
+            answer += " " + item["network_notice"]
+        elif ident and item["reason"]:
             answer += " " + _safe(item["reason"],350)
     return {"text":answer,"links":[{"kind":"inbox","id":str(ident or ''),"label":"Open owner inbox"}]}
 
@@ -1172,10 +1172,22 @@ def _owner_history(path):
                 continue
             (owner,answer),_ = _turn_messages(db,row,hidden)
             if owner["text"]=="[Withheld campaign request]" or any(
-                    link["kind"] in ("inbox","private-review","pulse","profiles","audience","columns","contributors")
+                    link["kind"] in ("inbox","private-review","pulse","profiles","audience","columns","contributors",
+                                     "organization")
                     for link in answer["links"]):
                 continue
             history.append((owner,answer))
+        # Keep the transcript intact, but don't supply a previous deployment's
+        # conclusion to the manager as context for a new answer.
+        linked = {link["id"] for _, answer in history for link in answer["links"] if link["kind"] == "run"}
+        if linked:
+            archived = {row["id"] for row in db.execute("""SELECT id,json_extract(result,'$.sources') AS sources
+                FROM runs WHERE presentation_format=? AND id IN (SELECT value FROM json_each(?))""",
+                (INVESTIGATION, json.dumps(list(linked))))
+                if row["sources"] and operations.has_archived_bridge(json.loads(row["sources"]))}
+            if archived:
+                history = [(owner, answer) for owner, answer in history
+                           if not any(link["kind"] == "run" and link["id"] in archived for link in answer["links"])]
     return history
 
 
@@ -1236,6 +1248,10 @@ def _recent_exchanges(details):
         if reply["role"]=="manager" and reply["status"]=="done":
             owner = owners.get(reply["request_id"])
             if owner:
+                if any(link["kind"]=="organization" for link in reply.get("links",[])):
+                    # Keep the handoff as a boundary for follow-ups without
+                    # reusing its instruction as a creative or research brief.
+                    owner = {**owner,"text":""}
                 yield owner, reply
 
 
@@ -2835,6 +2851,216 @@ def _change_request(swarm, text, details, investigate):
         return {"text":reply,"links":[{"kind":"pulse","id":"","label":"View studio activity","scope":"research"}]}
 
 
+def _aster_reply(text, path, request_id, addressed):
+    """Offer a private handoff. Names here are navigation aliases, never evidence of the current roster."""
+    aster = r"aster(?: venn)?\b"
+    leads = r"(?:mika(?: soren)?|romi(?: tejada)?)\b"
+    person = rf"(?:{aster}|{leads})"
+    department = r"(?:the )?(?:engineering(?: (?:and|&) marketing)?|marketing(?: (?:and|&) engineering)?)(?: team)?\b"
+    team = rf"(?:{person}|{department})"
+    # Interpret the requested object, not a mention inside an article, draft or topic.
+    # Both "write Aster a brief" and "write a private brief for Aster" name the desk.
+    make = r"(?:create|draft|write(?: up)?|make|add|prepare|start|open a new|put together|set up|save|queue)"
+    read = r"(?:review|check|show|list|view|read|open|see|find|look at|inspect|summari[sz]e|where is|what is|what's)"
+    brief = re.match(rf"({make}|{read})(?: me)? (?:(?:the )?status of )?"
+                     rf"((?:[\w'&-]+ ){{0,10}}?)(?:brief(?:ing)?s?|projects?)\b"
+                     rf"(?: (?:for|to|from|by|with|in|to send to) ({team}))?",text)
+    if brief and (not (addressed or brief[3] or re.search(rf"\b{person}",brief[2]))
+                  or re.search(r"\b(?:about|on|covering|mentioning|regarding|called|named|articles?|posts?|"
+                               r"lessons?|videos?|episodes?|presentations?|desks?|campaigns?|previews?)\b",brief[2])):
+        brief = None
+    if brief and re.fullmatch(read,brief[1]):
+        return {"text":"In Aster’s overview, choose Open for active briefs or History for closed ones. "
+                       "Expand a brief to see its owner, progress and work for review. I haven’t changed anything.",
+                "links":[{"kind":"organization","id":"studio","label":"Review Aster’s briefs"}]}
+    transfer = r"(?:give|send|pass|share|forward|hand(?: off)?|route|bring|take|assign|attach)"
+    contact = (brief or re.match(r"(?:brief|ask|tell|have|message|contact|ping|instruct|assign|give|send|"
+                                r"speak to|talk to) " + person, text)
+               or re.match(r"brief " + department + r"(?:$| (?:on|about|using|with|regarding)\b)",text)
+               or re.match(r"(?:ask|tell|have|give|send|instruct|assign) " + department +
+                           r" (?:to|coordinate|review|check|prepare|draft|write|(?:an?|the) (?:private )?brief)\b",text)
+               or re.match(transfer + r" (?!me\b).+? (?:to|with|for) " + person, text)
+               or addressed and re.match(rf"(?:{make}|brief|coordinate|ask|tell|have|share|send|assign|investigate|research)\b",text))
+    # Public operations and PR questions still use their dedicated local answers.
+    if addressed and not contact and (change_review.mentions(text) or operations._topics(text)):
+        return None
+    overview = (re.fullmatch(r"(?:open |show (?:me )?|see |view |go to |take me to )?" + person +
+                  r"(?:'s)?(?: (?:studio |team )?(?:studio|desk|overview|coordination|dashboard|work|priorities|brief|status|projects))?", text)
+                or re.fullmatch(r"(?:what(?:'s| is| are) |what (?:has|have) )" + team +
+                  r" (?:working on|doing|up to|planning|reviewing|blocked on|done)(?: (?:right )?now| today| lately)?", text)
+                or re.fullmatch(r"(?:what needs (?:my |our |your |owner )?attention|what(?:'s| is) (?:happening|going on|blocked)|"
+                  r"what needs (?:my |our )?(?:review|approval)) (?:across|in) (?:the |our |my )?studio(?: today)?", text)
+                or addressed and re.match(r"(?:what|where|which|who|how|show|open|go to|take me to|review|prioriti[sz]e|check|"
+                  r"overview|dashboard|status|work|priorities|projects)\b", text))
+    if not (contact or overview):
+        return None
+    link = {"kind":"organization","id":"studio","label":"Open Aster’s overview"}
+    if contact:
+        link["label"] = "Brief Aster"
+        explicit = RECORD_ID.search(text)
+        research = re.search(r"\b(?:research|investigation|findings?|results?|evidence|answer|this|that|it)\b", text)
+        # Never substitute the last answer for a malformed ID or an unrelated brief.
+        prior = r"(?:this|that|it|(?:this|that|the (?:checked|reviewed)) (?:research|investigation|result|answer))"
+        reference = (re.fullmatch(rf"{transfer} {prior} (?:to|with|for) {person}", text)
+                     or re.fullmatch(rf"(?:brief {person} (?:on|using|with)|{transfer} {person}) {prior}", text))
+        if path and (explicit or reference):
+            from . import outreach
+            with closing(connect(path)) as db:
+                ident = explicit[0] if explicit else _confirmed_run(db,request_id)
+                if ident and db.execute("""SELECT 1 FROM runs WHERE id=? AND mode='openai'
+                                         AND status='answered' AND presentation_format=?""",
+                                        (ident,INVESTIGATION)).fetchone() and outreach.eligible(path,ident):
+                    link["run_id"] = ident
+        if "run_id" in link:
+            intro = "Review the selected investigation in Aster’s private view."
+        elif explicit:
+            intro = "I couldn’t verify that investigation. Choose a checked result in Aster’s private view."
+        elif research:
+            intro = "Choose a checked investigation in Aster’s private view."
+        else:
+            intro = "In Aster’s private overview, choose Brief Aster."
+        message = (intro + " Enter the outcome and choose Engineering, Marketing or both. "
+                   "Aster reviews the work before you do. I haven’t saved, sent or started anything.")
+    else:
+        message = ("Open Aster’s private overview to see what needs your attention. "
+                   "Follow Engineering or Marketing to see the current lead’s work.")
+    return {"text":message,"links":[link]}
+
+
+def _operator_reply(text):
+    """Direct private coverage questions to the owner view without reading any report."""
+    if (change_review.mentions(text) or RECORD_ID.search(text)
+            or re.search(r"\b(?:inbox|desks?|notes?|notebook|draft|preview|article|post|video)\b",text)):
+        return None
+    words = re.sub(r"[\s_.-]+"," ",text)
+    if re.match(r"^(?:what is|what's|explain|how does) an operator\b",words):
+        return None
+    if not re.match(r"^(?:/?investigate|check|verify|test|inspect|diagnose|troubleshoot|review|look|find|confirm|"
+                    r"show|get|read|list|open|see|give me|tell me|help|explain|fix|reconnect|connect|refresh|"
+                    r"is|are|am|do|does|did|has|have we|can|could|will|why|what|where|when|which|how|status|"
+                    r"(?:my |the |our |private )?(?:operator|monitor|monitoring)|studio operator|"
+                    r"(?:run )?python3 m studio operator feed|run (?:the )?(?:operator|monitor) (?:check|diagnostics?))\b",words):
+        return None
+    report = re.search(r"\b(?:operator(?:'s|s')? (?:feeds?|monitors?|monitoring|reports?|reporting|signals?|health|"
+                       r"status|coverage|telemetry|readings?|samples?|exports?|data|diagnostics?)|"
+                       r"(?:health|status) of (?:my |our |the )?(?:private )?operator|"
+                       r"private (?:reporting|feeds?|signals?|telemetry|coverage|services? (?:reports?|health|status))|"
+                       r"(?:current|expired|missing|stale) private reports?|monitoring feed|"
+                       r"(?:private|sequencer) (?:monitors?|monitoring))\b",words)
+    # The Engineering card calls these private reports. Without a freshness or
+    # connection question, "show my private reports" still means the owner inbox.
+    freshness = (re.search(r"\bprivate reports?\b",words)
+                 and re.search(r"\b(?:current|fresh(?:ness)?|expired|stale|missing|up to date|out of date|"
+                               r"(?:dis)?connected|stopped|offline)\b",words))
+    engineering = (re.search(r"\bengineering\b",words)
+                   and re.search(r"\b(?:feeds?|monitors?|monitoring|telemetry|reporting|signals?)\b",words)
+                   and not re.search(r"\b(?:public|rpcs?|network|research|rss|release|social)\b",words))
+    # A disconnected monitor is a question about the source of observations.
+    # Service status, bridge controls and ordinary network checks use operations.answer.
+    connection = (re.search(r"\b(?:operator|monitors?|monitoring|sequencer feed)\b",words)
+                  and re.search(r"\b(?:(?:dis|re)?connect(?:ed|ing|ion|ivity)?|missing|offline|expired|stale|reporting)\b",words)
+                  and not re.search(r"\b(?:public|rpcs?|network|explorer)\b",words))
+    if report or freshness or engineering or connection:
+        return {"text":"In Aster’s overview, expand private reports under Engineering to see how many are "
+                       "current, missing or expired. Public RPCs can’t confirm private service health. "
+                       "I haven’t checked the file or queued work.\n\nRun this read-only check from your Studio "
+                       "checkout.\npython3 -m studio.operator_feed",
+                "links":[{"kind":"organization","id":"studio","label":"Open Aster’s overview"}]}
+    if re.fullmatch(r"(?:check|verify|show|review|status of|why (?:is|are)) (?:if |why )?(?:(?:the|my|our) )?"
+                    r"(?:(?:feeds?|reports?) (?:(?:is|are) )?(?:connection|disconnected|connected|missing|offline)|"
+                    r"connection to (?:the )?local status report|(?:latest )?organi[sz]er report)",words):
+        return {"text":"Which feed or report do you mean? For private operator reports, open Engineering "
+                       "in Aster’s overview. Nothing was queued.",
+                "links":[{"kind":"organization","id":"studio","label":"Open Aster’s overview"}]}
+
+
+def _organization_reply(command, path=None, request_id=None):
+    """Guide explicit Organization requests without opening the private workspace."""
+    text = " ".join(command.casefold().replace("’", "'").split()).strip(" .?!")
+    if not re.search(r"\b(?:org|organi[sz]ation(?:al)?|coordinator|manager|lead|direct reports?|aster|mika|romi|"
+                     r"studio|engineering|marketing|operator(?:s|_feed|_health)?|monitors?|monitoring|private|"
+                     r"sequencer|feeds?|reports?)\b",text):
+        return None
+    addressed = re.match(r"^(?:hey )?aster(?: venn)?[\s,:—-]+", text)
+    if addressed:
+        text = _admin_command(text[addressed.end():])
+    if (NOTE_ADD.match(command) or INBOX_ADD.fullmatch(command)
+            or re.match(r"^(?:edit|update|change|revise|rewrite) (?:the |my |our )?(?:\w+ )?"
+                        r"(?:draft|post|article|video|preview|presentation|deck|caption)\b",text)):
+        return None
+    if guidance := _operator_reply(text):
+        return guidance
+    if (re.fullmatch(r"(?:open|show(?: me)?|go to|take me to) (?:the |my |our )?"
+                     r"(?:aster(?: venn)?|organi[sz]ation)(?:'s)? stand[ -]?up",text)
+            or addressed and re.search(r"\bstand[ -]?up\b",text)
+            and re.match(r"(?:open|show|go to|take me to|get|prepare|join|start)\b",text)):
+        return {"text":"Open Organization and choose Standup. Select a speaker to review the transcript "
+                       "or ask a question. I haven’t started a meeting or sent a question.",
+                "links":[{"kind":"organization","id":"","label":"Open Organization"}]}
+    text = re.sub(r"^(?:(?:how|where) (?:do|can|should) (?:i|we)|can (?:i|we)|help me|i want to|i'd like to|let's) ",
+                  "",text,count=1)
+    owner = r"(?:(?:my|our|the|this) )?"
+    org = owner + r"(?:(?:private|internal|digital|studio|autonomous|ai) )?(?:org|organi[sz]ation(?:al chart)?)\b"
+    role = owner + (r"(?:(?:(?:studio|organi[sz]ation|org) )?coordinator|"
+                    r"(?:engineering|marketing|community|product development|developers?) (?:manager|lead))\b")
+    # Match the addressee, not a mention inside a research brief, note or edit.
+    if re.search(r"\bcoordinator (?:stage|task|role|(?:of|for|in) (?:the |this |my )?"
+                 r"(?:investigation|research|swarm|campaign|run))\b",text):
+        return None
+    if switch := re.fullmatch(r"turn (" + org + r") (on|off)",text):
+        text = f"turn {switch[2]} {switch[1]}"
+    control = re.match(r"(start|stop|launch|pause|resume|restart|run|enable|disable|turn on|turn off|shut down) "
+                       r"(?:up |running )?" + org + r"(?! of\b)", text)
+    contact = re.match(r"(?:ask|tell|have|instruct|message|contact|ping|talk to|speak to|give|send|"
+                       r"send (?:a |my )?(?:private )?message to) " + role, text)
+    settings = (re.match(r"(?:change|update|set|adjust|configure|allow|enable|disable|edit|can|does|how)\b",text)
+                and re.search(r"\b(?:my|our|the) (?:org|organi[sz]ation)\b",text)
+                and re.search(r"\b(?:budget|turn limit|staffing|hire|permissions?|goal|direction|priorit(?:y|ies)|"
+                              r"testnet|codex)\b",text))
+    staffing = re.match(r"(?:hire|add|recruit|replace|retire|fire|remove|appoint) ",text) and (
+        re.search(r"\bdirect reports?\b",text) or
+        re.match(r"(?:hire|recruit|replace|retire|fire|remove|appoint) (?:a new |an? |another )?" + role,text) or
+        re.search(r"\b(?:workers?|agents?|members?|staff|managers?|engineers?|leads?)\b",text)
+        and re.search(r"\b(?:under|in|to|for|from|on|reporting to) (?:" + org + "|" + role + ")",text))
+    lookup = (re.match(r"(?:(?:open|show(?: me)?|see|view|find|check|go to|take me to|manage|status of|"
+                       r"where(?: is|'s)|what(?: is|'s)|how(?: is|'s)|is|who is|who reports to) )?(?:"
+                       + org + "|" + role + r")(?! of\b)",text)
+              or (re.match(r"(?:show|check|list|open|what|where|which|who|how|is|are|can|does|did|tell me)\b",text)
+                  and re.search(r"\b(?:my|our) (?:org|organi[sz]ation|coordinator)\b",text)))
+    if contact:
+        message = ("In Organization, open Team and select the coordinator or manager. Choose Message, enter your "
+                   "instruction and select Queue message. I haven’t sent anything.")
+    elif settings:
+        message = ("Open Organization and choose Direction. Stop the organization before changing the goal, "
+                   "turn limit, staffing permissions or read-only testnet checks. I haven’t changed any settings.")
+    elif control:
+        if control[1] in ("stop","pause","disable","turn off","shut down"):
+            message = ("Open Organization and choose Stop. The team keeps its work and memories. "
+                       "I haven’t stopped anything here.")
+        elif control[1] == "restart":
+            message = ("Open Organization. If it’s running, choose Stop first. Choose Start, review the settings "
+                       "and select Start organization. I haven’t restarted it.")
+        else:
+            message = ("With Codex selected, open Organization and choose Start. Review the goal and optional turn "
+                       "limit, then choose Start organization. It runs while Studio is online until you stop it. "
+                       "Nothing started here.")
+    elif staffing:
+        if re.match(r"(?:replace|retire|fire|remove) ",text):
+            action = "Select the member, choose Manage and review the retirement or replacement options."
+        elif re.search(r"\bcoordinator\b",text):
+            action = "Select the coordinator and choose Add report."
+        else:
+            action = "Select the manager, choose Manage, then Add direct report. Set the role and choose Add report."
+        message = f"Open Team in Organization. {action} I haven’t changed the team."
+    elif lookup:
+        message = ("Open Organization and unlock it if prompted. Its status appears at the top. Team shows the "
+                   "reporting chart. Use Work for results, Memory for saved notes, Activity for recent changes "
+                   "and Decisions for questions awaiting your input.")
+    else:
+        return _aster_reply(text,path,request_id,addressed)
+    return {"text":message,"links":[{"kind":"organization","id":"","label":"Open Organization"}]}
+
+
 def respond(swarm, text, request_id, *, investigate=False):
     """Record one owner turn and safely answer or commit its explicit local directive."""
     text, request_id = _text(text, MAX_MESSAGE, "a message"), _id(request_id)
@@ -2848,13 +3074,19 @@ def respond(swarm, text, request_id, *, investigate=False):
     def complete(**reply):
         return _complete_turn(path,request_id,token,**reply)
 
+    command = _admin_command(text)
     if RECORD_ID.search(text):
         with closing(connect(path)) as db:
             withheld = _references_hidden(text,editorial._held_ids(path,db))
         if withheld:
             return complete(text="A private hold restricts this campaign.")
-        if len(set(RECORD_ID.findall(text.lower())))>1 and not INBOX_ADD.fullmatch(_admin_command(text)):
-            return complete(text="I see more than one ID. Send the one result you want me to use. Nothing was queued.")
+        if len(set(RECORD_ID.findall(text.lower())))>1 and not INBOX_ADD.fullmatch(command):
+            # Keep even an ambiguous private handoff out of later research context.
+            guidance = _organization_reply(command)
+            return complete(text="I see more than one ID. Send the one result you want me to use. Nothing was queued.",
+                            links=guidance["links"] if guidance else [])
+    if guidance := _organization_reply(command,path,request_id):
+        return complete(**guidance)
     details = state(path,catalog=swarm.research_sources(),include_provider=False)
     history = None
     if STANDUP.fullmatch(text):
@@ -2863,7 +3095,6 @@ def respond(swarm, text, request_id, *, investigate=False):
         return complete(text=details["standup"]["text"],links=links)
     if ACKNOWLEDGEMENT.fullmatch(text):
         return complete(text="You’re welcome." if "thank" in text.lower() else "Got it.")
-    command = _admin_command(text)
     if NOTE_ADD.match(command):
         heading = re.split(r"[:—]",command,maxsplit=1)[0]
         if not _admin_desks(heading,details["desks"]) and not INBOX_ADD.fullmatch(command):
@@ -3011,7 +3242,8 @@ def respond(swarm, text, request_id, *, investigate=False):
         references = {"linked_commission":discussion["id"],"links":[]}
         if discussion["run_id"]:
             references["links"] = _run_links({**discussion,"id":discussion["run_id"]})
-        if discussion["status"]!="answered" or STATUS_FOLLOWUP.search(command):
+        if (discussion["status"]!="answered" or discussion["detail"] == operations.ARCHIVED_BRIDGE
+                or STATUS_FOLLOWUP.search(command)):
             return complete(text=discussion["detail"],**references)
     if not directive and not RECORD_ID.search(text) and not network_capacity:
         observation = operations.answer(path,text)

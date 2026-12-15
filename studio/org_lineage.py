@@ -1,0 +1,261 @@
+"""Associate each project turn with its checked sources, including expert replies.
+
+A reference is never a grant. Recheck the source before sending the turn and
+again before saving its result. The owner's original audit records remain intact.
+"""
+from contextlib import contextmanager
+
+from . import org_store as store
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS org_brief_links(
+ family TEXT NOT NULL, ref INTEGER NOT NULL, project_id INTEGER NOT NULL REFERENCES org_briefs_workflow(project_id),
+ PRIMARY KEY(family,ref,project_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS org_held_events(
+ event_id INTEGER PRIMARY KEY REFERENCES org_events(id), recheck_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS org_held_due ON org_held_events(recheck_at,event_id);
+"""
+# Appended records are committed in the same immediate transaction as the turn.
+_TABLES = {"event":"org_events", "work":"org_work", "note":"org_notes",
+           "milestone":"org_milestones", "agenda":"org_agenda", "trait":"org_traits",
+           "outlook":"org_outlooks", "reaction":"org_reactions","update":"org_project_updates"}
+
+
+def _state(db, now, project):
+    from . import org_coordination
+    row = org_coordination.brief(db,project)
+    if not row or row["phase"] == "archived":
+        return False, None
+    try:
+        org_coordination._source(db,now,row["source_id"],row["source_version"])
+    except store.Conflict:
+        return False, row["revision"]
+    return True, row["revision"]
+
+
+def review_id(db, project, *, accepted=False):
+    """Find the substantive update that supplied the visible review text."""
+    where = "AND member_id='coordinator' AND status='done'" if accepted else ""
+    return db.execute(f"""SELECT max(id) FROM org_project_updates WHERE project_id=?
+                         AND kind!='reassign' {where}""",(project,)).fetchone()[0]
+
+
+def inherit(db, family, previous, successor):
+    """Carry dependencies across a manager succession or an owner reply."""
+    from . import org_coordination
+    if org_coordination.integrated(db):
+        db.execute("""INSERT OR IGNORE INTO org_brief_links
+                      SELECT family,?,project_id FROM org_brief_links WHERE family=? AND ref=?""",
+                   (successor,family,previous))
+
+
+def supersede(db, project):
+    """A new owner direction replaces pending requests, never their history."""
+    refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=?"""
+    db.execute(f"DELETE FROM org_held_events WHERE event_id IN ({refs})",(project,))
+    db.execute(f"DELETE FROM org_delivery WHERE event_id IN ({refs})",(project,))
+    db.execute(f"UPDATE org_events SET unread=0 WHERE unread=1 AND id IN ({refs})",(project,))
+
+
+def resume(db, now):
+    """Reoffer a withheld expert message only after its inputs are usable."""
+    rows = db.execute("""SELECT h.event_id,e.peer_id,m.active,
+                    (SELECT outcome FROM org_reactions r WHERE r.member_id=m.id
+                     ORDER BY r.id DESC LIMIT 1) AS reaction
+                  FROM org_held_events h JOIN org_events e ON e.id=h.event_id
+                  JOIN org_members m ON m.id=e.peer_id WHERE h.recheck_at<=?
+                  ORDER BY h.recheck_at,h.event_id LIMIT 6""",(now,)).fetchall()
+    checks = Inputs()
+    for item,peer,active,reaction in rows:
+        blocked = checks.filter(db,now,"event",[item])
+        if active and reaction != "passed":
+            if not blocked:
+                db.execute("UPDATE org_events SET unread=1 WHERE id=?",(item,))
+                db.execute("UPDATE org_minds SET next_at=0 WHERE id=?",(peer,))
+            elif not db.execute("""SELECT 1 FROM org_brief_links l JOIN org_briefs_workflow b
+                     ON b.project_id=l.project_id WHERE family='event' AND ref=?
+                     AND b.phase='archived'""",(item,)).fetchone():
+                db.execute("UPDATE org_held_events SET recheck_at=? WHERE event_id=?",(now+60,item))
+                continue
+        db.execute("DELETE FROM org_held_events WHERE event_id=?",(item,))
+
+
+def team_focus(db, people):
+    """Team lists show activity. Source-specific text stays on its own card."""
+    from . import org_coordination
+    if org_coordination.integrated(db):
+        ids = ["focus:"+p["id"] for p in people if p.get("focus")]
+        if ids:
+            scoped = {r[0] for r in db.execute("""SELECT family FROM org_brief_links
+                      WHERE family IN (SELECT value FROM json_each(?))""",(store.compact(ids),))}
+            for p in people:
+                if "focus:"+p["id"] in scoped:
+                    p["focus"] = "Reviewing a Studio brief."
+    return people
+
+
+class Inputs:
+    """A turn can consult several records without mixing separate assignments."""
+
+    def __init__(self):
+        self.seen = {}
+        self.used = set()
+        self.scope = None
+        self.batches = set()
+
+    def current(self, db, now):
+        return all(_state(db,now,p) == prior for p,prior in self.seen.items())
+
+    def filter(self, db, now, family, ids):
+        keys = [key for key in ids if key]
+        if not keys:
+            return set()
+        rows = db.execute("""SELECT ref,project_id FROM org_brief_links
+                WHERE family=? AND ref IN (SELECT value FROM json_each(?))""", (family,store.compact(keys)))
+        hidden, links = set(), {}
+        for ref, project in rows:
+            if self.scope is not None and project not in self.scope:
+                hidden.add(ref)
+                continue
+            if project not in self.seen:
+                self.seen[project] = _state(db,now,project)
+            if not self.seen[project][0]:
+                hidden.add(ref)
+            else:
+                links.setdefault(ref,set()).add(project)
+        # Don't assign dependencies for a record that wasn't actually shown.
+        for ref, projects in links.items():
+            if ref not in hidden:
+                self.used.update(projects)
+        return hidden
+
+    def prepare(self, db, now, context, trace):
+        from . import org_coordination
+        if not org_coordination.integrated(db):
+            return
+        messages = context["messages"]
+        actor = context["you"]["id"]
+        explicit = {m["project_id"] for m in messages if m.get("project_id")}
+        briefs = context.get("studio",{}).get("briefs",())
+        for brief in briefs:
+            row = org_coordination.brief(db,brief["project_id"])
+            if row and row["phase"]!="archived" and not brief["issue"]:
+                if row["source_id"]:
+                    self.used.add(row["project_id"])
+                self.filter(db,now,"update",[review_id(db,row["project_id"],accepted=row["phase"]=="accepted")])
+        # A project and its expert replies are delivered together. Ordinary
+        # unassigned work can recall relevant history. A recalled document
+        # carries its conditions forward to any further copies or summaries.
+        from . import org_delivery
+        # The owner's explicit attachments may span more projects than
+        # the automatic board window. Check only this portion and the
+        # saved summary of the previous portion, independently.
+        attached = org_coordination.attachment_ids(context)
+        for msg in messages:
+            batch = msg.get("batch")
+            if batch:
+                self.batches.add(msg["id"])
+                if self.filter(db,now,"batch",[msg["id"]]):
+                    batch["previous"] = ""
+            if msg.get("sender")=="owner" and msg.get("kind")=="message":
+                refs = org_delivery._references(msg)
+                if batch:
+                    refs = refs[batch["start"]:batch["through"]]
+                self.filter(db,now,"work",(k for kind,k in refs if kind=="work" and k in attached))
+        hidden = self.filter(db,now,"event",(m.get("id") for m in messages))
+        for msg in messages:
+            if msg.get("id") in hidden:
+                msg.update(title="Source on hold",body="This handoff is unavailable until reviewed.")
+                for key in ("work_id","answers"):
+                    msg.pop(key,None)
+                if msg.get("batch"):
+                    msg["batch"].pop("previous",None)
+                # A project assignment already has a dedicated versioned
+                # recovery queue. Other messages keep their own delivery cursor.
+                if not msg.get("project_id"):
+                    msg["held_event"] = True
+        if explicit or self.used or hidden:
+            self.scope = set(self.used)
+        work = context.get("my_work",{})
+        blocked = self.filter(db,now,"work",attached)
+        if blocked:
+            kept = [w for w in [work.pop("inspect",None),*work.pop("also_attached",[])]
+                    if w and w["id"] not in blocked]
+            if kept:
+                work["inspect"] = kept[0]
+                if kept[1:]:
+                    work["also_attached"] = kept[1:]
+        for family,container,key in (("work",work,"mine"),("milestone",context,"practice"),
+                                     ("question",context,"earlier"),("event",context,"earlier_owner_messages"),
+                                     ("trait",context["you"],"traits")):
+            if key in container:
+                hidden = self.filter(db,now,family,(item["id"] for item in container[key]))
+                container[key] = [item for item in container[key] if item["id"] not in hidden]
+        if "focus" in context["you"] and self.filter(db,now,"focus:"+actor,[1]):
+            context["you"]["focus"] = ""
+        if context["you"].get("outlook"):
+            row = db.execute("SELECT max(id) FROM org_outlooks WHERE member_id=?",(actor,)).fetchone()
+            if self.filter(db,now,"outlook",row):
+                context["you"]["outlook"] = ""
+        if context.get("prior_reaction"):
+            row = db.execute("SELECT max(id) FROM org_reactions WHERE member_id=?",(actor,)).fetchone()
+            if self.filter(db,now,"reaction",row):
+                context.pop("prior_reaction")
+        reminders = context.get("agenda",[])
+        hidden = self.filter(db,now,"agenda",(r["id"] for r in reminders))
+        for item in reminders:
+            if item["id"] in hidden:
+                item["title"] = "This reminder belongs to a separate source review."
+        # Simulated participants have no note IDs in their prompt. The
+        # private trace is ordered exactly like the recalled memory list.
+        for family in ("note","outlook"):
+            keys = [t[1] for t in trace if t[0]==family]
+            hidden = self.filter(db,now,family,keys)
+            if not hidden:
+                continue
+            if family=="note":
+                context["memory"] = [v for k,v in zip(keys,context["memory"],strict=True) if k not in hidden]
+            else:
+                context.pop("earlier_view",None)
+            trace[:] = [t for t in trace if not (t[0]==family and t[1] in hidden)]
+        team_focus(db,context["contacts"])
+
+    @contextmanager
+    def recording(self, db, now, *, question=None, actor=None):
+        from . import org_coordination
+        from .org_runtime import Interrupted
+        if not self.current(db,now):
+            raise Interrupted()
+        if not org_coordination.integrated(db):
+            yield
+            return
+        # Only one writer can hold this transaction. Capture all records
+        # produced by this turn and any changes to existing agenda text.
+        high = {kind:db.execute(f"SELECT coalesce(max(id),0) FROM {table}").fetchone()[0]
+                for kind,table in _TABLES.items()} if self.used else {}
+        def agenda():
+            return dict(db.execute("SELECT id,title FROM org_agenda WHERE member_id=?",(actor,)))
+        prior = agenda() if actor else {}
+        yield
+        for event in self.batches:
+            db.execute("DELETE FROM org_brief_links WHERE family='batch' AND ref=?",(event,))
+            if db.execute("SELECT 1 FROM org_delivery WHERE event_id=?",(event,)).fetchone():
+                db.executemany("INSERT INTO org_brief_links VALUES('batch',?,?)",((event,p) for p in self.used))
+        if actor:
+            db.execute("DELETE FROM org_brief_links WHERE family=?",("focus:"+actor,))
+            for key,title in agenda().items():
+                if key in prior and prior[key]!=title:
+                    db.execute("DELETE FROM org_brief_links WHERE family='agenda' AND ref=?",(key,))
+                    db.executemany("INSERT INTO org_brief_links VALUES('agenda',?,?)",
+                                   ((key,p) for p in self.used))
+        for project in self.used:
+            for kind,table in _TABLES.items():
+                db.execute(f"""INSERT OR IGNORE INTO org_brief_links(family,ref,project_id)
+                        SELECT ?,id,? FROM {table} WHERE id>?""",(kind,project,high[kind]))
+            if question is not None:
+                db.execute("INSERT OR IGNORE INTO org_brief_links VALUES('question',?,?)",(question,project))
+            if actor:
+                db.execute("INSERT OR IGNORE INTO org_brief_links VALUES(?,1,?)",("focus:"+actor,project))

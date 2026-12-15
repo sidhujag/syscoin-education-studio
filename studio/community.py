@@ -276,6 +276,34 @@ def _github_ref(value, repo, ident, review):
     return value if path.fullmatch(u.path) and u.fragment == expected else ""
 
 
+def review_request(event_key, title, body, speaker, refs):
+    """Identify a bare review command in the exact PR comment envelope we import."""
+    parts = event_key.split(":")
+    if len(parts) != 6 or parts[:2] != ["community", "github"]:
+        return None
+    repo, kind, ident, revision = parts[2:]
+    if (kind != "comment" or not REPO.fullmatch(repo) or not NUMERIC_ID.fullmatch(ident)
+            or not re.fullmatch("[a-f0-9]{20}", revision)
+            or not speaker.startswith("@") or not GITHUB_LOGIN.fullmatch(speaker[1:])
+            or title != repo + " discussion · " + speaker):
+        return None
+    header, separator, message = body.partition("\n\n")
+    if (not separator or message != "@codex review" or not re.fullmatch(
+            "Public contributor " + re.escape(speaker) + r" · \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", header)):
+        return None
+    try:
+        links = json.loads(refs)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if (not isinstance(links, list) or len(links) != 2 or links[1] != "https://github.com/" + speaker[1:]
+            or not _github_ref(links[0], repo, ident, False)):
+        return None
+    path = urlsplit(links[0]).path
+    if not path.lower().startswith("/" + repo.lower() + "/pull/"):
+        return None
+    return repo.lower() + "#" + path.rsplit("/", 1)[1]
+
+
 def _github_entry(feed, obj, when):
     author = obj.get("user")
     login = author.get("login") if isinstance(author, dict) else None

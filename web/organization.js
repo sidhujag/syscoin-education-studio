@@ -1,0 +1,543 @@
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id);
+  const node = (tag, text, cls) => {
+    const item = document.createElement(tag);
+    if (cls) item.className = cls;
+    if (text != null) item.textContent = text;
+    return item;
+  };
+  const press = (label, fn, cls) => {
+    const item = node("button",label,cls);
+    item.type = "button";
+    item.onclick = fn;
+    return item;
+  };
+  const time = stamp => new Date(stamp * 1000).toLocaleString(undefined, {
+    month:"short",day:"numeric",hour:"numeric",minute:"2-digit"
+  });
+  const tabs = [...document.querySelectorAll("[data-view]")];
+  const query = new URLSearchParams(location.search);
+  let selected = query.get("member") || "coordinator";
+  let view = tabs.some(t=>t.dataset.view===query.get("view")) ? query.get("view") : "team";
+  let rooms = {}, data, members = new Map(), locked = true, sending = false, planVersion;
+  let epoch = 0, seq = 0, logSeq = 0, pollTimer, feedbackTimer, logLast = 0, logFirst = 0;
+  const retries = new Map();
+  const client = ownerBrowserSession({ready,clear,message:notice});
+  const request = (path, data, options) => client.request(path, data, undefined, options);
+
+  function notice(text, temporary=false) {
+    clearTimeout(feedbackTimer);
+    $("notice").textContent = text;
+    $("notice").hidden = !text;
+    if (temporary) feedbackTimer = setTimeout(()=>notice(""),4500);
+  }
+  function clear() {
+    locked = true; epoch++; seq++; logSeq++;
+    clearTimeout(pollTimer);
+    for (const room of Object.values(rooms)) room.destroy();
+    rooms = {}; data = null; members.clear(); retries.clear();
+    selected = "coordinator"; sending = false; logLast = logFirst = 0;
+    $("settings").close(); $("plan").reset();
+    $("inside").hidden = $("lock-owner").hidden = true;
+    for (const key of ["goal","find","budget"]) $(key).value="";
+    for (const key of ["log","questions","matches","metrics","badge","headline","takeaway","charter","purpose",
+                       "running","issue","line","crumbs","responses","capacity","plan-status","show-detail"]) $(key).replaceChildren();
+    closeSearch(true);
+    notice("");
+  }
+  async function ready() {
+    locked = false;
+    selected = new URLSearchParams(location.search).get("member") || "coordinator";
+    $("inside").hidden = $("lock-owner").hidden = false;
+    if (window.AsterDesk) rooms.studio = AsterDesk.mount($("studio-overview"), {request,act,select,openWork,navigate});
+    if (window.StudioRoom) rooms.room = StudioRoom.mount($("room"),{request,act,select,onSpeaker});
+    rooms.tree = StudioTree.mount($("tree"), id=>select(id,false));
+    rooms.info = StudioInspector.mount($("profile"), {request,act,select,memory,openWork});
+    rooms.memory = StudioMemory.mount($("library"), {request,act,select});
+    rooms.work = StudioWork.mount($("gallery"), {request,act,select});
+    if (window.StudioProjects) rooms.projects = StudioProjects.mount($("projects"), {request,act,select,openWork});
+    await refresh();
+  }
+  function schedule() {
+    clearTimeout(pollTimer);
+    if (!locked && !document.hidden) pollTimer = setTimeout(refresh, view==="room" ? 1800 : data?.config.enabled ? 5000 : 15000);
+  }
+  async function refresh() {
+    if (locked) return;
+    const serial = ++seq;
+    try {
+      const next = await request("/organization");
+      if (locked || serial !== seq) return;
+      data = next; members = new Map(data.members.map(person=>[person.id,person]));
+      if (!members.has(selected)) {
+        selected = "coordinator";
+        const locationNow = new URL(location.href);
+        locationNow.searchParams.delete("member");
+        history.replaceState(null, "", locationNow);
+        notice("That member is no longer on the active team. Showing the coordinator.",true);
+      }
+      draw();
+      if ($("notice").dataset.offline) {
+        delete $("notice").dataset.offline;
+        notice("");
+      }
+    } catch (error) {
+      if (serial !== seq || locked) return;
+      $("notice").dataset.offline="true";
+      notice("Couldn’t refresh Studio. The last view may be stale. Retrying…");
+      $("running").textContent = "Connection interrupted";
+      $("running").classList.remove("on");
+      $("run").disabled = !data?.config.enabled;
+    } finally {
+      if (serial===seq) schedule();
+    }
+  }
+  async function act(payload, options) {
+    if (!data || locked || sending) throw Error("Wait for the current request to finish.");
+    // Never reuse a control receipt across a new Start/Stop generation.
+    const control = ["stop","start","configure"].includes(payload.action);
+    const signature = JSON.stringify(control ? [data.config.epoch,payload] : payload);
+    const command = retries.get(signature) || {version:data.config.version,...payload,request_id:crypto.randomUUID()};
+    retries.set(signature,command);
+    const active = epoch;
+    sending = true;
+    $("run").disabled = $("save").disabled = $("go").disabled = true;
+    try {
+      options?.onRequestId?.(command.request_id, () => {
+        if (retries.get(signature)===command) retries.delete(signature);
+      });
+      const result = await client.request("/organization", command, undefined, options);
+      if (active !== epoch) throw new DOMException("Owner access ended","AbortError");
+      retries.delete(signature);
+      if (payload.action==="retire" && selected===payload.member_id) {
+        selected=result.member_id;
+        const url = new URL(location.href);
+        if (selected==="coordinator") url.searchParams.delete("member"); else url.searchParams.set("member",selected);
+        history.replaceState(null,"",url);
+      }
+      await refresh();
+      return result;
+    } catch (error) {
+      if (active !== epoch) throw error;
+      if (error.status) retries.delete(signature);
+      const recovered = () => {
+        if (active !== epoch || error.status || payload.action !== "ask") return;
+        const id = options?.confirmed?.();
+        if (id) {
+          retries.delete(signature);
+          return {ok:true, item_id:id, recovered:true};
+        }
+      };
+      // A pending item with this request ID is a durable receipt. Release
+      // Cancel immediately even if the POST connection never closes.
+      const found = recovered();
+      if (found) return found;
+      await refresh();
+      const afterRefresh = recovered();
+      if (afterRefresh) return afterRefresh;
+      if (!error.status) throw Error("The response was interrupted. Repeat the same request to check its receipt.");
+      throw error;
+    } finally {
+      if (active===epoch) {
+        sending=false;
+        $("run").disabled = $("save").disabled = $("go").disabled = false;
+      }
+    }
+  }
+
+  function navigate(next, push=true) {
+    closeSearch(true);
+    view = next;
+    const url = new URL(location.href);
+    if (view==="team") url.searchParams.delete("view"); else url.searchParams.set("view",view);
+    if (selected==="coordinator") url.searchParams.delete("member"); else url.searchParams.set("member",selected);
+    if (url.href!==location.href) {
+      if (push) history.pushState(null,"",url);
+      else history.replaceState(null,"",url);
+    }
+    if (data) draw(true);
+  }
+  function select(id, show=true) {
+    if (!members.has(id)) { notice("This person is no longer active.",true); return; }
+    selected = id;
+    navigate("team");
+    if (show) {
+      const dest = matchMedia("(max-width:960px)").matches ? $("profile") : $("tree");
+      dest.scrollIntoView({block:"nearest"});
+    }
+  }
+  function onSpeaker(id) {
+    if (view!=="room" || !members.has(id) || selected===id) return;
+    selected=id;
+    // A reload returns to this speaker without retaining any draft in the URL.
+    const url=new URL(location.href);
+    if (id==="coordinator") url.searchParams.delete("member"); else url.searchParams.set("member",id);
+    history.replaceState(null,"",url);
+  }
+  function memory(id) {
+    selected = id; navigate("memory"); rooms.memory.focusMember(id);
+    $("library").scrollIntoView({block:"start"});
+  }
+  function openWork(id) {
+    navigate("work"); rooms.work.open(id);
+    $("gallery").scrollIntoView({block:"start"});
+  }
+  function summary() {
+    const {config,active,usage,metrics,coordinator} = data;
+    const ready = config.enabled;
+    $("line").textContent = data.members.length.toLocaleString()+" digital members · 4 sectors";
+    const label = ready ? "Stop" : "Start";
+    if ($("run").textContent!==label) {
+      // A held key must never change a Stop into a Start when another tab acts.
+      const button = press(label,ready ? stop : ()=>plan(true),ready ? "stopping":"primary");
+      button.id="run"; $("run").replaceWith(button);
+    }
+    $("run").onclick = ready ? stop : ()=>plan(true);
+    $("run").disabled = sending;
+    $("running").classList.toggle("on",ready);
+    let message = "Stopped. Your teams keep their work and memories.";
+    if (ready) {
+      if (active) {
+        const name = members.get(active.member_id)?.name || "A team member";
+        message = name + (active.status==="working" ? " is working" : " is preparing a turn");
+      } else if (data.next_at > data.now+10) message = "Running · next check "+time(data.next_at);
+      else message = "Running · choosing the next member";
+    } else if (view==="room") {
+      message = "Background work is stopped. You can ask one person at a time here.";
+    } else if (view==="studio") {
+      message = "Organization stopped. Studio desks keep their own schedules.";
+    } else if (!config.started_at) message = "Ready when you are. Start to give your coordinator the first turn.";
+    if (data.finishing) message += " Waiting for a previous call to finish. Its decisions won’t be applied.";
+    $("running").textContent = message;
+    $("issue").hidden = !config.issue && data.provider==="codex";
+    $("issue").textContent = data.provider!=="codex" ? "This Studio is set to the API provider. Select Codex to run the organization." :
+      (!ready && config.failures>=3 ? "Stopped after three interrupted turns. " : "") + config.issue;
+    $("capacity").textContent = "Codex · "+usage.calls+(config.budget?" of "+config.budget:"")+" calls in 24 hours · "+
+      (usage.input_tokens+usage.output_tokens).toLocaleString()+" recorded tokens";
+    $("badge").textContent=metrics.decisions; $("badge").hidden=!metrics.decisions;
+    $("brief").hidden = !(coordinator && selected==="coordinator");
+    if (coordinator) { $("headline").textContent=coordinator.title; $("takeaway").textContent=coordinator.body; }
+  }
+  function team() {
+    if (!$("matches").hidden) search();
+    const args = [data.members,selected,data.now];
+    rooms.tree.update(...args); rooms.info.update(...args);
+    rooms.projects?.update(...args);
+    $("show-detail").textContent = "View "+members.get(selected).name+" ↓";
+    const parents = [];
+    for (let p=members.get(selected); p && p.id!=="coordinator" && parents.length<20; p=members.get(p.parent_id))
+      parents.unshift(press(p.name,()=>select(p.id,false),"jump"));
+    $("crumbs").replaceChildren(...parents);
+  }
+  function draw(switched=false) {
+    summary();
+    for (const tab of tabs) tab.setAttribute("aria-pressed",tab.dataset.view===view);
+    for (const panel of document.querySelectorAll("[data-section]")) panel.hidden=panel.dataset.section!==view;
+    if (view==="room") rooms.room?.update(data,selected);
+    else rooms.room?.hide();
+    if (view==="studio") rooms.studio?.update(data);
+    else rooms.studio?.hide();
+    if (view==="team") team();
+    else if (view==="memory" || view==="work") rooms[view].update(data.members,selected,data.now);
+    else if (view==="activity") {
+      const stats = {active:"Contributors",work:"Work items",handoffs:"Handoffs",checkins:"Check-ins",hires:"Hires",exits:"Departures"};
+      $("metrics").replaceChildren(...Object.keys(stats).map(k=>{
+        const row=node("div"); row.append(node("dt",stats[k]),node("dd",data.metrics[k]));return row;
+      }));
+      const entries = data.readers?.items || [];
+      $("encounters").hidden=!entries.length;
+      $("responses").replaceChildren(...entries.map(item=>{
+        const block=node("details","", "log-item");
+        block.append(node("summary",item.name+" · "+item.outcome.replace("_"," ")),
+          node("p",item.why),node("p",item.question),node("p",item.changed));
+        return block;
+      }));
+      if (switched || !logFirst || (data.activity[0]?.id>logFirst && !logLast && !$("log").querySelector("[open]"))) loadLog();
+    } else if (view==="decisions") decisions();
+  }
+  // Typing stays local. Profile matching is a separate, explicit submission.
+  const find=$("find"), matches=$("matches"), finder=find.closest(".finder");
+  const descriptions=press("By description",discover,"describe");
+  const names=press("←",()=>{ closeSearch(); find.focus(); search(true); },"find-names");
+  names.title="Back to name search";
+  names.setAttribute("aria-label",names.title);
+  finder.setAttribute("role","search");
+  matches.setAttribute("role","group");
+  matches.setAttribute("aria-label","Team matches");
+  descriptions.setAttribute("aria-controls","matches");
+  find.setAttribute("aria-controls","matches");
+  find.enterKeyHint="search";
+  find.before(names); find.after(descriptions);
+  const normalized=new WeakMap();
+  let discovery=null, exact=null, shown="";
+  const tooLong = query => query.length>480 || (query.length>240 && [...query].length>240);
+  const literal = s => (s||"").normalize("NFC").trim().replace(/\s+/g," ");
+  const fold = s => s.replace(/[’‘‛ʼʻ＇]/g,"'").replace(/\p{Pd}/gu,"-").normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
+
+  function searchMode() {
+    names.hidden=!discovery;
+    find.placeholder=discovery ? "Describe a colleague" : "Name, role or region";
+    find.setAttribute("aria-label",discovery ? "Describe skills, interests or personality" : "Find a member, role or region");
+    descriptions.textContent=discovery ? "Search" : "By description";
+    descriptions.title=discovery ? "Search team profiles" : "Find people by skills, interests or personality";
+    descriptions.setAttribute("aria-disabled",String(!!discovery?.busy));
+    descriptions.setAttribute("aria-expanded",String(!!discovery));
+  }
+  function closeSearch(clear=false) {
+    discovery=exact=null; shown="";
+    if (clear) find.value="";
+    matches.hidden=true; matches.replaceChildren();
+    searchMode();
+  }
+  function directMatches(query, typed) {
+    const raw=literal(query), lower=raw.toLowerCase(), term=fold(raw);
+    const order=[[],[],[],[],[],[]];
+    if (term) for (const p of members.values()) {
+      let text=normalized.get(p);
+      if (!text) {
+        const name=literal(p.name);
+        text={name,lower:name.toLowerCase(),folded:fold(name),details:fold([p.role,p.region,p.sector].join("\n"))};
+        normalized.set(p,text);
+      }
+      const key = text.name===raw ? 0 : text.lower===lower ? 1 : text.folded===term ? 2 :
+        text.folded.startsWith(term) ? 3 : text.folded.includes(term) ? 4 : text.details.includes(term) ? 5 : -1;
+      if (key>=0 && order[key].length<12) order[key].push(p);
+    }
+    // Only a unique full name can be opened directly. A refresh cannot enable
+    // Enter for a different person, even if someone inherited the same name.
+    const full=order.slice(0,3).find(bucket=>bucket.length);
+    const id=full?.length===1 ? full[0].id : null;
+    if (typed) exact=id;
+    else if (exact!==id) exact=null;
+    return order.flat().slice(0,12).map(person=>({person}));
+  }
+
+  async function discover() {
+    if (locked || view!=="team" || discovery?.busy) return;
+    const query=find.value.trim(), cycle=epoch;
+    const current=discovery={};
+    if (!query || tooLong(query)) {
+      find.focus(); search();
+      return;
+    }
+    current.busy=true;
+    search();
+    if (matchMedia("(pointer:coarse)").matches) find.blur();
+    try {
+      const result=await request("/organization/people?"+new URLSearchParams({q:query}));
+      if (!Array.isArray(result.items)) throw Error();
+      current.items=result.items.slice(0,6);
+      current.search=result.search;
+    } catch {
+      current.error=true;
+    }
+    if (locked || epoch!==cycle || view!=="team" || discovery!==current ||
+        find.value.trim()!==query || matches.hidden) return;
+    current.busy=false;
+    search();
+  }
+
+  function search(typed=false) {
+    const query=find.value.trim();
+    if (locked || view!=="team" || (!query && !discovery)) { closeSearch(); return; }
+    let rows=[], hint="";
+    if (tooLong(query)) {
+      exact=null;
+      hint="Use 240 characters or fewer.";
+    } else if (discovery) {
+      exact=null;
+      if (discovery.busy) hint="Searching team profiles…";
+      else if (discovery.error) hint="Couldn’t search profiles. Try again or return to name search.";
+      else if (!discovery.items) hint="Describe skills, interests or personality. Try “a patient engineer who enjoys teaching.”";
+      else {
+        const seen=new Set();
+        for (const item of discovery.items) {
+          const person=members.get(item?.id);
+          if (!person || seen.has(person.id)) continue;
+          seen.add(person.id);
+          rows.push({person,reason:typeof item.reason==="string" ? item.reason : ""});
+        }
+        const meta=discovery.search;
+        hint=rows.length ? (meta?.used ? "Similar profiles" : "Profile matches") : "No matching profiles. Try a different description.";
+        if (meta?.mode==="building" && meta.total)
+          hint=(rows.length ? hint+" · " : "No matches yet. ")+meta.indexed+" of "+meta.total+" profiles indexed";
+      }
+    } else {
+      rows=directMatches(query,typed);
+      if (!rows.length) hint="No matching members. Try searching by description.";
+      else if (!exact) hint="Choose a member";
+    }
+
+    const signature=JSON.stringify([query,!!discovery,hint,
+      rows.map(({person:p,reason})=>[p.id,p.name,p.role,p.region,reason])]);
+    if (shown===signature && !matches.hidden) return;
+    shown=signature;
+    const focused=matches.contains(document.activeElement) && document.activeElement.dataset.person;
+    const results=rows.map(({person,reason})=>{
+      const button=press(person.name,()=>{
+        if (locked || view!=="team" || matches.hidden || !matches.contains(button) ||
+            query!==find.value.trim() || members.get(person.id)?.name!==person.name) return;
+        if (matchMedia("(pointer:coarse)").matches) find.blur();
+        select(person.id);
+      });
+      button.dataset.person=person.id;
+      button.append(node("small",[person.role,person.region].filter(Boolean).join(" · ")));
+      if (reason) button.append(node("span",reason,"find-reason"));
+      return button;
+    });
+    const status=node("p",hint);
+    status.setAttribute("role","status");
+    matches.replaceChildren(...(hint ? [status,...results] : results));
+    matches.hidden=false;
+    searchMode();
+    if (focused) (results.find(btn=>btn.dataset.person===focused)||find).focus({preventScroll:true});
+    else matches.scrollTop=0;
+  }
+  function logEntry(entry, decision=false) {
+    const row=node("details",null,"log-item");
+    const name=(entry.simulated?"Simulation · ":"")+entry.name+(entry.peer_name?" → "+entry.peer_name:"");
+    const title=node("summary",entry.title);
+    row.append(node("div",name+" · "+time(entry.created_at),"log-caption"),title,node("p",entry.body));
+    const buttons=node("div",null,"log-buttons");
+    if (members.has(entry.member_id)) buttons.append(press("View "+entry.name,()=>select(entry.member_id)));
+    if (entry.work_id) buttons.append(press("Open work",()=>openWork(entry.work_id)));
+    if (buttons.children.length) row.append(buttons);
+    if (decision) {
+      row.open=true;
+      const form=node("form"), reply=node("textarea");
+      reply.placeholder="Give a decision or ask for a revision";
+      reply.maxLength=1200;reply.setAttribute("aria-label","Reply to "+entry.name);
+      const send=node("button","Send decision","primary");
+      send.type="submit";
+      const close=press("Dismiss",()=>resolve(""));
+      const feedback=node("p","","muted");
+      async function resolve(body) {
+        if (send.disabled) return;
+        send.disabled=close.disabled=reply.disabled=true;
+        try {
+          await act({action:"resolve",event_id:entry.id,body});
+          row.remove();
+        } catch(error) {
+          feedback.textContent=error.message;
+          send.disabled=close.disabled=reply.disabled=false;
+        }
+      }
+      form.onsubmit=e=>{ e.preventDefault(); if (reply.value.trim()) resolve(reply.value.trim()); else reply.focus(); };
+      if (members.has(entry.member_id)) form.append(reply,send);
+      else form.append(node("p","This member has left. Their question is preserved in Activity.","muted"));
+      form.append(close,feedback);
+      row.append(form);
+    }
+    return row;
+  }
+  function decisions() {
+    const box=$("questions"), live=new Set(data.decisions.map(r=>String(r.id)));
+    for (const old of [...box.children]) {
+      if (!live.has(old.dataset.key) && !old.querySelector("textarea")?.value) old.remove();
+    }
+    if (!data.decisions.length && !box.children.length) box.append(node("p","Nothing needs your decision.","muted"));
+    for (const item of data.decisions) {
+      if (box.querySelector('[data-key="'+item.id+'"]')) continue;
+      const row=logEntry(item,true);
+      row.dataset.key=item.id;box.append(row);
+    }
+  }
+  async function loadLog(older=false) {
+    const serial=++logSeq;
+    const params = new URLSearchParams({kind:$("filter").value});
+    if (older) params.set("before",logLast);
+    try {
+      const {items} = await request("/organization/events?"+params);
+      if (locked || serial!==logSeq) return;
+      if (!older) { $("log").replaceChildren(); logFirst=items[0]?.id||0; }
+      if (!older && !items.length) $("log").append(node("p","No matching activity yet.","muted"));
+      $("log").append(...items.map(item=>logEntry(item)));
+      logLast=items.length===50?items.at(-1).id:0;
+      $("older").hidden=!logLast;
+    } catch (error) { if (!locked) notice("Couldn’t refresh the activity log. Please retry."); }
+  }
+  function plan(starting) {
+    if (!data) return;
+    const {config} = data;
+    planVersion=config.version;
+    for (const name of ["goal","budget","staffing","testnet"]) {
+      const el=$(name);
+      if (el.type==="checkbox") el.checked=config[name]; else el.value=config[name]||"";
+      el.disabled=config.enabled;
+    }
+    $("purpose").textContent=data.purpose;
+    $("charter").replaceChildren(...data.charter.map(line=>node("li",line)));
+    $("dialog-title").textContent=starting?"Start organization":"Direction";
+    $("plan-status").hidden=true;$("confirm-row").hidden=config.enabled;
+    $("terms").textContent=config.enabled?"Stop the organization before changing these settings. You can give new instructions through a member’s Message button.":
+      "Runs while Studio is online, including after restart, until you stop it. Work stays in Studio for review.";
+    $("settings").showModal();
+  }
+  async function configure(action) {
+    if (!$("plan").reportValidity()) return;
+    try {
+      await act({action,version:planVersion,goal:$("goal").value.trim(),
+        budget:Number($("budget").value),staffing:$("staffing").checked,testnet:$("testnet").checked});
+      $("settings").close();
+      if (action==="configure") notice("Direction saved. The organization remains stopped.",true);
+    } catch (error) {
+      $("plan-status").hidden=false;$("plan-status").textContent=error.message;
+    }
+  }
+  async function stop() {
+    if (!data?.config.enabled) return;
+    try { await act({action:"stop"}); }
+    catch (error) { if (!locked) notice("Stop could not be confirmed. "+error.message); }
+  }
+  $("plan").onsubmit=e=>{e.preventDefault();configure("start");};
+  $("save").onclick=()=>configure("configure");
+  $("close").onclick=()=>$("settings").close();
+  $("direction").onclick=()=>plan(false);
+  $("home").onclick=()=>select("coordinator",false);
+  $("refresh").onclick=async()=>{await refresh(); if (view==="activity") loadLog();};
+  find.oninput=()=>{
+    if (discovery) discovery=find.value.trim() ? {} : null;
+    search(true);
+  };
+  find.onfocus=()=>search(matches.hidden);
+  finder.addEventListener("keydown",event=>{
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    const {key,target}=event;
+    if (key==="Escape" && !matches.hidden) {
+      event.preventDefault(); find.focus(); closeSearch();
+    } else if (key==="ArrowDown" || key==="ArrowUp") {
+      if (matches.hidden) search(true);
+      const buttons=[...matches.querySelectorAll("[data-person]")];
+      const i=buttons.indexOf(target);
+      event.preventDefault();
+      if (key==="ArrowDown") buttons[i+1]?.focus();
+      else if (i<0) buttons.at(-1)?.focus();
+      else (buttons[i-1]||find).focus();
+    } else if (key==="Enter" && target===find) {
+      event.preventDefault();
+      if (event.repeat || matches.hidden) return;
+      if (discovery) {
+        if (!discovery.items) discover();
+      } else if (exact) {
+        const first=matches.querySelector("[data-person]");
+        if (first?.dataset.person===exact) first.click();
+      }
+    }
+  });
+  const outsideSearch=e=>{ if (!matches.hidden && !finder.contains(e.target)) closeSearch(); };
+  document.addEventListener("click",outsideSearch);
+  document.addEventListener("focusin",outsideSearch);
+  $("show-detail").onclick=()=>{$("profile").focus();$("profile").scrollIntoView({block:"start"});};
+  $("filter").onchange=()=>loadLog();
+  $("older").onclick=()=>loadLog(true);
+  tabs.forEach(button=>button.onclick=()=>navigate(button.dataset.view));
+  window.addEventListener("popstate",()=>{
+    const p = new URLSearchParams(location.search);
+    selected=p.get("member")||"coordinator";
+    if (!members.has(selected)) selected="coordinator";
+    navigate(tabs.some(t=>t.dataset.view===p.get("view"))?p.get("view"):"team",false);
+  });
+  document.addEventListener("visibilitychange",()=>{if (!document.hidden) refresh();});
+  client.activate();
+})();

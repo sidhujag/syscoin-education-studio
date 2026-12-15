@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Organization · Syscoin Studio</title>
+  <link rel="icon" href="/syscoin-mark.svg">
+  <link rel="stylesheet" href="/organization.css">
+  <link rel="stylesheet" href="/org-tree.css">
+  <link rel="stylesheet" href="/org-inspector.css">
+  <link rel="stylesheet" href="/org-memory.css">
+  <link rel="stylesheet" href="/org-work.css">
+  <link rel="stylesheet" href="/org-stories.css">
+  <link rel="stylesheet" href="/org-projects.css">
+  <link rel="stylesheet" href="/org-room.css">
+  <link rel="stylesheet" href="/org-listen.css">
+  <script defer src="/attention.js"></script>
+  <script defer src="/org-tree.js"></script>
+  <script defer src="/org-portraits.js"></script>
+  <script defer src="/org-inspector.js"></script>
+  <script defer src="/org-stories.js"></script>
+  <script defer src="/org-projects.js"></script>
+  <script defer src="/org-memory.js"></script>
+  <script defer src="/org-work.js"></script>
+  <script defer src="/org-listen.js"></script>
+  <script defer src="/org-room.js"></script>
+  <link rel="stylesheet" href="/org-studio.css" data-full-studio>
+  <script defer src="/org-studio.js" data-full-studio></script>
+  <script defer src="/organization.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to organization</a>
+  <header class="mast">
+    <div class="shell">
+      <a class="brand" href="/"><img src="/syscoin-mark.svg" alt="" width="32" height="32"><span>Syscoin <strong>Studio</strong></span></a>
+      <nav aria-label="Studio">
+        <!-- Studio links -->
+        <a href="/manager/">Manager</a>
+        <a href="/attention/">Inbox</a>
+        <!-- /Studio links -->
+        <button id="lock-owner" type="button" hidden>Lock</button>
+      </nav>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <noscript>Turn on JavaScript to open the organization.</noscript>
+    <section id="gate" aria-labelledby="unlock-title">
+      <div class="crest" aria-hidden="true">
+        <svg viewBox="0 0 90 64" fill="none" stroke="currentColor" stroke-width="1.6">
+          <path d="M45 14v14M8 45V32q0-4 4-4h66q4 0 4 4v13M33 28v17M57 28v17"/>
+          <circle cx="45" cy="9" r="6"/><circle cx="8" cy="50" r="5"/><circle cx="33" cy="50" r="5"/>
+          <circle cx="57" cy="50" r="5"/><circle cx="82" cy="50" r="5"/>
+        </svg>
+      </div>
+      <p class="eyebrow">Private workspace</p>
+      <h1 id="unlock-title">Your organization<span>.</span></h1>
+      <p>Meet your coordinator, follow work across teams and review what needs your decision.</p>
+      <button type="button" id="unlock" class="primary" disabled>Unlock on this Mac</button>
+      <details id="owner-pairing" hidden><summary>Use a local pairing code</summary>
+        <p>Run this command in the checkout running Studio.</p><code id="owner-pair-command"></code>
+      </details>
+      <p id="gate-status" role="status"></p>
+    </section>
+    <div id="notice" role="status" hidden></div>
+    <div id="inside" hidden>
+      <div class="title">
+        <div>
+          <p class="eyebrow" id="line">Internal team</p>
+          <h1>Organization<span>.</span></h1>
+        </div>
+        <div class="actions">
+          <button type="button" id="direction">Direction</button>
+          <button type="button" class="primary" id="run" disabled>Start</button>
+        </div>
+      </div>
+      <p id="running" class="status"></p>
+      <p id="issue" role="status" hidden></p>
+      <div class="sections" role="group" aria-label="Workspace">
+        <button type="button" data-view="studio" aria-pressed="false" data-full-studio>Aster</button>
+        <button type="button" data-view="team" aria-pressed="true">Team</button>
+        <button type="button" data-view="room" aria-pressed="false">Standup</button>
+        <button type="button" data-view="work" aria-pressed="false">Work</button>
+        <button type="button" data-view="memory" aria-pressed="false">Memory</button>
+        <button type="button" data-view="activity" aria-pressed="false">Activity</button>
+        <button type="button" data-view="decisions" aria-pressed="false">Decisions <span id="badge" hidden></span></button>
+      </div>
+      <section data-section="studio" id="studio-overview" aria-label="Aster’s desk" data-full-studio hidden></section>
+      <section data-section="team" aria-label="Team structure">
+        <div class="team-bar">
+          <button type="button" class="jump" id="home">All teams</button>
+          <div id="crumbs"></div>
+          <div class="finder">
+            <label class="sr" for="find">Find a member, role or region</label>
+            <input type="search" id="find" placeholder="Find a member, role or region" autocomplete="off">
+            <div id="matches" hidden></div>
+          </div>
+        </div>
+        <div class="board">
+          <div>
+            <div id="tree"></div>
+            <button id="show-detail" class="jump" type="button">Member details ↓</button>
+            <div id="projects"></div>
+          </div>
+          <aside id="profile" tabindex="-1" aria-label="Member details"></aside>
+        </div>
+        <section id="brief" hidden>
+          <p class="eyebrow">From your coordinator</p>
+          <h2 id="headline"></h2>
+          <p id="takeaway"></p>
+        </section>
+      </section>
+      <section data-section="room" aria-label="Standup" hidden><div id="room"></div></section>
+      <section data-section="work" aria-label="Team work" hidden><div id="gallery"></div></section>
+      <section data-section="memory" aria-label="Memory library" hidden><div id="library"></div></section>
+      <section data-section="activity" hidden>
+        <div class="section-heading"><h2>Activity</h2><p>Internal work over the past 24 hours</p></div>
+        <dl id="metrics"></dl>
+        <details class="inset" id="encounters" hidden>
+          <summary>Community feedback · private simulation</summary>
+          <div id="responses"></div>
+        </details>
+        <div class="section-heading">
+          <h3>Log</h3>
+          <select id="filter" aria-label="Filter activity">
+            <option value="">Everything</option>
+            <option value="staffing">Team changes and reviews</option>
+            <option value="handoffs">Conversations</option>
+          </select>
+        </div>
+        <div id="log"></div>
+        <button type="button" id="older" hidden>Show earlier activity</button>
+      </section>
+      <section data-section="decisions" hidden>
+        <div class="section-heading"><h2>For your decision</h2></div>
+        <p class="muted">Replies stay inside the team. They cannot authorize spending, publication or deployment.</p>
+        <div id="questions"></div>
+      </section>
+      <footer><span id="capacity"></span><button type="button" id="refresh">Refresh</button></footer>
+    </div>
+  </main>
+  <dialog id="settings" aria-labelledby="dialog-title">
+    <form id="plan">
+      <div class="section-heading">
+        <h2 id="dialog-title">Direction</h2>
+        <button type="button" id="close">Close</button>
+      </div>
+      <label for="goal">What should the coordinator prioritize?</label>
+      <textarea id="goal" name="goal" required maxlength="1200" rows="4"></textarea>
+      <p class="muted">Managers see this direction. They choose projects and pass concrete assignments to their teams.</p>
+      <label class="choice"><input type="checkbox" id="staffing"><span>Allow managers to hire, reorganize and replace digital members. Review every change in Activity.</span></label>
+      <label class="choice"><input type="checkbox" id="testnet"><span>Allow read-only checks on zkSYS Genesis and Tanenbaum. No signing or transfers.</span></label>
+      <details class="inset">
+        <summary>Shared purpose and manager charter</summary>
+        <p id="purpose"></p>
+        <ol id="charter"></ol>
+      </details>
+      <details class="inset">
+        <summary>Compute and privacy</summary>
+        <p>Members share this Mac’s Codex allowance. Matching notes, assigned messages and work are sent to Codex. Keep credentials and sensitive data out.</p>
+        <label for="budget">Optional turn limit per rolling 24 hours</label>
+        <input id="budget" type="number" min="0" step="1" max="10000" placeholder="Use available allowance">
+        <p>Leave empty for automatic use. Other Studio work has priority. No paid API fallback.</p>
+      </details>
+      <p id="terms">Runs while Studio is online, including after restart, until you stop it. Changes stay in Studio for review.</p>
+      <p id="plan-status" role="alert" hidden></p>
+      <div class="actions" id="confirm-row">
+        <button type="button" id="save">Save only</button>
+        <button class="primary" id="go" type="submit">Start organization</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

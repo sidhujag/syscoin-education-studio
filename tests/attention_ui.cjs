@@ -436,3 +436,91 @@ test("a delayed mobile refresh cannot reopen an item after Back",async t=>{
   assert.equal(page.url(),origin+"/attention/");
   assert.deepEqual(app.posts,[]);
 });
+
+test("a historical pause notice precedes the original reading without changing status",async t=>{
+  const app=await fixture(t,{width:390,height:844}),{page}=app;
+  const item=app.rows[0];
+  item.status="acknowledged";item.unread=false;
+  item.network_notice="These historical bridge readings used older pause controls. Check current v32 readings.";
+  await app.start();
+  await waitForText(page,"[data-item='1']","Historical bridge readings");
+  await page.click("[data-item='1']");
+  await waitForText(page,"#current .byline","Acknowledged");
+  await waitForText(page,"#current .network-notice","v32");
+  await waitForText(page,"#current blockquote",item.body);
+  assert.ok(await page.locator("#current").evaluate(el=>
+    el.querySelector(".network-notice").offsetTop < el.querySelector("blockquote").offsetTop));
+  await fits(page);
+  assert.deepEqual(app.posts,[]);
+});
+
+// Serve the real SQLite projections to intercepted requests. No server or
+// external feed is used, and each viewport gets a new synthetic archive.
+for(const [width,height] of [[1280,820],[390,844],[320,360]])test("review activity at "+width+" × "+height,async t=>{
+  const fs=require("node:fs"),os=require("node:os"),{execFileSync}=require("node:child_process");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"studio-activity-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const app=await fixture(t,{width,height}),{page}=app;
+  app.override=(api,params,request)=>{
+    if(!api.startsWith("/attention"))return;
+    const query=Object.fromEntries(params);
+    assert.ok([...params].length<=5);
+    const input=JSON.stringify([dir,api,query,request.postDataJSON()]);
+    const result=execFileSync("python3",["-B","-c",[
+      "import sys,json",
+      "from pathlib import Path",
+      "from tests.test_inbox_activity import seed_archive",
+      "from studio import attention,triage,review_archive",
+      "directory,api,query,data=json.load(sys.stdin)",
+      "path=Path(directory)/'studio.sqlite'",
+      "if not triage._file(path).exists():",
+      "    seed_archive(path)",
+      ...(width===390?[
+        "    private=triage._file(path).resolve()",
+        "    plan=review_archive.run(private)",
+        "    assert review_archive.run(private,apply=plan['apply_digest'])['archived']==153"
+      ]:[]),
+      "    for i in range(11):",
+      "        attention.enqueue(path,event_key=str(i),title='Decision',body='Check the original',require_owner=True)",
+      "if api=='/attention': result=attention.inbox_page(path,{k:[v] for k,v in query.items()})",
+      "elif api=='/attention/action': result=attention.act(path,data['id'],data['action'])",
+      "else: result=attention.get_item(path,int(api.split('/')[-1]))",
+      "print(json.dumps(result))",
+    ].join('\n')],{input,cwd:path.join(__dirname,"..")});
+    return {json:JSON.parse(result)};
+  };
+  await app.start();
+  await waitForText(page,"[data-view=open] span","11");
+  await waitForText(page,"[data-view=activity] span","153");
+  await fits(page);
+  await page.click("[data-view=activity]");
+  await waitForText(page,"#count","4 groups");
+  await waitForText(page,"[data-history='78']","78 requests");
+  await page.click("[data-history='78']");
+  await waitForText(page,"#count","1–36 of 78");
+  await fits(page);
+  assert.ok(await page.locator("#items").evaluate(el=>el.clientHeight>=44));
+  await page.click("#next");
+  await waitForText(page,"#count","37–72 of 78");
+  await page.click("[data-item='42']");
+  await waitForText(page,"#current h2","syscoin/syscoin#10");
+  await page.click("#refresh");
+  await page.waitForSelector("#refresh:enabled");
+  await page.click(".original-decision summary");
+  await waitForText(page,".original-decision summary",width===390?"Archived locally":"Original classification");
+  await waitForText(page,".original-decision","42 input and 5 output tokens");
+  assert.match(await page.locator("#current a").first().getAttribute("href"),/pull\/10#issuecomment-42$/);
+  await fits(page);
+  assert.deepEqual(app.posts,[]);
+  await page.getByRole("button",{name:"Move this request to Open"}).click();
+  await waitForText(page,"#status","now in Open");
+  await waitForText(page,"[data-view=open] span","12");
+  assert.equal(await page.textContent("[data-view=activity] span"),"152");
+  assert.deepEqual(app.posts,[{api:"/attention/action",data:{id:42,action:"open_activity"}}]);
+  await page.click("#activity-back");
+  await waitForText(page,"[data-history='78']","77 requests");
+  await page.click("[data-view=open]");
+  await page.click("[data-item='42']");
+  await waitForText(page,"#current .byline","Unread");
+  assert.equal(await page.locator(".original-decision").count(),0);
+});

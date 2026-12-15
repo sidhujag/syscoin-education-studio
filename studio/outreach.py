@@ -8,7 +8,7 @@ import unicodedata
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from . import attention, channel_profiles, contributor_desk, editorial, outreach_scope, triage
+from . import attention, channel_profiles, contributor_desk, editorial, operations, outreach_scope, triage
 from .capabilities import connect
 from .community import INLINE_SECRET
 from .editorial import pack, version_of
@@ -267,8 +267,10 @@ def _origin(db, path, run_id):
                 return None, "Waiting for editorial release."
         elif row["status"] != "answered" or row["presentation_format"] != INVESTIGATION:
             return None, "Choose an answered investigation or a released episode."
+        elif operations.has_archived_bridge(json.loads(row["result"]).get("sources", [])):
+            return None, operations.ARCHIVED_BRIDGE
         return row, version_of(dict(row))
-    except (ValueError, KeyError, TypeError, UnicodeError):
+    except (ValueError, KeyError, TypeError, UnicodeError, AttributeError):
         return None, "Source needs review."
 
 

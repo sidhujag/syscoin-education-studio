@@ -1,0 +1,408 @@
+"""Exercise real organization turns against a temporary Studio and a scripted provider."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import tempfile
+from threading import Event
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import codex_runner, organization, org_runtime as runtime, org_store as store, org_work as work
+from studio.swarm import StepError, Swarm
+
+
+NOW = 1_800_000_000
+USAGE = (23, 14)
+BRIEF = dict(kind="brief", title="Mining diagram", body="Compare two independent checks.", code="private draft code")
+HIRE = dict(action="hire", rank="staff", role="Glossary specialist", reason="Readers need consistent definitions.")
+
+
+def mail(to, body="Please check this example."):
+    return {"to":to, "subject":"Example for review", "body":body}
+
+
+class OrganizationRuntime(TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER":"codex"}, clear=True))
+        for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen", "studio.swarm.Swarm._request"):
+            self.enterContext(patch(target, side_effect=AssertionError("This test must stay offline.")))
+        self.request = self.enterContext(patch.object(codex_runner, "request", side_effect=self.provider))
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "test.db"
+        self.now = NOW
+        self.sent = []
+        self.restart()
+        self.update("UPDATE org_control SET enabled=1, budget=96")
+
+    def restart(self):
+        self.swarm = Swarm(self.path, "sources")
+        self.swarm.model_provider = "codex"
+        self.swarm.models = {"lead":"test-lead", "analyst":"test-analyst", "worker":"test-worker"}
+        store.init(self.path, self.now)
+
+    def update(self, sql, *values):
+        with store.database(self.path, write=True) as db:
+            db.execute(sql, values)
+
+    def rows(self, sql, *values):
+        with store.database(self.path) as db:
+            return db.execute(sql, values).fetchall()
+
+    def one(self, sql, *values):
+        row, = self.rows(sql, *values)
+        return row
+
+    def ask(self, recipient, body="Review the current example."):
+        with store.database(self.path, write=True) as db:
+            return store.event(db, self.now, "owner", "message", "Owner question", body, peer=recipient, notify=True)
+
+    def stop(self):
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_control SET enabled=0, epoch=epoch+1, stopped_at=?", (self.now,))
+            store.interrupt(db, self.now)
+
+    def usage(self):
+        with store.database(self.path) as db:
+            return runtime.allowance(db, self.now)
+
+    def provider(self, name, model, context, schema, instructions, **kwargs):
+        self.assertEqual(name, "organization_turn")
+        rank = context["you"]["rank"]
+        self.assertEqual(model, "gpt-6.3-astra")
+        self.assertIn(kwargs["effort"], ("low","medium","high","xhigh"))
+        result = dict(title="Checked an example", report="One assumption needs review.", signal="progress",
+                      focus="Seek a second example.", outlook="", memory="", revisit_minutes=60,
+                      messages=[], read="", reference="",
+                      deliverable=dict(kind="", title="", body="", code="", fixture="", revision_of=0))
+        result["project"] = dict(action="", id=0, title="", body="", status="", lead_id="")
+        if rank != "staff":
+            result.update(team_lesson="", management=dict(action="", member_id="", rank="", role="", region="", reason=""))
+        for key, value in self.answer.items():
+            if key in ("management", "deliverable"):
+                result[key].update(value)
+            else:
+                result[key] = value
+        self.assertTrue(codex_runner._matches(result, schema))
+        if self.before:
+            self.before()
+        kwargs["before_send"]()
+        self.sent.append(context)
+        if self.during:
+            self.during()
+        return result, USAGE
+
+    def process(self):
+        return runtime.process_one(self.swarm, clock=lambda: self.now)
+
+    def tick(self, *, after=0, before=None, during=None, **answer):
+        self.now += after
+        self.before, self.during, self.answer = before, during, answer
+        return self.process()
+
+    def test_reporting_line_memory_boundaries_and_work_handoff_survive_restart(self):
+        with store.database(self.path, write=True) as db:
+            for target, audience, title in (("auxpow","personal","My own note"),
+                                            ("engineering","team","Engineering glossary"),
+                                            ("engineering-team","team","Other branch"),
+                                            ("protocol","personal","Manager diary"),
+                                            ("marketing","sector","Other sector"),
+                                            ("coordinator","shared","Project standard")):
+                store.remember(db, self.now, "owner", audience, store.member(db,target),
+                               "core", title, "AuxPoW example", "Reviewed fixture")
+        self.assertTrue(self.tick(messages=[mail("engineering")]))
+        self.assertIn("project", self.sent[-1])
+        self.assertTrue(self.tick(after=5, messages=[mail("protocol")]))
+        self.assertIn("charter", self.sent[-1])
+        self.assertTrue(self.tick(after=5, messages=[mail("auxpow")], deliverable=BRIEF,
+                                  team_lesson="Ask which check rules out the proposed example."))
+        self.restart()
+        self.assertTrue(self.tick(after=5, during=lambda: self.ask("auxpow","A new question."),
+                                  memory="Keep proof and finality separate.", read="activity"))
+        self.assertEqual([c["you"]["id"] for c in self.sent], ["coordinator","engineering","protocol","auxpow"])
+        staff = self.sent[-1]
+        for field in ("charter", "direction", "staffing", "project"):
+            self.assertNotIn(field, staff)
+        self.assertNotIn("management", self.request.call_args.args[3]["properties"])
+        self.assertNotIn("zksys", staff["available_readings"])
+        self.assertIn("protocol", {c["id"] for c in staff["contacts"]})
+        self.assertNotIn("marketing", {c["id"] for c in staff["contacts"]})
+        self.assertEqual({n["title"] for n in staff["memory"]},
+                         {"My own note","Engineering glossary","Checked an example","Project standard"})
+        self.assertEqual(staff["my_work"]["inspect"]["body"], BRIEF["body"])
+        self.assertNotIn(BRIEF["code"], json.dumps(staff))
+        self.assertEqual([m["sender"] for m in staff["messages"]], ["protocol"])
+        self.assertTrue(self.tick(after=5))
+        again = self.sent[-1]
+        self.assertEqual(again["you"]["turns"], 1)
+        self.assertEqual([m["body"] for m in again["messages"]], ["A new question."])
+        self.assertIn("Keep proof and finality separate.", {m["body"] for m in again["memory"]})
+        self.assertEqual(again["last_read"]["title"], "Internal work")
+        self.assertFalse(self.rows("SELECT * FROM org_events WHERE unread=1"))
+        self.assertEqual(self.usage()["calls"], 5)
+
+    def test_an_unrelated_work_number_in_peer_text_is_not_a_handoff(self):
+        self.ask("marketing")
+        self.tick(deliverable=BRIEF)
+        ident = self.one("SELECT id FROM org_work")[0]
+        self.ask("auxpow")
+        self.tick(after=5, messages=[mail("protocol",f"Consider Work #{ident}")])
+        self.tick(after=5)
+        self.assertEqual(self.sent[-1]["you"]["id"], "protocol")
+        self.assertNotIn(BRIEF["body"], json.dumps(self.sent[-1]))
+        self.ask("protocol",f"Inspect Work #{ident}")
+        self.tick(after=5)
+        self.assertEqual(self.sent[-1]["my_work"]["inspect"]["body"], BRIEF["body"])
+        self.assertNotIn(BRIEF["code"], json.dumps(self.sent[-1]))
+
+    def test_stop_during_preparation_retains_the_question_without_a_charge(self):
+        self.ask("engineering")
+        self.assertTrue(self.tick(before=self.stop, management=HIRE))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.usage()["calls"], 0)
+        self.assertEqual(tuple(self.one("SELECT status,charged,sent_at FROM org_turns")), ("interrupted",0,None))
+        self.assertEqual(self.one("SELECT unread FROM org_events")[0], 1)
+        self.restart()
+        self.assertFalse(self.tick(after=10))
+        self.update("UPDATE org_control SET enabled=1")
+        self.assertTrue(self.tick())
+        self.assertEqual(self.sent[-1]["you"]["id"], "engineering")
+        self.assertFalse(self.rows("SELECT id FROM org_members WHERE role=?", HIRE["role"]))
+
+    def test_stop_and_resume_during_model_records_exactly_one_receipt_without_any_actions(self):
+        def reset():
+            self.stop()
+            self.update("UPDATE org_control SET enabled=1")
+
+        self.ask("engineering")
+        with patch.object(work, "observe", wraps=work.observe) as reader:
+            self.tick(during=reset, read="activity", deliverable=BRIEF, memory="Uncommitted.",
+                      management=HIRE, messages=[mail("protocol")])
+        reader.assert_not_called()
+        row = self.one("SELECT * FROM org_turns")
+        self.assertEqual((row["status"],row["charged"]), ("interrupted",1))
+        self.assertEqual((row["input_tokens"],row["output_tokens"]), USAGE)
+        self.assertFalse(self.rows("SELECT * FROM org_work"))
+        self.assertFalse(self.rows("SELECT * FROM org_notes"))
+        self.assertEqual(self.one("SELECT unread FROM org_events")[0], 1)
+        with store.database(self.path, write=True) as db:
+            runtime._receipt(db,row["id"],self.now+1,(99,99),"completed","Duplicate callback")
+        self.assertEqual(self.one("SELECT * FROM org_turns"), row)
+
+    def test_completed_appointment_is_durable_across_stop_and_start(self):
+        self.ask("engineering")
+        self.tick(management=HIRE)
+        hired = self.one("SELECT id FROM org_members WHERE role=?", HIRE["role"])[0]
+        self.stop()
+        self.restart()
+        self.assertFalse(self.tick(after=10))
+        self.update("UPDATE org_control SET enabled=1")
+        self.assertTrue(self.tick())
+        self.assertEqual(self.sent[-1]["you"]["id"], hired)
+        self.assertEqual([m["kind"] for m in self.sent[-1]["messages"]], ["hire"])
+        self.assertEqual(self.one("SELECT count(*) FROM org_events WHERE kind='hire'")[0], 1)
+
+    def test_owner_stop_after_preparation_discards_work_before_the_commit(self):
+        self.ask("engineering")
+        prepare = work.prepare
+
+        def stop_at_commit(spec, observation):
+            result = prepare(spec, observation)
+            state = organization.read(self.swarm, now=self.now)
+            self.assertEqual(state["active"]["member_id"], "engineering")
+            action = dict(action="stop", version=state["config"]["version"], request_id="stop-at-commit")
+            receipt = organization.act(self.swarm, action, now=self.now)
+            self.assertEqual(organization.act(self.swarm, action, now=self.now), receipt)
+            self.assertEqual(organization.read(self.swarm, now=self.now)["finishing"], 1)
+            return result
+
+        with patch.object(work, "prepare", side_effect=stop_at_commit):
+            self.tick(deliverable=BRIEF, management=HIRE, team_lesson="Suppressed during Stop.")
+        state = organization.read(self.swarm, now=self.now)
+        self.assertFalse(state["config"]["enabled"])
+        self.assertEqual(state["finishing"], 0)
+        self.assertEqual(state["usage"]["calls"], 1)
+        for field in ("turns","work","hires","memories"):
+            self.assertEqual(state["metrics"][field], 0)
+
+    def test_replacing_manager_mid_turn_transfers_only_group_memories(self):
+        with store.database(self.path, write=True) as db:
+            who = store.member(db,"protocol")
+            for scope in ("personal","team"):
+                store.remember(db,self.now,"owner",scope,who,"core",scope,"Previous decision.","Reviewed")
+
+        def replace():
+            with store.database(self.path, write=True) as db:
+                self.successor = store.retire(db,self.now,store.member(db,"protocol"),
+                                              "Change in responsibilities.", True, owner=True)
+
+        self.ask("protocol")
+        self.tick(during=replace, management=HIRE, deliverable=BRIEF)
+        self.assertFalse(self.rows("SELECT * FROM org_work"))
+        self.assertFalse(self.rows("SELECT id FROM org_members WHERE role=?", HIRE["role"]))
+        self.assertEqual(self.one("SELECT status FROM org_turns")[0], "interrupted")
+        self.ask(self.successor)
+        self.tick(after=5)
+        self.assertEqual(self.sent[-1]["you"]["id"], self.successor)
+        titles = {n["title"] for n in self.sent[-1]["memory"]}
+        self.assertIn("team", titles)
+        self.assertNotIn("personal", titles)
+
+    def test_regular_codex_run_has_priority_and_api_provider_never_runs_a_turn(self):
+        self.swarm.model_provider = "api"
+        self.assertFalse(self.tick())
+        self.swarm.model_provider = "codex"
+        with patch.object(self.swarm, "model_configured", return_value=True):
+            ident = self.swarm.create_run("Compare two merge mining checks", 2, "openai")
+        self.assertFalse(self.tick())
+        self.request.assert_not_called()
+        self.assertFalse(self.rows("SELECT * FROM org_turns"))
+        self.update("UPDATE runs SET status='cancelled' WHERE id=?", ident)
+        self.assertTrue(self.tick(after=30))
+
+    def test_studio_work_queued_during_preparation_gets_priority_before_spending(self):
+        def queue():
+            with patch.object(self.swarm, "model_configured", return_value=True):
+                self.swarm.create_run("Compare the proof and the source", 2, "openai")
+
+        self.tick(before=queue)
+        self.assertEqual(self.usage()["calls"], 0)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.one("SELECT sum(turns) FROM org_minds")[0], 0)
+
+    def test_daily_allowance_rechecked_at_send_and_rolling_boundary_survives_restart(self):
+        self.assertTrue(self.tick())
+        self.ask("auxpow")
+        self.tick(after=5, before=lambda: self.update("UPDATE org_control SET budget=1"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.usage()["calls"], 1)
+        self.restart()
+        self.assertFalse(self.tick())
+        self.assertEqual(self.one("SELECT next_at FROM org_control")[0], NOW+store.DAY)
+        self.now = NOW+store.DAY-1
+        self.assertFalse(self.tick())
+        self.assertTrue(self.tick(after=1))
+        self.assertEqual(self.sent[-1]["you"]["id"], "auxpow")
+        self.assertEqual(self.usage()["calls"], 1)
+        self.assertEqual(self.one("SELECT sum(charged) FROM org_turns")[0], 2)
+
+    def test_adaptive_mode_is_not_capped_but_an_explicit_budget_spaces_out_calls(self):
+        self.update("UPDATE org_control SET budget=0")
+        for _ in range(8):
+            self.assertTrue(self.tick(after=5))
+        self.assertEqual(self.usage()["recent"], 8)
+        self.update("UPDATE org_control SET budget=48")
+        self.ask("auxpow")
+        self.assertTrue(self.tick(after=5))
+        self.assertEqual(self.sent[-1]["you"]["id"], "auxpow")
+        self.assertFalse(self.tick(after=5))
+        self.assertEqual(self.one("SELECT next_at FROM org_control")[0], NOW+5+3600)
+        self.assertEqual(self.usage()["calls"], 9)
+
+    def test_unspent_provider_rejection_never_costs_a_call_or_a_member_failure(self):
+        def unavailable():
+            raise StepError("Unspent attempt.", wait=45, unspent=True)
+
+        self.tick(during=unavailable)
+        self.assertEqual(self.usage()["calls"], 0)
+        self.assertEqual(tuple(self.one("SELECT failures, enabled FROM org_control")), (0,1))
+        self.assertFalse(self.rows("SELECT * FROM org_events"))
+        self.assertFalse(self.tick(after=44))
+        self.assertTrue(self.tick(after=1))
+        self.assertEqual(self.usage()["calls"], 1)
+
+    def test_missing_post_send_receipt_cannot_bypass_a_one_call_budget(self):
+        def timeout():
+            raise StepError("Usage unknown.")
+
+        self.update("UPDATE org_control SET budget=1")
+        self.tick(during=timeout)
+        self.assertEqual(self.usage()["calls"], 1)
+        self.assertEqual(self.usage()["awaiting"], 1)
+        self.restart()
+        self.ask("protocol")
+        self.assertFalse(self.tick(after=900))
+        self.assertEqual(self.request.call_count, 1)
+
+    def test_partial_results_rollback_and_post_send_failure_still_counts(self):
+        question = self.ask("engineering")
+        invalid = {**mail("protocol"), "subject":"sensitive fixture "*20}
+        with self.assertLogs(runtime.LOG, "WARNING") as warning:
+            self.tick(messages=[mail("protocol"),invalid], deliverable=BRIEF, memory="Should roll back.",
+                      team_lesson="Should roll back, too.", management=HIRE)
+        self.assertNotIn("sensitive fixture", str(warning.output))
+        self.assertEqual(self.one("SELECT unread FROM org_events WHERE id=?",question)[0], 1)
+        self.assertFalse(self.rows("SELECT * FROM org_work"))
+        self.assertFalse(self.rows("SELECT * FROM org_notes"))
+        self.assertFalse(self.rows("SELECT * FROM org_events WHERE kind IN ('progress','hire','handoff')"))
+        self.assertEqual(self.one("SELECT turns FROM org_minds WHERE id='engineering'")[0], 0)
+        self.assertEqual(self.usage()["input_tokens"], USAGE[0])
+        self.assertEqual(self.one("SELECT status FROM org_turns")[0], "failed")
+        self.assertTrue(self.tick(after=180))
+        self.assertEqual(self.one("SELECT failures FROM org_control")[0], 0)
+
+    def test_three_charged_provider_failures_pause_even_after_restart(self):
+        def invalid_output():
+            raise StepError("Synthetic malformed result with private text.", usage=USAGE)
+
+        for _ in range(3):
+            self.assertTrue(self.tick(after=60,during=invalid_output))
+        self.restart()
+        self.assertFalse(self.tick(after=store.DAY-1000))
+        self.assertEqual(tuple(self.one("SELECT enabled,failures FROM org_control")), (0,3))
+        self.assertEqual(self.usage()["output_tokens"], 3*USAGE[1])
+        self.assertEqual(self.usage()["calls"], 3)
+        events = self.rows("SELECT body FROM org_events WHERE kind='interruption'")
+        self.assertEqual(len(events), 3)
+        self.assertNotIn("private text", str([r[0] for r in events]))
+
+    def test_contending_workers_never_claim_the_same_or_a_second_turn(self):
+        entered, resume = Event(), Event()
+
+        def hold():
+            entered.set()
+            self.assertTrue(resume.wait(timeout=5))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(self.tick, during=hold)
+            try:
+                self.assertTrue(entered.wait(timeout=5))
+                self.assertFalse(pool.submit(self.process).result(timeout=5))
+                self.assertEqual(self.one("SELECT status FROM org_turns")[0], "working")
+                self.assertEqual(self.usage()["awaiting"], 1)
+            finally:
+                resume.set()
+            self.assertTrue(first.result(timeout=5))
+        self.assertEqual(self.usage()["awaiting"], 0)
+        self.assertEqual(self.request.call_count, 1)
+        self.assertEqual(self.one("SELECT count(*) FROM org_turns")[0], 1)
+
+    def test_expired_sent_attempt_does_not_publish_on_late_return_or_block_its_successor(self):
+        def reclaim():
+            self.now += runtime.LEASE
+            self.restart()
+            with store.database(self.path,write=True) as db:
+                successor = runtime._claim(db,self.swarm.models,self.now)
+            self.assertIsNotNone(successor)
+
+        self.tick(during=reclaim, deliverable=BRIEF, memory="Late result.")
+        self.assertFalse(self.rows("SELECT * FROM org_work"))
+        self.assertFalse(self.rows("SELECT * FROM org_notes"))
+        self.assertEqual([row[0] for row in self.rows("SELECT status FROM org_turns ORDER BY id")],
+                         ["expired","preparing"])
+        self.assertEqual(self.usage()["input_tokens"], USAGE[0])
+        self.assertFalse(self.tick(after=runtime.LEASE-1))
+        self.assertTrue(self.tick(after=1))
+        self.assertEqual(self.usage()["calls"], 2)
+        self.assertEqual(self.one("SELECT sum(turns) FROM org_minds")[0], 1)
+
+    def test_owner_first_then_unserved_member_beats_busy_branch(self):
+        self.update("UPDATE org_minds SET next_at=?", NOW+store.DAY)
+        self.update("UPDATE org_minds SET next_at=0 WHERE id='auxpow'")
+        self.now += 3*3600
+        with store.database(self.path,write=True) as db:
+            store.event(db,self.now,"engineering","handoff","New work",peer="protocol",notify=True)
+        self.ask("marketing")
+        self.assertTrue(self.tick())
+        self.assertTrue(self.tick(after=5))
+        self.assertTrue(self.tick(after=5))
+        self.assertEqual([c["you"]["id"] for c in self.sent], ["marketing","auxpow","protocol"])

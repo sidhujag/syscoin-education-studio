@@ -1,6 +1,6 @@
 """Run the personal education studio on loopback."""
 import argparse
-from . import channel_profiles, keypool, operations, research_feed, outreach, runtime
+from . import channel_profiles, keypool, operations, research_feed, outreach, runtime, organization, org_runtime, org_standalone, org_voice, org_transcribe
 from contextlib import closing
 import getpass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +20,8 @@ from .swarm import INVESTIGATION, SCROLL_STORY, Swarm, model_provider
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("studio")
 RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/|story/)")
+ORG_ROUTE = re.compile(r"/api/private/organization(?:/(member|events|work|notes|people|projects|replay|room|stage|voice))?")
+ORG_ASSET = re.compile(r"/(?:organization|org-(?:tree|inspector|memory|work|portraits|stories|projects|room|stage|listen))\.(?:js|css)")
 
 
 def _contributor_response(handler, *, private=False, data=None):
@@ -47,9 +49,64 @@ def _contributor_response(handler, *, private=False, data=None):
     return handler.json(200, result)
 
 
+def _organization_response(handler, page="", data=None):
+    try:
+        if data is None:
+            fields = parse_qs(urlsplit(handler.path).query,keep_blank_values=True,max_num_fields=6)
+            if any(len(v)!=1 for v in fields.values()):
+                raise ValueError("Choose each filter once.")
+            result = organization.read(handler.app.swarm, page, {k:v[0] for k,v in fields.items()})
+        elif page == "transcribe":
+            if set(data) != {"pcm"}:
+                raise ValueError("Provide one short question.")
+            result = {"text":org_transcribe.transcribe(data["pcm"])}
+        elif page == "inbox":
+            from . import org_inboxes
+            result = org_inboxes.check(handler.app.swarm.db_path, organization._id(data.get("member_id")))
+        else:
+            result = organization.act(handler.app.swarm,data)
+            handler.app.org_wake.set()
+    except (org_voice.VoiceUnavailable, org_transcribe.TranscriptionUnavailable) as exc:
+        return handler.json(503, {"error":str(exc)})
+    except organization.Conflict as exc:
+        return handler.json(409, {"error":str(exc)})
+    except (ValueError,TypeError,KeyError) as exc:
+        return handler.json(400, {"error":str(exc)[:220]})
+    if not handler.can_access_private("/api/private/organization"):
+        return handler.json(403, {"error":"Unlock owner access to continue."})
+    if page == "voice":
+        return handler.send(200, result, "audio/wav")
+    return handler.json(200, result)
+
+
 class Studio:
-    def __init__(self, data, workers):
-        self.data = data
+    def __init__(self, data, workers, *, organization_only=False):
+        self.organization_only = organization_only
+        self.data = data.expanduser().absolute() if organization_only else data
+        if organization_only:
+            self.swarm = org_standalone.workspace(self.data, ROOT / "sources")
+            self.workers = 0
+        else:
+            self._init_studio(workers)
+        organization.init(self.swarm.db_path)
+        self.org_wake = threading.Event()
+        self.owner_token = owner.token(self.data)
+        if organization_only and not re.fullmatch(r"[a-zA-Z0-9_-]{48}",self.owner_token):
+            raise ValueError("The Organization workspace owner credential is invalid.")
+        owner_scope = org_standalone.OWNER_SCOPE if organization_only else local_session.OWNER_SCOPE
+        self.owner_sessions = local_session.BrowserSessions(scope=owner_scope)
+        self.stop = threading.Event()
+        self.wake = threading.Event()
+        self.dispatch = threading.Event()
+        self._install_gate = ROOT / ".install-pending"
+        self.accepting = threading.Event()
+        if organization_only or not self._install_gate.exists():
+            self.accepting.set()
+        self.threads = []
+        self.started = False
+
+    def _init_studio(self, workers):
+        data = self.data
         self._pool_file()
         if model_provider() == "api":
             credentials.load_key(data)
@@ -66,23 +123,13 @@ class Studio:
         manager.init(self.swarm.db_path)
         manager_admin.init(self.swarm.db_path)
         runtime.init(self.swarm.db_path)
-        self.owner_token = owner.token(data)
         self.manager_token = owner.manager_token(data)
         self.manager_sessions = local_session.ManagerSessions()
-        self.owner_sessions = local_session.BrowserSessions(scope=local_session.OWNER_SCOPE)
-        self.stop = threading.Event()
-        self.wake = threading.Event()
-        self.dispatch = threading.Event()
         self.sync_docs = os.getenv("STUDIO_SYNC_DOCS") == "1"
 
-        self._install_gate = ROOT / ".install-pending"
-        self.accepting = threading.Event()
-        if not self._install_gate.exists():
-            self.accepting.set()
-        self.threads = []
-        self.started = False
-
     def health(self):
+        if self.organization_only:
+            return {"ready":self.accepting.is_set(), "organization_only":True}
         state = runtime.readiness(self)
         if not self.accepting.is_set():
             return {**state, "preflight_ready": state["ready"], "ready": False}
@@ -113,8 +160,18 @@ class Studio:
             self.threads.append(thread)
             thread.start()
 
+        index = getattr(self.swarm, "org_index", None)
+        if index is not None:
+            launch(index.run, self.swarm.db_path, self.stop)
+        # The owner can connect the first address after startup. The idle
+        # poll checks local state only and makes no provider call while stopped.
+        launch(self._inboxes)
+        if self.organization_only:
+            launch(self._organization)
+            self.started = True
+            return
         for action in (self._attention, self._community, self._private_reviews, self._board, self._dispatch,
-                       self._manage, self._outreach):
+                       self._manage, self._outreach, self._organization):
             launch(action)
         launch(self._render, port)
         for _ in range(self.workers):
@@ -125,6 +182,25 @@ class Studio:
             launch(self._periodic, runtime.monitor, 10)
             launch(self._periodic, research_feed.poll, 5)
         self.started = True
+
+    def _inboxes(self):
+        from . import org_inboxes
+        while not self.stop.is_set():
+            try:
+                active = org_inboxes.refresh(self.swarm.db_path)
+            except Exception as error:
+                LOG.warning("Inbox check delayed (%s).",type(error).__name__)
+                active = False
+            self.stop.wait(2 if active else 20)
+
+    def _organization(self):
+        while not self.stop.is_set():
+            self.org_wake.clear()
+            try:
+                org_runtime.process_one(self.swarm)
+            except Exception:
+                LOG.exception("Organization turn interrupted.")
+            self.org_wake.wait(5)
 
     def _periodic(self, action, interval):
         while not self.stop.is_set():
@@ -315,12 +391,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(200, self.app.health())
         if not self.app.accepting.is_set():
             return self.json(503, {"error": "Studio is starting. Retry shortly."})
+        if self.app.organization_only is True:
+            if path in ("/", "/organization/"):
+                return self.send(200, org_standalone.page(ROOT / "web"), "text/html; charset=utf-8")
+            if not (ORG_ROUTE.fullmatch(path) or ORG_ASSET.fullmatch(path) or path == "/organization/stage/" or
+                    path in ("/api/private/owner/session","/attention.js","/syscoin-mark.svg")):
+                return self.json(404, {"error":"Unknown organization route."})
         for scope in (local_session.MANAGER_SCOPE, local_session.OWNER_SCOPE):
             if path == scope.path + "/session":
                 return self.browser_session_status(scope)
         if path.startswith("/api/private/"):
             if not self.can_access_private(path):
                 return self.json(403, {"error":"Open the private inbox with the local owner command."})
+            if match := ORG_ROUTE.fullmatch(path):
+                return _organization_response(self,match[1] or "")
+            if path in ("/api/private/organization/studio", "/api/private/organization/sources",
+                        "/api/private/organization/handoff"):
+                return _organization_response(self,path.rsplit("/",1)[1])
             if path == "/api/private/contributor-desk":
                 return _contributor_response(self, private=True)
             if path == "/api/private/manager":
@@ -363,6 +450,12 @@ class Handler(BaseHTTPRequestHandler):
                 try: return self.json(200,triage.get_item(self.app.swarm.db_path,match[1]))
                 except ValueError: return self.json(404,{"error":"Unknown private observation."})
             return self.json(404,{"error":"Unknown private route."})
+        if path == "/organization/stage/":
+            return self.file(ROOT / "web","org-stage.html")
+        if path == "/organization/":
+            return self.file(ROOT / "web","organization.html")
+        if ORG_ASSET.fullmatch(path) or path in ("/org-studio.css","/org-studio.js"):
+            return self.file(ROOT / "web",path[1:])
         if path=="/attention/":
             return self.file(ROOT/"web","attention.html")
         if path == "/contributors/":
@@ -499,6 +592,8 @@ class Handler(BaseHTTPRequestHandler):
         return len(auth)==1 and hmac.compare_digest(auth[0].encode(),("Bearer "+self.app.owner_token).encode())
 
     def is_manager_bearer(self):
+        if self.app.organization_only is True:
+            return False
         auth = self.headers.get_all("Authorization", [])
         return len(auth)==1 and hmac.compare_digest(auth[0].encode(), ("Bearer " + self.app.manager_token).encode())
 
@@ -519,6 +614,9 @@ class Handler(BaseHTTPRequestHandler):
     def browser_sessions(self, scope):
         return self.app.owner_sessions if scope is local_session.OWNER_SCOPE else self.app.manager_sessions
 
+    def cookie_scope(self, scope):
+        return org_standalone.cookie_scope(self.server.server_port) if self.app.organization_only is True else scope
+
     def can_access_private(self, path):
         if self.is_owner():
             return True
@@ -526,11 +624,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.is_manager_bearer():
             return manager_path
         scope = local_session.MANAGER_SCOPE if manager_path else local_session.OWNER_SCOPE
-        return self.same_local_browser() and bool(self.browser_sessions(scope).expiry(self.browser_cookies(scope)[0], self.local_origin()))
+        token, _ = self.browser_cookies(self.cookie_scope(scope))
+        return self.same_local_browser() and bool(self.browser_sessions(scope).expiry(token, self.local_origin()))
 
     def browser_session_payload(self, expiry=None, code=None):
-        return {"authenticated": expiry is not None, "expires_at": expiry,
-                "can_unlock": local_session.can_unlock(), "unlock_code": code}
+        result = {"authenticated": expiry is not None, "expires_at": expiry,
+                  "can_unlock": local_session.can_unlock(), "unlock_code": code}
+        if code and self.app.organization_only is True:
+            result["approval_command"] = org_standalone.approval_command(code,self.server.server_port,self.app.data)
+        return result
 
     def send_browser_session(self, scope, session):
         token, expiry = session
@@ -543,6 +645,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.same_local_browser():
             return self.json(403, {"error":"Use the same local Studio browser origin."})
         sessions = self.browser_sessions(scope)
+        scope = self.cookie_scope(scope)
         origin = self.local_origin()
         token, pending = self.browser_cookies(scope)
         expiry = sessions.expiry(token, origin)
@@ -561,6 +664,7 @@ class Handler(BaseHTTPRequestHandler):
     def browser_session_action(self, scope, action, data):
         sessions = self.browser_sessions(scope)
         allowed_bearer = self.is_owner() or (scope is local_session.MANAGER_SCOPE and self.is_manager_bearer())
+        scope = self.cookie_scope(scope)
         if action == "approve":
             if (self.headers.get_all("Origin", []) or self.headers.get_all("Sec-Fetch-Site", [])) and not self.same_local_browser():
                 return self.json(403, {"error":"Use the same local Studio browser origin."})
@@ -608,9 +712,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Expected application/json."})
         path = urlsplit(self.path).path
+        organization_action = path in ("/api/private/organization","/api/private/organization/transcribe",
+                                       "/api/private/organization/inbox")
+        if self.app.organization_only is True and not organization_action and not re.fullmatch(
+                r"/api/private/owner/(session|approve|unlock|logout)",path):
+            return self.json(404, {"error":"Unknown organization route."})
         try:
             size = int(self.headers.get("Content-Length", 0))
             max_size = 32_768 if path in ("/api/private/manager/admin", "/api/outreach/update") else 8_192
+            if path == "/api/private/organization/transcribe":
+                if not self.can_access_private(path):
+                    return self.json(403,{"error":"Owner credential required."})
+                max_size = 1_280_128
             if not 2 <= size <= max_size:
                 return self.json(413, {"error": "Invalid request size."})
             data = json.loads(self.rfile.read(size))
@@ -625,6 +738,9 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/private/"):
                 if not self.can_access_private(path):
                     return self.json(403,{"error":"Owner credential required."})
+                if organization_action:
+                    return _organization_response(self,path.removeprefix("/api/private/organization/") if
+                                                  path != "/api/private/organization" else "",data=data)
                 if path == "/api/private/contributor-desk":
                     return _contributor_response(self, private=True, data=data)
                 if path == "/api/private/manager/message":
@@ -753,20 +869,37 @@ class StudioServer(ThreadingHTTPServer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--data", type=Path, default=credentials.default_data())
-    parser.add_argument("--workers", type=int, default=int(os.getenv("STUDIO_WORKERS", "4")))
+    parser.add_argument("--organization-only",action="store_true",
+                        help="Open the separate owner-only organization on port 8766. New teams start stopped.")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--data", type=Path)
+    parser.add_argument("--workers", type=int)
     parser.add_argument("--ask-key", action="store_true", help="Prompt privately for an OpenAI key for this process.")
     args = parser.parse_args()
-    if not 1 <= args.workers <= 16:
-        parser.error("Choose 1–16 workers.")
-    if args.ask_key and model_provider() == "api" and not keypool.configured("general"):
-        os.environ["OPENAI_API_KEY"] = getpass.getpass("OpenAI API key: ").strip()
-    app = Studio(args.data, args.workers)
-    with StudioServer(("127.0.0.1", args.port), Handler) as server:
+    port = args.port if args.port is not None else (org_standalone.PORT if args.organization_only else 8765)
+    if args.organization_only:
+        if args.ask_key:
+            parser.error("The standalone organization uses Codex only. Omit --ask-key.")
+        # The standalone runner must use the same provider as its visible plan.
+        os.environ["STUDIO_MODEL_PROVIDER"] = "codex"
+        try:
+            app = Studio(args.data or org_standalone.default_data(), 0, organization_only=True)
+        except (ValueError,OSError) as exc:
+            parser.error(str(exc))
+    else:
+        workers = args.workers if args.workers is not None else int(os.getenv("STUDIO_WORKERS", "4"))
+        if not 1 <= workers <= 16:
+            parser.error("Choose 1–16 workers.")
+        if args.ask_key and model_provider() == "api" and not keypool.configured("general"):
+            os.environ["OPENAI_API_KEY"] = getpass.getpass("OpenAI API key: ").strip()
+        app = Studio(args.data or credentials.default_data(), workers)
+    with StudioServer(("127.0.0.1", port), Handler) as server:
         server.app = app
+        from . import org_semantic
+        app.swarm.org_index = org_semantic.local_index()
         app.start(server.server_port)
-        print(f"Syscoin Education Studio  http://127.0.0.1:{server.server_port}/", flush=True)
+        name = "Syscoin Organization · separate workspace" if args.organization_only else "Syscoin Education Studio"
+        print(f"{name}  http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -774,6 +907,7 @@ def main():
         finally:
             app.stop.set()
             app.wake.set()
+            app.org_wake.set()
 
 
 if __name__ == "__main__":

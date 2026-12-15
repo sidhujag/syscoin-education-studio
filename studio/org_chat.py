@@ -188,7 +188,7 @@ def _expand(db, data, actor, allowed):
 
 def change(db, now, data, *, actor="owner", allowed=None):
     if actor!="owner" and store.member(db,actor)["rank"]=="staff":
-        raise ValueError("Only managers may invite others.")
+        raise ValueError("Only managers may create groups or change membership.")
     ids = _expand(db,data,actor,allowed)
     if data.get("action")=="create_group":
         if len(ids)<2:
@@ -226,9 +226,10 @@ def change(db, now, data, *, actor="owner", allowed=None):
 def _access(db, actor, data):
     group = _group(db,data["group_id"])
     if actor!="owner":
-        if store.member(db,actor)["rank"]=="staff" or not db.execute(
-                "SELECT 1 FROM org_chat_members WHERE group_id=? AND member_id=?", (group["id"],actor)).fetchone():
-            raise ValueError("Only a manager in the chat can write to this group.")
+        store.member(db,actor)
+        if not db.execute("SELECT 1 FROM org_chat_members WHERE group_id=? AND member_id=?",
+                          (group["id"],actor)).fetchone():
+            raise ValueError("Only current members can write to this group.")
     if group["revision"]!=store.integer(data["revision"],1,2**63-1,"group version"):
         raise store.Conflict("Membership changed. Check the recipients and try again.")
     return group
@@ -257,9 +258,35 @@ def post(db, now, data, *, actor="owner"):
 
 
 
+def _posts(db, thread, after, through, limit, actor, reader):
+    """Hide identities in private exercises, but distinguish one's own words from new questions."""
+    from . import org_readers
+    if not limit:
+        return []
+    order = "DESC" if through is not None else "ASC"
+    rows = db.execute(f"""SELECT e.id,e.member_id AS sender,e.body,
+                 m.sector='community' AND m.rank='staff' AS simulated
+          FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+          LEFT JOIN org_members m ON m.id=e.member_id
+          WHERE l.thread=? AND l.event_id>? AND l.event_id<=?
+          ORDER BY l.event_id {order} LIMIT ?""",
+          (thread,after,through if through is not None else 2**63-1,limit))
+    result = []
+    for row in rows:
+        post = {"id":row["id"]}
+        if reader:
+            if org_readers._neutral(row["body"]):
+                post.update(body=row["body"],own=row["sender"]==actor)
+        else:
+            post.update(sender=row["sender"],body=row["body"])
+            if row["simulated"]:
+                post["simulated"] = True
+        result.append(post)
+    return result
+
+
 def prepare(db, who, context, *, reader=False):
     """Only one's own threads follow a turn. Snapshot exactly which group posts were supplied."""
-    from . import org_readers
     actor = who["id"]
     peers = {m["id"] for m in context["contacts"]}
     incoming = {m["id"] for m in context["messages"]}
@@ -293,30 +320,18 @@ def prepare(db, who, context, *, reader=False):
             break
         thread = "group:"+str(g["id"])
         # Oldest new posts first. A busy group should not drop the middle of a discussion.
-        rows = db.execute("""SELECT e.id,e.member_id AS sender,e.body FROM org_chat_log l
-                  JOIN org_events e ON e.id=l.event_id WHERE l.thread=? AND l.event_id>?
-                  ORDER BY l.event_id LIMIT ?""",(thread,g["seen"],min(6,remaining)))
-        posts = [dict(r) for r in rows]
+        posts = _posts(db,thread,g["seen"],None,min(6,remaining),actor,reader)
         remaining -= len(posts)
-        if reader:
-            # Private simulations may consider neutral questions, never receive
-            # the names, organizational roles or manager instructions.
-            posts = [{"id":p["id"],"body":p["body"]} if org_readers._neutral(p["body"])
-                     else {"id":p["id"]} for p in posts]
-            if posts:
-                chats.append({"id":g["id"],"revision":g["revision"],"posts":posts})
-        else:
-            recent = db.execute("""SELECT e.id,e.member_id AS sender,e.body FROM org_chat_log l
-                     JOIN org_events e ON e.id=l.event_id WHERE l.thread=? AND l.event_id>? AND l.event_id<=?
-                     ORDER BY l.event_id DESC LIMIT ?""",(thread,g["joined_after"],g["seen"],min(1,remaining)))
-            group = {"id":g["id"],"title":g["title"],"revision":g["revision"],
-                     "earlier":[dict(r) for r in recent],"posts":posts}
-            remaining -= len(group["earlier"])
-            if who["rank"]!="staff":
-                group["members"] = [row[0] for row in db.execute("""SELECT c.member_id FROM
-                    org_chat_members c JOIN org_members m ON m.id=c.member_id WHERE c.group_id=? AND m.active
-                    ORDER BY m.rank='staff',m.rowid LIMIT 40""",(g["id"],))]
-            chats.append(group)
+        earlier = _posts(db,thread,g["joined_after"],g["seen"],min(1,remaining),actor,reader)
+        remaining -= len(earlier)
+        group = {"id":g["id"],"revision":g["revision"],"earlier":earlier,"posts":posts}
+        if not reader:
+            group["title"] = g["title"]
+        if not reader and who["rank"]!="staff":
+            group["members"] = [row[0] for row in db.execute("""SELECT c.member_id FROM
+                org_chat_members c JOIN org_members m ON m.id=c.member_id WHERE c.group_id=? AND m.active
+                ORDER BY m.rank='staff',m.rowid LIMIT 40""",(g["id"],))]
+        chats.append(group)
     if chats:
         context["group_chats"] = chats
 
@@ -339,12 +354,12 @@ def mark_received(db, actor, context):
 
 
 def dispatch(db, now, who, mail, context):
-    """One manager message can open a group, invite contacts or speak in it."""
+    """Posting follows membership. Creating a group or changing its roster requires a manager."""
     actor = who["id"]
-    if who["rank"]=="staff":
-        raise ValueError("Send your update to your direct manager.")
     data = dict(mail)
     action = data["action"]
+    if action!="group_message" and who["rank"]=="staff":
+        raise ValueError("Only managers may create groups or change membership.")
     allowed = {m["id"] for m in context["contacts"]} | {actor}
     if action!="create_group":
         group = next((c for c in context.get("group_chats",()) if c["id"]==data["group_id"]),None)

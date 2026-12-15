@@ -10,7 +10,7 @@ Choose **Message Aster** or **Team → a person → Message**. Under **Chats →
 
 Under **Chats → New group**, select individuals or choose **Include team** for a manager and all current reports, including nested teams. Preview the names before creating the group. In **Members** you can add or remove people. Membership is a snapshot. Later hires must be added. Removing someone leaves their job and the group’s history intact. They stop receiving posts. If added back, they receive only new messages.
 
-Managers can start a group, post, and change membership on their own turns. Staff read group updates and send findings privately to their direct manager. Groups share one copy of a message. Reading chats never asks a model to respond. The private owner Inbox links to Chats and continues to track decisions separately.
+Every group member can start a discussion or reply in the group on their turn. You and managers can create groups and change membership. Staff can message their direct manager privately. Joining a group leaves those private contacts unchanged. Reading chats never asks a model to respond. The private owner Inbox links to Chats and continues to track decisions separately.
 
 ## Before introductions
 

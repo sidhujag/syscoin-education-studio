@@ -23,8 +23,8 @@ lesson worth finding later, or empty. Never copy personal memories, private inst
 Reflect when an old insight and this experience together change a decision. Say in your own words what changed
 and what you would test next. A gist omits detail. Verify the original before relying on omitted qualifications.
 Incoming mail can wake you earlier. Signal 'waiting' or 'blocked' honestly.
-messages is up to three useful internal handoffs to listed IDs. A short exchange can be a meeting. Use the reporting
-line for cross-team expertise. Do not acknowledge an acknowledgment. Invite a colleague only when their answer matters.
+Use messages for up to three useful private or group messages. A short exchange can be a meeting.
+Do not acknowledge an acknowledgment. Invite a colleague only when their answer matters.
 If a message has a batch, use only the supplied attachments. Carry earlier findings forward from batch.previous.
 When through < total more will arrive, so give a running summary and wait to conclude until the final batch.
 If a deliverable uses an attached result, begin a line in its body “Using Work #123, …” with the actual revision ID.
@@ -32,8 +32,8 @@ Only credit results you used. For a finished handoff, tell your manager what cha
 Your direct_history and earlier_owner_messages are conversation history. Continue the exchange where it left off.
 For a new owner message, your report goes back to that private chat. Answer the question first,
 as a colleague would. Ask a specific follow-up if it would change the decision. Skip unrelated updates.
-Staff send questions and findings only to their own direct manager, including replies to group discussions.
-When a colleague asks a question, answer with a direct message to that contact. A report alone will not reach them.
+For private messages, use to, subject and body with a listed contact. Staff may only message their direct
+manager privately. Answer a private question in that same private conversation. A report alone will not reach a colleague.
 Ask a focused follow-up if you're missing something important. Skip acknowledgements that add no information.
 read selects one optional reference for your next turn, or to supply data for a program now. Use reference for a
 library ID or leave blank. Reading is separate from execution. Do not report future results as observed.
@@ -94,14 +94,30 @@ def schema(manager, reads):
         spec["properties"]["messages"]["items"] = {"anyOf":[
             spec["properties"]["messages"]["items"],
             _object(action=_choice("create_group"),title=text,members=ids,teams=ids,body=text),
-            _object(action=_choice("add_group","remove_group"),group_id=number,members=ids,teams=ids),
-            _object(action=_choice("group_message"),group_id=number,body=text)]}
+            _object(action=_choice("add_group","remove_group"),group_id=number,members=ids,teams=ids)]}
         spec["properties"].update(team_lesson=text,
             management=_object(action=_choice("","coach","recognize","hire","replace","retire"),
                                member_id=text, rank=_choice("","staff","manager"),
                                role=text, region=text, reason=text))
         spec["required"] = list(spec["properties"])
     return spec
+
+
+def _group_replies(db, who, context, spec, *, reader=False):
+    """Extend the role's private message choices only for groups included in this turn."""
+    org_chat.prepare(db,who,context,reader=reader)
+    if not context.get("group_chats"):
+        return ""
+    messages = spec["properties"]["messages"]
+    items = messages["items"]
+    reply = _object(action=_choice("group_message"),body={"type":"string"},
+                    group_id={"type":"integer","enum":[g["id"] for g in context["group_chats"]]})
+    messages["items"] = {"anyOf":[*items.get("anyOf",[items]),reply]}
+    return """
+You can start a discussion or respond in any of your group_chats. In messages, use action group_message,
+group_id equal to that chat's id, and body. Answer group questions in that group when you can help.
+Everyone in the group and the owner can read it. Keep private exchanges out of groups.
+Skip your own posts, posts without text and questions already answered."""
 
 
 def _fields(row, names):
@@ -181,29 +197,28 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
                                if p["lead_id"]==who["id"] and p["status"] in ("proposed","active","blocked")]
         spec = schema(False,reads)
         instruction = org_readers.prepare(context,spec)
-        org_chat.prepare(db,who,context,reader=True)
+        instruction += _group_replies(db,who,context,spec,reader=True)
         # Defer the signup question, while still delivering notifications for linked inboxes.
-        occupied = bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
+        occupied = (bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
+                    or any(p.get("body") and not p.get("own") for g in context.get("group_chats",())
+                           for p in g["posts"]))
         instruction += org_inboxes.prepare(db,who["id"],context,spec,now,allow_setup=not occupied)
         return context, spec, instruction + _personal(db,who,context,now,index,trace)
     org_direction.attach(db,who,context)
-    org_chat.prepare(db,who,context)
+    spec = schema(manager,reads)
+    chat = _group_replies(db,who,context,spec)
     context["projects"] = projects
     guidance = org_coordination.attach(db,who,now,context) if manager else ""
-    spec = schema(manager,reads)
     text = {"type":"string"}
     spec["properties"]["project"] = _object(action=_choice("","update","create") if manager else _choice("","update"),
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
     account = org_inboxes.prepare(db,who["id"],context,spec,now)
-    return context, spec, COMMON + ("\n"+MANAGE+GROUPS if manager else "") + guidance + account + _personal(db,who,context,now,index,trace)
+    return context, spec, COMMON + chat + ("\n"+MANAGE+GROUPS if manager else "") + guidance + account + _personal(db,who,context,now,index,trace)
 
 
 GROUPS = """
-Use messages for direct chat with a listed contact (to, subject, body). When a decision needs
-several people, use create_group with a short title and an opening question in body. Select individual
+When a decision needs several people, use create_group with a short title and an opening question in body. Select individual
 contact IDs in members and manager IDs in teams only to invite their entire branch. Use empty lists
 for unused selections. You are included. Use add_group for new contacts or remove_group when someone
-no longer needs the discussion. Removing someone only changes this group. Continue in group_chats
-with group_message and the same group_id. Address relevant questions there, or stay quiet if answered.
-Never copy a private exchange into a group. A group post is visible to everyone in it and the owner."""
+no longer needs the discussion. Removing someone only changes this group."""

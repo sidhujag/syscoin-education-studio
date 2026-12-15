@@ -2,8 +2,8 @@
 import json
 from unittest import TestCase
 
-from studio import org_brain, org_chat, org_store, organization
-from tests import test_org_runtime as scripted, test_org_standalone as standalone
+from studio import codex_runner, org_brain, org_chat, org_store, organization
+from tests import test_org_readers, test_org_runtime as scripted, test_org_standalone as standalone
 
 
 class Chats(TestCase):
@@ -85,6 +85,85 @@ class Chats(TestCase):
         first,second,third = self.items("pair:auxpow:protocol")
         self.assertEqual(second["reply_to"],first["id"])
         self.assertEqual(third["reply_to"],second["id"])
+
+    def test_cross_team_staff_exchange_stays_in_group_and_private_messages_stay_private(self):
+        self.send("create_group",title="Receipt check",members=["auxpow","wallet-dev"])
+        self.f.ask("auxpow")
+        first = dict(action="group_message",group_id=1,body="Which proof belongs on a receipt?")
+        self.assertTrue(self.f.tick(messages=[first,scripted.mail("protocol","Private findings"),
+                                              scripted.mail("wallet-dev","Private shortcut")]))
+        self.assertEqual(self.f.sent[-1]["you"]["id"],"auxpow")
+        self.assertEqual(self.items("pair:auxpow:protocol")[-1]["body"],"Private findings")
+        self.assertFalse(self.items("pair:auxpow:wallet-dev"))
+        self.f.restart()
+        self.f.ask("wallet-dev")
+        second = dict(action="group_message",group_id=1,body="Show the block and its ChainLock.")
+        self.assertTrue(self.f.tick(after=5,messages=[second]))
+        teammate = self.f.sent[-1]
+        self.assertEqual(teammate["you"]["id"],"wallet-dev")
+        self.assertEqual([c["id"] for c in teammate["contacts"]],["developer-products"])
+        self.assertEqual(teammate["group_chats"][0]["posts"][0]["body"],first["body"])
+        self.assertNotIn("Private findings",json.dumps(teammate))
+        self.assertEqual([(m["member_id"],m["body"]) for m in self.items("group:1")],
+                         [("auxpow",first["body"]),("wallet-dev",second["body"])])
+        self.assertEqual(self.context("auxpow")["group_chats"][0]["posts"][-1]["body"],second["body"])
+        self.assertNotIn("group_chats",self.context("protocol"))
+
+    def test_staff_cannot_edit_membership_or_reply_after_leaving(self):
+        self.send("create_group",title="Review",members=["auxpow","marketing"])
+        self.send("create_group",title="Separate",members=["engineering","marketing"])
+        with org_store.database(self.f.path,write=True) as db:
+            who = org_store.member(db,"auxpow")
+            context, spec, instructions = org_brain.prepare(db,who,[],self.f.now)
+            message = dict(action="group_message",group_id=1,body="Review complete")
+            choices = spec["properties"]["messages"]["items"]
+            self.assertIn("group_message",instructions)
+            self.assertTrue(codex_runner._matches(message,choices))
+            for invalid in (dict(message,group_id=2),
+                            dict(action="create_group",title="New",members=["protocol"],teams=[],body="Hello"),
+                            dict(action="add_group",group_id=1,members=["protocol"],teams=[]),
+                            dict(action="remove_group",group_id=1,members=["marketing"],teams=[])):
+                with self.subTest(invalid=invalid):
+                    self.assertFalse(codex_runner._matches(invalid,choices))
+                    with self.assertRaises(ValueError):
+                        org_chat.dispatch(db,self.f.now,who,invalid,context)
+        self.f.ask("auxpow")
+        self.assertTrue(self.f.tick(messages=[message],during=lambda:
+            self.send("remove_group",group_id=1,revision=1,members=["auxpow"])))
+        self.assertFalse(self.items("group:1"))
+        with org_store.database(self.f.path,write=True) as db:
+            with self.assertRaises(ValueError):
+                org_chat.post(db,self.f.now,dict(message,revision=2),actor="auxpow")
+
+    def test_community_member_can_reply_without_disclosing_private_context(self):
+        self.send("create_group",title="Internal campaign",members=["spanish-glossary","auxpow"])
+        self.send("group_message",group_id=1,revision=1,body="A marketing objective for staff")
+        self.send("group_message",group_id=1,revision=1,body="Which word is unclear?")
+        self.f.ask("spanish-glossary","What did you notice?")
+        reply = dict(action="group_message",group_id=1,body="What does finality mean?")
+        def provider(name, model, ctx, spec, instructions, *, before_send, **kwargs):
+            self.assertEqual(ctx["you"]["id"],"spanish-glossary")
+            room, = ctx["group_chats"]
+            self.assertNotIn("members",room)
+            self.assertNotIn("title",room)
+            self.assertEqual(set(room["posts"][0]),{"id"})
+            self.assertEqual(room["posts"][1]["body"],"Which word is unclear?")
+            self.assertNotIn("sender",room["posts"][1])
+            self.assertIn("group_message",instructions)
+            choices = spec["properties"]["messages"]["items"]
+            self.assertFalse(codex_runner._matches(scripted.mail("auxpow"),choices))
+            self.assertTrue(codex_runner._matches(scripted.mail("community-spanish"),choices))
+            before_send()
+            return test_org_readers.answer(messages=[reply]), scripted.USAGE
+        self.f.request.side_effect = provider
+        self.assertTrue(self.f.tick())
+        self.assertTrue(self.items("group:1")[-1]["simulated"])
+        self.f.restart()
+        posts = self.context("auxpow")["group_chats"][0]["posts"]
+        self.assertEqual(posts[-1]["body"],reply["body"])
+        self.assertTrue(posts[-1]["simulated"])
+        own = self.context("spanish-glossary")["group_chats"][0]["posts"]
+        self.assertTrue(own[-1]["own"])
 
     def test_group_tree_membership_cursor_and_join_boundary(self):
         self.send("stop")
@@ -213,7 +292,7 @@ class ChatRoute(TestCase):
         f.model.assert_not_called()
 
 
-def browser_fixture():
+def browser_fixture(*, exchange=False):
     """Drive the normal private request handlers without listening on a port."""
     import sys
     import time
@@ -231,6 +310,13 @@ def browser_fixture():
                             "Can we run the check tomorrow?",peer="auxpow")
             org_store.event(db,now-20,"auxpow","handoff","Test window",
                             "Yes. I’ll send the results here.",peer="protocol")
+            if exchange:
+                db.execute("UPDATE org_control SET enabled=1")
+                group = org_chat.change(db,now-18,dict(action="create_group",title="Receipt check",
+                                                       members=["auxpow","wallet-dev"]))
+                for actor, text in (("auxpow","Which proof should I look for?"),
+                                    ("wallet-dev","Check the ChainLock on the block.")):
+                    org_chat.post(db,now-10,dict(group_id=group["group_id"],revision=1,body=text),actor=actor)
         for line in sys.stdin:
             path,data = json.loads(line)
             status,body,_ = f.request(path,data,bearer=f.app.owner_token)

@@ -11,9 +11,9 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(async()=>{await browser?.close();});
 
-async function setup(t,width=1280,initial="team") {
+async function setup(t,width=1280,initial="team",exchange=false) {
   const proc=spawn(process.env.STUDIO_TEST_PYTHON||"python3",
-    ["-B","-c","from tests.test_org_chat import browser_fixture; browser_fixture()"],
+    ["-B","-c","from tests.test_org_chat import browser_fixture; browser_fixture(exchange="+(exchange?"True":"False")+")"],
     {cwd:path.join(__dirname,".."),stdio:["pipe","pipe","inherit"]});
   const queue=[],errors=[],writes=[];
   createInterface({input:proc.stdout}).on("line",line=>queue.shift()(JSON.parse(line)));
@@ -43,6 +43,7 @@ async function setup(t,width=1280,initial="team") {
       const [status,result]=await request(u.pathname+u.search,body);
       if (body?.action==="message"&&controls.drop) {controls.drop=false;return route.abort();}
       if (body?.action==="message"&&controls.hold) await controls.hold;
+      if (u.pathname.endsWith("/organization/chat")&&controls.holdRoster) await controls.holdRoster;
       return route.fulfill({json:result,status});
     }
     const file=u.pathname==="/organization/"?"organization.html":u.pathname.slice(1);
@@ -91,6 +92,18 @@ for (const width of [320,390,1280]) {
     assert.doesNotMatch(await p.locator("body").textContent(),/Private draft|standup\?/);
   });
 
+  test("Staff from different teams can reply in the same group at "+width,async t=>{
+    const {page:p,writes}=await setup(t,width,"chat",true);
+    await p.locator('[data-filter="group"]').click();
+    await p.locator('[data-thread="group:1"]').click();
+    await p.locator(".ch-log").getByText("Check the ChainLock on the block.").waitFor();
+    assert.deepEqual(await p.locator(".ch-bubble strong").allTextContents(),["Bina Voss","Anya Reis"]);
+    assert.match(await p.locator(".ch-note").innerText(),/Everyone in this group can reply/);
+    assert.doesNotMatch(await p.locator(".ch-log").innerText(),/run the check tomorrow/);
+    assert.ok(writes.every(w=>w.action==="chat_seen"));
+    await checkWidth(p,"staff"+width);
+  });
+
   test("Create, post to and enlarge a group while stopped at "+width,async t=>{
     const {page:p,writes}=await setup(t,width,"chat");
     await p.getByRole("button",{name:"New group"}).click();
@@ -125,6 +138,31 @@ for (const width of [320,390,1280]) {
     assert.equal(await p.locator(".ch-bubble p").textContent(),"Which checks still need an owner?");
   });
 }
+
+test("Rapid membership edits cannot reuse the roster from before the last save",async t=>{
+  const {page:p,controls,writes}=await setup(t,320,"chat&thread=group:1",true);
+  const members=p.getByRole("button",{name:"Members",exact:true});
+  await members.click();
+  await p.getByLabel("Suki Verne",{exact:true}).check();
+  let resume;
+  controls.holdRoster=new Promise(resolve=>{resume=resolve;});
+  try {
+    await p.getByRole("button",{name:"Add members"}).click();
+    await p.locator(".ch-dialog").waitFor({state:"hidden"});
+    await p.getByText("Updating members…",{exact:true}).waitFor();
+    assert.equal(await members.isVisible(),false);
+    assert.equal(await p.locator(".ch-compose textarea").isVisible(),false);
+  } finally {
+    resume();
+  }
+  await members.click();
+  await p.getByRole("button",{name:"Remove",exact:true}).click();
+  await p.getByLabel("Suki Verne",{exact:true}).check();
+  await p.getByRole("button",{name:"Remove members"}).click();
+  await p.locator(".ch-dialog").waitFor({state:"hidden"});
+  await p.locator(".ch-who").getByText("2 members",{exact:false}).waitFor();
+  assert.deepEqual(writes.filter(w=>w.action.endsWith("_group")).map(w=>w.revision),[1,2]);
+});
 
 test("Lost receipt reuses the ID and a newer draft survives in-flight acknowledgement",async t=>{
   const {page:p,controls,writes}=await setup(t,1240,"chat&thread=dm:coordinator");

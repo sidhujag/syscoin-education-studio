@@ -147,13 +147,13 @@
       else if (changed) note.replaceChildren("The group changed. Check who will see your draft. ",
         button("Review members",()=>picker(true,true),"ch-link"));
       else note.textContent=!data.config.enabled?"Organization stopped · Messages wait until it starts.":
-        group?"Managers reply here. Staff report privately to their manager.": "Private chat · Replies arrive on their next turn.";
+        group?"Everyone in this group can reply on their next turn.": "Private chat · Replies arrive on their next turn.";
     }
-    function drawHead() {
+    function drawHead(loading="Conversation") {
       const kind=category(current),id=direct(current);
       const back=button("‹ Chats",()=>openChat(""),"ch-link ch-back");
       header.replaceChildren(back);
-      if (!loaded) {header.append(el("strong","","Conversation"));return;}
+      if (!loaded) {header.append(el("strong","",loading));return;}
       const group=loaded.group;
       const label=title({thread:current,...group});
       const intro=el("div","ch-who",el("strong","",label));
@@ -456,6 +456,14 @@
           const result=await act(command);
           if (!closed&&dialog.open&&content.isConnected) {
             dialog.close();
+            // The save can finish before the chat refresh. Never compose or
+            // reopen the picker against the audience we just replaced.
+            if (target && loaded?.group?.id===target.id && loaded.group.revision===target.revision) {
+              loaded=null;
+              older=false;
+              drawHead("Updating members…");
+              composer();
+            }
             openChat("group:"+result.group_id);
           }
         } catch (error) {

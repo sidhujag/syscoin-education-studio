@@ -86,6 +86,35 @@
     return image;
   }
 
+  // A trial belongs in the heading. Numbers buried in explanatory text
+  // can be digest lengths, versions, amounts, or alternative examples.
+  function miningTrial({title, body}, caps, question) {
+    const explicit = title.match(/^(?:(?:now )?try (?:a )?)?(?:parent )?hash of (0|[1-9]\d{0,3})[.?!]?$/i);
+    if (question) return explicit ? Number(explicit[1]) : null;
+    const trial = explicit || title.match(/^(?:now )?try (0|[1-9]\d{0,3})[.?!]?$/i) ||
+      title.match(/^(0|[1-9]\d{0,3}) (?:clears|meets|passes)(?: just| only)? (?:one|both|neither) (?:limits?|targets?)[.?!]?$/i);
+    if (!trial || /\d/.test(body)) return null;
+    const value = Number(trial[1]);
+    const within = Object.keys(caps).filter(chain => value <= caps[chain]);
+    const copy = (title+" "+body).toLowerCase();
+    const counts = {neither:0, no:0, one:1, both:2, two:2};
+    let stated = false;
+    for (const [,word] of copy.matchAll(/\b(neither|no|one|both|two) (?:limits?|targets?)\b/g)) {
+      if (counts[word] !== within.length) return null;
+      stated = true;
+    }
+    // Check the named network as well as the count. Leave ambiguous
+    // or negative wording to the standard illustration.
+    if (/\b(?:not|doesn't|doesn’t|never|except)\b/.test(copy)) return null;
+    const named = /\b(only )?(?:the )?(syscoin|bitcoin)(?:['’]s)? (?:target |limit )?(?:is |was |can )?(met|meets|passes|clears|accepts?|misses|fails|rejects?)\b/g;
+    for (const [,only,network,verb] of copy.matchAll(named)) {
+      const positive = !/^(?:miss|fail|reject)/.test(verb);
+      if (within.includes(network) !== positive || (only && within.length !== 1)) return null;
+      stated = true;
+    }
+    return explicit || stated ? value : null;
+  }
+
   // Plot only explicit, illustrative upper bounds, never figures inferred from
   // real target bits, fees or a historic reading. One scale for the whole set.
   function miningFrames(slides) {
@@ -103,19 +132,9 @@
       if (i < example) {
         return /\bmerge(?:d)? mining\b/i.test(slide.title+" "+slide.body) ? {intro:true} : null;
       }
-      // A bare number is usable only when the same slide describes its
-      // target comparison. Ignore dates, amounts and ambiguous trials.
-      const copy = slide.title+" "+slide.body;
-      const hashes = [...copy.matchAll(/\bhash of (0|[1-9]\d{0,3})(?![\w%]|[.,]\d|\s+(?:BTC|SYS|bytes?)\b)/gi)]
-        .map(m => Number(m[1]));
-      const result = copy.match(/\b(?:clears|meets|passes)(?: just| only)? (one|both) (?:limits?|targets?)\b/i);
-      const trial = slide.title.match(/^(?:now )?try (0|[1-9]\d{0,3})[.?!]?$/i) ||
-        slide.title.match(/^(0|[1-9]\d{0,3}) (?:clears|meets|passes)\b/i);
-      if (trial && result) hashes.push(Number(trial[1]));
-      if (new Set(hashes).size !== 1) return null;
-      const value = hashes[0], reveal = i > example;
-      const matches = Object.values(caps).filter(cap => value <= cap).length;
-      if (result && matches !== (result[1].toLowerCase() === "both" ? 2 : 1)) return null;
+      const value = miningTrial(slide,caps,i === example);
+      if (value === null) return null;
+      const reveal = i > example;
       const describe = limit => !reveal ? "" : value <= limit ? " (within limit)" : " (too high)";
       const description = "Example hash "+value+". Syscoin limit "+caps.syscoin+describe(caps.syscoin)+
         ". Bitcoin limit "+caps.bitcoin+describe(caps.bitcoin)+".";

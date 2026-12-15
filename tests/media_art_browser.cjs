@@ -147,7 +147,12 @@ test("mining examples use the same scale for both targets and leave unrelated nu
   await mount("Imagine Syscoin accepts 12 or less and Bitcoin requires 25 or less.",
     "25 clears one target","The Bitcoin target is met.");
   assert.match((await read(2)).label,/Syscoin limit 12 \(too high\).*Bitcoin limit 25 \(within limit\)/);
+  await mount(example,"Now try 41","It meets neither limit.");
+  assert.equal((await read(2)).label.match(/too high/g).length,2);
   for (const args of [
+    [example,"Hash length","A hash of 64 hexadecimal characters represents a 32-byte digest."],
+    [example,"25 clears one target","Only the Bitcoin target is met."],
+    [example,"Hash of 41","Both targets are met."],
     [example,"Now try 5","Check the wallet for a 5 BTC payment."],
     [example,"Now try 10","The release is v2.10."],
     [example,"Hash of 5.12","Fractional values are not trial hashes."],
@@ -158,6 +163,7 @@ test("mining examples use the same scale for both targets and leave unrelated nu
     ["Imagine Syscoin requires 40 or less.","Try a hash of 20","No Bitcoin target."],
   ]) {
     await mount(...args);
+    if (!args[3] && args[0] === example) assert.deepEqual((await read(1)).rulers,question.rulers);
     const fallback = await read(2);
     assert.equal(fallback.words.includes("LIMIT"),false,args[1]);
     assert.doesNotMatch(fallback.label,/Example hash/);

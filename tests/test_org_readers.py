@@ -112,6 +112,18 @@ class ReaderTests(TestCase):
         result["messages"][0]["to"] = "other"
         self.assertFalse(codex_runner._matches(result, self.schema))
 
+    def test_simulated_reader_can_propose_a_budget_but_is_not_shown_someone_elses_incentives(self):
+        ctx = context()
+        instructions = readers.prepare(ctx,self.schema)
+        idea = answer()
+        idea["deliverable"].update(kind="funding",title="Workshop",body="Try a weekend workshop.")
+        self.assertTrue(codex_runner._matches(idea,self.schema))
+        self.assertIn("no reward for a reaction",instructions)
+        peer = {"id":42,"member_id":"reader-b","kind":"funding","title":"Workshop","body":"A possible activity."}
+        self.assertNotIn("inspect",readers._prototypes({"inspect":peer},"reader-a",{(42,"reader-b")},{}))
+        self.assertEqual(readers._prototypes({"inspect":peer},"reader-b",set(),{})["inspect"]["id"],42)
+
+
     def test_forwarded_charter_text_does_not_reenter_via_handoffs(self):
         messages = [message(i, "fac", "handoff", text)
                     for i, text in enumerate((*org_brain.CHARTER, org_brain.PURPOSE, org_store.DEFAULT_GOAL), 1)]

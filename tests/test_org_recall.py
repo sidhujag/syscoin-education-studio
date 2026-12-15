@@ -3,7 +3,8 @@ import json
 import struct
 from unittest import TestCase
 
-from studio import organization, org_brain, org_knowledge, org_projects, org_runtime, org_semantic, org_store as store
+from studio import (organization, org_brain, org_chat, org_knowledge, org_projects,
+                    org_runtime, org_semantic, org_store as store)
 from tests import test_org_runtime as scripted
 from tests.test_org_readers import answer
 
@@ -37,6 +38,82 @@ class RecallTests(TestCase):
 
     def latest(self, actor=ACTOR):
         return organization.read(self.f.swarm, "member", {"id": actor}, now=self.f.now)["recall"]["items"]
+
+    def team_lesson(self):
+        # A match is needed to bring this lesson back beyond the two most recent.
+        with store.database(self.f.path, write=True) as db:
+            manager = store.member(db, "protocol")
+            key = store.remember(db, self.f.now, "protocol", "team", manager, "lesson",
+                                 "Legend", "Amethyst means draft.", "Team review")
+            for title in ("Borders", "Spacing"):
+                store.remember(db, self.f.now, "protocol", "team", manager, "lesson",
+                               title, "Compare two layouts.", "Team review")
+        return key
+
+    def test_new_group_question_retrieves_team_lesson_without_replaying_own_or_read_posts(self):
+        f = self.f
+        key = self.team_lesson()
+        with store.database(f.path, write=True) as db:
+            group = org_chat.change(db, f.now, dict(action="create_group", title="Examples",
+                                    members=[ACTOR, "wallet-dev"]))["group_id"]
+            post = dict(group_id=group, revision=1, body="Which amethyst label?")
+            org_chat.post(db, f.now, post)
+        f.restart()
+        f.swarm.org_index = None
+        f.update("UPDATE org_minds SET next_at=? WHERE id=?", f.now, ACTOR)
+        self.assertTrue(f.tick(messages=[dict(action="group_message", group_id=group,
+                                               body="I found an amethyst label.")]))
+        self.assertEqual(f.sent[-1]["messages"], [])
+        self.assertIn(key, [n["id"] for n in f.sent[-1]["memory"]])
+        with store.database(f.path) as db:
+            def packet(actor):
+                return org_brain.prepare(db, store.member(db, actor), {}, f.now)[0]
+            followup = packet(ACTOR)
+            self.assertEqual(followup["group_chats"][0]["earlier"][0]["body"], post["body"])
+            self.assertEqual(followup["group_chats"][0]["posts"][0]["sender"], ACTOR)
+            self.assertNotIn(key, [n["id"] for n in followup["memory"]])
+            self.assertNotIn(key, [n["id"] for n in packet("wallet-dev")["memory"]])
+
+    def test_manager_priority_and_revised_assignment_retrieve_by_meaning_after_restart(self):
+        f = self.f
+        key = self.team_lesson()
+        f.update("UPDATE org_control SET goal='Compare crystalline labels.'")
+        f.update("UPDATE org_minds SET focus='Measure margins.'")
+        with store.database(f.path, write=True) as db:
+            actor = store.member(db, "protocol")
+            group = org_chat.change(db, f.now, dict(action="create_group", title="Drafts",
+                                    members=[PEER, "wallet-dev"]))["group_id"]
+            org_chat.post(db, f.now, dict(group_id=group, revision=1, body="Which crystalline marks?"))
+            project = org_projects.apply(db, actor, f.now, dict(action="create", id=0, title="Draft",
+                                         body="Compare colors.", lead_id=ACTOR, status="active"))
+            org_projects.apply(db, actor, f.now, dict(action="update", id=project, title="",
+                               body="Compare crystalline colors.", lead_id="", status=""))
+        f.restart()
+        index = org_semantic.Index(SampleEncoder())
+        self.assertGreater(index.update(f.path, limit=250), 0)
+        with store.database(f.path) as db:
+            for member in ("protocol", ACTOR, PEER):
+                ctx = org_brain.prepare(db, store.member(db, member), {}, f.now, index=index)[0]
+                self.assertEqual("direction" in ctx, member=="protocol")
+                self.assertIn(key, [note["id"] for note in ctx["memory"]], member)
+
+    def test_reflection_uses_committed_project_and_avoids_guessing_between_cards(self):
+        f = self.f
+        with store.database(f.path, write=True) as db:
+            manager = store.member(db, "protocol")
+            first, second = [org_projects.apply(db, manager, f.now, dict(action="create", id=0,
+                             title=title, body="Check labels.", lead_id=ACTOR, status="active"))
+                             for title in ("Layout", "Legend")]
+        self.assertTrue(f.tick(memory="Two assignments."))
+        self.turn("Review both.", memory="Amethyst is a draft.", project=dict(
+            action="update", id=second, title="", body="Checked the legend.", lead_id="", status=""))
+        f.restart()
+        self.assertEqual([r[0] for r in f.rows("SELECT project FROM org_context ORDER BY turn_id")],
+                         [None, second])
+        for project in (first, second):
+            ctx = self.turn(f"Project #{project}: Check amethyst.")
+            lesson = next(n for n in ctx["memory"] if n["body"]=="Amethyst is a draft.")
+            self.assertEqual("Same project or conversation" in lesson["why"], project==second)
 
     def test_dormant_memory_keeps_source_and_regains_detail_on_a_match(self):
         f = self.f

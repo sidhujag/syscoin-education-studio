@@ -115,13 +115,41 @@ footer { border-top:1px solid var(--line); margin:22px 0; padding:10px 0; font-s
 footer button { color:var(--mint); }
 dialog { border:1px solid #465e53; padding:0; border-radius:16px; color:var(--ink); background:var(--ground); width:min(590px,calc(100% - 22px)); max-height:92dvh; }
 dialog::backdrop { background:#030908c9; backdrop-filter:blur(5px); }
-#plan { padding:0 24px 12px; }
+#settings { overscroll-behavior:contain; scroll-padding-block:90px; }
+#plan { padding:0 24px; overflow-wrap:anywhere; }
+#plan .priority { font-weight:600; }
+#plan summary { padding:3px 0; line-height:1.5; }
+#plan summary span { color:var(--muted); font-weight:400; font-size:13px; margin-left:5px; }
+#plan h3 { font-size:15px; margin-top:18px; }
+#plan .inset { padding:12px 15px; }
+#charter { padding:0 0 0 26px; margin:14px 0 6px; }
+#charter li { padding:9px 0 9px 4px; color:#ccd9d2; }
+#charter strong { color:var(--ink); }
+#charter li::marker { color:var(--mint); font-variant-numeric:tabular-nums; }
+#charter li.bonus { list-style:none; margin:6px 0 0 -26px; padding:12px 0 0; border-top:1px solid var(--line); }
+#charter li.bonus strong { color:var(--mint); margin-right:.25em; }
+.connection-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:8px 0; }
+.connection-counts div { padding-block:8px; border-block:1px solid var(--line); }
+.connection-counts dt { font-size:13px; color:var(--muted); }
+.connection-counts dd { font-weight:600; font-variant-numeric:tabular-nums; }
+#plan #markets summary span { color:var(--amber); }
+#platforms dt,#uses dt { font-weight:600; margin-top:12px; }
+#platforms dd,#uses dd { color:#ccd9d2; }
+@media (max-width:500px) {
+ #plan summary span { display:block; margin:3px 0 0 17px; }
+ #plan #goal { min-height:10lh; }
+}
+@media (max-height:440px) {
+ #settings #plan .section-heading,#settings #plan .actions { position:static; }
+}
 #plan .section-heading { position:sticky; z-index:2; top:0; margin-top:0; padding:20px 0 12px; background:var(--ground); }
 #plan .choice { display:flex; align-items:flex-start; margin:16px 0; gap:9px; }
 .choice input { accent-color:var(--mint); min-width:18px; height:18px; margin-top:2px; }
 #goal, #budget { margin:9px 0; }
+#plan #goal { field-sizing:content; max-height:18lh; }
 #plan #terms { color:var(--muted); font-size:14px; margin:18px 0 8px; }
-#plan .actions { position:sticky; bottom:0; padding:12px 0; background:var(--ground); }
+#plan .actions { position:sticky; bottom:0; padding:12px 0; background:var(--ground); border-top:1px solid var(--line); }
+#confirm-row #save.primary { margin-left:auto; }
 @media(max-width:960px) {
  .board { grid-template-columns:minmax(0,1fr); }
  #show-detail { display:block; }

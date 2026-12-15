@@ -41,7 +41,7 @@ _ALIASES = {
     "syscoind": "syscoin/syscoin",
     "sysgeth": "syscoin/go-ethereum", "syscoin geth": "syscoin/go-ethereum",
     "pali wallet": "syscoin/pali-wallet", "pali-wallet": "syscoin/pali-wallet",
-    "syscoin bridge": "syscoin/syscoin-bridge", "syscoin-bridge": "syscoin/syscoin-bridge",
+    **research_feed.BRIDGE_ALIASES,
     "zksys os server": "syscoin/zksync-os-server", "zksys os": "syscoin/zksync-os",
     "ethereum geth": "ethereum/go-ethereum", "upstream geth": "ethereum/go-ethereum",
     "matter labs zksync os": "matter-labs/zksync-os",
@@ -151,6 +151,8 @@ def resolve(text):
                      or marker[0].startswith("#") and re.search(r"[\w.-]$", before)):
         raise ValueError(_WHICH)
     repo, number = _ALIASES[(left or right)[1].casefold()], marker[1]
+    if left and right and repo != _ALIASES[right[1].casefold()]:
+        raise ValueError(_SINGLE)
     if (repo not in REPOS or not re.fullmatch("[1-9][0-9]{0,8}", number)
             or not re.match(_SUFFIX, after) or re.match(r"^\s*(?:and|or|vs\.?|,|/|&)\s*[0-9]+\b", after, re.I)):
         raise ValueError(_SINGLE)

@@ -2,6 +2,8 @@
 
 Ask what changed in Syscoin, check the network, or commission an investigation. Studio runs on one computer. The dashboard shows the work, the evidence, and what still needs a decision.
 
+Give an engineer a bug report in **Organization → Aster → Daily work**. [Register the repository](docs/engineering-workspace.md) once, then review the tested patch or have Studio open a GitHub pull request.
+
 ## Start with a question
 
 Open the [dashboard](http://127.0.0.1:8765/) on the host Mac. The links below use the default port.

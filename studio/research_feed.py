@@ -23,6 +23,11 @@ PROJECTS = {
     "matter-labs/zksync-os": "ZKsync OS",
     "ethereum/go-ethereum": "Geth",
     "bitcoin/bitcoin": "Bitcoin Core",
+    "syscoin/zksys-bridge": "zkSYS Bridge",
+}
+BRIDGE_ALIASES = {
+    "syscoin bridge": "syscoin/syscoin-bridge", "syscoin-bridge": "syscoin/syscoin-bridge",
+    "zksys bridge": "syscoin/zksys-bridge", "zksys-bridge": "syscoin/zksys-bridge",
 }
 ROUTES = {
     "pulls": "pulls?state=all&sort=updated&direction=desc&per_page=6",
@@ -30,6 +35,7 @@ ROUTES = {
 }
 INTERVAL = 3600
 LEASE = 60
+_RATE_LIMIT = "GitHub rate limit reached."
 STATUS_URL = "https://docs.syscoin.org/docs/" + documents.PAGES["network-status"]
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS research_activity (
@@ -50,7 +56,10 @@ def _rows(db):
     keys = [(repo, route) for route in ROUTES for repo in PROJECTS]
     saved = {(row["repo"], row["route"]): row for row in db.execute("SELECT * FROM research_activity")}
     if missing := [key for key in keys if key not in saved]:
-        db.executemany("INSERT OR IGNORE INTO research_activity(repo,route) VALUES(?,?)", missing)
+        # A newly added project must also wait out a prior platform-wide limit.
+        pause = max((row["next_due"] for row in saved.values() if row["problem"] == _RATE_LIMIT), default=0)
+        db.executemany("INSERT OR IGNORE INTO research_activity(repo,route,next_due) VALUES(?,?,?)",
+                       [(repo, route, pause) for repo, route in missing])
         saved = {(row["repo"], row["route"]): row for row in db.execute("SELECT * FROM research_activity")}
     return [saved[key] for key in keys]
 
@@ -121,7 +130,7 @@ def poll(swarm, *, now=None):
         items = json.dumps(_snapshot(repo, route, records, now), ensure_ascii=False)
     except (community.FeedError, ValueError, OSError, HTTPException, RecursionError) as error:
         limited = isinstance(error, community.FeedError) and error.platform_wide
-        problem = "GitHub rate limit reached." if limited else f"Couldn’t refresh {repo} {route}."
+        problem = _RATE_LIMIT if limited else f"Couldn’t refresh {repo} {route}."
         delay = max(min(6 * INTERVAL, INTERVAL * 2 ** min(row["failures"], 3)), getattr(error, "retry_after", 0))
         items = row["items"]
     with closing(connect(swarm.db_path)) as db, db:
@@ -187,13 +196,20 @@ def state(db_path, *, now=None, catalog=None, pull_number=None):
     }
 
 
+def _bridge_projects(query):
+    # Keep an explicit owner intact. A different owner's fork cannot match
+    # the local sample just because its short name is one of our aliases.
+    names = re.findall(r"(?<![\w.-])(?:[\w.-]+/)?(?:syscoin|zksys)[ -]bridge(?![\w-])", query.casefold())
+    return {BRIDGE_ALIASES.get(name, name) for name in names}
+
+
 def _headlines(items, query, upstream, syscoin, pull_number):
     """Use one item per repo. A busy upstream shouldn't crowd out both Syscoin layers."""
     scope = []
     if re.search(r"\bpali\b", query):
         scope.append("pali-wallet")
     if re.search(r"\bbridge\b", query):
-        scope.append("syscoin-bridge")
+        scope.extend(_bridge_projects(query) or ("syscoin/syscoin-bridge",))
     elif re.search(r"\b(?:zksys|zk[- ]?sync|matter labs)\b", query):
         scope.append("zksync-os")
     if re.search(r"\b(?:nevm|sysgeth|geth|go-ethereum)\b", query):
@@ -273,7 +289,9 @@ def answer(swarm, text):
     elif roadmap or (not pull_number and not upstream and not data["last_success"]):
         entries = data["roadmap"]
         subject = re.search(r"\b(?:zksys|pali|nevm|bridge|bitcoin|chainlocks|frame accounts|core|quantum)\b", query)
-        if subject and not (syscoin and "zksys" in query):
+        if bridges := _bridge_projects(query):
+            entries = [item for item in entries if bridges & _bridge_projects(item["title"])]
+        elif subject and not (syscoin and "zksys" in query):
             entries = [item for item in entries if subject[0] in (item["title"] + item["status"]).casefold()]
         label = "Cached network documentation" if data["docs_stale"] else "Network documentation"
         if data["docs_revision"]:

@@ -120,6 +120,7 @@ def _idle(data):
         ("tasks", "status='cancelled' AND cancelled_lease IS NOT NULL AND COALESCE(lease_until,updated_at+240)>:now",
          "cancelled investigation's usage receipt"),
         ("org_turns", "finished_at IS NULL AND sent_at IS NOT NULL AND deadline>:now", "organization usage receipt"),
+        ("org_coding", "lease!='' AND deadline>:now", "engineering workspace"),
         ("personas", "lease_until>:now", "desk check-in"),
         ("manager_turns", "status='responding' AND deadline>:now", "manager reply"),
         ("manager_commissions", "status='launching' AND deadline>:now", "commission launch"),
@@ -199,7 +200,9 @@ def _wait_ready(port, revision, *, preflight=False):
         time.sleep(0.25)
 
 
-def _activate(path, spec, previous, loaded, old_port, data, port):
+def _activate(path, spec, previous, loaded, old_port, data, port, *, before_stop=None):
+    if before_stop is not None and not loaded:
+        raise RuntimeError("The reviewed update requires the current Studio service to be running.")
     domain = f"gui/{os.getuid()}"
     service = f"{domain}/{LABEL}"
     content = plistlib.dumps(spec)
@@ -207,6 +210,8 @@ def _activate(path, spec, previous, loaded, old_port, data, port):
     try:
         if loaded:
             with _idle(data):
+                if before_stop is not None:
+                    before_stop(data, Path(spec["WorkingDirectory"]))
                 if _launchctl("bootout", service):
                     raise RuntimeError("Could not stop the previous login service. Its configuration is unchanged.")
                 stopped = True
@@ -255,7 +260,7 @@ def _activate(path, spec, previous, loaded, old_port, data, port):
         raise RuntimeError(f"Studio startup failed. {error} {message} {hint}") from error
 
 
-def _install(args, support):
+def _install(args, support, *, before_stop=None):
     path = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
     previous = path.read_bytes() if path.exists() else None
     old = plistlib.loads(previous) if previous is not None else {}
@@ -316,7 +321,8 @@ def _install(args, support):
                 "StandardOutPath": str(data / "service.log"), "StandardErrorPath": str(data / "service-errors.log"),
                 **old, "Label": LABEL, "WorkingDirectory": str(runtime), "EnvironmentVariables": env,
                 "ProgramArguments": [*program[:3], "--port", str(port), "--data", str(data), *extra]}
-        _activate(path, spec, previous, loaded, settings.port, data, port)
+        _activate(path, spec, previous, loaded, settings.port, data, port,
+                  **({"before_stop":before_stop} if before_stop is not None else {}))
     except RecoveryError:
         raise
     except (Exception, KeyboardInterrupt):

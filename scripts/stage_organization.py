@@ -23,7 +23,10 @@ MAIN = "studio.sqlite"
 PRIVATE = "studio.triage.sqlite3"
 LEDGER = "postmill-drafts.sqlite3"
 TEAM = org_standalone.DATABASE
-INTEGRATED = {"org_briefs_workflow", "org_brief_links", "org_held_events"}
+INTEGRATED = {"org_briefs_workflow", "org_brief_links", "org_held_events", "org_brief_wakes",
+              "org_cases", "org_case_threads", "org_case_sources", "org_case_history",
+              "org_engineering_receipts", "org_experiments", "org_experiment_readers",
+              "org_repositories", "org_coding", "org_code_reviews", "org_improve_jobs", "org_improve_grant"}
 SIDECARS = ("-wal", "-shm", "-journal")
 
 # The last pre-Organization Studio schema. Some tables are created on first use.
@@ -39,7 +42,7 @@ OPTIONAL = {
         desk_memory_embedding_receipts desk_memory_vectors editorial_fragments editorial_texts
         learning_notes managed_research_sources manager_admin_receipts manager_preview_jobs
         manager_preview_revisions operations_incidents operations_notification operations_poll operations_samples
-        outreach_contributors outreach_pending_usage outreach_profiles outreach_style_receipts
+        outreach_contributors outreach_pending_usage outreach_profiles outreach_style_receipts outreach_editions
         persona_decisions persona_formations persona_interests persona_messages persona_notes
         research_activity run_interjections studio_docs tool_runs""".split()),
     PRIVATE: set("""attention_changes owner_voice_examples owner_voice_guide preview_reviews
@@ -313,18 +316,29 @@ def _merge(target, organization):
         original = {t for t, in db.execute("""SELECT name FROM original.sqlite_master
                     WHERE type='table' AND name NOT GLOB 'sqlite_*'""")}
         # These additive migrations backfill keys and policy on initialization.
-        additive = {"org_reserved_names", "org_enrollment_policy", "org_question_requests"}
+        additive = {"org_reserved_names", "org_enrollment_policy", "org_question_requests", "org_voice_presence",
+                    "org_spoken_languages", "org_counted_failures"}
+        huddles = {t for t in expected if t.startswith("org_huddle")}
+        if not original.intersection(huddles):
+            additive.update(huddles)
+        chats = {t for t in expected if t.startswith("org_chat_")}
+        if not original.intersection(chats):
+            additive.update(chats)
         if original - expected or expected - original - additive:
             raise ValueError("Unknown or incomplete standalone organization schema.")
         db.execute("BEGIN")
         db.execute("PRAGMA defer_foreign_keys=ON")
         # Remove only bootstrap records created in this candidate. Studio-only
         # coordination tables must never inherit standalone assignments.
-        for table in ("org_minds", "org_reserved_names", "org_members", "org_control"):
+        for table in ("org_minds", "org_reserved_names", "org_members", "org_control", "org_chat_origin"):
             db.execute(f"DELETE FROM main.{table}")
         for table in sorted(original):
             cols = db.execute(f"PRAGMA main.table_xinfo({table})").fetchall()
-            if cols != db.execute(f"PRAGMA original.table_xinfo({table})").fetchall():
+            original_cols = db.execute(f"PRAGMA original.table_xinfo({table})").fetchall()
+            if table=="org_control" and cols[-1][1]=="reserve" and cols[:-1]==original_cols:
+                # Legacy profiles used the full rolling allowance for every kind of work.
+                cols = original_cols
+            if cols != original_cols:
                 raise ValueError(f"Unsupported columns in {table}.")
             # Roster order and some queue tie-breaks use the original rowid.
             sql, = db.execute("SELECT sql FROM main.sqlite_master WHERE name=?", (table,)).fetchone()

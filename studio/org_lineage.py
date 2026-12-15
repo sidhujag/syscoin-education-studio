@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS org_held_events(
  event_id INTEGER PRIMARY KEY REFERENCES org_events(id), recheck_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS org_held_due ON org_held_events(recheck_at,event_id);
+CREATE TABLE IF NOT EXISTS org_brief_wakes(
+ member_id TEXT PRIMARY KEY REFERENCES org_members(id),
+ advanced_at INTEGER NOT NULL, prior_due INTEGER NOT NULL
+);
 """
 # Appended records are committed in the same immediate transaction as the turn.
 _TABLES = {"event":"org_events", "work":"org_work", "note":"org_notes",
@@ -29,6 +33,8 @@ def _state(db, now, project):
     row = org_coordination.brief(db,project)
     if not row or row["phase"] == "archived":
         return False, None
+    if not row["source_id"]:
+        return True, row["revision"]
     try:
         org_coordination._source(db,now,row["source_id"],row["source_version"])
     except store.Conflict:
@@ -52,12 +58,30 @@ def inherit(db, family, previous, successor):
                    (successor,family,previous))
 
 
-def supersede(db, project):
+def remember_wake(db, member, now):
+    """Preserve the original deadline if an invitation actually advanced it."""
+    db.execute("""INSERT OR REPLACE INTO org_brief_wakes(member_id,advanced_at,prior_due)
+                  SELECT id,?,next_at FROM org_minds WHERE id=? AND next_at>?""",(now,member,now))
+
+
+def supersede(db, project, now, assignment=None):
     """A new owner direction replaces pending requests, never their history."""
-    refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=?"""
-    db.execute(f"DELETE FROM org_held_events WHERE event_id IN ({refs})",(project,))
-    db.execute(f"DELETE FROM org_delivery WHERE event_id IN ({refs})",(project,))
-    db.execute(f"UPDATE org_events SET unread=0 WHERE unread=1 AND id IN ({refs})",(project,))
+    from . import org_inboxes
+    refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=?
+              UNION SELECT ?"""
+    params = (project,assignment)
+    peers = db.execute(f"""SELECT DISTINCT peer_id FROM org_events
+                          WHERE unread=1 AND id IN ({refs})""",params).fetchall()
+    db.execute(f"DELETE FROM org_held_events WHERE event_id IN ({refs})",params)
+    db.execute(f"DELETE FROM org_delivery WHERE event_id IN ({refs})",params)
+    db.execute(f"UPDATE org_events SET unread=0 WHERE unread=1 AND id IN ({refs})",params)
+    for (peer,) in peers:
+        if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1",(peer,)).fetchone()
+                or org_inboxes.pending_invite(db,peer,now)):
+            continue
+        db.execute("""UPDATE org_minds SET next_at=w.prior_due FROM org_brief_wakes w
+                      WHERE id=? AND w.member_id=id AND next_at=w.advanced_at""",(peer,))
+        db.execute("DELETE FROM org_brief_wakes WHERE member_id=?",(peer,))
 
 
 def resume(db, now):
@@ -105,8 +129,18 @@ class Inputs:
         self.used = set()
         self.scope = None
         self.batches = set()
+        self.episodes = None
+        self.note_ids = ()
 
     def current(self, db, now):
+        for ident in self.note_ids:
+            if not db.execute("""SELECT 1 FROM org_notes WHERE id=? AND withdrawn_at IS NULL
+                              AND superseded_by IS NULL""",(ident,)).fetchone():
+                return False
+        if self.episodes:
+            from . import org_episodes
+            if not org_episodes.current(db, *self.episodes, now):
+                return False
         return all(_state(db,now,p) == prior for p,prior in self.seen.items())
 
     def filter(self, db, now, family, ids):
@@ -132,8 +166,30 @@ class Inputs:
                 self.used.update(projects)
         return hidden
 
+    def projects(self, db, now, items):
+        """Child projects retain the original instructions alongside later updates."""
+        from . import org_coordination
+        if not items or not org_coordination.integrated(db):
+            return items
+        # A later update or reassignment never erases the original project
+        # description. Check all its linked inputs as one unit.
+        visible = []
+        for item in items:
+            refs = [r[0] for r in db.execute("""SELECT u.id FROM org_project_updates u
+                       WHERE u.project_id=? AND NOT EXISTS
+                       (SELECT 1 FROM org_briefs_workflow WHERE project_id=u.project_id)
+                       AND EXISTS (SELECT 1 FROM org_brief_links WHERE family='update' AND ref=u.id)""",
+                       (item["id"],))]
+            previous = self.used.copy()
+            if refs and self.filter(db,now,"update",refs):
+                self.used = previous
+                continue
+            visible.append(item)
+        return visible
+
     def prepare(self, db, now, context, trace):
         from . import org_coordination
+        self.episodes = context.pop("_episode_rows",None)
         if not org_coordination.integrated(db):
             return
         messages = context["messages"]
@@ -143,7 +199,7 @@ class Inputs:
         for brief in briefs:
             row = org_coordination.brief(db,brief["project_id"])
             if row and row["phase"]!="archived" and not brief["issue"]:
-                if row["source_id"]:
+                if row["source_id"] or row["project_id"] in explicit:
                     self.used.add(row["project_id"])
                 self.filter(db,now,"update",[review_id(db,row["project_id"],accepted=row["phase"]=="accepted")])
         # A project and its expert replies are delivered together. Ordinary
@@ -175,10 +231,13 @@ class Inputs:
                     msg["batch"].pop("previous",None)
                 # A project assignment already has a dedicated versioned
                 # recovery queue. Other messages keep their own delivery cursor.
-                if not msg.get("project_id"):
+                if not org_coordination.brief(db,msg.get("project_id")):
                     msg["held_event"] = True
         if explicit or self.used or hidden:
             self.scope = set(self.used)
+        for key in ("projects","assigned"):
+            if key in context:
+                context[key] = self.projects(db,now,context[key])
         work = context.get("my_work",{})
         blocked = self.filter(db,now,"work",attached)
         if blocked:
@@ -188,7 +247,14 @@ class Inputs:
                 work["inspect"] = kept[0]
                 if kept[1:]:
                     work["also_attached"] = kept[1:]
+        for chat in context.get("group_chats", ()):
+            recent = chat["posts"]+chat.get("earlier",[])
+            held = self.filter(db,now,"event",(p["id"] for p in recent))
+            for post in recent:
+                if post["id"] in held:
+                    post.pop("body",None)
         for family,container,key in (("work",work,"mine"),("milestone",context,"practice"),
+                                     ("event",context,"direct_history"),
                                      ("question",context,"earlier"),("event",context,"earlier_owner_messages"),
                                      ("trait",context["you"],"traits")):
             if key in container:
@@ -245,6 +311,7 @@ class Inputs:
             if db.execute("SELECT 1 FROM org_delivery WHERE event_id=?",(event,)).fetchone():
                 db.executemany("INSERT INTO org_brief_links VALUES('batch',?,?)",((event,p) for p in self.used))
         if actor:
+            db.execute("DELETE FROM org_brief_wakes WHERE member_id=?",(actor,))
             db.execute("DELETE FROM org_brief_links WHERE family=?",("focus:"+actor,))
             for key,title in agenda().items():
                 if key in prior and prior[key]!=title:

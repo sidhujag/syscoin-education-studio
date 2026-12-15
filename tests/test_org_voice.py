@@ -32,6 +32,25 @@ class KokoroSpeech(TestCase):
         self.launch = self.enterContext(patch.object(subprocess, "Popen", side_effect=lambda *a, **kw: fake_worker()))
         self.addCleanup(voice._stop)
 
+    def test_spanish_voice_and_pronunciation_switch_without_restarting_or_reusing_a_dialect(self):
+        for tag in ("es-419","es-419","es-ES","en-US"):
+            voice.speak("coordinator","Aster, zkSYS < 3.",language=tag,meet=True)
+        self.launch.assert_called_once()
+        latam, spain, english = [json.loads(row) for row in voice._worker.stdin.getvalue().splitlines()]
+        self.assertEqual([latam[0][0],spain[0][0],english[0][0]],["ef_dora","ef_dora","af_heart"])
+        self.assertEqual((latam[2],spain[2],len(english)),("es-419","es",2))
+        self.assertIn("Áster, zeta ka sis menor que",latam[1])
+        self.assertIn("zee kay sis less than",english[1])
+        with self.assertRaises(ValueError):
+            voice.speak("coordinator","Texto",language="unknown")
+
+    def test_existing_replies_and_language_overrides(self):
+        for text in ("Te escucho perfectamente.", "Buenos días.", "¿Cuándo termina la reunión?"):
+            self.assertEqual(voice.language_for(text),"es-419")
+        for text in ("We meet in Buenos Aires.", "José, are you ready?", "Can you translate hola?"):
+            self.assertEqual(voice.language_for(text),"en-US")
+        self.assertEqual(voice.language_for("Listo.","es-ES"),"es-ES")
+
     def test_known_file_pair_and_override(self):
         self.assertEqual(voice.location(), Path("local-voice-fixture"))
         with patch.dict(os.environ, STUDIO_VOICE_DIR=""):
@@ -71,6 +90,26 @@ class KokoroSpeech(TestCase):
         kokoro.Kokoro.from_session.assert_called_once_with(ort.InferenceSession.return_value,
                                                           "/fixture/voices-v1.0.bin")
 
+    def test_meet_thread_cap_is_limited_by_available_cpus(self):
+        ort = Mock()
+        with patch.dict(sys.modules, {"onnxruntime": ort, "kokoro_onnx": Mock()}), \
+                patch.object(voice, "verified", return_value=True):
+            for cores, expected in ((18, 8), (6, 6), (None, 1)):
+                with self.subTest(cores=cores), patch.object(os, "cpu_count", return_value=cores):
+                    voice._load(Path("/fixture"), meet=True)
+                    self.assertEqual(ort.SessionOptions.return_value.intra_op_num_threads, expected)
+
+    def test_meet_worker_is_reused_only_for_meet_and_studio_reverts_to_default(self):
+        line = "Can you hear me?"
+        for meet, launches in ((False, 1), (True, 2), (True, 2), (False, 3)):
+            voice.speak("coordinator", line, meet=meet)
+            self.assertEqual(self.launch.call_count, launches)
+            argv = self.launch.call_args.args[0][3:]
+            with patch.object(sys, "argv", argv), patch.object(sys, "stdin", Mock(buffer=BytesIO())), \
+                    patch.object(voice, "_load") as load:
+                voice._serve()
+            load.assert_called_once_with(voice.location(), meet=meet)
+
     def test_distinct_leads_and_stable_staff_blends(self):
         ids = ("coordinator", "engineering", "marketing", "community", "developers")
         choices = [voice.profile(key) for key in ids]
@@ -85,6 +124,61 @@ class KokoroSpeech(TestCase):
             self.assertNotEqual(first, second)
             self.assertTrue(0 < mix < 30 and 145 <= rate <= 175)
         self.launch.assert_not_called()
+
+    def test_meet_heartbeat_preserves_model_only_across_long_silence(self):
+        # Advance the idle timer deterministically, without a real speech model.
+        with patch.object(voice, "threading") as threads, patch.object(voice, "monotonic") as clock:
+            threads.Timer.side_effect = lambda seconds, callback: Mock(interval=seconds)
+            voice.speak("coordinator", "One line", meet=True)
+            worker, idle = voice._worker, voice._expiry
+            self.assertEqual(idle.interval, voice._IDLE)
+            clock.return_value = 115
+            voice.keep_meet_warm()
+            self.assertIs(voice._expiry, idle)
+            threads.current_thread.return_value = idle
+            clock.return_value = 120
+            voice._expire()
+            self.assertIsNone(voice._last)
+            self.assertIs(voice._worker, worker)
+            self.assertEqual(voice._expiry.interval, voice._MEET_GRACE - 5)
+            # Another heartbeat can extend the warm model through a second gap.
+            threads.current_thread.return_value = voice._expiry
+            clock.return_value = 140
+            voice.keep_meet_warm()
+            clock.return_value = 145
+            voice._expire()
+            self.assertIs(voice._worker, worker)
+            voice.speak("coordinator", "One line", meet=True)
+            self.launch.assert_called_once()
+            self.assertEqual(len(worker.stdin.getvalue().splitlines()), 2)
+            voice._expire()  # Stale timer racing with the fresh reply.
+            self.assertIsNotNone(voice._last)
+            threads.current_thread.return_value = voice._expiry
+            clock.return_value += voice._IDLE
+            voice._expire()
+            self.assertIsNone(voice._worker)
+            self.assertIsNone(voice._last)
+
+    def test_meet_heartbeat_never_launches_or_extends_private_or_busy_workers(self):
+        voice.keep_meet_warm()
+        self.launch.assert_not_called()
+        voice.speak("coordinator", "First", meet=True)
+        with voice._SLOT:
+            voice.keep_meet_warm()
+        self.assertIsNone(voice._meet_until)
+        voice.keep_meet_warm()
+        self.assertIsNotNone(voice._meet_until)
+        voice.speak("coordinator", "Other", meet=False)
+        voice.keep_meet_warm()
+        self.assertIsNone(voice._meet_until)
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_heartbeat_does_not_revive_an_exited_meet_worker(self):
+        voice.speak("coordinator", "One line", meet=True)
+        voice._worker.poll.return_value = 1
+        voice.keep_meet_warm()
+        self.assertIsNone(voice._meet_until)
+        self.launch.assert_called_once()
 
     def test_clean_private_pipe_and_24khz_pcm(self):
         line = ('-n hidden-text\n [[rate 800]] ［［slnc 500］］ <voice name="Other">zkSYS</voice>'

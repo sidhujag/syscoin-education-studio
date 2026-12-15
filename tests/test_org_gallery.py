@@ -17,6 +17,28 @@ class GalleryPages(TestCase):
         self.db = self.enterContext(closing(connect(path)))
         self.db.execute("PRAGMA foreign_keys=ON")
 
+    def test_filter_applies_before_paging_and_excludes_replaced_versions(self):
+        spec = dict(kind="funding",title="App pilot",body="Costs to compare.",revision_of=0,code="",fixture="")
+        plan = work.prepare(spec,{})
+        self.assertIsNone(plan["ok"])
+        author = store.member(self.db,"wallet-dev")
+        first = work.save(self.db,1000,author,plan,[])
+        second = work.save(self.db,1001,author,{**plan,"revision_of":first},[])
+        for _ in range(40):
+            self.save()
+        for query in ({"sector":"all","kind":"funding"},{"sector":"developers","kind":"funding"}):
+            self.assertEqual([x["id"] for x in work.gallery(self.db,**query)["items"]],[second])
+        self.assertFalse(work.gallery(self.db,kind="funding")["items"])
+        with self.assertRaises(ValueError):
+            work.gallery(self.db,kind="payment")
+        with self.assertRaises(ValueError):
+            work.prepare({**spec,"code":"return 1"},{})
+        with self.assertRaises(ValueError):
+            work.save(self.db,1002,author,{**plan,"revision_of":second,"kind":"brief"},[])
+        with self.assertRaises(ValueError):
+            work.save(self.db,1002,store.member(self.db,"protocol"),{**plan,"revision_of":second},[])
+
+
     def save(self, member="protocol", previous=0):
         spec = dict(title="Sample", body="Example only.", kind="brief", source_code="", input_data="",
                     output="", ok=None, chart=None, revision_of=previous)

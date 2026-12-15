@@ -2,6 +2,14 @@
 
 (() => {
   const mounted = new WeakMap();
+  const meetLabels = new Map([
+    ["preparing","Aster is preparing to join Meet."],
+    ["connecting","Aster is connecting to Meet."],
+    ["joining","Aster is joining Meet."],
+    ["waiting for admission","Aster is waiting to be admitted to Meet."],
+    ["joined","Aster is in Meet."],
+    ["ended","Aster left Meet."]
+  ]);
   const sectors = ["engineering","marketing","community","developers"];
   const valid = id => Number.isSafeInteger(id) && id > 0;
   const fold = text => text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
@@ -36,7 +44,7 @@
     mounted.get(host)?.destroy();
     const drafts = new Map(), rows = new Map(), retries = new Map();
     let members = new Map(), room, current="", selectedId="", notice="";
-    let hidden=true, destroyed=false, sequence=0, failed=false, busy=false, receipt=null, running=false;
+    let hidden=true, destroyed=false, sequence=0, received=0, failed=false, busy=false, receipt=null, running=false;
     let submission=null;
     let recording=null, player=null, stage=null, presenting=null, selection=0, visible=5;
     let cancelling=0, cancellation=0, expected=null, primed=null, local=null;
@@ -51,18 +59,34 @@
     const currentMember = () => members.get(current);
 
     const schedule = el("span","schedule");
-    const open = el("a","stage","Open speaker view");
+    const open = el("a","stage","Present an answer");
     open.href="/organization/stage/";
-    open.setAttribute("aria-label","Open speaker view");
+    open.setAttribute("aria-label","Present an answer");
     open.target="_blank";
     open.rel="noopener noreferrer";
     const clear = button("Clear speaker view",()=>clearStage(true));
     clear.hidden=true;
     const announced = status();
+    const meetStatus=el("p","fine");
+    let meetTimer;
+    function showMeet(participant,expires=0,setup) {
+      clearTimeout(meetTimer);
+      // Standalone Studio has no setup panel. A local check or a calendar
+      // invitation can help the owner prepare, but neither confirms admission.
+      const details=[];
+      if (setup?.local_check==="voice and local participant API verified") details.push("Local Meet check passed.");
+      if (setup?.recent_invitation_seen===true) details.push("Calendar invite received.");
+      const label=meetLabels.get(participant) ||
+        (details.length ? details.join(" ")+" Aster’s attendance is unconfirmed." : "");
+      const remaining=expires-Date.now();
+      if (!label || remaining<=0) return text(meetStatus,"");
+      text(meetStatus,label);
+      meetTimer=setTimeout(()=>text(meetStatus,""),remaining);
+    }
     const heading = el("div","heading",
-      el("div","intro",el("h2",null,"Standup"),el("p","timing","Weekdays at 11 AM Pacific",schedule)),
-      el("div","sharing",el("div","links",open,clear),
-        el("p","fine","In Meet, share only the speaker tab with sound."),announced));
+      el("div","intro",el("h2",null,"Standup"),el("p","timing","Weekdays at 11 AM Pacific",schedule),meetStatus));
+    const presentation=el("div","sharing",el("div","links",open,clear),
+      el("p","fine","Opens a playback tab for screen sharing."),announced);
 
     // Search is confined to the active roster already held by the owner page.
     const search = el("input","search");
@@ -150,6 +174,7 @@
         selectedId=id;
         onSpeaker(id);
       }
+      if (teamRoom?.active()) { teamRoom.update(); return; }
       question.focus({preventScroll:true});
       question.scrollIntoView({block:"nearest"});
     }
@@ -240,18 +265,50 @@
     }
     function syncListener() {
       if (room?.can_listen!==undefined && (recording || !consent.hidden)) stopListening();
-      if (!available() || failed || !currentMember() || !window.StudioListen || room?.can_listen!==true) {
+      if (teamRoom?.active() || !available() || failed || !currentMember() || !window.StudioListen || room?.can_listen!==true) {
         disconnect();
         return;
       }
       if (local) { local.view.update(); return; }
       const scope=local={id:current,active:false};
-      const canListen=()=>local===scope && scope.id===current && available() && !failed && !busy &&
+      const canListen=()=>local===scope && scope.id===current && !teamRoom?.active() && available() && !failed && !busy &&
         !recording && Boolean(currentMember()) && room?.can_listen===true;
       localHost.hidden=false;
       try {
         scope.view=window.StudioListen.mount(localHost,{
           request,canListen,
+          call:{
+            name:named(currentMember()).split(" ")[0],
+            invite:teamRoom?.invite && ((body,signal,clarifying)=>teamRoom.invite(body,signal,clarifying,scope.id)),
+            item:id=>room?.items.find(i=>i.id===id),
+            ready:()=>canListen() && enabled() && !pending() && !cancelling && !presenting,
+            reply:async (body,signal)=>{
+              const live=()=>!signal.aborted && canListen() && scope.active && !presenting;
+              if (!live() || !enabled() || pending() || cancelling || !body || body.length>800) throw Error();
+              const latest=Math.max(0,...room.items.map(i=>i.id));
+              let requestId;
+              const result=await act({action:"ask",member_id:scope.id,body},{
+                signal,onRequestId:value=>{
+                  requestId=value;
+                  if (live()) scope.voiceRequest=value;
+                }
+              });
+              if (!live() || !requestId || !valid(result?.item_id) || result.item_id<=latest ||
+                  result.replayed || result.recovered || result.error || result.ok===false) throw Error();
+              // Only this call's exact receipt can authorize automatic playback.
+              while (live()) {
+                const item=room.items.find(i=>i.id===result.item_id);
+                if (item) {
+                  if (item.request_id!==requestId || item.member_id!==scope.id || item.question!==body) throw Error();
+                  if (item.status==="answered" && item.answer?.trim()) return item;
+                  if (item.status!=="pending") throw Error();
+                }
+                await new Promise(resolve=>setTimeout(resolve,700));
+                if (live() && !room.items.some(i=>i.id===result.item_id && i.status!=="pending")) await read();
+              }
+              throw Error();
+            }
+          },
           begin(){
             if (!canListen() || scope.active) return false;
             expected=null;
@@ -273,6 +330,7 @@
           },
           end(){
             if (local!==scope) return;
+            scope.voiceRequest=null;
             scope.active=false;
             refreshControls();
           }
@@ -333,9 +391,10 @@
       ask.disabled=!member || !enabled() || busy || Boolean(cancelling) || Boolean(item) || !question.value.trim() ||
         tooLong || Boolean(recording) || Boolean(local?.active) || !consent.hidden;
       text(ask,busy ? "Asking…" : "Ask");
-      text(hint,room?.can_ask===true && stopped() ?
+      const allowance=room?.can_ask===true && stopped() ?
         "One Astra reply uses your Codex allowance. The rest of the team stays stopped." :
-        "Replies use your Codex allowance on the next Astra turn.");
+        "Replies use your Codex allowance on the next Astra turn.";
+      text(hint,room?.can_listen===false ? "Voice input is unavailable. Type your question here. "+allowance : allowance);
       dictate.hidden=!room || !speech || room.can_listen!==undefined;
       dictate.disabled=!member || busy || Boolean(local?.active);
       text(dictate,recording ? "Stop listening" : "Dictate");
@@ -445,15 +504,15 @@
       clearSubmittedDraft(sent);
       sent.controller.abort();
     }
-    // Enter on a checkbox can implicitly submit its form. Only activating
-    // Ask itself (pointer, keyboard or assistive technology) can spend allowance.
+    // The typed draft can only be submitted by activating Ask. A voice call
+    // has its own explicit consent and never uses the contents of this form.
     composer.onsubmit=event=>event.preventDefault();
     ask.onkeydown=event=>{
       if (event.repeat && (event.key==="Enter" || event.key===" ")) event.preventDefault();
     };
     ask.onclick=async event=>{
       event.preventDefault();
-      if (!event.isTrusted || !available() || busy || cancelling || ask.disabled || !currentMember() || pending() ||
+      if (!event.isTrusted || teamRoom?.active() || !available() || busy || cancelling || ask.disabled || !currentMember() || pending() ||
           !enabled() || recording || local?.active) return;
       const id=current, raw=question.value, body=raw.trim(), previous=sequence;
       if (!body || raw.length>800) return;
@@ -522,6 +581,9 @@
           row.item.status!=="pending") return;
       expected=null;
       cancelling=id;
+      // A completed answer can win the server race. The owner has already
+      // withdrawn local playback and microphone consent for this voice call.
+      if (local?.voiceRequest && local.voiceRequest===row.item.request_id) local.view.stop();
       notice="";
       refreshControls();
       try {
@@ -534,6 +596,7 @@
       } finally {
         cancelling=0;
         if (!destroyed) {
+          local?.view.update();
           refreshControls();
           if (!hidden && previous===sequence) read();
         }
@@ -667,7 +730,7 @@
       else endStage();
     }
     function openStage(event) {
-      if (!event.isTrusted || !available()) return event.preventDefault();
+      if (!event.isTrusted || !available() || local?.active) return event.preventDefault();
       quiet();
       clearStage();
       try {
@@ -740,7 +803,7 @@
       log.children[first]?.scrollIntoView({block:"nearest"});
     });
     const transcriptPanel=el("section","transcript",
-      el("div","line",el("h3",null,"Transcript"),count),replies,log,older);
+      el("div","line",el("h3",null,"Transcript"),count,presentation),replies,log,older);
     function entry(item) {
       const node=el("article","entry");
       node.tabIndex=-1;
@@ -765,7 +828,7 @@
       return row;
     }
     function transcript() {
-      const items=room?.items || [];
+      const items=(room?.items || []).filter(item=>!item.huddle_id);
       const shown=items.slice(0,visible);
       const keep=new Set(shown.map(item=>item.id));
       for (const [id,row] of rows) {
@@ -807,8 +870,23 @@
       });
     }
 
-    const privacy=el("p","private","Private AI team · Synthetic voices. Present only public answers.");
-    const pane=el("div","pane",composer,load,transcriptPanel);
+    const privacy=el("p","private","Private Studio room · Talk to one AI team member here. Google Meet is separate.");
+    const connector=window.StudioMeet?.mount({request});
+    if (connector) heading.append(connector.root);
+    const privatePane=el("div","private-pane",composer,transcriptPanel);
+    const pane=el("div","pane",load,privatePane);
+    const teamRoom=window.StudioHuddle?.mount({el,text,button,portrait,heading,pane,request,act,read,choose,
+      stopPrivate:quietPrivate,
+      get:()=>({room,current,members,failed,available:available(),pending:pending(),busy:busy||Boolean(cancelling)}),
+      switchMode(group){
+        quietPrivate();
+        clearStage();
+        privatePane.hidden=group;
+        text(picker.querySelector(".or-prompt"),group ? "Invite or manage members" : "Choose a speaker");
+        text(privacy,group ? "Team room · Everyone invited can see new messages and choose whether to reply." :
+          "Private Studio room · Talk to one AI team member here. Google Meet is separate.");
+        if (!group) syncListener();
+      }});
     root.append(heading,privacy,el("div","workspace",picker,pane));
     host.replaceChildren(root);
     older.hidden=true;
@@ -817,10 +895,14 @@
     async function read() {
       if (hidden || destroyed) return;
       const serial=++sequence;
+      const meetExpires=Date.now()+30000;
       if (!room) text(load,"Loading standup…");
       try {
         const result=await request("/organization/room");
-        if (destroyed || hidden || serial!==sequence) return;
+        // A newer poll still in flight must not starve room or roster updates.
+        // Drop a response only after a newer read has finished or we left.
+        if (destroyed || hidden || serial<received) return;
+        received=serial;
         if (!Array.isArray(result?.items) || typeof result.enabled!=="boolean") throw Error();
         const seen=new Set();
         for (const item of result.items) {
@@ -830,6 +912,9 @@
         }
         const prior=pending();
         room=result;
+        connector?.update(room.connector);
+        showMeet(connector && room.connector?.active ? "" : room.meet?.participant,meetExpires,
+          connector && room.connector ? null : room.meet);
         failed=false;
         reconcileSubmission();
         if (receipt && room.items.some(item=>item.id>=receipt.id)) receipt=null;
@@ -844,12 +929,16 @@
         transcript();
         speakIfReady();
       } catch {
-        if (destroyed || hidden || serial!==sequence) return;
+        if (destroyed || hidden || serial<received) return;
+        received=serial;
         failed=true;
+        connector?.update(null);
+        showMeet();
         expected=null;
         load.replaceChildren(room ? "Couldn’t refresh. The transcript may be out of date. " : "Couldn’t load standup. ",
           button("Retry",read));
       }
+      teamRoom?.update();
       syncListener();
       refreshControls();
       renderSpeakers();
@@ -871,7 +960,8 @@
       return read();
     }
     const lock=document.getElementById("lock-owner");
-    function quiet() { expected=null; disconnect(); stopListening(); stopAudio(); }
+    function quietPrivate() { expected=null; disconnect(); stopListening(); stopAudio(); }
+    function quiet() { quietPrivate(); teamRoom?.stop(); }
     function lockOwner() {
       quiet();
       clearStage();
@@ -883,14 +973,16 @@
         all.close();
       } catch {}
     }
-    function visibility() { if (document.hidden) quiet(); else syncListener(); }
+    function visibility() { if (document.hidden) quiet(); else { syncListener(); teamRoom?.update(); } }
     function protect(event) {
-      if (drafts.size || busy) { event.preventDefault(); event.returnValue=""; }
+      if (drafts.size || busy || teamRoom?.draft()) { event.preventDefault(); event.returnValue=""; }
     }
     function hide() {
       if (hidden) return;
       hidden=true;
-      sequence++;
+      received=++sequence;
+      connector?.hide();
+      showMeet();
       quiet();
       togglePicker(false);
     }
@@ -899,6 +991,7 @@
       destroyed=true;
       submission?.controller.abort();
       hide();
+      connector?.destroy();
       clearStage();
       document.removeEventListener("visibilitychange",visibility);
       window.removeEventListener("pagehide",quiet);

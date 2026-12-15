@@ -7,7 +7,7 @@ restore detail. Only a completed turn changes an individual's recall history.
 
 import re
 
-from . import org_knowledge as knowledge, org_readers, org_semantic as semantic
+from . import org_chat, org_delivery, org_knowledge as knowledge, org_readers, org_semantic as semantic
 from .org_store import DAY, ancestors, compact
 
 SCHEMA = """
@@ -36,21 +36,49 @@ CREATE TRIGGER IF NOT EXISTS org_recall_withdrawn AFTER UPDATE OF withdrawn_at,s
 
 def _thread(context):
     messages = [m for m in context["messages"] if m.get("body")]
-    peers = {m.get("sender") for m in messages if m.get("sender")}
-    assigned = context.get("projects") or context.get("assigned") or []
-    project = next((p["id"] for p in assigned if p.get("lead_id")==context["you"]["id"]
-                    and p.get("status") in ("active","blocked")),None)
-    if context.get("simulation") and len(assigned)==1:
-        project = assigned[0]["id"]
-    return next(iter(peers)) if len(peers)==1 else None, project
+    peers = {m["sender"] for m in messages if m.get("sender")}
+    peer = next(iter(peers)) if len(peers)==1 else None
+    if context.get("simulation"):
+        invitations = context.get("assigned",[])
+        return peer, invitations[0]["id"] if len(invitations)==1 else None
+
+    # Use only the visible assignment or the current portion of an owner review.
+    # The first card on a board is not necessarily the subject of this turn.
+    projects = context.get("projects",[])
+    requested = {m["project_id"] for m in messages if m.get("project_id")}
+    for msg in messages:
+        if msg.get("sender")=="owner":
+            refs = org_delivery._references(msg)
+            if batch := msg.get("batch"):
+                refs = refs[batch["start"]:batch["through"]]
+            requested.update(key for kind,key in refs if kind=="project")
+    if requested:
+        choices = [p["id"] for p in projects if p["id"] in requested]
+    else:
+        choices = [p["id"] for p in projects if p.get("lead_id")==context["you"]["id"]
+                   and p.get("status") in ("active","blocked")]
+    return peer, choices[0] if len(choices)==1 else None
 
 
-def _prompt(context):
-    # The simulation has already removed all nonparticipant mail at this point.
-    incoming = " ".join(m.get("body","")[:220] for m in context["messages"] if m.get("body"))
-    focus = context["you"].get("focus","")
+def _prompt(db, now, context, project):
+    # A project invitation can predate the latest correction. Use the card
+    # already included in this member's turn, never a broader project lookup.
+    updates = {p["id"]:p.get("last_update") for p in context.get("projects",())}
+    incoming = " ".join((updates.get(m.get("project_id")) or m["body"])[:220]
+                        for m in context["messages"] if m.get("body"))
+    # Group history and the member's own posts are not incoming questions.
+    posts = [post for group in context.get("group_chats",()) for post in group["posts"]
+             if post.get("body") and not post.get("own") and post.get("sender")!=context["you"]["id"]]
+    held = org_chat._held(db,now,[post["id"] for post in posts]) if posts else set()
+    groups = " ".join(post["body"][:220] for post in posts if post["id"] not in held)
+    if incoming and groups:
+        return incoming[:325]+" "+groups[:324]
     due = " ".join(entry["title"] for entry in context.get("agenda",[]) if entry["due"])
-    return (incoming or due or focus or context.get("prior_reaction",{}).get("question","")
+    # Only managers receive the owner's direction. A prior focus should not
+    # displace it or the latest milestone on a continuing assignment.
+    focus = " ".join(part[:215] for part in (context.get("direction"),updates.get(project),
+                                            context["you"].get("focus")) if part)
+    return (incoming or groups or due or focus or context.get("prior_reaction",{}).get("question","")
             or context["you"].get("role","")).strip()[:650]
 
 
@@ -74,8 +102,9 @@ def _relevance(db, member, item, thread, now):
     note = item["id"]
     if project or peer:
         related = db.execute("""SELECT 1 FROM org_context c JOIN org_turns t ON t.id=c.turn_id
-              WHERE c.reflection=? AND t.member_id=? AND (c.project=? OR c.peer=?) LIMIT 1""",
-              (note,member,project,peer)).fetchone()
+              WHERE c.reflection=? AND t.member_id=?
+                AND (c.project=? OR (c.peer=? AND (c.project IS NULL OR ? IS NULL))) LIMIT 1""",
+              (note,member,project,peer,project)).fetchone()
         if related and rank:
             rank += 3
             why += " Same project or conversation."
@@ -88,7 +117,7 @@ def _relevance(db, member, item, thread, now):
     return rank - int(dormant), why, dormant
 
 
-def _notes(db, who, context, query, vector, now, trace):
+def _notes(db, who, context, query, vector, now, trace, thread):
     reader = context.get("simulation")
     scope = dict(sector=who["sector"],member_id=who["id"],group_ids=ancestors(db,who))
     if reader:
@@ -101,6 +130,18 @@ def _notes(db, who, context, query, vector, now, trace):
         for item in knowledge.search(db,"",**scope,limit=limit,**extra):
             selected[item["id"]] = item
 
+    # A general editorial update must not displace a local group's preferences.
+    # Keep one pin, nearest manager first, within the existing team visibility rules.
+    if not reader and who["sector"] in ("community","marketing"):
+        for group in scope["group_ids"]:
+            pins = knowledge.search(db,"",sector=who["sector"],group_ids=(group,),
+                                    only_scope="team",kind="core",limit=1)
+            if pins:
+                pin = pins[0]
+                pin["reason"] = "Pinned for the team."
+                selected[pin["id"]] = pin
+                break
+
     def allowed(item):
         if not reader:
             return True
@@ -109,7 +150,6 @@ def _notes(db, who, context, query, vector, now, trace):
         return bool(db.execute("SELECT 1 FROM org_authors WHERE note_id=? AND author=?",
                                (item["id"], who["id"])).fetchone())
 
-    thread = _thread(context)
     candidates = {}
     # Separate shortlists ensure a team with many notes cannot crowd out a personal correction.
     if query:
@@ -192,9 +232,12 @@ def _personality(db, who, context, query, vector, trace):
 
 
 def prepare(db, who, context, index, now, trace):
-    query = _prompt(context)
+    thread = _thread(context)
+    query = _prompt(db,now,context,thread[1])
     vector = index.query(query) if index and query else None
-    context["memory"] = _notes(db,who,context,query,vector,now,trace)
+    context["memory"] = _notes(db,who,context,query,vector,now,trace,thread)
+    from . import org_episodes
+    org_episodes.prepare(db,context,now,index,vector)
     _personality(db,who,context,query,vector,trace)
     contacts = context["contacts"]
     if query and vector and not context.get("simulation") and contacts:
@@ -205,9 +248,12 @@ def prepare(db, who, context, index, now, trace):
                 person["relevant_experience"] = by_id[person["id"]]
 
 
-def record(db, key, turn, context, now, trace, reflection):
-    peer, project = _thread(context)
+def record(db, key, turn, context, now, trace, reflection, *, project_id=None):
     if reflection:
+        peer, project = _thread(context)
+        # The accepted change is authoritative, even if the turn also saw other cards.
+        if project_id is not None:
+            project = project_id
         db.execute("INSERT INTO org_context VALUES(?,?,?,?)",(turn,peer,project,reflection))
     db.execute("DELETE FROM org_latest_recall WHERE member_id=?",(key,))
     for position,(family,ident,detail,excerpt,why) in enumerate(trace):

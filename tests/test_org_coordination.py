@@ -49,6 +49,16 @@ class Coordination(TestCase):
         self.assertEqual(run.sent[-1]["you"]["id"], actor)
         return run.sent[-1]
 
+    def test_a_funding_plan_cannot_advance_a_commissioned_result(self):
+        self.create()
+        self.turn("coordinator",lead="engineering",status="active")
+        self.turn("engineering",deliverable=dict(kind="funding",title="Server costs",body="Estimate hosting."))
+        self.assertEqual(self.item()["phase"],"engineering")
+        self.assertIsNone(self.item()["work"]["engineering"])
+        self.assertFalse(self.r.rows("SELECT * FROM org_work"))
+        self.assertTrue(self.r.rows("SELECT 1 FROM org_events WHERE kind='returned' AND body LIKE '%funding%'"))
+
+
     def test_existing_source_to_two_teams_and_exact_owner_review(self):
         source = self.source()
         self.assertEqual(self.create(**source),1)
@@ -192,6 +202,34 @@ class Coordination(TestCase):
                 self.assertEqual(sources.QUOTE in str(active),key=="coordinator")
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE unread").fetchone()[0],1)
         self.assertFalse(self.r.process())
+
+    def _withdraw_experiment(self, stage):
+        from tests.test_org_cases import BRIEF, ISSUE
+        r = self.r
+        self.call("case_create",url=ISSUE,**BRIEF)
+        self.call("assign_experiment",case_id=1,revision=1,goal="successful_quickstarts",target=3)
+        self.call("ask",member_id="marketing",body="How is the experiment going?")
+        def withdraw():
+            self.call("review_experiment",case_id=1,experiment_id=1,decision="cancel")
+        def reply(name,model,context,schema,instructions,*,before_send,**kwargs):
+            self.assertEqual(context["studio"]["signals"]["weekly"]["experiment"]["status"],"running")
+            if stage == "prepare":
+                withdraw()
+            before_send()
+            if stage == "sent":
+                withdraw()
+            return {"answer":"Our experiment is running."},turns.USAGE
+        r.request.side_effect = reply
+        self.assertTrue(r.tick())
+        r.restart()
+        self.assertEqual(tuple(r.one("SELECT status,answer FROM org_questions")),("cancelled",""))
+        self.assertEqual(r.usage()["calls"],int(stage=="sent"))
+
+    def test_experiment_withdrawn_while_preparing_does_not_bill(self):
+        self._withdraw_experiment("prepare")
+
+    def test_experiment_withdrawn_after_sending_does_not_return_stale_answer(self):
+        self._withdraw_experiment("sent")
 
     def test_standalone_stays_independent_and_unchanged(self):
         other = self.r.path.parent / "separate.sqlite"

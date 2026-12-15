@@ -13,13 +13,10 @@ CREATE TABLE IF NOT EXISTS org_agenda (
 );
 CREATE INDEX IF NOT EXISTS org_agenda_due ON org_agenda(member_id,due_at,id);
 """
-INSTRUCTIONS = """Only you and the owner see your private agenda of up to 12 reminders. They bring
-something to your attention on a future turn. You decide what to do then. Due times are Unix seconds.
-For revisit_minutes use a number (10..10080) to request another turn while keeping all reminders,
-or {action,id,title,minutes,repeat_minutes}. Use new with id 0 and a title up to 200 characters, or move
-an existing id (blank title keeps it). Set minutes from now, 10..525600. Set repeat_minutes to 0 for
-one time or an interval in that range. Use complete for one occurrence or clear to cancel the reminder.
-Give its id and use empty text and zeros for unused fields."""
+INSTRUCTIONS = """Choose when to return. Set revisit_minutes to 10..10080 or manage one of 12 private reminders.
+Use new with ID 0 and a title (≤200 characters), move to reschedule, complete for one occurrence or clear to cancel.
+Use minutes from now (10..525600), repeat_minutes in that range or zero for once. Due times are Unix seconds.
+Use empty text and zeros for unused fields. Only you and the owner see your agenda."""
 
 
 def schema():

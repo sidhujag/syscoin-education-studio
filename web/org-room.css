@@ -31,6 +31,16 @@
 .or-link:hover, .or-dictate:hover { text-decoration:underline; text-underline-offset:3px; }
 .or-room h3 { font-size:16px; font-weight:600; letter-spacing:-.015em; }
 .or-workspace { display:grid; align-items:start; grid-template-columns:clamp(260px,27%,315px) minmax(0,1fr); gap:clamp(20px,3cqi,40px); }
+.or-huddle { padding:16px; background:var(--panel); border:1px solid var(--line); border-radius:16px; }
+.or-huddle .or-input:empty { display:none; }
+.or-seats { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; margin-bottom:14px; }
+.or-seat { display:flex; align-items:center; text-align:left; gap:8px; padding:5px 10px; max-width:100%; font-size:14px; }
+.or-seat small { display:block; text-transform:capitalize; }
+.or-messages { margin:12px 0; padding:16px 0; border-block:1px solid var(--line); max-height:min(42vh,440px); overflow:auto; }
+.or-message + .or-message { margin-top:14px; }
+.or-message strong { color:var(--mint); font-size:14px; }
+.or-message p { white-space:pre-wrap; }
+.or-heading > .or-links { justify-content:flex-end; }
 .or-picker, .or-pane, .or-copy, .or-identity { min-width:0; }
 .or-change { display:none; }
 .or-picker .or-prompt { margin:4px 0 12px; }
@@ -103,7 +113,8 @@
 @container room (max-width:610px) {
   .or-heading { display:grid; grid-template-columns:auto 1fr; gap:3px 12px; align-items:center; }
   .or-intro, .or-sharing { display:contents; }
-  .or-heading h2, .or-sharing .or-links { grid-row:1; }
+  .or-heading h2, .or-heading > .or-links { grid-row:1; }
+  .or-huddle { padding:12px; }
   .or-intro .or-timing, .or-sharing .or-fine, .or-sharing .or-notice { grid-column:1 / -1; text-align:left; margin:0; }
   .or-intro .or-timing { font-size:14px; margin-top:2px; }
   .or-room .or-private { margin:3px 0 13px; }

@@ -20,8 +20,8 @@ from .swarm import INVESTIGATION, SCROLL_STORY, Swarm, model_provider
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("studio")
 RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/|story/)")
-ORG_ROUTE = re.compile(r"/api/private/organization(?:/(member|events|work|notes|people|projects|replay|room|stage|voice))?")
-ORG_ASSET = re.compile(r"/(?:organization|org-(?:tree|inspector|memory|work|portraits|stories|projects|room|stage|listen))\.(?:js|css)")
+ORG_ROUTE = re.compile(r"/api/private/organization(?:/(member|events|work|notes|people|projects|replay|room|stage|voice|chats?))?")
+ORG_ASSET = re.compile(r"/(?:organization|org-(?:tree|inspector|memory|work|portraits|stories|projects|room|stage|listen|chat|huddle))\.(?:js|css)")
 
 
 def _contributor_response(handler, *, private=False, data=None):
@@ -55,7 +55,19 @@ def _organization_response(handler, page="", data=None):
             fields = parse_qs(urlsplit(handler.path).query,keep_blank_values=True,max_num_fields=6)
             if any(len(v)!=1 for v in fields.values()):
                 raise ValueError("Choose each filter once.")
-            result = organization.read(handler.app.swarm, page, {k:v[0] for k,v in fields.items()})
+            query = {k:v[0] for k,v in fields.items()}
+            if page=="edition":
+                from . import org_editions
+                result = org_editions.preview(handler.app.swarm,query)
+            else:
+                result = organization.read(handler.app.swarm, page, query)
+            if page == "room" and getattr(handler.app.swarm,"meet",None):
+                result["connector"] = handler.app.swarm.meet.state()
+        elif page == "edition":
+            from . import org_editions
+            result = org_editions.decide(handler.app.swarm,data)
+        elif page == "meet":
+            result = handler.app.swarm.meet.action(data)
         elif page == "transcribe":
             if set(data) != {"pcm"}:
                 raise ValueError("Provide one short question.")
@@ -65,7 +77,8 @@ def _organization_response(handler, page="", data=None):
             result = org_inboxes.check(handler.app.swarm.db_path, organization._id(data.get("member_id")))
         else:
             result = organization.act(handler.app.swarm,data)
-            handler.app.org_wake.set()
+            if data.get("action") != "chat_seen":
+                handler.app.org_wake.set()
     except (org_voice.VoiceUnavailable, org_transcribe.TranscriptionUnavailable) as exc:
         return handler.json(503, {"error":str(exc)})
     except organization.Conflict as exc:
@@ -89,6 +102,11 @@ class Studio:
         else:
             self._init_studio(workers)
         organization.init(self.swarm.db_path)
+        if not organization_only:
+            from . import org_meet_console, org_web
+            self.swarm.public_search = org_web.lookup
+            self.swarm.meet = org_meet_console.Controller(self.swarm)
+            self.swarm.org_parallelism = 3
         self.org_wake = threading.Event()
         self.owner_token = owner.token(self.data)
         if organization_only and not re.fullmatch(r"[a-zA-Z0-9_-]{48}",self.owner_token):
@@ -96,6 +114,7 @@ class Studio:
         owner_scope = org_standalone.OWNER_SCOPE if organization_only else local_session.OWNER_SCOPE
         self.owner_sessions = local_session.BrowserSessions(scope=owner_scope)
         self.stop = threading.Event()
+        self.swarm.org_shutdown = self.stop
         self.wake = threading.Event()
         self.dispatch = threading.Event()
         self._install_gate = ROOT / ".install-pending"
@@ -171,8 +190,11 @@ class Studio:
             self.started = True
             return
         for action in (self._attention, self._community, self._private_reviews, self._board, self._dispatch,
-                       self._manage, self._outreach, self._organization):
+                       self._manage, self._outreach):
             launch(action)
+        # A foreground reply can be claimed while every background slot is busy.
+        for _ in range(self.swarm.org_parallelism + 1):
+            launch(self._organization)
         launch(self._render, port)
         for _ in range(self.workers):
             launch(self._worker)
@@ -406,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
             if match := ORG_ROUTE.fullmatch(path):
                 return _organization_response(self,match[1] or "")
             if path in ("/api/private/organization/studio", "/api/private/organization/sources",
-                        "/api/private/organization/handoff"):
+                        "/api/private/organization/handoff","/api/private/organization/edition"):
                 return _organization_response(self,path.rsplit("/",1)[1])
             if path == "/api/private/contributor-desk":
                 return _contributor_response(self, private=True)
@@ -454,7 +476,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(ROOT / "web","org-stage.html")
         if path == "/organization/":
             return self.file(ROOT / "web","organization.html")
-        if ORG_ASSET.fullmatch(path) or path in ("/org-studio.css","/org-studio.js"):
+        if ORG_ASSET.fullmatch(path) or re.fullmatch(r"/org-(?:studio|meet|cases|weekly)\.(?:js|css)",path):
             return self.file(ROOT / "web",path[1:])
         if path=="/attention/":
             return self.file(ROOT/"web","attention.html")
@@ -714,6 +736,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         organization_action = path in ("/api/private/organization","/api/private/organization/transcribe",
                                        "/api/private/organization/inbox")
+        if path in ("/api/private/organization/meet","/api/private/organization/edition") and self.app.organization_only is not True:
+            organization_action = True
         if self.app.organization_only is True and not organization_action and not re.fullmatch(
                 r"/api/private/owner/(session|approve|unlock|logout)",path):
             return self.json(404, {"error":"Unknown organization route."})
@@ -724,6 +748,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.can_access_private(path):
                     return self.json(403,{"error":"Owner credential required."})
                 max_size = 1_280_128
+            if path == "/api/private/organization" and self.can_access_private(path):
+                # Up to 5,000 selected roster IDs for an explicit chat audience.
+                max_size = 550_000
             if not 2 <= size <= max_size:
                 return self.json(413, {"error": "Invalid request size."})
             data = json.loads(self.rfile.read(size))
@@ -906,6 +933,8 @@ def main():
             pass
         finally:
             app.stop.set()
+            if getattr(app.swarm, "meet", None):
+                app.swarm.meet.close()
             app.wake.set()
             app.org_wake.set()
 

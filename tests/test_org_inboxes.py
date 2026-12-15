@@ -97,6 +97,30 @@ class InboxTests(TestCase):
         self.assertEqual(self.f.one("SELECT key_ref FROM org_accounts")[0],"new.token")
         self.assertEqual(self.current()["unread"],0)
 
+    def test_failed_reconnect_releases_attempt_and_keeps_account(self):
+        self.read.side_effect = OSError("offline")
+        with self.assertRaises(OSError):
+            self.link("other.token")
+        self.assertFalse(self.f.rows("SELECT * FROM org_connections"))
+        self.assertEqual(self.f.one("SELECT key_ref FROM org_accounts")[0], "demo.token")
+
+    def test_recovered_manual_check_only_clears_abandoned_connections(self):
+        for attempt, active in (("legacy", False), (f"{self.f.now-1}:stale", False),
+                                (f"{self.f.now+90}:active", True)):
+            self.f.update("INSERT INTO org_connections VALUES('rpc','email',?)", attempt)
+            self.f.restart()
+            self.deliver([])
+            self.assertEqual(bool(self.f.rows("SELECT * FROM org_connections")), active)
+
+    def test_failed_reconnect_cannot_clear_newer_attempt(self):
+        def fail(*_):
+            self.f.update("UPDATE org_connections SET attempt='newer'")
+            raise OSError("offline")
+        self.read.side_effect = fail
+        with self.assertRaises(OSError):
+            self.link("other.token")
+        self.assertEqual(self.f.one("SELECT attempt FROM org_connections")[0],"newer")
+
     def test_screening_revokes_preview_without_adding_a_duplicate(self):
         event = item("First",self.f.now)
         self.deliver([event])

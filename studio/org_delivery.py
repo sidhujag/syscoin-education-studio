@@ -73,7 +73,9 @@ def packet(db, actor, *, now=None):
           FROM org_events e LEFT JOIN org_members m ON e.member_id=m.id
           LEFT JOIN org_delivery d ON d.event_id=e.id
           WHERE e.peer_id=? AND e.unread=1
-          ORDER BY CASE WHEN e.member_id='owner' THEN 0 ELSE 1 END,e.id LIMIT 6""",(actor,))
+          ORDER BY CASE WHEN e.member_id='owner' AND e.kind IN ('message','decision')
+                                AND (SELECT reserve FROM org_control)>0 THEN 0
+                        WHEN e.member_id='owner' THEN 1 ELSE 2 END,e.id LIMIT 6""",(actor,))
     messages, requested, items = [], [], {}
     remaining = ATTACHMENT_BYTES
     # One structured project decision fits a turn. Acknowledge one Studio
@@ -162,7 +164,10 @@ def packet(db, actor, *, now=None):
         # the first open brief in priority order. Keep ordinary work and
         # explicit owner comparisons visible, never attach a second packet
         # for unrelated queue entries.
-        linked = {p["id"] for p in projects if (b:=org_coordination.brief(db,p["id"])) and b["source_id"]}
+        # While responding to one invitation, do not let another manual
+        # brief on the board acquire a veto over the new delegation.
+        linked = {p["id"] for p in projects if (b:=org_coordination.brief(db,p["id"]))
+                  and (b["source_id"] or focus)}
         if linked:
             if not focus:
                 focus.update(linked.intersection(requested))
@@ -182,6 +187,15 @@ def packet(db, actor, *, now=None):
             if brief and brief["phase"] not in org_coordination.CLOSED:
                 refs = org_coordination.work_refs(brief)
                 remaining = _review_items(db, actor, refs, items, remaining)
+                if brief["phase"]=="engineering" and actor==brief["lead_id"]:
+                    # Offer only the author's latest failed attempt for this
+                    # assignment. Required evidence keeps priority above it.
+                    attempt = db.execute("""SELECT w.id FROM org_brief_links l JOIN org_work w ON w.id=l.ref
+                             WHERE l.family=? AND l.project_id=? AND w.member_id=? AND w.ok=0
+                             ORDER BY w.id DESC LIMIT 1""",
+                             ("calculation:"+str(brief["revision"]),project["id"],actor)).fetchone()
+                    if attempt:
+                        related.append(attempt[0])
     if mine and not items and not focus:
         # An unrelated, code-heavy personal revision must never displace a
         # requested brief. Preserve the existing order for ordinary work.

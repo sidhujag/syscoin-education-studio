@@ -10,8 +10,9 @@ from .capabilities import connect
 from .community import CONTROLS, INLINE_SECRET
 
 
-DEFAULT_GOAL = ("Build public goods that let independent people and agents learn, coordinate and create "
-                "on Syscoin. Find a real obstacle, test a useful idea and share something others can verify.")
+DEFAULT_GOAL = ("Aster, help members earn through work they choose and put those earnings to use on Syscoin. "
+                "Build apps people return to, keep services reliable and reach local communities by email and on "
+                "social platforms in their own languages. Show who benefited and why.")
 DAY = 86400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_control(
@@ -20,7 +21,8 @@ CREATE TABLE IF NOT EXISTS org_control(
  goal TEXT NOT NULL, budget INTEGER NOT NULL DEFAULT 0,
  staffing INTEGER NOT NULL DEFAULT 1, testnet INTEGER NOT NULL DEFAULT 0,
  next_at INTEGER NOT NULL DEFAULT 0, started_at INTEGER, stopped_at INTEGER,
- issue TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0
+ issue TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0,
+ reserve INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS org_minds(
  id TEXT PRIMARY KEY REFERENCES org_members(id), focus TEXT NOT NULL DEFAULT '',
@@ -38,8 +40,12 @@ CREATE TABLE IF NOT EXISTS org_turns(
 );
 CREATE INDEX IF NOT EXISTS org_recent_turns ON org_turns(finished_at,member_id) WHERE status='completed';
 CREATE INDEX IF NOT EXISTS org_usage ON org_turns(sent_at) WHERE charged=1;
-CREATE UNIQUE INDEX IF NOT EXISTS org_single_turn ON org_turns((1))
+CREATE UNIQUE INDEX IF NOT EXISTS org_active_member ON org_turns(member_id)
  WHERE status IN ('preparing','working');
+CREATE UNIQUE INDEX IF NOT EXISTS org_active_slot ON org_turns(
+ CASE WHEN result IN ('Org worker 1','Org worker 2','Org worker 3','Org voice') THEN result ELSE '' END
+) WHERE status IN ('preparing','working');
+DROP INDEX IF EXISTS org_single_turn;
 CREATE TABLE IF NOT EXISTS org_events(
  id INTEGER PRIMARY KEY, member_id TEXT NOT NULL, peer_id TEXT,
  kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
@@ -56,6 +62,10 @@ CREATE INDEX IF NOT EXISTS org_recipient ON org_events(peer_id,id DESC);
 CREATE INDEX IF NOT EXISTS org_incoming ON org_events(peer_id,id) WHERE unread=1;
 CREATE INDEX IF NOT EXISTS org_unresolved ON org_events(id DESC)
  WHERE attention=1 AND resolved_at IS NULL;
+CREATE TABLE IF NOT EXISTS org_counted_failures(
+ event_id INTEGER PRIMARY KEY REFERENCES org_events(id),
+ turn_id INTEGER NOT NULL UNIQUE REFERENCES org_turns(id)
+);
 CREATE TABLE IF NOT EXISTS org_work(
  id INTEGER PRIMARY KEY, member_id TEXT NOT NULL REFERENCES org_members(id),
  root INTEGER REFERENCES org_work(id), version INTEGER NOT NULL, created_at INTEGER NOT NULL,
@@ -106,21 +116,29 @@ def database(path, write=False):
 
 def init(path, now=None):
     now = int(time.time() if now is None else now)
+    from . import org_chat
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_room, org_inboxes
     with closing(connect(path)) as db, db:
         db.executescript(roster.SCHEMA + knowledge.SCHEMA + SCHEMA + org_readers.SCHEMA + org_projects.SCHEMA + org_growth.SCHEMA
                          + org_semantic.SCHEMA + org_personality.SCHEMA + org_agenda.SCHEMA
-                         + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA)
+                         + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA)
         full = db.execute("SELECT 1 FROM sqlite_master WHERE name='runs' AND type='table'").fetchone()
         if full:
-            from . import org_coordination, org_lineage
-            db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA)
+            from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
+            db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA + org_cases.SCHEMA
+                             + org_engineering.SCHEMA + org_weekly.SCHEMA + org_coding.SCHEMA + org_improve.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
+        if "reserve" not in {r[1] for r in db.execute("PRAGMA table_info(org_control)")}:
+            db.execute("ALTER TABLE org_control ADD COLUMN reserve INTEGER NOT NULL DEFAULT 0")
         if full:
+            if "runner" not in {r[1] for r in db.execute("PRAGMA table_info(org_repositories)")}:
+                db.execute("ALTER TABLE org_repositories ADD COLUMN runner TEXT NOT NULL DEFAULT ''")
             org_coordination.upgrade(db)
+            org_coding.upgrade(db)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
+        org_chat.upgrade(db)
 
 
 def settings(db):
@@ -164,10 +182,16 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
         created_at,unread,attention,sources,work_id,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
         (actor, peer, kind, title, body, now, int(notify), int(attention),
          compact(sources), work_id, reply_to)).lastrowid
+    from . import org_chat
+    org_chat.record(db,key,actor,kind,peer)
     if reply_to:
         from . import org_lineage
         org_lineage.inherit(db,"event",reply_to,key)
     if notify:
+        if kind in ("project","handoff"):
+            from . import org_coordination, org_lineage
+            if org_coordination.integrated(db):
+                org_lineage.remember_wake(db,peer,now)
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?", (now, peer))
     return key
 
@@ -246,6 +270,10 @@ def retire(db, now, target, reason, replace, *, owner=False):
     from . import org_room
     org_room.cancel(db, now, actor=key)
     replacement = roster.retire(db, key, reason, now, replace=replace)
+    # Leaving the active roster changes the audience even though the old
+    # membership row remains available for conversation history.
+    db.execute("""UPDATE org_chat_groups SET revision=revision+1 WHERE id IN
+                  (SELECT group_id FROM org_chat_members WHERE member_id=?)""", (key,))
     interrupt(db, now, key)
     if replacement:
         db.execute("INSERT INTO org_minds(id) VALUES(?)", (replacement,))

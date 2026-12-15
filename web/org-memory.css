@@ -35,6 +35,12 @@
 .sm-header,.sm-card-head { justify-content: space-between; flex-wrap: wrap; }
 .org-memory .sm-heading { font: 400 clamp(25px,4cqi,34px)/1.1 var(--serif); letter-spacing: -.04em; }
 .org-memory .sm-privacy { margin-top: 8px; color: var(--muted); font-size: 14px; }
+.sm-standup-guide { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 10px; }
+.sm-standup { background: var(--raised); border-radius: 9px; padding: 0 14px 12px; }
+.sm-standup label { display: flex; align-items: center; min-height: 44px; gap: 9px; cursor: pointer; font-size: 14px; font-weight: 550; }
+.org-memory .sm-standup .sm-warning { margin-top: 6px; font-size: 13px; }
+.org-memory .sm-standup input { width: 18px; height: 18px; min-height: 0; padding: 0; accent-color: var(--mint); cursor: pointer; }
+.sm-approved { color: var(--mint); font-weight: 550; }
 .org-memory .sm-status,.org-memory .sm-muted,.sm-meta,.sm-count { color: var(--muted); font-size: 13px; }
 .org-memory .sm-status:not(:empty) { margin-block: 12px; }
 .org-memory .sm-status:empty { display: none; }

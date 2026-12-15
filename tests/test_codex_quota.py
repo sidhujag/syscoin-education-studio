@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import time
@@ -20,7 +21,12 @@ class CodexQuotaTests(unittest.TestCase):
 
     def executable(self, source):
         program = self.root / "codex"
-        program.write_text(f"#!{sys.executable}\n" + source)
+        # The installed venv sits under Application Support. A shebang cannot
+        # quote interpreter paths that contain spaces.
+        child = self.root / "quota.py"
+        child.write_text(source)
+        command = shlex.join([sys.executable, str(child)])
+        program.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
         program.chmod(0o700)
         return program
 

@@ -21,7 +21,9 @@ READS = {
     "tanenbaum": "Read-only Tanenbaum testnet height and SHA-256 check.",
 }
 TESTNET = {"zksys", "tanenbaum"}
-KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard")
+KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard", "funding")
+TITLE_LIMIT = 125
+BODY_LIMIT = 4500
 MAX_WORK_BYTES = 32768
 
 
@@ -104,6 +106,15 @@ def _story(raw):
     return {"frames":story}
 
 
+def _required_text(value, limit, label):
+    # Preserve the full plain-text and private-data checks. Only the two
+    # missing fields need a distinct diagnostic from the length limit.
+    text = clean(value, limit, label, optional=True)
+    if not text:
+        raise ValueError(f"The {label} is empty.")
+    return text
+
+
 def prepare(spec, observation):
     """Test an agent's own data program. No SQL writer lock while the child runs."""
     kind = spec["kind"]
@@ -111,11 +122,13 @@ def prepare(spec, observation):
         return None
     if kind not in KINDS:
         raise ValueError("Unknown work type.")
-    result = {"kind":kind, "title":clean(spec["title"],125,"work title"),
-              "body":clean(spec["body"],4500,"work description"),
+    result = {"kind":kind, "title":_required_text(spec["title"],TITLE_LIMIT,"work title"),
+              "body":_required_text(spec["body"],BODY_LIMIT,"work description"),
               "revision_of":integer(spec["revision_of"],0,2**63-1,"previous work ID"),
               "source_code":clean(spec["code"],9000,"program",optional=True),
               "input_data":"", "ok":None, "chart":None, "output":""}
+    if kind == "funding" and (result["source_code"] or spec.get("fixture","").strip()):
+        raise ValueError("Use plain text for a funding plan.")
     if kind == "storyboard":
         result["story"] = _story(spec["fixture"])
     if kind in ("program", "chart"):
@@ -149,6 +162,8 @@ def save(db, now, who, spec, links, reader=""):
                            (spec["revision_of"],who["id"])).fetchone()
         if not prior:
             raise ValueError("Only an author can revise their work.")
+        if (prior["kind"]=="funding") != (spec["kind"]=="funding"):
+            raise ValueError("Keep a funding plan separate from other work.")
         version, root = prior["version"]+1, prior["root"]
         if db.execute("SELECT 1 FROM org_work WHERE root=? AND version>=?", (root,version)).fetchone():
             raise ValueError("Use the latest revision.")
@@ -167,10 +182,12 @@ def save(db, now, who, spec, links, reader=""):
     return key
 
 
-def gallery(db, *, sector="engineering", history=None, before=None):
+def gallery(db, *, sector="engineering", kind="", history=None, before=None):
     """Page by work ID. An old linked revision gets one reserved slot on the first page."""
     args = []
     order = "w.id DESC"
+    if kind and (kind not in KINDS or history is not None):
+        raise ValueError("Choose a work type for the gallery or a revision for history.")
     if history is not None:
         args.append(integer(history, 1, 2**63-1, "work ID"))
         where = "w.root=(SELECT root FROM org_work WHERE id=?)"
@@ -188,6 +205,9 @@ def gallery(db, *, sector="engineering", history=None, before=None):
         if sector != "all":
             where += " AND m.sector=?"
             args.append(sector)
+        if kind:
+            where += " AND w.kind=?"
+            args.append(kind)
     if before is not None:
         where += " AND w.id<?"
         args.append(integer(before, 1, 2**63-1, "work cursor"))

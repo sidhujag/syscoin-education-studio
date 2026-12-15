@@ -81,7 +81,7 @@
     } catch { return null; }
   };
 
-  function mount(host, { request, act, select, memory, openWork }) {
+  function mount(host, { request, act, select, memory, openWork, message }) {
     mounted.get(host)?.destroy();
     const root = el("section");
     root.className = "si";
@@ -115,7 +115,8 @@
       const identity = el("div", "identity", item("span", "initials"),
         el("div", "title", item("h2", "name"), item("p", "role")));
       p.initials.setAttribute("aria-hidden", "true");
-      p.message = button("message", "Message", () => mode(p, p.state.mode === "message" ? "" : "message"));
+      p.message = button("message", "Message", () => message ? message(p.id) :
+        mode(p, p.state.mode === "message" ? "" : "message"));
       p.message.prepend(icon("message"));
       p.manage = button("manage", "", () => {
         const next = coordinator(p) ? "add" : "manage";
@@ -661,7 +662,7 @@
       p.message.disabled = p.manage.disabled = state.busy || state.retired === true;
       p.message.dataset.draft = String(hasText(state.drafts.message));
       p.manage.dataset.draft = String(["review", "retire", "add"].some(key => hasText(state.drafts[key])));
-      p.message.setAttribute("aria-expanded", String(mode === "message"));
+      if (!message) p.message.setAttribute("aria-expanded", String(mode === "message"));
       p.manage.setAttribute("aria-expanded", String(Boolean(mode && mode !== "message")));
       p.tray.inert = state.busy;
       p.tray.hidden = !mode;

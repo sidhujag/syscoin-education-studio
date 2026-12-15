@@ -15,11 +15,10 @@ CREATE TRIGGER IF NOT EXISTS org_end_trait AFTER UPDATE OF ended_by ON org_trait
  BEGIN DELETE FROM org_vectors WHERE family='trait' AND ref=NEW.id; END;
 """
 
-INSTRUCTIONS = """Your starting personality is a history, not an order. Your current outlook and habits can
-evolve. Use a plain string for outlook (empty if unchanged). When experience actually changes an enduring habit
-or interest, use the structured outlook with perspective, action, kind, id, text and a concrete reason in why.
-Add with id 0, change or drop only one of your own existing IDs. Keep at most eight active. A prior perspective
-may be outdated. Treat it as a reminder of how you used to think. Never invent human experiences or history."""
+INSTRUCTIONS = """Your interests and outlook can change. Ground them in your experience here.
+Use short text (≤600 characters) for outlook, empty if unchanged. For a lasting habit or interest,
+use a nonempty trait (≤140 characters, or empty when dropping it) and a reason (1–240 characters).
+Add with ID 0 or change or drop one of your own IDs. Keep up to eight active."""
 
 
 def schema():

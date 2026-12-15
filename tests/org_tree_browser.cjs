@@ -250,6 +250,58 @@ test("Multiple real workers remain readable across phone, tablet and desktop lay
   assert.equal(await p.locator(".st-work .st-dot").evaluate(el => getComputedStyle(el,"::before").animationName), "none");
 });
 
+test("Live links follow real work across folded branches, separate standup, and respect reduced motion", async t=>{
+  const p=await fixture(t,true);
+  await p.evaluate(now=>{
+    const ids=["coordinator","engineering0-staff","marketing1","community5-staff"];
+    window.state={enabled:true,active_turns:ids.map((member_id,i)=>({
+      member_id,status:"working",lane:i===0 ? "voice" : "work"
+    }))};
+    for (const m of people) m.working=ids.includes(m.id);
+    people.find(m=>m.id==="developers0-staff").last_at=now-400;
+    window.selectMember=(id,at=now)=>tree.update(people,id,at,state);
+    window.selectMember("coordinator");
+  },now);
+  const jump=p.locator(".st-now button");
+  assert.equal(await jump.count(),4);
+  assert.equal(await p.locator(".st-hub .st-work").innerText(),"Standup");
+  assert.equal(await p.locator(".st-head.st-live").count(),3);
+  assert.equal(await p.locator('.st-head[data-sector=developers]').getAttribute("data-heat"),"2");
+  assert.equal(await p.locator('.st-wires .st-flow[data-sector=developers]').count(),0);
+  assert.ok(await p.locator(".st-tree").evaluate(el=>el.getAnimations({subtree:true}).length>0));
+  await p.emulateMedia({reducedMotion:"reduce"});
+  for (const width of [1024,780,530,390,320]) {
+    await resize(p,width);
+    assert.equal(await p.locator(".st-tree").evaluate(el=>el.getAnimations({subtree:true}).length),0);
+    assert.equal(await p.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
+  }
+  assert.equal(await p.locator('[data-member="community5-staff"]').count(),0);
+  await jump.last().tap();
+  assert.equal(await p.locator(".st-picked .st-pick").getAttribute("data-member"),"community5-staff");
+  await p.evaluate(()=>{state.enabled=false;window.selectMember("coordinator");});
+  assert.equal(await jump.count(),1);
+  assert.equal(await p.locator(".st-head.st-live,.st-flow").count(),0);
+  await p.evaluate(()=>{state.active_turns=[];window.selectMember("coordinator");});
+  assert.equal(await p.locator(".st-now button,.st-live,.st-flow,.st-work").count(),0);
+});
+
+test("Only completed activity within the last hour colors a quiet branch",async t=>{
+  const p=await fixture(t);
+  await p.evaluate(now=>{
+    people.find(m=>m.id==="marketing1-staff").last_at=now-899;
+    people.find(m=>m.id==="engineering0").last_at=now+3601;
+    window.selectMember("coordinator");
+  },now);
+  const heat=sector=>p.locator('.st-head[data-sector="'+sector+'"]').getAttribute("data-heat");
+  assert.equal(await heat("engineering"),"0");
+  assert.equal(await heat("marketing"),"2");
+  await p.evaluate(t=>window.selectMember("coordinator",t),now+1);
+  assert.equal(await heat("marketing"),"1");
+  await p.evaluate(t=>window.selectMember("coordinator",t),now+2701);
+  assert.equal(await heat("marketing"),"0");
+  assert.equal(await p.locator(".st-tree").evaluate(el=>el.getAnimations({subtree:true}).length),0);
+});
+
 test("An out-of-order 6,000-person chain stays folded and reflects work stopping", async t => {
   const p = await fixture(t);
   await p.evaluate(now => {

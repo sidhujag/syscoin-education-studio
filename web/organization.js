@@ -37,11 +37,16 @@
     clearTimeout(pollTimer);
     for (const room of Object.values(rooms)) room.destroy();
     rooms = {}; data = null; members.clear(); retries.clear();
+    $("chat-badge").hidden = true;
+    $("chat-badge").textContent = "";
     selected = "coordinator"; sending = false; logLast = logFirst = 0;
     $("settings").close(); $("plan").reset();
     $("inside").hidden = $("lock-owner").hidden = true;
-    for (const key of ["goal","find","budget"]) $(key).value="";
+    for (const key of ["goal","find","budget","reserve"]) $(key).value="";
     for (const key of ["log","questions","matches","metrics","badge","headline","takeaway","charter","purpose",
+                       "point-count","mail-count","mail-progress","mail-existing","mail-policy","channel-totals","channel-note",
+                       "outreach-guide","platforms","fieldwork","service-scope","service-totals","service-state",
+                       "earning","uses","review-funding",
                        "running","issue","line","crumbs","responses","capacity","plan-status","show-detail"]) $(key).replaceChildren();
     closeSearch(true);
     notice("");
@@ -50,10 +55,12 @@
     locked = false;
     selected = new URLSearchParams(location.search).get("member") || "coordinator";
     $("inside").hidden = $("lock-owner").hidden = false;
-    if (window.AsterDesk) rooms.studio = AsterDesk.mount($("studio-overview"), {request,act,select,openWork,navigate});
+    const message = id => openChat("dm:"+id);
+    if (window.StudioChat) rooms.chat = StudioChat.mount($("chats"), {request,act,select,openWork,openChat,navigate});
+    if (window.AsterDesk) rooms.studio = AsterDesk.mount($("studio-overview"), {request,act,select,openWork,navigate,message});
     if (window.StudioRoom) rooms.room = StudioRoom.mount($("room"),{request,act,select,onSpeaker});
     rooms.tree = StudioTree.mount($("tree"), id=>select(id,false));
-    rooms.info = StudioInspector.mount($("profile"), {request,act,select,memory,openWork});
+    rooms.info = StudioInspector.mount($("profile"), {request,act,select,memory,openWork,message});
     rooms.memory = StudioMemory.mount($("library"), {request,act,select});
     rooms.work = StudioWork.mount($("gallery"), {request,act,select});
     if (window.StudioProjects) rooms.projects = StudioProjects.mount($("projects"), {request,act,select,openWork});
@@ -61,15 +68,20 @@
   }
   function schedule() {
     clearTimeout(pollTimer);
-    if (!locked && !document.hidden) pollTimer = setTimeout(refresh, view==="room" ? 1800 : data?.config.enabled ? 5000 : 15000);
+    if (!locked && !document.hidden) pollTimer = setTimeout(refresh, view==="room" ? 1800 :
+      view==="chat" ? 3500 : data?.config.enabled ? 5000 : 15000);
   }
-  async function refresh() {
+  async function refresh(foreground=false) {
     if (locked) return;
     const serial = ++seq;
     try {
       const next = await request("/organization");
       if (locked || serial !== seq) return;
       data = next; members = new Map(data.members.map(person=>[person.id,person]));
+      if ($("notice").dataset.offline) {
+        delete $("notice").dataset.offline;
+        notice("");
+      }
       if (!members.has(selected)) {
         selected = "coordinator";
         const locationNow = new URL(location.href);
@@ -77,10 +89,22 @@
         history.replaceState(null, "", locationNow);
         notice("That member is no longer on the active team. Showing the coordinator.",true);
       }
-      draw();
-      if ($("notice").dataset.offline) {
-        delete $("notice").dataset.offline;
-        notice("");
+      draw({foreground});
+      // Coverage can change independently of the owner's unsaved priority.
+      if ($("settings").open && data.markets) coverage(data.markets.coverage);
+      const url = new URL(location.href);
+      const direction=url.searchParams.get("direction");
+      const panel=direction==="charter" ? $("principles") :
+        direction==="regions" && data.markets ? $("markets") : null;
+      if (direction==="1" || panel) {
+        url.searchParams.delete("direction");
+        history.replaceState(null,"",url);
+        plan(false);
+        if (panel) {
+          panel.open=true;
+          panel.querySelector("summary").focus({preventScroll:true});
+          panel.scrollIntoView({block:"start"});
+        }
       }
     } catch (error) {
       if (serial !== seq || locked) return;
@@ -88,6 +112,7 @@
       notice("Couldn’t refresh Studio. The last view may be stale. Retrying…");
       $("running").textContent = "Connection interrupted";
       $("running").classList.remove("on");
+      if (data && view==="team") rooms.tree.update(data.members,selected,data.now,{enabled:false});
       $("run").disabled = !data?.config.enabled;
     } finally {
       if (serial===seq) schedule();
@@ -146,17 +171,26 @@
     }
   }
 
-  function navigate(next, push=true) {
+  function openChat(thread) {
+    navigate("chat",true,thread);
+    if (matchMedia("(max-width:820px)").matches)
+      document.querySelector(".sections").scrollIntoView({block:"start"});
+    else $("chats").scrollIntoView({block:"nearest"});
+  }
+  function navigate(next, push=true, thread) {
     closeSearch(true);
     view = next;
     const url = new URL(location.href);
+    if (next!=="chat" || thread==="") url.searchParams.delete("thread");
+    else if (thread) url.searchParams.set("thread",thread);
+    if (next==="chat") url.hash="";
     if (view==="team") url.searchParams.delete("view"); else url.searchParams.set("view",view);
     if (selected==="coordinator") url.searchParams.delete("member"); else url.searchParams.set("member",selected);
     if (url.href!==location.href) {
       if (push) history.pushState(null,"",url);
       else history.replaceState(null,"",url);
     }
-    if (data) draw(true);
+    if (data) draw({switched:true});
   }
   function select(id, show=true) {
     if (!members.has(id)) { notice("This person is no longer active.",true); return; }
@@ -194,25 +228,35 @@
       button.id="run"; $("run").replaceWith(button);
     }
     $("run").onclick = ready ? stop : ()=>plan(true);
-    $("run").disabled = sending;
-    $("running").classList.toggle("on",ready);
+    const stale=Boolean($("notice").dataset.offline);
+    $("run").disabled = sending || (stale && !ready);
+    $("running").classList.toggle("on",ready && !stale);
     let message = "Stopped. Your teams keep their work and memories.";
+    const turns=data.active_turns || (active ? [active] : []);
+    const voice=turns.find(t=>t.lane==="voice");
+    const jobs=turns.filter(t=>t.lane!=="voice");
+    const name=turn=>members.get(turn.member_id)?.name || "A team member";
     if (ready) {
-      if (active) {
-        const name = members.get(active.member_id)?.name || "A team member";
-        message = name + (active.status==="working" ? " is working" : " is preparing a turn");
-      } else if (data.next_at > data.now+10) message = "Running · next check "+time(data.next_at);
+      if (jobs.length>1) {
+        const running=jobs.filter(t=>t.status==="working").length;
+        message=[running && running+" working",jobs.length-running && (jobs.length-running)+" preparing"].filter(Boolean).join(" · ");
+      } else if (jobs.length) {
+        message = name(jobs[0]) + (jobs[0].status==="working" ? " is working" : " is preparing a turn");
+      } else if (voice) message="Running";
+      else if (data.next_at > data.now+10) message = "Running · next check "+time(data.next_at);
       else message = "Running · choosing the next member";
     } else if (view==="room") {
-      message = "Background work is stopped. You can ask one person at a time here.";
+      message = "Background work is stopped. You can still talk privately or open a team room.";
     } else if (view==="studio") {
       message = "Organization stopped. Studio desks keep their own schedules.";
     } else if (!config.started_at) message = "Ready when you are. Start to give your coordinator the first turn.";
+    if (voice) message=(ready ? message : "Background work stopped")+" · "+name(voice)+
+      (voice.status==="working" ? " is answering in standup" : " is preparing a standup reply");
     if (data.finishing) message += " Waiting for a previous call to finish. Its decisions won’t be applied.";
-    $("running").textContent = message;
+    $("running").textContent = stale ? "Connection interrupted" : message;
     $("issue").hidden = !config.issue && data.provider==="codex";
     $("issue").textContent = data.provider!=="codex" ? "This Studio is set to the API provider. Select Codex to run the organization." :
-      (!ready && config.failures>=3 ? "Stopped after three interrupted turns. " : "") + config.issue;
+      (!ready && config.failures>=3 ? "Stopped after three failed turns. " : "") + config.issue;
     $("capacity").textContent = "Codex · "+usage.calls+(config.budget?" of "+config.budget:"")+" calls in 24 hours · "+
       (usage.input_tokens+usage.output_tokens).toLocaleString()+" recorded tokens";
     $("badge").textContent=metrics.decisions; $("badge").hidden=!metrics.decisions;
@@ -222,7 +266,9 @@
   function team() {
     if (!$("matches").hidden) search();
     const args = [data.members,selected,data.now];
-    rooms.tree.update(...args); rooms.info.update(...args);
+    rooms.tree.update(...args,$("notice").dataset.offline ? {enabled:false} :
+      {enabled:data.config.enabled,active_turns:data.active_turns});
+    rooms.info.update(...args);
     rooms.projects?.update(...args);
     $("show-detail").textContent = "View "+members.get(selected).name+" ↓";
     const parents = [];
@@ -230,16 +276,21 @@
       parents.unshift(press(p.name,()=>select(p.id,false),"jump"));
     $("crumbs").replaceChildren(...parents);
   }
-  function draw(switched=false) {
+  function draw({switched=false,foreground=false}={}) {
     summary();
     for (const tab of tabs) tab.setAttribute("aria-pressed",tab.dataset.view===view);
     for (const panel of document.querySelectorAll("[data-section]")) panel.hidden=panel.dataset.section!==view;
+    $("chat-badge").hidden = !data.chat_unread;
+    $("chat-badge").textContent = data.chat_unread ? String(data.chat_unread) : "";
+    if (view==="chat") rooms.chat?.update(data);
+    else rooms.chat?.hide();
     if (view==="room") rooms.room?.update(data,selected);
     else rooms.room?.hide();
     if (view==="studio") rooms.studio?.update(data);
     else rooms.studio?.hide();
     if (view==="team") team();
-    else if (view==="memory" || view==="work") rooms[view].update(data.members,selected,data.now);
+    else if (view==="memory") rooms.memory.update(data.members,selected,data.now,switched || foreground);
+    else if (view==="work") rooms.work.update(data.members,selected,data.now);
     else if (view==="activity") {
       const stats = {active:"Contributors",work:"Work items",handoffs:"Handoffs",checkins:"Check-ins",hires:"Hires",exits:"Departures"};
       $("metrics").replaceChildren(...Object.keys(stats).map(k=>{
@@ -397,7 +448,7 @@
   function logEntry(entry, decision=false) {
     const row=node("details",null,"log-item");
     const name=(entry.simulated?"Simulation · ":"")+entry.name+(entry.peer_name?" → "+entry.peer_name:"");
-    const title=node("summary",entry.title);
+    const title=node("summary",entry.kind==="interruption" ? name+" · "+entry.title : entry.title);
     row.append(node("div",name+" · "+time(entry.created_at),"log-caption"),title,node("p",entry.body));
     const buttons=node("div",null,"log-buttons");
     if (members.has(entry.member_id)) buttons.append(press("View "+entry.name,()=>select(entry.member_id)));
@@ -457,28 +508,102 @@
       $("older").hidden=!logLast;
     } catch (error) { if (!locked) notice("Couldn’t refresh the activity log. Please retry."); }
   }
+  function connectionCounts(id, counts, suffix="") {
+    $(id).replaceChildren(...[["email","Email"],["x","X"],["reddit","Reddit"]].map(([key,label])=>{
+      const group=node("div");
+      group.append(node("dt",label),node("dd",counts[key]+suffix));
+      return group;
+    }));
+  }
+  function coverage({email,marketing,services}) {
+    $("mail-count").textContent=email.linked+" of "+email.total+" inboxes linked";
+    const counts=[
+      [email.choosing,"yet to choose a personal provider"],[email.proposed,"awaiting connection"],
+      [email.needs_manager,"asking for help"],[email.unassigned,"awaiting assignment"],
+      [email.deferred,"deferred"],[email.attention,"linked with an issue"]
+    ];
+    const gaps=counts.filter(([n])=>n>0).map(([n,label])=>n+" "+label);
+    const work=email.linked-email.personal;
+    $("mail-existing").hidden=!work;
+    $("mail-existing").textContent=work ? work+(work===1?" project address stays":" project addresses stay")+
+      " connected for existing invitations. Personal choices are tracked separately." : "";
+    $("mail-progress").textContent=gaps.join(" · ") || (email.total?"Every active member has a linked inbox.":"No active members.");
+    connectionCounts("channel-totals",marketing," of "+marketing.total);
+    $("channel-note").textContent=(marketing.attention?marketing.attention+(marketing.attention===1?" linked account needs attention. ":" linked accounts need attention. "):"")+
+      "X and Reddit links read public notifications. Publishing requires separate approval.";
+    if (!services) {
+      $("service-totals").replaceChildren();
+      $("service-state").textContent="All-team connection counts are unavailable.";
+      return;
+    }
+    connectionCounts("service-totals",services);
+    const issues=services.attention;
+    const activity=data.config.enabled ? "Automatic inbox checks are enabled." :
+      "Automatic inbox checks are off. A manual check still contacts the provider.";
+    $("service-state").textContent=(issues ? issues+(issues===1?" link needs attention. ":" links need attention. "):"")+activity;
+  }
+  function guidance() {
+    $("purpose").textContent=data.purpose;
+    const hasBonus=data.charter.length===11;
+    $("point-count").textContent=hasBonus?"10 rules + bonus":data.charter.length+" rules";
+    $("charter").replaceChildren(...data.charter.map((line,i)=>{
+      const li=node("li",line);
+      if (hasBonus && i===10) {
+        li.className="bonus";
+        li.prepend(node("strong","Bonus "));
+      }
+      return li;
+    }));
+    const funding=data.funding;
+    $("funding").hidden=!funding;
+    if (funding) {
+      $("earning").replaceChildren(...funding.earning.map(line=>node("p",line)));
+      const roles={...funding.uses,managers:funding.managers};
+      $("uses").replaceChildren(...Object.entries(roles).flatMap(([role,use])=>[
+        node("dt",role[0].toUpperCase()+role.slice(1)),node("dd",use)
+      ]));
+      $("review-funding").textContent=funding.review;
+    }
+    const guide=data.markets;
+    $("markets").hidden=$("channels").hidden=!guide;
+    if (!guide) return;
+    coverage(guide.coverage);
+    $("mail-policy").textContent=guide.email_policy;
+    $("service-scope").textContent=guide.service_scope||"";
+    $("outreach-guide").replaceChildren(...guide.outreach.map(line=>node("p",line)));
+    $("fieldwork").replaceChildren(...guide.fieldwork.map(line=>node("p",line)));
+    $("platforms").replaceChildren(...guide.platforms.flatMap(([heading,services])=>[node("dt",heading),node("dd",services)]));
+  }
   function plan(starting) {
-    if (!data) return;
+    if (!data || $("settings").open) return;
     const {config} = data;
     planVersion=config.version;
-    for (const name of ["goal","budget","staffing","testnet"]) {
+    for (const name of ["goal","budget","reserve","staffing","testnet"]) {
       const el=$(name);
       if (el.type==="checkbox") el.checked=config[name]; else el.value=config[name]||"";
       el.disabled=config.enabled;
     }
-    $("purpose").textContent=data.purpose;
-    $("charter").replaceChildren(...data.charter.map(line=>node("li",line)));
+    for (const section of $("plan").querySelectorAll("details")) section.open=false;
+    guidance();
+    $("go").hidden=!starting;
+    $("save").classList.toggle("primary",!starting);
     $("dialog-title").textContent=starting?"Start organization":"Direction";
     $("plan-status").hidden=true;$("confirm-row").hidden=config.enabled;
     $("terms").textContent=config.enabled?"Stop the organization before changing these settings. You can give new instructions through a member’s Message button.":
-      "Runs while Studio is online, including after restart, until you stop it. Work stays in Studio for review.";
+      starting ? "Runs while Studio is online, including after restart, until you stop it. Work stays in Studio for review." :
+      "Saving leaves the organization stopped. Use Start separately when you’re ready.";
     $("settings").showModal();
+    $("settings").scrollTop=0;
   }
   async function configure(action) {
+    if (!$("settings").open || !data || data.config.enabled || (action==="start" && $("go").hidden)) return;
+    $("reserve").max=String(Math.max(0,Number($("budget").value)));
+    if (!$("budget").validity.valid || !$("reserve").validity.valid) $("budget").closest("details").open=true;
     if (!$("plan").reportValidity()) return;
     try {
       await act({action,version:planVersion,goal:$("goal").value.trim(),
-        budget:Number($("budget").value),staffing:$("staffing").checked,testnet:$("testnet").checked});
+        budget:Number($("budget").value),reserve:Number($("reserve").value),
+        staffing:$("staffing").checked,testnet:$("testnet").checked});
       $("settings").close();
       if (action==="configure") notice("Direction saved. The organization remains stopped.",true);
     } catch (error) {
@@ -490,12 +615,14 @@
     try { await act({action:"stop"}); }
     catch (error) { if (!locked) notice("Stop could not be confirmed. "+error.message); }
   }
-  $("plan").onsubmit=e=>{e.preventDefault();configure("start");};
+  // Only the explicit Start confirmation can authorize a running organization.
+  $("plan").onsubmit=e=>e.preventDefault();
+  $("go").onclick=()=>configure("start");
   $("save").onclick=()=>configure("configure");
   $("close").onclick=()=>$("settings").close();
   $("direction").onclick=()=>plan(false);
   $("home").onclick=()=>select("coordinator",false);
-  $("refresh").onclick=async()=>{await refresh(); if (view==="activity") loadLog();};
+  $("refresh").onclick=async()=>{await refresh(true); if (view==="activity") loadLog();};
   find.oninput=()=>{
     if (discovery) discovery=find.value.trim() ? {} : null;
     search(true);
@@ -538,6 +665,6 @@
     if (!members.has(selected)) selected="coordinator";
     navigate(tabs.some(t=>t.dataset.view===p.get("view"))?p.get("view"):"team",false);
   });
-  document.addEventListener("visibilitychange",()=>{if (!document.hidden) refresh();});
+  document.addEventListener("visibilitychange",()=>{if (!document.hidden) refresh(true);});
   client.activate();
 })();

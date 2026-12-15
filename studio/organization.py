@@ -9,7 +9,7 @@ import json
 import re
 import time
 
-from . import org_brain as brain, org_growth, org_knowledge as knowledge, org_runtime, org_work, org_readers, org_projects, org_room
+from . import org_chat, org_direction, org_brain as brain, org_growth, org_knowledge as knowledge, org_runtime, org_work, org_readers, org_projects, org_room
 from .org_store import (DAY, Conflict, clean, compact, database, event, hire, init, integer,
                         interrupt, member, remember, retire, settings)
 
@@ -78,15 +78,35 @@ def _notes(db, query, index=None):
         if scope == "team":
             options["group_ids"] = [who["id"]]
     text = clean(query.get("q",""),240,"query",optional=True)
+    if "standup" in query:
+        from . import org_meet_memory as lessons
+        if (query["standup"]!="1" or scope!="personal" or options.get("member_id")!="coordinator"
+                or text!=lessons.SOURCE):
+            raise ValueError("Choose Aster's personal standup lessons.")
+        # Use the same read transaction and selection as the Meet panel. A short
+        # older lesson may fit the remaining space after many newer ones do not.
+        selected = lessons.snapshot(db).ids
+        rows = db.execute(f"""SELECT n.id,n.title,n.body,n.created_at,n.kind,n.source,n.sector,n.member_id
+                FROM org_notes n JOIN ({lessons._APPROVED}) approved ON approved.id=n.id
+                ORDER BY n.id IN (SELECT value FROM json_each(?)) DESC,n.created_at DESC,n.id DESC""",
+                (lessons.SOURCE,compact(selected)))
+        items = []
+        for row in rows:
+            if lessons.safe_body(row["body"]):
+                items.append(dict(row,scope="personal",author="Owner",group_id="",shared=False))
+                if len(items)>60:
+                    break
+        return {"items":items[:60],"approved_ids":list(selected),"more":len(items)>60}
     options["only_scope"] = "" if scope=="all" else scope
     vector = index.query(text) if index and text else None
     items = knowledge.search(db,text,limit=60,vector=vector,**options)
     for note in items:
-        row = db.execute("""SELECT m.name FROM org_authors a JOIN org_members m ON a.author=m.id
+        row = db.execute("""SELECT CASE WHEN a.author='owner' THEN 'Owner' ELSE m.name END
+                            FROM org_authors a LEFT JOIN org_members m ON a.author=m.id
                             WHERE a.note_id=?""",(note["id"],)).fetchone()
         note.update(scope="personal" if note["member_id"] else "team" if note["group_id"] else
                     "shared" if note["shared"] else "sector",shared=bool(note["shared"]),
-                    author=row[0] if row else "Owner")
+                    author=row[0] if row and row[0] else "Unknown")
     return {"items":items,"search":org_semantic.status(db,index,vector,options=options)}
 
 
@@ -105,12 +125,61 @@ def _stats(db, now):
     return counts
 
 
+def _rejection_notice(db,ctl,now):
+    if ctl["enabled"] and ctl["next_at"] <= now:
+        return ""  # Expired holds remain in Activity, not in the running status.
+    actor = db.execute("""SELECT m.name FROM org_counted_failures f
+        JOIN org_turns t ON t.id=f.turn_id JOIN org_members m ON m.id=t.member_id
+        WHERE f.event_id=(SELECT max(event_id) FROM org_counted_failures)
+          AND t.result=? AND t.finished_at<=? AND t.epoch=?""",
+        (ctl["issue"],now,ctl["epoch"])).fetchone()
+    detail = ctl["issue"]
+    if detail == "Turn rejected. No decisions were applied.":
+        detail = "Turn rejected. Studio did not record the rejected field."
+    return f"{actor['name']} · {detail}" if actor else detail
+
+
+def _stop_notice(db, ctl):
+    # Only counted interruptions participate. Event IDs follow commit
+    # order even when a later receipt has the same timestamp as Stop.
+    failed = db.execute("""SELECT t.id,m.name,t.result FROM org_counted_failures f
+        JOIN org_turns t ON t.id=f.turn_id JOIN org_members m ON m.id=t.member_id
+        WHERE t.epoch=? ORDER BY f.event_id DESC LIMIT 3""", (ctl["epoch"],)).fetchall()
+    history = []
+    for row in reversed(failed):
+        result = row["result"].removesuffix(" Token usage was not reported.")
+        if result.startswith("Turn rejected."):
+            reason = "result rejected"
+        elif result.startswith("Codex") or result in org_runtime._PROVIDER_CAUSES.values():
+            reason = "provider error"
+        else:
+            reason = "failed"
+        history.append(f"#{row['id']} {row['name']} ({reason})")
+    parts = [ctl["issue"]]
+    if len(history) < 3:
+        parts.append("Studio did not record every turn ID for this stop.")
+    if history:
+        parts.append(", ".join(history) + ".")
+    parts.append("Queued work is saved.")
+    return " ".join(parts).strip()
+
+
 def state(db,now,provider):
     ctl = dict(settings(db))
     for key in ("enabled","staffing","testnet"):
         ctl[key] = bool(ctl[key])
-    working = db.execute("""SELECT member_id,started_at,status FROM org_turns
-                           WHERE status IN ('preparing','working') AND deadline>?""",(now,)).fetchone()
+    if ctl["issue"].startswith("Turn rejected."):
+        ctl["issue"] = _rejection_notice(db,ctl,now)
+    if not ctl["enabled"] and ctl["failures"] >= 3:
+        ctl["issue"] = _stop_notice(db,ctl)
+    active_turns = [dict(row) for row in db.execute("""SELECT member_id,started_at,status,
+                     CASE WHEN result IN (?,?) OR EXISTS(
+                       SELECT 1 FROM org_questions q WHERE q.turn_id=t.id
+                     ) OR EXISTS(
+                       SELECT 1 FROM org_reasoning r WHERE r.turn_id=t.id AND r.reason='Live spoken reply'
+                     ) THEN 'voice' ELSE 'work' END AS lane
+                    FROM org_turns t WHERE status IN ('preparing','working') AND deadline>? ORDER BY id""",
+                    (org_runtime.VOICE_SLOT,org_runtime.MEET_REHEARSAL,now))]
     waiting = db.execute("""SELECT count(*) FROM org_turns WHERE status='interrupted' AND finished_at IS NULL
                        AND sent_at IS NOT NULL AND deadline>?""",(now,)).fetchone()[0]
     wake = db.execute("""SELECT min(CASE WHEN m.rank!='staff' AND b.review_at>0
@@ -118,12 +187,14 @@ def state(db,now,provider):
                    JOIN org_members m ON m.id=b.id WHERE m.active""").fetchone()[0]
     coordinator = _events(db,"e.member_id='coordinator' AND e.kind IN ('progress','waiting','blocked','owner')",count=1)
     return {"now":now, "config":ctl,"members":_members(db,now),"metrics":_stats(db,now),
+            "chat_unread":org_chat.unseen(db),
             "usage":org_runtime.allowance(db,now),"provider":provider,"model":org_growth.MODEL,
-            "active":dict(working) if working else None,"finishing":waiting,
+            "active":active_turns[0] if active_turns else None,"active_turns":active_turns,"finishing":waiting,
             "next_at":max(ctl["next_at"],wake or now) if ctl["enabled"] else None,
             "coordinator":coordinator[0] if coordinator else None,"readers":org_readers.summary(db),
             "decisions":_events(db,"e.attention=1 AND e.resolved_at IS NULL"),
-            "activity":_events(db,"1",count=20),"charter":brain.CHARTER,"purpose":brain.PURPOSE}
+            "activity":_events(db,"1",count=20),"charter":brain.CHARTER,"purpose":brain.PURPOSE,
+            "markets":org_direction.overview(db),"funding":org_direction.FUNDING}
 
 
 def read(swarm, page="", query=None, *, now=None):
@@ -137,17 +208,31 @@ def read(swarm, page="", query=None, *, now=None):
         with database(swarm.db_path) as db:
             line = org_room.selected(db, _cursor(query, "item"), now)
         # Synthesis may take seconds. Don't hold a read transaction open.
-        audio = org_voice.speak(line["member_id"],line["answer"])
+        params = {"language":line["language"]} if line.get("language") else {}
+        audio = org_voice.speak(line["member_id"],line["answer"],**params)
         with database(swarm.db_path) as db:
             org_room.selected(db,line["id"],int(time.time()))
         return audio
     with database(swarm.db_path) as db:
         if not page:
             return state(db,now,swarm.model_provider)
+        if page == "chats":
+            return org_chat.index(db,now)
+        if page == "chat":
+            return org_chat.history(db,now,query.get("thread",""),_cursor(query,"before"))
         if page == "studio":
-            from . import org_coordination
-            return org_coordination.board(db,now,before=_cursor(query,"before"),
+            from . import org_coordination, org_cases
+            board = org_coordination.board(db,now,before=_cursor(query,"before"),
                 history=query.get("history")=="1",reviews=query.get("reviews")=="1",project_id=_cursor(query,"project_id"))
+            if org_coordination.integrated(db):
+                board["cases"] = org_cases.board(db,now)
+                from . import org_improve
+                improvement = org_improve.snapshot(db,now)
+                if improvement:
+                    board["cases"]["improvement"] = improvement
+                if swarm.model_provider!="codex":
+                    board["cases"]["coding_enabled"] = False
+            return board
         if page == "handoff":
             from . import org_coordination
             return org_coordination.handoff(db,now,_cursor(query,"project_id"),_cursor(query,"revision"))
@@ -175,7 +260,7 @@ def read(swarm, page="", query=None, *, now=None):
             return org_projects.board(db,_id(query.get("manager_id")), before=_cursor(query,"before"),
                                       project_id=_cursor(query,"project_id"),status=query.get("status",""))
         if page == "work":
-            return org_work.gallery(db,sector=query.get("sector","engineering"),
+            return org_work.gallery(db,sector=query.get("sector","engineering"),kind=query.get("kind",""),
                                     history=_cursor(query,"history"),before=_cursor(query,"before"))
         if page == "events":
             where, params = ["1"], []
@@ -213,12 +298,13 @@ def _configure(db, ctl, action, data, provider, now):
         raise ValueError("Choose the Studio Codex provider first. Organization work cannot use a paid API key.")
     goal = clean(data.get("goal",ctl["goal"]),1200,"direction")
     limit = integer(data.get("budget",ctl["budget"]),0,10000,"optional limit")
+    reserve = integer(data.get("reserve",ctl["reserve"] if limit else 0),0,limit,"reserved calls")
     staffing = _bool(data.get("staffing",bool(ctl["staffing"])))
     testnet = _bool(data.get("testnet",bool(ctl["testnet"])))
     start = action=="start"
-    db.execute("""UPDATE org_control SET epoch=epoch+1,version=version+1,enabled=?,goal=?,budget=?,
+    db.execute("""UPDATE org_control SET epoch=epoch+1,version=version+1,enabled=?,goal=?,budget=?,reserve=?,
                staffing=?,testnet=?,next_at=0,started_at=CASE WHEN ? THEN ? ELSE started_at END,
-               failures=0,issue=''""",(start,goal,limit,staffing,testnet,start,now))
+               failures=0,issue=''""",(start,goal,limit,reserve,staffing,testnet,start,now))
     if start:
         db.execute("UPDATE org_minds SET next_at=0 WHERE id='coordinator'")
     event(db,now,"owner","control","Organization started" if start else "Direction saved",goal,
@@ -227,9 +313,46 @@ def _configure(db, ctl, action, data, provider, now):
 
 
 def _modify(db, ctl, data, provider, now):
+    from . import org_huddle
     action = data.get("action")
+    if action in ("open_huddle","close_huddle","post_huddle"):
+        return org_huddle.change(db,now,data)
+    if action=="voice_invite":
+        room = integer(data.get("huddle_id"),0,2**63-1,"room")
+        private = None if room else member(db,_id(data.get("member_id")))["id"]
+        return org_huddle.voice_invite(db,now,room,private,clean(data.get("body"),800,"voice command"))
+    if action=="chat_seen":
+        return org_chat.seen(db,data)
+    if action in ("create_group","add_group","remove_group"):
+        return org_chat.change(db,now,data)
+    if action=="group_message":
+        return org_chat.post(db,now,data)
+    from . import org_coding
+    if action=="close_improvement":
+        from . import org_improve
+        return org_improve.close(db,now,data)
+    if action=="improve_studio":
+        from . import org_improve
+        if data.get("enabled") and provider!="codex":
+            raise Conflict("Select Codex before enabling Studio improvements.")
+        return org_improve.configure(db,ctl,data,now)
     if action in ("start","stop","configure"):
-        return _configure(db,ctl,action,data,provider,now)
+        result = _configure(db,ctl,action,data,provider,now)
+        org_coding.expire(db,now)
+        return result
+    if action in ("code_issue","cancel_coding","retry_pr","review_code","brief_code"):
+        return org_coding.act(db,ctl,data,provider,now)
+    if action in ("case_create","case_update","assign_experiment","review_experiment"):
+        from . import org_coordination, org_cases, org_weekly
+        if not org_coordination.integrated(db):
+            raise ValueError("Open the full Studio to manage cases.")
+        if action=="assign_experiment":
+            return org_weekly.assign(db,now,data)
+        if action=="review_experiment":
+            return org_weekly.review(db,now,data)
+        result = org_cases.act(db,now,data)
+        org_coding.expire(db,now)
+        return result
     if action in ("brief","review_brief"):
         from . import org_coordination
         if action=="brief":
@@ -250,7 +373,7 @@ def _modify(db, ctl, data, provider, now):
             raise Conflict("That member has left. Dismiss this item or send a new message to their manager.")
         event(db,now,"owner","decision","Reviewed · "+row["title"],response,peer=row["member_id"],
               notify=bool(response),reply_to=ident)
-        if response and not ctl["failures"]:
+        if response and not org_runtime.provider_hold(ctl,now):
             db.execute("UPDATE org_control SET next_at=0")
         return {"event_id":ident}
     if action=="withdraw":
@@ -265,9 +388,19 @@ def _modify(db, ctl, data, provider, now):
     else:
         target = member(db,_id(data.get("member_id")))
     key = target["id"]
+    if action in ("invite_huddle","remove_huddle"):
+        return org_huddle.change(db,now,data,key)
     if action=="ask":
+        if "huddle_id" in data or "floor_id" in data:
+            return org_huddle.ask(db,data,target,provider,now)
         return org_room.ask(db,target,data.get("body"),provider,now,data["request_id"])
     if action=="remember":
+        from . import org_meet_memory
+        if str(data.get("source") or "").strip() == org_meet_memory.SOURCE:
+            if key!="coordinator" or data["scope"]!="personal" or data["kind"]!="lesson":
+                raise ValueError("Approve a personal lesson for the coordinator.")
+            if not org_meet_memory.safe_body(data["body"]):
+                raise ValueError("Use a short takeaway without contacts, links, codes or transcript data.")
         note = remember(db,now,"owner",data["scope"],target,data["kind"],data["title"],data["body"],
                         data.get("source") or "Owner")
         if db.execute("SELECT withdrawn_at IS NOT NULL OR superseded_by IS NOT NULL FROM org_notes WHERE id=?",
@@ -281,7 +414,7 @@ def _modify(db, ctl, data, provider, now):
             raise ValueError("Give the coordinator feedback directly.")
         title = "Owner direction" if action=="message" else "Review "+target["name"]
         ident = event(db,now,"owner",action,title,body,peer=recipient,notify=True)
-        if not ctl["failures"]:
+        if not org_runtime.provider_hold(ctl,now):
             db.execute("UPDATE org_control SET next_at=0")
         return {"event_id":ident}
     if action=="add":
@@ -310,7 +443,7 @@ def act(swarm, data, *, now=None):
         # Cancellation names one immutable question. Another change to the staff
         # or plan must not prevent the owner stopping that exact pending call.
         if type(data.get("version")) is not int or (
-                ctl["version"] != data["version"] and data.get("action") != "cancel_ask"):
+                ctl["version"] != data["version"] and data.get("action") not in ("cancel_ask","cancel_coding")):
             raise Conflict("The organization changed. Review the latest state before trying again.")
         result = _modify(db,ctl,data,swarm.model_provider,now)
         response = {**result, "ok":True,"version":settings(db)["version"]}

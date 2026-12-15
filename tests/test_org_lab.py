@@ -29,6 +29,12 @@ class LabTestCase(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform in ("darwin", "linux"), "requires a supported child runtime")
 class TestAnalysis(LabTestCase):
+    def test_zero_denominator_reports_the_reason_without_echoing_the_data(self):
+        reply = org_lab.run("return data['amount'] / data['count']", {"amount":7654321,"count":0})
+        self.assertFalse(reply["ok"])
+        self.assertIn("Division by zero",reply["output"])
+        self.assertNotIn("7654321",reply["output"])
+
     def test_prompt_example_is_runnable_and_parsed_only_in_child(self):
         source = org_lab.LANGUAGE.split("Example:\n")[-1]
         data = {"items": [{"name": "Core", "height": 40}, {"name": "測試", "height": 42}]}

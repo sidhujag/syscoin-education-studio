@@ -43,11 +43,20 @@
     <section id="loading" class="notice" role="status">Looking for reviewed research…</section>
     <noscript>This desk needs JavaScript to load your research and drafts.</noscript>
     <div id="desk" hidden>
+      <details id="calendar" class="edition-note" hidden>
+        <summary id="calendar-count">Review reminders</summary>
+        <p class="muted">Local times. Reminders never send or publish anything.</p>
+        <div id="reminders"></div>
+      </details>
       <div class="pickers" id="pickers">
         <label for="run">Research run<select id="run"></select></label>
         <label for="campaign" id="campaign-label">Draft set<select id="campaign"></select></label>
         <button id="new" type="button" class="secondary">+ New set</button>
       </div>
+      <details id="public-edition" class="edition-note" hidden>
+        <summary id="edition-name"></summary>
+        <div id="edition-content"></div>
+      </details>
       <div id="paused-edit" class="actions" hidden>
         <p role="status">This draft is unavailable. Your unsaved edits are kept in this tab.</p>
         <button id="discard-paused" class="secondary" type="button">Discard edits</button>
@@ -69,6 +78,7 @@
       </section>
       <form id="compose" hidden>
         <div class="destinations">
+          <label id="edition-label" for="edition" hidden>Draft from<select id="edition"></select></label>
           <div class="author-heading">
             <label for="contributor">Author</label>
             <a id="contributor-link" href="/profiles/?contributor=new">Add contributor</a>

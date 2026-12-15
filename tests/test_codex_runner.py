@@ -49,8 +49,8 @@ class CodexTests(unittest.TestCase):
         self.addCleanup(runner._cached.clear)
         self.addCleanup(setattr, runner, "_cooldown_until", 0)
 
-    def request(self, **kwargs):
-        return runner.request("researcher", kwargs.pop("model", "codex-default"), {"evidence": "private-field"},
+    def request(self, name="researcher", **kwargs):
+        return runner.request(name, kwargs.pop("model", "codex-default"), {"evidence": "private-field"},
                               SCHEMA, "Explain the materials.", output_tokens=1600, timeout=20, **kwargs)
 
     def test_stills_exist_only_inside_this_temporary_job(self):
@@ -253,6 +253,159 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.auth.call_count, 2)
         self.assertEqual(self.quota.call_count, 2)
 
+    def test_fresh_meet_and_private_voice_can_pass_a_stalled_worker_probe(self):
+        entered, release = threading.Event(), threading.Event()
+        sent = []
+
+        def auth(*_):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(5))
+            return True
+
+        self.auth.side_effect = auth
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            worker = pool.submit(self.request, "organization_turn", before_send=lambda: sent.append("worker"))
+            try:
+                self.assertTrue(entered.wait(1))
+                for name in ("standup_conversation", "organization_reply"):
+                    voice = pool.submit(self.request, name, before_send=lambda n=name: sent.append(n))
+                    self.assertEqual(voice.result(timeout=2)[1], (17, 8))
+                self.assertEqual(sent, ["standup_conversation", "organization_reply"])
+                self.assertNotIn("windows", runner._cached)
+            finally:
+                release.set()
+            self.assertEqual(worker.result(timeout=2)[1], (17, 8))
+        self.assertEqual(sent[-1], "worker")
+        self.assertEqual(self.auth.call_count, 3)
+        self.assertEqual(self.quota.call_count, 3)
+        self.assertEqual(runner.status()["windows"], [self.week])
+
+    def test_voice_reserve_during_worker_preflight_blocks_both_before_authorization(self):
+        # A valid dashboard reading does not authorize the voice request.
+        self.assertTrue(runner.available())
+        entered, release = threading.Event(), threading.Event()
+
+        def quota(*_):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(5))
+                return [self.week]
+            return [{**self.week, "used_percent": 95}]
+
+        self.quota.side_effect = quota
+        def reject():
+            self.fail("No authorization expected")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            worker = pool.submit(self.request, "organization_turn", before_send=reject)
+            try:
+                self.assertTrue(entered.wait(1))
+                voice = pool.submit(self.request, "standup_conversation", before_send=reject)
+                with self.assertRaisesRegex(StepError, "reserve") as blocked:
+                    voice.result(timeout=2)
+                self.assertTrue(blocked.exception.unspent)
+            finally:
+                release.set()
+            with self.assertRaisesRegex(StepError, "reserve") as sibling:
+                worker.result(timeout=2)
+            self.assertTrue(sibling.exception.unspent)
+        self.launch.assert_not_called()
+
+    def test_voice_without_login_never_probes_quota_or_authorizes(self):
+        self.auth.return_value = False
+        with self.assertRaisesRegex(StepError, "Sign in") as error:
+            self.request("organization_reply", before_send=lambda: self.fail("No authorization expected"))
+        self.assertTrue(error.exception.unspent)
+        self.quota.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_three_members_and_one_voice_can_run_together(self):
+        entered, release = threading.Barrier(2), threading.Event()
+        authorized = []
+
+        def wait_for_release(*args):
+            entered.wait(3)
+            self.assertTrue(release.wait(5))
+            return {"message": "done"}, (17, 8)
+
+        self.launch.side_effect = wait_for_release
+        names = ["organization_turn"] * 3 + ["standup_conversation"]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = []
+            try:
+                for name in names:
+                    jobs.append(pool.submit(self.request, name, before_send=lambda n=name: authorized.append(n)))
+                    entered.wait(3)
+                state = runner.status()
+                self.assertEqual((state["active"], state["maximum_parallel"]), (4, 4))
+                self.assertFalse(runner.available() or runner.available(voice=True))
+                for name in ("organization_turn", "standup_conversation", "organization_reply", "researcher"):
+                    with self.assertRaisesRegex(StepError, "in progress") as busy:
+                        self.request(name, before_send=lambda: authorized.append("blocked"))
+                    self.assertTrue(busy.exception.unspent)
+            finally:
+                release.set()
+            for job in jobs:
+                self.assertEqual(job.result()[1], (17, 8))
+        self.assertEqual(authorized, names)
+        self.assertEqual((self.launch.call_count, self.auth.call_count, self.quota.call_count), (4, 4, 4))
+        self.assertEqual(runner.status()["active"], 0)
+
+    def test_file_slots_preserve_ordinary_task_and_voice_isolation(self):
+        def allowed():
+            pass
+
+        with runner._slot:
+            self.assertTrue(runner.available(voice=True))
+            for name in ("researcher", "organization_turn", "standup_conversation", "organization_reply"):
+                with self.assertRaisesRegex(StepError, "in progress"):
+                    self.request(name)
+            with self.assertRaisesRegex(StepError, "in progress"):
+                self.request("researcher", before_send=allowed)
+            self.request("organization_reply", before_send=allowed)
+        handles = []
+        try:
+            handles.append(runner._file_slot(runner._voice_slot))
+            for name in ("organization_reply", "standup_conversation"):
+                with self.assertRaisesRegex(StepError, "in progress"):
+                    self.request(name, before_send=allowed)
+            for slot in runner._organization_slots:
+                self.request("organization_turn", before_send=allowed)
+                handles.append(runner._file_slot(slot))
+            with self.assertRaisesRegex(StepError, "in progress"):
+                self.request("organization_turn", before_send=allowed)
+        finally:
+            for handle in handles:
+                os.close(handle)
+        self.assertEqual(self.launch.call_count, 4)
+        self.assertEqual(runner.status()["active"], 0)
+
+    def test_cross_slot_backoff_during_preflight_prevents_authorization(self):
+        def limited(*args):
+            runner._backoff("Codex reported a temporary rate limit.", 60)
+            return True
+
+        self.guard.side_effect = limited
+        for name in ("standup_conversation", "organization_turn", "researcher"):
+            with self.assertRaisesRegex(StepError, "temporary rate limit") as failure:
+                self.request(name, before_send=lambda: self.fail("No authorization expected"))
+            self.assertTrue(failure.exception.unspent)
+        self.quota.assert_called_once()
+        self.launch.assert_not_called()
+
+    def test_concurrent_probe_cannot_replace_a_failed_allowance_check(self):
+        probe = runner._probe
+        self.quota.side_effect = [[{**self.week, "used_percent": 95}], [self.week]]
+
+        def interleaved(*args):
+            first = probe(*args)
+            probe(*args)
+            return first
+
+        with patch.object(runner, "_probe", side_effect=interleaved), self.assertRaisesRegex(StepError, "reserve"):
+            self.request("standup_conversation", before_send=lambda: self.fail("No authorization expected"))
+        self.launch.assert_not_called()
+
     def test_io_error_after_launch_cannot_claim_an_unspent_attempt(self):
         self.launch.side_effect = OSError("private diagnostic")
         with self.assertRaises(StepError) as failure:
@@ -305,11 +458,48 @@ class CliOutputTests(unittest.TestCase):
             self.assertNotIn("private", str(failure.exception))
             self.assertFalse(failure.exception.retryable or failure.exception.unspent)
 
+    def test_failure_metadata_is_diagnostic_only(self):
+        for code, category in (("max_output_tokens_exceeded", "completion budget"),
+                               ("invalid_response_format", "structured draft format"),
+                               ("context_length_exceeded", "context window"),
+                               ("rate_limit_exceeded", "could not finish")):
+            error = {"type": "turn.failed", "turn_id": "private",
+                     "error": {"code": code, "details": {"message": "private"}},
+                     "usage": {"input_tokens": 17, "output_tokens": 8}}
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(StepError, category) as failure:
+                    runner._read_result(json.dumps(error).encode())
+                self.assertEqual(failure.exception.usage, (17, 8))
+                self.assertFalse(failure.exception.retryable or failure.exception.unspent)
+                self.assertNotIn("private", str(failure.exception))
+        item = b'{"type":"item.completed","item":{"type":"error","id":"private","code":"token_budget_exceeded"}}'
+        with self.assertRaisesRegex(StepError, "completion budget"):
+            runner._read_result(item)
+
+    def test_failure_uses_one_valid_terminal_receipt_from_stdout_only(self):
+        receipt = b'{"type":"turn.completed","usage":{"input_tokens":17,"output_tokens":8}}'
+        error = b'{"type":"error","message":"private"}'
+        for row in (receipt, receipt + b"\n" + receipt, receipt.replace(b"17", b"true"),
+                    receipt.replace(b"8", b"-1"), receipt.replace(b"17", b"9223372036854775808"),
+                    receipt.replace(b"turn.completed", b"item.completed")):
+            expected = (17, 8) if row == receipt else None
+            with self.subTest(row=row):
+                with self.assertRaises(StepError) as failure:
+                    runner._read_result(error + b"\n" + row, stderr=receipt)
+                self.assertEqual(failure.exception.usage, expected)
+        for bad in (b"bad", b'{"type":"item.completed","item":"bad"}'):
+            with self.assertRaisesRegex(StepError, "invalid event stream") as failure:
+                runner._read_result(bad + b"\n" + receipt)
+            self.assertEqual(failure.exception.usage, (17, 8))
+
     def test_only_fixed_cli_output_is_returned_and_time_is_bounded(self):
         with tempfile.TemporaryDirectory() as cwd:
             script = 'import os,sys;sys.stdin.buffer.read();os.write(1,' + repr(events({"message": "ok"})) + ')'
             result = runner._run([sys.executable, "-c", script], b"task", cwd, {}, 2, [])
             self.assertEqual(result, ({"message": "ok"}, (17, 8)))
+            with self.assertRaises(StepError) as failure:
+                runner._run([sys.executable, "-c", script + ";sys.exit(1)"], b"task", cwd, {}, 2, [])
+            self.assertEqual(failure.exception.usage, (17, 8))
             with patch.object(runner, "MAX_RESPONSE_BYTES", 10), self.assertRaisesRegex(StepError, "size limit"):
                 runner._run([sys.executable, "-c", script], b"task", cwd, {}, 2, [])
             with patch.object(runner, "_backoff") as backoff, self.assertRaisesRegex(StepError, "timed out"):

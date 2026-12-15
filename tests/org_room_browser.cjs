@@ -127,7 +127,7 @@ async function fixture(t,{width=1180,viewport=1240,enabled=true,selected="coordi
         }
         if (route!=="/organization/room") throw Error("Unexpected local route");
         const result=structuredClone({items:f.items,enabled:f.enabled,can_ask:f.canAsk,reason:f.reason,can_listen:f.canListen,
-          next_at:Date.UTC(2026,11,16,19)/1000});
+          meet:f.meet,next_at:Date.UTC(2026,11,16,19)/1000});
         if (f.delayRead) {f.delayRead=false;await new Promise(resolve=>f.releaseRead=resolve);}
         if (f.failRead) throw Error("Unavailable");
         return result;
@@ -191,7 +191,7 @@ const btn=(root,name)=>root.getByRole("button",{name,exact:true});
 
 async function openSpeaker(page) {
   const [popup]=await Promise.all([page.context().waitForEvent("page"),
-    page.getByRole("link",{name:"Open speaker view",exact:true}).click()]);
+    page.getByRole("link",{name:"Present an answer",exact:true}).click()]);
   popup.setDefaultTimeout(3500);
   await popup.waitForLoadState();
   assert.ok(await popup.evaluate(()=>opener===null));
@@ -248,6 +248,88 @@ for (const [width,viewport] of [[1180,1240],[300,320],[366,390],[710,1040]]) {
     await app.fits();
   });
 }
+
+test("Only confirmed admission shows Aster in Meet, and a failed refresh clears it",async t=>{
+  const app=await fixture(t);
+  const status=app.page.locator(".or-intro .or-fine");
+  assert.equal(await status.textContent(),"");
+  for (const [participant,label] of [
+    ["preparing","Aster is preparing to join Meet."],
+    ["connecting","Aster is connecting to Meet."],
+    ["joining","Aster is joining Meet."],
+    ["waiting for admission","Aster is waiting to be admitted to Meet."],
+    ["joined","Aster is in Meet."],
+    ["ended","Aster left Meet."],
+    ["no current confirmation",""],
+    ["unknown",""]
+  ]) {
+    await app.set({meet:{participant}});
+    await app.update();
+    assert.equal(await status.textContent(),label,participant);
+  }
+  await app.set({meet:{participant:"joined"}});
+  await app.update();
+  assert.equal(await status.textContent(),"Aster is in Meet.");
+  await app.set({failRead:true});
+  await app.update();
+  assert.equal(await status.textContent(),"");
+});
+
+test("Standalone setup evidence and missing voice input do not imply attendance",async t=>{
+  const app=await fixture(t);
+  const meet={participant:"no current confirmation",local_check:"voice and local participant API verified",
+    recent_invitation_seen:true};
+  await app.set({canListen:false,meet});
+  await app.update();
+  const status=app.page.locator(".or-intro .or-fine");
+  assert.match(await status.textContent(),/Local Meet check passed.*Calendar invite received.*unconfirmed/);
+  assert.match(await app.page.locator("#room").innerText(),/Voice input is unavailable.*Type your question/);
+  await app.set({meet:{...meet,participant:"joined"}});
+  await app.update();
+  assert.equal(await status.textContent(),"Aster is in Meet.");
+  assert.deepEqual(await app.state("writes"),[]);
+});
+
+test("Overlapping polls show the newest completed room read before the next one finishes",async t=>{
+  const app=await fixture(t);
+  const status=app.page.locator(".or-intro .or-fine");
+  await app.page.evaluate(async()=>{
+    const f=window.fixture;
+    f.meet={participant:"joined"};
+    f.delayRead=true;
+    const first=f.update(), releaseFirst=f.releaseRead;
+    f.meet={participant:"ended"};
+    f.delayRead=true;
+    f.second=f.update();
+    releaseFirst();
+    await first;
+  });
+  assert.equal(await status.textContent(),"Aster is in Meet.");
+  await app.page.evaluate(async()=>{window.fixture.releaseRead();await window.fixture.second;});
+  assert.equal(await status.textContent(),"Aster left Meet.");
+});
+
+test("Meet presence expires after 30 seconds even when a delayed read eventually returns",async t=>{
+  const app=await fixture(t);
+  const {page}=app;
+  const status=page.locator(".or-intro .or-fine");
+  await page.clock.install();
+  await app.set({meet:{participant:"joined"}});
+  await app.update();
+  await page.clock.fastForward(20000);
+  await app.update();
+  await page.clock.fastForward(15000);
+  assert.equal(await status.textContent(),"Aster is in Meet.");
+  await page.evaluate(()=>{
+    const f=window.fixture;
+    f.delayRead=true;
+    f.inFlight=f.update();
+  });
+  await page.clock.fastForward(31000);
+  assert.equal(await status.textContent(),"");
+  await page.evaluate(async()=>{window.fixture.releaseRead();await window.fixture.inFlight;});
+  assert.equal(await status.textContent(),"");
+});
 
 test("One pending question across the team, retaining edits through automatic refresh",async t=>{
   const app=await fixture(t,{selected:"writer"});
@@ -473,7 +555,7 @@ test("Audio stops on visibility change, leaving the room, and lock without resum
 test("Only the chosen answer ID goes to the speaker tab. Opening, refreshing and late acknowledgments reveal nothing.",async t=>{
   const app=await fixture(t,{width:300,viewport:320});
   const {page,row}=app;
-  const link=page.getByRole("link",{name:"Open speaker view",exact:true});
+  const link=page.getByRole("link",{name:"Present an answer",exact:true});
   assert.equal(await link.getAttribute("href"),"/organization/stage/");
   assert.equal(await link.getAttribute("target"),"_blank");
   assert.equal(await page.locator("a").count(),1);

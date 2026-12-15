@@ -294,6 +294,29 @@ class ChangeReviewTests(unittest.TestCase):
             self.assertEqual(investigation.question(text), text)
         self.open.assert_not_called()
 
+    def test_bridge_aliases_pin_distinct_evidence_even_for_the_same_pr_and_head(self):
+        entries = {}
+        for name in ("zkSYS Bridge", "Syscoin Bridge"):
+            slug = name.lower().replace(" ", "-")
+            repo = f"syscoin/{slug}"
+            reference = (repo, "16")
+            self.serve([file(repo=repo)], repo=repo, number=16)
+            for question in (f"{name} PR #16", f"PR #16 in {slug}", f"{repo}#16",
+                             f"https://github.com/{repo}/pull/16"):
+                self.assertEqual(review.resolve(question), (f"{repo}#16", reference))
+                sources, _ = review.enrich(self.db, question)
+                self.assertEqual(len(sources), 1)
+                self.assertTrue(review.matches(sources[0], question, reference))
+                self.assertEqual(entries.setdefault(repo, sources[0]), sources[0])
+        self.assertEqual(len({item["id"] for item in entries.values()}), 2)
+        self.assertEqual(self.open.call_count, 6)
+        for question in ("Bridge PR #16", "unknown/zksys-bridge#16",
+                         "zkSYS Bridge and Syscoin Bridge PR #16",
+                         "syscoin/zksys-bridge#16 in Syscoin Bridge",
+                         "PR #16 in Syscoin Bridge and zkSYS Bridge"):
+            with self.assertRaises(ValueError):
+                review.resolve(question)
+
     def test_unscoped_unsupported_or_mixed_references_never_queue(self):
         from studio import manager
         from studio.__main__ import Studio

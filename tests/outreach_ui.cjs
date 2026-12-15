@@ -488,6 +488,128 @@ function authorFixture() {
   return { config, current, second, feed, named };
 }
 
+function editionFixture() {
+  const { config, second: author, feed } = authorFixture();
+  const packet = key => ({
+    id: key.repeat(32), run_id: other, approved_at: 1694000000, publish_after: 1694100000,
+    work: { title: "Mining questions " + key, body: "Prepared text " + key, kind: "storyboard", version: 2,
+      sources: [{ title: "Public guide", url: "https://syscoin.org/guide" }],
+      story: { frames: [{ scene: "Header " + key, caption: "Each chain checks a different target." }] } },
+  });
+  const first = packet("6"), second = packet("7");
+  const previous = { ...campaign("8".repeat(32), other), edition_id: first.id, edition: first };
+  config.campaigns.unshift(previous);
+  config.editions = [first, second];
+  config.upcoming = config.editions.map(e => ({ id: e.id, run_id: e.run_id, title: e.work.title,
+    work_version: e.work.version, publish_after: e.publish_after }));
+  return { config, author, feed, first, second, previous };
+}
+
+for (const width of [320, 1280]) test("editions of one source reopen only matching work and keep approval separate at " + width, async t => {
+  const { config, first, second, previous, feed, author } = editionFixture();
+  const search = "?run=" + other + "&set=new&edition=" + second.id;
+  const { page, reads } = await desk(t, search, width, config);
+  const posts = [], created = { ...campaign("9".repeat(32), other, "review"), edition_id: second.id, edition: second };
+  if (width === 1280) Object.assign(created, { contributor_id: author.id, contributor_version: author.version });
+  await page.route(origin + "/api/outreach", route => {
+    posts.push(route.request().postDataJSON());
+    config.campaigns.unshift(created);
+    return route.fulfill({ json: { id: created.id } });
+  });
+  assert.deepEqual(reads, [{ run: other }]);
+  assert.equal(await page.inputValue("#edition"), second.id);
+  assert.equal(await page.getAttribute("footer .dashboard", "href"), "/?run=" + other);
+  assert.match(await page.innerText("#calendar-count"), /2 due/);
+  await page.click("#calendar-count");
+  assert.equal(await page.locator("#reminders a").last().getAttribute("href"), "/outreach/" + search);
+  await page.click("#edition-name");
+  const preview = await page.innerText("#edition-content");
+  for (const value of [second.id, other, "Header 7", "Each chain checks", second.work.body, "https://syscoin.org/guide"])
+    assert.ok(preview.includes(value));
+  assert.ok(!preview.includes(first.work.body));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.check('#channels input[value="x"]');
+  assert.equal(await page.innerText("#create"), "Prepare draft");
+  assert.match(await page.innerText("#cost"), /2 planned model calls/);
+  await page.press('#channels input[value="x"]', "Enter");
+  await page.evaluate(() => document.getElementById("compose").requestSubmit());
+  assert.deepEqual(posts, []);
+  await page.selectOption("#edition", first.id);
+  assert.equal(await page.getAttribute("#create", "data-reopen"), previous.id);
+  await page.selectOption("#edition", "");
+  assert.equal(await page.getAttribute("#create", "data-reopen"), feed.id);
+  await page.selectOption("#edition", second.id);
+  if (width === 1280) await page.selectOption("#contributor", author.id);
+  assert.deepEqual(posts, []);
+  await page.click("#create");
+  await page.getByRole("button", { name: "Approve draft" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Copy text" }).count(), 0);
+  assert.deepEqual(posts, [{ run_id: other, channels: ["x"], edition_id: second.id,
+    ...(width === 1280 ? { contributor_id: author.id, contributor_version: author.version } : {}) }]);
+  assert.equal(new URL(page.url()).searchParams.get("edition"), second.id);
+  assert.ok(reads.length >= 3);
+  await page.reload();
+  await page.locator("#workspace").waitFor();
+  await page.click("#new");
+  await page.check('#channels input[value="x"]');
+  assert.equal(await page.innerText("#create"), "Open draft set");
+  await page.click("#create");
+  await page.locator("#workspace").waitFor();
+  assert.equal(await page.inputValue("#campaign"), created.id);
+  await page.selectOption("#campaign", previous.id);
+  await page.getByRole("button", { name: "Copy text" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("edition"), first.id);
+  assert.equal(posts.length, 1);
+});
+
+test("edition links never substitute another source, matching author, channel or feed", async t => {
+  const { config, first, second, previous } = editionFixture();
+  const { page } = await desk(t, "?run=" + other + "&set=new&edition=" + second.id + "&channel=x", 320, config);
+  config.editions.pop();
+  config.upcoming.pop();
+  await page.click("#create");
+  await page.locator("#missing").waitFor();
+  for (const query of ["?run=" + other + "&set=" + previous.id + "&edition=" + second.id,
+    "?run=" + other + "&edition=" + first.id + "&edition=" + first.id,
+    "?run=" + other + "&edition=", "?run=" + run + "&edition=" + first.id, "?edition=" + first.id]) {
+    await page.goto(origin + "/outreach/" + query);
+    await page.locator("#missing").waitFor();
+    assert.match(await page.innerText("#missing"), /Edition unavailable/);
+    assert.ok(await page.isHidden("#workspace"));
+    assert.ok(await page.isHidden("#compose"));
+    assert.ok(await page.isDisabled("#create"));
+    assert.equal(await page.textContent("#edition-content"), "");
+  }
+});
+
+test("edition withdrawals stop export and detach drafts until their original edition returns", async t => {
+  const { config, first, second, previous } = editionFixture();
+  const { page } = await desk(t, "?set=" + previous.id, 390, config);
+  assert.equal(new URL(page.url()).searchParams.get("edition"), first.id);
+  const blocked = { ...previous, status: "blocked", edition: null, pieces: [], channels: [] };
+  config.campaigns[0] = blocked;
+  config.editions.shift();
+  config.upcoming.shift();
+  await page.getByRole("button", { name: "Copy text" }).click();
+  await page.locator("#hold").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), undefined);
+  assert.equal(await page.textContent("#edition-content"), "");
+  assert.ok(!(await page.textContent("body")).includes(first.work.body));
+  config.campaigns[0] = previous;
+  config.editions.unshift(first);
+  await refreshDesk(page);
+  await page.getByRole("button", { name: "Edit draft" }).click();
+  await page.fill("textarea[name=body]", "Keep this edit for the first edition.");
+  config.campaigns[0] = { ...previous, edition_id: second.id, edition: second };
+  await refreshDesk(page);
+  await page.locator("#paused-edit").waitFor();
+  assert.equal(await page.locator("textarea[name=body]").count(), 0);
+  config.campaigns[0] = previous;
+  await refreshDesk(page);
+  assert.equal(await page.inputValue("textarea[name=body]"), "Keep this edit for the first edition.");
+  assert.ok(await page.isEnabled("#save"));
+});
+
 test("the same run and channels reopen only the chosen author's set with its saved byline", async t => {
   const { config, current, feed, named } = authorFixture();
   const { page } = await desk(t, "?run=" + other + "&set=new&channel=x", 320, config);

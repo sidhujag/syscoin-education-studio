@@ -6,11 +6,16 @@
   let runId = params.get("run"), setId = params.get("set"), channel = params.get("channel") || null;
   let chosen = [...new Set(params.getAll("channel").filter(Boolean))], pressedOrder;
   const validId = id => typeof id === "string" && /^[0-9a-f]{32}$/.test(id);
+  // An explicit edition must resolve on this run. Never turn a stale handoff into a feed order.
+  const editions = params.getAll("edition");
+  let editionId = !editions.length ? null :
+    editions.length === 1 && validId(editions[0]) && params.getAll("run").length === 1 && validId(runId) &&
+      params.getAll("set").length <= 1 ? editions[0] : "invalid";
   const requested = params.getAll("contributor");
   // Only an omitted contributor selects the default feed. A malformed link must not place a feed order.
   let authorId = !requested.length ? "" : requested.length === 1 && validId(requested[0]) ? requested[0] : "invalid";
   let acceptedAuthor;
-  if (authorId && !setId) setId = "new";
+  if ((authorId || editionId) && !setId) setId = "new";
   let data, online = false, saving = false, editing = null, disposeArt;
   let timer, pending, messageTimer;
   const active = ["queued", "drafting", "checking"];
@@ -78,6 +83,16 @@
   const hasSetId = () => Boolean(setId && setId !== "new");
   const sets = () => data.campaigns.filter(item => item.run_id === runId);
   const campaign = () => sets().find(item => item.id === setId);
+  const editionForRun = item => item && item.run_id === runId && validId(item.id) && item.work?.title && item.work.body &&
+    Number.isSafeInteger(item.approved_at) && item.approved_at > 0 &&
+    Number.isSafeInteger(item.work.version) && item.work.version > 0;
+  const availableEditions = () => (data.editions || []).filter(editionForRun);
+  const edition = () => {
+    if (!editionId) return null;
+    const item = hasSetId() ? campaign()?.edition : availableEditions().find(row => row.id === editionId);
+    return editionForRun(item) && item.id === editionId ? item : null;
+  };
+  const sameEdition = item => (item.edition_id || "") === (editionId || "");
   const priority = items => items.find(item => item.status === "review") ||
     items.find(item => active.includes(item.status)) || items.find(item => item.status === "failed");
   function suggestedSet(items) {
@@ -94,11 +109,13 @@
   const authorReady = () => !authorId || Boolean(acceptedAuthor && acceptedAuthor === authorKey(contributor()));
   const authorName = item => item?.name ? [item.name, item.series].filter(Boolean).join(" · ") : "No saved byline";
   const savedName = (set, id) => authorName(set.bylines?.[id]);
-  const savedKey = (set, id) => JSON.stringify([set.contributor_id || "", set.contributor_version, set.bylines?.[id]]);
+  const savedKey = (set, id) => JSON.stringify([set.contributor_id || "", set.contributor_version, set.bylines?.[id],
+    set.edition_id, set.edition]);
   function setLabel(set) {
     if (set.status === "blocked") return "";
     const names = [...new Set(set.channels.map(id => savedName(set, id)))];
-    return (set.contributor_id ? "Contributor" : "Feed") + " · " + (names.join(" / ") || "No saved byline");
+    const source = set.edition_id ? "Edition " + set.edition_id.slice(0, 8) + " · " : "";
+    return source + (set.contributor_id ? "Contributor" : "Feed") + " · " + (names.join(" / ") || "No saved byline");
   }
   function savedByline(set, id) {
     const line = node("p", set.contributor_id ? "Contributor · " : "Channel voice · ", "byline");
@@ -208,7 +225,7 @@
       return;
     }
     // An existing set belongs to its original author, even if that profile has changed.
-    const existing = count && sets().find(set => !["blocked", "cancelled"].includes(set.status) &&
+    const existing = count && sets().find(set => sameEdition(set) && !["blocked", "cancelled"].includes(set.status) &&
       (set.contributor_id || "") === authorId && set.channels.length === count &&
       set.channels.every(id => channels.includes(id)));
     $("create").dataset.reopen = existing?.id || "";
@@ -241,6 +258,15 @@
   }
   function compose() {
     $("brief-title").textContent = run().topic;
+    const choices = availableEditions();
+    $("edition-label").hidden = !choices.length;
+    update("edition", [choices, editionId], host => {
+      host.add(new Option("Checked research only", ""));
+      for (const item of choices) {
+        host.add(new Option("v" + item.work.version + " · " + item.id.slice(0, 8) + " · " + item.work.title, item.id));
+      }
+      host.value = editionId || "";
+    });
     const author = renderAuthors(), ready = authorReady();
     const focused = $("channels").contains(document.activeElement) && document.activeElement;
     update("channels", [runId, data.channels, authorId, authorKey(author), ready], host => {
@@ -260,6 +286,42 @@
       }
     });
     updateBrief();
+  }
+  const localTime = seconds => new Date(seconds * 1000).toLocaleString(undefined, {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+  function reminders() {
+    const rows = (data.upcoming || []).filter(r => validId(r.id) && validId(r.run_id) && r.publish_after > 0);
+    const now = Date.now() / 1000;
+    const count = rows.filter(r => r.publish_after <= now).length;
+    $("calendar").hidden = !rows.length;
+    $("calendar-count").textContent = "Review reminders · " + rows.length + (count ? " · " + count + " due" : "");
+    update("reminders", [rows, count], host => {
+      for (const row of rows) {
+        const a = node("a");
+        a.href = "/outreach/?run=" + row.run_id + "&set=new&edition=" + row.id;
+        const due = row.publish_after <= now;
+        a.append(node("span", (due ? "Due · " : "") + localTime(row.publish_after), due ? "warning" : "muted"),
+          row.title + " · v" + row.work_version + " · " + row.id.slice(0, 8));
+        host.append(a);
+      }
+    });
+  }
+  function showEdition(item) {
+    $("public-edition").hidden = !item;
+    $("edition-name").textContent = item ? "Approved edition · v" + item.work.version + " · " + item.work.title : "";
+    update("edition-content", item, host => {
+      if (!item) return;
+      const {work} = item;
+      host.append(node("p", "Approved " + localTime(item.approved_at) +
+        (item.publish_after ? " · Review reminder " + localTime(item.publish_after) : ""), "muted"),
+        node("p", work.body));
+      for (const [i, frame] of (work.story?.frames || []).entries()) {
+        host.append(node("p", "Frame " + (i + 1) + " · " + frame.scene, "muted"), node("p", frame.caption));
+      }
+      for (const source of work.sources || []) host.append(node("p", source.title + "\n" + source.url, "muted"));
+      host.append(node("p", "Edition " + item.id + "\nResearch " + item.run_id, "muted"));
+    });
   }
   function pickers() {
     const choices = sets();
@@ -284,11 +346,13 @@
     });
     $("campaign-label").hidden = !choices.length;
     $("new").hidden = !hasSetId() || !run()?.eligible;
+    $("new").textContent = editionId && (!$("missing").hidden || !$("hold").hidden) ? "New from research" : "+ New set";
     $("run").disabled = $("campaign").disabled = $("new").disabled = Boolean(editing || saving);
     const query = new URLSearchParams();
     if (runId) query.set("run", runId);
     document.querySelectorAll(".dashboard").forEach(link => { link.href = query.size ? "/?" + query : "/"; });
     if (setId) query.set("set", setId);
+    if (editionId) query.set("edition", editionId);
     if (authorId) query.set("contributor", authorId);
     if (channel) query.set("channel", channel);
     if (setId === "new") {
@@ -298,7 +362,11 @@
   }
   function chooseSet(id, target = null) {
     if (editing || saving) return;
-    if (id !== "new") authorId = sets().find(item => item.id === id)?.contributor_id || "";
+    if (id !== "new") {
+      const set = sets().find(item => item.id === id);
+      authorId = set?.contributor_id || "";
+      editionId = set?.edition_id || null;
+    } else if (!$("missing").hidden || !$("hold").hidden) editionId = null;
     acceptedAuthor = undefined;
     setId = id;
     channel = target;
@@ -317,13 +385,14 @@
       if (!setId) setId = focus?.id;
     }
     if (!setId && run()?.eligible) {
-      const choices = sets();
+      const choices = sets().filter(sameEdition);
       setId = suggestedSet(choices)?.id || (!channel && choices[0]?.id) || "new";
     }
     const set = campaign();
     const missingSet = hasSetId() && !set;
     const empty = !missingSet && !runId && !data.runs.length;
     const held = !missingSet && !empty && (!run()?.eligible || set?.status === "blocked");
+    if (editionId === null && set && !held) editionId = set.edition_id || "";
     if (!authorId && set?.contributor_id && !held) authorId = set.contributor_id;
     const wrongAuthor = set && authorId && authorId !== set.contributor_id;
     // A held set has no channels. Preserve the requested channel until its data returns.
@@ -333,8 +402,12 @@
     }
     const unavailable = set ? channel && (!spec(channel) || !set.channels.includes(channel)) :
       setId === "new" && chosen.some(id => !spec(id));
-    const missing = missingSet || (!held && !empty && (unavailable || wrongAuthor));
-    if (missing && wrongAuthor) {
+    const wrongEdition = (set && !sameEdition(set)) || (editionId && !edition());
+    const missing = missingSet || (!held && !empty && (unavailable || wrongAuthor || wrongEdition));
+    if (missing && wrongEdition) {
+      $("missing").querySelector("h2").textContent = "Edition unavailable";
+      $("missing").querySelector("p").textContent = "This edition is unavailable for the selected research or set. Check its approval on Aster’s desk.";
+    } else if (missing && wrongAuthor) {
       $("missing").querySelector("h2").textContent = "Contributor unavailable for this set";
       $("missing").querySelector("p").textContent = "This draft belongs to another author. Choose the correct set or start a new one.";
     } else if (missing) {
@@ -352,8 +425,15 @@
     $("hold").hidden = !held;
     $("compose").hidden = empty || held || missing || Boolean(set);
     $("workspace").hidden = empty || held || missing || !set;
+    reminders();
+    showEdition(empty || held || missing ? null : edition());
     $("attribution").textContent = data.attribution || "Syscoin Studio";
     protectEdits(set);
+    if ($("compose").hidden) {
+      $("edition").replaceChildren();
+      signatures.delete("edition");
+      $("create").disabled = true;
+    }
     if ($("workspace").hidden) {
       if (!editing) clearDraft();
       $("queue").replaceChildren();
@@ -747,9 +827,11 @@
 
   // Re-read both the hold and the exact approved revision immediately before each manual export.
   async function verifyExport(id, piece) {
+    const source = JSON.stringify([editionId, edition()]);
     if (saving || editing || !(await refresh())) return false;
     const latest = pieceFor(channel);
-    return id === setId && !editing && canExport(latest) && latest.channel === piece.channel &&
+    return id === setId && source === JSON.stringify([editionId, edition()]) &&
+      !editing && canExport(latest) && latest.channel === piece.channel &&
       latest.revision === piece.revision && latest.text === piece.text;
   }
   async function exportText(piece, format) {
@@ -777,6 +859,7 @@
   $("run").onchange = event => {
     if (editing || saving) return;
     runId = event.target.value;
+    editionId = null;
     setId = authorId ? "new" : null;
     channel = null;
     chosen = [];
@@ -788,6 +871,11 @@
     refresh();
   };
   $("campaign").onchange = event => chooseSet(event.target.value);
+  $("edition").onchange = event => {
+    if (saving || editing || $("compose").hidden || $("compose").inert) return;
+    editionId = event.target.value;
+    render();
+  };
   $("new").onclick = () => chooseSet("new", !$("missing").hidden && spec(channel) ? channel : null);
   function selectAuthor() {
     if (saving || editing || $("compose").hidden) return;
@@ -807,10 +895,13 @@
   };
   // A poll can change Open to Prepare while a key or pointer is still held down.
   function orderSignature() {
-    return JSON.stringify([runId, authorId, authorKey(contributor()), $("create").dataset.reopen, data.model_provider, data.model_available,
+    return JSON.stringify([runId, editionId, edition(), authorId, authorKey(contributor()), $("create").dataset.reopen, data.model_provider, data.model_available,
       selection().map(id => [id, spec(id)?.profile])]);
   }
   $("create").onpointerdown = () => { pressedOrder = orderSignature(); };
+  $("channels").onkeydown = event => {
+    if (event.key === "Enter") event.preventDefault();
+  };
   $("create").onkeydown = event => {
     if (!event.repeat && (event.key === " " || event.key === "Enter")) pressedOrder = orderSignature();
   };
@@ -818,8 +909,9 @@
     event.preventDefault();
     const pressed = pressedOrder;
     pressedOrder = null;
-    if ($("create").disabled || editing || saving || $("compose").hidden || $("compose").inert) return;
-    if ((pressed && pressed !== orderSignature()) || $("contributor").selectedIndex < 0 ||
+    if (event.submitter !== $("create") || $("create").disabled || editing || saving || $("compose").hidden || $("compose").inert) return;
+    if ((pressed && pressed !== orderSignature()) || $("edition").value !== (editionId || "") ||
+        (editionId && !edition()) || $("contributor").selectedIndex < 0 ||
         $("contributor").value !== authorId || !authorReady()) {
       say("Draft options changed. Review the author and cost before continuing.", true);
       return;
@@ -827,13 +919,15 @@
     const existing = $("create").dataset.reopen;
     if (existing) return chooseSet(existing, channel);
     const payload = { run_id: runId, channels: selection() };
-    if (!authorId) return mutate("create", payload);
-    // Recheck the exact contributor and version before commissioning work.
+    if (editionId) payload.edition_id = editionId;
+    if (!authorId && !editionId) return mutate("create", payload);
+    // Recheck the exact edition and contributor before commissioning work.
     const before = orderSignature();
     $("compose").inert = true;
     try {
       if (!await refresh() || $("compose").hidden || $("create").disabled || !authorReady() ||
           before !== orderSignature()) return say("Draft options changed. Check the author and channels before continuing.", true);
+      if (!authorId) return await mutate("create", payload);
       const author = contributor();
       if (!author || !payload.channels.every(id => author.channels.includes(id))) return;
       await mutate("create", { ...payload, contributor_id: author.id, contributor_version: author.version });

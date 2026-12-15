@@ -59,16 +59,21 @@ class BotsInboxTests(MailFixture):
         with self.assertRaises(bots.MailError):
             self.provision()
 
-    def test_default_scope_depends_on_workspace_and_member_id(self):
-        parts = []
-        for member, workspace in (("first","one"), ("first","one"), ("second","one"), ("first","two")):
-            self.replies.extend([{"inboxes": []}, (409, {})])
-            with self.assertRaises(bots.MailError):
-                self.provision(None, member=member, workspace=workspace)
-            parts.append(self.calls[-1][2]["local_part"])
-        self.assertEqual(parts[0], parts[1])
-        self.assertEqual(len(set(parts)), 3)
-        self.assertTrue(all(part.startswith("studio-digital") and len(part) <= 32 for part in parts))
+    def test_omitted_alias_only_recovers_a_matching_preexisting_inbox(self):
+        tag = sha256(b"one\x00first").hexdigest()[:12]
+        legacy = {**BOX, "address": f"studio-digital-memb-{tag}@botsinbox.com"}
+        for member, workspace in (("first","one"),("second","one"),("first","two")):
+            self.replies.append({"inboxes": [legacy]})
+            if (member,workspace)==("first","one"):
+                self.assertEqual(self.provision(None, member=member, workspace=workspace),
+                                 {"account_id":BOX["id"],"handle":legacy["address"]})
+            else:
+                with self.assertRaisesRegex(bots.MailError, "individual mailbox alias"):
+                    self.provision(None, member=member, workspace=workspace)
+        self.replies.append({"inboxes":[]})
+        with self.assertRaisesRegex(bots.MailError, "individual mailbox alias"):
+            self.provision(None)
+        self.assertEqual([method for method,_,_ in self.calls],["GET"]*4)
 
     def test_invalid_local_part_is_rejected_before_any_provider_call(self):
         for part in ("", "ab", "AName", "süki", "a.b", "lead@botsinbox.com", "-abc", "abc-", "a--b",

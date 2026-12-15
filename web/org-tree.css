@@ -63,6 +63,27 @@
   font-size: 13px;
   font-weight: 500;
 }
+.st-tree .st-now:not(:empty) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(146px,100%),1fr));
+  border-bottom: 1px solid var(--st-line);
+  gap: 6px;
+  padding: 9px 12px;
+  background: #0c1814b3;
+}
+.st-tree .st-jump {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 4px 8px;
+  font-size: 13px;
+  font-weight: 530;
+  background: color-mix(in srgb, var(--st-tone) 6%, transparent);
+}
+.st-tree .st-jump:hover { background: color-mix(in srgb, var(--st-tone) 15%, transparent); }
+.st-tree .st-jump .st-icon { color: var(--st-tone); }
 .st-tree .st-start { gap: 4px; }
 .st-tree .st-tools button { min-height: 34px; padding: 5px 9px; gap: 7px; }
 .st-tree .st-tools button:enabled:hover { color: #fff; background: #bcded914; }
@@ -129,7 +150,20 @@
   stroke: #58786a;
 }
 .st-tree .st-wires path { stroke: color-mix(in srgb, var(--st-tone) 47%, #192b25); }
-.st-tree .st-wires path.st-live { stroke: #81cda0; stroke-width: 2; }
+.st-tree .st-wires path[data-heat="1"] { stroke: color-mix(in srgb,var(--st-tone) 63%,#192b25); }
+.st-tree .st-wires path[data-heat="2"] { stroke: color-mix(in srgb,var(--st-tone) 82%,#192b25); }
+.st-tree .st-wires path[data-heat="3"] { stroke: var(--st-tone); stroke-width: 2; }
+.st-tree .st-wires path.st-flow { display: none; }
+@media (prefers-reduced-motion:no-preference) {
+  .st-tree .st-wires path.st-flow {
+    display: block;
+    stroke: white;
+    stroke-width: 2.5;
+    stroke-dasharray: 5 92;
+    animation: st-through 3.4s linear infinite;
+  }
+  @keyframes st-through { to { stroke-dashoffset: -97; } }
+}
 .st-tree .st-branches { display: grid; gap: 14px; position: relative; align-items: start; }
 .st-tree[data-layout=fan] .st-branches { grid-template-columns: repeat(var(--st-cols), minmax(0, 1fr)); margin-top: 44px; }
 .st-tree[data-layout=pairs] .st-branches {
@@ -202,14 +236,14 @@
 .st-tree .st-meta { gap: 8px; flex-wrap: wrap; }
 .st-tree .st-meta .st-icon, .st-tree .st-hint .st-icon { width: 14px; height: 14px; }
 .st-tree .st-meta .st-alert, .st-tree .st-hint[data-key=alert] .st-icon { color: var(--amber, #f3bf8d); }
-.st-tree .st-meta .st-work { color: #a0eec1; gap: 7px; }
-.st-tree .st-meta .st-recent { color: #d8e9db; }
+.st-tree .st-meta .st-work { color: var(--st-tone); gap: 7px; }
+.st-tree .st-meta .st-recent { color: var(--st-tone); }
 .st-tree .st-pick .st-team-work {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 5px;
-  color: #a0eec1;
+  color: var(--st-tone);
   font-size: 12px;
   line-height: 1.35;
   white-space: nowrap;
@@ -234,7 +268,7 @@
   width: 7px;
   height: 7px;
   flex: none;
-  background: #8fe7ad;
+  background: var(--st-tone);
   border-radius: 50%;
 }
 .st-tree .st-work .st-dot::before {
@@ -242,7 +276,7 @@
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  border: 1px solid #9ef4be;
+  border: 1px solid var(--st-tone);
   animation: st-working 2.8s ease-out infinite;
 }
 @keyframes st-working {
@@ -331,7 +365,19 @@
   padding: 4px 6px;
 }
 .st-tree .st-more .st-icon { width: 13px; height: 13px; }
-.st-tree .st-more.st-live { color: #a0eec1; }
+.st-tree .st-card[data-heat="1"] { border-color: color-mix(in srgb,var(--st-tone) 42%,#1a2c26); }
+.st-tree .st-card[data-heat="2"] {
+  border-color: color-mix(in srgb,var(--st-tone) 65%,#1a2c26);
+  background: linear-gradient(110deg,color-mix(in srgb,var(--st-tone) 10%,#13241e),#14251f);
+}
+.st-tree .st-card.st-live {
+  border-color: var(--st-tone);
+  background: linear-gradient(115deg,color-mix(in srgb,var(--st-tone) 16%,#13241e),#14251f);
+  box-shadow: 0 0 18px color-mix(in srgb,var(--st-tone) 15%,transparent);
+}
+.st-tree .st-card:is(.st-picked,:hover) { border-color: var(--st-tone); }
+.st-tree .st-card.st-picked { outline: 2px solid var(--st-tone); outline-offset: 2px; }
+.st-tree .st-more.st-live { background: color-mix(in srgb,var(--st-tone) 10%,transparent); }
 .st-tree .st-foot {
   display: flex;
   justify-content: center;
@@ -351,6 +397,9 @@
   .st-tree[data-layout=fan] .st-leaf .st-pick { padding-inline: 7px; gap: 2px; }
 }
 @container studio-org (max-width: 680px) {
+  .st-tree .st-now:not(:empty) { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 7px; }
+  .st-tree .st-jump { min-height: 40px; }
+  .st-tree .st-jump:only-child { grid-column: 1 / -1; }
   .st-tree .st-head .st-pick { gap: 8px; padding: 9px; }
   .st-tree .st-head .st-mark { width: 32px; height: 32px; }
   .st-tree .st-head .st-name { font-size: 14px; }

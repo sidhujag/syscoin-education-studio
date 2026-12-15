@@ -10,6 +10,8 @@ import re
 import subprocess
 import sys
 import threading
+from time import monotonic
+from typing import NamedTuple
 import unicodedata
 import wave
 
@@ -59,6 +61,7 @@ _HZ = 24000
 _MAX_FRAMES = 180 * _HZ
 _TIMEOUT = 30
 _IDLE = 120
+_MEET_GRACE = 30
 
 
 def _style(member_id):
@@ -81,27 +84,102 @@ def profile(member_id: str) -> dict:
     return {"voice": label, "rate": rate}
 
 
-def _plain(text):
+class Spoken(NamedTuple):
+    text: str
+    language: str
+
+
+_LANGUAGES = {"en-US": "en-us", "es-ES": "es", "es-419": "es-419"}
+BILINGUAL = """
+You speak fluent English and Spanish. Match the speaker's language unless translating.
+When asked to interpret between English and Spanish, translate the actual words directly
+into the other language. Preserve names, figures, qualifications and technical meaning.
+Use natural idioms and vocabulary from the intended region. Avoid literal English phrasing.
+For speech, use the object with text and language. Tag the language of your OUTPUT.
+Use en-US for English, es-ES for Spain, es-419 for Latin America. Default to Latin
+American Spanish (es-419). Use es-ES when asked for Spanish from Spain. Keep each reply in one
+language, apart from names and technical terms. Never speak the language tag.
+Use a plain string for silence or a pass."""
+
+
+def spoken_schema():
+    # Old plain answers remain valid, including the open floor's [pass] marker.
+    return {"anyOf": [{"type": "string"}, {
+        "type": "object", "additionalProperties": False, "required": ["text", "language"],
+        "properties": {"text": {"type": "string"},
+                       "language": {"type": "string", "enum": list(_LANGUAGES)}}}]}
+
+
+def unpack(value):
+    if isinstance(value, str):
+        return value, None
+    if (isinstance(value, dict) and set(value) == {"text", "language"} and
+            isinstance(value["language"], str) and value["language"] in _LANGUAGES and
+            isinstance(value["text"], str)):
+        return value["text"], value["language"]
+    raise ValueError("Choose a supported speech language.")
+
+
+def language_for(text, language=None):
+    if language is not None:
+        if language not in _LANGUAGES:
+            raise ValueError("Choose a supported speech language.")
+        return language
+    # Existing recordings and local mic checks have no model-supplied locale.
+    # Don't switch just for an accent in a name, e.g. “José, can you hear me?”
+    words = set(re.findall(r"[^\W\d_]+", text.casefold()))
+    if words.intersection(("the", "your", "please", "will", "would", "should", "can", "we", "you", "translate")):
+        return "en-US"
+    if ("¿" in text or "¡" in text or words.intersection(
+            ("hola", "gracias", "mañana", "días", "buenas", "sí", "claro", "español",
+             "escucho", "entiendo", "podemos", "equipo", "reunión", "acuerdo", "ayudarte",
+             "puedo", "puedes", "necesitamos", "subtítulos", "listo", "perfecto", "hecho"))
+            or len(words.intersection(("el", "la", "lo", "las", "los", "de", "una", "que", "es",
+                                       "ya", "por", "para", "en", "se", "hay", "está", "con",
+                                       "hemos", "vamos", "tenemos", "bien", "cómo", "qué",
+                                       "revisa", "cambia", "comprueba", "únicamente"))) >= 2):
+        return "es-419"
+    return "en-US"
+
+
+def _plain(text, *, spanish=False):
     if not isinstance(text, str) or len(text) > 800:
         raise ValueError("Choose a recorded line of up to 800 characters.")
     # Fold just the delimiters. Normalizing the entire line would turn
     # technical notation such as 2² into a different number, 22.
     line = text.translate(str.maketrans("［］＜＞﹤﹥", "[]<><>"))
     line = "".join(" " if unicodedata.category(c).startswith("C") else c for c in line)
-    line = re.sub(r"\[\[.*?\]\]|</?[A-Za-z][\w:-]*(?:\s+[\w:-]+\s*=[^<>]*)?\s*/?>", " ", line, flags=re.S)
-    line = line.replace("<=", " at most ").replace(">=", " at least ")
-    line = line.replace("<", " less than ").replace(">", " greater than ")
+    line = re.sub(r"\[\[.*?\]\]", " ", line, flags=re.S)
+    # A type argument like optional<CAmount> resembles a speech tag. Read
+    # nested type names too, but leave paired tags for the markup filter.
+    def type_arguments(match):
+        args = match[1]
+        if args.count("<") != args.count(">") or f"</{args}>" in line:
+            return match[0]
+        return match[0].replace("<", " de " if spanish else " of ").replace(">", "")
+
+    line = re.sub(r"(?<=\w)<([A-Za-z_][\w:]*(?:(?:<|,\s*)[\w:]+|>)*)>(?!\w)", type_arguments, line)
+    line = re.sub(r"</?[A-Za-z][\w:-]*(?:\s+[\w:-]+\s*=[^<>]*)?\s*/?>", " ", line)
+    line = re.sub(r"->|=>|→|⇒", " flecha " if spanish else " arrow ", line)
+    if spanish:
+        line = line.replace("<=", " menor o igual que ").replace(">=", " mayor o igual que ")
+        line = line.replace("<", " menor que ").replace(">", " mayor que ")
+    else:
+        line = line.replace("<=", " at most ").replace(">=", " at least ")
+        line = line.replace("<", " less than ").replace(">", " greater than ")
     line = " ".join(line.replace("[", " ").replace("]", " ").split())
     if not line or len(line) > 800:
         raise ValueError("Choose a recorded line of up to 800 characters.")
-    spoken = re.sub(r"(?i)\bzkSYS\b", "zee kay sis", line)
+    spoken = re.sub(r"(?i)\bzkSYS\b", "zeta ka sis" if spanish else "zee kay sis", line)
+    if spanish:
+        spoken = re.sub(r"(?i)\bAster\b", "Áster", spoken)
     spoken = re.sub(r"(?i)\bSyscoin\b", "Sis coin", spoken)
     spoken = re.sub(r"(?<!\w)\$?SYS\b", "sis", spoken)
     # Pronunciation hints must never cut off the end of an approved line.
     return spoken if len(spoken) <= 800 else line
 
 
-def _load(directory):
+def _load(directory, *, meet=False):
     if not all(verified(directory / name) for name in DIGESTS):
         raise VoiceUnavailable("Install the verified Kokoro model and voice pack.")
     import onnxruntime as ort
@@ -109,7 +187,8 @@ def _load(directory):
     from kokoro_onnx import Kokoro
 
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = min(4, os.cpu_count() or 1)
+    # Meet waits for the complete waveform before participants hear a reply.
+    opts.intra_op_num_threads = min(8 if meet else 4, os.cpu_count() or 1)
     opts.inter_op_num_threads = 1
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     opts.enable_cpu_mem_arena = False
@@ -138,7 +217,7 @@ def _parts(phonemes):
         yield phonemes
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def _phonemizer(language):
     # Kokoro's tokenizer configures the bundled pronunciation library. Reuse
     # one backend per dialect instead of reloading it on every spoken turn.
@@ -146,13 +225,13 @@ def _phonemizer(language):
     return EspeakBackend(language, preserve_punctuation=True, with_stress=True)
 
 
-def _synthesize(model, style, text):
+def _synthesize(model, style, text, dialect=None):
     import numpy as np
     first, second, mix, rate = style
     voice = model.get_voice_style(first)
     if second:
         voice = voice * (1 - mix / 100) + model.get_voice_style(second) * (mix / 100)
-    backend = _phonemizer("en-gb" if first.startswith("b") else "en-us")
+    backend = _phonemizer(dialect or ("en-gb" if first.startswith("b") else "en-us"))
     raw = backend.phonemize([text])[0]
     phonemes = "".join(c for c in raw if c in model.tokenizer.vocab).strip()
     chunks = []
@@ -178,7 +257,7 @@ def _synthesize(model, style, text):
 
 def _serve():
     """One private pipe, one line at a time. Never put speech in argv or logs."""
-    model = _load(location())
+    model = _load(location(), meet=sys.argv[1:] == ["--meet"])
     for packet in sys.stdin.buffer:
         pcm = _synthesize(model, *json.loads(packet))
         sys.stdout.buffer.write(len(pcm).to_bytes(4, "big"))
@@ -187,24 +266,28 @@ def _serve():
         del packet, pcm
 
 
-def _start(directory):
+def _start(directory, *, meet=False):
     env = {k: os.environ[k] for k in ("HOME", "LANG", "TMPDIR") if k in os.environ}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", STUDIO_VOICE_DIR=str(directory),
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1",
                LOG_LEVEL="CRITICAL", ORT_DISABLE_TELEMETRY="1")
-    return subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve())],
+    args = [sys.executable, "-I", "-B", str(Path(__file__).resolve())]
+    if meet:
+        args.append("--meet")
+    return subprocess.Popen(args,
                             cwd="/", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
 
 
-def _request(worker, style, text):
+def _request(worker, style, text, dialect=None):
     # The deadline covers model loading, native inference and the entire pipe
     # exchange. A stuck native runtime must not pin the server's only slot.
     watchdog = threading.Timer(_TIMEOUT, worker.kill)
     watchdog.daemon = True
     watchdog.start()
     try:
-        worker.stdin.write(json.dumps([style, text], ensure_ascii=False).encode() + b"\n")
+        packet = [style, text] if dialect is None else [style, text, dialect]
+        worker.stdin.write(json.dumps(packet, ensure_ascii=False).encode() + b"\n")
         worker.stdin.flush()
         header = worker.stdout.read(4)
         size = int.from_bytes(header, "big")
@@ -222,15 +305,15 @@ def _request(worker, style, text):
     return buffer.getvalue()
 
 
-_worker = _folder = _expiry = _last = None
+_worker = _worker_config = _expiry = _last = _meet_until = None
 
 
 def _stop():
-    global _worker, _folder, _expiry, _last
+    global _worker, _worker_config, _expiry, _last, _meet_until
     worker = _worker
     if _expiry:
         _expiry.cancel()
-    _worker = _folder = _expiry = _last = None
+    _worker = _worker_config = _expiry = _last = _meet_until = None
     if worker:
         try:
             worker.stdin.close()
@@ -244,32 +327,65 @@ def _stop():
         worker.stdout.close()
 
 
+def keep_meet_warm():
+    """Refresh a live Meet worker on a joined heartbeat without starting one."""
+    global _meet_until
+    if not _SLOT.acquire(blocking=False):
+        return
+    try:
+        if _worker is not None and _worker_config[1] and _worker.poll() is None:
+            _meet_until = monotonic() + _MEET_GRACE
+    finally:
+        _SLOT.release()
+
+
+def _schedule_expiry(delay):
+    global _expiry
+    _expiry = threading.Timer(delay, _expire)
+    _expiry.daemon = True
+    _expiry.start()
+
+
 def _expire():
+    global _last
     with _SLOT:
-        if _expiry is threading.current_thread():
+        if _expiry is not threading.current_thread():
+            return
+        # Only the model stays warm. Drop speech on its original deadline.
+        _last = None
+        remaining = _meet_until - monotonic() if _meet_until is not None else 0
+        if remaining > 0 and _worker.poll() is None:
+            _schedule_expiry(remaining)
+        else:
             _stop()
 
 
-def speak(member_id: str, text: str) -> bytes:
+def speak(member_id: str, text: str, *, meet: bool = False, language=None) -> bytes:
     """Render an approved line as mono WAV. Never queue a second request."""
-    global _worker, _folder, _expiry, _last
-    style, line = _style(member_id), _plain(text)
-    key = (member_id, sha256(text.encode("utf-8")).digest())
+    global _worker, _worker_config, _last
+    style = _style(member_id)
+    dialect = None
+    if member_id == "coordinator" and isinstance(text, str) and len(text) <= 800:
+        locale = language_for(text, language)
+        if locale.startswith("es-"):
+            dialect = _LANGUAGES[locale]
+            style = ("ef_dora", None, 0, style[3])
+    line = _plain(text, spanish=dialect is not None)
+    key = (member_id, dialect, sha256(text.encode("utf-8")).digest())
     if not _SLOT.acquire(blocking=False):
         raise VoiceUnavailable("Another voice is rendering. Try again shortly.")
     try:
         directory = location().resolve()
-        if _worker is None or _folder != directory or _worker.poll() is not None:
+        if _worker is None or _worker_config != (directory, meet) or _worker.poll() is not None:
             _stop()
-            _worker = _start(directory)
-            _folder = directory
+            _worker = _start(directory, meet=meet)
+            _worker_config = (directory, meet)
         if _expiry:
             _expiry.cancel()
         if not _last or _last[0] != key:
-            _last = (key, _request(_worker, style, line))
-        _expiry = threading.Timer(_IDLE, _expire)
-        _expiry.daemon = True
-        _expiry.start()
+            args = (style, line, dialect) if dialect else (style, line)
+            _last = (key, _request(_worker, *args))
+        _schedule_expiry(_IDLE)
         return _last[1]
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         _stop()

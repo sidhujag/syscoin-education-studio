@@ -6,7 +6,7 @@
     engineering: "Engineering", developers: "Developers", marketing: "Marketing",
     community: "Community", studio: "Studio", all: "All teams"
   };
-  const kinds = {chart: "Chart", program: "Program", brief: "Brief", proposal: "PR proposal", design: "Design", storyboard: "Storyboard"};
+  const kinds = {chart: "Chart", program: "Program", brief: "Brief", funding: "Funding plan", proposal: "PR proposal", design: "Design", storyboard: "Storyboard"};
   const readers = {
     rpc: "RPC samples", upstream: "Upstream activity", developers: "Developer references",
     media: "Media references", community: "Community references", settlement: "Settlement comparison",
@@ -15,6 +15,7 @@
   const paths = {
     storyboard: "M2 4h20v16H2zM11 4v16M11 12h11",
     chart: "M3 3v18h18M7 16l4-5 4 2 6-8",
+    funding: "M4 6h14a2 2 0 0 1 2 2v11H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12v2M20 10h-5a2.5 2.5 0 0 0 0 5h5",
     program: "M7 6l-5 6 5 6m10-12 5 6-5 6M14 3l-4 18",
     brief: "M5 2h10l5 5v15H5zM14 2v6h6M9 12h7M9 16h5",
     proposal: "M6 8a3 3 0 1 0 0-6 3 3 0 1 0 0 6v8m0 6a3 3 0 1 0 0-6 3 3 0 1 0 0 6M18 16V9q0-4-4-4h-2m3-3-3 3 3 3m3 14a3 3 0 1 0 0-6 3 3 0 1 0 0 6",
@@ -317,7 +318,7 @@
     search.setAttribute("aria-label", "Find work");
     search.addEventListener("input", refine);
     const author = selectBox("Author", {"": "All authors"}, refine);
-    const type = selectBox("Work type", {"": "All types", ...kinds}, refine);
+    const type = selectBox("Work type", {"": "All types", ...kinds}, reloadKind);
     const reset = button("link", clearFilters, "Clear filters");
     const jump = button("link", () => { if (listBefore && !fetching) reload(listBefore); }, "Jump to older work");
     const count = el("span");
@@ -361,18 +362,25 @@
     function chooseTeam(id) {
       if (closed || sector === id || !Object.hasOwn(teams, id)) return;
       sector = id;
+      search.value = author.value = type.value = "";
+      labelTeam();
+      reloadKind();
+    }
+    function clearFilters() {
+      search.value = author.value = "";
+      if (!type.value) return refine();
+      type.value = "";
+      reloadKind();
+    }
+    function reloadKind() {
+      // Filter before pagination so an older plan survives a busy feed.
       items = [];
       listBefore = null;
       browsingOlder = false;
       loaded = failed = false;
-      labelTeam();
       listAuthors();
-      clearFilters();
-      reload();
-    }
-    function clearFilters() {
-      search.value = author.value = type.value = "";
       refine();
+      reload();
     }
     function refine() { shown = 6; renderList(); }
     function listAuthors() {
@@ -492,7 +500,8 @@
       grid.setAttribute("aria-busy", "true");
       let firstNew = null;
       try {
-        const result = await request("/organization/work?sector=" + sector + (before ? "&before=" + before : ""));
+        const result = await request("/organization/work?sector=" + sector +
+          (type.value ? "&kind=" + encodeURIComponent(type.value) : "") + (before ? "&before=" + before : ""));
         if (closed || ticket !== listRead) return;
         if (!Array.isArray(result?.items)) throw Error();
         const cursor = nextCursor(result, before);
@@ -676,6 +685,7 @@
         storyboard = window.StudioStories?.render(slot, item, Array.from(members.values()));
         article.append(slot);
       }
+      if (item.kind === "funding") article.append(el("p", "note", "Proposed use of earnings. This plan records no payment and grants no spending authority."));
       if (item.kind === "proposal") article.append(el("p", "note", "Internal proposal. This view does not submit a pull request."));
       if (text(item.body)) article.append(el("p", "body", item.body));
       if (item.chart || item.kind === "chart") article.append(chartFor(item, true));

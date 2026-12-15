@@ -351,9 +351,11 @@ class LoginService(unittest.TestCase):
         self.assertEqual(self.commands(), ["print", "bootout", "bootstrap"])
         self.assertEqual(self.response.read.call_count, 2)
         self.assertTrue(self.candidate.health()["ready"])
-        self.assertEqual(len(self.jobs), 14)
+        # Full Studio owns three member slots and one foreground voice slot.
+        self.assertEqual(self.candidate.swarm.org_parallelism, 3)
+        self.assertEqual(len(self.jobs), 17)
         self.assertCountEqual(self.jobs, [t.name for t in self.candidate.threads])
-        self.assertIn("studio-organization",self.jobs)
+        self.assertEqual(self.jobs.count("studio-organization"), 4)
         self.assertIn("studio-inboxes",self.jobs)
         self.assertEqual(triage.get_item(self.db, self.case)["status"], "reviewing")
         self.assertFalse((self.staged / install.INSTALL_GATE).exists())

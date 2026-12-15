@@ -5,7 +5,9 @@
   const sectors = {engineering: "Engineering", marketing: "Marketing", community: "Community", developers: "Developers"};
   const scopes = {all: "All notes", personal: "Personal", team: "Manager’s team", sector: "Sector", shared: "Everyone"};
   const kinds = {note: "Note", lesson: "Lesson", core: "Pinned preference"};
+  const standupSource = "Approved for standup";
   const manages = member => member?.rank === "manager" || member?.rank === "coordinator";
+  const takesTeamNotes = member => member.sector !== "community" || member.rank !== "staff";
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -54,7 +56,7 @@
     mounted.get(host)?.destroy();
     let closed = false, initial = true, pending = false, serial = 0, timer = 0;
     let rosterKey = "", members = new Map(), children = new Map(), bySector = new Map();
-    let clock = 0, audienceChanged = false;
+    let clock = 0, audienceChanged = false, standupOnly = false;
     const root = element("section", "org-memory");
     root.setAttribute("aria-label", "Memory library");
     const header = element("div", "sm-header");
@@ -63,6 +65,15 @@
     header.append(element("h2", "sm-heading", "Memory library"), add);
     const privacy = element("p", "sm-privacy",
       "Only you can browse the whole library. Matching notes can go to Codex during work. Never add secrets.");
+    const standupGuide = element("p", "sm-muted sm-standup-guide");
+    standupGuide.hidden = true;
+    standupGuide.append(button("Find standup lessons", "sm-link", () => {
+      browsing.set("personal", "coordinator");
+      standupOnly = true;
+      query.value = standupSource;
+      load();
+      query.focus();
+    }), "To approve one, add a personal lesson for Aster Venn.");
     const summary = status();
     host.replaceChildren(root);
 
@@ -73,8 +84,8 @@
       return manages(lead) && lead.sector === member.sector ? lead.id : "";
     }
     function readers(scope, key) {
-      if (scope === "shared") return [...members.values()];
-      if (scope === "sector") return bySector.get(key) || [];
+      if (scope === "shared") return [...members.values()].filter(takesTeamNotes);
+      if (scope === "sector") return (bySector.get(key) || []).filter(takesTeamNotes);
       const member = members.get(key);
       if (!member) return [];
       if (scope === "personal") return [member];
@@ -88,7 +99,7 @@
           result.push(child);
         }
       }
-      return result;
+      return result.filter(takesTeamNotes);
     }
     function describe(scope, key) {
       const member = members.get(key);
@@ -110,9 +121,9 @@
         if (closed || !details.isConnected || !details.open || details.childElementCount > 1) return;
         const names = element("div", "sm-readers");
         const rule = {
-          shared: "All active members can use this note.",
-          sector: "Every active member in this sector can use this note.",
-          team: "The manager and everyone reporting to them in the same sector can use this note.",
+          shared: "Active members can use this note. Simulated readers stay separate.",
+          sector: "Active members in this sector can use this note. Simulated readers stay separate.",
+          team: "The manager and their reports in the same sector can use this note. Simulated readers stay separate.",
           personal: "Only this member can use the note in their work.",
         }[scope];
         details.append(element("p", "sm-muted", people.length ? rule : "No active member has access."), names);
@@ -177,7 +188,7 @@
         const value = scope.value;
         const member = value === "sector" ? (members.get(context)?.sector === key ? context :
           bySector.get(key)?.[0].id) : key;
-        const valid = value === "all" || value === "shared" || Boolean(target.value && member);
+        const valid = value === "all" || value === "shared" || Boolean(target.value && target.value === key && member);
         return {scope: value, key, id: member || "", context, valid};
       }
       scope.onchange = () => { set(scope.value, context); change(); };
@@ -210,6 +221,38 @@
     count.setAttribute("aria-hidden", "true");
     const noteLabel = field("What to remember", body);
     noteLabel.firstChild.append(count);
+    const sourceField = field("Source (optional)", source);
+    const standup = element("div", "sm-standup");
+    const approve = element("input");
+    approve.type = "checkbox";
+    const approvalLabel = element("label");
+    approvalLabel.append(approve, "Approve for standup");
+    const disclosure = element("p", "sm-muted",
+      "If you opt in when joining Meet, Aster can use this lesson’s body. Up to 5 of the newest lessons, 1,400 characters total. No links or contact details.");
+    disclosure.id = "sm-standup-info";
+    approve.setAttribute("aria-describedby", disclosure.id);
+    const replacingSource = element("p", "sm-warning", "Saving will replace your source with “Approved for standup”.");
+    standup.append(approvalLabel, disclosure, replacingSource);
+    standup.hidden = true;
+    function canApprove(target) {
+      const member = members.get(target.id);
+      return target.valid && !audienceChanged && target.scope === "personal" && type.value === "lesson" &&
+        target.id === "coordinator" && member?.rank === "coordinator" && member.sector === "studio";
+    }
+    function updateDraft() {
+      count.textContent = approve.checked ? [...body.value.trim()].length + " / 1400" : body.value.length + " / 2500";
+      discard.hidden = !dirty();
+    }
+    function syncApproval() {
+      standup.hidden = !canApprove(writing.read());
+      approve.disabled = standup.hidden;
+      if (standup.hidden) approve.checked = false;
+      sourceField.hidden = approve.checked;
+      replacingSource.hidden = !approve.checked || !source.value.trim();
+      updateDraft();
+    }
+    approve.onchange = syncApproval;
+    approve.onkeydown = event => { if (event.key === "Enter") event.preventDefault(); };
     const draftStatus = status();
     const save = element("button", "sm-primary", "Save note");
     save.type = "submit";
@@ -219,22 +262,28 @@
       resetDraft(); edit(false);
     });
     controls.append(save, button("Close", "sm-secondary", () => edit(false)), discard);
-    fields.append(choices, destination, field("Title", title), noteLabel, field("Source (optional)", source),
+    fields.append(choices, destination, field("Title", title), noteLabel, standup, sourceField,
       element("p", "sm-muted", "Unsaved drafts stay in this tab until you lock or leave."),
       draftStatus, controls);
     editor.append(fields);
-    const dirty = () => Boolean(title.value || body.value || source.value);
+    const dirty = () => Boolean(title.value || body.value || source.value || approve.checked);
     function showAudience() {
+      syncApproval();
       const {scope, key, valid} = writing.read();
       destination.replaceChildren(element("strong", null, "Who can use this note"));
       if (valid) destination.append(audience(scope, key));
       else destination.append(element("p", "sm-warning", "Choose an active destination before saving."));
+      if (valid && scope === "team" && type.value === "core" && ["community", "marketing"].includes(members.get(key)?.sector)) {
+        destination.append(element("p", "sm-muted",
+          "Studio keeps the latest pin from the closest team in work and Standup. Include the group’s preferences, source and date."));
+      }
       if (audienceChanged && valid) {
         destination.append(element("p", "sm-warning", "The team changed while you were writing. Check who can use this note."),
           button("Confirm updated audience", "sm-secondary", () => { audienceChanged = false; showAudience(); }));
       }
       save.disabled = !valid || audienceChanged;
     }
+    type.onchange = showAudience;
     function edit(open) {
       if (pending || closed) return;
       if (open && !dirty()) {
@@ -254,33 +303,49 @@
     function resetDraft() {
       title.value = body.value = source.value = "";
       type.value = "note";
-      count.textContent = "0 / 2500";
+      syncApproval();
       audienceChanged = false;
       tell(draftStatus, "");
     }
     editor.oninput = () => {
-      count.textContent = body.value.length + " / 2500";
-      discard.hidden = !dirty();
+      updateDraft();
       tell(draftStatus, "");
     };
     editor.onsubmit = event => {
       event.preventDefault();
       const target = writing.read();
-      if (pending || editor.hidden || !target.valid || audienceChanged) return;
+      if (pending || editor.hidden) return;
+      if (approve.checked && (standup.hidden || !canApprove(target))) {
+        approve.checked = false;
+        showAudience();
+        tell(draftStatus, "Check the audience and approval before saving.", true);
+        return;
+      }
+      if (!target.valid || audienceChanged) return;
       if (!title.value.trim() || !body.value.trim()) {
         tell(draftStatus, "Add a title and something to remember.", true);
         (!title.value.trim() ? title : body).focus();
         return;
       }
+      if (!approve.checked && source.value.trim() === standupSource) {
+        tell(draftStatus, "Use the standup checkbox on a personal lesson for Aster Venn or choose a different source.", true);
+        source.focus();
+        return;
+      }
+      if (approve.checked && ([...body.value.trim()].length > 1400 || /@|:\/\/|\b(?:www\.|mailto:|tel:)|\b[\w-]+\.[a-z]{2,}\b/i.test(body.value))) {
+        tell(draftStatus, "Use up to 1,400 characters without links or contact details for standup.", true);
+        body.focus();
+        return;
+      }
       commit({action: "remember", scope: target.scope, member_id: target.id, kind: type.value,
-        title: title.value.trim(), body: body.value.trim(), source: source.value.trim()});
+        title: title.value.trim(), body: body.value.trim(), source: approve.checked ? standupSource : source.value.trim()});
     };
 
     const filters = element("form", "sm-filters");
     filters.autocomplete = "off";
     filters.setAttribute("role", "search");
     filters.setAttribute("aria-label", "Search memory");
-    const browsing = targeting(false, () => load());
+    const browsing = targeting(false, () => { standupOnly = false; load(); });
     const query = textField("q", 100);
     query.type = "search";
     query.placeholder = "Topic, phrase or concept";
@@ -294,8 +359,9 @@
     const cards = element("div", "sm-cards");
     const empty = element("div", "sm-empty");
     empty.hidden = true;
-    root.append(header, privacy, summary, editor, filters, resultStatus, empty, cards);
+    root.append(header, privacy, standupGuide, summary, editor, filters, resultStatus, empty, cards);
     function queueSearch(event) {
+      standupOnly = false;
       // Invalidate old results immediately, including during an IME composition.
       clearTimeout(timer); serial++;
       refresh.disabled = false;
@@ -343,7 +409,7 @@
       const key = {shared: "", personal: note.member_id, team: note.group_id, sector: note.sector}[scope];
       return {scope, key};
     }
-    function card(note, searched) {
+    function card(note, searched, selected) {
       const {scope, key} = detailsFor(note);
       const entry = element("article", "sm-card");
       entry.dataset.noteId = note.id;
@@ -351,7 +417,12 @@
       const badge = element("span", "sm-kind", kinds[note.kind]);
       badge.dataset.kind = note.kind;
       top.append(badge, element("span", "sm-scope", scopes[scope]));
+      const approved = scope === "personal" && key === "coordinator" && note.sector === "studio" &&
+        !note.group_id && !note.shared && note.kind === "lesson" && note.author === "Owner" && note.source === standupSource;
+      if (approved) top.append(element("span", "sm-approved", standupSource + " · #" + note.id));
       entry.append(top, element("h3", null, note.title));
+      if (selected) entry.append(element("p", "sm-reason", selected.has(note.id) ?
+        "Included if you enable notes for Meet." : "Outside the current Meet limit."));
       const content = element("p", "sm-body", note.body);
       entry.append(content);
       if (note.body.length > 330 || note.body.split("\n").length > 6) {
@@ -375,7 +446,8 @@
         time.dateTime = date.toISOString();
         byline.append(" · ", time);
       }
-      meta.append(byline, element("p", "sm-source", note.source ? "Source · " + note.source : "No source recorded"));
+      meta.append(byline);
+      if (!approved) meta.append(element("p", "sm-source", note.source ? "Source · " + note.source : "No source recorded"));
       entry.append(meta, audience(scope, key, note.sector));
       const confirm = element("div", "sm-confirm");
       const feedback = status();
@@ -419,12 +491,15 @@
       }
       const params = new URLSearchParams({scope: filter.scope, q});
       if (filter.id) params.set("member_id", filter.id);
+      const exact = standupOnly && q === standupSource && filter.scope === "personal" && filter.id === "coordinator";
+      if (exact) params.set("standup", "1");
       refresh.disabled = true;
       tell(resultStatus, q ? "Searching…" : "Loading notes…");
       try {
         const data = await request("/organization/notes?" + params);
         if (closed || stamp !== serial) return;
-        if (!Array.isArray(data?.items)) throw Error();
+        if (!Array.isArray(data?.items) || (exact && !Array.isArray(data.approved_ids))) throw Error();
+        const selected = exact ? new Set(data.approved_ids) : null;
         const seen = new Set();
         const results = document.createDocumentFragment();
         for (const note of data.items) {
@@ -435,14 +510,18 @@
               !Object.hasOwn(scopes, scope) || scope === "all") throw Error();
           if (filter.scope !== "all" && (filter.scope !== scope || filter.key !== key)) continue;
           seen.add(note.id);
-          results.append(card(note, Boolean(q)));
+          results.append(card(note, Boolean(q), selected));
         }
+        if (selected && [...selected].some(id => !seen.has(id))) throw Error();
         cards.append(results);
         const count = seen.size;
         const context = filter.scope === "all" ? "All notes" : describe(filter.scope, filter.key);
         const summary = count + (count === 1 ? " note" : " notes") + " · " + context +
           (count >= 60 ? " · Showing up to 60. Narrow your search for more." : "");
-        showResults(summary, data.search, Boolean(q));
+        if (exact) {
+          tell(resultStatus, selected.size + " selected for Meet when you opt in." +
+            (data.more ? " Showing the first 60 approved lessons." : ""));
+        } else showResults(summary, data.search, Boolean(q));
         if (!count) {
           empty.hidden = false;
           empty.append(element("p", null, q ? "No matching notes in this scope." : "No notes in this scope yet."));
@@ -501,16 +580,21 @@
       const target = writing.read();
       return JSON.stringify(readers(target.scope, target.key).map(p => p.id).sort());
     }
-    function update(next, selectedId, now) {
+    function update(next, selectedId, now, reload = false) {
       if (closed) return;
       clock = Number(now) || Date.now() / 1000;
       const active = next.map(({id, parent_id, sector, rank, name, role, region}) =>
         ({id, parent_id, sector, rank, name, role, region}));
       const key = JSON.stringify(active);
-      if (!initial && key === rosterKey) return;
+      if (!initial && key === rosterKey) {
+        // A Meet takeaway or withdrawal can change the notes without changing the roster.
+        if (reload) return load();
+        return;
+      }
       rosterKey = key;
       const previous = !initial && dirty() ? signature() : null;
       members = new Map(active.map(person => [person.id, person]));
+      standupGuide.hidden = members.get("coordinator")?.rank !== "coordinator";
       children = new Map();
       bySector = new Map();
       for (const member of active) {

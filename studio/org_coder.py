@@ -311,6 +311,26 @@ def _proposal(work, result, files, pattern):
     return {name:result[name] for name in _OUTPUT}
 
 
+def _revision_reads(previous, catalog):
+    """Reopen the original hunk locations for a review, including less relevant docs."""
+    if not previous:
+        return []
+    allowed = {name for _, name, _ in catalog}
+    requests = []
+    path = None
+    for line in previous["patch"].splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("--- a/"):
+            path = line[6:].rstrip("\t")
+        elif path in allowed and (hunk := re.match(r"@@ -([0-9]{1,8})[, ]",line)):
+            requests.append(dict(path=path,line=max(1,int(hunk[1]))))
+            path = None
+            if len(requests)>=16:
+                break
+    return requests
+
+
 def solve(work: Path, issue: dict, *, ask: Callable[[dict, dict, str], dict], feedback: str = "") -> dict:
     """Propose against one isolated checkout. The caller owns provider accounting and test retries."""
     work = Path(work)
@@ -329,7 +349,7 @@ def solve(work: Path, issue: dict, *, ask: Callable[[dict, dict, str], dict], fe
     words = set(re.findall(r"[a-z][a-z0-9_]{3,}", query))
     terms = sorted(words, key=lambda w:(-len(w), w))[:24]
     catalog = _catalog(work, query, terms, pattern)
-    read, search, files = [], [], []
+    read, search, files = _revision_reads(brief.get("previous"),catalog), [], []
     for calls_left in reversed(range(REPAIR_CALLS if feedback else MAX_CALLS)):
         context = _materials(work, catalog, terms, read, search, files)
         context.update(issue=brief, feedback=feedback, lookups_left=calls_left)

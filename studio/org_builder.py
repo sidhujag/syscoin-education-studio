@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import sqlite3
 import time
 import uuid
 
@@ -262,7 +263,7 @@ class Assignment:
         with database(self.path,write=True) as db:
             self.live(db)
             now = self.now()
-            proof = _sha(compact(result).encode())
+            proof = jobs.pr_proof(result["url"], result["number"], result["head"])
             row = eng._latest(db,job["case_id"])
             evidence = json.loads(row["evidence"])
             evidence["draft_pr"] = dict(status="open",at=now,record_sha256=proof,evidence_sha256=proof)
@@ -272,6 +273,18 @@ class Assignment:
                 FROM org_engineering_receipts WHERE id=?""",(now,compact(evidence),row["id"])).lastrowid
             db.execute("UPDATE org_coding SET receipt_id=? WHERE id=?",(key,self.key))
             self.finish(db,"opened","GitHub confirmed the tested commit. Awaiting your review.",result["url"])
+            if job["marketing_requested"]:
+                # A confirmed external submission stays confirmed even when
+                # Aster cannot accept a new local brief yet.
+                db.execute("SAVEPOINT marketing_handoff")
+                try:
+                    jobs.brief_marketing(db,now,jobs._latest(db,job["case_id"]))
+                except (ValueError, sqlite3.Error):
+                    db.execute("ROLLBACK TO marketing_handoff")
+                    db.execute("""UPDATE org_coding SET detail=? WHERE id=?""",
+                               ("PR open. Marketing handoff pending. Choose Send to Marketing to retry.",self.key))
+                finally:
+                    db.execute("RELEASE marketing_handoff")
 
     def fail(self,exc):
         with database(self.path,write=True) as db:

@@ -7,7 +7,7 @@
     decision:"Request decision", resolve:"Record decision", wait:"Wait for release", draft:"Draft reply",
     uncertain:"Flag uncertainty", verify:"Verify public reply", reopen:"Reopen",
     code_issue:"Code this issue", cancel_coding:"Cancel coding", retry_pr:"Open pull request",
-    accept_code:"Accept work",revise_code:"Request changes"};
+    accept_code:"Accept work",revise_code:"Request changes",brief_code:"Send to Marketing"};
   const jobStates={queued:"Queued",working:"Coding",testing:"Testing",submitting:"Opening pull request",
     ready:"Local patch ready",opened:"Pull request open",failed:"Coding failed",stale:"Out of date",
     cancelled:"Cancelled",uncertain:"Check pull request",accepted:"Accepted locally",revision_requested:"Changes requested"};
@@ -22,6 +22,12 @@
   const openForCode=c=>c.status!=="answered" && !c.decision && !c.needs_assignment;
   const canReview=(c,revise=false)=>openForCode(c) && !c.threads?.length && c.coding?.current===true &&
     c.coding.head && (c.coding.status==="ready" || (!revise && c.coding.status==="opened"));
+  const canBrief=job=>job?.current===true && job.head && job.pr_url &&
+    ["opened","accepted"].includes(job.status) && !job.marketing_project;
+  const projectId=id=>Number.isSafeInteger(id) && id>0;
+  const marketingScope="Marketing drafts posts for X, Reddit and Instagram. Aster reviews first, then you. Drafting uses separate organization turns. No posts are published.";
+  const briefStages={plan:"With Aster",marketing:"With Marketing",check_marketing:"Draft review",
+    owner:"Your review",accepted:"Accepted locally",archived:"Closed"};
   const completed=c=>c.status==="answered" && !c.threads?.length;
   const reviewed=job=>["accepted","revision_requested"].includes(job.status);
   const history={create:"Case opened",plan:"Plan changed",link:"Thread linked",evidence:"Evidence added",
@@ -132,6 +138,17 @@
     if (job.reviewed_at) box.append(el("strong","","Owner review · "+when(job.reviewed_at)));
     if (job.review_note) box.append(el("p","",job.review_note));
     if (job.pr_url) box.append(link(job.pr_url,"View pull request on GitHub ↗"));
+    if (projectId(job.marketing_project)) {
+      const phase=job.marketing_phase;
+      const tab=["accepted","archived"].includes(phase)?"History":phase?"Open":"Open or History";
+      box.append(el("p","oc-sub","Marketing · Aster brief #"+job.marketing_project+
+        (briefStages[phase]?" · "+briefStages[phase]:"")+". See "+tab+" in Aster’s briefs below."));
+    } else if (job.marketing_requested) {
+      const note=canBrief(job)?"Choose Send to Marketing to create the brief.":
+        !job.current || ["cancelled","failed","stale"].includes(job.status)?"Review the job before continuing.":
+        "Waiting for pull request confirmation.";
+      box.append(el("p",canBrief(job)?"oc-alert":"oc-sub","Marketing requested. No brief yet. "+note));
+    }
     if (job.description) {
       const issue=el("details","oc-issue");
       const text=el("p");
@@ -197,12 +214,13 @@
     search.placeholder="Find a case or lead";
     search.setAttribute("aria-label",search.placeholder);
     let filter="open", limit=5, data, signature, editor, disposed=false;
-    const filters=new Map(), versions=new WeakMap();
+    const filters=new Map(), versions=new WeakMap(), briefReceipts=new Map();
     let receipt;
     function matchesReceipt(c) {
       return c.id===receipt?.case_id && c.revision>=receipt.revision &&
         (!receipt.job_id || (c.coding?.id===receipt.job_id &&
-          (!receipt.request_id || c.coding.request_id===receipt.request_id)));
+          (!receipt.request_id || c.coding.request_id===receipt.request_id) &&
+          (!receipt.project_id || c.coding.marketing_project===receipt.project_id)));
     }
     const reveal=button("View case",()=>{
       const item=data.cases.find(matchesReceipt);
@@ -299,6 +317,7 @@
       }
       if (canReview(c,true)) operations.unshift("revise_code");
       if (canReview(c)) operations.unshift("accept_code");
+      if (canBrief(job)) operations.unshift("brief_code");
       for (const op of operations) {
         const label=op==="retry_pr" && job.status==="uncertain"?"Check and retry PR":labels[op];
         const b=button(label,()=>edit(op,c),["resolve","verify","accept_code"].includes(op)?"primary":"");
@@ -346,6 +365,11 @@
         (a,b)=>Number(!!b.decision)-Number(!!a.decision)||a.due_at-b.due_at||a.id-b.id);
       const previous=new Map([...list.querySelectorAll(".oc-card")].map(p=>[+p.dataset.caseId,p]));
       const nodes=rows.slice(0,limit).map(c=>{
+        // A confirmed brief can precede the next poll. Keep an old snapshot
+        // from offering a second handoff for the same commit.
+        const sent=briefReceipts.get(c.coding?.id);
+        if (sent && sent.case_id===c.id && sent.head===c.coding.head && sent.url===c.coding.pr_url && !c.coding.marketing_project)
+          c={...c,coding:{...c.coding,marketing_project:sent.project_id}};
         const prior=previous.get(c.id);
         const version=JSON.stringify([c,data.coding_enabled,data.repositories]);
         if (prior && versions.get(prior)===version) return prior;
@@ -385,7 +409,8 @@
       if (disposed || editor) return;
       const start=op==="code_issue", publish=op==="retry_pr", stop=op==="cancel_coding";
       const revise=op==="revise_code", reviewing=revise || op==="accept_code";
-      const codingAction=start || publish || stop || reviewing;
+      const brief=op==="brief_code";
+      const codingAction=start || publish || stop || reviewing || brief;
       const repos=data.repositories || [], job=c?.coding;
       const repoAtOpen=name=>repos.find(r=>r.name===name);
       if ((start || publish) && data.coding_enabled!==true) return;
@@ -405,7 +430,7 @@
       const cancel=button(stop?"Keep working":"Cancel",close);
       const save=button(({create:"Add case",link:"Link thread",draft:"Save draft",
         code_issue:"Start coding",cancel_coding:"Cancel job",retry_pr:job?.status==="uncertain"?"Check and retry PR":"Open pull request",
-        accept_code:"Mark complete",revise_code:"Save request",
+        accept_code:"Mark complete",revise_code:"Save request",brief_code:"Create brief",
         verify:"Record verified reply",reopen:"Reopen case",resolve:"Record decision"})[op] || "Save",submit,"primary");
       const saveLabel=save.textContent;
       controls.append(cancel,save);
@@ -419,7 +444,12 @@
         const existed=priorIds && (priorIds.has(result.case_id) || result.revision>1);
         const message={code_issue:"Coding request confirmed.",cancel_coding:"Cancellation request recorded.",
           retry_pr:"GitHub check requested.",accept_code:"Completed locally.",
+          brief_code:"Marketing · Aster brief #"+result.project_id+". See Open in Aster’s briefs below.",
           revise_code:"Changes saved. Choose Code this issue to assign another run."};
+        if (brief) {
+          briefReceipts.set(job.id,{...result,head:job.head,url:job.pr_url});
+          draw();
+        }
         notice.textContent="Case #"+result.case_id+" · "+(codingAction?
           "Job #"+result.job_id+" · "+message[op]:
           "revision "+result.revision+" confirmed."+(existed?" This discussion already had a case. The existing plan was kept.":""));
@@ -431,6 +461,13 @@
         if (stop) return cancellable(latest.coding)?"":"This job can no longer be cancelled.";
         if (reviewing) return canReview(latest,revise) && latest.coding.head===job.head &&
           latest.coding.status===job.status?"":"This patch changed.";
+        if (brief || publish) {
+          const next=latest.coding;
+          if (next.head!==job.head || next.status!==job.status || next.repo!==job.repo || next.pr_url!==job.pr_url ||
+              next.marketing_requested!==job.marketing_requested || next.marketing_project!==job.marketing_project ||
+              next.request_id!==job.request_id) return "The pull request or Marketing request changed.";
+          if (brief) return canBrief(next)?"":"The pull request is no longer current.";
+        }
         if (data.coding_enabled!==true) return "The organization stopped.";
         if (c && (!openForCode(latest) || (start && !canStart(latest.coding)))) return "This case changed.";
         const name=publish?job.repo:inputs.repo.value;
@@ -439,8 +476,7 @@
         if (!prior || !repo || prior.base!==repo.base || prior.target!==repo.target || prior.runner!==repo.runner ||
             prior.can_submit!==repo.can_submit || prior.registration!==repo.registration)
           return "The repository settings or base commit changed.";
-        if (publish && (!canPublish(latest.coding,repo) || latest.coding.repo!==job.repo || latest.coding.head!==job.head ||
-            latest.coding.status!==job.status)) return "The pull request or commit changed.";
+        if (publish && !canPublish(latest.coding,repo)) return "The pull request or commit changed.";
         return "";
       }
       let requestId, forget, retry;
@@ -454,8 +490,13 @@
                   (start?saved.id===job?.id:saved.id!==job.id)) continue;
               if (reviewing && (row.revision!==c.revision+1 || saved.head!==job.head ||
                   saved.status!==(revise?"revision_requested":"accepted"))) continue;
+              if (brief && (row.revision!==c.revision || saved.head!==job.head || saved.pr_url!==job.pr_url ||
+                  !projectId(saved.marketing_project))) continue;
+              if (publish && (row.revision!==c.revision || saved.head!==job.head)) continue;
+              if (inputs.marketing?.checked && !saved.marketing_requested && !projectId(saved.marketing_project)) continue;
               forget?.();
-              confirmed({case_id:row.id,revision:row.revision,job_id:saved.id});
+              confirmed({case_id:row.id,revision:row.revision,job_id:saved.id,
+                ...(brief?{project_id:saved.marketing_project}:{})});
               return;
             }
             const event=row.history?.find(item=>item.request_id===requestId);
@@ -526,6 +567,13 @@
         node.value=value || "";
         return node;
       }
+      function marketingOption(pending=false) {
+        const node=field("marketing",(pending?"Already requested. ":"")+"After PR confirmation, "+
+          marketingScope,"checkbox");
+        node.required=false;
+        node.checked=node.disabled=pending;
+        return node;
+      }
       if (start) {
         hint.textContent=(job?.status==="revision_requested"?"The original issue and requested changes are included. ":
           c?"The case plan is included. ":"Engineering will own the new case. ")+
@@ -541,13 +589,16 @@
         pr.required=false;
         const destination=el("p","oc-sub");
         fields.append(destination);
+        const marketing=marketingOption();
         const approval=field("approved","","checkbox");
         function review() {
           const target=repoAtOpen(repo.value);
+          marketing.checked=approval.checked=false;
+          marketing.parentElement.hidden=marketing.disabled=!pr.checked;
           destination.textContent=pr.checked?"GitHub · "+target.name+" → "+target.target+". Open for review only. No merge.":
             target && !allowsPR(target)?"Local only. This repository has no GitHub submission configured.":
             "Local only. Nothing will be pushed to GitHub.";
-          approval.nextElementSibling.textContent=pr.checked?"I approve up to 5 Codex calls and opening this pull request.":
+          approval.nextElementSibling.textContent=pr.checked?"I approve opening this pull request and up to 5 Codex calls for coding.":
             "I approve up to 5 Codex calls for a local patch.";
         }
         repo.onchange=()=>{
@@ -565,12 +616,18 @@
       }
       if (publish) {
         const target=repoAtOpen(job.repo);
-        hint.textContent="Use the existing commit for job #"+job.id+". No more Codex calls. No merge.";
+        hint.textContent="Use the existing commit for job #"+job.id+". No new coding run or merge.";
         fields.append(el("strong","","GitHub · "+job.repo+" → "+target.target),
           el("code","oc-base","Head "+job.head));
         if (job.status==="uncertain") fields.append(el("p","oc-alert",
           "The last submission was unconfirmed. Studio will check GitHub before retrying."));
+        marketingOption(job.marketing_requested===true);
         field("approved","I approve pushing this branch and opening a pull request on GitHub.","checkbox");
+      }
+      if (brief) {
+        hint.textContent=marketingScope+" If the organization is stopped, the brief waits until you start it.";
+        fields.append(el("strong","",job.repo+" · Job #"+job.id),link(job.pr_url),el("code","oc-base","Head "+job.head));
+        field("approved","I approve sending this pull request to Marketing for drafts.","checkbox");
       }
       if (stop) hint.textContent="Stop job #"+job.id+" in "+job.repo+"? Calls already made still count."+
         (job.head && job.submit_pr?" Check GitHub separately. A previous submission may still have opened a pull request.":"");
@@ -643,6 +700,7 @@
         const values={};
         for (const [key,node] of Object.entries(inputs)) {
           node.setCustomValidity("");
+          if (key==="marketing" && (!node.checked || (start && !inputs.submit_pr.checked))) continue;
           if (node.type==="checkbox") values[key]=node.checked;
           else if (node.type==="number") values[key]=node.valueAsNumber;
           else if (key==="due_at") {
@@ -673,7 +731,7 @@
             if (c) command.previous_job_id=job?.id || 0;
           } else {
             command.job_id=job.id;
-            if (publish || reviewing) command.head=job.head;
+            if (publish || reviewing || brief) command.head=job.head;
             if (reviewing) {
               command.action="review_code";
               command.decision=revise?"revise":"accept";
@@ -698,6 +756,7 @@
           const result=await act(action,{onRequestId(id,clear){ requestId=id; forget=clear; }});
           if (editor!==current) return;
           if (codingAction && (!result?.job_id || !result.case_id || !result.revision ||
+              (brief && !projectId(result.project_id)) ||
               (c && (result.case_id!==c.id || result.revision!==c.revision+(reviewing?1:0))) ||
               (start?result.job_id===job?.id:result.job_id!==job.id))) {
             current.busy=cancel.disabled=false;

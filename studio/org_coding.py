@@ -4,8 +4,10 @@ Registration is local. The web client can select a pinned repository, never
 supply paths, commands, credentials, Git remotes or a proposed patch.
 """
 import argparse
+from hashlib import sha256
 from pathlib import Path
 import json
+import re
 import time
 import uuid
 
@@ -30,7 +32,8 @@ CREATE TABLE IF NOT EXISTS org_coding(
  calls INTEGER NOT NULL DEFAULT 0, receipt_id INTEGER, head TEXT NOT NULL DEFAULT '',
  summary TEXT NOT NULL DEFAULT '', drafts TEXT NOT NULL DEFAULT '[]', patch TEXT NOT NULL DEFAULT '',
  pr_url TEXT NOT NULL DEFAULT '', lease TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL DEFAULT 0,
- turn_id INTEGER REFERENCES org_turns(id), attempt INTEGER NOT NULL DEFAULT 0
+ turn_id INTEGER REFERENCES org_turns(id), attempt INTEGER NOT NULL DEFAULT 0,
+ marketing_requested INTEGER NOT NULL DEFAULT 0, marketing_project INTEGER REFERENCES org_projects(id)
 );
 CREATE TABLE IF NOT EXISTS org_code_reviews(
  job_id INTEGER PRIMARY KEY REFERENCES org_coding(id), head TEXT NOT NULL,
@@ -45,6 +48,14 @@ CREATE INDEX IF NOT EXISTS org_coding_queue ON org_coding(status,id);
 
 def installed(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_coding'").fetchone())
+
+
+def upgrade(db):
+    columns = {r[1] for r in db.execute("PRAGMA table_info(org_coding)")}
+    for name, definition in (("marketing_requested","INTEGER NOT NULL DEFAULT 0"),
+                             ("marketing_project","INTEGER REFERENCES org_projects(id)")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE org_coding ADD COLUMN {name} {definition}")
 
 
 def register(path, repo, name, *, target="main", allow_pr=False, native=None):
@@ -69,7 +80,13 @@ def register(path, repo, name, *, target="main", allow_pr=False, native=None):
             raise ValueError("Open the integrated Studio first.")
         existing = db.execute("SELECT * FROM org_repositories WHERE name=?", (name,)).fetchone()
         row = (name,str(repo),identity,base,target,int(allow_pr))
-        if not existing or tuple(existing)[:6] != row or existing["runner"]!=plan:
+        # Enabling submission alone must not orphan a local patch. Origin and
+        # the pinned checkout were checked above. No work is queued here:
+        # retry_pr still requires explicit approval of the exact tested head.
+        if (existing and allow_pr and not existing["can_submit"]
+                and tuple(existing)[:5] == row[:5] and existing["runner"]==plan):
+            db.execute("UPDATE org_repositories SET can_submit=1 WHERE name=?", (name,))
+        elif not existing or tuple(existing)[:6] != row or existing["runner"]!=plan:
             db.execute("INSERT OR REPLACE INTO org_repositories VALUES(?,?,?,?,?,?,?,?)",(*row,uuid.uuid4().hex,plan))
             expire(db,int(time.time()))
         return dict(name=name, base=base, target=target, can_submit=bool(allow_pr))
@@ -155,6 +172,10 @@ def view(db, case_id, *, private=False):
     out.update(current=applicable(db,job) and job["status"]!="stale",
                engineer=store.member(db,job["engineer_id"],active=False)["name"])
     if private:
+        project = job["marketing_project"]
+        phase = db.execute("SELECT phase FROM org_briefs_workflow WHERE project_id=?", (project,)).fetchone() if project else None
+        out.update(marketing_requested=bool(job["marketing_requested"]), marketing_project=project,
+                   marketing_phase=phase[0] if phase else None)
         directory = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
         case_dir = directory / "coding" / job["branch"].split("/")[1] / str(job["attempt"])
         repo = db.execute("SELECT runner FROM org_repositories WHERE registration=?",(job["registration"],)).fetchone()
@@ -221,6 +242,8 @@ def _engineer(db, lead):
 def _start(db, now, ctl, data, case, prior):
     if data.get("approved") is not True or type(data.get("submit_pr")) is not bool:
         raise ValueError("Confirm this coding assignment and its destination.")
+    if data.get("marketing") and not data["submit_pr"]:
+        raise ValueError("Marketing needs a confirmed pull request. Open it first or choose GitHub submission.")
     name = store.clean(data.get("repo"),140,"repository")
     repo = db.execute("SELECT * FROM org_repositories WHERE name=?",(name,)).fetchone()
     if not repo or data.get("base")!=repo["base"]:
@@ -261,11 +284,11 @@ def _start(db, now, ctl, data, case, prior):
     engineer = _engineer(db,case["lead_id"])
     branch = f"codex/studio-{case['id']}-{uuid.uuid4().hex[:16]}"
     job_id = db.execute("""INSERT INTO org_coding(case_id,revision,lead,engineer_id,epoch,repo,registration,
-         base,target,branch,description,submit_pr,request_id,status,detail,updated_at,receipt_id)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'queued','Waiting for Engineering.',?,?)""",
+         base,target,branch,description,submit_pr,request_id,status,detail,updated_at,receipt_id,marketing_requested)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'queued','Waiting for Engineering.',?,?,?)""",
          (case["id"],case["revision"],case["lead_id"],engineer,ctl["epoch"],name,repo["registration"],
           repo["base"],repo["target"],branch,description,int(data["submit_pr"]),data["request_id"],now,
-          receipt["id"] if receipt else None)).lastrowid
+          receipt["id"] if receipt else None,int(data.get("marketing",False)))).lastrowid
     store.event(db,now,"owner","case",f"Engineering assigned case #{case['id']}",peer=engineer)
     return dict(case_id=case["id"],revision=case["revision"],job_id=job_id)
 
@@ -275,7 +298,9 @@ def act(db, ctl, data, provider, now):
         raise ValueError("Open the integrated Studio to assign engineers.")
     expire(db,now)
     action = data["action"]
-    if action not in ("cancel_coding","review_code") and (not ctl["enabled"] or provider!="codex"):
+    if "marketing" in data and type(data["marketing"]) is not bool:
+        raise ValueError("Choose whether to request Marketing drafts.")
+    if action not in ("cancel_coding","review_code","brief_code") and (not ctl["enabled"] or provider!="codex"):
         raise Conflict("Start the organization with Codex before assigning work.")
     case = prior = None
     if action!="code_issue" or "case_id" in data:
@@ -290,6 +315,12 @@ def act(db, ctl, data, provider, now):
         raise Conflict("Review the latest job.")
     if action=="review_code":
         return _review(db,now,data,case,prior)
+    if action=="brief_code":
+        if data.get("approved") is not True or data.get("head")!=prior["head"]:
+            raise Conflict("Confirm the tested commit before briefing Marketing.")
+        key = brief_marketing(db,now,prior)
+        db.execute("UPDATE org_coding SET request_id=? WHERE id=?",(data["request_id"],prior["id"]))
+        return dict(case_id=case["id"],revision=case["revision"],job_id=prior["id"],project_id=key)
     if action=="cancel_coding":
         if prior["status"] not in ("queued","working","testing"):
             raise Conflict("This job is no longer cancellable.")
@@ -306,8 +337,60 @@ def act(db, ctl, data, provider, now):
                                   (prior["repo"],)).fetchone()):
             raise Conflict("Confirm a current tested change on an approved GitHub repository.")
         db.execute("""UPDATE org_coding SET status='queued',epoch=?,submit_pr=1,detail='Waiting to check GitHub.',
-            updated_at=?,request_id=? WHERE id=?""",(ctl["epoch"],now,data["request_id"],prior["id"]))
+            updated_at=?,request_id=?,marketing_requested=max(marketing_requested,?) WHERE id=?""",
+            (ctl["epoch"],now,data["request_id"],int(data.get("marketing",False)),prior["id"]))
     return dict(case_id=case["id"],revision=case["revision"],job_id=prior["id"])
+
+
+def pr_proof(url,number,head):
+    # Keep the historical org_pull receipt order independent of the transport.
+    return sha256(compact(dict(url=url,number=number,head=head)).encode()).hexdigest()
+
+
+def marketing_payload(db,job):
+    """Use only PR facts bound to the exact GitHub and local verification receipts."""
+    receipt = eng.summary(db,job["case_id"])
+    row = eng._latest(db,job["case_id"])
+    url,head = job["pr_url"],job["head"]
+    match = re.fullmatch(r"https://github\.com/"+re.escape(job["repo"])+r"/pull/([1-9][0-9]{0,17})",url)
+    if (not match or not job["submit_pr"] or job["status"] not in ("opened","accepted")
+            or _latest(db,job["case_id"])["id"]!=job["id"] or not applicable(db,job)
+            or not receipt or not receipt["current"] or receipt["phase"]!="tested"
+            or receipt["id"]!=job["receipt_id"] or receipt["head"]!=head or receipt["base"]!=job["base"]
+            or receipt["draft_pr"]!="open" or not all(receipt[k]=="passed" for k in eng._LOCAL)):
+        raise Conflict("Review the latest confirmed pull request and its local checks first.")
+    number = int(match[1])
+    proof = json.loads(row["evidence"])
+    if (not proof.get("automated") or
+            proof["draft_pr"]["record_sha256"]!=pr_proof(url,number,head)):
+        raise Conflict("The pull request no longer matches the engineering receipt.")
+    # Never pass the original issue, patch, private review, local drafts or test logs.
+    title = f"Social drafts · {job['repo'].split('/')[-1][:65]} #{number} · {head[:10]}"
+    intro = (f"Engineering submitted {url} for review. Tested commit {head}. "
+             "The regression failed on the base and passed with the patch. Only the configured local checks are verified. "
+             "Describe it as proposed. Do not imply a merge, release or deployment. "
+             "Marketing, write three distinct, ready-to-review drafts in one text deliverable. "
+             "Label X (under 280 characters), Reddit (title and body), and Instagram (caption). "
+             "Explain the user benefit in plain language and link the PR. Return to Aster, then the owner. "
+             "Keep all drafts private. No posting.\nEngineering summary\n")
+    summary = " ".join(job["summary"].split())
+    room = 1200-len(intro)
+    if len(summary)>room:
+        summary = summary[:room-1].rsplit(" ",1)[0]+"…"
+    return dict(track="marketing",title=title,body=store.clean(intro+summary,1200,"marketing brief"))
+
+
+def brief_marketing(db,now,job):
+    from . import org_coordination
+    payload = marketing_payload(db,job)
+    if job["marketing_project"]:
+        return job["marketing_project"]
+    key = org_coordination.create(db,now,payload)["project_id"]
+    db.execute("""UPDATE org_coding SET marketing_requested=1,marketing_project=?,updated_at=?,
+                  detail=CASE WHEN status='opened' THEN 'GitHub confirmed the tested commit. Awaiting your review.'
+                              ELSE detail END
+                  WHERE id=?""",(key,now,job["id"]))
+    return key
 
 
 def reschedule(db,previous,case):

@@ -318,7 +318,7 @@ def _modify(db, ctl, data, provider, now):
         result = _configure(db,ctl,action,data,provider,now)
         org_coding.expire(db,now)
         return result
-    if action in ("code_issue","cancel_coding","retry_pr","review_code"):
+    if action in ("code_issue","cancel_coding","retry_pr","review_code","brief_code"):
         return org_coding.act(db,ctl,data,provider,now)
     if action in ("case_create","case_update","assign_experiment","review_experiment"):
         from . import org_coordination, org_cases, org_weekly

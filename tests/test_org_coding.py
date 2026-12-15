@@ -259,6 +259,42 @@ class Assignments(TestCase):
         self.assertEqual(self.calls,[])
         self.assertEqual(self.card()["coding"]["status"],"failed")
 
+    def test_enable_submission_keeps_local_receipt_and_needs_owner_approval(self):
+        jobs.register(self.path,self.source,REPO)
+        reg = self.board()["repositories"][0]["registration"]
+        self.send(**{**self.request,"registration":reg})
+        self.tick()
+        original = self.card()["coding"]
+        self.assertEqual(original["status"],"ready")
+        jobs.register(self.path,self.source,REPO,allow_pr=True)
+        self.restart()
+        self.assertEqual(self.board()["repositories"][0]["registration"],reg)
+        self.assertTrue(self.card()["coding"]["current"])
+        with self.assertRaises(store.Conflict):
+            self.send("retry_pr",**self.identity(),head=original["head"],approved=False)
+        with self.assertRaises(store.Conflict):
+            self.send("retry_pr",**self.identity(),head="a"*40,approved=True)
+        self.submit.assert_not_called()
+        self.send("retry_pr",**self.identity(),head=original["head"],approved=True)
+        self.tick()
+        self.assertEqual(self.card()["coding"]["status"],"opened")
+        self.assertEqual(self.submit.call_args.kwargs["head"],original["head"])
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.runs,list(eng._LOCAL))
+
+    def test_enabling_cannot_restore_revoked_or_retargeted_registration(self):
+        jobs.register(self.path,self.source,REPO)
+        reg = self.board()["repositories"][0]["registration"]
+        self.send(**{**self.request,"registration":reg})
+        self.tick()
+        jobs.register(self.path,self.source,REPO,target="other",allow_pr=True)
+        self.assertFalse(self.card()["coding"]["current"])
+        jobs.register(self.path,self.source,REPO)
+        jobs.register(self.path,self.source,REPO,allow_pr=True)
+        self.assertNotEqual(self.board()["repositories"][0]["registration"],reg)
+        self.assertFalse(self.card()["coding"]["current"])
+        self.submit.assert_not_called()
+
     def test_declining_or_unpinning_permission_queues_nothing(self):
         for bad in (dict(approved=False),dict(registration="old",submit_pr=True),dict(base="a"*40)):
             with self.assertRaises(ValueError):

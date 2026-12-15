@@ -233,6 +233,171 @@ for (const status of ["ready","uncertain"]) test("The owner can submit the exact
   assert.deepEqual(await values(p),[{action:"retry_pr",case_id:7,revision:3,job_id:12,head:patch.head,approved:true}]);
 });
 
+test("The optional Marketing brief is bound to PR approval and the selected repository",async t=>{
+  const p=await app(t,{cases:[],repositories:[repo,local]},320);
+  await btn(p,"Assign issue").click();
+  const pr=field(p,"submit_pr"), marketing=field(p,"marketing"), approved=field(p,"approved");
+  await field(p,"repo").selectOption(repo.name);
+  await field(p,"description").fill("Keep the trailing zero.");
+  assert.ok(await marketing.isHidden());
+  await pr.check();
+  assert.equal(await marketing.isChecked(),false);
+  await approved.check();
+  await marketing.check();
+  assert.equal(await approved.isChecked(),false);
+  assert.match(await p.locator("dialog").innerText(),/After PR confirmation.*X, Reddit and Instagram.*Aster reviews first.*organization turns.*No posts are published/);
+  await pr.uncheck();
+  assert.ok(await marketing.isHidden());
+  await pr.check();
+  assert.equal(await marketing.isChecked(),false);
+  await marketing.check();
+  await field(p,"repo").selectOption(local.name);
+  assert.ok(await marketing.isHidden());
+  assert.equal(await marketing.isChecked(),false);
+  await field(p,"repo").selectOption(repo.name);
+  await pr.check();
+  await marketing.check();
+  await approved.check();
+  await fits(p);
+  await btn(p,"Start coding").click();
+  assert.deepEqual(await values(p),[{action:"code_issue",description:"Keep the trailing zero.",repo:repo.name,
+    base:repo.base,registration:repo.registration,approved:true,submit_pr:true,marketing:true}]);
+});
+
+for (const pending of [false,true]) test("A PR retry "+(pending?"retains":"can add")+" a Marketing request",async t=>{
+  const job={...patch,submit_pr:pending,status:pending?"uncertain":"ready",marketing_requested:pending};
+  const p=await app(t,{cases:[{...row,coding:job}]},320);
+  await open(p);
+  const action=pending?"Check and retry PR":"Open pull request";
+  await btn(p,action).click();
+  const marketing=field(p,"marketing"), approved=field(p,"approved");
+  assert.equal(await marketing.isChecked(),pending);
+  assert.equal(await marketing.isDisabled(),pending);
+  assert.doesNotMatch(await p.locator("dialog").innerText(),/No more Codex calls/);
+  if (pending) {
+    assert.match(await p.locator("dialog").innerText(),/Already requested/);
+  } else {
+    await approved.check();
+    await marketing.check();
+    assert.equal(await approved.isChecked(),false);
+  }
+  await approved.check();
+  await fits(p);
+  await btn(p.locator("dialog"),action).click();
+  assert.deepEqual(await values(p),[{action:"retry_pr",case_id:7,revision:3,job_id:12,head:patch.head,
+    approved:true,marketing:true}]);
+});
+
+const opened={...patch,status:"opened",submit_pr:true,pr_url:"https://github.com/owner/wallet/pull/7"};
+const briefCommand={action:"brief_code",case_id:7,revision:3,job_id:12,head:patch.head,approved:true};
+test("An interrupted PR retry cannot overwrite a newer Marketing choice",async t=>{
+  const job={...patch,status:"uncertain",submit_pr:true,marketing_requested:false};
+  const p=await app(t,{cases:[{...row,coding:job}]});
+  await open(p);
+  await btn(p,"Check and retry PR").click();
+  await field(p,"marketing").check();
+  await field(p,"approved").check();
+  await p.evaluate(()=>window.drop=true);
+  await btn(p.locator("dialog"),"Check and retry PR").click();
+  const retry=btn(p,"Retry same request");
+  assert.ok(await retry.isEnabled());
+  assert.ok(await field(p,"marketing").isDisabled());
+  await change(p,{cases:[{...row,coding:{...job,marketing_requested:true,request_id:"another-owner"}}]});
+  assert.ok(await retry.isDisabled());
+  assert.equal(await field(p,"approved").isChecked(),false);
+  assert.equal((await values(p)).length,1);
+});
+
+test("A slow handoff without a project receipt waits for confirmation without another submission",async t=>{
+  const p=await app(t,{cases:[{...row,coding:opened}]});
+  await open(p);
+  await btn(p,"Send to Marketing").click();
+  await field(p,"approved").check();
+  await p.evaluate(()=>window.wait=true);
+  const submit=btn(p,"Create brief");
+  await submit.click();
+  assert.ok(await submit.isDisabled());
+  await p.evaluate(()=>window.resume());
+  await p.locator("dialog [role=alert]").filter({hasText:"confirm the coding receipt"}).waitFor();
+  assert.ok(await submit.isDisabled());
+  assert.doesNotMatch(await p.locator(".oc-notice").innerText(),/Aster brief/);
+  await change(p,{cases:[{...row,coding:{...opened,request_id:"exact-receipt",marketing_project:31}}]});
+  assert.ok(await p.locator("dialog").isHidden());
+  assert.match(await p.locator(".oc-notice").innerText(),/Aster brief #31/);
+  assert.deepEqual(await values(p),[briefCommand]);
+});
+
+for (const accepted of [false,true]) test("An "+(accepted?"accepted":"open")+" PR can be briefed once while stopped",async t=>{
+  const job={...opened,status:accepted?"accepted":"opened",marketing_requested:!accepted};
+  const item={...row,status:accepted?"answered":"unanswered",coding:job};
+  const p=await app(t,{cases:[item],coding_enabled:false},320);
+  if (accepted) await btn(p,"Recently completed 1").click();
+  await open(p);
+  if (!accepted) assert.match(await p.locator(".oc-coding").innerText(),/No brief yet.*Send to Marketing/);
+  await btn(p,"Send to Marketing").click();
+  const dialog=p.locator("dialog"), submit=btn(p,"Create brief");
+  assert.equal(await dialog.locator("a").getAttribute("href"),job.pr_url);
+  assert.ok((await dialog.innerText()).includes(job.head));
+  assert.match(await dialog.innerText(),/organization turns.*No posts are published.*until you start it/);
+  await submit.click();
+  assert.deepEqual(await values(p),[]);
+  await field(p,"approved").check();
+  await fits(p);
+  await p.evaluate(()=>window.result={case_id:7,revision:3,job_id:12,project_id:23});
+  await submit.click();
+  assert.deepEqual(await values(p),[briefCommand]);
+  assert.match(await p.locator(".oc-notice").innerText(),/Aster brief #23/);
+  assert.equal(await btn(p,"Send to Marketing").count(),0);
+  await change(p,{cases:[{...item,updated_at:1800000001}]});
+  assert.equal(await btn(p,"Send to Marketing").count(),0);
+  const saved={...job,request_id:"exact-receipt",marketing_requested:true,marketing_project:23};
+  await change(p,{cases:[{...item,coding:{...saved,marketing_phase:"owner"}}]});
+  assert.match(await p.locator(".oc-coding").innerText(),/Aster brief #23.*Your review.*Open/);
+  await change(p,{cases:[{...item,coding:{...saved,marketing_phase:"accepted"}}]});
+  assert.match(await p.locator(".oc-coding").innerText(),/Aster brief #23.*History/);
+  assert.ok(await btn(p,"View case").isVisible());
+  await fits(p);
+});
+
+test("Lost Marketing acknowledgment recovers only the matching confirmed brief",async t=>{
+  const p=await app(t,{cases:[{...row,coding:opened}]});
+  await open(p);
+  await btn(p,"Send to Marketing").click();
+  await field(p,"approved").check();
+  await p.evaluate(()=>window.drop=true);
+  await btn(p,"Create brief").click();
+  const saved={...opened,request_id:"exact-receipt",marketing_project:72,marketing_requested:true};
+  for (const other of [{request_id:"elsewhere"},{head:local.base},{marketing_project:null},{id:55}]) {
+    await change(p,{cases:[{...row,coding:{...saved,...other}}]});
+    assert.ok(await p.locator("dialog").isVisible());
+    assert.ok(await btn(p,"Retry same request").isDisabled());
+  }
+  await change(p,{cases:[{...row,coding:saved}]});
+  assert.ok(await p.locator("dialog").isHidden());
+  assert.equal(await p.evaluate(()=>window.cleared),true);
+  assert.match(await p.locator(".oc-notice").innerText(),/Aster brief #72/);
+  assert.deepEqual(await values(p),[briefCommand]);
+});
+
+test("Only the current confirmed PR can be sent, and a change cancels approval",async t=>{
+  const p=await app(t);
+  await open(p);
+  for (const other of [{current:false},{pr_url:""},{status:"uncertain"},{marketing_project:12}]) {
+    await change(p,{cases:[{...row,coding:{...opened,...other}}]});
+    assert.equal(await btn(p,"Send to Marketing").count(),0);
+  }
+  for (const other of [{head:local.base},{pr_url:opened.pr_url+"5"},{marketing_project:12}]) {
+    await change(p,{cases:[{...row,coding:opened}]});
+    await btn(p,"Send to Marketing").click();
+    await field(p,"approved").check();
+    await change(p,{cases:[{...row,coding:{...opened,...other}}]});
+    assert.equal(await field(p,"approved").isChecked(),false);
+    assert.ok(await btn(p,"Create brief").isDisabled());
+    await btn(p,"Cancel").click();
+  }
+  assert.deepEqual(await values(p),[]);
+});
+
 test("Cancellation targets a working job, never one already submitting",async t=>{
   const p=await app(t,{cases:[{...row,coding:{...patch,status:"working"}}],coding_enabled:false});
   await open(p);

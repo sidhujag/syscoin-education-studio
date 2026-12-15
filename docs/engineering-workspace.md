@@ -24,6 +24,14 @@ This selects the current **committed HEAD**. Refresh the desk after registration
 
 Add `--allow-pr --target main` to registration for a repository that should accept pull requests. Substitute the actual target branch. The trusted checkout's fetch and push origin must both match that GitHub repository. The service user needs Git and GitHub CLI signed in with permission to push a new branch and open a PR. The local base must match the remote target at submission. No force push, automatic merge, deployment, messaging, or social publishing is part of this workflow.
 
+To submit a tested local patch later, enable `--allow-pr` on the same checkout with the same target, base and test plan. Studio keeps the existing verification. Review the exact commit in Daily work and authorize its submission. Changing the checkout, base, target or test plan requires fresh verification.
+
+## Hand off a pull request to Marketing
+
+Request social drafts when authorizing the PR, or choose **Send to Marketing** on the confirmed PR later. Studio checks the GitHub receipt against the tested commit. Aster gets a private brief with the PR link, commit, engineering summary and scope of the local checks. The original issue, review notes, patch and logs stay with Engineering.
+
+Marketing writes separate X, Reddit and Instagram drafts. Aster reviews them and sends them to you under **Aster’s briefs**. Drafting uses organization turns and waits while the organization is stopped. If creating the brief fails, retry **Send to Marketing** on the same PR. Studio reuses an existing brief. This step never publishes posts.
+
 ## What the engineer does
 
 1. Studio exports the pinned commit into a separate Git repository. It ignores uncommitted edits. The engineer searches relevant source, requests more context when necessary, and returns literal edits plus new regression tests. Studio applies them to the isolated checkout and creates a single commit.

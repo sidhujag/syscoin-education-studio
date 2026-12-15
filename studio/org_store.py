@@ -130,6 +130,7 @@ def init(path, now=None):
             if "runner" not in {r[1] for r in db.execute("PRAGMA table_info(org_repositories)")}:
                 db.execute("ALTER TABLE org_repositories ADD COLUMN runner TEXT NOT NULL DEFAULT ''")
             org_coordination.upgrade(db)
+            org_coding.upgrade(db)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")

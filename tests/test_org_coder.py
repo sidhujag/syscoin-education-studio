@@ -161,6 +161,16 @@ class Proposals(TestCase):
                          {p.relative_to(self.work).as_posix():b.decode() for p,b in original.items()})
         self.assertEqual(original, {p:p.read_bytes() for p in self.work.rglob("*") if p.is_file()})
 
+    def test_review_reopens_original_hunk_behind_higher_ranked_files(self):
+        for i in range(40):
+            self.put(f"calendar/rules_{i}.py", "# calendar rules\n")
+        self.put("zeta/notes.md", "# other\n" * 4000 + "Keep this instruction.\n" + "# end\n" * 4000)
+        patch = ("diff --git a/zeta/notes.md b/zeta/notes.md\n--- a/zeta/notes.md\n"
+                 "+++ b/zeta/notes.md\n@@ -4001,1 +4001,1 @@\n-Keep this instruction.\n+Revised.\n")
+        self.assertEqual(self.solve(PLAN, issue=dict(ISSUE, previous={"patch":patch})), PLAN)
+        self.assertEqual(self.calls[0]["files"][0]["path"], "zeta/notes.md")
+        self.assertIn("Keep this instruction.", self.calls[0]["files"][0]["content"])
+
     def test_read_and_literal_search_across_large_repo(self):
         for i in range(720):
             self.put(f"archive/snapshot_{i}.py", "# 📅 " * 500 + "\n")

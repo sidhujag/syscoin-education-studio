@@ -4,7 +4,7 @@ import json
 import logging
 import time
 
-from . import org_agenda, org_coordination, org_lineage, org_personality, org_recall, org_room
+from . import org_agenda, org_chat, org_coordination, org_lineage, org_personality, org_recall, org_room
 from . import codex_runner, org_growth, org_brain as brain, org_roster as roster, org_work as work
 from .org_store import DAY, clean, compact, database, event, hire, member, remember, retire, settings
 from .swarm import StepError
@@ -130,7 +130,8 @@ def _sending(path, key, now, question_context=None, *, brief_context=None, input
             raise Interrupted()
         if question_context is not None:
             org_room.assert_current(db,question_context,now)
-        if brief_context is not None and not org_coordination.current(db,now,brief_context):
+        if brief_context is not None and (not org_coordination.current(db,now,brief_context)
+                                          or not org_chat.current(db,brief_context)):
             raise Interrupted()
         ctl = settings(db)
         if _interactive_work(db) or (ctl["budget"] and allowance(db,now)["calls"] >= ctl["budget"]):
@@ -227,7 +228,7 @@ def _decision(db, now, who, proposal, context):
 
 def _finish(db, key, now, context, result, usage, observation, spec, trace=(), invited_through=0):
     actor = _live(db,key,now)
-    if not org_coordination.current(db,now,context):
+    if not org_coordination.current(db,now,context) or not org_chat.current(db,context):
         raise Interrupted()
     who = member(db,actor)
     manager = who["rank"] != "staff"
@@ -280,7 +281,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if held:
         # A proposed status change and its success claim must never outrun the board.
         title, report, signal = "Project change held", held, "blocked"
-    event(db,now,actor,signal,title,report,attention=signal=="owner",sources=links,work_id=work_id)
+    report_id = event(db,now,actor,signal,title,report,attention=signal=="owner",sources=links,work_id=work_id)
+    org_chat.answer(db,actor,report_id,context["messages"])
+    org_chat.mark_received(db,actor,context)
     reflection = None
     if memory and not held:
         reflection = remember(db,now,actor,"personal",who,"note",title,memory,"Personal reflection")
@@ -288,7 +291,19 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if manager and not held and result["team_lesson"].strip():
         remember(db,now,actor,"team",who,"lesson",title,result["team_lesson"],"Team review")
     recipients = {entry["id"] for entry in context["contacts"]}
+    if not manager:
+        recipients.intersection_update([who["parent_id"]])
     for mail in ([] if held else result["messages"][:3]):
+        if mail.get("action"):
+            db.execute("SAVEPOINT group_chat")
+            try:
+                org_chat.dispatch(db,now,who,mail,context)
+            except ValueError as error:
+                db.execute("ROLLBACK TO group_chat")
+                event(db,now,actor,"returned","Group message held",str(error))
+            finally:
+                db.execute("RELEASE group_chat")
+            continue
         recipient = mail["to"]
         if recipient not in recipients or not db.execute(
                 "SELECT 1 FROM org_members WHERE id=? AND active",(recipient,)).fetchone():
@@ -307,8 +322,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         if count>=2:
             event(db,now,actor,"returned","Waiting on a reply","Two messages are already waiting with this person.")
             continue
+        received = [m["id"] for m in context["messages"] if m.get("sender")==recipient
+                    and m.get("body") and not m.get("held_event") and m.get("kind")=="handoff"]
         event(db,now,actor,"handoff",clean(mail["subject"],125,"subject"),text,
-              peer=recipient,notify=True,work_id=work_id)
+              peer=recipient,notify=True,work_id=work_id,
+              reply_to=received[0] if len(received)==1 else None)
     if manager and not held and result["management"]["action"]:
         db.execute("SAVEPOINT staffing")
         try:

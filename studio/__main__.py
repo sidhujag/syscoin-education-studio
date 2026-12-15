@@ -20,8 +20,8 @@ from .swarm import INVESTIGATION, SCROLL_STORY, Swarm, model_provider
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("studio")
 RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/|story/)")
-ORG_ROUTE = re.compile(r"/api/private/organization(?:/(member|events|work|notes|people|projects|replay|room|stage|voice))?")
-ORG_ASSET = re.compile(r"/(?:organization|org-(?:tree|inspector|memory|work|portraits|stories|projects|room|stage|listen))\.(?:js|css)")
+ORG_ROUTE = re.compile(r"/api/private/organization(?:/(member|events|work|notes|people|projects|replay|room|stage|voice|chats?))?")
+ORG_ASSET = re.compile(r"/(?:organization|org-(?:tree|inspector|memory|work|portraits|stories|projects|room|stage|listen|chat))\.(?:js|css)")
 
 
 def _contributor_response(handler, *, private=False, data=None):
@@ -65,7 +65,8 @@ def _organization_response(handler, page="", data=None):
             result = org_inboxes.check(handler.app.swarm.db_path, organization._id(data.get("member_id")))
         else:
             result = organization.act(handler.app.swarm,data)
-            handler.app.org_wake.set()
+            if data.get("action") != "chat_seen":
+                handler.app.org_wake.set()
     except (org_voice.VoiceUnavailable, org_transcribe.TranscriptionUnavailable) as exc:
         return handler.json(503, {"error":str(exc)})
     except organization.Conflict as exc:
@@ -724,6 +725,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.can_access_private(path):
                     return self.json(403,{"error":"Owner credential required."})
                 max_size = 1_280_128
+            if path == "/api/private/organization" and self.can_access_private(path):
+                # Up to 5,000 selected roster IDs for an explicit chat audience.
+                max_size = 550_000
             if not 2 <= size <= max_size:
                 return self.json(413, {"error": "Invalid request size."})
             data = json.loads(self.rfile.read(size))

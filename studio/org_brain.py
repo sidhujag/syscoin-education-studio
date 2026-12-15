@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import json
 
 from . import org_lab, org_roster as roster, org_work as work, org_recall
-from . import org_personality, org_agenda, org_inboxes, org_direction
+from . import org_personality, org_agenda, org_inboxes, org_direction, org_chat
 from .org_direction import CHARTER, PURPOSE
 from .org_store import DAY, settings
 
@@ -28,7 +28,13 @@ line for cross-team expertise. Do not acknowledge an acknowledgment. Invite a co
 If a message has a batch, use only the supplied attachments. Carry earlier findings forward from batch.previous.
 When through < total more will arrive, so give a running summary and wait to conclude until the final batch.
 If a deliverable uses an attached result, begin a line in its body “Using Work #123, …” with the actual revision ID.
-Only credit results you used. For a finished handoff, tell your manager what changed and why. For an owner request, answer in the report.
+Only credit results you used. For a finished handoff, tell your manager what changed and why.
+Your direct_history and earlier_owner_messages are conversation history. Continue the exchange where it left off.
+For a new owner message, your report goes back to that private chat. Answer the question first,
+as a colleague would. Ask a specific follow-up if it would change the decision. Skip unrelated updates.
+Staff send questions and findings only to their own direct manager, including replies to group discussions.
+When a colleague asks a question, answer with a direct message to that contact. A report alone will not reach them.
+Ask a focused follow-up if you're missing something important. Skip acknowledgements that add no information.
 read selects one optional reference for your next turn, or to supply data for a program now. Use reference for a
 library ID or leave blank. Reading is separate from execution. Do not report future results as observed.
 Deliverable kind may be empty. Revise your own item using revision_of = latest work ID, otherwise 0. Use 0 and
@@ -83,6 +89,13 @@ def schema(manager, reads):
         deliverable=_object(kind=_choice("",*work.KINDS), title=text, body=text, code=text, fixture=text,
                             revision_of={"type":"integer"}))
     if manager:
+        ids = {"type":"array","items":text}
+        number = {"type":"integer"}
+        spec["properties"]["messages"]["items"] = {"anyOf":[
+            spec["properties"]["messages"]["items"],
+            _object(action=_choice("create_group"),title=text,members=ids,teams=ids,body=text),
+            _object(action=_choice("add_group","remove_group"),group_id=number,members=ids,teams=ids),
+            _object(action=_choice("group_message"),group_id=number,body=text)]}
         spec["properties"].update(team_lesson=text,
             management=_object(action=_choice("","coach","recognize","hire","replace","retire"),
                                member_id=text, rank=_choice("","staff","manager"),
@@ -123,10 +136,6 @@ def _contacts(db, who):
                  FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.parent_id=? AND m.active""",
                  (who["id"],)):
             contacts[r["id"]] = dict(r,relation="direct report")
-    else:
-        for r in db.execute(f"""SELECT {fields} FROM org_members WHERE active AND parent_id=?
-                           AND id!=? AND sector=? AND rank='staff'""",(parent,who["id"],who["sector"])):
-            contacts[r["id"]] = dict(r,relation="peer")
     return contacts
 
 
@@ -172,11 +181,13 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
                                if p["lead_id"]==who["id"] and p["status"] in ("proposed","active","blocked")]
         spec = schema(False,reads)
         instruction = org_readers.prepare(context,spec)
+        org_chat.prepare(db,who,context,reader=True)
         # Defer the signup question, while still delivering notifications for linked inboxes.
         occupied = bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
         instruction += org_inboxes.prepare(db,who["id"],context,spec,now,allow_setup=not occupied)
         return context, spec, instruction + _personal(db,who,context,now,index,trace)
     org_direction.attach(db,who,context)
+    org_chat.prepare(db,who,context)
     context["projects"] = projects
     guidance = org_coordination.attach(db,who,now,context) if manager else ""
     spec = schema(manager,reads)
@@ -185,4 +196,14 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
     account = org_inboxes.prepare(db,who["id"],context,spec,now)
-    return context, spec, COMMON + ("\n"+MANAGE if manager else "") + guidance + account + _personal(db,who,context,now,index,trace)
+    return context, spec, COMMON + ("\n"+MANAGE+GROUPS if manager else "") + guidance + account + _personal(db,who,context,now,index,trace)
+
+
+GROUPS = """
+Use messages for direct chat with a listed contact (to, subject, body). When a decision needs
+several people, use create_group with a short title and an opening question in body. Select individual
+contact IDs in members and manager IDs in teams only to invite their entire branch. Use empty lists
+for unused selections. You are included. Use add_group for new contacts or remove_group when someone
+no longer needs the discussion. Removing someone only changes this group. Continue in group_chats
+with group_message and the same group_id. Address relevant questions there, or stay quiet if answered.
+Never copy a private exchange into a group. A group post is visible to everyone in it and the owner."""

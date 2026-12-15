@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/organization.css">
   <link rel="stylesheet" href="/org-tree.css">
   <link rel="stylesheet" href="/org-inspector.css">
+  <link rel="stylesheet" href="/org-chat.css">
   <link rel="stylesheet" href="/org-memory.css">
   <link rel="stylesheet" href="/org-work.css">
   <link rel="stylesheet" href="/org-stories.css">
@@ -20,6 +21,7 @@
   <script defer src="/org-tree.js"></script>
   <script defer src="/org-portraits.js"></script>
   <script defer src="/org-inspector.js"></script>
+  <script defer src="/org-chat.js"></script>
   <script defer src="/org-stories.js"></script>
   <script defer src="/org-projects.js"></script>
   <script defer src="/org-memory.js"></script>
@@ -80,6 +82,7 @@
       <div class="sections" role="group" aria-label="Workspace">
         <button type="button" data-view="studio" aria-pressed="false" data-full-studio>Aster</button>
         <button type="button" data-view="team" aria-pressed="true">Team</button>
+        <button type="button" data-view="chat" aria-pressed="false">Chats <span id="chat-badge" hidden></span></button>
         <button type="button" data-view="room" aria-pressed="false">Standup</button>
         <button type="button" data-view="work" aria-pressed="false">Work</button>
         <button type="button" data-view="memory" aria-pressed="false">Memory</button>
@@ -87,6 +90,7 @@
         <button type="button" data-view="decisions" aria-pressed="false">Decisions <span id="badge" hidden></span></button>
       </div>
       <section data-section="studio" id="studio-overview" aria-label="Aster’s desk" data-full-studio hidden></section>
+      <section data-section="chat" id="chats" aria-label="Team conversations" hidden></section>
       <section data-section="team" aria-label="Team structure">
         <div class="team-bar">
           <button type="button" class="jump" id="home">All teams</button>

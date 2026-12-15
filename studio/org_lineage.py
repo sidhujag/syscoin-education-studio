@@ -188,7 +188,14 @@ class Inputs:
                 work["inspect"] = kept[0]
                 if kept[1:]:
                     work["also_attached"] = kept[1:]
+        for chat in context.get("group_chats", ()):
+            recent = chat["posts"]+chat.get("earlier",[])
+            held = self.filter(db,now,"event",(p["id"] for p in recent))
+            for post in recent:
+                if post["id"] in held:
+                    post.pop("body",None)
         for family,container,key in (("work",work,"mine"),("milestone",context,"practice"),
+                                     ("event",context,"direct_history"),
                                      ("question",context,"earlier"),("event",context,"earlier_owner_messages"),
                                      ("trait",context["you"],"traits")):
             if key in container:

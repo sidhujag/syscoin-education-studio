@@ -9,7 +9,7 @@ import json
 import re
 import time
 
-from . import org_direction, org_brain as brain, org_growth, org_knowledge as knowledge, org_runtime, org_work, org_readers, org_projects, org_room
+from . import org_chat, org_direction, org_brain as brain, org_growth, org_knowledge as knowledge, org_runtime, org_work, org_readers, org_projects, org_room
 from .org_store import (DAY, Conflict, clean, compact, database, event, hire, init, integer,
                         interrupt, member, remember, retire, settings)
 
@@ -118,6 +118,7 @@ def state(db,now,provider):
                    JOIN org_members m ON m.id=b.id WHERE m.active""").fetchone()[0]
     coordinator = _events(db,"e.member_id='coordinator' AND e.kind IN ('progress','waiting','blocked','owner')",count=1)
     return {"now":now, "config":ctl,"members":_members(db,now),"metrics":_stats(db,now),
+            "chat_unread":org_chat.unseen(db),
             "usage":org_runtime.allowance(db,now),"provider":provider,"model":org_growth.MODEL,
             "active":dict(working) if working else None,"finishing":waiting,
             "next_at":max(ctl["next_at"],wake or now) if ctl["enabled"] else None,
@@ -145,6 +146,10 @@ def read(swarm, page="", query=None, *, now=None):
     with database(swarm.db_path) as db:
         if not page:
             return state(db,now,swarm.model_provider)
+        if page == "chats":
+            return org_chat.index(db,now)
+        if page == "chat":
+            return org_chat.history(db,now,query.get("thread",""),_cursor(query,"before"))
         if page == "studio":
             from . import org_coordination
             return org_coordination.board(db,now,before=_cursor(query,"before"),
@@ -229,6 +234,12 @@ def _configure(db, ctl, action, data, provider, now):
 
 def _modify(db, ctl, data, provider, now):
     action = data.get("action")
+    if action=="chat_seen":
+        return org_chat.seen(db,data)
+    if action in ("create_group","add_group","remove_group"):
+        return org_chat.change(db,now,data)
+    if action=="group_message":
+        return org_chat.post(db,now,data)
     if action in ("start","stop","configure"):
         return _configure(db,ctl,action,data,provider,now)
     if action in ("brief","review_brief"):

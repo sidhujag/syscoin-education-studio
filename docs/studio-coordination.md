@@ -2,6 +2,16 @@
 
 Start in **Organization → Aster** in the full Studio. If your private server only runs Standup and the team, keep using it for introductions. It cannot see the research database. Opening a separate full Studio on an empty directory creates a different team.
 
+## Conversations
+
+Choose **Message Aster** or **Team → a person → Message**. Under **Chats → Mine**, sent messages stay with replies. **Queued** means the person still has to read it. Replies arrive on working turns. If the organization is stopped, messages wait. A report from before chat was available can appear as **Activity after your message** because it has no recorded reply ID.
+
+**With manager** opens the selected member’s exchange with their supervisor. **Between members** lets you search by either name. As owner you can observe both sides and open a separate private conversation with either person.
+
+Under **Chats → New group**, select individuals or choose **Include team** for a manager and all current reports, including nested teams. Preview the names before creating the group. In **Members** you can add or remove people. Membership is a snapshot. Later hires must be added. Removing someone leaves their job and the group’s history intact. They stop receiving posts. If added back, they receive only new messages.
+
+Managers can start a group, post, and change membership on their own turns. Staff read group updates and send findings privately to their direct manager. Groups share one copy of a message. Reading chats never asks a model to respond. The private owner Inbox links to Chats and continues to track decisions separately.
+
 ## Before introductions
 
 1. Check the team shows **Stopped**. Open **Standup** in the private workspace. Select one member at a time, for example Aster, Mika or Romi.

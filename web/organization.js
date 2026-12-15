@@ -37,6 +37,8 @@
     clearTimeout(pollTimer);
     for (const room of Object.values(rooms)) room.destroy();
     rooms = {}; data = null; members.clear(); retries.clear();
+    $("chat-badge").hidden = true;
+    $("chat-badge").textContent = "";
     selected = "coordinator"; sending = false; logLast = logFirst = 0;
     $("settings").close(); $("plan").reset();
     $("inside").hidden = $("lock-owner").hidden = true;
@@ -53,10 +55,12 @@
     locked = false;
     selected = new URLSearchParams(location.search).get("member") || "coordinator";
     $("inside").hidden = $("lock-owner").hidden = false;
-    if (window.AsterDesk) rooms.studio = AsterDesk.mount($("studio-overview"), {request,act,select,openWork,navigate});
+    const message = id => openChat("dm:"+id);
+    if (window.StudioChat) rooms.chat = StudioChat.mount($("chats"), {request,act,select,openWork,openChat,navigate});
+    if (window.AsterDesk) rooms.studio = AsterDesk.mount($("studio-overview"), {request,act,select,openWork,navigate,message});
     if (window.StudioRoom) rooms.room = StudioRoom.mount($("room"),{request,act,select,onSpeaker});
     rooms.tree = StudioTree.mount($("tree"), id=>select(id,false));
-    rooms.info = StudioInspector.mount($("profile"), {request,act,select,memory,openWork});
+    rooms.info = StudioInspector.mount($("profile"), {request,act,select,memory,openWork,message});
     rooms.memory = StudioMemory.mount($("library"), {request,act,select});
     rooms.work = StudioWork.mount($("gallery"), {request,act,select});
     if (window.StudioProjects) rooms.projects = StudioProjects.mount($("projects"), {request,act,select,openWork});
@@ -64,7 +68,8 @@
   }
   function schedule() {
     clearTimeout(pollTimer);
-    if (!locked && !document.hidden) pollTimer = setTimeout(refresh, view==="room" ? 1800 : data?.config.enabled ? 5000 : 15000);
+    if (!locked && !document.hidden) pollTimer = setTimeout(refresh, view==="room" ? 1800 :
+      view==="chat" ? 3500 : data?.config.enabled ? 5000 : 15000);
   }
   async function refresh() {
     if (locked) return;
@@ -165,10 +170,19 @@
     }
   }
 
-  function navigate(next, push=true) {
+  function openChat(thread) {
+    navigate("chat",true,thread);
+    if (matchMedia("(max-width:820px)").matches)
+      document.querySelector(".sections").scrollIntoView({block:"start"});
+    else $("chats").scrollIntoView({block:"nearest"});
+  }
+  function navigate(next, push=true, thread) {
     closeSearch(true);
     view = next;
     const url = new URL(location.href);
+    if (next!=="chat" || thread==="") url.searchParams.delete("thread");
+    else if (thread) url.searchParams.set("thread",thread);
+    if (next==="chat") url.hash="";
     if (view==="team") url.searchParams.delete("view"); else url.searchParams.set("view",view);
     if (selected==="coordinator") url.searchParams.delete("member"); else url.searchParams.set("member",selected);
     if (url.href!==location.href) {
@@ -253,6 +267,10 @@
     summary();
     for (const tab of tabs) tab.setAttribute("aria-pressed",tab.dataset.view===view);
     for (const panel of document.querySelectorAll("[data-section]")) panel.hidden=panel.dataset.section!==view;
+    $("chat-badge").hidden = !data.chat_unread;
+    $("chat-badge").textContent = data.chat_unread ? String(data.chat_unread) : "";
+    if (view==="chat") rooms.chat?.update(data);
+    else rooms.chat?.hide();
     if (view==="room") rooms.room?.update(data,selected);
     else rooms.room?.hide();
     if (view==="studio") rooms.studio?.update(data);

@@ -107,11 +107,12 @@ def database(path, write=False):
 
 def init(path, now=None):
     now = int(time.time() if now is None else now)
+    from . import org_chat
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_room, org_inboxes
     with closing(connect(path)) as db, db:
         db.executescript(roster.SCHEMA + knowledge.SCHEMA + SCHEMA + org_readers.SCHEMA + org_projects.SCHEMA + org_growth.SCHEMA
                          + org_semantic.SCHEMA + org_personality.SCHEMA + org_agenda.SCHEMA
-                         + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA)
+                         + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA)
         full = db.execute("SELECT 1 FROM sqlite_master WHERE name='runs' AND type='table'").fetchone()
         if full:
             from . import org_coordination, org_lineage
@@ -122,6 +123,7 @@ def init(path, now=None):
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
+        org_chat.upgrade(db)
 
 
 def settings(db):
@@ -165,6 +167,8 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
         created_at,unread,attention,sources,work_id,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
         (actor, peer, kind, title, body, now, int(notify), int(attention),
          compact(sources), work_id, reply_to)).lastrowid
+    from . import org_chat
+    org_chat.record(db,key,actor,kind,peer)
     if reply_to:
         from . import org_lineage
         org_lineage.inherit(db,"event",reply_to,key)

@@ -314,13 +314,16 @@ def _merge(target, organization):
                     WHERE type='table' AND name NOT GLOB 'sqlite_*'""")}
         # These additive migrations backfill keys and policy on initialization.
         additive = {"org_reserved_names", "org_enrollment_policy", "org_question_requests"}
+        chats = {t for t in expected if t.startswith("org_chat_")}
+        if not original.intersection(chats):
+            additive.update(chats)
         if original - expected or expected - original - additive:
             raise ValueError("Unknown or incomplete standalone organization schema.")
         db.execute("BEGIN")
         db.execute("PRAGMA defer_foreign_keys=ON")
         # Remove only bootstrap records created in this candidate. Studio-only
         # coordination tables must never inherit standalone assignments.
-        for table in ("org_minds", "org_reserved_names", "org_members", "org_control"):
+        for table in ("org_minds", "org_reserved_names", "org_members", "org_control", "org_chat_origin"):
             db.execute(f"DELETE FROM main.{table}")
         for table in sorted(original):
             cols = db.execute(f"PRAGMA main.table_xinfo({table})").fetchall()

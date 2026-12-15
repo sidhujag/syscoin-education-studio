@@ -42,7 +42,7 @@
     check_routes:"Check route flags", observed:"Public checks received", unavailable:"No current readings"
   };
 
-  function mount(host, {request,act,select,openWork,navigate}) {
+  function mount(host, {request,act,select,openWork,navigate,message:openMessage}) {
     let disposed=false, visible=false, epoch=0, loading=false, modal=0;
     let checkDialog, state, peers, previous, cursors=[], history=false, reviews=false, initial=true;
     const fingerprints=new WeakMap();
@@ -53,6 +53,7 @@
     const active=button("Open",()=>browse(false)), previousWork=button("History",()=>browse(true));
     const primary=button("Brief Aster",()=>composer(),"primary");
     const tools=el("div","ad-tools",el("div","ad-toggle",active,previousWork),primary);
+    if (openMessage) tools.insertBefore(button("Message Aster",()=>openMessage("coordinator")),primary);
     const main=el("div","ad-main",tools,feedback,empty,cards,pages);
     const dialog=el("dialog","ad-dialog");
     dialog.setAttribute("aria-labelledby","ad-modal-title");

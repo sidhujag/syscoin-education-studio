@@ -80,7 +80,7 @@ def _edit(db, actor, reader, now, value, observed):
         raise ValueError("Choose an agenda action.")
 
 
-def apply(db, who, now, value, *, passed=False, observed=None):
+def apply(db, who, now, value, *, passed=False, observed=None, keep_routine=False):
     """Return the next candidate Unix wake time. observed is the agenda shown at turn start."""
     member = store.member(db, who["id"])
     actor, now = member["id"], int(now)
@@ -105,6 +105,10 @@ def apply(db, who, now, value, *, passed=False, observed=None):
     # An early interruption must not defer another commitment. Ignoring an
     # overdue one leaves its date visible but never schedules an immediate loop.
     future = [item["due_at"] for item in pending if not item["due"]]
-    if delay is not None or not pending or len(future) < len(pending):
+    if keep_routine:
+        # An extra offer does not replace the next routine check. Explicit
+        # reminders and mail received during inference can still wake it earlier.
+        future.append(member["next_at"])
+    elif delay is not None or not pending or len(future) < len(pending):
         future.append(now + (delay or 60) * 60)
     return min(future)

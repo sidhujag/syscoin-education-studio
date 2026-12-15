@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 _JOINED = ("joined_recording", "joined_not_recording")
 _FINISHED = ("ended", "error", "uncertain")
 _LEFT = ("leaving", "ended", "post_processing", "data_deleted", "fatal_error")
+_STATUS_TIMEOUT = .5
 
 
 @dataclass
@@ -54,7 +55,8 @@ class Party:
                 if not guest.actor or guest.actor == "coordinator" or guest.actor in self._seats:
                     continue
                 key = f"studio-aster-guest-{self.session.session}-{guest.actor}"
-                seat = self._seats[guest.actor] = _Seat(guest._replace(since=0), key)
+                # A new seat must not spend its first status read on a pre-invite poll.
+                seat = self._seats[guest.actor] = _Seat(guest._replace(since=0), key, polled=self._round)
                 try:
                     threading.Thread(target=self._run, args=(seat,), daemon=True,
                                      name="Studio Meet guest").start()
@@ -133,7 +135,7 @@ class Party:
             if remaining <= 0 or not self._live(seat):
                 return False
         try:
-            info = self.api(seat.route, timeout=min(.5, remaining))
+            info = self.api(seat.route, timeout=min(_STATUS_TIMEOUT, remaining))
         except Exception:
             info = None
         state = None
@@ -169,10 +171,11 @@ class Party:
             self._round += 1
             requested = self._round
             self._condition.notify_all()
+            # Allow one parallel status read plus time for workers to wake and publish.
             self._condition.wait_for(
                 lambda: not self._active() or all(
                     s.polled >= requested or s.state in _FINISHED for s in self._seats.values()),
-                timeout=min(.3, self.end - self.clock()))
+                timeout=min(_STATUS_TIMEOUT + .05, self.end - self.clock()))
             return {actor: s.guest for actor, s in self._seats.items()
                     if s.state == "joined" and s.polled >= requested and self._active()}
 

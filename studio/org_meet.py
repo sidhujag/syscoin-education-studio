@@ -731,19 +731,20 @@ class Conversation:
             else:
                 self._last_chat = None
             now = self.clock()
-            _latest_leave(rows, now, self.last_poll)
-            self.last_poll = now
+            # Only people can take the floor. Keep this poll's original
+            # captions separately for recalling earlier Studio replies.
+            history = rows
             if isinstance(rows, list):
-                # The connector can deliver our own captions after the person
-                # replies. Never let an echo take the floor or cancel an answer.
                 rows = type(rows)(r for r in rows if not (_valid_row(r) and (
                     _from_aster(r) or (self.roster is not None and self.roster.is_studio(r)))))
+            _latest_leave(rows, now, self.last_poll)
+            self.last_poll = now
             self._follow(rows, now)
             if incomplete and self._waiting and (self.follow_discussion or self._waiting.joining or self._waiting.guest):
                 # A transport failure is not proof a source was deleted.
                 # Hold the unsent audio briefly and require a complete fresh
                 # snapshot, including any selected chat, before speaking.
-                return [], None
+                return [], None, None
             if self._voice_partner:
                 speaker, until, _ = self._voice_partner
                 if (now > until or not isinstance(rows, list)
@@ -754,11 +755,18 @@ class Conversation:
             recent = _discussion_rows(rows, now)
             if recent and recent[-1].get("via") == "chat":
                 self._last_chat = recent[-1]
-            return recent, rows if recent else []
+            if not recent:
+                return [], [], []
+            # A late echo or incidental chat must not become the request,
+            # even when the connector gives it the same time as the speaker.
+            if history[-1] is not rows[-1]:
+                end = next(i for i in range(len(history)-1, -1, -1) if history[i] is rows[-1])
+                history = history[:end+1]
+            return recent, rows, history
 
-        rows, observed = read()
+        rows, observed, history = read()
         if self._waiting:
-            if self._deliver(rows, observed, output):
+            if self._deliver(rows, observed, history, output):
                 return
             # A genuine turn change may itself be a direct question.
         if not rows:
@@ -809,7 +817,7 @@ class Conversation:
         opening = (conversational and self._greeted_at is not None and self.last < 0
                    and 0 <= now-self._greeted_at < 25)
         talking = (conversational and not self._guests and not redirected and (self.other_count == 1 or opening))
-        resuming = bool(self._unfinished and self._can_resume(self._unfinished, identity, observed, now))
+        resuming = bool(self._unfinished and self._can_resume(self._unfinished, identity, observed, history, now))
         direct = direct or spoken_follow or talking or resuming
         relevant = re.search(r"\b(blocked|blocker|unclear|undecided|owner|unassigned|stuck|"
                              r"any updates|any questions|any thoughts|need to decide|who can)\b", text, re.I)
@@ -854,7 +862,7 @@ class Conversation:
             since = self._guests[guest].since
             if span[0][0] < since:
                 return
-            observed = [r for r in observed if _valid_row(r) and r["timestamp_ms"] >= since]
+            history = [r for r in history if _valid_row(r) and r["timestamp_ms"] >= since]
             follow_up = None
         context = {"brief": self.brief, "addressed": bool(direct), "previous_response": self.previous}
         if self.other_count is not None:
@@ -872,7 +880,8 @@ class Conversation:
                 context.pop("previous_speaker",None)
         if guest or (self.follow_discussion and not follow_up):
             context["follow_discussion"] = True
-            memory, sources = _call_context(observed, now, after=self._answered)
+            memory, sources = _call_context(history, now, after=self._answered,
+                                            roster=self.roster, invited=self._invited)
             if not sources:
                 return
             context.update(memory)
@@ -903,10 +912,15 @@ class Conversation:
             if not _guest_address(request,self._invited):
                 check = ""
         public = ""
+        lookup_sources = ()
         if not guest and not check and getattr(getattr(self.approved,"grant",None),"allow_search",False) is True:
             if not sources:
                 sources = tuple(_source_key(r,r["transcription"]["transcript"]) for r in rows)
-            public = self.exchange.reply(context,identity,start,now,sources)
+            # Studio's own clarification is neither the user's answer nor
+            # an intervening speaker. Bind lookup consent to human rows only.
+            people = {(r["timestamp_ms"], _speaker(r)) for r in observed if _valid_row(r)}
+            lookup_sources = tuple(key for key in sources if key[:2] in people)
+            public = self.exchange.reply(context,identity,start,now,lookup_sources)
             context["_lookup"] = public
         elif guest or joining:
             self.exchange.reset()
@@ -933,14 +947,14 @@ class Conversation:
         if isinstance(line, _Lookup):
             # A model can propose a lookup. Only a current, unedited request can
             # authorize it. A second inference has its own turn and receipt.
-            latest, visible = read()
+            latest, _, visible = read()
             if (not latest or not sources or not _still_present(sources, visible)
                     or latest[-1]["timestamp_ms"] != start or not self.active()
                     or self.clock() >= (start + row["duration_ms"]) / 1000 + 20):
                 self.last = start
                 _voice(self.approved,"superseded")
                 return
-            public = self.exchange.confirm(context,identity,start,self.clock(),sources,line.query)
+            public = self.exchange.confirm(context,identity,start,self.clock(),lookup_sources,line.query)
             if public:
                 line = decide(self.path, self.epoch, {"_lookup":public},self.clock,
                               rehearsal_end=self.end if self.rehearsal else None,
@@ -985,7 +999,7 @@ class Conversation:
             if sources and self._takeaway():
                 # A listening decision can remember a fact too. Check that
                 # the original caption is still present and uncorrected.
-                _, fresh = read()
+                _, _, fresh = read()
                 if fresh and _still_present(sources, fresh):
                     self._remember()
             return
@@ -1023,13 +1037,13 @@ class Conversation:
         self._waiting = _PendingSpeech(identity, revision, follow_up, partner, line, language, data, now,
                                        (start + row["duration_ms"]) / 1000 + 20, sources, started, decided,
                                        recall_query, guest, joining, request if joining else "",
-                                       (context,action,public) if not guest and not check else ())
+                                       (context,action,public,lookup_sources) if not guest and not check else ())
         self._deliver(*read(), output)
 
-    def _can_resume(self, pending, identity, observed, now):
+    def _can_resume(self, pending, identity, observed, history, now):
         if (not pending.exchange or identity != pending.identity or identity[0] != "caption"
                 or not _follow_window(identity) or now > pending.deadline
-                or not observed or not pending.sources or not _still_present(pending.sources, observed)):
+                or not observed or not pending.sources or not _still_present(pending.sources, history)):
             return False
         previous = pending.sources[-1][0]
         return (pending.exchange[0].get("other_attendees") == self.other_count
@@ -1055,7 +1069,7 @@ class Conversation:
             return (seat.current(db) and org_runtime._meet_guest(
                 db, int(self.clock()), self.approved, seat.actor))
 
-    def _deliver(self, rows, observed, output):
+    def _deliver(self, rows, observed, history, output):
         """Only speak to the same still-current request, once, after a pause."""
         pending, self._waiting = self._waiting, None
         identity, revision = pending.identity, pending.revision
@@ -1074,7 +1088,7 @@ class Conversation:
             rows = _discussion_rows(prefix, pending.requested_at) + rows
         span = _addressed_span(rows, self._invited, after=self._answered)
         current = _request_revision(latest, span)
-        if (not pending.follow_up and self._can_resume(pending, _speaker(latest), observed, self.clock())):
+        if (not pending.follow_up and self._can_resume(pending, _speaker(latest), observed, history, self.clock())):
             # Repeating the identical question while waiting does not require
             # a second retrieval, model call, or render. Keep the original expiry.
             intervening = [r for r in observed if r["timestamp_ms"] > pending.sources[-1][0]]
@@ -1090,7 +1104,7 @@ class Conversation:
                 return False
         if (_from_aster(latest) or _speaker(latest) != identity or current != revision
                 or (pending.follow_up and latest.get("chat_parent") != pending.follow_up)
-                or (pending.sources and not _still_present(pending.sources, observed))):
+                or (pending.sources and not _still_present(pending.sources, history))):
             _voice(self.approved, "superseded")
             return False
         if not self.active():
@@ -1158,12 +1172,12 @@ class Conversation:
                 self._presence()
         self._asked = False
         if pending.exchange:
-            context, action, public = pending.exchange
+            context, action, public, lookup_sources = pending.exchange
             self._asked = action == "ask" or pending.line.endswith("?")
             if self._asked and self.approved is not None:
                 self.approved.last_action = "ask"
             if getattr(getattr(self.approved,"grant",None),"allow_search",False) is True:
-                self.exchange.spoke(context,identity,self.last,self._spoken_at,pending.sources,
+                self.exchange.spoke(context,identity,self.last,self._spoken_at,lookup_sources,
                                     "ask" if self._asked else action,pending.line,public)
         self._recall_query = pending.recall_query
         self._remember()
@@ -1303,7 +1317,27 @@ _INTERPRETATION = re.compile(
     r"traduc(?:e|ir|iendo|ción)|traduzcas|en (?:español|inglés)|in (?:Spanish|English))\b", re.I)
 
 
-def _call_context(rows, now, *, after=-1):
+def _studio_label(row, roster, invited):
+    """Name a known guest only from Studio's own roster, never a raw display name."""
+    if roster is not None and roster.is_studio(row):
+        from .org_meet_roster import _name
+        label = _name(row["speaker_name"])
+        for seat in invited.values():
+            if _name(seat.name) == label:
+                return "Studio guest: " + seat.name
+        return "Studio guest"
+    if not _from_aster(row):
+        return ""
+    # A generic bot flag suppresses a trigger but does not identify Aster.
+    if (org_meet_history._ASTER.match(row["speaker_name"])
+            or any(row.get(k) is True for k in ("is_self", "speaker_is_self", "participant_is_self"))
+            or any(isinstance(person, dict) and person.get("is_self") is True
+                   for person in (row.get("speaker"), row.get("participant")))):
+        return "Aster"
+    return None
+
+
+def _call_context(rows, now, *, after=-1, roster=None, invited=None):
     """Pick whole exchanges from this admission's current snapshot, never a private log."""
     # The API returns the current call on every poll, including corrections.
     # Only select context once a new turn qualifies. Earlier remarks are
@@ -1312,17 +1346,20 @@ def _call_context(rows, now, *, after=-1):
     for row in rows:
         if not _valid_row(row) or row["timestamp_ms"] > now * 1000:
             continue
+        label = _studio_label(row, roster, invited or {})
+        if label is None or (label and row.get("via", "caption") != "caption"):
+            continue
         text = _safe(row["transcription"]["transcript"], 700)
         if text and org_meet_history._safe(text):
-            records.append((row, text))
-    if not records or records[-1][0] is not rows[-1]:
+            records.append((row, text, label))
+    if not records or records[-1][0] is not rows[-1] or records[-1][2]:
         return {}, ()
 
     # Keep a continuous exchange, then rank the rest of the call *before*
     # applying the excerpt budget. Adjacent answers often have no query words.
     boundary = len(records)
     remaining = 2800
-    for _, text in reversed(records[-12:]):
+    for _, text, _ in reversed(records[-12:]):
         if len(text) > remaining:
             break
         remaining -= len(text)
@@ -1330,21 +1367,21 @@ def _call_context(rows, now, *, after=-1):
     # A question can span multiple captions. Combine only verified neighbours.
     first = len(records) - 1
     while (first > max(0, len(records) - 4) and records[first-1][0]["timestamp_ms"] > after
-           and _adjacent(records[first-1][0], records[first][0])):
+           and not records[first-1][2] and _adjacent(records[first-1][0], records[first][0])):
         first -= 1
-    request = " ".join(text for _, text in records[first:])
+    request = " ".join(text for _, text, _ in records[first:])
     query = set(org_knowledge._terms(request)) - {"aster", "astra", "astor"}
     reference = org_meet_history.reference_request(request)
     matches, language_requests, values = [], [], []
-    for index, (row, text) in enumerate(records[:boundary]):
-        if reference and not _from_aster(row) and org_meet_history.reference_value(text):
+    for index, (_, text, label) in enumerate(records[:boundary]):
+        if reference and not label and org_meet_history.reference_value(text):
             values.append(index)
         # Keep a change of interpreting assignment available even after a
         # long digression. This is evidence for the model, never an action.
-        if _INTERPRETATION.search(text):
+        if not label and _INTERPRETATION.search(text):
             language_requests.append(index)
         score = len(query.intersection(org_knowledge._terms(text)))
-        if score and not _from_aster(row):
+        if score:
             # Repeated questions must not displace a decision or its correction.
             statement = not org_meet_history._question(text)
             change = statement and bool(org_meet_history._CORRECTION.search(text))
@@ -1372,12 +1409,11 @@ def _call_context(rows, now, *, after=-1):
         context["request_parts"] = len(records)-first
     sources, speakers = [], {}
     for index in sorted(earlier) + list(range(boundary, len(records))):
-        row, text = records[index]
-        label = "participant"
-        if _from_aster(row):
-            label = "Aster"
-        elif (uid := (row.get("speaker_uuid") or "").strip()):
-            label += " " + str(speakers.setdefault(uid, len(speakers)+1))
+        row, text, label = records[index]
+        if not label:
+            label = "participant"
+            if (uid := (row.get("speaker_uuid") or "").strip()):
+                label += " " + str(speakers.setdefault(uid, len(speakers)+1))
         field = "earlier_in_call" if index < boundary else "discussion"
         context.setdefault(field, []).append({"speaker": label, "via": row.get("via", "caption"), "text": text})
         sources.append(_source_key(row, text))

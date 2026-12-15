@@ -523,6 +523,45 @@ class OfflineMerge(TestCase):
                              .fetchone()[0], 5)
         self.assertEqual(self.preflight_cli(1)["blockers"], {"private_reports_queued_unclaimed": 5})
 
+    def test_preflight_ignores_only_ctime_changes_on_the_wal(self):
+        with closing(sqlite3.connect(self.main)) as writer:
+            writer.execute("UPDATE runs SET status='queued'")
+            writer.commit()
+            wal = Path(str(self.main.resolve()) + "-wal")
+            original = staging._stamp
+            before = original(wal, staging.MAIN)
+            for index, field in enumerate(("device", "inode", "size", "mtime", "ctime")):
+                with self.subTest(field=field):
+                    after = list(before)
+                    after[index] += 1
+                    stamps = iter((before, tuple(after)))
+
+                    def observe(path, name):
+                        return next(stamps) if path == wal else original(path, name)
+
+                    with patch.object(staging, "_stamp", observe):
+                        report = self.preflight_cli(1)
+                    expected = "runs" if field == "ctime" else "studio_changed"
+                    self.assertEqual(report["blockers"], {"studio_sidecars": 2, expected: 1})
+
+    def test_preflight_discards_counts_after_a_concurrent_wal_commit(self):
+        count = staging._count_work
+        with closing(sqlite3.connect(self.main)) as writer:
+            writer.execute("UPDATE runs SET status='queued'")
+            writer.commit()
+
+            def changed(db, name):
+                result = count(db, name)
+                if name == staging.MAIN:
+                    writer.execute("UPDATE runs SET status='closed'")
+                    writer.commit()
+                return result
+
+            with patch.object(staging, "_count_work", changed):
+                report = self.preflight_cli(1)
+            self.assertEqual(report["blockers"], {"studio_sidecars": 2, "studio_changed": 1})
+            self.assertNotIn("personas_enabled", report["counts"])
+
     def test_preflight_skips_incomplete_sidecars_and_rejects_unsafe_private_input(self):
         Path(str(self.main) + "-wal").touch()
         self.private.chmod(0o644)

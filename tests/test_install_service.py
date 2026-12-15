@@ -292,9 +292,15 @@ class LoginService(unittest.TestCase):
                 with patch.object(server, "ROOT", self.staged):
                     self.candidate = server.Studio(self.data, 1)
                 self.addCleanup(stop)
+                def stand_in(name):
+                    def target(*args):
+                        job(*args)
+                    target.__name__ = name
+                    return target
+
                 for name in ("_attention", "_community", "_board", "_dispatch", "_manage", "_outreach",
-                             "_render", "_worker", "_documents", "_periodic"):
-                    setattr(self.candidate, name, job)
+                             "_render", "_worker", "_documents", "_periodic", "_organization", "_inboxes"):
+                    setattr(self.candidate, name, stand_in(name))
                 self.candidate._private_reviews = review
                 self.candidate.start(9999)
             return self.status(0)
@@ -345,7 +351,10 @@ class LoginService(unittest.TestCase):
         self.assertEqual(self.commands(), ["print", "bootout", "bootstrap"])
         self.assertEqual(self.response.read.call_count, 2)
         self.assertTrue(self.candidate.health()["ready"])
-        self.assertEqual(len(self.jobs), 12)
+        self.assertEqual(len(self.jobs), 14)
+        self.assertCountEqual(self.jobs, [t.name for t in self.candidate.threads])
+        self.assertIn("studio-organization",self.jobs)
+        self.assertIn("studio-inboxes",self.jobs)
         self.assertEqual(triage.get_item(self.db, self.case)["status"], "reviewing")
         self.assertFalse((self.staged / install.INSTALL_GATE).exists())
         with patch.object(server, "ROOT", self.staged):

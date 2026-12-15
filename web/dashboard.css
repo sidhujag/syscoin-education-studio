@@ -55,7 +55,11 @@ nav a:hover, .more summary:hover, footer a:hover { color: var(--ink); }
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px #04090870;
 }
 .more a { display: block; padding: 10px; border-radius: 5px; }
-.more .pulse-link { display: none; }
+.more .pulse-link, .more .organization-link { display: none; }
+@media (max-width: 895px) {
+  .mast nav > .organization-link { display: none; }
+  .more .organization-link { display: block; }
+}
 .more a:hover { background: var(--raised); }
 .primary, .secondary, .settings, .connection, .preferences { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .primary { color: #10241a; background: var(--mint); border-color: var(--mint); min-height: 44px; padding-inline: 19px; font-weight: 650; }

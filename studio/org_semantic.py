@@ -1,0 +1,264 @@
+"""Local meaning search over immutable notes, working styles and public roles.
+
+The worker reads short batches, embeds outside the database and rechecks the
+revision before storing it. Queries never get indexed. Every read joins back
+to an authorized source record before ranking, including during reindexing.
+"""
+
+import heapq
+import logging
+import math
+import operator
+import sys
+
+from . import org_knowledge as knowledge
+
+LOG = logging.getLogger(__name__)
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS org_outlooks (
+ id INTEGER PRIMARY KEY REFERENCES org_turns(id),
+ member_id TEXT NOT NULL REFERENCES org_members(id), body TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS org_outlook_owner ON org_outlooks(member_id,id DESC);
+CREATE TABLE IF NOT EXISTS org_vector_format (
+ id INTEGER PRIMARY KEY CHECK(id=1), tag TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS org_vectors (
+ family TEXT NOT NULL, ref NOT NULL, part TEXT NOT NULL,
+ model TEXT NOT NULL, vector BLOB NOT NULL,
+ PRIMARY KEY(family,ref,part)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS org_vector_note_changed
+ AFTER UPDATE OF withdrawn_at,superseded_by,title,body ON org_notes BEGIN
+   DELETE FROM org_vectors WHERE family='note' AND ref=NEW.id;
+ END;
+CREATE TRIGGER IF NOT EXISTS org_vector_profile_changed
+ AFTER UPDATE OF role,personality,interests,active ON org_members BEGIN
+   DELETE FROM org_vectors WHERE family='person' AND ref=NEW.id;
+ END;
+"""
+
+# Profile search includes only the public role and self-description. Never
+# put a person's private history, journal, mail or project activity here.
+_DOCUMENTS = {
+    "note": ("org_notes", "withdrawn_at IS NULL AND superseded_by IS NULL", "title,body"),
+    "outlook": ("org_outlooks", "1", "body"),
+    "trait": ("org_traits", "ended_by IS NULL", "text"),
+    "person": ("org_members", "active=1", "role,personality,interests"),
+}
+
+
+def _parts(family, row):
+    if family == "trait":
+        return [("text",row["text"])]
+    if family == "person":
+        return [(k,row[k]) for k in ("role","personality","interests") if row[k].strip()]
+    # Short overlapping windows keep an example near the end of a long note findable.
+    text = row["body"]
+    parts = [("title",row["title"])] if family == "note" else []
+    start = 0
+    while start < len(text):
+        end = min(len(text), start+360)
+        if end < len(text):
+            end = text.rfind(" ", start+240, end) if " " in text[start+240:end] else end
+        parts.append((str(start), text[start:end]))
+        if end == len(text):
+            break
+        start = end-50
+    return parts
+
+
+def _pending(db, family, limit, after):
+    table, where, fields = _DOCUMENTS[family]
+    def batch(low):
+        return list(db.execute(f"""SELECT s.rowid AS position,id,{fields} FROM {table} s
+              WHERE s.rowid>? AND {where} AND NOT EXISTS (
+              SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref=s.id)
+              ORDER BY s.rowid LIMIT ?""",(low,family,limit)))
+    return batch(after) or (batch(0) if after else [])
+
+
+class Index:
+    def __init__(self, encoder):
+        self.encoder = encoder
+        self.ready = False
+        self.prepared = False
+        self._format_tag = None
+        self.after = {}
+
+    def update(self, path, limit=6):
+        from .org_store import database
+        if not self.prepared:
+            # Probe both language models on systems that can upgrade them
+            # independently. A stable tag is sufficient for a pinned model.
+            tag = getattr(self.encoder,"tag",None)
+            if not tag:
+                probe = self.encoder.encode(["A book in the library.", "¿Dónde está la brújula?"],query=True)
+                tag = "|".join(item[0] for item in probe if item)
+                if not tag:
+                    return 0
+            tag += ":windows-v1"
+            with database(path,write=True) as db:
+                prior = db.execute("SELECT tag FROM org_vector_format").fetchone()
+                if not prior or prior[0]!=tag:
+                    db.execute("DELETE FROM org_vectors")
+                    db.execute("INSERT OR REPLACE INTO org_vector_format VALUES(1,?)",(tag,))
+                self.ready = bool(db.execute("SELECT 1 FROM org_vectors LIMIT 1").fetchone())
+            self._format_tag = tag
+            self.prepared = True
+        with database(path) as db:
+            pending = [(family,row,_parts(family,row)) for family in _DOCUMENTS
+                       for row in _pending(db,family,limit,self.after.get(family,0))]
+        if not pending:
+            return 0
+        results = iter(self.encoder.encode([s for _,_,parts in pending for _,s in parts]))
+        written = 0
+        with database(path,write=True) as db:
+            # Another worker may have rebuilt the index while this batch was encoding.
+            if not db.execute("SELECT 1 FROM org_vector_format WHERE id=1 AND tag=?", (self._format_tag,)).fetchone():
+                self.ready = False
+                return 0
+            for family,row,parts in pending:
+                # An unsupported language must not strand the rest of the queue.
+                self.after[family] = row["position"]
+                values = [next(results,None) for _ in parts]
+                if not all(values):
+                    # Never mark a partly encoded note as indexed. A retry can fill it in.
+                    continue
+                table, where, fields = _DOCUMENTS[family]
+                current = db.execute(f"SELECT rowid AS position,id,{fields} FROM {table} WHERE id=? AND {where}",
+                                     (row["id"],)).fetchone()
+                if current != row:
+                    continue
+                db.executemany("INSERT OR REPLACE INTO org_vectors VALUES(?,?,?,?,?)",
+                    ((family, row["id"], name, model, vector)
+                     for (name,_),(model,vector) in zip(parts,values)))
+                written += 1
+        self.ready = written > 0
+        return written
+
+    def query(self, text):
+        if not text or not text.strip():
+            return None
+        try:
+            values = self.encoder.encode([text[:650]], query=True)
+            self.ready = bool(values and values[0])
+            return values[0] if self.ready else None
+        except Exception:
+            # No search failure should interrupt a scheduled turn.
+            self.ready = False
+            LOG.warning("Local sentence lookup unavailable. Using the concept index.")
+            return None
+
+    def run(self, path, stop):
+        try:
+            while not stop.is_set():
+                try:
+                    if self.update(path):
+                        stop.wait(.025)
+                        continue
+                except Exception:
+                    LOG.warning("Local memory indexing paused. Retrying shortly.")
+                stop.wait(3 if self.ready else 30)
+        finally:
+            self.encoder.close()
+
+
+def _similarity(query, blob):
+    if not blob or len(query)!=len(blob) or len(blob)%4:
+        return -1
+    left, right = memoryview(query).cast("f"), memoryview(blob).cast("f")
+    # Both encoders store normalized float32 arrays.
+    score = math.sumprod(left,right) if hasattr(math,"sumprod") else sum(map(operator.mul,left,right))
+    return score if math.isfinite(score) and -1.001<=score<=1.001 else -1
+
+
+def _best(rows, vector, limit):
+    """Keep a bounded list of document matches, even in a large workspace."""
+    if not vector:
+        return {}
+    model, raw = vector
+    threshold = (.65 if model.startswith("apple-nl-sentence:es") else .37
+                 if model.startswith("apple-nl-sentence:") else .28)
+    def candidates():
+        for ident,part,blob in rows:
+            score = _similarity(raw,blob)
+            if score >= threshold:
+                yield score,ident,part
+    matches = {}
+    for score,ident,part in heapq.nlargest(limit*10,candidates()):
+        if ident not in matches:
+            matches[ident] = (score,part)
+        if len(matches)>=limit:
+            break
+    return matches
+
+
+def notes(db, active, args, vector, limit):
+    if not vector:
+        return {}
+    rows = db.execute(f"""SELECT n.id,v.part,v.vector FROM org_notes n
+            JOIN org_vectors v ON v.ref=n.id AND v.family='note' AND v.model=?
+            WHERE {active}""", (vector[0],*args))
+    return _best(rows,vector,limit)
+
+
+def status(db, index, vector, *, options=None):
+    if options is None:
+        family,table,where,args = "person","org_members","n.active",()
+    else:
+        family,table = "note","org_notes"
+        scope,args = knowledge._scope(options.get("sector"),options.get("member_id"),
+                                      options.get("group_ids",()),False,options["only_scope"])
+        where = "n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND " + scope
+    total, indexed = db.execute(f"""SELECT count(*), count(*) FILTER (WHERE EXISTS (
+          SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref=n.id))
+          FROM {table} n WHERE {where}""",(family,*args)).fetchone()
+    mode = "index"
+    if index and index.ready:
+        mode = "hybrid" if total==indexed else "building"
+    return dict(mode=mode,used=bool(vector),indexed=indexed,total=total)
+
+
+def people(db, text, vector, *, visible=None, limit=6):
+    """Rank colleagues by role, interests or working style within the caller's directory."""
+    args = () if visible is None else tuple(visible)
+    if visible is not None and not args:
+        return []
+    where = "m.active=1"
+    if args:
+        where += " AND m.id IN (" + ",".join("?" for _ in args) + ")"
+    similar = {}
+    if vector:
+        rows = db.execute(f"""SELECT m.id,v.part,v.vector FROM org_members m JOIN org_vectors v
+                ON v.family='person' AND v.ref=m.id AND v.model=? WHERE {where}""",(vector[0],*args))
+        similar = _best(rows, vector, limit*3)
+    words = set(knowledge._terms(text[:240])) - {"Syscoin"}
+    ranked = []
+    for row in db.execute(f"SELECT m.* FROM org_members m WHERE {where}", args):
+        key = row["id"]
+        scores = [(len(words.intersection(knowledge._terms(row[k],index=True))),k)
+                  for k in ("role","personality","interests")]
+        exact, field = max(scores)
+        sim, part = similar.get(key, (0,""))
+        if not sim and not exact:
+            continue
+        field = part if not exact else field
+        label = {"role":"Role", "interests":"Interests","personality":"Working style"}[field]
+        ranked.append((min(3,exact)*.15+sim, key, f"{label} · {row[field][:170]}"))
+    return [{"id":key,"reason":reason} for _,key,reason in heapq.nlargest(limit, ranked)]
+
+
+def local_index():
+    """A missing local model always leaves the bilingual concept index usable."""
+    from . import org_multilingual
+    directory = org_multilingual.location()
+    if directory.is_dir():
+        try:
+            return Index(org_multilingual.Multilingual(directory))
+        except Exception:
+            LOG.warning("Multilingual model unavailable. Check the installed files and Python packages.")
+    if sys.platform == "darwin":
+        from .org_encoder import Encoder
+        return Index(Encoder())
+    return None

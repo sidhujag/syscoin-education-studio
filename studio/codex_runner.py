@@ -458,7 +458,7 @@ def _matches(value, schema):
     return True
 
 
-def request(name, model, context, schema, instructions, *, output_tokens, timeout, effort=None, images=()):
+def request(name, model, context, schema, instructions, *, output_tokens, timeout, effort=None, images=(), before_send=None):
     if not enabled():
         raise StepError("The Codex subscription provider is not selected.", fatal=True, unspent=True)
     if (not isinstance(model, str) or not _MODEL_NAME.fullmatch(model)
@@ -513,6 +513,8 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
                 still.write_bytes(jpeg)
                 args.extend(["--image", str(still)])
             args.append("-")
+            if before_send is not None:
+                before_send()
             try:
                 result, usage = _run(args, prompt, cwd, env, timeout, windows)
                 if usage[1] > output_tokens:

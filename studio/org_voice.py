@@ -1,0 +1,284 @@
+"""Local Kokoro speech for recorded Studio lines. No playback or downloads."""
+import atexit
+from functools import lru_cache
+from hashlib import file_digest, sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import unicodedata
+import wave
+
+
+class VoiceUnavailable(RuntimeError):
+    """Local speech is not available for this playback request."""
+
+
+DIGESTS = {
+    "kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+    "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+}
+
+
+def location():
+    override = os.getenv("STUDIO_VOICE_DIR")
+    return Path(override).expanduser() if override else Path.home() / ".cache" / "syscoin-studio" / "voice-kokoro-v1.0"
+
+
+def verified(path):
+    path = Path(path)
+    if path.name not in DIGESTS or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as src:
+            return file_digest(src, "sha256").hexdigest() == DIGESTS[path.name]
+    except OSError:
+        return False
+
+
+_LEADS = {
+    "coordinator": ("af_heart", 158),
+    "engineering": ("bm_george", 153),
+    "marketing": ("af_bella", 169),
+    "community": ("am_michael", 155),
+    "developers": ("af_kore", 163),
+}
+# Keep blended styles within one English pronunciation family.
+_STYLES = (
+    ("af_heart", "af_bella", "af_kore", "af_nova", "af_sarah", "af_aoede", "af_sky"),
+    ("bf_emma", "bf_alice", "bf_isabella", "bf_lily"),
+    ("am_michael", "am_fenrir", "am_echo", "am_puck", "am_onyx"),
+    ("bm_george", "bm_lewis", "bm_fable", "bm_daniel"),
+)
+_SLOT = threading.BoundedSemaphore(1)
+_HZ = 24000
+_MAX_FRAMES = 180 * _HZ
+_TIMEOUT = 30
+_IDLE = 120
+
+
+def _style(member_id):
+    if not isinstance(member_id, str) or not member_id.strip():
+        raise ValueError("Choose a Studio member.")
+    if member_id in _LEADS:
+        voice, rate = _LEADS[member_id]
+        return voice, None, 0, rate
+    key = sha256(member_id.encode("utf-8")).digest()
+    pool = _STYLES[key[0] % len(_STYLES)]
+    first = key[1] % len(pool)
+    second = (first + 1 + key[2] % (len(pool) - 1)) % len(pool)
+    return pool[first], pool[second], 12 + key[3] % 18, 151 + key[4] % 19
+
+
+def profile(member_id: str) -> dict:
+    """Stable stock voices and a target pace, independent of names and roles."""
+    first, second, _, rate = _style(member_id)
+    label = " / ".join(v[3:].title() for v in (first, second) if v)
+    return {"voice": label, "rate": rate}
+
+
+def _plain(text):
+    if not isinstance(text, str) or len(text) > 800:
+        raise ValueError("Choose a recorded line of up to 800 characters.")
+    # Fold just the delimiters. Normalizing the entire line would turn
+    # technical notation such as 2² into a different number, 22.
+    line = text.translate(str.maketrans("［］＜＞﹤﹥", "[]<><>"))
+    line = "".join(" " if unicodedata.category(c).startswith("C") else c for c in line)
+    line = re.sub(r"\[\[.*?\]\]|</?[A-Za-z][\w:-]*(?:\s+[\w:-]+\s*=[^<>]*)?\s*/?>", " ", line, flags=re.S)
+    line = line.replace("<=", " at most ").replace(">=", " at least ")
+    line = line.replace("<", " less than ").replace(">", " greater than ")
+    line = " ".join(line.replace("[", " ").replace("]", " ").split())
+    if not line or len(line) > 800:
+        raise ValueError("Choose a recorded line of up to 800 characters.")
+    spoken = re.sub(r"(?i)\bzkSYS\b", "zee kay sis", line)
+    spoken = re.sub(r"(?i)\bSyscoin\b", "Sis coin", spoken)
+    spoken = re.sub(r"(?<!\w)\$?SYS\b", "sis", spoken)
+    # Pronunciation hints must never cut off the end of an approved line.
+    return spoken if len(spoken) <= 800 else line
+
+
+def _load(directory):
+    if not all(verified(directory / name) for name in DIGESTS):
+        raise VoiceUnavailable("Install the verified Kokoro model and voice pack.")
+    import onnxruntime as ort
+    ort.disable_telemetry_events()
+    from kokoro_onnx import Kokoro
+
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = min(4, os.cpu_count() or 1)
+    opts.inter_op_num_threads = 1
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    opts.enable_cpu_mem_arena = False
+    opts.enable_mem_pattern = False
+    for pool in ("intra_op", "inter_op"):
+        opts.add_session_config_entry(f"session.{pool}.allow_spinning", "0")
+    model, voices = (str(directory / name) for name in DIGESTS)
+    session = ort.InferenceSession(model, sess_options=opts, providers=["CPUExecutionProvider"])
+    return Kokoro.from_session(session, voices)
+
+
+def _parts(phonemes):
+    # Bound the largest intermediate tensors and stay well inside the voice
+    # table's 510-token limit even on a long sentence without punctuation.
+    if not phonemes or len(phonemes) > 2400:
+        raise ValueError("Unsupported pronunciation length")
+    while len(phonemes) > 220:
+        end = max(phonemes.rfind(p, 100, 220) + 1 for p in ".!?;")
+        if not end:
+            end = phonemes.rfind(" ", 100, 220)
+        if end < 1:
+            end = 220
+        yield phonemes[:end].strip()
+        phonemes = phonemes[end:].lstrip()
+    if phonemes:
+        yield phonemes
+
+
+@lru_cache(maxsize=2)
+def _phonemizer(language):
+    # Kokoro's tokenizer configures the bundled pronunciation library. Reuse
+    # one backend per dialect instead of reloading it on every spoken turn.
+    from phonemizer.backend import EspeakBackend
+    return EspeakBackend(language, preserve_punctuation=True, with_stress=True)
+
+
+def _synthesize(model, style, text):
+    import numpy as np
+    first, second, mix, rate = style
+    voice = model.get_voice_style(first)
+    if second:
+        voice = voice * (1 - mix / 100) + model.get_voice_style(second) * (mix / 100)
+    backend = _phonemizer("en-gb" if first.startswith("b") else "en-us")
+    raw = backend.phonemize([text])[0]
+    phonemes = "".join(c for c in raw if c in model.tokenizer.vocab).strip()
+    chunks = []
+    total = 0
+    for part in _parts(phonemes):
+        samples, hz = model.create(part, voice=voice, speed=rate / 160, is_phonemes=True)
+        if hz != _HZ or samples.ndim != 1 or not samples.size or not np.isfinite(samples).all():
+            raise ValueError("Invalid speech samples")
+        pause = _HZ // 8 if part[-1] in ".!?;" else _HZ // 25
+        total += samples.size + pause
+        if total > _MAX_FRAMES:
+            raise ValueError("Reply is too long for playback")
+        chunks.extend((samples, np.zeros(pause, dtype=np.float32)))
+    samples = np.concatenate(chunks)
+    peak = float(np.abs(samples).max())
+    rms = float(np.sqrt(np.mean(samples ** 2)))
+    if peak < .001 or rms < .0001:
+        raise ValueError("Silent speech")
+    # Keep turns at similar levels, with headroom for loud syllables.
+    gain = min(2.0, .90 / peak, .105 / rms)
+    return np.rint(samples * (32767 * gain)).astype("<i2").tobytes()
+
+
+def _serve():
+    """One private pipe, one line at a time. Never put speech in argv or logs."""
+    model = _load(location())
+    for packet in sys.stdin.buffer:
+        pcm = _synthesize(model, *json.loads(packet))
+        sys.stdout.buffer.write(len(pcm).to_bytes(4, "big"))
+        sys.stdout.buffer.write(pcm)
+        sys.stdout.buffer.flush()
+        del packet, pcm
+
+
+def _start(directory):
+    env = {k: os.environ[k] for k in ("HOME", "LANG", "TMPDIR") if k in os.environ}
+    env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", STUDIO_VOICE_DIR=str(directory),
+               OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1",
+               LOG_LEVEL="CRITICAL", ORT_DISABLE_TELEMETRY="1")
+    return subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve())],
+                            cwd="/", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+
+
+def _request(worker, style, text):
+    # The deadline covers model loading, native inference and the entire pipe
+    # exchange. A stuck native runtime must not pin the server's only slot.
+    watchdog = threading.Timer(_TIMEOUT, worker.kill)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        worker.stdin.write(json.dumps([style, text], ensure_ascii=False).encode() + b"\n")
+        worker.stdin.flush()
+        header = worker.stdout.read(4)
+        size = int.from_bytes(header, "big")
+        if len(header) != 4 or not 0 < size <= 2 * _MAX_FRAMES or size % 2:
+            raise ValueError("Invalid speech length")
+        pcm = worker.stdout.read(size)
+        if len(pcm) != size or not any(pcm):
+            raise ValueError("Incomplete speech")
+    finally:
+        watchdog.cancel()
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, _HZ, size // 2, "NONE", "not compressed"))
+        audio.writeframes(pcm)
+    return buffer.getvalue()
+
+
+_worker = _folder = _expiry = _last = None
+
+
+def _stop():
+    global _worker, _folder, _expiry, _last
+    worker = _worker
+    if _expiry:
+        _expiry.cancel()
+    _worker = _folder = _expiry = _last = None
+    if worker:
+        try:
+            worker.stdin.close()
+        except OSError:
+            pass
+        try:
+            worker.wait(timeout=.5)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
+        worker.stdout.close()
+
+
+def _expire():
+    with _SLOT:
+        if _expiry is threading.current_thread():
+            _stop()
+
+
+def speak(member_id: str, text: str) -> bytes:
+    """Render an approved line as mono WAV. Never queue a second request."""
+    global _worker, _folder, _expiry, _last
+    style, line = _style(member_id), _plain(text)
+    key = (member_id, sha256(text.encode("utf-8")).digest())
+    if not _SLOT.acquire(blocking=False):
+        raise VoiceUnavailable("Another voice is rendering. Try again shortly.")
+    try:
+        directory = location().resolve()
+        if _worker is None or _folder != directory or _worker.poll() is not None:
+            _stop()
+            _worker = _start(directory)
+            _folder = directory
+        if _expiry:
+            _expiry.cancel()
+        if not _last or _last[0] != key:
+            _last = (key, _request(_worker, style, line))
+        _expiry = threading.Timer(_IDLE, _expire)
+        _expiry.daemon = True
+        _expiry.start()
+        return _last[1]
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        _stop()
+        raise VoiceUnavailable("Could not render this line. Check the local Kokoro voice installation.") from None
+    finally:
+        _SLOT.release()
+
+
+if __name__ == "__main__":
+    _serve()
+else:
+    atexit.register(_stop)

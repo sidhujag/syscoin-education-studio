@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'">
+  <title>Speaker view · Syscoin Studio</title>
+  <link rel="icon" href="/syscoin-mark.svg">
+  <link rel="stylesheet" href="/org-stage.css">
+  <script defer src="/org-portraits.js"></script>
+  <script defer src="/org-stage.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="/syscoin-mark.svg" alt="" width="31" height="31">Syscoin <strong>Studio</strong></div>
+    <div class="kind">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 10v4m5-8v12m5-16v20m5-16v12m5-8v4"/></svg>
+      Standup
+    </div>
+  </header>
+  <main>
+    <section id="waiting" aria-labelledby="title">
+      <svg class="signal" aria-hidden="true" viewBox="0 0 320 160">
+        <g transform="translate(160 80)">
+          <ellipse rx="142" ry="41" transform="rotate(-15)"/>
+          <ellipse rx="142" ry="41" transform="rotate(15)"/>
+          <ellipse rx="105" ry="60"/>
+          <circle r="71"/><circle r="53" class="disc"/>
+          <path d="M-30 -3v6M-20 -12v24M-10 -7V7M0 -22v44M10 -14v28M20 -8V8M30 -3v6"/>
+          <circle class="spark" cx="-105" cy="0" r="3.5"/>
+          <circle class="spark" cx="120" cy="-8" r="2.5"/>
+        </g>
+      </svg>
+      <h1 id="title">Speaker view<span>.</span></h1>
+      <p id="instructions">Share just this tab with sound in Google Meet.<br>In Standup, choose <b>Present this answer</b>.</p>
+      <noscript>JavaScript is required for speaker view.</noscript>
+    </section>
+    <section id="scene" hidden aria-labelledby="name">
+      <div class="portrait" aria-hidden="true"><div id="face"></div></div>
+      <div class="identity">
+        <p class="eyebrow">Digital participant</p>
+        <h1 id="name" dir="auto"></h1>
+        <p id="role" dir="auto"></p>
+      </div>
+      <div id="captions">
+        <p id="caption" dir="auto" aria-live="polite" aria-atomic="true"></p>
+        <div id="pages" hidden>
+          <button id="previous" type="button" aria-label="Previous caption">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg>
+          </button>
+          <span id="position"></span>
+          <button id="next" type="button" aria-label="Next caption">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></svg>
+          </button>
+          <button type="button" id="follow" hidden>Follow voice</button>
+        </div>
+      </div>
+    </section>
+    <footer>
+      <div id="playback" hidden>
+        <span id="status" role="status"></span>
+        <progress id="progress" aria-label="Voice playback" max="1" value="0"></progress>
+        <span id="time"></span>
+      </div>
+      <div class="controls">
+        <button id="sound" type="button" disabled aria-pressed="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9Z"/><path id="waves" d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>
+          <span>Enable sound</span>
+        </button>
+        <button id="play" type="button" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg>
+          <span>Pause</span>
+        </button>
+        <button id="toggle" type="button" hidden aria-pressed="true" aria-controls="captions" aria-label="Captions">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <rect x="2" y="5" width="20" height="14" rx="3"/>
+            <path d="M10 10a2.6 2.6 0 1 0 0 4m7-4a2.6 2.6 0 1 0 0 4"/>
+          </svg>
+          <span>Captions</span>
+        </button>
+        <button id="clear" type="button" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+          <span>Clear</span>
+        </button>
+      </div>
+      <p id="notice" role="status"></p>
+    </footer>
+  </main>
+</body>
+</html>

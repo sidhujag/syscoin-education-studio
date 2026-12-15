@@ -629,7 +629,7 @@ class Swarm:
         self.catalog = _load_catalog(source_dir)
         self.model_provider = model_provider()
         if self.model_provider == "codex":
-            default = os.getenv("STUDIO_CODEX_MODEL", "").strip() or "codex-default"
+            default = os.getenv("STUDIO_CODEX_MODEL", "").strip() or "gpt-6.3-astra"
             self.models = {tier: os.getenv(f"STUDIO_CODEX_{tier.upper()}_MODEL", "").strip() or default
                            for tier in DEFAULT_MODELS}
         else:

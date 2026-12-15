@@ -1,0 +1,200 @@
+"""Versioned internal work. The browser receives inert text, data and chart points."""
+
+import json
+import math
+from urllib.parse import urlsplit
+
+from . import operations, org_briefs, org_comparison, org_observations
+from .org_store import clean, compact, database, event, integer
+
+
+READS = {
+    "rpc": "Public RPC + explorer samples. data.items has id, label, status, head, delta, observed_at, history.",
+    "upstream": "Recent public project, release and pull request metadata from Studio's cache.",
+    "developers": "Public change evidence and developer documentation.",
+    "media": "Citable reference material for an educational piece.",
+    "community": "Local terminology and public documentation for your audience.",
+    "settlement": "Dated comparison of Starknet's proposed L1 with Syscoin, including source links.",
+    "activity": "My team's internal workload. data.items has name, turns, pending, last_at. Never user adoption.",
+    "library": "Look up a Studio source by its ID from the reading list.",
+    "zksys": "Read-only zkSYS Genesis testnet height and SHA-256 check.",
+    "tanenbaum": "Read-only Tanenbaum testnet height and SHA-256 check.",
+}
+TESTNET = {"zksys", "tanenbaum"}
+KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard")
+MAX_WORK_BYTES = 32768
+
+
+def observe(swarm, who, read, reference, now):
+    path = swarm.db_path
+    if not read:
+        return {}
+    if read == "library":
+        page = swarm.catalog.get(reference)
+        if not page:
+            return {"title":"Unknown reference", "body":"Choose a source ID from the reading list."}
+        return {"title":page["title"], "body":page["excerpt"][:2600],
+                "sources":[{"title":page["title"], "url":page["url"]}]}
+    if read == "rpc":
+        if getattr(swarm, "organization_only", False):
+            return {"title":"No network monitor in this workspace",
+                    "body":"Use the main Studio for live service health. This workspace has no RPC samples.",
+                    "items":[], "attention":False, "sources":[]}
+        pack = org_observations.engineering(path, now, include_operator=False)
+        items = operations.state(path, now=now)["checks"]
+        pack["items"] = [{k:item[k] for k in ("id","label","status","head","delta","observed_at","history")}
+                         for item in items if item["id"] not in operations.OPERATOR]
+        return pack
+    if read == "activity":
+        with database(path) as db:
+            group = who["parent_id"] if who["rank"] == "staff" else who["id"]
+            # A staff member sees only their own workload.
+            rows = db.execute("""SELECT m.name,b.turns,b.last_at,
+                (SELECT count(*) FROM org_events WHERE peer_id=m.id AND unread=1) AS pending
+                FROM org_members m JOIN org_minds b ON b.id=m.id
+                WHERE m.active AND (m.id=? OR (m.parent_id=? AND ?)) ORDER BY m.name""",
+                (who["id"], group, who["rank"] != "staff"))
+            return {"title":"Internal work", "body":"Agent work only. No external reach data.",
+                    "items":[dict(row) for row in rows]}
+    if read in TESTNET:
+        return org_observations.testnet(read)
+    if read == "community":
+        return org_briefs.community(path, now, who["region"])
+    return {"upstream":org_briefs.engineering, "developers":org_briefs.developers,
+            "media":org_briefs.marketing, "settlement":org_comparison.compare}[read](path, now)
+
+
+def sources(observation):
+    # Only built-in sources returned by the reader can become active links.
+    result = []
+    for entry in observation.get("sources", [])[:8]:
+        parsed = urlsplit(entry["url"])
+        if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+            result.append({"title":(entry.get("title") or parsed.hostname)[:180], "url":entry["url"]})
+    return result
+
+
+def chart(data):
+    if not isinstance(data, dict):
+        raise ValueError("Return chart data as one object.")
+    labels, values = data.get("labels"), data.get("values")
+    if (type(labels) is not list or type(values) is not list or
+            not 1 <= len(values) <= 36 or len(labels) != len(values) or
+            any(type(x) not in (int,float) or not -1e15 <= x <= 1e15 or not math.isfinite(x) for x in values)):
+        raise ValueError("Use 1–36 labels with one finite number per label.")
+    style = data.get("type","bars")
+    if style not in ("bars", "line"):
+        raise ValueError("Choose line or bars.")
+    return {"type":style, "labels":[clean(x,80,"chart label") for x in labels], "values":values,
+            "unit":clean(data.get("unit",""),32,"chart unit",optional=True)}
+
+
+def _story(raw):
+    frames = json.loads(clean(raw,4800,"storyboard")).get("frames") if raw.strip().startswith("{") else None
+    if not isinstance(frames,list) or not 2<=len(frames)<=6:
+        raise ValueError("Use two to six frames.")
+    story = []
+    for frame in frames:
+        if not isinstance(frame,dict) or frame.get("scene") not in ("conversation","workshop","outdoors","studio"):
+            raise ValueError("Choose an illustrated scene.")
+        cast = frame.get("member_ids",[])
+        if not isinstance(cast,list) or len(cast)>3 or not all(isinstance(p,str) and 0<len(p)<=100 for p in cast):
+            raise ValueError("Choose up to three characters.")
+        story.append({"member_ids":cast,"scene":frame["scene"],"caption":clean(frame.get("caption"),240,"caption")})
+    return {"frames":story}
+
+
+def prepare(spec, observation):
+    """Test an agent's own data program. No SQL writer lock while the child runs."""
+    kind = spec["kind"]
+    if not kind:
+        return None
+    if kind not in KINDS:
+        raise ValueError("Unknown work type.")
+    result = {"kind":kind, "title":clean(spec["title"],125,"work title"),
+              "body":clean(spec["body"],4500,"work description"),
+              "revision_of":integer(spec["revision_of"],0,2**63-1,"previous work ID"),
+              "source_code":clean(spec["code"],9000,"program",optional=True),
+              "input_data":"", "ok":None, "chart":None, "output":""}
+    if kind == "storyboard":
+        result["story"] = _story(spec["fixture"])
+    if kind in ("program", "chart"):
+        from . import org_lab
+        if not result["source_code"]:
+            raise ValueError("A program or chart needs source code.")
+        payload = observation
+        try:
+            if not payload:
+                payload = json.loads(clean(spec["fixture"] or "{}", 4000, "example data"))
+            encoded = compact(payload)
+            if len(encoded.encode()) > MAX_WORK_BYTES:
+                raise ValueError("Data exceeds 32 KiB.")
+            result["input_data"] = encoded
+            checked = org_lab.run(result["source_code"], payload)
+            result["output"] = clean(checked["output"], 3000, "computed result")
+            result["ok"] = checked["ok"] is True
+            if result["ok"] and kind == "chart":
+                result["chart"] = chart(json.loads(result["output"]))
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            result.update(ok=False, output="Check the input JSON, program limits and chart format.")
+    return result
+
+
+def save(db, now, who, spec, links, reader=""):
+    if not spec:
+        return None
+    version, root = 1, None
+    if spec["revision_of"]:
+        prior = db.execute("SELECT * FROM org_work WHERE id=? AND member_id=?",
+                           (spec["revision_of"],who["id"])).fetchone()
+        if not prior:
+            raise ValueError("Only an author can revise their work.")
+        version, root = prior["version"]+1, prior["root"]
+        if db.execute("SELECT 1 FROM org_work WHERE root=? AND version>=?", (root,version)).fetchone():
+            raise ValueError("Use the latest revision.")
+    if story := spec.get("story"):
+        for frame in story["frames"]:
+            for person in frame["member_ids"]:
+                if not db.execute("SELECT 1 FROM org_members WHERE id=? AND active=1",(person,)).fetchone():
+                    raise ValueError("Use current team members in a storyboard.")
+    key = db.execute("""INSERT INTO org_work(member_id,root,version,created_at,kind,title,body,
+           source_code,input_data,output,ok,chart,sources,reader,story) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           (who["id"],root,version,now,spec["kind"],spec["title"],spec["body"],spec["source_code"],
+            spec["input_data"],spec["output"],spec["ok"],compact(spec["chart"]),compact(links),reader,compact(story))).lastrowid
+    if not root:
+        db.execute("UPDATE org_work SET root=id WHERE id=?", (key,))
+    event(db,now,who["id"],"work",spec["title"],spec["body"],work_id=key,sources=links)
+    return key
+
+
+def gallery(db, *, sector="engineering", history=None, before=None):
+    """Page by work ID. An old linked revision gets one reserved slot on the first page."""
+    args = []
+    order = "w.id DESC"
+    if history is not None:
+        args.append(integer(history, 1, 2**63-1, "work ID"))
+        where = "w.root=(SELECT root FROM org_work WHERE id=?)"
+        if before is None:
+            order = "(w.id=?) DESC, w.id DESC"
+        else:
+            # The link may be much older than the first 29 ordinary results.
+            where += " AND w.id<>?"
+        args.append(history)
+    else:
+        if sector not in ("studio","marketing","engineering","developers","community","all"):
+            raise ValueError("Choose a team.")
+        # Only the outer query is paged. A newer revision above the cursor still supersedes this row.
+        where = "NOT EXISTS (SELECT 1 FROM org_work v WHERE v.root=w.root AND v.version>w.version)"
+        if sector != "all":
+            where += " AND m.sector=?"
+            args.append(sector)
+    if before is not None:
+        where += " AND w.id<?"
+        args.append(integer(before, 1, 2**63-1, "work cursor"))
+    rows = db.execute(f"""SELECT w.*,m.name,m.sector,m.active,m.rank='staff' AND m.sector='community' AS simulated
+        FROM org_work w JOIN org_members m ON m.id=w.member_id
+        WHERE {where} ORDER BY {order} LIMIT 31""", args).fetchall()
+    return {"items":[{**dict(r), "active":bool(r["active"]), "simulated":bool(r["simulated"]), "chart":json.loads(r["chart"] or "null"),
+                      "story":json.loads(r["story"] or "null"), "sources":json.loads(r["sources"]),
+                      "ok":bool(r["ok"]) if r["ok"] is not None else None} for r in rows[:30]],
+            "next_before":rows[29]["id"] if len(rows)>30 else None}

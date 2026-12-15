@@ -6,9 +6,14 @@ function ownerBrowserSession({ready,clear,message}){
   const requests=new Set();
   let epoch=0,timer=0,code=null,signed=false,authenticating=false;
   const status=text=>{element("gate-status").textContent=text;};
-  async function request(path,data,bearer){
+  async function request(path,data,bearer,options){
     const cycle=epoch,controller=new AbortController();requests.add(controller);
-    const timeout=data===undefined?setTimeout(()=>controller.abort(),9000):0;
+    const stop=()=>controller.abort(), signal=options?.signal;
+    if(signal?.aborted)stop();
+    else signal?.addEventListener("abort",stop,{once:true});
+    const timeout=data===undefined?setTimeout(stop,9000):
+      path==="/organization/transcribe"?setTimeout(stop,35000):
+      path==="/organization"?setTimeout(stop,30000):0;
     try{
       const response=await fetch("/api/private"+path,{method:data===undefined?"GET":"POST",credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:controller.signal,
         headers:{...(bearer?{Authorization:"Bearer "+bearer}:{}),...(data===undefined?{}:{"Content-Type":"application/json"})},
@@ -24,7 +29,7 @@ function ownerBrowserSession({ready,clear,message}){
         error.status=response.status;throw error;
       }
       return result;
-    }finally{clearTimeout(timeout);requests.delete(controller);}
+    }finally{clearTimeout(timeout);requests.delete(controller);signal?.removeEventListener("abort",stop);}
   }
   function reset(text=""){
     epoch++;clearTimeout(timer);signed=false;authenticating=false;code=null;
@@ -45,7 +50,8 @@ function ownerBrowserSession({ready,clear,message}){
     code=/^[A-F0-9]{8}$/.test(result.unlock_code||"")?result.unlock_code:null;
     pairing.hidden=!code;unlock.disabled=!code||!result.can_unlock||authenticating;
     const port=/^\d{1,5}$/.test(location.port)&&location.port!=="8765"?" --port "+location.port:"";
-    element("owner-pair-command").textContent=code?"python3 -m studio.local_session approve "+code+" --owner"+port:"";
+    const command=element("organization-only") ? result.approval_command : "python3 -m studio.local_session approve "+code+" --owner"+port;
+    element("owner-pair-command").textContent=code&&command?command:"";
     if(code&&!result.can_unlock)pairing.open=true;
   }
   async function poll(){

@@ -1172,7 +1172,8 @@ def _owner_history(path):
                 continue
             (owner,answer),_ = _turn_messages(db,row,hidden)
             if owner["text"]=="[Withheld campaign request]" or any(
-                    link["kind"] in ("inbox","private-review","pulse","profiles","audience","columns","contributors")
+                    link["kind"] in ("inbox","private-review","pulse","profiles","audience","columns","contributors",
+                                     "organization")
                     for link in answer["links"]):
                 continue
             history.append((owner,answer))
@@ -1236,6 +1237,10 @@ def _recent_exchanges(details):
         if reply["role"]=="manager" and reply["status"]=="done":
             owner = owners.get(reply["request_id"])
             if owner:
+                if any(link["kind"]=="organization" for link in reply.get("links",[])):
+                    # Keep the handoff as a boundary for follow-ups without
+                    # reusing its instruction as a creative or research brief.
+                    owner = {**owner,"text":""}
                 yield owner, reply
 
 
@@ -2835,6 +2840,79 @@ def _change_request(swarm, text, details, investigate):
         return {"text":reply,"links":[{"kind":"pulse","id":"","label":"View studio activity","scope":"research"}]}
 
 
+def _organization_reply(command):
+    """Guide explicit Organization requests without opening the private workspace."""
+    text = " ".join(command.casefold().replace("’", "'").split()).strip(" .?!")
+    if not re.search(r"\b(?:org|organi[sz]ation(?:al)?|coordinator|manager|lead|direct reports?)\b",text):
+        return None
+    if (NOTE_ADD.match(command) or INBOX_ADD.fullmatch(command)
+            or re.match(r"^(?:edit|update|change|revise|rewrite) (?:the |my |our )?(?:\w+ )?"
+                        r"(?:draft|post|article|video|preview|presentation|deck|caption)\b",text)):
+        return None
+    text = re.sub(r"^(?:(?:how|where) (?:do|can|should) (?:i|we)|can (?:i|we)|help me|i want to|i'd like to|let's) ",
+                  "",text,count=1)
+    owner = r"(?:(?:my|our|the|this) )?"
+    org = owner + r"(?:(?:private|internal|digital|studio|autonomous|ai) )?(?:org|organi[sz]ation(?:al chart)?)\b"
+    role = owner + (r"(?:(?:(?:studio|organi[sz]ation|org) )?coordinator|"
+                    r"(?:engineering|marketing|community|product development|developers?) (?:manager|lead))\b")
+    # Match the addressee, not a mention inside a research brief, note or edit.
+    if re.search(r"\bcoordinator (?:stage|task|role|(?:of|for|in) (?:the |this |my )?"
+                 r"(?:investigation|research|swarm|campaign|run))\b",text):
+        return None
+    if switch := re.fullmatch(r"turn (" + org + r") (on|off)",text):
+        text = f"turn {switch[2]} {switch[1]}"
+    control = re.match(r"(start|stop|launch|pause|resume|restart|run|enable|disable|turn on|turn off|shut down) "
+                       r"(?:up |running )?" + org + r"(?! of\b)", text)
+    contact = re.match(r"(?:ask|tell|have|instruct|message|contact|ping|talk to|speak to|give|send|"
+                       r"send (?:a |my )?(?:private )?message to) " + role, text)
+    settings = (re.match(r"(?:change|update|set|adjust|configure|allow|enable|disable|edit|can|does|how)\b",text)
+                and re.search(r"\b(?:my|our|the) (?:org|organi[sz]ation)\b",text)
+                and re.search(r"\b(?:budget|turn limit|staffing|hire|permissions?|goal|direction|priorit(?:y|ies)|"
+                              r"testnet|codex)\b",text))
+    staffing = re.match(r"(?:hire|add|recruit|replace|retire|fire|remove|appoint) ",text) and (
+        re.search(r"\bdirect reports?\b",text) or
+        re.match(r"(?:hire|recruit|replace|retire|fire|remove|appoint) (?:a new |an? |another )?" + role,text) or
+        re.search(r"\b(?:workers?|agents?|members?|staff|managers?|engineers?|leads?)\b",text)
+        and re.search(r"\b(?:under|in|to|for|from|on|reporting to) (?:" + org + "|" + role + ")",text))
+    lookup = (re.match(r"(?:(?:open|show(?: me)?|see|view|find|check|go to|take me to|manage|status of|"
+                       r"where(?: is|'s)|what(?: is|'s)|how(?: is|'s)|is|who is|who reports to) )?(?:"
+                       + org + "|" + role + r")(?! of\b)",text)
+              or (re.match(r"(?:show|check|list|open|what|where|which|who|how|is|are|can|does|did|tell me)\b",text)
+                  and re.search(r"\b(?:my|our) (?:org|organi[sz]ation|coordinator)\b",text)))
+    if contact:
+        message = ("In Organization, open Team and select the coordinator or manager. Choose Message, enter your "
+                   "instruction and select Queue message. I haven’t sent anything.")
+    elif settings:
+        message = ("Open Organization and choose Direction. Stop the organization before changing the goal, "
+                   "turn limit, staffing permissions or read-only testnet checks. I haven’t changed any settings.")
+    elif control:
+        if control[1] in ("stop","pause","disable","turn off","shut down"):
+            message = ("Open Organization and choose Stop. The team keeps its work and memories. "
+                       "I haven’t stopped anything here.")
+        elif control[1] == "restart":
+            message = ("Open Organization. If it’s running, choose Stop first. Choose Start, review the settings "
+                       "and select Start organization. I haven’t restarted it.")
+        else:
+            message = ("With Codex selected, open Organization and choose Start. Review the goal and optional turn "
+                       "limit, then choose Start organization. It runs while Studio is online until you stop it. "
+                       "Nothing started here.")
+    elif staffing:
+        if re.match(r"(?:replace|retire|fire|remove) ",text):
+            action = "Select the member, choose Manage and review the retirement or replacement options."
+        elif re.search(r"\bcoordinator\b",text):
+            action = "Select the coordinator and choose Add report."
+        else:
+            action = "Select the manager, choose Manage, then Add direct report. Set the role and choose Add report."
+        message = f"Open Team in Organization. {action} I haven’t changed the team."
+    elif lookup:
+        message = ("Open Organization and unlock it if prompted. Its status appears at the top. Team shows the "
+                   "reporting chart. Use Work for results, Memory for saved notes, Activity for recent changes "
+                   "and Decisions for questions awaiting your input.")
+    else:
+        return None
+    return {"text":message,"links":[{"kind":"organization","id":"","label":"Open Organization"}]}
+
+
 def respond(swarm, text, request_id, *, investigate=False):
     """Record one owner turn and safely answer or commit its explicit local directive."""
     text, request_id = _text(text, MAX_MESSAGE, "a message"), _id(request_id)
@@ -2855,6 +2933,9 @@ def respond(swarm, text, request_id, *, investigate=False):
             return complete(text="A private hold restricts this campaign.")
         if len(set(RECORD_ID.findall(text.lower())))>1 and not INBOX_ADD.fullmatch(_admin_command(text)):
             return complete(text="I see more than one ID. Send the one result you want me to use. Nothing was queued.")
+    command = _admin_command(text)
+    if guidance := _organization_reply(command):
+        return complete(**guidance)
     details = state(path,catalog=swarm.research_sources(),include_provider=False)
     history = None
     if STANDUP.fullmatch(text):
@@ -2863,7 +2944,6 @@ def respond(swarm, text, request_id, *, investigate=False):
         return complete(text=details["standup"]["text"],links=links)
     if ACKNOWLEDGEMENT.fullmatch(text):
         return complete(text="You’re welcome." if "thank" in text.lower() else "Got it.")
-    command = _admin_command(text)
     if NOTE_ADD.match(command):
         heading = re.split(r"[:—]",command,maxsplit=1)[0]
         if not _admin_desks(heading,details["desks"]) and not INBOX_ADD.fullmatch(command):

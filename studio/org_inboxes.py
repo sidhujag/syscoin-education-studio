@@ -1,0 +1,367 @@
+"""Verified member inboxes. The model sees counts and notification types only.
+
+A member can choose an onboarding plan. Only a verified provider identity can
+change the address book. There is no path from an inbound message to a send.
+"""
+
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import time
+
+from . import org_botsinbox, org_mail, org_social
+from .org_store import Conflict, DAY, clean, database, event, member, settings
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS org_enrollment(
+ member_id TEXT PRIMARY KEY REFERENCES org_members(id), issued_at INTEGER NOT NULL,
+ plan TEXT NOT NULL DEFAULT '', decided_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS org_enrollment_policy(
+ id INTEGER PRIMARY KEY CHECK(id=1)
+);
+INSERT OR IGNORE INTO org_enrollment_policy SELECT 1 WHERE EXISTS(SELECT 1 FROM org_enrollment);
+CREATE TABLE IF NOT EXISTS org_connections(
+ member_id TEXT NOT NULL REFERENCES org_members(id), channel TEXT NOT NULL, attempt TEXT NOT NULL,
+ PRIMARY KEY(member_id,channel)
+);
+CREATE TABLE IF NOT EXISTS org_accounts(
+ member_id TEXT NOT NULL REFERENCES org_members(id), channel TEXT NOT NULL,
+ provider TEXT NOT NULL, account_id TEXT NOT NULL, handle TEXT NOT NULL COLLATE NOCASE,
+ key_ref TEXT NOT NULL, checked_at INTEGER, cursor INTEGER NOT NULL DEFAULT 0,
+ next_at INTEGER NOT NULL DEFAULT 0, issue TEXT NOT NULL DEFAULT '',
+ lease TEXT, deadline INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(member_id,channel), UNIQUE(provider,account_id), UNIQUE(channel,handle)
+);
+CREATE INDEX IF NOT EXISTS org_accounts_due ON org_accounts(next_at);
+CREATE TABLE IF NOT EXISTS org_notifications(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, member_id TEXT NOT NULL, channel TEXT NOT NULL,
+ source TEXT NOT NULL, at INTEGER NOT NULL, received_at INTEGER NOT NULL,
+ sender TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, url TEXT NOT NULL,
+ redacted INTEGER NOT NULL, calendar INTEGER NOT NULL, seen_at INTEGER,
+ FOREIGN KEY(member_id,channel) REFERENCES org_accounts(member_id,channel) ON DELETE CASCADE,
+ UNIQUE(member_id,channel,source)
+);
+CREATE INDEX IF NOT EXISTS org_mailbox ON org_notifications(member_id,id DESC);
+"""
+_PROVIDERS = {"botsinbox":org_botsinbox, "agentmail":org_mail}
+_CHANNELS = ("email","x","reddit")
+_KEY = re.compile(r"[a-z0-9_-]{1,120}\.token")
+_MEET = re.compile(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}")
+_SETUP = ("Choose how to get your own work email for invitations. You can use an existing "
+          "authorized address or propose an eligible provider. Include any cost or approval "
+          "you need. You can also defer. Keep secrets and sign-in links out of your reply.")
+
+
+def vault(path):
+    parent = Path(path).absolute().parent
+    return parent.with_name(parent.name + "-accounts")
+
+
+def _private(info):
+    return info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+
+def _credential(path, key_ref):
+    """Only a local setup command can add a reference, never a worker or HTTP request."""
+    base = vault(path)
+    info = base.lstat()
+    if not _KEY.fullmatch(key_ref) or not stat.S_ISDIR(info.st_mode) or not _private(info):
+        raise ValueError("Check the private account directory.")
+    with os.fdopen(os.open(base/key_ref,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),"rb") as src:
+        info = os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not _private(info) or info.st_size>4098:
+            raise ValueError("Check the private account file.")
+        return src.read(4098).decode("ascii").strip()
+
+
+def _read(path, row):
+    provider = row["provider"]
+    token = _credential(path,row["key_ref"])
+    if row["channel"] == "email":
+        data = _PROVIDERS[provider].read(token,row["account_id"],since=row["cursor"])
+    else:
+        data = org_social.read(provider,token,since=max(0,row["cursor"]-1))
+    if data["account_id"] != row["account_id"] or data["handle"].casefold()!=row["handle"].casefold():
+        raise Conflict("The account identity has changed. Verify the connection locally.")
+    return data["items"]
+
+
+def connect(path, actor, provider, account, handle, key_ref, *, clock=time.time):
+    """Local command only. Confirm both ID and address remotely, including on a retry."""
+    channel = "email" if provider in _PROVIDERS else provider
+    if channel not in _CHANNELS or (channel=="email" and provider not in _PROVIDERS):
+        raise ValueError("Choose an inbox provider.")
+    # Reserve this attempt before the network round trip. A slower, earlier
+    # verification must not supersede the owner's most recent choice.
+    attempt = secrets.token_hex(16)
+    with database(path,write=True) as db:
+        member(db,actor)
+        old = db.execute("SELECT * FROM org_accounts WHERE member_id=? AND channel=?",
+                         (actor,channel)).fetchone()
+        if old and (old["provider"]!=provider or old["account_id"]!=account or
+                    old["handle"].casefold()!=handle.casefold()):
+            raise Conflict("This member has a different verified account.")
+        db.execute("""INSERT INTO org_connections VALUES(?,?,?)
+                      ON CONFLICT(member_id,channel) DO UPDATE SET attempt=excluded.attempt""",
+                   (actor,channel,attempt))
+    row = dict(member_id=actor,channel=channel,provider=provider,account_id=account,
+               handle=handle,key_ref=key_ref,cursor=old["cursor"] if old else 0)
+    items = _read(path,row)
+    now = int(clock())
+    with database(path,write=True) as db:
+        member(db,actor)
+        if not db.execute("DELETE FROM org_connections WHERE member_id=? AND channel=? AND attempt=?",
+                          (actor, channel, attempt)).rowcount:
+            raise Conflict("A newer account verification superseded this one.")
+        if db.execute("""SELECT 1 FROM org_accounts WHERE member_id!=? AND
+                       ((provider=? AND account_id=?) OR (channel=? AND handle=?))""",
+                      (actor,provider,account,channel,handle)).fetchone():
+            raise Conflict("This account is already assigned to another member.")
+        db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
+                      VALUES(:member_id,:channel,:provider,:account_id,:handle,:key_ref)
+                      ON CONFLICT(member_id,channel) DO UPDATE SET key_ref=excluded.key_ref""",row)
+        _save(db,row,items,now)
+        if not old:
+            event(db,now,"owner","account","Connected a verified "+channel+" inbox",peer=actor)
+
+
+def enroll(db, now, actor):
+    if db.execute("SELECT 1 FROM org_accounts WHERE member_id=? AND channel='email'", (actor,)).fetchone():
+        return False
+    person = member(db,actor)
+    created = db.execute("INSERT OR IGNORE INTO org_enrollment(member_id,issued_at) VALUES(?,?)",
+                         (actor,now)).rowcount
+    if created:
+        # Standing assignment, not a separate paid turn. A reader can leave without being woken.
+        event(db,now,person["parent_id"] or "owner","onboarding","Choose a work inbox · "+person["name"],_SETUP,peer=actor)
+    return bool(created)
+
+
+def onboard(path, now=None):
+    now = int(time.time() if now is None else now)
+    with database(path,write=True) as db:
+        db.execute("INSERT OR IGNORE INTO org_enrollment_policy VALUES(1)")
+        members = db.execute("SELECT id FROM org_members WHERE active").fetchall()
+        return sum(enroll(db,now,r["id"]) for r in members)
+
+
+def pending_invite(db, actor, now):
+    """Check again after acknowledging the exact items shown on this turn."""
+    return db.execute("""SELECT 1 FROM org_notifications WHERE member_id=? AND channel='email'
+                         AND calendar=1 AND seen_at IS NULL AND at>=? LIMIT 1""",
+                      (actor,now-30*DAY)).fetchone() is not None
+
+
+def _mail_source(db, key, item, sources):
+    """Retain one receipt through a change of screening, including old inboxes."""
+    source = item.get("source")
+    if not isinstance(source, str) or not re.fullmatch("[a-f0-9]{64}",source):
+        return sha256(item["id"].encode()).hexdigest()
+    # The old adapter hashed the display ID a second time for withheld mail.
+    alias = sha256(("mail-"+source).encode()).hexdigest()
+    # A provider can use a literal ID that looks like another item's
+    # display alias. Its own receipt takes precedence in that batch.
+    if (alias,item["at"]) in sources:
+        alias = source
+    canonical = "v2:" + source
+    older = db.execute("""SELECT id,source,redacted,seen_at FROM org_notifications
+                       WHERE member_id=? AND channel='email'
+                         AND (source=? OR (source IN (?,?) AND at=?))
+                       ORDER BY redacted DESC,id""", (key,canonical,source,alias,item["at"])).fetchall()
+    if older:
+        keep = older[0]
+        for duplicate in older[1:]:
+            db.execute("DELETE FROM org_notifications WHERE id=?", (duplicate["id"],))
+            db.execute("UPDATE org_notifications SET seen_at=coalesce(seen_at,?) WHERE id=?",
+                       (duplicate["seen_at"],keep["id"]))
+        if keep["source"] != canonical:
+            db.execute("UPDATE org_notifications SET source=? WHERE id=?", (canonical,keep["id"]))
+    return canonical
+
+
+def _save(db, row, items, now):
+    key, channel = row["member_id"], row["channel"]
+    email = channel=="email"
+    cutoff = now-(30*DAY if email else DAY)
+    db.execute("DELETE FROM org_notifications WHERE member_id=? AND channel=? AND at<?",
+               (key,channel,cutoff))
+    latest = row["cursor"]
+    new_invite = False
+    sources = {(it.get("source"),it["at"]) for it in items} if email else set()
+    for it in items:
+        at = it["at"]
+        if type(at) is not int or at<=0 or at>now+300:
+            raise ValueError("Unconfirmed notification time.")
+        # A small sender clock skew must not skip messages on the next poll.
+        latest = max(latest,min(at,now))
+        if at < cutoff:
+            continue
+        url = it.get("url","")
+        redacted = email and it.get("redacted") is not False
+        calendar = bool(email and _MEET.fullmatch(url) and (not redacted or it.get("calendar") is True))
+        # Public networks are a short-lived heads-up. Keep neither posts nor usernames here.
+        if not email or redacted:
+            sender, title, body = "", "Google Meet invitation" if calendar else (
+                "Private notification" if email else "New public notification"), ""
+        else:
+            sender,title,body = it["sender"], it["title"], it["text"]
+        source = _mail_source(db,key,it,sources) if email else sha256(it["id"].encode()).hexdigest()
+        added = db.execute("""INSERT OR IGNORE INTO org_notifications
+              (member_id,channel,source,at,received_at,sender,title,body,url,redacted,calendar)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+              (key,channel,source,at,now,sender,title,body,url if calendar else "",int(redacted),int(calendar))).rowcount
+        if added and calendar:
+            new_invite = True
+        elif not added and redacted:
+            # Later screening can withdraw a preview, never restore old private content.
+            db.execute("""UPDATE org_notifications SET sender='',title=?,body='',url=?,redacted=1,calendar=?
+                         WHERE member_id=? AND channel=? AND source=?""",
+                       (title,url if calendar else "",int(calendar),key,channel,source))
+    db.execute("""UPDATE org_accounts SET checked_at=?,cursor=max(min(cursor,?),?),next_at=?,issue='',
+                  lease=NULL,deadline=0 WHERE member_id=? AND channel=?""",
+               (now,now,min(latest,now),now+(120 if email else 3600),key,channel))
+    if new_invite:
+        # Only a newly delivered invitation may advance an active member's normal turn.
+        db.execute("""UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?
+               AND NOT EXISTS (SELECT 1 FROM org_members WHERE id=? AND sector='community' AND rank='staff')""",
+               (now,key,key))
+
+
+def refresh(path, *, actor=None, clock=time.time):
+    """One provider read, outside the transaction. A stale receipt cannot change the member."""
+    now = int(clock())
+    manual = actor is not None
+    if not manual:
+        with database(path) as db:
+            if not settings(db)["enabled"] or not db.execute(
+                    "SELECT 1 FROM org_accounts WHERE deadline<=? AND next_at<=? LIMIT 1",(now,now)).fetchone():
+                return False
+    lease = secrets.token_hex(12)
+    with database(path,write=True) as db:
+        ctl = settings(db)
+        if manual:
+            member(db,actor)
+            row = db.execute("SELECT * FROM org_accounts WHERE member_id=? AND channel='email'",
+                             (actor,)).fetchone()
+            if not row:
+                raise ValueError("Connect an email address first.")
+            if row["deadline"]>now:
+                raise Conflict("Inbox check already running.")
+        elif ctl["enabled"]:
+            row = db.execute("""SELECT a.* FROM org_accounts a JOIN org_members m ON m.id=a.member_id
+                         WHERE m.active AND a.deadline<=? AND a.next_at<=? ORDER BY a.next_at,a.rowid LIMIT 1""",
+                         (now,now)).fetchone()
+            if not row:
+                return False
+        else:
+            return False
+        actor, channel = row["member_id"], row["channel"]
+        db.execute("UPDATE org_accounts SET lease=?,deadline=? WHERE member_id=? AND channel=?",
+                   (lease,now+180,actor,channel))
+    wait = 600
+    try:
+        items = _read(path,row)
+    except (ValueError, OSError, org_social.SocialError, KeyError, TypeError) as exc:
+        items = None
+        wait = max(wait, min(86400, getattr(exc,"retry_after",0) or 0))
+    end = int(clock())
+    with database(path,write=True) as db:
+        current = settings(db)
+        changed = db.execute("""UPDATE org_accounts SET lease=NULL,deadline=0
+                      WHERE member_id=? AND channel=? AND lease=?""",(actor,channel,lease)).rowcount
+        stale = (not changed or end>=now+180 or current["epoch"]!=ctl["epoch"]
+                 or not member(db,actor,active=False)["active"] or (not manual and not current["enabled"]))
+        if not stale:
+            if items is not None:
+                db.execute("SAVEPOINT notifications")
+                try:
+                    _save(db,row,items,end)
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                    db.execute("ROLLBACK TO notifications")
+                    items = None
+                finally:
+                    db.execute("RELEASE notifications")
+            if items is None:
+                db.execute("""UPDATE org_accounts SET next_at=?,issue=? WHERE member_id=? AND channel=?""",
+                           (end+wait,"Could not verify this inbox. The last reading is unchanged.",actor,channel))
+    # Raise after commit so an interrupted manual check releases its own lease.
+    if stale and manual:
+        raise Conflict("The inbox changed during this check. Refresh and try again.")
+    return not stale
+
+
+def check(path, actor):
+    refresh(path,actor=actor)
+    with database(path) as db:
+        member(db,actor)
+        return {"inbox":view(db,actor,int(time.time()))}
+
+
+def view(db, actor, now):
+    linked = {r["channel"]:r for r in db.execute("SELECT * FROM org_accounts WHERE member_id=?", (actor,))}
+    task = db.execute("SELECT * FROM org_enrollment WHERE member_id=?", (actor,)).fetchone()
+    active = member(db,actor,active=False)["active"]
+    accounts = []
+    for channel in _CHANNELS:
+        row = linked.get(channel)
+        detail, state = "", "setup"
+        if not active:
+            state, detail = "offline", "Archived member."
+        elif row:
+            state = "attention" if row["issue"] else "connected"
+            detail = row["issue"] or ("Incoming mail only." if channel=="email" else "Public notifications only.")
+        elif channel=="email" and task:
+            state, detail = "waiting", task["plan"] or "Choosing an inbox on their next turn."
+        accounts.append(dict(channel=channel,state=state,detail=detail,handle=row["handle"] if row else "",
+                             checked_at=row["checked_at"] if row else None))
+    rows = db.execute("""SELECT id,channel,at,sender,title,body AS text,url,redacted,calendar,seen_at FROM
+            org_notifications WHERE member_id=? AND at>=CASE WHEN channel='email' THEN ? ELSE ? END
+            ORDER BY at DESC,id DESC LIMIT 30""", (actor,now-30*DAY,now-DAY))
+    items = [{**dict(r),"seen":r["seen_at"] is not None,"redacted":bool(r["redacted"]),
+              "calendar":bool(r["calendar"])} for r in rows]
+    unread = db.execute("""SELECT count(*) FROM org_notifications WHERE member_id=? AND seen_at IS NULL
+                    AND at>=CASE WHEN channel='email' THEN ? ELSE ? END""",(actor,now-30*DAY,now-DAY)).fetchone()[0]
+    return {"accounts":accounts,"items":items,"unread":unread}
+
+
+def prepare(db, actor, context, schema, now):
+    """Separate untrusted messages and private account details from all inference."""
+    accounts = [dict(r) for r in db.execute("""SELECT channel,checked_at,issue!='' AS unavailable
+                                            FROM org_accounts WHERE member_id=?""",(actor,))]
+    task = db.execute("""SELECT 1 FROM org_enrollment WHERE member_id=? AND decided_at IS NULL""",
+                      (actor,)).fetchone()
+    instruction = ""
+    if task and not any(a["channel"]=="email" for a in accounts):
+        schema["properties"]["email_plan"] = {"type":"string"}
+        schema["required"].append("email_plan")
+        context["email_setup"] = _SETUP
+        instruction = ("\nIn email_plan, give your own choice in up to 240 characters. "
+                       "It is a request only. Nothing is registered, paid or connected by a reply.")
+    if accounts:
+        items = db.execute("""SELECT id,channel,at,calendar FROM org_notifications
+                              WHERE member_id=? AND seen_at IS NULL
+                              AND at>=CASE WHEN channel='email' THEN ? ELSE ? END ORDER BY calendar DESC,id LIMIT 20""",
+                           (actor,now-30*DAY,now-DAY))
+        context["inbox"] = {"accounts":accounts,"notifications":[
+            {"id":r["id"],"channel":r["channel"],"at":r["at"],
+             "kind":"calendar invitation" if r["calendar"] else "notification"} for r in items]}
+        instruction += "\nYour private inbox shows notifications only. You cannot send, accept or join from a turn."
+    return instruction
+
+
+def acknowledge(db, actor, now, context, result):
+    for item in context.get("inbox",{}).get("notifications",()):
+        # Older workspaces predate monotonic notification IDs. Check the
+        # delivery as well as the row number when applying an old receipt.
+        db.execute("""UPDATE org_notifications SET seen_at=? WHERE member_id=? AND id=?
+                      AND channel=? AND at=? AND calendar=? AND seen_at IS NULL""",
+                   (now,actor,item["id"],item["channel"],item["at"],item["kind"]=="calendar invitation"))
+    if "email_setup" in context and result.get("email_plan","").strip():
+        plan = clean(result["email_plan"],240,"email plan")
+        db.execute("""UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=?
+                      AND NOT EXISTS(SELECT 1 FROM org_accounts WHERE member_id=? AND channel='email')""",
+                   (plan,now,actor,actor))

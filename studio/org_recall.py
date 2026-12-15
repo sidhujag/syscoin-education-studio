@@ -1,0 +1,233 @@
+"""Select personal and shared context for one turn. Recall is separate from retention.
+
+The full sources never decay. After inactivity a routine reminder can be brief.
+A good match, a new encounter with that lesson or a continuing project can
+restore detail. Only a completed turn changes an individual's recall history.
+"""
+
+import re
+
+from . import org_knowledge as knowledge, org_readers, org_semantic as semantic
+from .org_store import DAY, ancestors, compact
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS org_recalled (
+ member_id TEXT NOT NULL REFERENCES org_members(id), family TEXT NOT NULL, ref INTEGER NOT NULL,
+ uses INTEGER NOT NULL, last_at INTEGER NOT NULL, last_turn INTEGER NOT NULL REFERENCES org_turns(id),
+ PRIMARY KEY(member_id,family,ref)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS org_context (
+ turn_id INTEGER PRIMARY KEY REFERENCES org_turns(id), peer TEXT, project INTEGER,
+ reflection INTEGER REFERENCES org_notes(id)
+);
+CREATE INDEX IF NOT EXISTS org_context_notes ON org_context(reflection);
+CREATE TABLE IF NOT EXISTS org_latest_recall (
+ member_id TEXT NOT NULL REFERENCES org_members(id), position INTEGER NOT NULL,
+ family TEXT NOT NULL, ref INTEGER NOT NULL, detail TEXT NOT NULL,
+ excerpt TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(member_id,position)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS org_recall_withdrawn AFTER UPDATE OF withdrawn_at,superseded_by ON org_notes
+ BEGIN
+   DELETE FROM org_latest_recall WHERE family='note' AND ref=NEW.id;
+   DELETE FROM org_recalled WHERE family='note' AND ref=NEW.id;
+ END;
+"""
+
+
+def _thread(context):
+    messages = [m for m in context["messages"] if m.get("body")]
+    peers = {m.get("sender") for m in messages if m.get("sender")}
+    assigned = context.get("projects") or context.get("assigned") or []
+    project = next((p["id"] for p in assigned if p.get("lead_id")==context["you"]["id"]
+                    and p.get("status") in ("active","blocked")),None)
+    if context.get("simulation") and len(assigned)==1:
+        project = assigned[0]["id"]
+    return next(iter(peers)) if len(peers)==1 else None, project
+
+
+def _prompt(context):
+    # The simulation has already removed all nonparticipant mail at this point.
+    incoming = " ".join(m.get("body","")[:220] for m in context["messages"] if m.get("body"))
+    focus = context["you"].get("focus","")
+    due = " ".join(entry["title"] for entry in context.get("agenda",[]) if entry["due"])
+    return (incoming or due or focus or context.get("prior_reaction",{}).get("question","")
+            or context["you"].get("role","")).strip()[:650]
+
+
+def _excerpt(row, brief, query):
+    text = row["body"]
+    if not brief:
+        return text
+    # Extract whole sentences, never invent a substitute for a number or qualification.
+    sentences = re.split(r"(?<=[.!?])\s+|\n+",text)
+    words = set(knowledge._terms(query))
+    sentence = max(sentences, key=lambda s:len(words.intersection(knowledge._terms(s))))
+    if not sentence.strip() or len(sentence)>280 or len(sentence)==len(text):
+        return text
+    return sentence.strip()
+
+
+def _relevance(db, member, item, thread, now):
+    peer, project = thread
+    rank = item["score"]
+    why = item["reason"]
+    note = item["id"]
+    if project or peer:
+        related = db.execute("""SELECT 1 FROM org_context c JOIN org_turns t ON t.id=c.turn_id
+              WHERE c.reflection=? AND t.member_id=? AND (c.project=? OR c.peer=?) LIMIT 1""",
+              (note,member,project,peer)).fetchone()
+        if related and rank:
+            rank += 3
+            why += " Same project or conversation."
+    history = db.execute("""SELECT uses,last_at FROM org_recalled
+                          WHERE member_id=? AND family='note' AND ref=?""",(member,note)).fetchone()
+    count, last_at = history if history else (0,item["created_at"])
+    # Repeated use slows loss of detail. It never promotes a private note to a shared fact.
+    keep = 30 if item["kind"]=="lesson" else 7
+    dormant = (item["kind"]!="core" and now-max(item["created_at"],last_at)>keep*DAY*min(4,1+count))
+    return rank - int(dormant), why, dormant
+
+
+def _notes(db, who, context, query, vector, now, trace):
+    reader = context.get("simulation")
+    scope = dict(sector=who["sector"],member_id=who["id"],group_ids=ancestors(db,who))
+    if reader:
+        scope["member_only"] = True
+    recent = [({},3)] if reader else [({"kind":"core"},3), ({"member_only":True},2)]
+    if not reader and scope["group_ids"]:
+        recent.append(({"only_scope":"team"},2))
+    selected = {}
+    for extra,limit in recent:
+        for item in knowledge.search(db,"",**scope,limit=limit,**extra):
+            selected[item["id"]] = item
+
+    def allowed(item):
+        if not reader:
+            return True
+        if item["source"] != "Personal reflection" or not org_readers._neutral(item["body"]):
+            return False
+        return bool(db.execute("SELECT 1 FROM org_authors WHERE note_id=? AND author=?",
+                               (item["id"], who["id"])).fetchone())
+
+    thread = _thread(context)
+    candidates = {}
+    # Separate shortlists ensure a team with many notes cannot crowd out a personal correction.
+    if query:
+        for extra in ([{}] if reader else [{},{"member_only":True}]):
+            for row in knowledge.search(db,query,**scope,**extra,vector=vector,limit=16):
+                if allowed(row):
+                    candidates[row["id"]] = row
+    def score(item):
+        rank,why,dormant = _relevance(db,who["id"],item,thread,now)
+        item.update(why=why,dormant=dormant)
+        return rank,item["created_at"],item["id"]
+    ordered = sorted(candidates.values(),key=score,reverse=True)
+    top = ordered[:5]
+    if not reader:
+        personal = next((r for r in ordered if r["member_id"]),None)
+        if personal and personal not in top:
+            top.append(personal)
+    for row in top:
+        selected[row["id"]] = row
+    recalled = []
+    for item in selected.values():
+        if not allowed(item):
+            continue
+        if "why" not in item:
+            score(item)
+        scope_name = ("personal" if item["member_id"] else "team" if item["group_id"]
+                      else "shared" if item["shared"] else "sector")
+        body = _excerpt(item,item["dormant"] and item["score"]<8,query)
+        detail = "full" if body==item["body"] else "gist"
+        trace.append(("note",item["id"],detail,body,item["why"]))
+        if reader:
+            recalled.append({"body":body})
+        else:
+            recalled.append({**{k:item[k] for k in ("id","title","kind","source","created_at")},
+                              "scope":"group" if scope_name=="team" else scope_name,
+                              "body":body,"detail":detail,"why":item["why"]})
+    return recalled
+
+
+def _personality(db, who, context, query, vector, trace):
+    key = who["id"]
+    traits = context["you"]["traits"]
+    if vector and traits:
+        rows = db.execute("""SELECT t.id,v.part,v.vector FROM org_traits t JOIN org_vectors v
+                 ON v.family='trait' AND v.ref=t.id AND v.model=?
+                 WHERE t.member_id=? AND t.ended_by IS NULL""",(vector[0],key))
+        hits = semantic._best(rows,vector,len(traits))
+        traits.sort(key=lambda t:hits.get(t["id"],(0,))[0],reverse=True)
+        for item in traits:
+            if item["id"] in hits:
+                item["related_to_task"] = True
+    if not traits:
+        context["you"].pop("traits",None)
+    if not query:
+        return
+    similar = {}
+    if vector:
+        rows = db.execute("""SELECT o.id,v.part,v.vector FROM org_outlooks o JOIN org_vectors v
+                 ON v.family='outlook' AND v.ref=o.id AND v.model=?
+                 WHERE o.member_id=? AND o.body!=?""",(vector[0],key,who["outlook"]))
+        similar = semantic._best(rows,vector,5)
+    terms = set(knowledge._terms(query))
+    # Exact lookup stays bounded without an encoder. The vectors reach the full history.
+    rows = db.execute("""SELECT id,body,created_at FROM org_outlooks WHERE member_id=? AND body!=? AND
+          (id IN (SELECT id FROM org_outlooks WHERE member_id=? ORDER BY id DESC LIMIT 20)
+          OR id IN (SELECT value FROM json_each(?)))""",(key,who["outlook"],key,compact(list(similar))))
+    choices = []
+    for row in rows:
+        if context.get("simulation") and not org_readers._neutral(row["body"]):
+            continue
+        lexical = len(terms.intersection(knowledge._terms(row["body"])))
+        score = min(lexical,3)*.12 + similar.get(row["id"],(0,))[0]
+        if score:
+            choices.append((score,row["id"],row["body"],row["created_at"]))
+    if choices:
+        _,ident,body,at = max(choices)
+        context["earlier_view"] = {"at":at,"perspective":body}
+        why = "Similar meaning." if ident in similar else "Same topic in a past reflection."
+        trace.append(("outlook",ident,"full",body,why))
+
+
+def prepare(db, who, context, index, now, trace):
+    query = _prompt(context)
+    vector = index.query(query) if index and query else None
+    context["memory"] = _notes(db,who,context,query,vector,now,trace)
+    _personality(db,who,context,query,vector,trace)
+    contacts = context["contacts"]
+    if query and vector and not context.get("simulation") and contacts:
+        related = semantic.people(db,query,vector,visible=[c["id"] for c in contacts],limit=3)
+        by_id = {p["id"]:p["reason"] for p in related}
+        for person in contacts:
+            if person["id"] in by_id:
+                person["relevant_experience"] = by_id[person["id"]]
+
+
+def record(db, key, turn, context, now, trace, reflection):
+    peer, project = _thread(context)
+    if reflection:
+        db.execute("INSERT INTO org_context VALUES(?,?,?,?)",(turn,peer,project,reflection))
+    db.execute("DELETE FROM org_latest_recall WHERE member_id=?",(key,))
+    for position,(family,ident,detail,excerpt,why) in enumerate(trace):
+        db.execute("""INSERT INTO org_recalled VALUES(?,?,?,1,?,?)
+                ON CONFLICT(member_id,family,ref) DO UPDATE SET
+                uses=uses+1,last_at=excluded.last_at,last_turn=excluded.last_turn""",
+                (key,family,ident,now,turn))
+        db.execute("INSERT INTO org_latest_recall VALUES(?,?,?,?,?,?,?)",
+                   (key,position,family,ident,detail,excerpt,why))
+
+
+def latest(db, member):
+    rows = db.execute("""SELECT l.ref AS id,l.detail,l.excerpt AS text,l.reason AS why,u.uses,u.last_at,
+                  coalesce(n.kind,'outlook') AS kind,coalesce(n.title,'An earlier perspective') AS title,
+                  CASE WHEN l.family='outlook' OR n.member_id!='' THEN 'personal'
+                    WHEN n.group_id!='' THEN 'team' WHEN n.shared THEN 'shared' ELSE 'sector' END AS scope
+                FROM org_latest_recall l
+                JOIN org_recalled u USING(member_id,family,ref)
+                LEFT JOIN org_notes n ON l.family='note' AND l.ref=n.id
+                WHERE l.member_id=? AND (l.family='outlook' OR (n.id IS NOT NULL
+                    AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL)) ORDER BY l.position""",(member,))
+    items = [dict(r) for r in rows]
+    return {"at":items[0]["last_at"] if items else None,"items":items}

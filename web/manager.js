@@ -349,6 +349,7 @@
       return link("/columns/"+(ref.contributor_id?"?contributor="+ref.contributor_id:""),ref.label||"Write a column");
     }
     if(ref?.kind==="audience"&&!ref.id)return link("/audience/",ref.label||"Audience");
+    if(ref?.kind==="organization"&&ref.id==="")return link("/organization/","Open Organization");
     if(ref?.kind==="pulse"&&!ref.id)return link("/#pulse",ref.label||"View studio activity");
     if(ref?.kind==="outreach"||ref?.kind==="profiles"){
       if(ref.channel!=null&&!["x","instagram","telegram","discord","reddit","developer","media","partnership"].includes(ref.channel))return null;

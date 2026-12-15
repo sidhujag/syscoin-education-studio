@@ -1,0 +1,181 @@
+"""Offline fixtures for Studio speech. The optional model is never imported."""
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase
+from unittest.mock import Mock, patch
+import wave
+
+from studio import org_voice as voice
+
+
+PCM = b"\x80\x01\x00\x00" * 60
+REPLY = len(PCM).to_bytes(4, "big") + PCM
+
+
+def fake_worker():
+    worker = Mock(stdin=BytesIO(), stdout=BytesIO(REPLY * 8))
+    worker.poll.return_value = None
+    return worker
+
+
+class KokoroSpeech(TestCase):
+    def setUp(self):
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline only")))
+        self.enterContext(patch.dict(os.environ, STUDIO_VOICE_DIR="local-voice-fixture"))
+        self.launch = self.enterContext(patch.object(subprocess, "Popen", side_effect=lambda *a, **kw: fake_worker()))
+        self.addCleanup(voice._stop)
+
+    def test_known_file_pair_and_override(self):
+        self.assertEqual(voice.location(), Path("local-voice-fixture"))
+        with patch.dict(os.environ, STUDIO_VOICE_DIR=""):
+            self.assertEqual(voice.location(), Path.home()/".cache"/"syscoin-studio"/"voice-kokoro-v1.0")
+        self.assertEqual(voice.DIGESTS, {
+            "kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+            "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+        })
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        synthetic = {name: sha256(name.encode()).hexdigest() for name in voice.DIGESTS}
+        with patch.object(voice, "DIGESTS", synthetic):
+            for name in synthetic:
+                path = directory / name
+                self.assertFalse(voice.verified(path))
+                path.write_bytes(name.encode())
+                self.assertTrue(voice.verified(path))
+            path.write_bytes(b"different")
+            self.assertFalse(voice.verified(path))
+            with self.assertRaises(voice.VoiceUnavailable):
+                voice._load(directory)
+        self.launch.assert_not_called()
+
+    def test_verified_model_uses_cpu_with_bounded_threads(self):
+        ort, kokoro = Mock(), Mock()
+        with patch.dict(sys.modules, {"onnxruntime":ort, "kokoro_onnx":kokoro}), \
+                patch.object(voice, "verified", return_value=True) as verified:
+            voice._load(Path("/fixture"))
+        self.assertEqual(verified.call_count, 2)
+        ort.disable_telemetry_events.assert_called_once()
+        opts = ort.SessionOptions.return_value
+        self.assertTrue(1 <= opts.intra_op_num_threads <= 4)
+        self.assertEqual(opts.inter_op_num_threads, 1)
+        self.assertFalse(opts.enable_cpu_mem_arena)
+        opts.add_session_config_entry.assert_any_call("session.intra_op.allow_spinning", "0")
+        ort.InferenceSession.assert_called_once_with("/fixture/kokoro-v1.0.onnx", sess_options=opts,
+                                                     providers=["CPUExecutionProvider"])
+        kokoro.Kokoro.from_session.assert_called_once_with(ort.InferenceSession.return_value,
+                                                          "/fixture/voices-v1.0.bin")
+
+    def test_distinct_leads_and_stable_staff_blends(self):
+        ids = ("coordinator", "engineering", "marketing", "community", "developers")
+        choices = [voice.profile(key) for key in ids]
+        self.assertEqual([p["voice"] for p in choices], ["Heart", "George", "Bella", "Michael", "Kore"])
+        self.assertEqual(len({p["rate"] for p in choices}), len(ids))
+        staff = {str(i): voice._style("member-" + str(i)) for i in range(40)}
+        self.assertEqual(len(set(staff.values())), len(staff))
+        for ident, style in staff.items():
+            self.assertEqual(style, voice._style("member-" + ident))
+            first, second, mix, rate = style
+            self.assertEqual(first[:2], second[:2])
+            self.assertNotEqual(first, second)
+            self.assertTrue(0 < mix < 30 and 145 <= rate <= 175)
+        self.launch.assert_not_called()
+
+    def test_clean_private_pipe_and_24khz_pcm(self):
+        line = ('-n hidden-text\n [[rate 800]] ［［slnc 500］］ <voice name="Other">zkSYS</voice>'
+                ' and $SYS on Syscoin. Check 3 < 4.\x00 [testnet only]')
+        with patch.dict(os.environ, STUDIO_FIXTURE_SECRET="hidden-value"):
+            data = voice.speak("private-id", line)
+        with wave.open(BytesIO(data), "rb") as source:
+            self.assertEqual((source.getnchannels(), source.getframerate(), source.getsampwidth()), (1, 24000, 2))
+            self.assertEqual(source.readframes(source.getnframes()), PCM)
+        args, kwargs = self.launch.call_args
+        self.assertEqual(args[0][:3], [sys.executable, "-I", "-B"])
+        self.assertNotIn("private-id", repr(args))
+        self.assertNotIn("hidden-text", repr(args))
+        self.assertNotIn("STUDIO_FIXTURE_SECRET", kwargs["env"])
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        self.assertFalse(kwargs.get("shell"))
+        style, text = json.loads(voice._worker.stdin.getvalue())
+        self.assertEqual(style, list(voice._style("private-id")))
+        self.assertEqual(text, "-n hidden-text zee kay sis and sis on Sis coin. Check 3 less than 4. testnet only")
+        self.assertNotIn("hidden-text", repr(voice._last))
+
+    def test_invalid_or_busy_does_not_start_a_job(self):
+        for text in ("", "  ", "\x00", None, "[[slnc 500]]", "a" * 801):
+            with self.subTest(text=repr(text)[:15]), self.assertRaises(ValueError):
+                voice.speak("coordinator", text)
+        with self.assertRaises(ValueError):
+            voice.speak("", "Sample")
+        with voice._SLOT, self.assertRaises(voice.VoiceUnavailable):
+            voice.speak("coordinator", "A test.")
+        self.launch.assert_not_called()
+
+    def test_long_lines_and_formulas_keep_scope_and_word_order(self):
+        exact = ("zkSYS " * 140)[:785] + "For tests only."
+        self.assertEqual(len(exact), 800)
+        self.assertEqual(voice._plain(exact), exact)
+        self.assertEqual(voice._plain("Use 2² if a<b and c>d. ［［rate 700］］"),
+                         "Use 2² if a less than b and c greater than d.")
+        for text in (exact, "a" * 720 + " bbb.", "First full sentence. " * 53):
+            parts = list(voice._parts(text))
+            self.assertTrue(all(0 < len(p) <= 220 for p in parts))
+            self.assertEqual("".join(parts).replace(" ", ""), text.replace(" ", ""))
+        with self.assertRaises(ValueError):
+            list(voice._parts("x" * 2401))
+
+    def test_single_reply_memory_is_bound_to_exact_member_text_and_model_folder(self):
+        first = voice.speak("coordinator", "Test")
+        self.assertIs(voice.speak("coordinator", "Test"), first)
+        voice.speak("coordinator", "Test ")
+        voice.speak("engineering", "Test ")
+        voice.speak("coordinator", "Test")
+        old = voice._worker
+        self.assertEqual(len(old.stdin.getvalue().splitlines()), 4)
+        self.launch.assert_called_once()
+        with patch.dict(os.environ, STUDIO_VOICE_DIR="another-fixture"):
+            voice.speak("coordinator", "Test")
+        self.assertTrue(old.stdin.closed)
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertIsNot(voice._worker, old)
+
+    def test_empty_corrupt_oversized_and_silent_outputs_are_discarded(self):
+        for reply in (b"", b"bad", b"\xff" * 4, REPLY[:-1], b"\x00\x00\x00\x02\x00\x00"):
+            worker = fake_worker()
+            worker.stdout = BytesIO(reply)
+            with self.subTest(reply=reply[:4]), patch.object(voice, "_start", return_value=worker), \
+                    self.assertRaises(voice.VoiceUnavailable):
+                voice.speak("community", "Sample")
+            self.assertTrue(worker.stdin.closed and worker.stdout.closed)
+            self.assertIsNone(voice._last)
+        self.assertTrue(voice.speak("community", "Retry").startswith(b"RIFF"))
+
+    def test_unavailable_without_fallback_and_idle_cleanup(self):
+        with patch.object(voice, "_start", side_effect=OSError("sensitive")), self.assertRaises(voice.VoiceUnavailable) as err:
+            voice.speak("community", "sensitive")
+        self.assertNotIn("sensitive", str(err.exception))
+        self.launch.assert_not_called()
+        with patch.object(voice, "_IDLE", .05):
+            voice.speak("coordinator", "One line")
+            timer = voice._expiry
+            timer.join(timeout=2)
+        self.assertFalse(timer.is_alive())
+        self.assertIsNone(voice._worker)
+        self.assertIsNone(voice._last)
+
+    def test_watchdog_kills_a_stalled_read_and_releases_the_slot(self):
+        killed = Event()
+        worker = fake_worker()
+        worker.kill.side_effect = killed.set
+        worker.stdout = Mock()
+        worker.stdout.read.side_effect = lambda n: b"" if killed.wait(1) else self.fail("No deadline")
+        with patch.object(voice, "_start", return_value=worker), patch.object(voice, "_TIMEOUT", .04), \
+                self.assertRaises(voice.VoiceUnavailable):
+            voice.speak("coordinator", "One line")
+        self.assertTrue(killed.is_set())
+        self.assertTrue(voice.speak("coordinator", "Retry").startswith(b"RIFF"))

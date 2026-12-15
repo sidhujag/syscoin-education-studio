@@ -1,4 +1,4 @@
-"""Aster's owner-approved standup lessons, separate from general Studio recall."""
+"""Aster’s personal Studio recall and owner-approved standup lessons."""
 
 from dataclasses import dataclass, field
 import re
@@ -75,3 +75,95 @@ def snapshot(db):
         if len(entries) == MAX_LESSONS or not remaining:
             break
     return Snapshot(tuple(entries))
+
+
+def _request(context):
+    lines = context["discussion"]
+    return " ".join(line["text"] for line in lines[-context.get("request_parts", 1):])
+
+
+def recollect(session, context, now):
+    """Query Aster's existing personal memory, then look up earlier calls if relevant."""
+    from . import org_aster_context, org_knowledge, org_meet, org_meet_continuity, org_meet_history
+    query = _request(context)
+    if not query.strip() or not org_meet_history._safe(query):
+        return
+    normalized = " ".join(org_knowledge._words(query))
+    if org_meet_history._CURRENT.search(normalized):
+        return
+    index = getattr(session.owner.swarm, "org_index", None)
+    vector = index.query(query) if index else None
+    pinned = []
+    with org_store.database(session.owner.path) as db:
+        if not session.current(db, now):
+            return
+        facts = org_aster_context.personal_history(db, query, now)
+        hits = org_knowledge.search(db, query, sector="studio", member_id="coordinator",
+                                    limit=12, vector=vector)
+        for item in hits:
+            if item["source"] == SOURCE or not org_aster_context.shareable(item["body"]):
+                continue
+            if item["member_id"] != "coordinator" and not item["shared"]:
+                continue
+            if item["body"] in session.bodies or item["score"] < 7:
+                continue
+            pinned.append(item["id"])
+            facts.append({"at": item["created_at"], "via": "Meet" if item["source"] == _ORIGIN
+                          else "Studio memory", "text": item["body"]})
+            if len(pinned) == 3:
+                break
+    session.memory_inputs = tuple(pinned)
+    if facts:
+        context["studio_context"] = sorted(facts, key=lambda item: item["at"], reverse=True)
+    # No database lock around connector I/O. Current-room questions should
+    # never pick up a value from an earlier call as a substitute.
+    words = set(normalized.split())
+    if (words & {"dm","messaged","studio","inbox"} and not words & {"meet","call","meeting","voice"}):
+        return
+    if not (words & {"last","earlier","before","previous","prior","remember","recall","recap",
+                          "yesterday","discussed","remembered","reunion","antes","recuerdas","anterior",
+                          "ultima","ayer","dije","dijimos","hablamos","acordamos","otra","vez"} or
+                 org_meet_history.reference_request(query) or org_meet._question_start(query) or "?" in query):
+        return
+    with session._lock:
+        participant = session._participant
+    if participant:
+        api, _ = participant
+        def read(route):
+            if session.cancel.is_set():
+                return []
+            if isinstance(api, org_meet.Attendee):
+                return api(route, timeout=.22)
+            return api(route)
+        earlier = org_meet_continuity.room_recall(read, now, session.grant.code, query,
+                                                 shared_chat=session.grant.shared_chat)
+        if earlier:
+            context["earlier_calls"] = earlier
+
+
+_ORIGIN = "Meet takeaway"
+
+
+def takeaway(text, context):
+    """Only a new observation can supply a fact. Old memories are never re-saved."""
+    from . import org_aster_context, org_knowledge, org_meet_history
+    if not isinstance(text, str) or not text.strip() or len(text)>200:
+        return ""
+    new = _request(context)
+    if (not org_aster_context.shareable(new) or not org_aster_context.shareable(text)
+            or re.search(r"\b(?:not|isn.t|wasn.t|never|no es|no era)\s+(?:the |el |la )?\d",new,re.I)):
+        return ""
+    # Preserve numbers faithfully. A remembered guess or correction from a
+    # different discussion cannot silently become a new first-hand fact.
+    if not set(re.findall(r"\d+", text)) <= set(re.findall(r"\d+", new)):
+        return ""
+    if not set(org_knowledge._terms(new)).intersection(org_knowledge._terms(text)):
+        return ""
+    return text.strip()
+
+
+def remember(db, now, fact):
+    """Use the same searchable, revisable personal notes as normal Studio turns."""
+    return org_store.remember(db, now, "coordinator", "personal",
+                              {"sector": "studio", "id": "coordinator"},
+                              "note", "Meeting takeaway", fact, _ORIGIN)

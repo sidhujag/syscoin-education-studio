@@ -253,6 +253,9 @@ def prepare(db, who, question, now, index, trace):
                       (SELECT 1 FROM org_huddle_questions h WHERE h.item_id=q.id)
                       ORDER BY id DESC LIMIT 3""", (key,))],
     }
+    if key == "coordinator":
+        from .org_aster_context import personal_history
+        context["earlier_studio"] = personal_history(db, question["question"], now)
     if reader:
         from .org_readers import _neutral
         context["simulation"] = True

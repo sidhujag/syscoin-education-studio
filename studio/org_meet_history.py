@@ -51,8 +51,9 @@ def _event_us(event):
         return None
 
 
-def _meeting(bot, now):
-    if not isinstance(bot, dict) or bot.get("state") not in ("ended", "post_processing"):
+def _meeting(bot, now, *, live=False, days=1):
+    states = ("joined_recording", "joined_not_recording") if live else ("ended", "post_processing")
+    if not isinstance(bot, dict) or bot.get("state") not in states:
         return None
     if "meeting_url" in bot and (not isinstance(bot["meeting_url"], str)
             or not re.fullmatch(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}", bot["meeting_url"])):
@@ -75,10 +76,18 @@ def _meeting(bot, now):
             if at is None:
                 return None
             (joined if kind == "joined_meeting" else exits).append(at)
-    if len(joined) != 1 or not exits:
+    if len(joined) != 1:
         return None
-    start, end = joined[0], min(exits)
-    if not (now - _DAY) * 1_000_000 <= start < end <= now * 1_000_000:
+    start = joined[0]
+    if live:
+        end = int(now * 1_000_000)
+        if exits or end - start >= 1_800_000_000:
+            return None
+    else:
+        if not exits:
+            return None
+        end = min(exits)
+    if not (now - days * _DAY) * 1_000_000 <= start < end <= now * 1_000_000:
         return None
     # Bound to actual presence, rounding inward at sub-millisecond edges.
     start_ms = (start + 999) // 1000
@@ -131,9 +140,21 @@ def _entry(row, chat, start, end):
     return {"at": at // 1000, "sender": sender, "text": text}
 
 
-def _recent(api, now):
-    eligible = (m for row in _get(api, "") if (m := _meeting(row, now)))
-    return heapq.nlargest(2, eligible)
+def _recent(api, now, *, active_session="", active_chat=False, current_only=False, days=1, count=2):
+    bots = _get(api, "")
+    live = []
+    # The controller supplies the exact, still-authorized Studio admission.
+    # A link, a similarly named bot or a previous join cannot substitute for it.
+    if isinstance(active_session, str) and re.fullmatch("[0-9a-f]{32}", active_session):
+        matching = [b for b in bots if isinstance(b, dict)
+                    and b.get("deduplication_key") == "studio-aster-" + active_session]
+        if len(matching) == 1 and (entry := _meeting(matching[0], now, live=True)):
+            start, end, ident, consent = entry
+            live.append((start, end, ident, consent and active_chat is True))
+    if current_only:
+        return live
+    eligible = (m for row in bots if (m := _meeting(row, now, days=days)))
+    return live + heapq.nlargest(count - len(live), eligible)
 
 
 def _entries(api, meeting, via, *, newest=False):
@@ -190,6 +211,47 @@ _CONTEXT = _CALL | _RECAP | _DISCUSSION | set("""did about during last latest ea
 _QUESTION = re.compile(r"^(?:who|what|when|where|why|how|which|quién|qué|cuándo|dónde|cómo)\b", re.I)
 
 
+_CURRENT = re.compile(
+    r"\b(?:(?:this|current|ongoing|live|active|esta|actual) (?:google )?"
+    r"(?:call|meet|meeting|standup|conversation|llamada|reunion|conversacion)"
+    r"|(?:llamada|reunion|conversacion) (?:actual|en curso|en vivo)"
+    r"|(?:call|meeting|meet) (?:right now|we re in|we are in|in progress))\b")
+_REFERENCE = {"code", "reference", "number", "ticket", "codigo", "referencia", "numero"}
+_SPOKEN = set("""said say speak spoke spoken aloud tell told heard dictated voice verbal verbally
+    dije dijiste dijimos dicho oiste escuchaste mencione dicte hablado hablada voz""".split())
+_WRITTEN = set("""chat posted post typed pasted wrote written sent messaged message messages
+    mensaje mensajes escribi escribiste escrito publique pegue envie""".split())
+_NUMBER = re.compile(r"(?<!\w)\d{1,12}(?!\w)")
+_BARE = re.compile(r"(?:it (?:was|is)|es|era)?\s*#?\d{1,12}[.!,]?", re.I)
+
+
+def reference_request(question):
+    """Identify a request for a non-sensitive reference, in either spoken language."""
+    normalized = " ".join(org_knowledge._words(question))
+    words = set(normalized.split())
+    return bool(words & _REFERENCE and not _PRIVATE.search(question)
+                and words & (_SPOKEN | _WRITTEN | _CALL | {
+                    "what", "which", "remember", "repeat", "again", "que", "cual", "recuerdas", "repite"})
+                and not re.search(r"\b(?:number of|numero de (?:los|las)|source code|code review)\b", normalized))
+
+
+_CORRECTION = re.compile(r"\b(?:correction|corrected|instead|actually|replace|new one|now use|i meant|make that|quise decir|"
+                         r"corrijo|corrección|en realidad|en su lugar|ahora usa)\b", re.I)
+_SPELLED = re.compile(r"\b(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|"
+                      r"cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b[ ,.-]*){3,}", re.I)
+
+
+def reference_value(text):
+    """A statement, short answer or correction beats a later echo of the question."""
+    text = text.strip()
+    if "?" in text or "¿" in text or _QUESTION.match(text):
+        return False
+    spoken = _SPELLED.search(text)
+    return bool((spoken or _NUMBER.search(text)) and
+                (_BARE.fullmatch(text) or (spoken and spoken.group() == text) or _CORRECTION.search(text)
+                 or _REFERENCE.intersection(org_knowledge._words(text))))
+
+
 def _pair(rows, i):
     """Keep a nearby question and answer together inside one call and medium."""
     def question(row):
@@ -226,34 +288,57 @@ def _bounded(entries):
     return result
 
 
-def search(api, now, question, index=None):
+def search(api, now, question, index=None, *, active_session="", active_chat=False, days=1, count=2):
     """Rank approved excerpts for this owner question without indexing or storing them."""
     terms = set(org_knowledge._terms(question)) - _CONTEXT
-    words = set(org_knowledge._words(question))
-    written = words.intersection({"chat", "posted", "post", "typed", "pasted", "wrote", "mensajes", "escribi"})
-    about_call = written or words.intersection(_CALL)
-    reference = words.intersection({"code", "reference", "number", "ticket", "codigo", "referencia", "numero"})
+    normalized = " ".join(org_knowledge._words(question))
+    words = set(normalized.split())
+    current = bool(_CURRENT.search(normalized))
+    if current:
+        terms -= {"current", "ongoing", "live", "active", "actual", "curso", "vivo"}
+    written = bool(words & _WRITTEN)
+    spoken = bool(words & _SPOKEN) and not written
+    about_call = written or bool(words & _CALL)
+    reference = reference_request(question)
     # Do not turn "Call me" or "Can we talk?" into a request for a transcript sample.
-    recap = (not written and not terms.difference({"aster", "puedes", "podrias"}) and
-             (words & _RECAP or (words & (_CALL | _DISCUSSION) and words & {"what", "que", "remember"})))
+    recap_terms = terms - {"aster", "puedes", "podrias", "decided", "decide", "decidimos", "remind",
+                           "far", "so", "minute", "minutes", "ago", "tell", "told", "have", "been"}
+    recap = (not written and not recap_terms and
+             (words & _RECAP or (words & (_CALL | _DISCUSSION | _SPOKEN)
+                               and words & {"what", "que", "remember", "remind"})))
     if not terms and not recap:
         return []
 
-    def relevance(row):
+    focus = terms - _REFERENCE - _SPOKEN - _WRITTEN - {
+        "aster", "studio", "again", "give", "gave", "use", "used", "time", "just", "new", "previous",
+        "out", "loud", "other", "app", "current", "vez", "dimos", "ultima", "pasada", "usamos"}
+    def relevance(row, previous):
         content = set(org_knowledge._terms(row["text"]))
         if row["sender"] != "Participant":
             content.update(org_knowledge._terms(row["sender"]))
         score = min(3, len(terms & content)) * .35
-        # A posted reference can consist entirely of a number. A caption may
-        # repeat the whole question about that post without giving the answer.
-        if written and reference and row["via"] == "shared_chat" and re.search(r"\d", row["text"]):
-            score += .5
-        return score
+        # A short answer can be the entire reference. Do not treat an
+        # arbitrary date, duration or count in a sentence as an answer.
+        if not reference or not reference_value(row["text"]):
+            return 0, score
+        # A terse answer or correction borrows its subject from the adjacent
+        # question or statement. A new named subject starts a separate thread.
+        if (previous and 0 <= row["at"] - previous["at"] <= 60 and
+                not _REFERENCE.intersection(org_knowledge._words(row["text"]))):
+            content.update(org_knowledge._terms(previous["text"]))
+        return 1 + len(content & focus), score
 
     candidates = []
-    for meeting in _recent(api, now):
+    prior = bool(words & {"previous", "previously", "prior", "yesterday", "anterior", "ayer", "previa"})
+    if re.search(r"\b(?:last|ultima) (?:google )?(?:call|meet|meeting|standup|llamada|reunion)\b", normalized):
+        prior = True
+    meetings = _recent(api, now, active_session="" if prior and not current else active_session,
+                       active_chat=active_chat, current_only=current, days=days, count=count)
+    for meeting in meetings:
         overview = []
         for via in ("shared_chat", "captions"):
+            if spoken and (reference or current) and via == "shared_chat":
+                continue
             # The adapter caps each response at 2 MB. Rank the whole screened
             # page before trimming, so a busy chat cannot evict early speech.
             rows = [dict(row, via=via, meeting_at=meeting[0] // 1000)
@@ -261,9 +346,9 @@ def search(api, now, question, index=None):
             if recap:
                 overview.extend(rows)
                 continue
-            scores = [relevance(row) for row in rows]
-            best = heapq.nlargest(5, (i for i, score in enumerate(scores) if score),
-                                  key=lambda i: (scores[i], i))
+            scores = [relevance(row, rows[i-1] if i else None) for i, row in enumerate(rows)]
+            best = heapq.nlargest(5, (i for i, score in enumerate(scores) if any(score)),
+                                  key=lambda i: (scores[i][0], i) if scores[i][0] else (0, scores[i][1], i))
             # At most six per source per call for the optional local encoder.
             # Spread the remaining slots over the call for paraphrased questions.
             samples = _spread([i for i in range(len(rows)) if i not in best], 6-len(best))
@@ -282,12 +367,14 @@ def search(api, now, question, index=None):
         return []
     strengths = {}
     if index:
+        # Bound optional encoding across several calls without discarding lexical hits.
         try:
             query = index.query(question)
             if query:
-                texts = [row["text"][:650] for row, _, _ in candidates]
+                batch = heapq.nlargest(24, range(len(candidates)), key=lambda i: candidates[i][1])
+                texts = [candidates[i][0]["text"][:650] for i in batch]
                 vectors = index.encoder.encode(texts, query=False)
-                for i, vector in enumerate(vectors):
+                for i, vector in zip(batch, vectors):
                     if vector and vector[0] == query[0]:
                         strengths[i] = max(0, org_semantic._similarity(query[1], vector[1]))
         except Exception:
@@ -295,13 +382,19 @@ def search(api, now, question, index=None):
             pass
 
     ranked = []
-    for i, (item, score, _) in enumerate(candidates):
+    for i, (item, (value, score), _) in enumerate(candidates):
         score += strengths.get(i, 0)
-        if score >= .32:
-            ranked.append((score, item["at"], i))
-        elif about_call and item["via"] == "shared_chat":
-            ranked.append((0, item["at"], i))
-    order = [i for _, _, i in sorted(ranked, reverse=True)]
+        chat = item["via"] == "shared_chat"
+        if value:
+            # Prefer the requested medium, then the latest actual value,
+            # ahead of a repeated question or an older, wordier answer.
+            preferred = (written and chat) or (spoken and not chat)
+            ranked.append((2 if preferred else 1, value, item["at"], score, i))
+        elif score >= .32:
+            ranked.append((0, score, item["at"], i))
+        elif about_call and chat:
+            ranked.append((0, 0, item["at"], i))
+    order = [rank[-1] for rank in sorted(ranked, reverse=True)]
     if written:
         # Preserve matching speech too, e.g. a reader asks about a reference
         # they remember discussing in chat but which was actually spoken.

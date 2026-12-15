@@ -194,6 +194,55 @@ test("A stopped organization can join by deliberate click with exactly the appro
   assert.ok(await app.leave.isVisible());
 });
 
+test("Shared memory is authorized by the existing consent only when the notice is shown",async t=>{
+  const app=await fixture(t,{width:320,state:{...idle,supports_room_recall:true}});
+  await app.toggle.click();
+  const hint=app.page.getByText(/Aster remembers useful takeaways across Studio and Meet calls/);
+  assert.match(await hint.innerText(),/judgment about what to share/);
+  assert.equal(await app.page.getByRole("checkbox").count(),5);
+  assert.equal(await app.chat.isChecked(),false);
+  assert.equal(await app.notes.isChecked(),false);
+  await app.input.fill(code);
+  const agreement=app.page.getByRole("checkbox",{name:/Everyone agrees.*relevant memories from Studio and earlier Meet calls/});
+  assert.ok(await agreement.isVisible());
+  assert.ok(await app.join.isDisabled());
+  await app.fits();
+  await agreement.check();
+  await app.set({reply:{...live,supports_room_recall:true,follow_discussion:true}});
+  await app.join.click();
+  const requests=await app.requests();
+  assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
+    follow_discussion:true,use_memory:true,allow_rejoin:false,include_notes:false,approved_ids:[],
+    request_id:requests[0][1].request_id,revision:"9",epoch:4,enabled:false}]]);
+});
+
+test("A change in memory support requires fresh consent even at the same revision",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.input.fill(code);
+  const hint=app.page.getByText(/Aster remembers useful takeaways/);
+  const agreement=app.page.getByRole("checkbox",{name:/Everyone agrees.*earlier Meet calls/});
+  assert.ok(await hint.isHidden());
+  assert.ok(await agreement.isHidden());
+  await app.consent.check();
+  await app.update({...idle,supports_room_recall:true});
+  assert.ok(await hint.isVisible());
+  assert.ok(await app.join.isDisabled());
+  await agreement.check();
+  await app.update({...idle,supports_room_recall:true,now:idle.now+1});
+  assert.ok(await app.join.isEnabled());
+  await app.update({...idle,supports_room_recall:"true",now:idle.now+2});
+  assert.ok(await hint.isHidden());
+  assert.ok(await agreement.isHidden());
+  assert.equal(await app.consent.isChecked(),false);
+  assert.deepEqual(await app.requests(),[]);
+  await app.consent.check();
+  await app.join.click();
+  const requests=await app.requests();
+  assert.equal(requests.length,1);
+  assert.equal(Object.hasOwn(requests[0][1],"use_memory"),false);
+});
+
 test("Changing conversation mode requires fresh consent and leaves shared chat independent",async t=>{
   const app=await fixture(t,{width:320});
   await app.toggle.click();

@@ -57,6 +57,8 @@
     const follow=checkbox(), chat=checkbox(), notes=checkbox(), rejoin=checkbox(), consent=checkbox();
     follow.checked=true;
     const followHint=el("p","hint","Aster can speak up when useful without anyone saying her name. Each model decision uses a Studio turn, even if she stays quiet.");
+    const memoryHint=el("p","hint","Aster remembers useful takeaways across Studio and Meet calls. She uses her judgment about what to share when she speaks.");
+    const consentText=el("span","consent");
     const noteLabel=el("span","count");
     const join=button("Join Meet","join");
     const nextStep=el("p","hint");
@@ -74,9 +76,10 @@
         el("p","hint","In Memory, choose Find standup lessons to review Aster’s notes. For a new personal lesson, select Aster Venn and check Approve for standup.")
       ),
       el("div","confirm",
-        el("p","terms","Aster joins one Google Meet call for up to 30 minutes. This works while the organization is stopped and is separate from the private room."),
+        el("p","terms","Aster joins one Google Meet call for up to 30 minutes, even when the organization is stopped."),
+        memoryHint,
         el("label","option",rejoin,"Let Aster choose to rejoin this meeting if I ask in private Standup within the original 30 minutes. Leave revokes this permission."),
-        el("label","option",consent,"Everyone agrees to Aster’s AI voice, local retention of captions and sending text to Codex, including any selected chat or notes."),
+        el("label","option",consent,consentText),
         join,nextStep
       )
     );
@@ -142,6 +145,9 @@
       text(noteLabel,"Include approved notes ("+count+")");
       check.disabled=active || busy || !fresh;
       code.disabled=follow.disabled=chat.disabled=rejoin.disabled=active || busy || !fresh;
+      memoryHint.hidden=state.supports_room_recall!==true;
+      text(consentText,"Everyone agrees to Aster’s AI voice, local retention of captions and sending text to Codex, including "+
+        (memoryHint.hidden ? "" : "Aster’s relevant memories from Studio and earlier Meet calls, plus ")+"any selected chat or notes.");
       invitation.hidden=!fresh || !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(state.invitation);
       invitation.disabled=code.disabled || invitation.hidden;
       notes.disabled=code.disabled || !count;
@@ -167,7 +173,7 @@
       if (state && (BigInt(next.revision)<BigInt(state.revision) ||
           (next.revision===state.revision && next.now<state.now))) return;
       const changed=state && (state.revision!==next.revision || state.enabled!==next.enabled ||
-        state.epoch!==next.epoch || state.session!==next.session);
+        state.epoch!==next.epoch || state.session!==next.session || state.supports_room_recall!==next.supports_room_recall);
       const changedNotes=state && state.approved_ids.join()!==next.approved_ids.join();
       if (changed || changedNotes || !next.ready || !next.configured || next.remaining===0) consent.checked=false;
       if (changedNotes) notes.checked=false;
@@ -255,6 +261,7 @@
       if (!event.isTrusted || panel.hidden || join.disabled || !consent.checked || !code.value.trim()) return;
       send({action:"join",code:code.value.trim(),consent:true,shared_chat:chat.checked,
         follow_discussion:follow.checked,allow_rejoin:rejoin.checked,
+        ...(state.supports_room_recall===true ? {use_memory:true} : {}),
         include_notes:notes.checked,approved_ids:notes.checked ? state.approved_ids.slice() : [],
         request_id:crypto.randomUUID(),revision:state.revision,epoch:state.epoch,enabled:state.enabled});
     };

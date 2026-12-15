@@ -38,7 +38,15 @@ To check audio, send “Aster, can you read this?” to everyone and pause. This
 - **Include approved notes** shares up to five complete lessons totaling at most 1,400 characters. Review them under **Memory → Find standup lessons**. To add one, save a personal lesson for Aster and select **Approve for standup**. Withdrawing a selected lesson invalidates that session’s permission.
 - **Let Aster choose to rejoin** lets her request admission again to the same meeting if you ask her directly in private Standup before the original deadline. Check the displayed expiry. **Leave**, **Revoke rejoin**, a Studio restart or a change in organization state clears permission.
 
-Afterward, ask Aster privately, “What did we decide about the release?” With the connector configured, private Standup questions can automatically draw on up to five relevant excerpts from the two most recent eligible calls within 24 hours. Aster searches the available captions and eligible shared chat before selecting excerpts. For a recap, ask “What did we discuss?” Mention a topic to find an earlier exchange. It does not import a transcript into Studio chat or share it with the team. Private questions and answers are saved in Studio.
+### How Aster remembers
+
+Aster uses her personal memory in Studio during Meet. She can keep a short takeaway when she hears a useful decision, correction or fact, even when she stays quiet. You can find those notes under **Memory** for **Aster Venn** with the source **Meet takeaway**. They survive a restart. Aster can also draw on relevant facts you told her in private Standup or a direct message. She decides what fits the audience. The Studio screens for sensitive details, but keep secrets out of meetings.
+
+Ask “What did I say on this call?” in private Standup while Meet is still open. To ask about a typed message, say “What did I post in Meet chat?” The source matters when the answers differ. For a recap in a later meeting, try “What did we decide last time?” Aster can look across Meet links.
+
+Recent recall searches up to eight eligible sessions in the last seven days on the connector’s available list. The current call must match Aster’s live session. During group calls, previous captions must come from full Studio calls. Reading earlier shared chat requires permission in both calls. Aster can miss something if captions are late or inaccurate, the connector no longer has it, or the relevant passage falls outside the excerpt limit.
+
+Aster’s saved takeaways remain in her personal Studio database beyond that window. Studio does not copy entire meetings into the chat log. Withdrawing a note removes that memory from search. It does not delete the original conversation from the connector.
 
 ## Local setup
 
@@ -66,4 +74,4 @@ python -m studio.org_meet --database /path/to/studio.sqlite --port 18765 --rehea
 python -m studio.org_meet --database /path/to/studio.sqlite --port 18765 --join --consent
 ```
 
-`--check` tests setup without joining. `--rehearse` requires the organization stopped and lasts up to ten minutes. `--join` requires it running and works only on weekdays from 11 to 11:30 a.m. Vancouver time. Enter the verified code at the hidden prompt. Add `--shared-chat` only with consent. Use Control-C to request departure and verify it in Meet.
+`--check` tests setup without joining. `--rehearse` requires the organization stopped and lasts up to ten minutes. `--join` requires it running and works only on weekdays from 11 to 11:30 a.m. Vancouver time. Enter the verified code at the hidden prompt. The command-line fallback follows the conversation by default. Add `--direct-only` for fewer automatic checks, or `--shared-chat` with consent. Use the Studio panel for shared memory. Use Control-C to request departure and verify it in Meet.

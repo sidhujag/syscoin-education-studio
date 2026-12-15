@@ -498,6 +498,9 @@ def report(db,now,job,status,detail,*,owner=False):
                 title+status,detail,peer=job["lead"],notify=True)
     if status in ("ready","opened","accepted"):
         reconcile_failures(db,now,case_id=job["case_id"])
+    if status in ("ready","opened"):
+        from . import org_improve
+        org_improve.reconsider(db,job["case_id"])
 
 
 def _review(db,now,data,case,job):

@@ -16,7 +16,7 @@ CREATE INDEX IF NOT EXISTS org_improve_failures ON org_turns(finished_at)
 CREATE TABLE IF NOT EXISTS org_improve_grant(
  id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
  registration TEXT NOT NULL, base TEXT NOT NULL, submit_pr INTEGER NOT NULL, updated_at INTEGER NOT NULL,
- continuous INTEGER NOT NULL DEFAULT 0
+ continuous INTEGER NOT NULL DEFAULT 0, reconsider INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS org_improve_jobs(
  job_id INTEGER PRIMARY KEY REFERENCES org_coding(id),
@@ -38,6 +38,7 @@ _TURNS = {
 
 def upgrade(db):
     for table, name, decl in (("org_improve_grant", "continuous", "INTEGER NOT NULL DEFAULT 0"),
+                              ("org_improve_grant", "reconsider", "INTEGER NOT NULL DEFAULT 0"),
                               ("org_improve_jobs", "signal", "TEXT NOT NULL DEFAULT ''")):
         if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
@@ -91,8 +92,10 @@ def configure(db, ctl, data, now):
         if submit and not repo["can_submit"]:
             raise ValueError("This Studio registration does not allow GitHub submission.")
         registration, base = repo["registration"], repo["base"]
-    db.execute("INSERT OR REPLACE INTO org_improve_grant VALUES(1,?,?,?,?,?,?,?)",
-               (revision + 1, enabled, registration, base, submit, now, continuous))
+    db.execute("""INSERT OR REPLACE INTO org_improve_grant
+               (id,revision,enabled,registration,base,submit_pr,updated_at,continuous,reconsider)
+               VALUES(1,?,?,?,?,?,?,?,?)""",
+               (revision + 1, enabled, registration, base, submit, now, continuous, continuous))
     db.execute("UPDATE org_control SET version=version+1")
     scope = "Team may open tested GitHub PRs for review" if submit else "Local testing only"
     if continuous:
@@ -238,6 +241,7 @@ def close(db, now, data):
                   AND kind='case' AND member_id=? AND created_at=? AND title=?""",
                (now,job["engineer_id"],job["updated_at"],f"Case #{case} · failed"))
     store.event(db,now,"owner","case",f"Case #{case} · closed without a fix",note,peer=fresh["lead_id"])
+    reconsider(db,case)
     return dict(case_id=case,job_id=ident,revision=revision+1)
 
 
@@ -254,6 +258,13 @@ def _outcome(db, case):
     items = org_cases.coding_cases(db, "coordinator", f"case #{case}")
     if items:
         result.update({k:items[0][k] for k in result if k in items[0]})
+    # Changing the checkout invalidates applicability, not the decision made
+    # on an earlier head. Never carry its test results onto the new base.
+    if not result["current"] and job["status"]=="accepted":
+        accepted = db.execute("""SELECT j.head FROM org_coding j JOIN org_code_reviews r
+            ON r.job_id=j.id AND r.head=j.head WHERE j.id=? AND r.decision='accept'""",(job["id"],)).fetchone()
+        if accepted:
+            result.update(status="accepted",head=accepted[0],owner_review="approved",checks={})
     return result
 
 
@@ -328,6 +339,38 @@ def _coordinator(db, who, context):
             and context.get("you", {}).get("id", "coordinator") == "coordinator"
             and "huddle" not in context and "question" not in context
             and db.execute("SELECT 1 FROM org_members WHERE id='coordinator' AND active").fetchone())
+
+
+def reconsider(db, case):
+    """Offer one ordinary turn after Engineering frees the automatic queue."""
+    if _installed(db):
+        db.execute("""UPDATE org_improve_grant SET reconsider=1 WHERE enabled AND continuous
+                   AND EXISTS (SELECT 1 FROM org_improve_jobs WHERE case_id=?)""", (case,))
+
+
+def due(db, now):
+    """A one-shot scheduling hint, never a second quota or an owner request."""
+    if not _installed(db) or not db.execute("""SELECT 1 FROM org_improve_grant
+            WHERE enabled AND continuous AND reconsider""").fetchone():
+        return False
+    state = snapshot(db, now)
+    if state and not state["reason"]:
+        return True
+    db.execute("UPDATE org_improve_grant SET reconsider=0")
+    return False
+
+
+def offered(db, now, context, *, early):
+    """Consume only the grant actually presented to Aster, at the send boundary."""
+    prior = context.get("studio_improvement")
+    if not prior or not prior.get("continuous") or prior.get("reason"):
+        return False
+    if early:
+        state = snapshot(db,now)
+        if not state or _brief(state,store.settings(db)) != prior:
+            return False
+    return bool(db.execute("""UPDATE org_improve_grant SET reconsider=0
+        WHERE enabled AND continuous AND reconsider AND revision=?""",(prior["revision"],)).rowcount)
 
 
 def _brief(state, ctl):

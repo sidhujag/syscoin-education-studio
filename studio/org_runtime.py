@@ -343,6 +343,8 @@ def _claim(db, _studio_models, now, *, swarm=None):
     coding = [r[0] for r in db.execute("""SELECT engineer_id FROM org_coding
         WHERE status IN ('working','testing','submitting') AND deadline>?""",(now,))] if org_coding.installed(db) else []
     decision = org_decisions.pending(db,now)
+    from . import org_improve
+    coordinator_due = decision is not None or (not joined and not priority_only and org_improve.due(db,now))
     if joined:
         # Admitted guests have their own live turn reservations just like Aster.
         coding.extend(getattr(session, "meet_guests", ()))
@@ -370,7 +372,7 @@ def _claim(db, _studio_models, now, *, swarm=None):
                ELSE coalesce(b.last_at,m.created_at) END,
           CASE WHEN m.rank='coordinator' THEN 0 WHEN m.parent_id='coordinator' THEN 1
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
-               (now-900,now,now,decision is not None,compact(coding),joined,recipients,recipients,now)).fetchone()
+               (now-900,now,now,coordinator_due,compact(coding),joined,recipients,recipients,now)).fetchone()
     if not chosen:
         if priority_only and not active:
             db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
@@ -429,7 +431,7 @@ def _check_context(db, now, context, revisions):
 
 
 def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None, rehearsal=False,
-             swarm=None, revisions=None, public_lookup=False, meet_actor=None):
+             swarm=None, revisions=None, public_lookup=False, meet_actor=None, early_improvement=False):
     with database(path,write=True) as db:
         if callable(now):
             now = int(now())
@@ -468,6 +470,10 @@ def _sending(path, key, now, question_context=None, *, brief_context=None, input
             db.execute("UPDATE org_reasoning SET effort='low',reason='Spoken public lookup' WHERE turn_id=?", (key,))
         if brief_context and (decision := brief_context.get("decision_request")):
             db.execute("UPDATE org_decision_queue SET attempt_id=? WHERE event_id=?",(key,decision["event_id"]))
+        elif brief_context is not None and actor=="coordinator":
+            from . import org_improve
+            if not org_improve.offered(db,now,brief_context,early=early_improvement) and early_improvement:
+                raise Interrupted()
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
 
 
@@ -892,6 +898,7 @@ def process_one(swarm, *, clock=time.time):
             trace = []
             index = getattr(swarm,"org_index",None)
             question = db.execute("SELECT * FROM org_questions WHERE turn_id=?", (key,)).fetchone()
+            early_improvement = False
             if question:
                 context = org_room.prepare(db,who,question,now,index,trace)
                 schema, instructions = org_room.reply_format(actor)
@@ -900,8 +907,10 @@ def process_one(swarm, *, clock=time.time):
                                 index=index,trace=trace)
                 if (actor=="coordinator" and who["next_at"]>now and not 0<who["review_at"]<=now
                         and "decision_request" not in context):
-                    # Withdrawn between reservation and the read snapshot.
-                    raise Interrupted()
+                    # Early turns need a still-current decision or improvement offer.
+                    if "improve_studio" not in schema["properties"]:
+                        raise Interrupted()
+                    early_improvement = True
                 instructions += _repair_hint(db,actor,key)
             inputs = org_lineage.Inputs()
             inputs.prepare(db,now,context,trace)
@@ -923,7 +932,7 @@ def process_one(swarm, *, clock=time.time):
         def before_send():
             _sending(path,key,clock,context if question else None,
                      brief_context=None if question else context,inputs=inputs,swarm=swarm,revisions=revisions,
-                     public_lookup=bool(public))
+                     public_lookup=bool(public),early_improvement=early_improvement)
         if public:
             # Temperature matching uses downloaded public station reports.
             # A private room's other questions stay with its original provider.

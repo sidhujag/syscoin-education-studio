@@ -112,6 +112,12 @@ def _row(db, key):
     return dict(row)
 
 
+def _clear_draft(case):
+    case.update(draft="",citation="")
+    if case["status"]=="drafted":
+        case["status"] = "unanswered"
+
+
 def _assign_source(db, now, data, case):
     _approved(data)
     thread,source,url = _public(data.get("url"))
@@ -144,9 +150,7 @@ def _assign_source(db, now, data, case):
         if answered or case["status"]=="answered":
             _reopen(db,case,thread)
         else:
-            case.update(draft="",citation="")
-            if case["status"]=="drafted":
-                case["status"] = "unanswered"
+            _clear_draft(case)
     return case,url
 
 
@@ -209,6 +213,8 @@ def _change(db, now, data, case, op):
         if all(case[field]==value for field,value in plan.items()):
             return None
         note = "Handed over to "+plan["lead_id"] if plan["lead_id"]!=case["lead_id"] else "Updated plan."
+        if any(plan[field]!=case[field] for field in ("lead_id","criteria","next_action")):
+            _clear_draft(case)
         case.update(plan)
     elif op=="decision":
         if case["decision"]:

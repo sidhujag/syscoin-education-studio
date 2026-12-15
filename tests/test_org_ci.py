@@ -51,6 +51,31 @@ class Repository(TestCase):
 
 
 class Closed(Repository):
+    def test_exiting_worker_may_lose_task_info_just_before_wait(self):
+        timeout = ci.subprocess.TimeoutExpired("worker", 0.1)
+        with patch.object(ci.subprocess,"Popen") as launch, patch.object(ci,"_memory",return_value=None):
+            process = launch.return_value
+            def receipt(*args,**kw):
+                os.write(kw["pass_fds"][0],b"SB")
+                return process
+            launch.side_effect = receipt
+            process.wait.side_effect = [timeout,0,0]
+            process.poll.return_value = 0
+            code,_,marker = ci._launch(self.root,"build",[],None,lambda:None)
+            self.assertEqual((code,marker),(0,b""))
+            self.assertLessEqual(process.wait.call_args_list[1].kwargs["timeout"],0.05)
+            process.kill.assert_not_called()
+
+    def test_still_running_worker_without_task_info_stops(self):
+        timeout = ci.subprocess.TimeoutExpired("worker", 0.1)
+        with patch.object(ci.subprocess,"Popen") as launch, patch.object(ci,"_memory",return_value=None):
+            process = launch.return_value
+            process.wait.side_effect = [timeout,timeout,0]
+            process.poll.return_value = None
+            with self.assertRaisesRegex(eng.Refused,"unavailable"):
+                ci._launch(self.root,"build",[],None,lambda:None)
+            process.kill.assert_called_once()
+
     def test_missing_isolation_never_falls_back(self):
         self.candidate()
         with patch.object(ci.sys, "platform", "unsupported"), patch.object(ci.subprocess, "Popen") as launch:

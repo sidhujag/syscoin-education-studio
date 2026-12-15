@@ -223,6 +223,10 @@ class Assignments(TestCase):
         self.tick()
         self.assertEqual(self.card()["coding"]["status"],"opened")
         self.assertEqual(self.card()["engineering"]["draft_pr"],"open")
+        body = self.submit.call_args.kwargs["body"]
+        self.assertTrue(body.startswith("## Local verification"))
+        self.assertIn(self.card()["coding"]["head"],body)
+        self.assertIn("## Engineering proposal before testing",body)
         self.assertEqual(len(self.calls),1)
         self.send("case_update",operation="wait",note="Wait for review",case_id=1,revision=1)
         with self.assertRaises(store.Conflict):

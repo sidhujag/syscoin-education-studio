@@ -59,8 +59,9 @@ compile, syntax or setup error. Cover a nearby control too. Use isolated fixture
 {regression}
 If feedback is supplied, correct
 the underlying failure and return the entire revised proposal, including regression tests, against base.
-Give a single-line PR title under 120 characters and concise summary of changes and test intent. Never claim checks ran
-or anything shipped. Only if explicitly requested include local, review-only social drafts for requested
+Give a single-line PR title under 120 characters and a concise summary of the change and regression coverage.
+Omit test execution status entirely. Studio adds verified results after the run. Never claim a release.
+Only if explicitly requested include local, review-only social drafts for requested
 channels. Otherwise drafts is empty. Do not include private code, diagnostics or personal data in drafts.
 If evidence is insufficient to propose a sound fix, return empty changes and tests, explaining the gap
 in summary instead of inventing code."""

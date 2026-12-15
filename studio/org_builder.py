@@ -249,10 +249,11 @@ class Assignment:
         confirm()
         title = eng._git(work,"log","-1","--format=%s",job["head"]).decode().strip()
         suite = "the registered native suite" if self.repo["runner"] else "Python unittest discovery"
-        body = (job["summary"]+"\n\n## Local verification\n\n"
+        body = ("## Local verification\n\n"
                 "The new regression failed on the base. Compilation, regression, focused tests and "
                 f"{suite} passed on the proposed commit.\n\n"
-                f"Base `{job['base']}`\n\nTested head `{job['head']}`\n\nReady for owner review.")
+                f"Base `{job['base']}`\n\nTested head `{job['head']}`\n\n"
+                "## Engineering proposal before testing\n\n"+job["summary"])
         result = org_pull.submit(work,repo=job["repo"],branch=job["branch"],target=job["target"],
                    base=job["base"],head=job["head"],title=title,body=body,guard=confirm)
         if (result["head"]!=job["head"] or type(result["number"]) is not int or result["number"]<=0 or

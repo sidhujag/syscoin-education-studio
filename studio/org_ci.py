@@ -218,9 +218,16 @@ def _launch(folder, job, tests, extra, guard):
                     if time.monotonic() >= deadline:
                         break
                     rss = _memory(process.pid)
-                    if rss is None and process.poll() is None:
-                        raise Refused(_UNAVAILABLE)
-                    if (rss or 0) > _MAX_RSS:
+                    if rss is None:
+                        # On Darwin task info can disappear just before waitpid
+                        # can reap the child. Require an actual exit followed
+                        # by the usual receipt checks. Otherwise stop here.
+                        try:
+                            code = process.wait(timeout=min(0.05, max(0, deadline - time.monotonic())))
+                        except subprocess.TimeoutExpired:
+                            raise Refused(_UNAVAILABLE) from None
+                        break
+                    if rss > _MAX_RSS:
                         break
         finally:
             if process.poll() is None:

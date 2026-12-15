@@ -86,6 +86,16 @@ async function fixture(t,config={}) {
     };
     f.act=async(payload,options)=>{
       f.writes.push(payload);
+      if (payload.action==="cancel_ask") {
+        if (config.lateCancel) {
+          f.answer();
+          await f.update();
+          throw Object.assign(Error("This question has already ended."),{status:409});
+        }
+        f.items[0].status="cancelled";
+        await f.update();
+        return {ok:true,item_id:payload.item_id};
+      }
       const id=f.items[0].id+1, request_id=crypto.randomUUID();
       options.onRequestId?.(request_id,()=>{});
       const item={id,request_id,member_id:payload.member_id,question:payload.body,status:"pending",at:1797448000};
@@ -153,6 +163,27 @@ test("Call Aster alternates two voice turns while stopped and keeps the typed dr
   assert.ok(s.clips.every(bytes=>bytes>=32000 && bytes<=96000));
   assert.equal(await draft.inputValue(),"Unsent notes");
 });
+
+for (const lateCancel of [true,false]) {
+  test("Cancel question ends the voice session even when cancellation "+(lateCancel ? "loses the race" : "succeeds"),async t=>{
+    const p=await fixture(t,{lateCancel});
+    await start(p);
+    await p.evaluate(()=>f.say());
+    await button(p,"Cancel question").click();
+    if (lateCancel) {
+      await p.getByText("This question has already ended.",{exact:true}).waitFor();
+      await p.locator('[data-item="10"] .or-play').waitFor();
+    }
+    await p.waitForFunction(()=>f.writes.length===2);
+    await p.waitForTimeout(825); // cross the 700 ms voice receipt poll
+    const s=await snapshot(p);
+    assert.deepEqual(s.plays,[]);
+    assert.deepEqual(s.tracks,["ended"]);
+    assert.deepEqual(s.writes.map(w=>w.action),["ask","cancel_ask"]);
+    assert.equal(s.clips.length,1);
+    assert.ok(await button(p,"Call Aster").isEnabled());
+  });
+}
 
 test("Silence never reaches the local recognizer or the question queue",async t=>{
   const p=await fixture(t);

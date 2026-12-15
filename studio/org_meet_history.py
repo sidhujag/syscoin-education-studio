@@ -4,7 +4,7 @@ from http.client import HTTPException
 import json
 import re
 
-from . import org_meet_memory
+from . import org_knowledge, org_meet_memory, org_semantic
 
 
 _LIMIT = 4000
@@ -108,10 +108,13 @@ def _entry(row, chat, start, end):
     if type(at) is not int or not start <= at < end:
         return None
     if chat:
-        if row.get("to") != "everyone":
+        if row.get("to") != "everyone" or row.get("via", "chat") != "chat":
             return None
         sender, text = row.get("sender_name"), row.get("text")
     else:
+        # A chat row in the transcript must never bypass consent or audience checks.
+        if row.get("via", "caption") != "caption" or "to" in row:
+            return None
         duration = row.get("duration_ms")
         content = row.get("transcription")
         if (type(duration) is not int or duration < 0 or at + duration > end
@@ -154,3 +157,42 @@ def recall(api, now):
         if item["shared_chat"] or item["captions"]:
             result.append(item)
     return {"meetings": result} if result else {}
+
+
+def search(api, now, question, index=None):
+    """Rank approved excerpts for this owner question without indexing or storing them."""
+    history = recall(api, now)
+    moments = [dict(row, via=via, meeting_at=meeting["at"])
+               for meeting in history.get("meetings", ())
+               for via in ("shared_chat", "captions") for row in meeting[via]]
+    if not moments:
+        return []
+
+    terms = set(org_knowledge._terms(question))
+    about_call = terms.intersection({"meet", "meeting", "chat", "call", "posted", "post"})
+    strengths = {}
+    if index:
+        try:
+            query = index.query(question)
+            if query:
+                vectors = index.encoder.encode([m["text"][:650] for m in moments], query=False)
+                for i, vector in enumerate(vectors):
+                    if vector and vector[0] == query[0]:
+                        strengths[i] = max(0, org_semantic._similarity(query[1], vector[1]))
+        except Exception:
+            # A missing or unsupported local encoder must not disable word matches.
+            pass
+
+    ranked = []
+    for i, item in enumerate(moments):
+        words = set(org_knowledge._terms(item["text"]))
+        if item["sender"] != "Participant":
+            words.update(org_knowledge._terms(item["sender"]))
+        score = min(3, len(terms & words)) * .35 + strengths.get(i, 0)
+        if score >= .32:
+            ranked.append((score, item["at"], i))
+        elif about_call and item["via"] == "shared_chat":
+            # A short reference may have no words in common with the question.
+            # Fill remaining slots with recent posts only after matching speech or chat.
+            ranked.append((0, item["at"], i))
+    return [moments[i] for _, _, i in sorted(ranked, reverse=True)[:5]]

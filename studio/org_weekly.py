@@ -19,6 +19,9 @@ GOALS = ("returning_readers", "successful_quickstarts", "repeat_questions",
          "response_seconds", "unresolved_deliveries")
 MAX_ACCOUNTS = 6
 MAX_TOPICS = 5
+_REPORT = """source IN ('Postmill','Owner import') AND platform IN (SELECT value FROM json_each(?))
+        AND typeof(account)='integer' AND account BETWEEN 1 AND ?
+        AND ends_on>=? AND ends_on<? AND date(ends_on,'+0 days')=ends_on"""
 _TOPICS = {
     "quickstart": r"quick[ -]?starts?|getting started|sdk|setup|installation",
     "bridging": r"bridg(?:e|es|ing)|withdrawals?|deposits?",
@@ -86,11 +89,9 @@ def _accounts(db, now):
     today = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
     # The two data sources have independent account number spaces. Do not
     # aggregate accounts, fill a missing week, or turn views into readers.
-    rows = db.execute("""WITH latest AS (
+    rows = db.execute(f"""WITH latest AS (
         SELECT source,platform,account,max(ends_on) AS ends_on FROM audience_weeks
-        WHERE source IN ('Postmill','Owner import') AND platform IN (SELECT value FROM json_each(?))
-        AND typeof(account)='integer' AND account BETWEEN 1 AND ?
-        AND ends_on>= '1970-01-07' AND ends_on<? AND date(ends_on,'+0 days')=ends_on
+        WHERE {_REPORT}
         GROUP BY source,platform,account)
         SELECT w.source,w.platform,w.account,w.ends_on,substr(w.metrics,1,4097) AS metrics,
                substr(p.metrics,1,4097) AS prior
@@ -98,7 +99,7 @@ def _accounts(db, now):
         LEFT JOIN audience_weeks p ON p.source=w.source AND p.platform=w.platform
         AND p.account=w.account AND p.ends_on=date(w.ends_on,'-7 days')
         ORDER BY w.ends_on DESC,w.platform,w.source,w.account LIMIT ?""",
-        (json.dumps(list(audience.PLATFORMS)), MAX_COUNT, today, MAX_ACCOUNTS + 1)).fetchall()
+        (json.dumps(list(audience.PLATFORMS)), MAX_COUNT, "1970-01-07", today, MAX_ACCOUNTS + 1)).fetchall()
     result = []
     for row in rows[:MAX_ACCOUNTS]:
         metrics = {}
@@ -129,13 +130,17 @@ def _experiment(db, row, now):
         for key in ("decided_at", "successful_quickstarts", "repeat_questions", "responses",
                     "response_seconds", "unresolved_deliveries"):
             result[key] = row[key] if audience._count(row[key]) else None
-        result["accounts"] = [dict(r) for r in db.execute("""SELECT source,platform,account,ends_on,returning_readers
+        rows = db.execute("""SELECT source,platform,account,ends_on,returning_readers,count(*) OVER () AS total
             FROM org_experiment_readers WHERE experiment_id=?
             AND source IN ('Postmill','Owner import') AND platform IN (SELECT value FROM json_each(?))
             AND typeof(account)='integer' AND account BETWEEN 1 AND ?
             AND typeof(returning_readers)='integer' AND returning_readers BETWEEN 0 AND ?
             AND date(ends_on,'+0 days')=ends_on ORDER BY ends_on DESC,platform,source,account LIMIT ?""",
-            (row["id"], json.dumps(list(audience.PLATFORMS)), MAX_COUNT, MAX_COUNT, MAX_ACCOUNTS))]
+            (row["id"], json.dumps(list(audience.PLATFORMS)), MAX_COUNT, MAX_COUNT, MAX_ACCOUNTS)).fetchall()
+        result["account_count"] = rows[0]["total"] if rows else 0
+        result["more_accounts"] = result["account_count"] > len(rows)
+        result["accounts"] = [{k:r[k] for k in ("source","platform","account","ends_on","returning_readers")}
+                              for r in rows]
     return result
 
 
@@ -250,12 +255,24 @@ def _record_review(db, ident, now):
     db.execute("""UPDATE org_experiments SET repeat_questions=?,responses=?,response_seconds=?,
                   unresolved_deliveries=? WHERE id=?""",
                (metrics["repeat_questions"], metrics["responses"], metrics["response_seconds"], unresolved, ident))
+    if not _table(db, "audience_weeks"):
+        return
+    # The six rows in the overview are a display limit only. Stream all
+    # completed reports ending in the experiment's UTC window. An overlapping
+    # follower-only report cannot displace an actual returning-reader count.
     first_day = datetime.fromtimestamp(start, timezone.utc).date().isoformat()
-    for row in _accounts(db, end)[0]:
-        readers = row["metrics"].get("returning_readers")
-        if readers and first_day <= row["to"]:
-            db.execute("""INSERT INTO org_experiment_readers VALUES(?,?,?,?,?,?)""",
-                       (ident, row["source"], row["platform"], row["account"], row["to"], readers["total"]))
+    last_day = datetime.fromtimestamp(end, timezone.utc).date().isoformat()
+    reports = db.execute(f"""SELECT source,platform,account,ends_on,substr(metrics,1,4097) AS metrics
+        FROM audience_weeks WHERE {_REPORT}""",
+        (json.dumps(list(audience.PLATFORMS)), MAX_COUNT, first_day, last_day))
+    for row in reports:
+        readers = _counts(row["metrics"]).get("returning_readers")
+        if readers:
+            db.execute("""INSERT INTO org_experiment_readers VALUES(?,?,?,?,?,?)
+                ON CONFLICT(experiment_id,source,platform,account) DO UPDATE SET
+                  ends_on=excluded.ends_on,returning_readers=excluded.returning_readers
+                WHERE excluded.ends_on>org_experiment_readers.ends_on""",
+                (ident, row["source"], row["platform"], row["account"], row["ends_on"], readers["total"]))
 
 
 def _deliveries(db, now, media_attention):
@@ -277,6 +294,11 @@ def snapshot(db, now, media_attention=None):
     support = _support(db, now-WEEK, now) if supported else {
         "topics": None, "unanswered": None, "responses": None, "response_seconds": None,
         "repeat_questions": None}
+    experiment = latest(db, now)
+    note = _NOTE
+    if experiment and experiment.get("more_accounts"):
+        note += (f" The saved review shows {len(experiment['accounts'])} of {experiment['account_count']} "
+                 "accounts that reported returning readers.")
     return {"from_at": now-WEEK, "to_at": now, "accounts": accounts, "more_accounts": more,
             **support, **_deliveries(db, now, media_attention),
-            "experiment": latest(db, now), "note": _NOTE}
+            "experiment": experiment, "note": note}

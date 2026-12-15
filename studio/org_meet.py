@@ -96,10 +96,15 @@ def _report(path, epoch, source, state, now):
                        (source,epoch,state,int(now)))
 
 
-def _check_leave(text):
-    if (re.search(r"\baster\b", text, re.I)
-            and re.search(r"\b(please leave|leave the (call|meeting)|stop listening|disconnect)\b", text, re.I)):
-        raise org_runtime.Interrupted()
+# A participant can withdraw even when the rest of the message cannot be
+# shared. Match a direct request, not e.g. "please leave the draft as it is".
+_LEAVE = re.compile(
+    r"(?:^|[.!?]\s+)\s*(?:(?:hey|okay|ok)[,\s]+)?@?aster(?:\s+venn)?[,\s:!-]+"
+    r"(?:(?:could|can|would|will)\s+you\s+)?(?:please\s+)?"
+    r"(?:leave(?:\s+(?:this|the)\s+(?:meeting|call|room))?|stop\s+listening|disconnect)"
+    r"(?:\s+(?:please|now))?\s*(?=$|[.!?,;]|https?://)"
+    r"|(?:^|[.!?]\s+)\s*(?:please\s+)?(?:leave(?:\s+(?:this|the)\s+(?:meeting|call))?"
+    r"|stop\s+listening|disconnect)[,\s]+@?aster(?:\s+venn)?\s*(?=$|[.!?,;])", re.I)
 
 
 _BUSY = object()
@@ -151,7 +156,7 @@ def decide(path, epoch, context, clock, *, rehearsal_end=None, meeting_end=None,
         result, usage = codex_runner.request(
             "standup_conversation", model, context, SPEC, REHEARSAL_PROMPT if private else PROMPT, timeout=14,
             output_tokens=170, effort=effort,
-            before_send=lambda: org_runtime._sending(path, key, int(clock()), inputs=approved, rehearsal=rehearsal,
+            before_send=lambda: org_runtime._sending(path, key, clock, inputs=approved, rehearsal=rehearsal,
                                       swarm=getattr(getattr(approved,"owner",None),"swarm",None)))
         with org_store.database(path) as db:
             now = int(clock())
@@ -202,6 +207,7 @@ class Conversation:
         self.last = -1
         self.retry_revision = None
         self._last_chat = None
+        self.last_poll = None
         self.next_prompt = self.next_volunteer = 0
         self.previous = ""
 
@@ -226,7 +232,8 @@ class Conversation:
             else:
                 self._last_chat = None
             now = self.clock()
-            _latest_leave(rows, now)
+            _latest_leave(rows, now, self.last_poll)
+            self.last_poll = now
             rows = _discussion_rows(rows, now)
             if rows and rows[-1].get("via") == "chat":
                 self._last_chat = rows[-1]
@@ -335,7 +342,7 @@ def _discussion_rows(rows, now):
     return result
 
 
-def _latest_leave(rows, now):
+def _latest_leave(rows, now, previous_poll=None):
     # Honor a fresh request even if several people spoke in the same poll.
     # The four-turn context limit applies only to what the model may see.
     if not isinstance(rows, list):
@@ -343,11 +350,14 @@ def _latest_leave(rows, now):
     for row in reversed(rows):
         if not _valid_row(row) or _from_aster(row):
             continue
-        if 0 <= now - (row["timestamp_ms"] + row["duration_ms"]) / 1000 <= 15:
-            _check_leave(_safe(row["transcription"]["transcript"], 700))
+        end = (row["timestamp_ms"] + row["duration_ms"]) / 1000
+        # A long model or voice turn may have blocked polling for over 15s.
+        if end <= now and (now - end <= 15 or (previous_poll is not None and end >= previous_poll)):
+            if _LEAVE.search(row["transcription"]["transcript"]):
+                raise org_runtime.Interrupted()
 
 
-def discussion(api, route, since):
+def discussion(api, route, since, *, shared_chat=True):
     """Combine this call's captions and shared chat. No direct messages or older chat."""
     try:
         captions = api(route + "/transcript")
@@ -355,8 +365,12 @@ def discussion(api, route, since):
         return []
     if not isinstance(captions, list):
         return []
-    rows = [r for r in captions if _valid_row(r) and r["timestamp_ms"] >= since
-            and r.get("via", "caption") == "caption"]
+    # Keep a malformed, time-stamped tail in sequence. _discussion_rows will
+    # withhold speech instead of answering an older question over a new turn.
+    rows = [r for r in captions if isinstance(r, dict) and type(r.get("timestamp_ms")) is int
+            and since <= r["timestamp_ms"] < 2**63 and r.get("via", "caption") == "caption"]
+    if not shared_chat:
+        return sorted(rows, key=lambda row: row["timestamp_ms"])
     try:
         page = api(route + "/chat_messages")
     except (RuntimeError, OSError, ValueError, RecursionError):
@@ -374,7 +388,7 @@ def discussion(api, route, since):
                 or not isinstance(sender, str)):
             continue
         body = re.sub(r"^\s*@aster\b", "Aster", body, flags=re.I)
-        if not _safe(body, 700):
+        if not _safe(body, 700) and not _LEAVE.search(body):
             continue
         rows.append({"speaker_name": sender, "timestamp_ms": when,
                      "duration_ms": 0, "transcription": {"transcript": body}, "via": "chat"})
@@ -424,7 +438,7 @@ def attend(room, api, code, render, *, sleep=time.sleep, shared_chat=False):
     state = None
 
     def incoming():
-        return discussion(api, route, joined_after) if shared_chat else api(route + "/transcript")
+        return discussion(api, route, joined_after, shared_chat=shared_chat)
 
     greeting = GREETING + (" Can you hear me?" if room.one_on_one else "")
     last_report = 0
@@ -437,14 +451,22 @@ def attend(room, api, code, render, *, sleep=time.sleep, shared_chat=False):
     try:
         if approved is not None:
             approved.attach(api, route)
-        joined_after = int(room.clock() * 1000)
+        joined_after = None
         progress = None
         while room.active():
+            polled_at = room.clock()
             status = api(route)
             if not isinstance(status, dict) or not isinstance(status.get("state"), str):
                 raise RuntimeError("Unexpected participant status.")
             changed = state != status["state"]
             state = status["state"]
+            if state not in ("joined_recording", "joined_not_recording"):
+                joined_after = None
+                room._last_chat = None
+            elif joined_after is None:
+                # The first poll observing admission bounds both inputs.
+                joined_after = int(polled_at * 1000)
+                room.last_poll = polled_at
             if room.one_on_one and changed:
                 _progress(status)
             if approved is not None and changed:
@@ -466,7 +488,10 @@ def attend(room, api, code, render, *, sleep=time.sleep, shared_chat=False):
                     data = render(greeting)
                     if not data or not room.active():
                         break
-                    _latest_leave(incoming(), room.clock())
+                    rows = incoming()
+                    now = room.clock()
+                    _latest_leave(rows, now, room.last_poll)
+                    room.last_poll = now
                     if not room.active():
                         break
                     output({"type": "audio/mp3", "data": base64.b64encode(data).decode("ascii")})

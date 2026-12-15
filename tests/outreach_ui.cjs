@@ -531,6 +531,9 @@ for (const width of [320, 1280]) test("editions of one source reopen only matchi
   await page.check('#channels input[value="x"]');
   assert.equal(await page.innerText("#create"), "Prepare draft");
   assert.match(await page.innerText("#cost"), /2 planned model calls/);
+  await page.press('#channels input[value="x"]', "Enter");
+  await page.evaluate(() => document.getElementById("compose").requestSubmit());
+  assert.deepEqual(posts, []);
   await page.selectOption("#edition", first.id);
   assert.equal(await page.getAttribute("#create", "data-reopen"), previous.id);
   await page.selectOption("#edition", "");

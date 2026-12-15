@@ -83,7 +83,8 @@
   const hasSetId = () => Boolean(setId && setId !== "new");
   const sets = () => data.campaigns.filter(item => item.run_id === runId);
   const campaign = () => sets().find(item => item.id === setId);
-  const editionForRun = item => item && item.run_id === runId && validId(item.id) && item.work?.title &&
+  const editionForRun = item => item && item.run_id === runId && validId(item.id) && item.work?.title && item.work.body &&
+    Number.isSafeInteger(item.approved_at) && item.approved_at > 0 &&
     Number.isSafeInteger(item.work.version) && item.work.version > 0;
   const availableEditions = () => (data.editions || []).filter(editionForRun);
   const edition = () => {
@@ -345,6 +346,7 @@
     });
     $("campaign-label").hidden = !choices.length;
     $("new").hidden = !hasSetId() || !run()?.eligible;
+    $("new").textContent = editionId && (!$("missing").hidden || !$("hold").hidden) ? "New from research" : "+ New set";
     $("run").disabled = $("campaign").disabled = $("new").disabled = Boolean(editing || saving);
     const query = new URLSearchParams();
     if (runId) query.set("run", runId);
@@ -427,12 +429,12 @@
     showEdition(empty || held || missing ? null : edition());
     $("attribution").textContent = data.attribution || "Syscoin Studio";
     protectEdits(set);
+    if ($("compose").hidden) {
+      $("edition").replaceChildren();
+      signatures.delete("edition");
+      $("create").disabled = true;
+    }
     if ($("workspace").hidden) {
-      if ($("compose").hidden) {
-        $("edition").replaceChildren();
-        signatures.delete("edition");
-        $("create").disabled = true;
-      }
       if (!editing) clearDraft();
       $("queue").replaceChildren();
       $("progress").replaceChildren();
@@ -825,9 +827,11 @@
 
   // Re-read both the hold and the exact approved revision immediately before each manual export.
   async function verifyExport(id, piece) {
+    const source = JSON.stringify([editionId, edition()]);
     if (saving || editing || !(await refresh())) return false;
     const latest = pieceFor(channel);
-    return id === setId && !editing && canExport(latest) && latest.channel === piece.channel &&
+    return id === setId && source === JSON.stringify([editionId, edition()]) &&
+      !editing && canExport(latest) && latest.channel === piece.channel &&
       latest.revision === piece.revision && latest.text === piece.text;
   }
   async function exportText(piece, format) {
@@ -895,6 +899,9 @@
       selection().map(id => [id, spec(id)?.profile])]);
   }
   $("create").onpointerdown = () => { pressedOrder = orderSignature(); };
+  $("channels").onkeydown = event => {
+    if (event.key === "Enter") event.preventDefault();
+  };
   $("create").onkeydown = event => {
     if (!event.repeat && (event.key === " " || event.key === "Enter")) pressedOrder = orderSignature();
   };
@@ -902,7 +909,7 @@
     event.preventDefault();
     const pressed = pressedOrder;
     pressedOrder = null;
-    if ($("create").disabled || editing || saving || $("compose").hidden || $("compose").inert) return;
+    if (event.submitter !== $("create") || $("create").disabled || editing || saving || $("compose").hidden || $("compose").inert) return;
     if ((pressed && pressed !== orderSignature()) || $("edition").value !== (editionId || "") ||
         (editionId && !edition()) || $("contributor").selectedIndex < 0 ||
         $("contributor").value !== authorId || !authorReady()) {

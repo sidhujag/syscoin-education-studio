@@ -107,6 +107,58 @@ async function capture(p,name) {
   if (process.env.STUDIO_TEST_SCREENSHOTS) await p.screenshot({path:path.join(process.env.STUDIO_TEST_SCREENSHOTS,name+".png"),fullPage:true});
 }
 
+test("the daily queue and weekly review use the same private desk snapshot as briefs",async t=>{
+  const {p,board,data}=await pageFor(t,{width:320,height:640});
+  // Exercise the real modules together, including in isolated builds whose shell omits optional panels.
+  for (const name of ["org-cases","org-weekly"]) {
+    const global=name==="org-cases"?"StudioCases":"StudioWeekly";
+    if (await p.evaluate(key=>!window[key],global)) {
+      await p.addStyleTag({path:path.join(__dirname,"../web/"+name+".css")});
+      await p.addScriptTag({path:path.join(__dirname,"../web/"+name+".js")});
+    }
+  }
+  const current={id:12,title:"Check the quickstart",lead_id:"engineering",lead_name:"Mika Soren",
+    due_at:now+60,revision:4,next_action:"Test the guide",criteria:"A fresh install works",status:"unanswered",
+    decision:"Review the example",evidence:"",draft:"",call_budget:6,remaining_calls:3,threads:[],history:[]};
+  board.cases={cases:[current],leads:data.members.slice(1)};
+  board.signals.weekly={from_at:now-604800,to_at:now,responses:3,unanswered:1,experiment:null,accounts:[]};
+  await p.evaluate(({board,data})=>{
+    const root=document.createElement("main");
+    root.className="shell";
+    root.id="studio-overview";
+    document.body.replaceChildren(root);
+    window.journey={reads:[],writes:[],board,data};
+    const desk=AsterDesk.mount(root,{
+      request:async path=>{journey.reads.push(path);return journey.board;},
+      act:async payload=>journey.writes.push(payload),select:()=>{},openWork:()=>{}
+    });
+    journey.desk=desk;
+    desk.update(data);
+  },{board,data});
+  const queue=p.locator(".oc-board"), weekly=p.locator(".swk-weekly");
+  await queue.getByText(current.title,{exact:true}).waitFor();
+  assert.equal(await weekly.evaluate(el=>el.open),false);
+  assert.ok(await p.locator(".ad-card").isVisible());
+  await weekly.locator(".swk-toggle").click();
+  assert.match(await weekly.innerText(),/Check the quickstart/);
+  await p.locator(".ad-operator summary").click();
+  await p.evaluate(()=>{
+    journey.board.cases.cases[0].title="Revised quickstart";
+    journey.board.cases.cases[0].revision++;
+    journey.board.signals.weekly.to_at++;
+    journey.desk.update(journey.data);
+  });
+  await queue.getByText("Revised quickstart",{exact:true}).waitFor();
+  assert.match(await weekly.innerText(),/Revised quickstart/);
+  assert.ok(await p.locator(".ad-operator").evaluate(el=>el.open));
+  await widthOK(p);
+  await p.evaluate(()=>journey.desk.hide());
+  assert.equal(await weekly.evaluate(el=>el.open),false);
+  await p.evaluate(()=>journey.desk.destroy());
+  assert.equal(await p.locator("#studio-overview").textContent(),"");
+  assert.deepEqual(await p.evaluate(()=>[journey.reads,journey.writes]),[["/organization/studio","/organization/studio"],[]]);
+});
+
 for(const width of [320,390,620,1280])test("owner overview "+width+"px keeps private work local",async t=>{
   const {p,writes}=await pageFor(t,{width,height:width===320?465:935});
   assert.match(await p.locator("#running").innerText(),/Start|stopped/);
@@ -238,15 +290,17 @@ async function refreshHistory(p) {
 }
 
 function releasePreview() {
-  return {project_id:7,revision:17,run_id:source.id,version:"receipt-1",author:"Romi Tejada",
+  return {project_id:7,revision:17,run_id:source.id,version:"1".repeat(64),author:"Romi Tejada",
     edition_id:"",approved_at:0,publish_after:0,
     work:{title:"How miners check a header",kind:"storyboard",version:1,
-      body:"Two networks can check the same work.",story:{frames:[{scene:"Block header",caption:"Check the target."}]},
+      body:"Two networks can check the same work.",story:{frames:[{scene:"studio",caption:"Block header"},
+        {scene:"workshop",caption:"Check the target."}]},
       sources:[{title:"Header validation",url:"https://syscoin.org/headers"}]}};
 }
 
 for (const width of [320,1280]) test("edition approval previews only public fields and recovers a lost receipt at "+width+"px",async t=>{
   const {p,item,writes}=await acceptedBrief(t,width);
+  if (width===320) await p.setViewportSize({width,height:360});
   const preview=releasePreview(), approved="d".repeat(32), receipts=[], reads=[];
   const start=btn(p,"Draft from accepted revision"), approve=btn(p,"Approve for Outreach");
   const dialog=p.locator(".ad-dialog"), link=dialog.getByRole("link",{name:"Open edition in Outreach"});
@@ -259,9 +313,9 @@ for (const width of [320,1280]) test("edition approval previews only public fiel
     const command=req.postDataJSON();
     receipts.push(command);
     if (command.action==="approve") {
-      Object.assign(preview,{edition_id:approved,approved_at:now,publish_after:command.publish_after,version:"receipt-2"});
+      Object.assign(preview,{edition_id:approved,approved_at:now,publish_after:command.publish_after,version:"2".repeat(64)});
       if (receipts.length===1) return route.abort();
-    } else Object.assign(preview,{edition_id:"",approved_at:0,publish_after:0,version:"receipt-3"});
+    } else Object.assign(preview,{edition_id:"",approved_at:0,publish_after:0,version:"3".repeat(64)});
     return route.fulfill({json:preview});
   });
   await start.click();
@@ -282,12 +336,15 @@ for (const width of [320,1280]) test("edition approval previews only public fiel
   await check.press("Enter");
   assert.deepEqual(receipts,[]);
   await widthOK(p);
+  await approve.focus();
+  const bounds=await approve.boundingBox(), top=await dialog.locator(".ad-modal-head").boundingBox();
+  assert.ok(bounds.y>=top.y+top.height-1 && bounds.y+bounds.height<=p.viewportSize().height);
   await approve.click();
   await btn(p,"Retry decision").click();
   await link.waitFor();
   assert.deepEqual(receipts[0],receipts[1]);
   assert.match(receipts[0].request_id,/^[0-9a-f-]{36}$/);
-  assert.deepEqual(receipts[0],{action:"approve",project_id:7,revision:17,version:"receipt-1",request_id:receipts[0].request_id,
+  assert.deepEqual(receipts[0],{action:"approve",project_id:7,revision:17,version:"1".repeat(64),request_id:receipts[0].request_id,
     publish_after:await p.evaluate(value=>new Date(value).getTime()/1000,date)});
   assert.equal(await link.getAttribute("href"),"/outreach/?run="+source.id+"&set=new&edition="+approved);
   assert.match(await dialog.innerText(),/Review reminder/);
@@ -300,7 +357,45 @@ for (const width of [320,1280]) test("edition approval previews only public fiel
   assert.ok(await approve.isDisabled());
   assert.ok(!await check.isChecked());
   assert.notEqual(receipts[2].request_id,receipts[1].request_id);
-  assert.deepEqual(receipts[2],{action:"withdraw",project_id:7,revision:17,version:"receipt-2",request_id:receipts[2].request_id});
+  assert.deepEqual(receipts[2],{action:"withdraw",project_id:7,revision:17,version:"2".repeat(64),request_id:receipts[2].request_id});
+  assert.deepEqual(writes,[]);
+});
+
+for (const pollFirst of [false,true]) test("withdrawing a held edition clears its preview and confirms the receipt "+(pollFirst?"after":"before")+" a poll",async t=>{
+  const {p,item,writes}=await acceptedBrief(t,320);
+  const preview={...releasePreview(),edition_id:"d".repeat(32),approved_at:now,publish_after:now+600};
+  const dialog=p.locator(".ad-dialog"), requests=[];
+  let resume;
+  const pause=new Promise(resolve=>{resume=resolve;});
+  await p.route(origin+"/api/private/organization/edition**",async route=>{
+    if (route.request().method()==="GET") return route.fulfill({json:preview});
+    requests.push(route.request().postDataJSON());
+    if (pollFirst) await pause;
+    return route.fulfill({json:{...preview,unavailable:true,edition_id:"",work:null,author:"",
+      approved_at:0,publish_after:0,version:"3".repeat(64)}});
+  });
+  await btn(p,"Draft from accepted revision").click();
+  await dialog.getByRole("link",{name:"Open edition in Outreach"}).waitFor();
+  await btn(p,"Withdraw approval").click();
+  const sent=p.waitForRequest(req=>req.method()==="POST" && req.url().endsWith("/organization/edition"));
+  item.issue="source";
+  item.source=null;
+  await btn(p,"Confirm withdrawal").click();
+  await sent;
+  if (pollFirst) {
+    await refreshHistory(p);
+    resume();
+  }
+  const notice=dialog.getByText("Approval withdrawn. Source unavailable.",{exact:true});
+  await notice.waitFor();
+  await refreshHistory(p);
+  assert.ok(await notice.isVisible());
+  assert.equal(await dialog.locator("a, .ad-edition, .ad-actions button, input").count(),0);
+  assert.equal(await dialog.locator(".ad-modal-body").textContent(),"");
+  assert.equal(await p.locator(".ad-card a").count(),0);
+  assert.equal(await btn(p,"Save handoff").count(),0);
+  assert.equal(await btn(p,"Draft from accepted revision").count(),0);
+  assert.deepEqual(requests.map(r=>r.action),["withdraw"]);
   assert.deepEqual(writes,[]);
 });
 
@@ -324,7 +419,7 @@ test("edition clearance cannot survive a revised brief, changed approval token o
   await dialog.getByText(/Couldn’t verify/).waitFor();
   assert.equal(await dialog.locator(".ad-edition").count(),0);
   preview.run_id=source.id;
-  preview.version="receipt-2";
+  preview.version="2".repeat(64);
   await btn(p,"Reload preview").click();
   assert.ok(await btn(p,"Approve for Outreach").isDisabled());
   await dialog.getByRole("checkbox").check();
@@ -334,6 +429,43 @@ test("edition clearance cannot survive a revised brief, changed approval token o
   assert.equal(await dialog.locator(".ad-edition, input, .ad-actions button").count(),0);
   assert.equal(posts.length,1);
   assert.deepEqual(writes,[]);
+});
+
+test("an approved edition reaches Outreach without private credit and a lost draft response reopens one set",async t=>{
+  const {p,item,writes}=await acceptedBrief(t,320);
+  const owner={...releasePreview(),edition_id:"e".repeat(32),approved_at:now};
+  const edition={id:owner.edition_id,run_id:source.id,work:owner.work,approved_at:now,publish_after:0};
+  const posts=[],campaigns=[];
+  await p.route(origin+"/api/private/organization/edition?*",route=>route.fulfill({json:owner}));
+  await p.route(origin+"/api/outreach**",route=>{
+    if (route.request().method()==="GET") return route.fulfill({json:{
+      runs:[{id:source.id,topic:source.title,eligible:true}],model_available:true,model_configured:true,
+      channels:[{id:"x",label:"X",max_chars:220}],editions:[edition],campaigns
+    }});
+    posts.push(route.request().postDataJSON());
+    campaigns.push({id:"c".repeat(32),run_id:source.id,edition_id:edition.id,edition,created_at:now,
+      status:"queued",progress:"Ready to draft",channels:["x"],pieces:[],evidence:[],sources:[]});
+    return route.abort();
+  });
+  await btn(p,"Draft from accepted revision").click();
+  const open=p.getByRole("link",{name:"Open edition in Outreach"});
+  await open.click();
+  await p.locator("#compose").waitFor();
+  assert.equal(p.url(),origin+"/outreach/?run="+source.id+"&set=new&edition="+edition.id);
+  assert.equal(await p.evaluate(()=>document.referrer),"");
+  await p.locator("#edition-name").click();
+  assert.match(await p.locator("#edition-content").innerText(),/Check the target/);
+  const publicPage=await p.locator("body").textContent();
+  for (const secret of [owner.author,owner.version,item.body,item.title,item.update_text]) assert.ok(!publicPage.includes(secret));
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(posts,[]);
+  await p.check("#channels input");
+  await p.click("#create");
+  await btn(p,"Open draft set").waitFor();
+  await btn(p,"Open draft set").click();
+  await p.locator("#workspace").waitFor();
+  assert.equal(await p.inputValue("#campaign"),campaigns[0].id);
+  assert.deepEqual(posts,[{run_id:source.id,channels:["x"],edition_id:edition.id}]);
 });
 
 test("approved private work opens a fresh Outreach set even with another approved set on this run",async t=>{

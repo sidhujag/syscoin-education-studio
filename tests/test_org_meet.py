@@ -36,6 +36,9 @@ class Meeting(TestCase):
     def tick(self):
         self.room.consider(lambda:list(self.rows), self.render, self.audio.append)
 
+    def advance_poll(self, _):
+        self.f.now += 2
+
     def test_live_call_defers_background_only_until_heartbeat_expires(self):
         meet._report(self.f.path, self.epoch, "participant", "joined", self.f.now)
         with org_store.database(self.f.path, write=True) as db:
@@ -147,12 +150,13 @@ class Meeting(TestCase):
 
     def test_rehearsal_greets_once_then_counts_only_one_real_response(self):
         self.rehearsal()
+        self.rows[-1]["timestamp_ms"] = (self.f.now + 2) * 1000
         api = Mock(side_effect=[{"id": "bot_test"}, {"state": "waiting_room"},
                                {"state": "joined_not_recording"}, [], {},
                                {"state": "joined_recording"}, self.rows, self.rows, {},
                                {"state": "joined_recording"}, self.rows, {"state": "ended"}])
         with patch("sys.stdout", io.StringIO()) as log:
-            meet.attend(self.room, api, "abc-defg-hij", self.render, sleep=lambda _: None)
+            meet.attend(self.room, api, "abc-defg-hij", self.render, sleep=self.advance_poll)
         calls = [c.args for c in api.call_args_list]
         config = calls[0][1]
         self.assertEqual(config["deduplication_key"], "studio-aster-rehearsal")
@@ -383,10 +387,11 @@ class Meeting(TestCase):
         api.assert_not_called()
 
     def test_single_supervised_session_uses_local_audio_and_observes_end(self):
+        self.rows[-1]["timestamp_ms"] = (self.f.now + 2) * 1000
         api = Mock(side_effect=[{"id":"bot_test"}, {"state":"waiting_room"},
                    {"state":"joined_recording"}, [], {}, {"state":"joined_recording"},
                    self.rows,self.rows,{},{"state":"ended"}])
-        meet.attend(self.room,api,"abc-defg-hij",self.render,sleep=lambda _:None)
+        meet.attend(self.room,api,"abc-defg-hij",self.render,sleep=self.advance_poll)
         calls = [c.args for c in api.call_args_list]
         self.assertEqual(calls[0][1]["bot_name"],"Aster Venn")
         self.assertEqual([c.args[0] for c in self.render.call_args_list], [meet.GREETING, self.line])
@@ -423,6 +428,7 @@ class Meeting(TestCase):
 
     def test_leave_on_request_or_connection_failure(self):
         self.add("Aster, please leave.")
+        self.rows[-1].update(timestamp_ms=self.f.now * 1000, duration_ms=0)
         for response, error in [(self.rows,org_runtime.Interrupted),(TimeoutError(),TimeoutError)]:
             api = Mock(side_effect=[{"id":"bot_test"},{"state":"joined_recording"},response,{}])
             with self.assertRaises(error):

@@ -178,6 +178,52 @@ class WeeklyTests(TestCase):
             org_weekly.review(self.db, later, REVIEW)
         self.assertEqual(self.weekly(later)["experiment"]["case_id"], 2)
 
+    def test_only_the_seventh_account_reported_returning_readers(self):
+        org_weekly.assign(self.db, NOW, {**ASSIGN, "goal": "returning_readers"})
+        for n in range(1, 7):
+            self.account(n, "2026-09-20", followers={"total": 2})
+        self.account(7, "2026-09-20", returning_readers={"total": 29})
+        org_weekly.review(self.db, NOW + WEEK + 4 * org_store.DAY, REVIEW)
+        self.db.commit()
+        self.db = self.connect()
+        result = self.weekly(NOW + 2 * WEEK)
+        self.assertTrue(result["more_accounts"])
+        review = result["experiment"]
+        self.assertFalse(review["more_accounts"])
+        self.assertEqual(review["account_count"], 1)
+        self.assertEqual(review["accounts"], [{"source": "Owner import", "platform": "x", "account": 7,
+                                                "ends_on": "2026-09-20", "returning_readers": 29}])
+
+    def test_all_eligible_accounts_are_saved_once_regardless_of_order(self):
+        for reverse in (0, 1):
+            with self.subTest(reverse=reverse):
+                self.db.execute(f"PRAGMA reverse_unordered_selects={reverse}")
+                org_weekly.assign(self.db, NOW, ASSIGN)
+                accounts = range(1, 81)
+                for n in reversed(accounts) if reverse else accounts:
+                    self.account(n, "2026-09-18", returning_readers={"total": n})
+                    self.account(n, "2026-09-17", returning_readers={"total": 9999})
+                    self.account(n, "2026-09-19", followers={"total": n})
+                self.account(1, "2026-09-18", "Postmill", returning_readers={"total": 0})
+                self.account(1, "2026-09-18", platform="reddit", returning_readers={"total": 700})
+                self.account(81, "2026-09-21", returning_readers={"total": 30})
+                self.account(82, "2026-09-13", returning_readers={"total": 30})
+                self.account(83, "2026-09-18", returning_readers={"total": False})
+                org_weekly.review(self.db, NOW + WEEK, REVIEW)
+                rows = self.db.execute("""SELECT source,platform,account,returning_readers
+                                          FROM org_experiment_readers""")
+                saved = {(s,p,n): v for s,p,n,v in rows}
+                expected = {("Owner import","x",n): n for n in accounts}
+                expected.update({("Postmill","x",1): 0, ("Owner import","reddit",1): 700})
+                self.assertEqual(saved, expected)
+                result = self.weekly(NOW + WEEK)
+                review = result["experiment"]
+                self.assertTrue(review["more_accounts"])
+                self.assertEqual(review["account_count"], len(expected))
+                self.assertEqual(len(review["accounts"]), org_weekly.MAX_ACCOUNTS)
+                self.assertIn("6 of 82", result["note"])
+                self.db.rollback()
+
     def test_owner_decisions_reject_invalid_cross_case_and_stale_writes(self):
         for invalid in ({"target": False}, {"goal": PRIVATE}, {"case_id": 999}, {"case_id": 3},
                         {"revision": 2}, {"target": 2**53}, {"target": -1}):

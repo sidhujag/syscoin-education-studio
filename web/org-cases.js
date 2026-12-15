@@ -18,7 +18,9 @@
   function button(label, click, cls) {
     const b=el("button",cls,label);
     b.type="button";
-    b.addEventListener("click",click);
+    b.addEventListener("click",event=>{
+      if (event.isTrusted && b.isConnected && !b.disabled && !b.closest("[hidden]")) click();
+    });
     return b;
   }
   function link(url, title) {
@@ -47,7 +49,7 @@
     const panel=el("details","oc-engineering");
     const title=el("summary",receipt.current?"":"oc-alert","Engineering receipt #"+receipt.id+
       " · "+(receipt.current?receipt.phase:"Review required"));
-    panel.append(title,el("p","oc-sub","Checked "+when(receipt.at)+" · case revision "+receipt.case_revision),
+    panel.append(title,el("p","oc-sub","Receipt updated "+when(receipt.at)+" · case revision "+receipt.case_revision),
       el("code","","Base "+receipt.base),el("code","","Head "+receipt.head));
     if (!receipt.current) {
       panel.append(el("p","oc-alert","This receipt is out of date. Review the current case and code again."));
@@ -58,7 +60,14 @@
       for (const [key,label] of Object.entries(labels)) {
         const pair=el("div");
         const text=(receipt[key] || "unknown").replaceAll("_"," ");
-        pair.append(el("dt","oc-sub",label),el("dd","",text));
+        const result=el("dd","",text);
+        const at=receipt.observed_at?.[key];
+        if (text!=="unknown" && Number.isSafeInteger(at) && at>0 && at<=253402300799) {
+          const date=el("time","oc-sub","Observed "+when(at));
+          date.dateTime=new Date(at*1000).toISOString();
+          result.append(el("br"),date);
+        }
+        pair.append(el("dt","oc-sub",label),result);
         list.append(pair);
       }
       panel.append(el("h4","",name),list);
@@ -67,7 +76,7 @@
       focused:"Focused tests",full:"Full suite"});
     group("Owner observations",{ci:"CI",draft_pr:"Pull request",review:"Review",merge:"Merge",
       release:"Release inclusion",deployment:"Deployment"});
-    panel.append(el("p","oc-sub","As of the last local check. Only the owner’s command-line tool refreshes this receipt."));
+    panel.append(el("p","oc-sub","The owner’s local tool refreshes this receipt. External observations keep their original dates."));
     return panel;
   }
 
@@ -256,6 +265,7 @@
       const cancel=button("Cancel",close);
       const save=button(({create:"Add case",link:"Link thread",draft:"Save draft",
         verify:"Record verified reply",reopen:"Reopen case",resolve:"Record decision"})[op] || "Save",submit,"primary");
+      const saveLabel=save.textContent;
       controls.append(cancel,save);
       form.append(title);
       if (c) form.append(el("strong","","#"+c.id+" · "+c.title+" · v"+c.revision));
@@ -282,10 +292,20 @@
             }
           }
         }
-        if (retry) return;
-        if (c && !current.busy && data?.cases.find(row=>row.id===c.id)?.revision!==c.revision) {
+        if (retry || current.busy) return;
+        if (inputs.lead_id?.value && !data.leads.some(m=>m.id===inputs.lead_id.value)) {
+          save.disabled=true;
+          error.textContent="The selected lead is no longer active. Copy any edits, then reopen to choose an active lead.";
+          return;
+        }
+        const latest=c && data?.cases.find(row=>row.id===c.id);
+        if (c && latest?.revision!==c.revision) {
           save.disabled=true;
           error.textContent="This case changed. Copy any edits, then reopen the current version.";
+        } else if (c && ["draft","verify"].includes(op) &&
+            (latest.engineering?.id!==c.engineering?.id || latest.engineering?.current!==c.engineering?.current)) {
+          save.disabled=true;
+          error.textContent="Engineering evidence changed. Copy any edits, then reopen to review the latest receipt.";
         }
       }};
       dialog.oncancel=e=>{e.preventDefault(); if (!current.busy) close();};
@@ -305,7 +325,11 @@
           node.value=initial;
           wrap.append(el("span","",label),node);
         }
-        node.oninput=()=>node.setCustomValidity("");
+        node.oninput=()=>{
+          node.setCustomValidity("");
+          // Approval belongs to the exact public links and observed text on screen.
+          if (inputs.approved && ["url","reply_url","observed"].includes(name)) inputs.approved.checked=false;
+        };
         fields.append(wrap);
         inputs[name]=node;
         return node;
@@ -413,9 +437,10 @@
         } catch (e) {
           if (editor!==current) return;
           current.busy=save.disabled=cancel.disabled=false;
-          retry=e.status?null:action;
+          retry=e.status || !requestId?null:action;
           fields.disabled=!!retry;
-          if (retry) save.textContent="Check receipt";
+          if (retry) save.textContent="Retry same request";
+          else save.textContent=saveLabel;
           error.textContent=e.message || "Couldn’t confirm this change. Check the latest activity before retrying.";
           current.check();
         }

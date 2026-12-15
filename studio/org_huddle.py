@@ -82,13 +82,18 @@ def change(db, now, data, member=None):
             raise ValueError("Choose chat or voice.")
         # Changing the output mode retains history. Leaving and rejoining
         # creates a new boundary, even if the clock has not advanced.
-        db.execute("""INSERT INTO org_huddle_members(huddle_id,member_id,mode,joined_after)
-            VALUES(?,?,?,?) ON CONFLICT(huddle_id,member_id) DO UPDATE SET mode=excluded.mode""",
-                   (key,member,mode,_latest(db,key)))
+        changed = db.execute("""INSERT INTO org_huddle_members(huddle_id,member_id,mode,joined_after)
+            VALUES(?,?,?,?) ON CONFLICT(huddle_id,member_id) DO UPDATE SET mode=excluded.mode
+            WHERE mode!=excluded.mode""",(key,member,mode,_latest(db,key))).rowcount
+        if changed:
+            # Bind posts and questions to the audience the owner saw. An
+            # identical invitation is a no-op, including across retries.
+            db.execute("UPDATE org_control SET version=version+1")
         return {"huddle_id":key,"member_id":member,"mode":mode}
     if action == "remove_huddle":
         _seat(db,key,member)
         db.execute("DELETE FROM org_huddle_members WHERE huddle_id=? AND member_id=?", (key,member))
+        db.execute("UPDATE org_control SET version=version+1")
     elif action == "close_huddle":
         db.execute("UPDATE org_huddles SET closed_at=? WHERE id=?", (now,key))
     else:
@@ -161,7 +166,9 @@ def read(db, now):
     for msg in messages:
         if msg["member_id"]!="owner" and msg["item_id"] in held:
             msg.update(body="Source on hold. Check the investigation before playback.",withheld=True)
-    return {"id":key,"members":members,"messages":messages}
+    # The general owner view is polled separately and can be newer than
+    # this roster. Both values must come from this same read transaction.
+    return {"id":key,"version":store.settings(db)["version"],"members":members,"messages":messages}
 
 
 def prepare(db, who, question, binding, now):

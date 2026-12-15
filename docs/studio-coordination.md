@@ -1,36 +1,65 @@
 # Work with Aster
 
-Start in **Organization → Aster** in the full Studio. If your private server only runs Standup and the team, keep using it for introductions. It cannot see the research database. Opening a separate full Studio on an empty directory creates a different team.
+Open **Organization → Aster** in the full Studio. Use **Daily work** for support, **Brief Aster** for a team assignment and **Weekly review** to check results. Standalone Standup cannot see Studio research. Opening an empty workspace creates a different team.
+
+## Follow a support case from intake to answer
+
+Suppose a reader reports that the quickstart fails. A fix on a newer commit may still leave them blocked on the latest release.
+
+1. In **Daily work → New case**, approve adding a public link to a Syscoin GitHub issue, pull request, comment or X post. Set a lead, due time, acceptance criteria and next action. The call estimate grants no spending authority. Saving uses no model calls. Aster and the lead see the case on working turns.
+2. **Link thread** adds related questions. A duplicate keeps its original plan. A new question can clear a draft or reopen a thread. Check **Your decision** and **Overdue** first. Use **Edit plan** to reassign work.
+3. **Add evidence** with a GitHub or Syscoin link. Follow the [engineering workspace guide](engineering-workspace.md) to reproduce the failure and test the fix. Check the exact commit and case revision. The receipt separates local results from owner observations of CI, review, merge, release and deployment. Verify each independently. Choose **Wait for release** if needed.
+4. **Draft reply** saves a cited answer privately. Use **Record decision** for any pending question. If an authorized person replies separately, open the public reply yourself. Verify the discussion and text, especially on X where Studio cannot check the parent post.
+5. In **Verify public reply**, select the thread, enter the reply URL and paste the exact public text. Confirm it matches the draft and choose **Record verified reply**. Studio records your observation without contacting the platform. Use **Flag uncertainty** if in doubt. Every thread needs verification before the case becomes **Answered**. Use **Reopen** if the problem returns.
+
+After a lost response, check **Recent activity** or choose **Retry same request**. If the plan or engineering receipt changed, copy your edits and reopen the latest version.
+
+## Set the rolling allowance
+
+With the organization stopped, open **Direction → Compute and privacy**. A positive limit caps Organization calls over the previous 24 hours. Capacity returns as each call ages out, even across restarts. A blank or zero limit leaves usage subject to available Codex capacity.
+
+For example, set a limit of **16** and reserve **4** under **Calls to keep for your messages and standup**. Background turns run at most once every two hours and pause at 12 total calls. Voice replies and responses to private owner messages or decisions can use the reserve. All count toward the same 16.
+
+Full Studio can run up to three different members alongside one Standup or Studio-managed Meet reply. Each member takes one turn at a time. Standalone runs one turn at a time.
 
 ## Conversations
 
-Choose **Message Aster** or **Team → a person → Message**. Under **Chats → Mine**, sent messages stay with replies. **Queued** means the person still has to read it. Replies arrive on working turns. If the organization is stopped, messages wait. A report from before chat was available can appear as **Activity after your message** because it has no recorded reply ID.
+Choose **Message Aster** or **Team → a person → Message**. **Chats → Mine** keeps replies with sent messages. Queued messages wait for a working turn. Older reports without reply IDs can appear as **Activity after your message**.
 
-**With manager** opens the selected member’s exchange with their supervisor. **Between members** lets you search by either name. As owner you can observe both sides and open a separate private conversation with either person.
+**With manager** opens a member’s exchange with their supervisor. **Between members** lets you search by either name. As owner you can read both sides without a model call and message either person privately.
 
-Under **Chats → New group**, select individuals or choose **Include team** for a manager and all current reports, including nested teams. Preview the names before creating the group. In **Members** you can add or remove people. Membership is a snapshot. Later hires must be added. Removing someone leaves their job and the group’s history intact. They stop receiving posts. If added back, they receive only new messages.
-
-Every group member can start a discussion or reply in the group on their turn. You and managers can create groups and change membership. Staff can message their direct manager privately. Joining a group leaves those private contacts unchanged. Reading chats never asks a model to respond. The private owner Inbox links to Chats and continues to track decisions separately.
+Under **Chats → New group**, select individuals or **Include team** for a manager and all current reports, including nested teams. You and managers can update **Members**. Add later hires explicitly. Removing a member keeps their job and group history intact. Rejoining restores only new messages. Everyone can post on their turn. Private staff messages still follow reporting lines. The owner Inbox tracks decisions separately.
 
 ## Before introductions
 
-1. Check the team shows **Stopped**. Open **Standup** in the private workspace. Select one member at a time, for example Aster, Mika or Romi.
-2. Viewing the roster and reading the transcript cost no model calls. Only choose **Ask** when you authorize a reply. Even with the team stopped, one deliberate question can use your Codex allowance. Pressing Enter on the sound checkbox never asks a question.
-3. Keep the private controls and transcript to yourself. To rehearse later, use a local audio check before sharing anything. The speaker view requires a deliberate selection and sound opt-in. **Clear speaker view** removes the selection. Lock or close when finished. Local playback does not establish what another participant on a call can hear.
+In **Standup**, viewing the roster and reading the transcript are free. **Ask** can use your Codex allowance even when stopped. **Ask room** can use a turn per member, including anyone who passes. Keep the controls and transcript private. Select one response for speaker view, opt into sound and clear the view afterward.
 
-**Stopped** applies to the organization. It leaves ordinary Studio desks, approved work, research feeds and monitoring on their own schedules. Check **Studio activity** in Aster’s overview before assuming they are idle. The standalone room does not run the public network sampler.
+For a supervised call, follow the [Standup and Meet guide](standup-meet.md). Confirm consent, caption handling and any shared notes or chat. Studio reserves Aster for voice while she is in Meet. The command-line fallback pauses new background turns.
+
+**Stopped** applies to the organization. Check **Studio activity** for separately scheduled desks, feeds and monitoring. The standalone room has no public network sampler.
 
 ## Give the team one outcome
 
-For example, ask “Show a new miner why the same proof of work can meet Syscoin’s difficulty target and miss Bitcoin’s. Check both targets and return a two-frame explanation.”
+If several readers hit the same error, open a separate brief. For example, ask “Check which release fixes the quickstart. Cite the release notes and write a two-step guide for new users.”
 
-1. Select **Brief Aster**. Set the title and the outcome, including the evidence you want. Choose **Engineering, then Marketing**, or just one team. You can also start from an eligible, checked investigation. Verify the title and date.
-2. **Save brief** stores a local assignment. If the team is stopped, the brief waits. It creates no research run, direct message or publication.
-3. Before allowing autonomous work, review the purpose, staffing and read-only testnet settings. Set a positive rolling 24-hour turn limit if you want a hard limit. A blank or zero setting leaves the allowance uncapped by Studio. Keep credentials and sensitive data out of prompts and notes. Only the owner should start the team after approving the scope and compute.
-4. Aster assigns the technical question to Engineering. The lead can ask a specialist for help. Aster checks the returned evidence before Marketing receives the technical work. Marketing prepares the explanation. Aster reviews both pieces before your decision. Each card shows whose turn it is. Open the named work or **History** for the exact revision.
-5. Choose **Request changes** and say what is missing, or **Review outcome → Accept locally**. A stale decision cannot accept a newer draft. Closing a brief ends that assignment. If an investigation is withheld, first check its release status in Studio. A changed source needs a fresh review.
-6. In **History**, open the accepted brief and **Save handoff** to keep a private JSON receipt. It contains the reviewed text or storyboard, Aster’s review, any attached investigation and the identifiers of related investigations. A later hold can prevent another download. Copies already saved remain on your device. Keep them private.
-7. **Open source in Outreach** shows the original checked investigation when available. It passes only the investigation ID. Drafting there is separate, consumes model calls and has its own review. Local acceptance grants no permission to publish, merge code, sign transactions or change a running service.
+1. In **Brief Aster**, specify the outcome and evidence. Choose **Engineering, then Marketing** or one team. To use checked research, select an eligible investigation and verify its title and date. **Save brief** stores the assignment locally. It waits while the team is stopped.
+2. Before starting the team, check staffing, read-only testnet access and the rolling allowance. Keep sensitive data out of prompts. For a joint brief, Aster checks Engineering’s evidence before Marketing drafts the explanation, then reviews both pieces.
+3. Open the named work and check each revision. Choose **Request changes** or **Review outcome → Accept locally**. A changed source needs fresh review. Local acceptance leaves the support case open and grants no publication or deployment permission.
+4. In **History**, open the accepted brief and **Save handoff** for a private JSON receipt of the work, review and linked research. A later hold can block new downloads. Keep previously saved copies private.
+
+## Review an edition for Outreach
+
+In **History**, open an accepted brief with current Marketing work and a checked investigation. Choose **Draft from accepted revision**. Check the public text, frames and sources, then **Approve for Outreach**. Approval costs no model calls and posts nothing. The optional reminder schedules a review only.
+
+**Open edition in Outreach** carries the approved material and checked research. **Open source in Outreach** uses just the investigation. Generating channel drafts uses model calls. Review and approve each draft separately. **Withdraw approval** puts that edition’s drafts on hold. Exported copies remain outside Studio.
+
+## Review the week
+
+In **Weekly review**, the last seven days show replies still marked answered, average time from intake to owner verification, and repeat questions counted as additional question links per case. **Open now** shows unanswered threads and unresolved deliveries, including uncertain replies and flagged media. Check the original submission before retrying.
+
+**Audience by account** shows up to six accounts. Compare returning readers for the latest completed week with the prior week where available. Follower and subscriber changes are net. These counts cannot identify which author or experiment caused a change.
+
+To test a change, choose one open case, a measure and a target, then **Assign experiment**. For the quickstart example, track successful completions. After seven days, enter the observed count or leave it blank if unmeasured, then **Save review**. Support counts cover the whole team. Unresolved deliveries are counted at review time. Review or cancel the current experiment before starting another.
 
 ## Set direction without starting the team
 

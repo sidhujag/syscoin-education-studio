@@ -29,7 +29,8 @@ CREATE INDEX IF NOT EXISTS outreach_calendar ON outreach_editions(publish_after)
 _SELECTOR = {"project_id", "revision"}
 _CHANGED = "This edition changed or is unavailable. Review the accepted revision again."
 _PRIVATE = re.compile(r"\b(?:work|brief|project|member|message|note|inbox|request)\s*(?:#|id[ :]+)\s*\d+\b", re.I)
-_INVALID = (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, RecursionError)
+_INVALID = (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, RecursionError,
+            sqlite3.Error, OSError)
 
 
 def _text(value, limit):
@@ -40,9 +41,34 @@ def _text(value, limit):
     return value
 
 
-def _projection(work, source):
+def _references(db, work, source):
+    """Carry the actual links shown to the owner, including public document pins."""
+    from . import org_source, outreach
+    known = {(s["url"], s["title"]): s for s in source["sources"]}
+    library, selected = None, []
+    for item in work["sources"]:
+        link = (outreach._url(item["url"]), item["title"])
+        if link in known:
+            selected.append(known[link])
+            continue
+        # A team can cite a separate library page for illustration. Its
+        # public identity is verified here and adds no evidence IDs.
+        if library is None:
+            _, entries = org_source._studio(db)
+            library = {(s["url"], s["title"]): s for s in entries.values()}
+        if link not in library:
+            raise ValueError("An attachment is outside the public library.")
+        selected.append(library[link])
+    references = {}
+    for entry in [*selected, *source["sources"]]:
+        references[entry["url"]] = entry["title"]
+        if pin := entry.get("source_pin"):
+            references[outreach._url(pin)] = entry["title"] + " · checked revision"
+    return [{"url": url, "title": title} for url, title in references.items()]
+
+
+def _projection(db, work, source):
     """Allowlist public fields. Exclude cast, private IDs, code, results and all review notes."""
-    from . import outreach
     if work["kind"] not in ("brief", "proposal", "design", "storyboard"):
         raise ValueError("Choose a marketing draft.")
     story = None
@@ -55,22 +81,10 @@ def _projection(work, source):
             if frame["scene"] not in ("conversation", "workshop", "outdoors", "studio"):
                 raise ValueError("Check the storyboard scene.")
             story["frames"].append({"scene": frame["scene"], "caption": _text(frame["caption"], 240)})
-    # A private reading can accompany a local design. Only links verified by
-    # the reviewed investigation can become public editorial references.
-    verified = {s["url"]: s["title"] for s in source["sources"]}
-    sources = []
-    for item in work["sources"]:
-        url = outreach._url(item["url"])
-        if verified.get(url) != item["title"]:
-            raise ValueError("An attachment is outside the reviewed source.")
-        sources.append({"url": url, "title": item["title"]})
-    # Show the owner the primary research links even when no extra reading was attached.
-    for url, title in verified.items():
-        if not any(item["url"] == url for item in sources):
-            sources.append({"url": url, "title": title})
+    version = org_store.integer(work["version"], 1, org_coordination.MAX_ID, "work version")
     result = {"kind": work["kind"], "title": _text(work["title"], 125),
-              "body": _text(work["body"], 4500), "version": work["version"],
-              "story": story, "sources": sources}
+              "body": _text(work["body"], 4500), "version": version,
+              "story": story, "sources": _references(db, work, source)}
     refs = [entry["id"] for entry in source["evidence"]]
     slides = [{"title": "", "body": frame["caption"], "evidence_ids": refs}
               for frame in story["frames"]] if story else []
@@ -87,7 +101,7 @@ def _candidate(db, now, project_id, revision):
     if not source or not work:
         raise ValueError("Choose an accepted marketing draft with a checked Studio investigation.")
     try:
-        public = _projection(work, source)
+        public = _projection(db, work, source)
     except _INVALID:
         raise ValueError("Review the marketing copy, captions and references for public use first.") from None
     candidate = {"project_id": project_id, "revision": revision, "run_id": source["id"],
@@ -105,7 +119,7 @@ def _latest(db, project_id, revision):
 
 def _view(candidate, digest, row):
     active = row and row["withdrawn_at"] is None
-    if active and row["digest"] != digest:
+    if active and (row["digest"] != digest or row["run_id"] != candidate["run_id"]):
         raise org_store.Conflict(_CHANGED)
     # A withdrawal changes the preview token even when the work is identical.
     version = version_of([digest, row["id"] if row else "", bool(active)])
@@ -148,9 +162,19 @@ def decide(swarm, data, *, now=None):
         prior = db.execute("SELECT digest,response FROM org_receipts WHERE request_id=?", (request,)).fetchone()
         if prior and prior["digest"] != fingerprint:
             raise org_store.Conflict("Use a new request ID for a different decision.")
-        candidate, digest = _candidate(db, at, **ids)
         row = _latest(db, **ids)
-        current = _view(candidate, digest, row)
+        try:
+            candidate, digest = _candidate(db, at, **ids)
+            current = _view(candidate, digest, row)
+        except _INVALID:
+            if approve or not row:
+                raise
+            # An owner can revoke a grant even while its evidence is held.
+            # The last approved fingerprint verifies their exact preview token.
+            # Do not return any of the withheld material, including on replay.
+            candidate = {**ids, "run_id": row["run_id"], "author": "", "work": None, "unavailable": True}
+            digest = row["digest"]
+            current = _view(candidate, digest, row)
         if prior:
             if row and row["id"] == json.loads(prior["response"])["id"] and bool(current["edition_id"]) == approve:
                 return current
@@ -166,13 +190,13 @@ def decide(swarm, data, *, now=None):
         else:
             key = current["edition_id"]
             db.execute("UPDATE outreach_editions SET withdrawn_at=? WHERE id=?", (at, key))
-            # Release queued slots and fence late results. Pending usage stays
-            # recoverable by the worker that actually made the request.
+            # Clear outstanding assignments and reviews, retaining historical
+            # approvals and any receipts still owed by in-flight workers.
             db.execute("""UPDATE outreach_campaigns SET status='cancelled',updated_at=?,
                        cancelled_token=(SELECT token FROM outreach_pending_usage
                          WHERE token=outreach_campaigns.token AND campaign_id=outreach_campaigns.id),
                        token=NULL,deadline=0 WHERE run_id=? AND json_extract(packet,'$.edition.id')=?
-                       AND status IN ('queued','drafting','checking')""", (at, candidate["run_id"], key))
+                       AND status IN ('queued','drafting','checking','review','failed')""", (at, candidate["run_id"], key))
         db.execute("INSERT INTO org_receipts VALUES(?,?,?,?)", (request, fingerprint, pack({"id": key}), at))
         return _view(candidate, digest, _latest(db, **ids))
 
@@ -183,7 +207,7 @@ def _released(db, row, now):
         if digest == row["digest"] and candidate["run_id"] == row["run_id"]:
             return {"id": row["id"], "run_id": row["run_id"], "approved_at": row["approved_at"],
                     "publish_after": row["publish_after"], "work": candidate["work"]}
-    except (*_INVALID, sqlite3.Error, OSError):
+    except _INVALID:
         pass
     return None
 
@@ -193,7 +217,7 @@ def resolve(db, run_id, edition_id):
                      (edition_id, run_id)).fetchone()
     result = _released(db, row, int(time.time())) if row else None
     if not result:
-        raise ValueError(_CHANGED)
+        raise outreach_scope.EvidenceError(_CHANGED)
     return result
 
 

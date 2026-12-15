@@ -147,6 +147,36 @@ class MeetConsole(TestCase):
         self.assertEqual(self.api.call_args_list, [call(""), call("/bot_joined/leave", {})])
         self.assertEqual(self.attend.call_count, 1)
 
+    def test_lost_leave_receipt_on_owner_stop_cannot_send_twice_or_rearm(self):
+        self.api.side_effect = [{"results": []}, TimeoutError("lost receipt")]
+        def connected(room, api, *args, **kwargs):
+            room.approved.attach(api, "/bot_joined")
+            self.entered.set()
+            self.release.wait(5)
+            room.approved.leave()  # worker cleanup after the owner request
+        self.attend.side_effect = connected
+        request = self.ctl.action(self.request(allow_rejoin=True))
+        self.assertTrue(self.entered.wait(5))
+        self.ctl.stop(request["session"])
+        state = self.finish()
+        self.assertEqual((state["state"], state["rejoin_until"]), ("error", 0))
+        self.assertEqual(self.api.call_args_list, [call(""), call("/bot_joined/leave", {})])
+
+    def test_participant_withdrawal_revokes_rejoin_even_if_cleanup_times_out(self):
+        self.api.side_effect = [{"results": []}, TimeoutError("lost receipt")]
+        def interrupted(room, api, *args, **kwargs):
+            room.approved.attach(api, "/bot_joined")
+            try:
+                raise org_meet.org_runtime.Interrupted()
+            finally:
+                room.approved.leave()
+        self.attend.side_effect = interrupted
+        self.ctl.action(self.request(allow_rejoin=True))
+        state = self.finish()
+        self.assertEqual((state["state"], state["rejoin_until"]), ("error", 0))
+        self.assertNotIn("lost receipt", state["detail"])
+        self.assertEqual(self.api.call_count, 2)
+
     def test_join_requires_consent_current_check_epoch_and_options(self):
         request = self.request()
         for change in (dict(consent=False), dict(consent=1), dict(shared_chat="yes"),

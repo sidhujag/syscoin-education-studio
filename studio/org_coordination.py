@@ -220,7 +220,9 @@ def _notify(db, now, key, author, recipient, text, work_id=None):
                         peer=recipient, notify=True, work_id=work_id)
     db.execute("UPDATE org_projects SET assignment_id=? WHERE id=?", (event,key))
     if author == "owner":
-        db.execute("UPDATE org_control SET next_at=0 WHERE failures=0")
+        from . import org_runtime
+        if not org_runtime.provider_hold(store.settings(db),now):
+            db.execute("UPDATE org_control SET next_at=0")
 
 
 def create(db, now, data):
@@ -498,6 +500,13 @@ def current(db, now, context, *, standup=False, answer=""):
     if state is None and (standup or context.get("simulation") or not integrated(db)):
         return True
     state = state or {"briefs":[]}
+    weekly = state.get("signals", {}).get("weekly")
+    if weekly is not None:
+        # Only a changed assignment or decision invalidates the experiment.
+        # Rolling counters change on every read and do not bind a turn.
+        from . import org_weekly
+        if weekly.get("experiment") != org_weekly.latest(db, now):
+            return False
     if standup and "testnet" in state["signals"]:
         from . import org_signals
         subject = context["messages"][0]["body"] + " " + answer

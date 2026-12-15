@@ -290,6 +290,25 @@ test("Standalone setup evidence and missing voice input do not imply attendance"
   assert.deepEqual(await app.state("writes"),[]);
 });
 
+test("Overlapping polls show the newest completed room read before the next one finishes",async t=>{
+  const app=await fixture(t);
+  const status=app.page.locator(".or-intro .or-fine");
+  await app.page.evaluate(async()=>{
+    const f=window.fixture;
+    f.meet={participant:"joined"};
+    f.delayRead=true;
+    const first=f.update(), releaseFirst=f.releaseRead;
+    f.meet={participant:"ended"};
+    f.delayRead=true;
+    f.second=f.update();
+    releaseFirst();
+    await first;
+  });
+  assert.equal(await status.textContent(),"Aster is in Meet.");
+  await app.page.evaluate(async()=>{window.fixture.releaseRead();await window.fixture.second;});
+  assert.equal(await status.textContent(),"Aster left Meet.");
+});
+
 test("Meet presence expires after 30 seconds even when a delayed read eventually returns",async t=>{
   const app=await fixture(t);
   const {page}=app;

@@ -334,7 +334,12 @@ def attach(db, who, now, context):
     if len(cases)==6 and turns[0]:
         total = db.execute("""SELECT count(*) FROM org_cases WHERE status!='answered'
                            AND (lead_id=? OR ?='coordinator')""",(actor,actor)).fetchone()[0]
-        offset = 4 + 2 * (turns[0] % ((total-3)//2))
+        # org_minds.turns counts both scheduled work and completed Standup
+        # replies. Only work sees these cards, so only work advances the page.
+        replies = db.execute("""SELECT count(*) FROM org_questions
+            WHERE member_id=? AND status='answered'""",(actor,)).fetchone()[0]
+        work_turns = turns[0] - replies
+        offset = 4 + 2 * (work_turns % ((total-3)//2))
         if offset>4:
             cases[4:] = [dict(row) for row in db.execute(query,(now,actor,actor,2,offset))]
     for case in cases:

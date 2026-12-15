@@ -49,10 +49,12 @@ python3 -m studio.org_engineering --db "$DB" --case "$CASE" check \
 
 The command exports the base and head separately with `git archive`. It checks each file against the pinned Git blob. It refuses symlinks, submodules, omitted files and transformed exports. Each archive is limited to 512 MiB and 50,000 files. The patch limit is 8 MiB. The plan limit is 32 KiB.
 
-1. **Reproduction** passes when the base exits with the expected failure code. Inspect `reproduction.log` to confirm the intended failure.
+1. **Reproduction** passes when the base exits with the expected failure code. For a direct Python script, both pinned commits must contain the tracked script at the same relative path. A test added only on the new branch cannot serve as the base reproduction. Choose a quickstart available in both commits.
 2. **Build** runs on the exact head. A failed build leaves later checks unknown.
 3. **Repeat** runs the same quickstart on that head and requires exit zero.
 4. **Focused** and **Full** run the specified local suites. Look at each log for skipped tests and actual coverage. Remote CI stays unknown until separately recorded.
+
+An exit code alone cannot identify the cause of a failure. Inspect `reproduction.log` before relying on a result. A missing dependency, a broken module import, an invalid test selector or a build tool error can return the same code as the bug. The script check applies only to direct Python files. The CLI cannot verify the intent of inline Python, module runners or build targets.
 
 The command returns 0 for a successful local plan, 1 for a completed plan with a failed, timed-out or missing step, and 2 for an invalid or interrupted operation. The temporary source trees are discarded. Keep the evidence directory private. Its logs can contain arbitrary program output. Only commit IDs, digests, outcomes, exit codes and case metadata enter the receipt.
 
@@ -66,6 +68,8 @@ python3 -m studio.org_engineering --db "$DB" --case "$CASE" refresh \
 ```
 
 **Status** and **inspect** are database reads. The displayed head is the last observed local head. **Refresh** checks Git and the case again. Supply the latest receipt ID for each transition. A changed head invalidates the review, test claims and external facts. Prepare a fresh patch in a new directory. A new lead also needs a fresh preparation. If the same lead's case revision changed, review the new assignment before refreshing. An answered case is read-only.
+
+**Refresh** and **record** recheck an included release against its local tag. A missing, unreadable or retargeted tag changes release inclusion to unknown. Historical receipts retain the original observation. Review fresh evidence and record a new observation before claiming inclusion again. Other facts keep their own timestamps in `observed_at`. The receipt's `at` records the local update time. A refresh makes no request to a CI service or release host.
 
 If the terminal loses its reply, use **status** first. A checking receipt cannot be spent a second time. After a hard interruption, confirm the earlier process has stopped before preparing a new plan. **Inspect** preserves historical checks under `recorded_evidence`, including log digests. A historical receipt cannot authorize another transition.
 
@@ -97,4 +101,8 @@ python3 -m studio.org_engineering --db "$DB" --case "$CASE" record \
 | `release` | `included`, `withdrawn` | `commit` and, for inclusion, `tag` |
 | `deployment` | `deployed`, `rolled_back` | `commit` |
 
-The CLI verifies the proof digest, pinned head and timestamp order. It requires exact local commit ancestry for merged, included and deployed observations. A release tag must resolve locally to its claimed commit. Squash and cherry-pick equivalence cannot be established by this check. The owner verifies the provider, test coverage, actual release and deployment target independently. Studio does not authenticate the proof file or contact the host. A recorded merge never changes release or deployment status. No engineering receipt closes a support thread.
+For CI, the proof must be a JSON report containing the exact `head_sha`. A pass requires `status` set to `completed` and `conclusion` set to `success`. A failure requires `completed` and `failure`. Pending uses `queued` or `in_progress` with a null conclusion. The owner checks that the report covers the complete required suite. The proof limit is 16 MiB.
+
+The CLI verifies the proof digest, pinned head and timestamp order. Each fact must be strictly newer than all observations of that kind for the same case, local repository and head, even after a fresh test plan. This prevents a delayed pass from replacing a newer CI failure.
+
+Merged, included and deployed observations require exact local commit ancestry. A release tag must resolve locally to its claimed commit. Squash and cherry-pick equivalence cannot be established by this check. The owner verifies the provider, test coverage, actual release and deployment target independently. Studio does not authenticate the proof file or contact the host. A recorded merge never changes release or deployment status. No engineering receipt closes a support thread.

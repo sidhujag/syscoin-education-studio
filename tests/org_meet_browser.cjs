@@ -72,6 +72,24 @@ async function fixture(t,{width=1080,state=idle}={}) {
   };
 }
 
+test("Expired setup and exhausted allowance never offer admission",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.update({...idle,now:idle.checked_at+600,ready:false,detail:"Ready to request admission."});
+  assert.equal(await app.consent.isChecked(),false);
+  assert.ok(await app.join.isDisabled());
+  const panel=app.page.locator(".om-meet");
+  assert.doesNotMatch(await panel.innerText(),/Ready to request admission/);
+  await app.update({...idle,revision:"10",remaining:0,rejoin_until:idle.now+300});
+  assert.ok(await app.join.isDisabled());
+  assert.equal(await app.revoke.isEnabled(),true);
+  assert.doesNotMatch(await panel.innerText(),/Aster can rejoin/);
+  assert.match(await panel.innerText(),/No Studio turns left/);
+  assert.deepEqual(await app.requests(),[]);
+});
+
 test("Offline check sends only its action and never joins",async t=>{
   const app=await fixture(t,{state:{...idle,ready:false,checked_at:0}});
   assert.equal(await app.toggle.getAttribute("aria-expanded"),"false");

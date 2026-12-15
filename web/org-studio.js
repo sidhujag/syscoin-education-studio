@@ -303,7 +303,8 @@
         active.textContent="Open"+(open?" · "+open:"");
         previousWork.textContent="History";
         const signature=JSON.stringify([data.items,data.next_before,history,reviews,cursors]);
-        const metrics=JSON.stringify([data.counts,data.signals,data.heads,state.config.enabled]);
+        // The moving weekly window updates its own panel. Keep open source details intact.
+        const metrics=JSON.stringify([data.counts,{...data.signals,weekly:undefined},data.heads,state.config.enabled]);
         if (previous?.metrics!==metrics) {
           drawHeader(data);
           drawSignals(data);
@@ -456,11 +457,20 @@
         actions.append(save);
         return save;
       }
-      return {body,hint,actions,submit,current,note,enabled,valid:()=>current() && guard.hidden};
+      function finish(text) {
+        // A final receipt remains visible even if polling has already reported the hold.
+        verify++;
+        checkDialog=null;
+        guard.hidden=true;
+        body.replaceChildren();
+        actions.replaceChildren();
+        hint.textContent=text;
+      }
+      return {body,hint,actions,submit,current,note,enabled,finish,valid:()=>current() && guard.hidden};
     }
 
     function edition(item) {
-      const {body,hint,actions,valid}=sheet("Draft from accepted revision",item,true);
+      const {body,hint,actions,valid,current,finish}=sheet("Review for Outreach",item,true);
       const path="/organization/edition";
       const target={project_id:item.project_id,revision:item.revision};
       let busy=false;
@@ -468,7 +478,8 @@
         const {work,edition_id:id,approved_at:at,author,version}=result;
         if (result.project_id!==item.project_id || result.revision!==item.revision ||
             result.run_id!==item.source.id || work?.version!==item.work.marketing.version ||
-            !version || (id!=="" && !/^[0-9a-f]{32}$/.test(id))) throw Error();
+            !work.title || !work.body || !author || !version || typeof id!=="string" ||
+            (id && (!/^[0-9a-f]{32}$/.test(id) || !Number.isSafeInteger(at) || at<=0))) throw Error();
         // Private context stays outside the preview. Only render fields included in the public edition.
         const preview=el("div","ad-proof ad-edition",el("p","eyebrow","Public material · "+work.kind),
           el("strong","",work.title),el("p","ad-copy",work.body));
@@ -476,15 +487,18 @@
           preview.append(el("p","muted","Frame "+(i+1)+" · "+frame.scene),el("p","ad-copy",frame.caption));
         for (const source of work.sources||[])
           preview.append(el("p","ad-copy",source.title,el("br",""),source.url));
+        const research=link("Checked research ","/?run="+result.run_id);
+        research.className="ad-edition-source";
+        research.append(el("code","",result.run_id));
         body.replaceChildren(el("p","muted","Private credit · "+author+" · v"+work.version+" · Review #"+item.revision),
-          link("Checked research · "+result.run_id,"/?run="+result.run_id),preview);
+          research,preview);
         hint.textContent="";
         actions.replaceChildren();
         const action=id?"withdraw":"approve";
         const change=timing=>load({action,...target,version,...timing,request_id:crypto.randomUUID()});
         if (id) {
-          body.append(el("p","ad-notice","Approved for Outreach · "+when(at)),
-            el("p","muted","Edition "+id+". Generating drafts uses model calls. Each draft still needs approval."));
+          body.prepend(el("p","ad-notice","Approved for Outreach · "+when(at)));
+          body.append(el("p","muted","Edition "+id+". Generating drafts uses model calls. Each draft still needs approval."));
           if (result.publish_after) body.append(el("p","muted","Review reminder · "+new Date(result.publish_after*1000).toLocaleString()));
           const open=link("Open edition in Outreach","/outreach/?run="+result.run_id+"&set=new&edition="+id);
           const withdraw=button("Withdraw approval",()=>{
@@ -510,7 +524,7 @@
           },"primary");
           approve.disabled=true;
           consent.onchange=()=>{approve.disabled=!consent.checked;};
-          body.append(el("p","muted","Only the material above and the checked research will be available in Outreach. Approval uses no model calls and posts nothing."),
+          body.append(el("p","muted","Only the public material in the box and the checked research go to Outreach. Approval uses no model calls and posts nothing."),
             label("Review reminder · optional, local time",reminder),
             el("label","ad-consent",consent,"I reviewed this material and cleared it for public use."));
           actions.append(approve);
@@ -520,14 +534,24 @@
         if (busy || !valid()) return;
         busy=true;
         actions.replaceChildren();
+        for (const input of body.querySelectorAll("input")) input.disabled=true;
         hint.textContent=command?"Saving your decision…":"Checking the accepted revision…";
         const controller=new AbortController();
         const timeout=setTimeout(()=>controller.abort(),15000);
         try {
           const result=await request(command?path:path+"?"+new URLSearchParams(target),command,{signal:controller.signal});
+          if (!current()) return;
+          if (result.unavailable) {
+            if (command?.action!=="withdraw" || result.edition_id!=="" || result.project_id!==target.project_id ||
+                result.revision!==target.revision || result.run_id!==item.source.id) throw Error();
+            finish("Approval withdrawn. Source unavailable.");
+            refresh(true);
+            return;
+          }
           if (!valid()) return;
+          if (command && Boolean(result.edition_id)!==(command.action==="approve")) throw Error();
           show(result);
-          if (command?.action==="withdraw" && !result.edition_id) hint.textContent="Approval withdrawn.";
+          if (command?.action==="withdraw") hint.textContent="Approval withdrawn.";
         } catch (e) {
           if (!valid()) return;
           body.replaceChildren();

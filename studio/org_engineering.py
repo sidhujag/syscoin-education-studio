@@ -29,6 +29,7 @@ CREATE INDEX IF NOT EXISTS org_engineering_history ON org_engineering_receipts(c
 
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 _MAX_TREE = 512 * 1024 * 1024
 _MAX_PATCH = 8 * 1024 * 1024
 _TIMEOUT = 300
@@ -60,6 +61,7 @@ def _case(db, case_id):
 def _receipt(row, case, *, detail=False, latest=True):
     phase = row["phase"]
     if (not case or phase not in ("prepared", "checking", "tested", "interrupted", "stale")
+            or any(type(row[k]) is not int or row[k] <= 0 for k in ("id", "case_id", "case_revision", "at"))
             or not all(_SHA.fullmatch(row[k]) for k in ("base", "head"))
             or not all(_DIGEST.fullmatch(row[k]) for k in ("patch_sha256", "plan_sha256"))):
         return None
@@ -67,6 +69,7 @@ def _receipt(row, case, *, detail=False, latest=True):
     current = (latest and phase not in ("stale", "interrupted") and bool(case["active"]) and
                row["lead_id"] == case["lead_id"] and row["case_revision"] == case["revision"])
     data["current"] = current
+    data["observed_at"] = {}
     data["patch_review"] = "approved" if current and phase in ("checking", "tested") else "pending"
     evidence = json.loads(row["evidence"]) if (current or detail) and phase == "tested" else {}
     verified = {}
@@ -74,6 +77,16 @@ def _receipt(row, case, *, detail=False, latest=True):
         item = evidence.get(kind, {})
         status = item.get("status")
         valid = status in _FACTS.get(kind, ("passed", "failed", "timeout"))
+        if valid and kind in _LOCAL:
+            target = row["base" if kind == "reproduction" else "head"]
+            valid = (item.get("commit") == target and _DIGEST.fullmatch(item.get("log_sha256",""))
+                     and type(item.get("expected")) is int and
+                     (status != "passed" or item["expected"] == item.get("exit")))
+        elif valid:
+            valid = (type(item.get("at")) is int and 0 < item["at"] <= row["at"]
+                     and all(_DIGEST.fullmatch(item.get(k,"")) for k in ("record_sha256", "evidence_sha256")))
+            if current and valid:
+                data["observed_at"][kind] = item["at"]
         data[kind] = status if current and valid else "unknown"
         if detail and valid:
             # Never return arbitrary stored JSON, even in the local CLI.
@@ -108,7 +121,7 @@ def summary(db, case_id):
 @contextmanager
 def _transaction(path, write=False):
     # mode=rw refuses to bootstrap a new or standalone workspace by accident.
-    with closing(sqlite3.connect(path.as_uri()+"?mode=rw", uri=True)) as db, db:
+    with closing(sqlite3.connect(path.as_uri()+("?mode=rw" if write else "?mode=ro"), uri=True)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -208,17 +221,19 @@ def _checkout(repo, commit, root):
                 if not member.isfile() or member.name not in tracked or member.size > _MAX_TREE:
                     raise Refused("The archive contains an unexpected entry.")
                 mode, oid = tracked.pop(member.name)
-                content = tree.extractfile(member).read()
-                digest = hash_new("sha1" if len(oid)==40 else "sha256",
-                                  f"blob {len(content)}\0".encode()+content).hexdigest()
-                if digest != oid:
-                    raise Refused("An archived file differs from the pinned commit.")
                 dest = root / member.name
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                with dest.open("xb") as target:
-                    target.write(content)
+                blob = hash_new("sha1" if len(oid)==40 else "sha256", f"blob {member.size}\0".encode())
+                digest = sha256()
+                with tree.extractfile(member) as src, dest.open("xb") as target:
+                    for block in iter(lambda:src.read(65536), b""):
+                        target.write(block)
+                        blob.update(block)
+                        digest.update(block)
+                if blob.hexdigest() != oid:
+                    raise Refused("An archived file differs from the pinned commit.")
                 dest.chmod(0o700 if mode=="100755" else 0o600)
-                manifest[dest] = sha256(content).digest()
+                manifest[dest] = digest.digest(), mode=="100755"
     if tracked:
         raise Refused("The archive omitted tracked files. Use a complete export.")
     return manifest
@@ -227,8 +242,8 @@ def _checkout(repo, commit, root):
 def _unchanged(manifest):
     # Build output may persist for the next check. A rewritten source cannot
     # serve as evidence for the pinned tree.
-    for path, digest in manifest.items():
-        if not path.is_file() or path.is_symlink():
+    for path, (digest, executable) in manifest.items():
+        if not path.is_file() or path.is_symlink() or bool(path.stat().st_mode & 0o100) != executable:
             raise Refused("A check removed or replaced a tracked file.")
         with path.open("rb") as source:
             if file_digest(source, "sha256").digest() != digest:
@@ -250,8 +265,15 @@ def _write(path, body):
         output.write(body)
 
 
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise Refused("Use a single value for each field in the owner record.")
+    return result
+
+
 def _plan(raw):
-    plan = json.loads(raw)
+    plan = json.loads(raw, object_pairs_hook=_unique)
     if (not isinstance(plan, dict) or set(plan) != {"reproduce", "expected_failure", "build", "focused", "full"}
             or type(plan["expected_failure"]) is not int or not 1 <= plan["expected_failure"] <= 125):
         raise Refused("Supply all four owner commands and the expected failure exit code.")
@@ -266,6 +288,28 @@ def _plan(raw):
     return plan
 
 
+def _check_script(argv, root, manifest):
+    """A missing Python file exits 2, which may also be the expected failure."""
+    if argv[0] != sys.executable:
+        return
+    args = iter(argv[1:])
+    for arg in args:
+        if arg in ("-W", "-X", "--check-hash-based-pycs"):
+            next(args, None)
+        elif arg.startswith(("-c", "-m")):
+            return  # Inline code or a module has no script path to verify.
+        elif arg == "--":
+            script = next(args, "")
+            break
+        elif not arg.startswith("-"):
+            script = arg
+            break
+    else:
+        raise Refused("Give the Python reproduction a script or module.")
+    if Path(script).is_absolute() or root / script not in manifest:
+        raise Refused("The reproduction script must be tracked in both pinned commits.")
+
+
 def _step(root, argv, expected, log):
     # Trusted, owner-reviewed tests only. A separate working tree and clean
     # environment protect ordinary builds from contamination, not hostile code.
@@ -276,12 +320,14 @@ def _step(root, argv, expected, log):
                                    stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             code = process.wait(timeout=_TIMEOUT)
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             process.wait()
+            if isinstance(exc, KeyboardInterrupt):
+                raise
             code = None
         stream.seek(0)
         digest = sha256()
@@ -335,6 +381,7 @@ def _execute(opts, case, row, plan):
             root = Path(scratch)/"source"
             root.mkdir()
             manifest = _checkout(opts.repo, row[revision], root)
+            _check_script(plan["reproduce"], root, manifest)
             for job in jobs:
                 _verify(opts, case, row)
                 command = "reproduce" if job in ("reproduction", "repeat") else job
@@ -348,22 +395,64 @@ def _execute(opts, case, row, plan):
     return evidence
 
 
+def _current_evidence(opts, row):
+    """Recheck the local release reference without storing a tag name in the case."""
+    evidence = json.loads(row["evidence"])
+    release = evidence.get("release", {})
+    if release.get("status") != "included":
+        return evidence
+    try:
+        tags = _git(opts.repo, "for-each-ref", "--format=%(refname:strip=2)", "refs/tags/")
+        for raw in tags.splitlines():
+            if sha256(raw).hexdigest() == release.get("tag_digest"):
+                tag = raw.decode("ascii")
+                if _TAG.fullmatch(tag):
+                    tip = _git(opts.repo, "rev-parse", "--verify", "refs/tags/"+tag+"^{commit}")
+                    if tip.strip().decode("ascii") == release.get("commit"):
+                        return evidence
+                break
+    except (Refused, UnicodeError):
+        pass
+    # The original receipt remains inspectable. Moving a tag cannot change
+    # the outcome of a local test or imply a deployment was rolled back.
+    del evidence["release"]
+    return evidence
+
+
+def _last_observation(opts, row, kind):
+    # A fresh local run starts out with unknown external facts, but must not
+    # allow a delayed report to supersede a newer one on the same commit.
+    with _transaction(opts.db) as db:
+        return db.execute("""SELECT coalesce(max(json_extract(evidence, ?)),0)
+            FROM org_engineering_receipts WHERE case_id=? AND repo_digest=? AND head=? AND phase='tested'""",
+            ("$."+kind+".at", opts.case, row["repo_digest"], row["head"])).fetchone()[0]
+
+
 def _record(opts, row, evidence):
     """An explicit owner's observation, never an external operation or automatic promotion."""
     if row["phase"] != "tested":
         raise Refused("Complete the local check before recording an external observation.")
     raw = _read(opts.fact)
-    fact = json.loads(raw)
+    fact = json.loads(raw, object_pairs_hook=_unique)
     kind, status = fact["kind"], fact["status"]
+    proof = _read(opts.proof, 16*1024*1024)
     if (kind not in _FACTS or status not in _FACTS[kind] or fact["head"] != row["head"]
             or not _DIGEST.fullmatch(fact["evidence_sha256"])
-            or fact["evidence_sha256"] != sha256(_read(opts.proof, 16*1024*1024)).hexdigest()
+            or fact["evidence_sha256"] != sha256(proof).hexdigest()
             or type(fact["at"]) is not int or not 0 < fact["at"] <= int(time.time())
-            or fact["at"] <= evidence.get(kind, {}).get("at", 0)):
+            or fact["at"] <= _last_observation(opts, row, kind)):
         raise Refused("Use a newer, dated observation with the exact head and proof digest.")
     fields = {"head","kind","status","at","evidence_sha256"}
     saved = {"status":status, "at":fact["at"], "evidence_sha256":fact["evidence_sha256"],
              "record_sha256":sha256(raw).hexdigest()}
+    if kind == "ci":
+        report = json.loads(proof, object_pairs_hook=_unique)
+        expected = {"passed":("completed","success"), "failed":("completed","failure")}
+        pair = report["status"], report["conclusion"]
+        if (report["head_sha"] != row["head"] or
+                (status == "pending" and pair not in (("queued",None), ("in_progress",None))) or
+                (status != "pending" and pair != expected[status])):
+            raise Refused("The CI report must match the exact local head and result.")
     if kind in ("merge", "release", "deployment"):
         fields.add("commit")
         commit = fact["commit"]
@@ -375,7 +464,7 @@ def _record(opts, row, evidence):
     if kind == "release" and status == "included":
         fields.add("tag")
         tag = fact["tag"]
-        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", tag)
+        if (not _TAG.fullmatch(tag)
                 or _git(opts.repo, "rev-parse", "--verify", "refs/tags/"+tag+"^{commit}").strip().decode()!=commit):
             raise Refused("The local release tag must resolve to the supplied commit.")
         saved["tag_digest"] = sha256(tag.encode()).hexdigest()
@@ -420,13 +509,15 @@ def run(opts):
     if opts.command == "refresh":
         if row["phase"] == "checking":
             raise Refused("A check is running or was interrupted. Review it before preparing again.")
-        return _save(opts, case, row, row, row["phase"], json.loads(row["evidence"]))
+        evidence = _current_evidence(opts, row)
+        _verify(opts, case, row)
+        return _save(opts, case, row, row, row["phase"], evidence)
     if row["case_revision"] != case["revision"]:
         raise Refused("The case changed. Review the assignment and refresh first.")
     if opts.command == "check":
         return _checks(opts, case, row)
     if opts.command == "record":
-        evidence = _record(opts, row, json.loads(row["evidence"]))
+        evidence = _record(opts, row, _current_evidence(opts, row))
         _verify(opts, case, row)
         return _save(opts, case, row, row, "tested", evidence)
     raise Refused("Choose an engineering command.")
@@ -466,6 +557,9 @@ def main(argv=None):
         result = run(args)
     except Refused as error:
         print(str(error), file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("Interrupted. Check the last receipt before preparing again.", file=sys.stderr)
         return 2
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError, sqlite3.Error, tarfile.TarError):
         print("Check the local workspace, case, receipt and evidence files.", file=sys.stderr)

@@ -110,7 +110,9 @@
       try {
         const result=await act(payload,trigger);
         if (pending!==attempt) return;
+        const status=payload.decision==="review" ? "reviewed" : payload.decision==="cancel" ? "cancelled" : "running";
         if (!result || result.error || result.ok===false || result.case_id!==payload.case_id ||
+            !count(result.experiment_id) || !result.experiment_id || result.status!==status ||
             (payload.experiment_id && result.experiment_id!==payload.experiment_id)) throw Error(result?.error);
         announce("Saved. Waiting for the latest report…");
         // The desk's next snapshot unlocks the next experiment. Never enable
@@ -189,7 +191,7 @@
           el("details","notes",el("summary",null,"Also record quickstarts"),field),
           el("p","note","Review saves the available counts for the experiment week. Open deliveries are counted at review."));
         actions.append(button("Save review",b=>{
-          if (!result.validity.valid && field.closest("details")!==root) field.closest("details").open=true;
+          if (!result.validity.valid && field.parentElement.tagName==="DETAILS") field.parentElement.open=true;
           if (result.reportValidity()) decide("review",b,result.value==="" ? undefined : Number(result.value));
         },true));
       } else {
@@ -208,7 +210,7 @@
       const w=board?.signals?.weekly;
       if (!w) return hide();
       root.hidden=false;
-      const list=board.cases?.cases || [], exp=w.experiment;
+      const list=board.cases?.cases || [], exp=w.experiment || null;
       const linked=list.find(c=>c.id===exp?.case_id);
       const key=JSON.stringify(exp);
       if (key!==experimentKey) {
@@ -218,15 +220,16 @@
         announce("");
         experiment(exp);
       }
-      if (caseTitle) caseTitle.textContent="Case #"+exp.case_id+(linked ? " · "+linked.title : "");
+      const title=exp && "Case #"+exp.case_id+(linked ? " · "+linked.title : "");
+      if (caseTitle && caseTitle.textContent!==title) caseTitle.textContent=title;
       if (caseField) choices(list);
       if (elapsed) elapsed.value=Math.max(0,w.to_at-exp.start);
+      badge.textContent=states[exp?.status] || (caseField?.disabled ? "View evidence" : "Plan an experiment");
       const stamp=JSON.stringify({...w,from_at:Math.floor(w.from_at/60),to_at:Math.floor(w.to_at/60)});
       if (stamp===last) return;
       last=stamp;
-      heading.textContent=[count(w.responses) ? show(w.responses)+" verified this week" : "",
+      heading.textContent=[count(w.responses) ? show(w.responses)+" verified in the last 7 days" : "",
         count(w.unanswered) ? show(w.unanswered)+" unanswered now" : ""].filter(Boolean).join(" · ");
-      badge.textContent=states[exp?.status] || "Plan an experiment";
       badge.classList.toggle("swk-due",exp?.status==="due");
       left.firstChild.replaceChildren(evidence(w));
       rows.replaceChildren(...accounts(w));

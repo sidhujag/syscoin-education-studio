@@ -14,6 +14,8 @@ NOW = 1_796_420_000
 CORE = "syscoin/syscoin"
 SERVER = "syscoin/zksync-os-server"
 UPSTREAM = "matter-labs/zksync-os-server"
+SYS_BRIDGE = "syscoin/syscoin-bridge"
+ZK_BRIDGE = "syscoin/zksys-bridge"
 
 
 def pull(repo=CORE, number=1, title="Update wallet display", when=NOW - 100, *, merged=False):
@@ -221,6 +223,81 @@ class ResearchFeedTests(unittest.TestCase):
         self.assertIn("Syscoin Bridge", feed.answer(self.swarm, "any news on the bridge?"))
         self.assertNotIn("Syscoin Bridge", feed.answer(self.swarm, "latest Syscoin Core news"))
         self.assertNotIn("Core spending", feed.answer(self.swarm, "what's the roadmap for Pali?"))
+
+    def test_named_bridge_news_keeps_the_repositories_and_matching_pr_numbers_separate(self):
+        self.projects(SYS_BRIDGE, ZK_BRIDGE, SERVER)
+        records = [([pull(repo, number=16, title=repo)], False) for repo in feed.PROJECTS]
+        records += [(release(repo), False) for repo in feed.PROJECTS]
+        with patch.object(community, "_request", side_effect=records) as requests:
+            for i in range(len(records)):
+                self.assertTrue(feed.poll(self.swarm))
+                self.assertEqual(requests.call_count, i + 1)
+            feed.init(self.path)
+            self.assertFalse(feed.poll(self.swarm, now=NOW + 3599))
+            for repo, other, label in ((SYS_BRIDGE, ZK_BRIDGE, "Syscoin Bridge"),
+                                       (ZK_BRIDGE, SYS_BRIDGE, "zkSYS Bridge")):
+                for name in (repo, repo.split("/")[1], label):
+                    for prompt, path in ((f"Latest news on {name}?", "pull/16"),
+                                         (f"Latest {name} releases?", "releases/tag/v3.2.1"),
+                                         (f"Update on {name} PR #16?", "pull/16")):
+                        with self.subTest(prompt=prompt):
+                            answer = feed.answer(self.swarm, prompt)
+                            self.assertIn(f"github.com/{repo}/{path}", answer)
+                            self.assertNotIn(other, answer)
+                            self.assertNotIn(SERVER, answer)
+                for prompt in (f"{repo}#16", f"https://github.com/{repo}/pull/16"):
+                    self.assertIn(f"github.com/{repo}/pull/16", feed.answer(self.swarm, prompt))
+            both = feed.answer(self.swarm, "Latest news on zkSYS Bridge and Syscoin Bridge?")
+            self.assertIn(ZK_BRIDGE, both)
+            self.assertIn(SYS_BRIDGE, both)
+            self.assertIn(SYS_BRIDGE, feed.answer(self.swarm, "Any news on the bridge?"))
+            self.assertNotIn(ZK_BRIDGE, feed.answer(self.swarm, "Latest zkSYS releases?"))
+            self.assertNotIn("/pull/", feed.answer(self.swarm, "Latest news about another/zksys-bridge?"))
+            self.assertEqual(requests.call_count, len(records))
+
+    def test_new_bridge_rows_respect_a_feed_wide_pause_during_upgrade(self):
+        self.projects(SYS_BRIDGE)
+        limited = community.FeedError("rate limited", retry_after=4800, platform_wide=True)
+        with patch.object(community, "_request", side_effect=[([pull(SYS_BRIDGE)], False), limited]) as requests:
+            self.assertTrue(feed.poll(self.swarm))
+            self.assertFalse(feed.poll(self.swarm))
+            with patch.dict(feed.PROJECTS, {ZK_BRIDGE: "zkSYS Bridge"}):
+                feed.init(self.path)
+                state = feed.state(self.path)
+                self.assertEqual(state["items"][0]["repo"], SYS_BRIDGE)
+                self.assertEqual(state["next_due"], NOW + 4800)
+                self.assertFalse(feed.poll(self.swarm, now=NOW + 4799))
+                self.assertEqual(requests.call_count, 2)
+
+    def test_named_bridge_roadmap_does_not_borrow_general_zksys_plans(self):
+        answer = feed.answer(self.swarm, "What's the roadmap for syscoin/zksys-bridge?")
+        self.assertIn("No matching roadmap entry", answer)
+        self.assertNotIn("Direct zkSYS settlement", answer)
+
+    def test_manager_routes_named_bridge_activity_to_cache_and_pause_status_to_operations(self):
+        from studio import manager, operations
+        from studio.__main__ import Studio
+        self.projects(SYS_BRIDGE, ZK_BRIDGE)
+        with patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER": "api", "HOME": str(self.path.parent)}, clear=True):
+            swarm = Studio(self.path.parent, 1).swarm
+            with patch.object(community, "_request", side_effect=[
+                    ([pull(repo, number=16, title=repo)], False) for repo in feed.PROJECTS]):
+                for _ in feed.PROJECTS:
+                    self.assertTrue(feed.poll(swarm))
+            with patch.object(community, "_request", side_effect=AssertionError("Unexpected network read")), \
+                    patch.object(swarm, "_request", side_effect=AssertionError("Unexpected model call")):
+                prompts = [("What's the latest on syscoin/zksys-bridge?", ZK_BRIDGE),
+                           ("What's happening in syscoin/syscoin-bridge?", SYS_BRIDGE),
+                           ("What's new in zkSYS Bridge?", ZK_BRIDGE),
+                           ("Latest zkSYS Bridge PR #16?", ZK_BRIDGE)]
+                for i, (prompt, repo) in enumerate(prompts):
+                    reply = manager.respond(swarm, prompt, f"bridge-cache-{i}")
+                    self.assertIn(f"github.com/{repo}/pull/16", reply["reply"]["text"])
+                    self.assertEqual(reply["commissions"], [])
+                for prompt in ("Is the zkSYS bridge paused?", "Latest zkSYS bridge pause flags?",
+                               "What's the latest bridge health?", "What's the status of the zkSYS bridge?",
+                               "Is the latest zkSYS bridge reading stale?"):
+                    self.assertIn("bridge_routes", operations._topics(prompt), prompt)
 
     def test_manager_routes_news_locally_and_leaves_health_to_operations(self):
         from studio import manager, operations

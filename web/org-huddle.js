@@ -4,9 +4,11 @@
   // Roster changes end consent. Only a new, deliberate Ask room or an
   // approved microphone turn can give an invited member the floor.
   function mount({el,text,button,portrait,heading,pane,act,request,read,choose,get,switchMode,stopPrivate}) {
-    let id=0, roster="", history="", selection="", operation=false, input=null;
+    let id=0, roster="", draftRoster="", history="", selection="", operation=false, input=null;
     let voice=false, canCall=false, round=null, turn=0;
     const huddle=()=>get().room?.huddle;
+    // The organization overview can be a poll ahead of the visible room.
+    const audience=()=>({huddle_id:id,version:huddle().version});
     const live=()=>Boolean(id && get().available && !get().failed && huddle()?.id===id);
     const name=key=>get().members.get(key)?.name || "Former member";
     const notice=el("p","notice");
@@ -30,7 +32,10 @@
     field.rows=2;
     field.maxLength=800;
     field.autocomplete="off";
-    field.oninput=controls;
+    field.oninput=()=>{
+      draftRoster=field.value.trim() ? draftRoster || roster : "";
+      controls();
+    };
     const announce=button("Post to room",()=>send(false));
     const ask=button("Ask room",event=>{ if (event.isTrusted) send(true); },"ask");
     ask.onkeydown=event=>{
@@ -54,9 +59,10 @@
     function enter(next) {
       stop();
       // An explicitly closed room has no way to reopen a discarded draft.
-      if (id && field.value && huddle()?.id===id) drafts.set(id,field.value);
+      if (id && field.value && huddle()?.id===id) drafts.set(id,{body:field.value,roster:draftRoster});
       id=next;
-      field.value=drafts.get(id)||"";
+      field.value=drafts.get(id)?.body || "";
+      draftRoster=drafts.get(id)?.roster || "";
       drafts.delete(id);
       roster=selection=history="";
       text(notice,"");
@@ -73,7 +79,7 @@
       controls();
       try {
         const payload=action==="cancel_ask" ? {action,item_id:get().pending.id} :
-          {action,...(id ? {huddle_id:id} : {}),...extra};
+          {action,...(id ? audience() : {}),...extra};
         const result=await act(payload);
         if (result?.error || result?.ok===false) throw Error(result.error);
         if (action==="open_huddle" && result.huddle_id && get().available) {
@@ -127,12 +133,12 @@
       }
     }
     async function discuss(body,signal,play) {
-      const roomId=id, list=huddle().members.slice(), members=roster;
+      const roomId=id, list=huddle().members.slice(), members=roster, scope=audience();
       const fresh=()=>live() && !signal.aborted && roomId===id && members===roster;
       if (!fresh() || get().pending || !list.length) throw Error("Room unavailable.");
-      const post=await act({action:"post_huddle",huddle_id:id,body},{signal});
+      const post=await act({action:"post_huddle",...scope,body},{signal});
       if (!fresh() || !post?.message_id || post.huddle_id!==id || post.replayed) throw Error("Check the room before retrying.");
-      if (!play && field.value.trim()===body) field.value="";
+      if (!play && field.value.trim()===body) field.value=draftRoster="";
       // Rotate who considers the question first. Each later reader sees the
       // actual replies so far, and can leave the floor to a better answer.
       const offset=turn++ % list.length;
@@ -142,7 +148,7 @@
         if (!fresh() || get().pending || !get().room.can_ask) throw Error("Round paused. Check the latest reply.");
         text(notice,"Waiting for "+name(seat.id)+" · "+(index+1)+" of "+order.length);
         let ticket;
-        const receipt=await act({action:"ask",huddle_id:id,member_id:seat.id,body,floor_id:post.message_id},
+        const receipt=await act({action:"ask",...scope,member_id:seat.id,body,floor_id:post.message_id},
           {signal,onRequestId:value=>{ticket=value;}});
         if (!fresh() || !ticket || !receipt?.item_id || receipt.replayed || receipt.recovered) throw Error("Check the latest question.");
         for (;;) {
@@ -171,6 +177,12 @@
     async function send(asQuestion) {
       const body=field.value.trim();
       if (!body || !live() || (asQuestion ? ask : announce).disabled) return;
+      if (draftRoster && draftRoster!==roster) {
+        const people=huddle().members.map(m=>name(m.id)+" ("+m.mode+")").join(", ") || "Only you";
+        if (!confirm("The room changed while you were writing.\n"+people+"\n\n"+
+          (asQuestion ? "Ask everyone listed for a reply?" : "Post this note to the current room?"))) return;
+        draftRoster=roster;
+      }
       const controller=round=new AbortController();
       const timeout=setTimeout(()=>controller.abort(),600000);
       text(notice,"");
@@ -178,8 +190,8 @@
       try {
         if (asQuestion) await discuss(body,controller.signal);
         else {
-          const result=await act({action:"post_huddle",huddle_id:id,body},{signal:controller.signal});
-          if (round===controller && result?.message_id && field.value.trim()===body) field.value="";
+          const result=await act({action:"post_huddle",...audience(),body},{signal:controller.signal});
+          if (round===controller && result?.message_id && field.value.trim()===body) field.value=draftRoster="";
         }
       } catch (e) {
         if (round===controller) text(notice,e.message||"Check the room before retrying.");

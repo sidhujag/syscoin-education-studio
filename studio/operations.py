@@ -705,6 +705,12 @@ def _topics(text):
             r"upstream|releases?|road ?map|planned|plans|news|prs?|pull requests?|development|merged|"
             r"review|commits?|versions?|design|whitepaper|repo|github|draft|updates?|capacity|throughput)\b", text)):
         return set()
+    # "Latest on zkSYS Bridge" asks for project news. Keep explicit monitor
+    # subjects and let the regular status check recognize health or pauses.
+    if (re.search(r"\b(?:syscoin|zksys)[ -]bridge\b", text)
+            and not re.search(r"\b(?:flags?|controls?|routes?|validators?|relayers?|watchdog|"
+                              r"blocks?|heights?|rpcs?|sequenc\w*)\b", text)):
+        text = re.sub(r"\b(?:latest|happening|going on|progress|up with)\b", "", text)
     # The deployment number by itself also appears in ordinary release questions.
     controls = re.search(rf"\b{re.escape(BRIDGE_DEPLOYMENT)} (?:(?:inbound|outbound|reverse) )?"
                          r"(?:controls|pause (?:controls|flags|settings))\b", text)

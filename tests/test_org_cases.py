@@ -219,6 +219,27 @@ class OwnerActions(TestCase):
         self.assertFalse(r.process())
         r.request.assert_not_called()
 
+    def test_intervening_standups_do_not_skip_work_pages_after_restart(self):
+        r = self.r
+        for i in range(8):
+            r.owner_action("case_create",url=ISSUE+str(i),**BRIEF)
+        def respond(name,model,context,schema,instructions,**kwargs):
+            if name=="organization_turn":
+                return r.provider(name,model,context,schema,instructions,**kwargs)
+            self.assertEqual(name,"organization_reply")
+            self.assertNotIn("daily_cases",context)
+            kwargs["before_send"]()
+            return {"answer":"I will check the queue."},turns.USAGE
+        r.request.side_effect = respond
+        r.update("UPDATE org_control SET enabled=1")
+        for expected in ([5,6],[7,8],[5,6],[7,8]):
+            r.ask("developers")
+            self.assertTrue(r.tick(after=3601))
+            self.assertEqual([c["id"] for c in r.sent[-1]["daily_cases"]],[1,2,3,4,*expected])
+            r.owner_action("ask",member_id="developers",body="Any blockers?")
+            self.assertTrue(r.tick(after=10))
+            r.restart()
+
     def test_lead_change_before_provider_prevents_stale_charge(self):
         r = self.r
         r.owner_action("case_create",url=ISSUE,**BRIEF)

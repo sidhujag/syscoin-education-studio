@@ -1,5 +1,6 @@
 """Isolated worker, participant and owner-question scheduling with scripted sends."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import sqlite3
 from threading import Barrier, Event
 from unittest import TestCase
@@ -104,6 +105,33 @@ class OrganizationParallel(TestCase):
         self.assertFalse(f.process())
         self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE kind='progress'"))
 
+    def test_question_for_a_busy_member_does_not_freeze_other_teams(self):
+        f = self.f
+        def during_first_turn():
+            f.during = None
+            actor = f.sent[0]["you"]["id"]
+            f.owner_action("ask",member_id=actor,body="What needs review?")
+            self.assertTrue(f.process())
+            self.assertNotEqual(f.sent[-1]["you"]["id"],actor)
+            self.assertIsNone(f.one("SELECT turn_id FROM org_questions")[0])
+        self.assertTrue(f.tick(during=during_first_turn))
+        self.assertTrue(f.process())
+        self.assertEqual(self.voice,["organization_reply"])
+        self.assertEqual(f.usage()["calls"],3)
+
+    def test_waiting_speaker_keeps_the_last_call(self):
+        f = self.f
+        f.update("UPDATE org_control SET budget=2")
+        def during_first_turn():
+            f.during = None
+            f.owner_action("ask",member_id=f.sent[0]["you"]["id"],body="Can you give an update?")
+            self.assertFalse(f.process())
+        self.assertTrue(f.tick(during=during_first_turn))
+        self.assertTrue(f.process())
+        self.assertEqual(len(f.sent),1)
+        self.assertEqual(self.voice,["organization_reply"])
+        self.assertEqual(f.usage()["calls"],2)
+
     def test_stopped_question_cannot_start_background_work(self):
         f = self.f
         f.stop()
@@ -140,6 +168,108 @@ class OrganizationParallel(TestCase):
         self.assertEqual(f.usage()["input_tokens"],scripted.USAGE[0])
         self.assertEqual(f.one("SELECT count(*) FROM org_turns WHERE status='interrupted'")[0],2)
         self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE kind='progress'"))
+
+    def test_standup_shutdown_while_acquiring_receipt_lock_discards_only_the_answer(self):
+        f = self.f
+        f.stop()
+        f.owner_action("ask",member_id="auxpow",body="Which label changed?")
+        shutdown = f.swarm.org_shutdown = Event()
+
+        @contextmanager
+        def on_lock(path,write=False):
+            with store.database(path,write=write) as db:
+                if write and self.voice:
+                    shutdown.set()
+                yield db
+
+        with patch.object(runtime,"database",on_lock):
+            self.assertTrue(f.tick())
+        self.assertEqual(tuple(f.one("SELECT status,answer FROM org_questions")),("cancelled",""))
+        self.assertEqual(tuple(f.one("SELECT status,input_tokens,output_tokens FROM org_turns")),
+                         ("interrupted",*scripted.USAGE))
+
+    def test_expired_before_send_is_checked_after_acquiring_writer_lock(self):
+        f = self.f
+        @contextmanager
+        def on_lock(path,write=False):
+            with store.database(path,write=write) as db:
+                if write and db.execute("SELECT 1 FROM org_turns WHERE status='preparing'").fetchone():
+                    f.now = scripted.NOW + runtime.LEASE
+                yield db
+        with patch.object(runtime,"database",on_lock):
+            self.assertTrue(f.tick())
+        self.assertFalse(f.sent)
+        self.assertEqual(f.usage()["calls"],0)
+
+    def _assignment(self):
+        f = self.f
+        f.update("UPDATE org_minds SET next_at=?,review_at=?",f.now+store.DAY,f.now+store.DAY)
+        f.ask("protocol")
+        project = dict(action="create",id=0,lead_id="auxpow",status="active",
+                       title="Doors open",body="Verify the time.")
+        self.assertTrue(f.tick(project=project))
+        update = dict(action="update",id=1,title="",body="Check 09:30.",status="",lead_id="")
+        self.assertTrue(f.tick(after=6,project=update,deliverable={**scripted.BRIEF,"body":"09:30"}))
+        f.now += 6
+        return update
+
+    def _stale_review(self,hook):
+        f = self.f
+        update = self._assignment()
+        owner = f.ask("protocol","Please review version 1.")
+        def revise():
+            f.ask("auxpow","The venue has confirmed a later time.")
+            self.assertTrue(f.tick(project={**update,"body":"Use 11:00."},
+                                   deliverable={**scripted.BRIEF,"body":"11:00","revision_of":1}))
+        self.assertTrue(f.tick(project={**update,"status":"done"},**{hook:revise}))
+        self.assertEqual(tuple(f.one("SELECT status,work_id FROM org_projects")),("active",2))
+        self.assertFalse(f.rows("SELECT 1 FROM org_milestones WHERE kind='accepted'"))
+        self.assertEqual(f.one("SELECT unread FROM org_events WHERE id=?",owner)[0],1)
+        self.assertEqual(tuple(f.one("SELECT status,charged FROM org_turns WHERE status='interrupted'")),
+                         ("interrupted",int(hook=="during")))
+        self.assertTrue(f.tick(after=6,project={**update,"body":"Reviewed 11:00.","status":"done"}))
+        self.assertEqual(f.sent[-1]["my_work"]["inspect"]["id"],2)
+        self.assertEqual(f.one("SELECT work_id FROM org_milestones WHERE kind='accepted'")[0],2)
+
+    def test_revision_before_send_preserves_unread_request_for_new_review(self):
+        self._stale_review("before")
+
+    def test_revision_after_send_cannot_receive_an_unseen_signoff(self):
+        self._stale_review("during")
+
+    def test_card_without_reviewable_attachment_cannot_receive_signoff(self):
+        f = self.f
+        update = self._assignment()
+        f.ask("protocol","Review this project.")
+        prepare = runtime.brain.prepare
+        def without_work(*args,**kwargs):
+            context,schema,instructions = prepare(*args,**kwargs)
+            context["my_work"].pop("inspect")
+            return context,schema,instructions
+        with patch.object(runtime.brain,"prepare",without_work):
+            self.assertTrue(f.tick(project={**update,"status":"done"}))
+        self.assertEqual(tuple(f.one("SELECT status,work_id FROM org_projects")),("active",1))
+        self.assertFalse(f.rows("SELECT 1 FROM org_milestones WHERE kind='accepted'"))
+
+    def _reassigned(self,hook):
+        f = self.f
+        update = self._assignment()
+        f.ask("auxpow","Please check the time.")
+        def reassign():
+            f.ask("protocol","Transfer this project.")
+            self.assertTrue(f.tick(project={**update,"lead_id":"protocol-research"}))
+        self.assertTrue(f.tick(project=update,messages=[scripted.mail("protocol")],
+                               deliverable={**scripted.BRIEF,"body":"11:00","revision_of":1},**{hook:reassign}))
+        self.assertEqual(tuple(f.one("SELECT lead_id,work_id FROM org_projects")),("protocol-research",1))
+        self.assertEqual(f.one("SELECT body FROM org_work")[0],"09:30")
+        self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE member_id='auxpow' AND kind='handoff'"))
+        self.assertEqual(f.one("SELECT charged FROM org_turns WHERE status='interrupted'")[0],int(hook=="during"))
+
+    def test_reassigned_lead_cannot_send_prepared_turn(self):
+        self._reassigned("before")
+
+    def test_reassigned_lead_cannot_save_superseded_work(self):
+        self._reassigned("during")
 
     def test_daily_and_hourly_last_slot_checked_inside_send(self):
         f = self.f
@@ -199,6 +329,49 @@ class OrganizationParallel(TestCase):
         self.assertEqual(f.usage()["calls"],1)
         self.assertEqual(tuple(f.one("SELECT failures,next_at FROM org_control")),(1,f.now+60))
         self.assertEqual(f.one("SELECT charged FROM org_turns WHERE status='interrupted'")[0],0)
+
+    def test_busy_cooldown_survives_owner_requests_and_blocks_an_unsent_sibling(self):
+        f = self.f
+        def busy():
+            raise StepError("Busy",unspent=True,wait=75)
+        def sibling():
+            self.assertTrue(f.tick(before=busy))
+            f.owner_action("message",member_id="protocol",body="Review the latest example.")
+            f.owner_action("brief",track="engineering",title="Example",body="Check the description.")
+        self.assertTrue(f.tick(before=sibling))
+        self.assertEqual(f.usage()["calls"],0)
+        self.assertEqual(tuple(f.one("SELECT next_at,failures FROM org_control")),(f.now+75,0))
+        self.assertFalse(f.tick(after=74))
+        self.assertTrue(f.tick(after=1))
+        self.assertEqual(f.usage()["calls"],1)
+
+    def test_hourly_exception_requires_an_owner_request_in_the_prepared_packet(self):
+        f = self.f
+        f.update("UPDATE org_control SET budget=48")
+        for _ in range(5):
+            self.assertTrue(f.tick(after=6))
+        def consume_last_then_request():
+            actor = f.one("SELECT member_id FROM org_turns WHERE status='preparing'")[0]
+            self.assertTrue(f.tick())
+            f.owner_action("message",member_id=actor,body="Is the time correct?")
+        self.assertTrue(f.tick(after=6,before=consume_last_then_request))
+        self.assertEqual(f.usage()["calls"],6)
+        self.assertTrue(f.tick(after=6))
+        self.assertEqual(f.sent[-1]["messages"][0]["body"],"Is the time correct?")
+        self.assertEqual(f.usage()["calls"],7)
+
+    def test_filtered_owner_mail_cannot_trigger_hourly_retries_or_hide_a_real_question(self):
+        f = self.f
+        f.update("UPDATE org_control SET budget=48")
+        for _ in range(6):
+            self.assertTrue(f.tick(after=6))
+        f.ask("spanish-glossary","Tell us about this marketing campaign.")
+        self.assertFalse(f.tick(after=6))
+        self.assertFalse(f.tick(after=6))
+        f.ask("protocol","Check the date again.")
+        self.assertTrue(f.tick(after=6))
+        self.assertEqual(f.sent[-1]["you"]["id"],"protocol")
+        self.assertEqual(f.one("SELECT count(*) FROM org_turns")[0],7)
 
     def test_late_failure_after_automatic_stop_and_restart_cannot_pause_new_plan(self):
         f = self.f

@@ -22,8 +22,8 @@ async function desk(t,width=960) {
       if (u.pathname==="/") return route.fulfill({contentType:"text/html; charset=utf-8",body:
         '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/organization.css">'+
         '<link rel="stylesheet" href="/org-studio.css"><link rel="stylesheet" href="/org-weekly.css">'+
-        '<script src="/org-weekly.js"></script><main class="shell" id="studio-overview"></main>'});
-      if (["/organization.css","/org-weekly.css","/org-studio.css","/org-weekly.js"].includes(u.pathname))
+        '<script src="/org-weekly.js"></script><script src="/org-studio.js"></script><main class="shell" id="studio-overview"></main>'});
+      if (["/organization.css","/org-weekly.css","/org-studio.css","/org-weekly.js","/org-studio.js"].includes(u.pathname))
         return route.fulfill({path:path.join(__dirname,"../web",u.pathname)});
     }
     errors.push(u.href);
@@ -49,7 +49,8 @@ async function desk(t,width=960) {
       f.sent.push(payload);
       if (f.hold) await new Promise(done=>{f.resume=done;});
       if (f.fail) throw Error("Check this case first.");
-      return {ok:true,case_id:payload.case_id,experiment_id:91,status:"running"};
+      const status=payload.decision==="review" ? "reviewed" : payload.decision==="cancel" ? "cancelled" : "running";
+      return {ok:true,case_id:payload.case_id,experiment_id:f.badReceipt?92:91,status};
     }});
     document.querySelector("main").append(f.view.root);
     f.paint=()=>f.view.update({signals:{weekly:f.report},cases:{cases:f.cases}});
@@ -161,4 +162,66 @@ test("A declined command retains the entered count, and hiding clears sensitive 
   assert.ok(await p.locator(".swk-weekly").isHidden());
   await p.evaluate(()=>f.view.destroy());
   assert.equal(await p.locator("main > *").count(),0);
+});
+
+test("A receipt for a different experiment cannot confirm an owner's review",async t=>{
+  const p=await desk(t);
+  await p.evaluate(()=>{f.badReceipt=true;f.report.experiment={...f.exp,status:"due"};f.paint();});
+  await p.getByLabel("Successful quickstarts (optional)").fill("4");
+  await button(p,"Save review").click();
+  await p.getByText(/Couldn’t confirm the change/).waitFor();
+  assert.equal(await p.locator("input").inputValue(),"4");
+  assert.equal((await log(p)).length,1);
+});
+
+test("Aster's desk mounts and clears the report and a seven-day plan without a live service",async t=>{
+  const p=await desk(t,390);
+  await p.evaluate(()=>{
+    f.view.destroy();
+    const state={config:{enabled:false},members:[{id:"coordinator",name:"Aster Venn"}]};
+    const board={cases:{cases:f.cases},signals:{weekly:f.report},items:[],counts:{},heads:{},at:f.report.to_at};
+    f.view=AsterDesk.mount(document.querySelector("main"),{
+      request:async path=>{
+        if (path!=="/organization/studio") throw Error("Unexpected request");
+        return structuredClone(board);
+      },
+      act:async payload=>{
+        f.sent.push(payload);
+        f.report.experiment={...f.exp,goal:payload.goal,target:payload.target};
+        f.view.update(state);
+        return {case_id:7,experiment_id:91,status:"running"};
+      }
+    });
+    f.view.update(state);
+  });
+  await p.locator(".swk-toggle").click();
+  await p.getByLabel("Open case").selectOption({index:1});
+  await p.getByLabel("Measure").selectOption("response_seconds");
+  await p.getByLabel("Target").fill("90");
+  await button(p,"Assign experiment").click();
+  await p.locator(".swk-badge").filter({hasText:"In progress"}).waitFor();
+  assert.deepEqual(await log(p),[{action:"assign_experiment",case_id:7,revision:4,goal:"response_seconds",target:90}]);
+  assert.equal(await p.locator(".swk-notice").innerText(),"");
+  await p.evaluate(()=>f.view.hide());
+  assert.ok(await p.locator(".swk-weekly").isHidden());
+  assert.doesNotMatch(await p.locator(".swk-weekly").textContent(),/Owner import|Postmill|Pali|Help newcomers|In progress/);
+  await p.evaluate(()=>f.view.destroy());
+  assert.equal(await p.locator("main > *").count(),0);
+});
+
+test("An older review stays separate from the live week and unknown counts remain unavailable",async t=>{
+  const p=await desk(t,320);
+  await p.evaluate(()=>{
+    f.cases=[];
+    Object.assign(f.report,{experiment:{...f.exp,status:"reviewed",goal:"returning_readers",accounts:[],
+      repeat_questions:8},flagged_media:null,unresolved_deliveries:2});
+    f.paint();
+  });
+  await p.getByText("Results saved at review").click();
+  const text=await p.locator(".swk-controls details").innerText();
+  assert.match(text,/Returning readers\s+Unavailable/);
+  assert.match(text,/Repeat questions\s+8/);
+  assert.match(await p.locator(".swk-evidence").innerText(),/Known unresolved deliveries/);
+  assert.ok(await button(p,"Assign experiment").isDisabled());
+  assert.deepEqual(await log(p),[]);
 });

@@ -95,6 +95,47 @@ class History(TestCase):
         self.bots = [bot(metadata={"studio_shared_chat":"no"})]
         self.assertNotIn(REFERENCE, str(history.recall(self.get, NOW)))
 
+    def test_tagged_chat_cannot_bypass_consent_through_the_transcript(self):
+        self.speech = [caption("Spoken words", via="caption"),
+                       caption("Direct", via="chat", to="participant"),
+                       caption("Missing audience", via="chat"),
+                       caption("Wrong endpoint", via="chat", to="everyone"),
+                       caption("Private", to="participant")]
+        self.chat = [message("Chat only", via="chat"), message("Wrong medium", via="caption")]
+        for consent in ("yes", "no"):
+            self.bots = [bot(key=SESSION, metadata={"studio_shared_chat": consent})]
+            item, = history.recall(self.get, NOW)["meetings"]
+            self.assertEqual([m["text"] for m in item["captions"]], ["Spoken words"])
+            self.assertEqual([m["text"] for m in item["shared_chat"]],
+                             ["Chat only"] if consent == "yes" else [])
+
+    def test_speaker_or_phrase_beats_five_newer_greetings_without_an_encoder(self):
+        older = START - 600
+        sentence = "The saffron reference is 807153."
+        responses = {"": [bot("bot_then", older), bot("bot_now")],
+                     "/bot_then/chat_messages": [],
+                     "/bot_then/transcript": [caption(sentence, older + 9)],
+                     "/bot_now/chat_messages": [message(text, START + 10 + i) for i, text in
+                                                 enumerate(("Good morning", "Hello", "Hey", "Welcome", "Hi"))],
+                     "/bot_now/transcript": []}
+        broken = Mock()
+        broken.query.side_effect = OSError("Local encoder unavailable")
+        for index in (None, broken):
+            for question in ("What did Casey say in our meeting?", "What was saffron in the call?",
+                             "What was 807153?"):
+                fresh = json.loads(json.dumps(responses))
+                matches = history.search(fresh.__getitem__, NOW, question, index)
+                self.assertEqual(matches[0], {"at": older + 9, "meeting_at": older, "sender": "Casey",
+                                             "text": sentence, "via": "captions"})
+                self.assertLessEqual(len(matches), 5)
+
+    def test_generic_call_question_can_still_recover_a_number_without_word_overlap(self):
+        self.chat = [message("867530")]
+        item, = history.search(self.get, NOW, "What did we post in our meeting?")
+        self.assertEqual(item["text"], "867530")
+        self.assertEqual(item["via"], "shared_chat")
+        self.assertFalse(history.search(self.get, NOW, "What should we cook?"))
+
     def test_connected_interval_uses_first_leave_and_complete_captions(self):
         self.bots = [bot(state="post_processing", events=[event("left_meeting", START + 140),
                      event("joined_meeting", START + .0005), event("leave_requested", START + 120)])]

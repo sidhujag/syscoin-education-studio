@@ -47,6 +47,7 @@
 .swk-controls { margin: 0; padding: 0; border: none; display: grid; gap: 12px; }
 .swk-controls label { display: grid; gap: 5px; color: var(--muted); }
 .swk-controls :is(input,select) { width: 100%; font-size: 16px; color: var(--ink); background: var(--ground); }
+.swk-controls input::placeholder { color: var(--muted); }
 .swk-controls :is(button,input,select) { min-height: 44px; }
 .swk-controls button { justify-self: start; }
 .swk-controls progress { width: 100%; height: 8px; accent-color: var(--mint); }

@@ -879,6 +879,19 @@ def _begin_request(swarm, key, token):
         return True
 
 
+def _before_send(swarm, key, token):
+    """Provider setup can outlast a reservation or a decision made in another tab."""
+    with swarm._connection(write=True) as db:
+        row = db.execute("""SELECT c.* FROM outreach_campaigns c JOIN outreach_pending_usage p
+                        ON p.campaign_id=c.id AND p.token=c.token
+                        WHERE c.id=? AND c.token=? AND c.provider=?""",
+                         (key, token, swarm.model_provider)).fetchone()
+        if not row or not _fresh(db, swarm.db_path, row) or row["deadline"] <= time.time():
+            # The provisional usage receipt is released once in process_one,
+            # including when the original token has already been cancelled.
+            raise StepError("The draft is no longer authorized.", unspent=True)
+
+
 def _settle_usage(db, key, token, usage, unspent):
     """A late receipt may change the meter exactly once, even across a manual retry."""
     changed = db.execute("DELETE FROM outreach_pending_usage WHERE campaign_id=? AND token=?", (key, token))
@@ -902,7 +915,8 @@ def process_one(swarm):
     if not _begin_request(swarm, row["id"], token):
         return True
     try:
-        raw, usage = swarm._request(*args, output_tokens=budget, timeout=120, effort="medium")
+        raw, usage = swarm._request(*args, output_tokens=budget, timeout=120, effort="medium",
+                                    before_send=lambda: _before_send(swarm, row["id"], token))
     except StepError as exc:
         usage = exc.usage or usage
         unspent = exc.unspent

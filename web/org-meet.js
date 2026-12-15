@@ -89,7 +89,7 @@
     }
     function render() {
       const active=state.active;
-      const ready=fresh && state.configured && state.ready;
+      const ready=fresh && state.configured && state.ready && state.remaining!==0;
       const busy=Boolean(pending);
       const count=state.approved_ids.length;
       text(status,!fresh ? "Meet status unavailable." :
@@ -105,13 +105,18 @@
       revoke.disabled=busy || windowInfo.hidden || active;
       if (!windowInfo.hidden) {
         const until=new Date(state.rejoin_until*1000).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
-        text(permission,"Aster can rejoin on request until "+until+"."+(active ? " Leave revokes permission." : ""));
+        const label=state.remaining===0 ? "Rejoin permission expires at "+until+". No Studio turns left." :
+          "Aster can rejoin on request until "+until+".";
+        text(permission,label+(active ? " Leave revokes permission." : ""));
       }
       text(suggestion,fresh && !active && state.suggested ?
-        (ready ? "Aster suggested Meet. Review the details and choose Join Meet when ready." :
+        (state.remaining===0 ? "Aster suggested Meet. Wait for the rolling allowance to reopen." :
+          ready ? "Aster suggested Meet. Review the details and choose Join Meet when ready." :
           "Aster suggested Meet. Choose Check setup to get started.") : "");
       setup.hidden=active;
-      text(detail,!fresh ? "Waiting for a fresh update." : state.detail ||
+      text(detail,!fresh ? "Waiting for a fresh update." :
+        !active && !ready && state.state==="idle" && state.checked_at && state.remaining!==0 ?
+          "Run Check setup again before requesting admission." : state.detail ||
         (active ? "Aster can stay for up to 30 minutes. Choose Leave to end her participation." : ""));
       text(readiness,pending?.action==="check" ? "Checking…" : !fresh ? "Waiting for an update." :
         state.remaining===0 ? "Wait for the rolling allowance to reopen." :
@@ -143,7 +148,7 @@
       const changed=state && (state.revision!==next.revision || state.enabled!==next.enabled ||
         state.epoch!==next.epoch || state.session!==next.session);
       const changedNotes=state && state.approved_ids.join()!==next.approved_ids.join();
-      if (changed || changedNotes || !next.ready || !next.configured) consent.checked=false;
+      if (changed || changedNotes || !next.ready || !next.configured || next.remaining===0) consent.checked=false;
       if (changedNotes) notes.checked=false;
       if (changed) text(notice,"");
       if (next.suggested && (!state?.suggested || next.suggestion_id!==state.suggestion_id) && !next.active) expand(true);

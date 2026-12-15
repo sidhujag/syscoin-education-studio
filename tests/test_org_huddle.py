@@ -27,6 +27,44 @@ class TeamStandup(TestCase):
     def shared(self):
         return self.base.room()["huddle"]
 
+    def test_stale_audience_blocks_sharing_and_billed_asks_without_losing_receipts(self):
+        self.invite()
+        first = self.shared()["version"]
+        self.invite()
+        self.assertEqual(first,self.shared()["version"])
+        data = dict(body="Original team only",version=first,request_id="room-before-invite")
+        post = self.act("post_huddle",**data)
+        self.invite("engineering")
+        self.f.restart()
+        self.assertEqual(self.act("post_huddle",**data),post)
+        with self.assertRaises(store.Conflict):
+            self.act("post_huddle",version=first,body="Stale draft")
+        with self.assertRaises(store.Conflict):
+            self.ask(version=first)
+        with self.assertRaises(store.Conflict):
+            self.ask(body=data["body"],floor_id=post["message_id"],version=first)
+        self.assertFalse(self.f.tick())
+        self.assertEqual(self.f.usage()["calls"],0)
+        self.assertEqual(len(self.shared()["messages"]),1)
+        fresh = self.shared()["version"]
+        self.act("post_huddle",version=fresh,body="For the new team")
+        self.ask("engineering",version=fresh)
+        self.assertTrue(self.f.tick())
+        self.assertEqual([m["body"] for m in self.f.sent[-1]["earlier"]],["For the new team"])
+
+    def test_mode_changes_and_removals_invalidate_unsent_posts(self):
+        self.invite()
+        initial = self.shared()["version"]
+        self.invite(mode="voice")
+        voice = self.shared()["version"]
+        with self.assertRaises(store.Conflict):
+            self.ask(version=initial)
+        self.act("remove_huddle",member_id=room.ACTOR)
+        with self.assertRaises(store.Conflict):
+            self.act("post_huddle",version=voice,body="The speaker has left")
+        self.assertEqual(self.shared()["messages"],[])
+        self.assertFalse(self.f.tick())
+
     def test_stopped_join_chat_and_mode_changes_are_free_and_persistent(self):
         self.assertEqual(self.base.act("open_huddle")["huddle_id"], self.key)
         self.invite()

@@ -21,6 +21,7 @@ _CODE = re.compile(r"(?:(?:https://)?meet\.google\.com/)?([a-z]{3}-[a-z]{4}-[a-z
 _TERMINAL = {"ended", "post_processing", "data_deleted", "fatal_error"}
 _FFMPEG = Path.home() / "Library/Application Support/Syscoin Education Studio/bin/ffmpeg"
 _LIMIT = "No Studio turns remain in the rolling 24-hour allowance."
+_LEAVE_UNKNOWN = "Leave could not be confirmed. Check the participant list."
 
 
 def _remaining(db, now):
@@ -56,7 +57,8 @@ class Session:
         self.cancel = threading.Event()
         self._lock = threading.Lock()
         self._participant = None
-        self._left = False
+        self._leave_attempted = False
+        self.leave_failed = False
         self.failed = False
 
     def current(self, db, now):
@@ -78,10 +80,16 @@ class Session:
 
     def leave(self):
         with self._lock:
-            if not self._left and self._participant:
+            if not self._leave_attempted and self._participant:
                 api, route = self._participant
-                api(route + "/leave", {})
-                self._left = True
+                # The service can commit before its response is lost. Owner
+                # cancellation and worker cleanup share this single attempt.
+                self._leave_attempted = True
+                try:
+                    api(route + "/leave", {})
+                except Exception:
+                    self.leave_failed = True
+                    raise
 
 
 class Controller:
@@ -164,12 +172,16 @@ class Controller:
                     self.rejoin = None
                     self.revision += 1
                 configured = self._configured()
+                ready = bool(configured and remaining != 0 and self.checked and 0 <= now-self.checked < 600
+                             and not self.checking and not self.closed)
+                detail = self.detail
+                if self.stage == "idle" and self.checked and not ready:
+                    detail = "Run Check setup again before requesting admission."
                 return dict(configured=configured, active=bool(self.active), state=self.stage,
-                            detail=_LIMIT if remaining==0 and not self.active else self.detail,
+                            detail=_LIMIT if remaining==0 and not self.active else detail,
                             remaining=remaining, session=self.active.session if self.active else "",
                             approved_ids=list(notes.ids), checked_at=self.checked, now=now,
-                            ready=bool(configured and remaining!=0 and self.checked and 0 <= now-self.checked < 600
-                                       and not self.checking and not self.closed),
+                            ready=ready,
                             revision=str(self.revision), epoch=ctl["epoch"], enabled=bool(ctl["enabled"]),
                             rejoin_until=self.rejoin.until if self.rejoin else 0,
                             suggested=self.suggested, suggestion_id=self.suggestion_id,
@@ -284,14 +296,23 @@ class Controller:
                 problem = "Meet could not admit Aster. Check the host’s admission settings."
         except org_runtime.Interrupted:
             with self.lock:
-                self.rejoin = None
+                if self.active is current:
+                    self.rejoin = None
         except SetupError as exc:
             problem = str(exc)
         except Exception:
             problem = "The connector was interrupted. Check the participant list before retrying."
         finally:
+            # Rejoining uses a new Session. Expire the old callback even if
+            # the owner has authorized a later return to this same call.
+            current.cancel.set()
             with self.lock:
                 if self.active is current:
+                    if current.leave_failed:
+                        # A failed cleanup can mask the participant's leave
+                        # request. Preserve both revocation and the warning.
+                        self.rejoin = None
+                        problem = _LEAVE_UNKNOWN
                     self.active = None
                     self._set("error" if problem else "ended",problem)
 
@@ -312,42 +333,12 @@ class Controller:
         except Exception:
             with self.lock:
                 if self.active is current:
-                    self._set("error","Leave could not be confirmed. Check the participant list.")
+                    self._set("error", _LEAVE_UNKNOWN)
 
     def _memories(self, question, now):
         """Rank private episodes in memory. No chat imports or text in the turn ledger."""
-        from . import org_meet_history, org_knowledge, org_semantic
-        history = org_meet_history.recall(self._api(), now)
-        moments = []
-        for meeting in history.get("meetings", ()):
-            for via in ("shared_chat", "captions"):
-                moments.extend(dict(row, via=via, meeting_at=meeting["at"]) for row in meeting[via])
-        if not moments:
-            return []
-        terms = set(org_knowledge._terms(question))
-        index = getattr(self.swarm, "org_index", None)
-        query = index.query(question) if index else None
-        # One local batch, with lexical and recency fallback on unsupported hardware.
-        vectors = ()
-        if query:
-            try:
-                vectors = index.encoder.encode([m["text"][:650] for m in moments], query=False)
-            except Exception:
-                pass
-        ranked = []
-        for i, item in enumerate(moments):
-            overlap = len(terms.intersection(org_knowledge._terms(item["text"])))
-            strength = 0
-            if query and vectors and i < len(vectors) and vectors[i] and query[0]==vectors[i][0]:
-                strength = max(0,org_semantic._similarity(query[1],vectors[i][1]))
-            score = min(3,overlap)*.35 + strength
-            # Short chat references (such as a number alone) can have no lexical
-            # overlap. Rank recent shared posts when the question mentions the call.
-            if item["via"]=="shared_chat" and terms.intersection({"meet","meeting","chat","call","posted","post"}):
-                score += .55
-            if score >= .32:
-                ranked.append((score,item["at"],i))
-        return [moments[i] for _,_,i in sorted(ranked, reverse=True)[:5]]
+        from . import org_meet_history
+        return org_meet_history.search(self._api(), now, question, getattr(self.swarm, "org_index", None))
 
     def tools(self, context, schema, instructions):
         """Scope action selection to the private owner question, not general work."""

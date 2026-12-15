@@ -44,7 +44,7 @@
     mounted.get(host)?.destroy();
     const drafts = new Map(), rows = new Map(), retries = new Map();
     let members = new Map(), room, current="", selectedId="", notice="";
-    let hidden=true, destroyed=false, sequence=0, failed=false, busy=false, receipt=null, running=false;
+    let hidden=true, destroyed=false, sequence=0, received=0, failed=false, busy=false, receipt=null, running=false;
     let submission=null;
     let recording=null, player=null, stage=null, presenting=null, selection=0, visible=5;
     let cancelling=0, cancellation=0, expected=null, primed=null, local=null;
@@ -287,7 +287,10 @@
               const latest=Math.max(0,...room.items.map(i=>i.id));
               let requestId;
               const result=await act({action:"ask",member_id:scope.id,body},{
-                signal,onRequestId:value=>{requestId=value;}
+                signal,onRequestId:value=>{
+                  requestId=value;
+                  if (live()) scope.voiceRequest=value;
+                }
               });
               if (!live() || !requestId || !valid(result?.item_id) || result.item_id<=latest ||
                   result.replayed || result.recovered || result.error || result.ok===false) throw Error();
@@ -326,6 +329,7 @@
           },
           end(){
             if (local!==scope) return;
+            scope.voiceRequest=null;
             scope.active=false;
             refreshControls();
           }
@@ -576,6 +580,9 @@
           row.item.status!=="pending") return;
       expected=null;
       cancelling=id;
+      // A completed answer can win the server race. The owner has already
+      // withdrawn local playback and microphone consent for this voice call.
+      if (local?.voiceRequest && local.voiceRequest===row.item.request_id) local.view.stop();
       notice="";
       refreshControls();
       try {
@@ -588,6 +595,7 @@
       } finally {
         cancelling=0;
         if (!destroyed) {
+          local?.view.update();
           refreshControls();
           if (!hidden && previous===sequence) read();
         }
@@ -890,7 +898,10 @@
       if (!room) text(load,"Loading standup…");
       try {
         const result=await request("/organization/room");
-        if (destroyed || hidden || serial!==sequence) return;
+        // A newer poll still in flight must not starve room or roster updates.
+        // Drop a response only after a newer read has finished or we left.
+        if (destroyed || hidden || serial<received) return;
+        received=serial;
         if (!Array.isArray(result?.items) || typeof result.enabled!=="boolean") throw Error();
         const seen=new Set();
         for (const item of result.items) {
@@ -917,7 +928,8 @@
         transcript();
         speakIfReady();
       } catch {
-        if (destroyed || hidden || serial!==sequence) return;
+        if (destroyed || hidden || serial<received) return;
+        received=serial;
         failed=true;
         connector?.update(null);
         showMeet();
@@ -967,7 +979,7 @@
     function hide() {
       if (hidden) return;
       hidden=true;
-      sequence++;
+      received=++sequence;
       connector?.hide();
       showMeet();
       quiet();

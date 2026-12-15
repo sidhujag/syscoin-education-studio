@@ -51,7 +51,7 @@ const btn=(p,name)=>p.getByRole("button",{name,exact:true});
 const field=(p,name)=>p.locator("[name="+name+"]");
 const values=p=>p.evaluate(()=>window.sent);
 const open=async p=>p.locator(".oc-card>summary").first().click();
-const op=async(p,name)=>p.locator("[data-operation="+name+"]").click();
+const op=async(p,name)=>p.locator(".oc-card[open] [data-operation="+name+"]").click();
 const noOverflow=async p=>assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll("dialog[open]")]
   .filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.tagName)),[]);
 
@@ -155,8 +155,8 @@ test("Recovering a lost receipt retries the same version and prevents overlappin
   await btn(p,"Save").click();
   assert.match(await p.locator("dialog [role=alert]").innerText(),/interrupted/);
   await p.evaluate(()=>{window.interrupt=false; window.hold=true;});
-  await btn(p,"Check receipt").click();
-  assert.equal(await btn(p,"Check receipt").isDisabled(),true);
+  await btn(p,"Retry same request").click();
+  assert.equal(await btn(p,"Retry same request").isDisabled(),true);
   const [a,b]=await values(p);
   assert.deepEqual(a,b);
   assert.equal(a.operation,"uncertain");
@@ -181,6 +181,7 @@ test("A narrow layout keeps long issue links and pasted text inside the card",as
 test("A saved engineering review distinguishes local checks from CI, release and deployment",async t=>{
   const engineering={id:22,head:"a".repeat(40),base:"f".repeat(40),at:due,case_revision:4,current:true,
     phase:"tested",patch_review:"approved",reproduction:"passed",build:"passed",repeat:"passed",focused:"passed",
+    observed_at:{ci:due-86400,review:due-7200},
     full:"failed",ci:"pending",draft_pr:"draft",review:"changes_requested",merge:"unknown",release:"unknown",deployment:"unknown"};
   const p=await pageFor(t,[row({engineering})],320);
   await open(p);
@@ -188,6 +189,9 @@ test("A saved engineering review distinguishes local checks from CI, release and
   const box=p.locator(".oc-engineering");
   assert.match(await box.textContent(),/Local checks.*Full suitefailed.*Owner observations.*CIpending.*Release inclusionunknown.*Deploymentunknown/);
   assert.ok((await box.textContent()).includes(engineering.head));
+  assert.match(await box.innerText(),/Receipt updated/);
+  assert.deepEqual(await box.locator("time").evaluateAll(times=>times.map(el=>el.dateTime)),
+    [due-86400,due-7200].map(t=>new Date(t*1000).toISOString()));
   await noOverflow(p);
   await p.evaluate(r=>show([r]),row({engineering:{...engineering,current:false}}));
   assert.match(await box.innerText(),/Review required/);
@@ -240,14 +244,15 @@ test("Owner can link a public question, wait for a release and reopen just the s
 test("An exact receipt in a refresh recovers an interrupted action without another request",async t=>{
   const p=await pageFor(t,[row(),row({id:30,title:"Other question"})]);
   await open(p);
-  await op(p,"evidence");
+  await p.locator('.oc-card[data-case-id="30"]>summary').click();
+  await p.locator('.oc-card[open][data-case-id="3"] [data-operation=evidence]').click();
   await p.evaluate(()=>window.interrupt=true);
   await field(p,"note").fill("Confirmed command");
   await field(p,"evidence").fill(proof);
   await btn(p,"Save").click();
   const updated=row({revision:5,evidence:proof,history:[{operation:"evidence",revision:5,at:due,request_id:"different"}]});
   await p.evaluate(r=>show([r]),updated);
-  assert.equal(await btn(p,"Check receipt").isVisible(),true);
+  assert.equal(await btn(p,"Retry same request").isVisible(),true);
   updated.history[0].request_id="command-42";
   await p.evaluate(r=>show([r]),updated);
   assert.equal(await p.locator("dialog").isVisible(),false);
@@ -273,4 +278,56 @@ test("An existing public discussion keeps its plan and a saved receipt opens the
   await btn(p,"View case").click();
   assert.equal(await p.locator(".oc-card").count(),1);
   assert.match(await p.locator(".oc-info").textContent(),/Mika Soren/);
+});
+
+test("Desk mounts the case board from its own response and closes private dialogs on departure",async t=>{
+  const p=await pageFor(t,[],390);
+  await p.addScriptTag({path:path.join(__dirname,"../web/org-studio.js")});
+  await p.evaluate(({item,leads})=>{
+    view.destroy();
+    const sample={at:1800000000,signals:{},items:[],counts:{},heads:{},cases:{cases:[item],leads}};
+    const host=document.querySelector("#studio-overview");
+    window.desk=AsterDesk.mount(host,{request:async()=>sample,act:async payload=>sent.push(payload)});
+    window.info={members:leads,config:{version:1,enabled:false}};
+    desk.update(info);
+  },{item:row(),leads});
+  await open(p);
+  await op(p,"draft");
+  await field(p,"draft").fill("Temporary private text");
+  await p.evaluate(()=>desk.hide());
+  assert.equal(await p.locator("dialog[open]").count(),0);
+  assert.equal(await field(p,"draft").count(),0);
+  await p.evaluate(()=>desk.update(info));
+  await p.evaluate(()=>desk.destroy());
+  assert.equal(await p.locator(".oc-board").count(),0);
+  assert.deepEqual(await values(p),[]);
+});
+
+test("An inactive lead blocks a pending handoff and synthetic clicks never submit",async t=>{
+  const p=await pageFor(t);
+  await open(p);
+  await op(p,"plan");
+  await field(p,"lead_id").selectOption("support");
+  await btn(p,"Save").evaluate(node=>node.click());
+  assert.deepEqual(await values(p),[]);
+  await p.evaluate(({cases,leads})=>view.update({cases,leads}),{cases:[row()],leads:leads.slice(0,1)});
+  assert.match(await p.locator("dialog [role=alert]").innerText(),/no longer active/);
+  assert.equal(await btn(p,"Save").isDisabled(),true);
+});
+
+test("Changing a public link revokes the check and new engineering evidence blocks a stale reply",async t=>{
+  const old=row({status:"drafted",draft,engineering:{id:1,phase:"tested",current:true,at:due}});
+  const p=await pageFor(t,[old]);
+  await open(p);
+  await op(p,"verify");
+  await field(p,"reply_url").fill(reply);
+  await field(p,"observed").fill(draft);
+  await field(p,"approved").check();
+  await field(p,"reply_url").fill(issue+"#issuecomment-920");
+  assert.equal(await field(p,"approved").isChecked(),false);
+  await field(p,"approved").check();
+  await p.evaluate(r=>show([r]),{...old,engineering:{...old.engineering,id:2,current:false}});
+  assert.equal(await btn(p,"Record verified reply").isDisabled(),true);
+  assert.match(await p.locator("dialog [role=alert]").innerText(),/Engineering evidence changed/);
+  assert.deepEqual(await values(p),[]);
 });

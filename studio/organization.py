@@ -322,7 +322,7 @@ def _modify(db, ctl, data, provider, now):
             raise Conflict("That member has left. Dismiss this item or send a new message to their manager.")
         event(db,now,"owner","decision","Reviewed · "+row["title"],response,peer=row["member_id"],
               notify=bool(response),reply_to=ident)
-        if response and not ctl["failures"]:
+        if response and not org_runtime.provider_hold(ctl,now):
             db.execute("UPDATE org_control SET next_at=0")
         return {"event_id":ident}
     if action=="withdraw":
@@ -363,7 +363,7 @@ def _modify(db, ctl, data, provider, now):
             raise ValueError("Give the coordinator feedback directly.")
         title = "Owner direction" if action=="message" else "Review "+target["name"]
         ident = event(db,now,"owner",action,title,body,peer=recipient,notify=True)
-        if not ctl["failures"]:
+        if not org_runtime.provider_hold(ctl,now):
             db.execute("UPDATE org_control SET next_at=0")
         return {"event_id":ident}
     if action=="add":

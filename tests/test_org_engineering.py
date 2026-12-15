@@ -1,5 +1,6 @@
 """All repositories, plans and cases are disposable synthetic fixtures."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout, redirect_stderr
 from hashlib import sha256
 from io import StringIO
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -93,10 +95,13 @@ class Workspace(TestCase):
     def check(self):
         return self.cli("check", self.cli("prepare"))
 
-    def record(self, receipt, kind, status, *, rc=0, **extra):
+    def record(self, receipt, kind, status, *, rc=0, report=None, **extra):
         fact = self.root/"fact.json"
         proof = self.root/"proof.json"
-        proof.write_text(json.dumps({"kind":kind,"observed":status,"commit":self.head}))
+        if report is None and kind=="ci":
+            report = dict(head_sha=self.head, status="queued" if status=="pending" else "completed",
+                          conclusion={"passed":"success","failed":"failure","pending":None}[status])
+        proof.write_text(json.dumps(report or {"kind":kind,"observed":status,"commit":self.head}))
         row = dict(kind=kind, status=status, head=self.head, at=NOW-60,
                    evidence_sha256=sha256(proof.read_bytes()).hexdigest())
         fact.write_text(json.dumps({**row, **extra}))
@@ -193,6 +198,12 @@ class Workspace(TestCase):
         self.record(tested,"ci","passed",at=NOW+10,rc=2)
         self.record(tested,"ci","passed",evidence_sha256="missing",rc=2)
         self.record(tested,"ci","passed",evidence_sha256="f"*64,rc=2)
+        self.record(tested,"ci","passed",rc=2,
+                    report=dict(head_sha=self.base,status="completed",conclusion="success"))
+        self.record(tested,"ci","passed",rc=2,
+                    report=dict(head_sha=self.head,status="completed",conclusion="failure"))
+        self.record(tested,"ci","passed",rc=2,
+                    report=dict(head_sha=self.head,status="queued",conclusion=None))
         draft = self.record(tested,"draft_pr","draft")
         ci = self.record(draft,"ci","passed")
         self.record(ci,"ci","failed",at=NOW-100,rc=2)
@@ -231,6 +242,54 @@ class Workspace(TestCase):
             self.conn.execute("UPDATE org_cases SET status='answered', revision=revision+1 WHERE id=1")
         self.cli("prepare",artifacts=self.root/"closed",rc=2)
 
+    def test_release_refresh_checks_tag_and_retains_other_independent_facts(self):
+        original = self.record(self.check(),"ci","pending",at=NOW-3600)
+        self.git("tag","version-1",self.head)
+        included = self.record(original,"release","included",tag="version-1",commit=self.head)
+        with patch("time.time",return_value=NOW+3600):
+            fresh = self.cli("refresh",included)
+        self.assertEqual(fresh["at"],NOW+3600)
+        self.assertEqual(fresh["observed_at"],{"ci":NOW-3600,"release":NOW-60})
+        self.git("tag","-f","version-1",self.base)
+        changed = self.cli("refresh",fresh)
+        self.assertTrue(changed["current"])
+        self.assertEqual((changed["release"],changed["full"],changed["ci"]),("unknown","passed","pending"))
+        self.assertEqual(changed["observed_at"],{"ci":NOW-3600})
+        self.assertEqual(self.cli("inspect",included)["recorded_evidence"]["release"]["status"],"included")
+        self.git("tag","-f","version-1",self.head)
+        self.record(changed,"release","included",tag="version-1",commit=self.head,rc=2)
+        restored = self.record(changed,"release","included",tag="version-1",commit=self.head,at=NOW-1)
+        self.git("tag","-d","version-1")
+        observed = self.record(restored,"review","approved")
+        self.assertEqual(observed["release"],"unknown")
+        self.assertEqual(observed["review"],"approved")
+
+    def test_delayed_ci_after_retesting_same_head_cannot_replace_a_newer_failure(self):
+        failed = self.record(self.check(),"ci","failed",at=NOW-10)
+        self.artifacts = self.root/"again"
+        latest = self.check()
+        self.assertEqual(latest["head"],failed["head"])
+        self.assertEqual(latest["ci"],"unknown")
+        for old in (NOW-500,NOW-10):
+            self.record(latest,"ci","passed",at=old,rc=2)
+        self.assertEqual(self.cli("status"),latest)
+        self.record(latest,"ci","pending",at=NOW-8,rc=2,
+                    report=dict(head_sha=self.head,status="completed",conclusion="failure"))
+        passed = self.record(latest,"ci","passed",at=NOW-1)
+        self.assertEqual((passed["ci"],passed["observed_at"]["ci"]),("passed",NOW-1))
+
+    def test_missing_base_script_is_not_a_reproduced_failure_even_for_exit_two(self):
+        (self.repo/"new.py").write_text('print("head only")\n')
+        self.git("add","new.py")
+        self.git("commit","-qm","New test")
+        self.head = self.git("rev-parse","HEAD")
+        self.plan.write_text(json.dumps(dict(self.commands,reproduce=["python3","-I","--","new.py"],
+                                             expected_failure=2)))
+        with patch.object(eng, "_step", side_effect=AssertionError("Missing script should not run")):
+            self.cli("check",self.cli("prepare"),rc=2)
+        invalid = self.cli("status")
+        self.assertEqual((invalid["phase"],invalid["reproduction"]),("interrupted","unknown"))
+
     def test_failed_build_and_non_reproduction_never_count_as_success(self):
         self.plan.write_text(json.dumps(dict(self.commands,expected_failure=2,build=["python3","missing.py"])))
         result = self.cli("check",self.cli("prepare"),rc=1)
@@ -250,6 +309,17 @@ class Workspace(TestCase):
         self.assertEqual(result["full"],"unknown")
         self.cli("refresh",result,rc=2)
         self.cli("check",prepared,rc=2)
+
+    def test_reject_transformed_export_before_any_head_command(self):
+        (self.repo/".gitattributes").write_text("version.txt export-subst\n")
+        (self.repo/"version.txt").write_text("$Format:%H$\n")
+        self.git("add",".gitattributes","version.txt")
+        self.git("commit","-qm","Export a substituted version")
+        self.head = self.git("rev-parse","HEAD")
+        self.cli("check",self.cli("prepare"),rc=2)
+        self.assertEqual(self.cli("status")["phase"],"interrupted")
+        self.assertTrue((self.artifacts/"reproduction.log").exists())
+        self.assertFalse((self.artifacts/"build.log").exists())
 
     def test_changed_input_during_build_never_produces_passed_receipt(self):
         self.plan.write_text(json.dumps(dict(self.commands,build=["python3","-c",
@@ -272,3 +342,55 @@ class Workspace(TestCase):
         self.assertEqual(calls.call_count,1)
         self.assertFalse(self.cli("status")["current"])
         self.assertEqual(self.cli("status")["full"],"unknown")
+
+    def test_two_approvals_spend_one_receipt_once(self):
+        selected = self.cli("prepare")
+        args = ["--db",str(self.db),"--case","1","check","--artifacts",str(self.artifacts),
+                "--repo",str(self.repo),"--receipt",str(selected["id"]),
+                "--plan-sha256",selected["plan_sha256"],"--patch-sha256",selected["patch_sha256"]]
+        def approve(_):
+            try:
+                return eng.run(eng._parser().parse_args(args))["phase"]
+            except eng.Refused:
+                return "conflict"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(approve,range(2)),["tested","conflict"])
+        phases = [r[0] for r in self.conn.execute("SELECT phase FROM org_engineering_receipts ORDER BY id")]
+        self.assertEqual(phases,["prepared","checking","tested"])
+
+    def test_current_case_snapshot_changes_with_engineering_receipt_only(self):
+        owner = self.cli("prepare")
+        context = {}
+        org_cases.attach(self.conn,{"id":"engineering"},NOW,context)
+        self.assertTrue(org_cases.current(self.conn,context))
+        self.cli("check",owner)
+        self.assertFalse(org_cases.current(self.conn,context))
+        fresh = {}
+        org_cases.attach(self.conn,{"id":"engineering"},NOW,fresh)
+        self.assertTrue(org_cases.current(self.conn,fresh))
+        self.assertEqual(fresh["daily_cases"][0]["engineering"]["focused"],"passed")
+        for text in ("example.py", "synthetic output", str(self.root), "owner.json", "TEST_PRIVATE"):
+            self.assertNotIn(text,json.dumps(fresh))
+
+    def test_timeout_has_distinct_outcome_and_empty_log_digest(self):
+        with patch.object(eng,"_TIMEOUT",0.05):
+            actual = eng._step(self.root,[sys.executable,"-c","import time; time.sleep(10)"],
+                               0,self.root/"test-timeout.log")
+        self.assertEqual(actual,dict(status="timeout",exit=None,log_sha256=sha256(b"").hexdigest()))
+
+    def test_empty_and_malformed_receipts_do_not_expose_private_material(self):
+        self.assertIsNone(self.cli("status"))
+        self.assertIsNone(eng.summary(self.conn,True))
+        self.cli("prepare")
+        with self.conn:
+            self.conn.execute("UPDATE org_engineering_receipts SET phase='tested',evidence='not json'")
+        self.assertIsNone(self.cli("status"))
+        with self.conn:
+            wrong = dict(focused={"status":"passed","commit":self.base,"log_sha256":"b"*64,"expected":0,"exit":0},
+                         ci={"status":"passed"})
+            self.conn.execute("UPDATE org_engineering_receipts SET evidence=?",(json.dumps(wrong),))
+        self.assertEqual(self.cli("status")["focused"],"unknown")
+        self.assertEqual(self.cli("status")["ci"],"unknown")
+        with self.conn:
+            self.conn.execute("UPDATE org_engineering_receipts SET evidence='{}',at='private metadata'")
+        self.assertIsNone(self.cli("status"))

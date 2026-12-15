@@ -78,7 +78,7 @@ async function fixture(t,config={}) {
     ];
     const items=f.items=[{id:10,member_id:"coordinator",status:"answered",at,question:"Private question",answer:"Private reply"}];
     let next=40;
-    f.open=()=>({id:++next,messages:[],members:[]});
+    f.open=()=>({id:++next,version:7,messages:[],members:[]});
     f.huddle=null;
     if(config.join) {
       f.huddle=f.open();
@@ -105,8 +105,10 @@ async function fixture(t,config={}) {
         result.huddle_id=f.huddle.id;
       } else {
         if(!h || h.id!==payload.huddle_id) throw Error("Wrong room");
+        if(h.version!==payload.version) throw Error("The room changed.");
         if(action==="close_huddle") f.huddle=null;
         else if(action==="invite_huddle" || action==="remove_huddle") {
+          h.version++;
           h.members=h.members.filter(m=>m.id!==member_id);
           if(action==="invite_huddle") h.members.push({id:member_id,mode});
         } else if(action==="post_huddle") {
@@ -255,6 +257,7 @@ test("A text question gives each member a turn on one floor and stays silent",as
   assert.deepEqual(log.slice(2).map(w=>w.member_id).sort(),["coordinator","engineering"]);
   assert.ok(log.every(w=>w.huddle_id===41));
   assert.ok(log.slice(1).every(w=>w.body==="How is the release?"));
+  assert.ok(log.slice(1).every(w=>w.version===8));
   assert.ok(log.slice(2).every(w=>w.floor_id===2));
   assert.deepEqual(await p.evaluate(()=>f.plays),[]);
   await draft(p).fill("Does anyone have a blocker?");
@@ -263,6 +266,32 @@ test("A text question gives each member a turn on one floor and stays silent",as
   const speakers=(await writes(p)).filter(w=>w.action==="ask").map(w=>w.member_id);
   assert.deepEqual(speakers.slice(2),speakers.slice(0,2).reverse());
 });
+
+for (const action of ["Post to room","Ask room"]) {
+  test(action+" confirms a changed roster before sharing a draft",async t=>{
+    const p=await fixture(t,{join:true});
+    await button(p,"Join team room").click();
+    await draft(p).fill("Draft for Aster");
+    await button(p,"Private").click();
+    await p.evaluate(async()=>{
+      f.huddle.members.push({id:"engineering",mode:"chat"});
+      f.huddle.version++;
+      await f.update();
+    });
+    await button(p,"Join team room").click();
+    p.removeAllListeners("dialog");
+    let question;
+    p.once("dialog",d=>{question=d.message();return d.dismiss();});
+    await button(p,action).click();
+    assert.match(question,/Mika Soren/);
+    assert.deepEqual(await writes(p),[]);
+    assert.equal(await draft(p).inputValue(),"Draft for Aster");
+    p.once("dialog",d=>d.accept());
+    await button(p,action).click();
+    await p.waitForFunction(n=>f.writes.length===n,action==="Ask room"?3:1);
+    assert.ok((await writes(p)).every(w=>w.version===8));
+  });
+}
 
 test("The mic controls replace the composer during a call and restore its unsent draft",async t=>{
   const p=await fixture(t,{join:true,width:390});
@@ -288,8 +317,8 @@ test("Voice turns are scoped to the correct member and room",async t=>{
   await p.waitForFunction(()=>f.plays.length===1);
   await button(p,"End call").click();
   assert.deepEqual(await writes(p),[
-    {action:"post_huddle",huddle_id:41,body:"From the microphone"},
-    {action:"ask",huddle_id:41,member_id:"coordinator",body:"From the microphone",floor_id:2}
+    {action:"post_huddle",huddle_id:41,version:7,body:"From the microphone"},
+    {action:"ask",huddle_id:41,version:7,member_id:"coordinator",body:"From the microphone",floor_id:2}
   ]);
   assert.deepEqual(await p.evaluate(()=>f.plays),["/api/private/organization/voice?item=11"]);
 });

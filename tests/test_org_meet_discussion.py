@@ -1,4 +1,5 @@
 """Simulated Meet polling and playback. No devices, credentials, network or model."""
+from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -115,6 +116,44 @@ class Discussion(TestCase):
         self.rows = [caption("Aster, please leave.")] + [caption("Aster, who is next?")] * 5
         with self.assertRaises(org_runtime.Interrupted):
             self.poll()
+        self.decide.assert_not_called()
+        self.output.assert_not_called()
+
+    def test_leave_with_link_is_local_even_if_model_and_render_delay_the_next_poll(self):
+        def delay(line):
+            self.rows.append(caption("Aster, please leave the meeting. See https://example.invalid/",
+                                     start=100500))
+            self.now += 18
+            return b"obsolete"
+        self.render.side_effect = delay
+        with self.assertRaises(org_runtime.Interrupted):
+            self.poll()
+        self.output.assert_not_called()
+        self.assertNotIn("example.invalid", str(self.decide.call_args))
+
+    def test_edit_instruction_does_not_disconnect(self):
+        self.rows = [caption("Aster, please leave the title alone.")]
+        self.poll()
+        self.decide.assert_called_once()
+
+    def test_same_admission_filter_with_and_without_chat(self):
+        self.rows = [caption("Aster, please leave.", start=89000),
+                     dict(caption("Aster, what next?"), via="chat")]
+        for shared in (False, True):
+            def read():
+                def api(route):
+                    if route.endswith("/chat_messages"):
+                        self.assertTrue(shared)
+                        return [dict(self.chat[0], timestamp_ms=89000)]
+                    return self.rows
+                return meet.discussion(api, "/bot_demo", 90000, shared_chat=shared)
+            self.poll(read)
+        self.decide.assert_not_called()
+        self.output.assert_not_called()
+
+    def test_malformed_tail_never_revives_a_stale_question(self):
+        self.rows.append(dict(caption("Hold on", start=99000), transcription=None))
+        self.poll(self.shared([]))
         self.decide.assert_not_called()
         self.output.assert_not_called()
 
@@ -297,6 +336,19 @@ class SupervisedTeam(TestCase):
         self.approved.leave.assert_not_called()
         self.render.assert_not_called()
 
+    def test_waiting_room_chat_cannot_disconnect_or_prompt_after_admission(self):
+        early = [{"to": "everyone", "text": "@Aster please leave.",
+                  "timestamp_ms": self.f.now * 1000 + 500}]
+        api = Mock(side_effect=[{"id":"bot_test"}, {"state":"waiting_room"},
+                               {"state":"joined_recording"}, [], early, {},
+                               {"state":"joined_recording"}, [], early, {"state":"ended"}])
+        def tick(_):
+            self.f.now += 1
+        meet.attend(self.room, api, "abc-defg-hij", self.render, shared_chat=True, sleep=tick)
+        self.render.assert_called_once_with(meet.GREETING)
+        self.approved.leave.assert_not_called()
+        self.f.request.assert_not_called()
+
     def test_group_leave_failure_propagates_without_duplicate_leave(self):
         api = Mock(side_effect=[{"id": "bot_demo"}, {"state": "waiting_room"}])
         self.approved.leave.side_effect = TimeoutError
@@ -315,6 +367,25 @@ class SupervisedTeam(TestCase):
             self.f.now = self.room.end
             return self.model(*args, **kwargs)
         self.f.request.side_effect = late
+        self.poll()
+        self.assertFalse(self.sent)
+        self.output.assert_not_called()
+        self.assertEqual(tuple(self.f.one("SELECT charged,status FROM org_turns")), (0, "interrupted"))
+
+    def test_daily_cutoff_is_sampled_after_obtaining_the_writer(self):
+        self.f.update("UPDATE org_control SET enabled=1")
+        self.room = meet.Conversation(self.f.path, self.epoch, self.f.now + 1, "", clock=lambda: self.f.now)
+        original = org_runtime.database
+        @contextmanager
+        def delayed_write(path, write=False):
+            with original(path, write=write) as db:
+                if write:
+                    self.f.now = self.room.end
+                yield db
+        def wait_for_lock(*args, **kwargs):
+            with patch.object(org_runtime, "database", delayed_write):
+                return self.model(*args, **kwargs)
+        self.f.request.side_effect = wait_for_lock
         self.poll()
         self.assertFalse(self.sent)
         self.output.assert_not_called()

@@ -19,6 +19,9 @@ BODY = "Compare two bees visiting a single lavender flower."
 class AcceptedEdition(TestCase):
     def setUp(self):
         # Coordination supplies disposable stores and forbids sockets, subprocesses and live providers.
+        from studio import codex_runner
+        from studio.swarm import Swarm
+        self.dispatch, self.transport = Swarm._request, codex_runner.request
         self.c = briefs.Coordination()
         self.addCleanup(self.c.doCleanups)
         self.c.setUp()
@@ -89,7 +92,8 @@ class AcceptedEdition(TestCase):
         self.assertTrue(preview["author"])
         self.assertFalse(preview["edition_id"])
         self.assertEqual(preview["work"], {"kind": "storyboard", "title": "Garden puzzle", "body": BODY,
-            "version": 1, "sources": attached, "story": {"frames": [
+            "version": 1, "sources": [*attached, {"title": page["title"] + " · checked revision",
+                                               "url": page["source_pin"]}], "story": {"frames": [
                 {k: frame[k] for k in ("scene", "caption")} for frame in STORY["frames"]]}})
         self.assertNotIn("Confidential", str(preview))
         self.assertEqual(outreach.state(self.s, self.run)["editions"], [])
@@ -392,3 +396,236 @@ class AcceptedEdition(TestCase):
         self.settle()
         self.assertEqual([name for name, _ in self.calls], ["outreach_draft", "outreach_check", "outreach_check"])
         self.assertEqual(outreach.state(self.s, self.run)["campaigns"][0]["status"], "review")
+
+    def test_owner_only_http_decision_and_public_draft_with_no_worker_wakeup(self):
+        from tests import test_org_standalone as routes
+        from urllib.parse import urlencode
+
+        # Exercise the real HTTP handlers with byte buffers and synthetic credentials.
+        fake = routes.StandaloneOrganization()
+        fake.port = 8765
+        fake.app = Mock(swarm=self.s, owner_token="test-owner", manager_token="test-manager",
+                        organization_only=False)
+        fake.app.owner_sessions.expiry.return_value = None
+        path = routes.ORG + "/edition"
+        target = path + "?" + urlencode(self.accept())
+        owner = {"bearer": fake.app.owner_token}
+        status, preview, _ = fake.request(target, **owner)
+        self.assertEqual(status, 200)
+        command = self.request(preview)
+        for bearer in ("", fake.app.manager_token):
+            self.assertEqual(fake.request(target, bearer=bearer)[0], 403)
+            self.assertEqual(fake.request(path, command, bearer=bearer)[0], 403)
+        fake.app.organization_only = True
+        self.assertEqual(fake.request(target, **owner)[0], 404)
+        self.assertEqual(fake.request(path, command, **owner)[0], 404)
+        fake.app.organization_only = False
+        self.assertEqual(fake.request(target + "&revision=1", **owner)[0], 400)
+        self.assertFalse(self.r.rows("SELECT * FROM outreach_editions"))
+        status, decision, _ = fake.request(path, command, **owner)
+        self.assertEqual(status, 200)
+        self.assertEqual(fake.request(path, command, **owner)[1], decision)
+        self.assertEqual(fake.request(path, self.request(preview), **owner)[0], 409)
+        fake.app.org_wake.set.assert_not_called()
+        order = {"run_id": self.run, "channels": ["x"], "edition_id": decision["edition_id"]}
+        status, result, _ = fake.request("/api/outreach", order)
+        self.assertEqual(status, 201)
+        self.assertEqual(fake.request("/api/outreach", order)[1], result)
+        self.assertFalse(self.calls)
+        self.settle()
+        state = fake.request("/api/outreach?run=" + self.run)[1]
+        self.assertEqual(state["campaigns"][0]["edition"], state["editions"][0])
+        self.assertEqual(state["editions"][0]["work"], preview["work"])
+        self.assertEqual(fake.request(path, self.request(decision, "withdraw"), **owner)[0], 200)
+        self.assertEqual(fake.request("/api/outreach", order)[0], 400)
+        self.assertEqual(fake.request(path, command, **owner)[0], 409)
+        self.assertNotIn(BODY, str(fake.request("/api/outreach?run=" + self.run)))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_only_corrected_version_reaches_multi_channel_writers_after_restart(self):
+        pending = self.accept(accept=False)
+        correction = "Private editor correction for the next draft."
+        self.c.decide("return", body=correction, **pending)
+        self.c.turn("coordinator", lead="marketing", status="active")
+        revised = "Compare one header against each network's target."
+        self.c.turn("marketing", deliverable=dict(kind="design", title="Two checks", body=revised, revision_of=1))
+        self.c.turn("coordinator", status="done")
+        self.c.call("stop")
+        self.c.decide("accept")
+        self.assertRaises(org_store.Conflict, org_editions.preview, self.s, pending)
+        item = self.approve({"project_id": 1, "revision": self.c.item()["revision"]})
+        self.assertEqual(item["work"]["version"], 2)
+        self.assertIsNone(item["work"]["story"])
+        self.r.restart()
+        self.configure()
+        key = self.submit(item, channels=["reddit", "instagram", "x"])
+        self.assertEqual(self.submit(item, channels=["instagram", "x", "reddit"]), key)
+        self.settle()
+        writers = [ctx for name, ctx in self.calls if name == "outreach_draft"]
+        self.assertEqual([ctx["edition"] for ctx in writers], [item["work"]] * 3)
+        self.assertEqual(len(self.calls), 6)
+        for hidden in (BODY, correction, STORY["frames"][0]["caption"]):
+            self.assertNotIn(hidden, str(self.calls))
+        state = outreach.state(self.s, self.run)
+        card, = state["campaigns"]
+        self.assertEqual(card["edition"]["work"]["body"], revised)
+        self.assertEqual(card["status"], "review")
+        for piece in card["pieces"]:
+            outreach.update(self.s, dict(id=key, action="approve", channel=piece["channel"], revision=1))
+        outreach.update(self.s, dict(id=key, action="edit", channel="x", revision=1,
+                                    **{**drafts.draft("x"), "body":"How do the two target checks differ?"}))
+        self.settle()
+        self.assertEqual(len(self.calls), 7)
+        self.assertEqual(self.calls[-1][0], "outreach_check")
+        self.assertNotIn("edition", self.calls[-1][1])
+        card = outreach.state(self.s, self.run)["campaigns"][0]
+        self.assertEqual({p["channel"]:p["status"] for p in card["pieces"]},
+                         {"x":"review", "reddit":"approved", "instagram":"approved"})
+        self.assertEqual(card["edition"]["work"]["version"], 2)
+        self.assertEqual(card["edition_id"], item["edition_id"])
+
+    def test_source_restamp_invalidates_only_owner_edition_even_if_ordinary_copy_is_identical(self):
+        query = self.accept()
+        item = self.approve(query, publish_after=self.r.now)
+        edition = self.submit(item)
+        standard = outreach.submit(self.s, {"run_id": self.run, "channels":["x"]})["id"]
+        self.r.update("UPDATE runs SET updated_at=updated_at+1 WHERE id=?", self.run)
+        self.assertRaises(org_store.Conflict, org_editions.preview, self.s, query)
+        self.assertRaises(ValueError, self.submit, item)
+        self.settle()
+        self.assertEqual(len(self.calls), 2)
+        self.assertNotIn(BODY, str(self.calls))
+        state = outreach.state(self.s, self.run)
+        self.assertFalse(state["editions"] or state["upcoming"])
+        self.assertEqual({row["id"]: row["status"] for row in state["campaigns"]},
+                         {standard:"review", edition:"blocked"})
+
+    def test_rewrite_uses_the_same_edition_without_giving_the_reviewer_its_rationale(self):
+        item = self.approve(self.accept())
+        self.submit(item)
+
+        def revise(*args, **kwargs):
+            response, usage = self.infer(*args, **kwargs)
+            if len(self.calls) == 2:
+                response = {"decision":"revise", "reason":"Use an open question in the first sentence.", "supported_ids":[]}
+            if len(self.calls) == 3:
+                response["body"] = "Which target does the parent header have to meet?"
+            return response, usage
+
+        self.s._request.side_effect = revise
+        self.settle()
+        self.assertEqual([name for name, _ in self.calls], ["outreach_draft","outreach_check"] * 2)
+        for name, ctx in self.calls:
+            if name == "outreach_draft":
+                self.assertEqual(ctx["edition"], item["work"])
+            else:
+                self.assertNotIn(BODY, str(ctx))
+                self.assertNotIn("edition", ctx)
+        self.assertEqual(outreach.state(self.s, self.run)["campaigns"][0]["status"], "review")
+
+    def test_library_attachment_in_preview_never_becomes_extra_evidence(self):
+        project = self.c.create("marketing", **self.source)
+        self.c.turn("coordinator", lead="marketing", status="active")
+        self.c.turn("marketing", read="library", reference="auxpow-validation")
+        self.r.now += 120
+        context = self.c.turn("marketing", deliverable=dict(kind="brief", title="One header", body=BODY))
+        self.assertTrue(context["last_read"]["sources"])
+        self.c.turn("coordinator", status="done")
+        self.c.call("stop")
+        self.c.decide("accept")
+        query = {"project_id": project, "revision": self.c.item()["revision"]}
+        edition = self.approve(query)
+        link = self.s.catalog["auxpow-validation"]["url"]
+        self.assertIn(link, [s["url"] for s in edition["work"]["sources"]])
+        self.submit(edition)
+        self.settle()
+        writer = self.calls[0][1]
+        self.assertIn(link, str(writer["edition"]))
+        self.assertNotIn(link, str(writer["material"]))
+        self.assertNotIn(link, str(self.calls[1][1]))
+        self.assertEqual([e["id"] for e in writer["material"]["evidence"]], ["E1"])
+        self.r.update("UPDATE org_work SET sources=?", json.dumps([{"url": link, "title": "Private note"}]))
+        self.assertRaises(ValueError, org_editions.preview, self.s, query)
+        self.assertFalse(outreach.state(self.s, self.run)["editions"])
+
+    def test_held_source_cannot_prevent_exact_revocation_or_restore_a_queued_set(self):
+        query = self.accept()
+        edition = self.approve(query, publish_after=self.r.now)
+        self.submit(edition)
+        hold = self.hold(self.run)
+        command = self.request(edition, "withdraw")
+        self.assertRaises(org_store.Conflict, org_editions.decide, self.s, {**command, "version":"f"*64})
+        revoked = org_editions.decide(self.s, command)
+        self.assertTrue(revoked["unavailable"])
+        self.assertFalse(revoked["edition_id"] or revoked["work"] or revoked["author"])
+        self.assertEqual(org_editions.decide(self.s, command), revoked)
+        attention.act(self.r.path, hold, "resolve")
+        self.settle()
+        state = outreach.state(self.s, self.run)
+        self.assertFalse(self.calls or state["upcoming"] or state["editions"])
+        self.assertNotIn(BODY, str([revoked, state]))
+        new = self.approve(query)
+        another_hold = self.hold(self.run)
+        self.assertRaises(org_store.Conflict, org_editions.decide, self.s, command)
+        self.assertRaises(org_store.Conflict, org_editions.decide, self.s, self.request(edition, "withdraw"))
+        attention.act(self.r.path, another_hold, "resolve")
+        self.assertEqual(new, org_editions.preview(self.s, query))
+
+    def test_withdraw_closes_outstanding_review_in_studio_counts(self):
+        from studio import organization
+        edition = self.approve(self.accept())
+        self.submit(edition)
+        self.settle()
+        def count():
+            signals = organization.read(self.s, "studio", now=self.r.now)["signals"]
+            return signals["outreach"]["review"]
+        self.assertEqual(count(), 1)
+        org_editions.decide(self.s, self.request(edition, "withdraw"))
+        self.assertEqual(count(), 0)
+        self.assertEqual(self.r.one("SELECT calls FROM outreach_campaigns")[0], 2)
+
+    def test_final_permission_check_after_local_provider_setup(self):
+        from contextlib import nullcontext
+        from studio import codex_runner
+
+        edition = self.approve(self.accept())
+        self.submit(edition)
+        self.s._request = self.dispatch.__get__(self.s, type(self.s))
+        moved = []
+        def setup(_):
+            org_editions.decide(self.s, self.request(edition, "withdraw"))
+            moved.append(True)
+            return True
+        with patch.object(codex_runner, "request", self.transport), \
+                patch.object(codex_runner, "_reservation", return_value=nullcontext()), \
+                patch.object(codex_runner, "_check_cooldown"), patch.object(codex_runner, "enabled", return_value=True), \
+                patch.object(codex_runner, "_summary", return_value=("test", {}, True, [], "", 0)), \
+                patch.object(codex_runner, "_guard_ready", side_effect=setup), \
+                patch.object(codex_runner, "_run", side_effect=AssertionError("Do not send")):
+            self.assertTrue(outreach.process_one(self.s))
+        self.assertEqual(moved, [True])
+        self.assertFalse(self.r.rows("SELECT * FROM outreach_pending_usage"))
+        receipt = self.r.one("SELECT calls,status,cancelled_token FROM outreach_campaigns")
+        self.assertEqual(tuple(receipt), (0, "cancelled", None))
+
+    def test_hold_during_api_setup_suppresses_checker_before_transport(self):
+        from contextlib import nullcontext
+        from studio import keypool
+
+        edition = self.approve(self.accept())
+        self.s.model_provider = "api"
+        self.submit(edition)
+        self.assertTrue(outreach.process_one(self.s))
+        self.s._request = self.dispatch.__get__(self.s, type(self.s))
+        def lease(_):
+            self.hold(self.run)
+            return nullcontext(Mock(key="synthetic"))
+        with patch.object(keypool, "lease", side_effect=lease) as fake, \
+                patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = AssertionError("Do not send")
+            self.assertTrue(outreach.process_one(self.s))
+            fake.assert_called_once()
+            opener.return_value.open.assert_not_called()
+        receipt = self.r.one("SELECT status,calls,input_tokens,output_tokens FROM outreach_campaigns")
+        self.assertEqual(tuple(receipt), ("failed", 1, 10, 7))
+        self.assertFalse(self.r.rows("SELECT * FROM outreach_pending_usage"))

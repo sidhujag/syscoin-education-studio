@@ -75,7 +75,7 @@ class Session:
         self._leave_attempted = False
         self.leave_failed = False
         self.failed = False
-        self.voice_hint = ""
+        self.voice_hint = self.voice_timing = ""
 
     def voice(self, event):
         hint = _VOICE_HINTS.get(event)
@@ -86,13 +86,14 @@ class Session:
     def voice_queued(self, reply, delivery):
         # Only local elapsed times. No claim about when the speaker stopped
         # or whether another participant heard the audio.
-        self._hint(f"Audio queued in {reply + delivery:.1f}s · Reply {reply:.1f}s · Voice and handoff {delivery:.1f}s")
+        timing = f"Audio queued in {reply + delivery:.1f}s · Reply {reply:.1f}s · Voice and handoff {delivery:.1f}s"
+        self._hint(_VOICE_HINTS["queued"], timing)
 
-    def _hint(self, hint):
+    def _hint(self, hint, timing=""):
         with self.owner.lock:
             if (hint and self.owner.active is self and self.owner.stage == "joined"
-                    and not self.cancel.is_set() and self.voice_hint != hint):
-                self.voice_hint = hint
+                    and not self.cancel.is_set() and (self.voice_hint, self.voice_timing) != (hint, timing)):
+                self.voice_hint, self.voice_timing = hint, timing
                 self.owner.revision += 1
 
     def current(self, db, now):
@@ -214,6 +215,7 @@ class Controller:
                 return dict(configured=configured, active=bool(self.active), state=self.stage,
                             follow_discussion=bool(self.active and self.active.grant.follow_discussion),
                             voice_hint=self.active.voice_hint if self.active and self.stage=="joined" else "",
+                            voice_timing=self.active.voice_timing if self.active and self.stage=="joined" else "",
                             detail=_LIMIT if remaining==0 and not self.active else detail,
                             remaining=remaining, session=self.active.session if self.active else "",
                             approved_ids=list(notes.ids), checked_at=self.checked, now=now,

@@ -153,6 +153,21 @@ test("Only a fresh joined session shows the voice status alongside Meet details"
   assert.deepEqual(await app.requests(),[]);
 });
 
+test("Queue timing replaces the receipt only in its current session",async t=>{
+  const voice_hint="The connector accepted Aster’s last spoken reply.";
+  const voice_timing="Audio queued in 4.0s · Reply 3.2s · Voice and handoff 0.8s";
+  const app=await fixture(t,{state:{...live,voice_hint,voice_timing},width:320});
+  await app.toggle.click();
+  const timing=app.page.getByText(voice_timing,{exact:true});
+  assert.ok(await timing.isVisible());
+  assert.equal(await app.page.getByText(voice_hint,{exact:true}).count(),0);
+  await app.fits();
+  await app.update({...live,session:"next",revision:"11",voice_hint});
+  assert.equal(await timing.count(),0);
+  assert.ok(await app.page.getByText(voice_hint,{exact:true}).isVisible());
+  assert.deepEqual(await app.requests(),[]);
+});
+
 test("A stopped organization can join by deliberate click with exactly the approved options",async t=>{
   const app=await fixture(t);
   const url="https://meet.google.com/"+code;

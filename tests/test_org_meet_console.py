@@ -106,10 +106,14 @@ class MeetConsole(TestCase):
         self.assertTrue(self.ctl.rejoin.follow_discussion)
         state = self.ctl.state()
         self.assertTrue(state["follow_discussion"])
-        self.assertIn("Audio queued in 4.0s",state["voice_hint"])
+        self.assertEqual(state["voice_hint"], console._VOICE_HINTS["queued"])
+        self.assertIn("Audio queued in 4.0s", state["voice_timing"])
+        self.ctl.active.voice("listening")
+        self.assertEqual(self.ctl.state()["voice_timing"], "")
         self.assertFalse(self.attend.call_args.kwargs["shared_chat"])
         ended = self.finish()
         self.assertFalse(ended["follow_discussion"])
+        self.assertEqual(ended["voice_timing"], "")
         self.assertEqual(ended["voice_hint"], "")
 
     def test_last_call_used_between_preflight_and_join(self):

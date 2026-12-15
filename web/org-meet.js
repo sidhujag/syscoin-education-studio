@@ -114,7 +114,7 @@
         (labels.get(state.state) || (ready ? "Ready" : "Setup required"))+mode);
       status.classList.toggle("om-live",fresh && active && state.state==="joined");
       text(voice,fresh && active && state.state==="joined" && pending?.action!=="leave" ?
-        state.voice_hint || "" : "");
+        state.voice_timing || state.voice_hint || "" : "");
       leave.hidden=!active;
       leave.disabled=busy || !state.session || (fresh && state.state==="leaving");
       windowInfo.hidden=!fresh || rejoinDeadline<=Date.now();

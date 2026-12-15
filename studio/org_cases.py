@@ -277,7 +277,7 @@ def act(db, now, data):
                    status,request_id,details) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                    (case["id"],case["revision"],op,note,evidence,now,case["lead_id"],case["status"],
                     data.get("request_id",""),store.compact(case)))
-        if op=="plan":
+        if op in ("plan","evidence"):
             from . import org_coding
             org_coding.reschedule(db,previous,case)
         store.event(db,now,"owner","case",f"Case #{case['id']} · {op}",peer=case["lead_id"])

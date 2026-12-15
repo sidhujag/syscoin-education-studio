@@ -439,7 +439,7 @@ class Meeting(TestCase):
         meet.attend(self.room,api,"abc-defg-hij",self.render,sleep=self.advance_poll)
         calls = [c.args for c in api.call_args_list]
         self.assertEqual(calls[0][1]["bot_name"],"Aster Venn")
-        self.assertEqual([c.args[0] for c in self.render.call_args_list], ["Hey team.", self.line])
+        self.assertEqual([c.args[0] for c in self.render.call_args_list], ["Hi, how’s it going?", self.line])
         self.assertEqual(calls[0][1]["recording_settings"],{"format":"none"})
         self.assertEqual(calls[4],("/bot_test/output_audio",{"type":"audio/mp3","data":"bXAz"}))
         self.assertEqual(calls[8], calls[4])

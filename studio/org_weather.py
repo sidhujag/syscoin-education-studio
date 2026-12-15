@@ -18,16 +18,19 @@ from typing import NamedTuple
 import unicodedata
 import zlib
 
+from . import org_public
+
 
 _EN = re.compile(
     r"(?:(?:can|could|would) you )?(?:please )?"
-    r"(?:(?:(?:what is|what's|whats|check|tell me|give me) )?(?:the )?(?:current )?"
-    r"temp(?:erature)?(?: right now)? (?:in|for)|how (?:hot|cold|warm) is it in) (.+?)"
-    r"(?: (?:right now|now|currently))?(?: in (celsius|fahrenheit))?(?:,? please)?")
+    r"(?:(?:(?:what is|what's|whats|check|tell me|give me|what) )?(?:the )?(?:current )?"
+    r"temp(?:erature)?(?: is it)?(?: outside)?(?: right now| currently| today)? (?:in|for)|"
+    r"how (?:hot|cold|warm) is it(?: right now)? in) (.+?)"
+    r"(?:,? (?:right now|now|currently|today))?(?: in (?:degrees )?(celsius|fahrenheit))?(?:,? please)?")
 _ES = re.compile(
     r"(?:puedes )?(?:por favor )?(?:que temperatura (?:hace|hay)|"
     r"(?:(?:cual es|dime|consulta) )?(?:la )?temperatura(?: actual)?) (?:en|para) (.+?)"
-    r"(?: (?:ahora mismo|ahora|actualmente))?(?: en (?:grados )?(celsius|fahrenheit))?(?:,? por favor)?")
+    r"(?:,? (?:ahora mismo|ahora|actualmente|hoy))?(?: en (?:grados )?(celsius|fahrenheit))?(?:,? por favor)?")
 _EXCLUDE = re.compile(
     r"\b(?:my|your|our|there|here|home|office|address|private|meeting|notes?|yesterday|tomorrow|"
     r"forecast|and|then|next|mi|tu|nuestra|aqui|alli|casa|manana|ayer|pronostico|tambien)\b")
@@ -42,11 +45,15 @@ def _request(query):
     if not isinstance(query, str) or len(query) > 180 or not query.isprintable():
         return None
     line = _normalize(query).lstrip("¿").rstrip("?! .")
+    # Keep explicit temperature searches on the same no-query NOAA path.
+    explicit = org_public._SEARCH.fullmatch(org_public._POLITE.sub("", line))
+    if explicit:
+        line = explicit[1] or explicit[2]
     for language, pattern in (("en-US", _EN), ("es-419", _ES)):
         match = pattern.fullmatch(line)
         if match:
             place, unit = match.groups()
-            place = re.sub(r"\b([a-z])\.([a-z])\b", r"\1\2", place)
+            place = re.sub(r"\b([a-z])(?:\. ?| )([a-z])\b\.?", r"\1\2", place)
             if (not re.fullmatch(r"[^\W\d_]+(?:(?:, ?|[ '-])[^\W\d_]+)*", place)
                     or len(place.split()) > 10 or _EXCLUDE.search(place)):
                 return None
@@ -80,14 +87,26 @@ class _Station(NamedTuple):
             return _COUNTRIES[qualifier] == self.country
         if qualifier in _REGIONS:
             return _REGIONS[qualifier] == self.state
-        return qualifier in (self.state, self.country)
+        if qualifier in (self.state, self.country):
+            return True
+        # A caption may omit the comma between a province and country.
+        for split in re.finditer(" ", qualifier):
+            region, country = qualifier[:split.start()], qualifier[split.end():]
+            if (_REGIONS.get(region, region) == self.state
+                    and _COUNTRIES.get(country, country) == self.country):
+                return True
+        return False
 
 
 def _stations(raw):
     cities = {}
     for row in json.loads(raw):
+        if not isinstance(row, dict):
+            continue
         code = row.get("icaoId") or ""
-        if "METAR" not in (row.get("siteType") or []) or not re.fullmatch("[A-Z][A-Z0-9]{3}", code):
+        if (not isinstance(row.get("siteType"), list) or "METAR" not in row["siteType"]
+                or not isinstance(code, str) or not re.fullmatch("[A-Z][A-Z0-9]{3}", code)
+                or any(row.get(k) is not None and not isinstance(row[k], str) for k in ("site", "state", "country"))):
             continue
         site = (row.get("site") or "").split("/")[0].strip().lower()
         name = _AIRPORT.sub("", site).strip()
@@ -104,11 +123,12 @@ def _stations(raw):
 
 def _matches(place, cities):
     city, *qualifiers = [part.strip() for part in place.split(",")]
-    if not qualifiers and city not in cities:
+    if city not in cities:
         # Captions often omit the comma before a province or country.
         for index in reversed([m.start() for m in re.finditer(" ", city)]):
             if city[:index] in cities:
-                city, qualifiers = city[:index], [city[index+1:]]
+                qualifiers.insert(0, city[index+1:])
+                city = city[:index]
                 break
     groups = {}
     for station in sorted(cities.get(city, [])):
@@ -121,7 +141,7 @@ def _observations(raw):
     readings = {}
     for row in csv.DictReader(io.StringIO(raw.decode("utf-8"))):
         try:
-            observation = datetime.fromisoformat(row["observation_time"])
+            observation = datetime.fromisoformat((row["observation_time"] or "").replace("Z", "+00:00"))
             temperature = float(row["temp_c"])
             code = row["station_id"]
             if observation.tzinfo is None or not -90 <= temperature <= 60:
@@ -138,6 +158,8 @@ _FILES = {"stations": ("stations.cache.json.gz", 86400, _stations),
           "observations": ("metars.cache.csv.gz", 60, _observations)}
 _CACHE = {}
 _LOCK = Lock()
+_UNAVAILABLE = (OSError, HTTPException, EOFError, ValueError, TypeError, KeyError, AttributeError,
+                OverflowError, csv.Error, zlib.error, RecursionError)
 
 
 def _remaining(deadline):
@@ -174,9 +196,17 @@ def _data(kind, deadline):
     try:
         until, records = _CACHE.get(kind, (0, None))
         if time.monotonic() >= until:
-            records = parse(_download(filename, deadline))
-            if not records:
-                raise ValueError("Empty weather data")
+            try:
+                fresh = parse(_download(filename, deadline))
+                if not fresh:
+                    raise ValueError("Empty weather data")
+            except _UNAVAILABLE:
+                # A missed minute of reports does not invalidate an actual reading.
+                # lookup still checks the observation timestamp, even on a cache hit.
+                if kind == "observations" and records:
+                    return records
+                raise
+            records = fresh
             _CACHE[kind] = time.monotonic() + ttl, records
         return records
     finally:
@@ -204,8 +234,7 @@ def lookup(query, *, timeout=3):
                        if spanish else "Which province, state or country do you mean?"))
         readings = _data("observations", deadline)
         _remaining(deadline)
-    except (OSError, HTTPException, EOFError, ValueError, TypeError, KeyError, AttributeError,
-            OverflowError, csv.Error, zlib.error, RecursionError):
+    except _UNAVAILABLE:
         return None
 
     for station in choices:
@@ -221,11 +250,12 @@ def lookup(query, *, timeout=3):
         number = f"{(degrees * 1.8 + 32 if fahrenheit else degrees):.1f}".removesuffix(".0")
         unit = "Fahrenheit" if fahrenheit else "Celsius"
         minutes = int(age // 60)
+        plural = "" if number in ("1", "-1") else "s"
         if spanish:
             when = {0: "hace menos de un minuto", 1: "hace un minuto"}.get(minutes, f"hace {minutes} minutos")
-            text = f"Según NOAA, la estación {code} en {location} registró {number} grados {unit} {when}."
+            text = f"Según NOAA, la estación {code} en {location} registró {number} grado{plural} {unit} {when}."
         else:
             when = {0: "less than a minute ago", 1: "a minute ago"}.get(minutes, f"{minutes} minutes ago")
-            text = f"NOAA reported {number} degrees {unit} at {location}, station {code}, {when}."
+            text = f"NOAA reported {number} degree{plural} {unit} at {location}, station {code}, {when}."
         return dict(text=text, language=language)
     return None

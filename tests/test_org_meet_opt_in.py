@@ -42,7 +42,7 @@ class MeetGuestOptIn(TestCase):
             self.end()
 
     def test_guest_choice_requires_boolean_consent_and_current_meeting_setup(self):
-        request = self.fixture.request(allow_guests=True)
+        request = self.fixture.request(allow_guests=True, participant_mode='separate')
         self.assertTrue(self.ctl.state()["supports_guests"])
         for value in ("true", 1, 0, None, [], {}):
             with self.subTest(value=value), self.assertRaises(ValueError):
@@ -58,8 +58,13 @@ class MeetGuestOptIn(TestCase):
         self.fixture.connector.assert_not_called()
         self.fixture.attend.assert_not_called()
 
+    def test_cached_shared_tile_permission_cannot_authorize_new_connections(self):
+        with self.assertRaisesRegex(ValueError, "separate Meet"):
+            self.ctl.action(self.fixture.request(allow_guests=True))
+        self.fixture.attend.assert_not_called()
+
     def test_duplicate_join_cannot_change_or_replay_a_guest_grant(self):
-        request = self.fixture.request(allow_guests=True)
+        request = self.fixture.request(allow_guests=True, participant_mode='separate')
         self.ctl.action(request)
         session = self.active()
         self.assertIs(session.grant.allow_guests, True)
@@ -75,7 +80,7 @@ class MeetGuestOptIn(TestCase):
         self.assertEqual(self.runtime.usage()["calls"], 0)
 
     def test_same_meeting_return_keeps_deadline_but_requires_new_guest_permission(self):
-        self.ctl.action(self.fixture.request(allow_guests=True, allow_rejoin=True, shared_chat=True,
+        self.ctl.action(self.fixture.request(allow_guests=True, participant_mode='separate', allow_rejoin=True, shared_chat=True,
                                         follow_discussion=True, use_memory=True, allow_search=True))
         first = self.active()
         first.meet_guests = {"member": "Example Speaker"}
@@ -92,7 +97,7 @@ class MeetGuestOptIn(TestCase):
         self.assertEqual(self.fixture.attend.call_count, 2)
 
     def test_leave_revokes_guest_and_return_permissions_before_next_admission(self):
-        self.ctl.action(self.fixture.request(allow_guests=True, allow_rejoin=True))
+        self.ctl.action(self.fixture.request(allow_guests=True, participant_mode='separate', allow_rejoin=True))
         first = self.active()
         first.meet_guests["member"] = "Example Speaker"
         leaving = self.ctl.action({"action": "leave", "session": first.session})

@@ -87,6 +87,11 @@ def _repair_hint(db, actor, key):
           AND NOT EXISTS (SELECT 1 FROM org_reasoning r WHERE r.turn_id=t.id AND r.reason='Live spoken reply')
           AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
         ORDER BY t.id DESC LIMIT 1""", (actor,key)).fetchone()
+    if row and row["status"] == "completed" and row["result"] == "Project change held":
+        return ("\nA previous project update was held. Answer any pending owner messages. "
+                "Check the current assignment and project ID. A lead submits work for review with "
+                "action update, a concrete body, and empty status, title and lead_id. "
+                "Only the project manager can change status. Do not repeat a rejected change.")
     if not row or row["status"] != "failed":
         return ""
     # A transport outage is not feedback about the member's writing.
@@ -246,7 +251,7 @@ def _joined(db, now, session):
 
 
 def _meet_guest(db, now, session, actor):
-    """A live, explicitly opted-in shared participant, never a CLI rehearsal."""
+    """A confirmed guest in the owner's current supervised Meet."""
     return (actor != "coordinator" and _admitted(db,now,session)
             and getattr(session.grant,"allow_guests",False) is True
             and db.execute("""SELECT 1 FROM org_members WHERE active AND id=? AND name=?
@@ -316,7 +321,8 @@ def _claim(db, _studio_models, now, *, swarm=None):
                             AND member_id='owner' AND kind='control' AND unread=1)""")
     # Hold Aster for the live participant even between captions. A legacy
     # participant without a controlled voice lane still owns the whole pool.
-    joined = _joined(db,now,getattr(getattr(swarm,"meet",None),"active",None))
+    session = getattr(getattr(swarm,"meet",None),"active",None)
+    joined = _joined(db,now,session)
     if not joined and db.execute("""SELECT 1 FROM org_voice_presence WHERE source='participant'
                      AND epoch=? AND state='joined' AND at>? AND at<=?""",
                   (ctl["epoch"], now-30, now)).fetchone():
@@ -337,6 +343,9 @@ def _claim(db, _studio_models, now, *, swarm=None):
     coding = [r[0] for r in db.execute("""SELECT engineer_id FROM org_coding
         WHERE status IN ('working','testing','submitting') AND deadline>?""",(now,))] if org_coding.installed(db) else []
     decision = org_decisions.pending(db,now)
+    if joined:
+        # Admitted guests have their own live turn reservations just like Aster.
+        coding.extend(getattr(session, "meet_guests", ()))
     chosen = db.execute("""WITH pending AS (
               SELECT peer_id, max(CASE WHEN member_id='owner' AND kind IN ('message','review','decision','control','project')
                      THEN 1 ELSE 0 END) AS direct, min(created_at) AS oldest
@@ -632,9 +641,6 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
                                observed=context.get("agenda",[]))
     outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
-    # An unread item arriving while the member was thinking is not acknowledged.
-    from . import org_delivery
-    org_delivery.acknowledge(db,actor,context,report,decision=result.get("project"),now=now)
     from . import org_inboxes
     org_inboxes.acknowledge(db,actor,now,context,result)
     # Prose is written before the new reading is fetched. Only a calculation
@@ -644,7 +650,18 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     action = result.get("project",{})
     scoped = action.get("action") == "update" and org_coordination.brief(db,action.get("id"))
     if scoped:
+        # A Marketing lead can finish a draft, never the brief. Keep every
+        # existing assignment, evidence, revision and coordinator review check.
+        if (actor == scoped["lead_id"] and scoped["phase"] == "marketing"
+                and scoped["status"] == "active" and action["status"] == "done"
+                and spec and spec["kind"] in ("brief","design","storyboard","proposal")):
+            action = dict(action,status="")
         db.execute("SAVEPOINT brief_submission")
+    # Acknowledge before saving new work so the original invitation keeps
+    # its historical attachment. A held submission rolls this back as well.
+    from . import org_delivery
+    retry = None
+    org_delivery.acknowledge(db,actor,context,report,decision=action,now=now)
     work_id = work.save(db,now,who,spec,links,result["read"] if computed else "")
     held = ""
     failed_calculation = False
@@ -657,7 +674,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 card = next((p for p in context.get("projects",()) if p["id"]==action["id"]),None)
                 if not card or card["work_id"] not in org_coordination.attachment_ids(context):
                     raise ValueError("Review the current project submission before marking it done.")
-            project_id = org_projects.apply(db,who,now,result["project"],work_id,context=context)
+            project_id = org_projects.apply(db,who,now,action,work_id,context=context)
         except ValueError as error:
             db.execute("ROLLBACK TO project")
             failed_calculation = isinstance(error,org_coordination.CalculationFailure)
@@ -668,6 +685,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if scoped:
         if held:
             db.execute("ROLLBACK TO brief_submission")
+            retry = org_delivery.acknowledge(db,actor,context,report,decision=action,now=now,held=not reader)
             work_id = None
             scratch = None
             if failed_calculation:
@@ -691,11 +709,22 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         db.execute("UPDATE org_decision_queue SET retry_at=? WHERE attempt_id=?",(max(now+300,next_at),key))
     if signal=="delegate" and not org_decisions.enabled(db):
         signal = "owner"
-    report_id = event(db,now,actor,signal,title,report,attention=signal in ("owner","delegate"),sources=links,work_id=work_id)
+    # Give this exact packet one early correction. A repeated hold goes to
+    # the owner once and keeps the original messages for a normal future turn.
+    repeats = 0
+    if retry:
+        repeats = db.execute("""SELECT count(*) FROM org_events WHERE member_id=? AND reply_to=?
+                              AND kind='blocked' AND title='Project change held'""",(actor,retry)).fetchone()[0]
+        if repeats == 1:
+            report += " Check the current assignment and send a correction or return the brief."
+    report_id = event(db,now,actor,signal,title,report,
+                      attention=signal in ("owner","delegate") or repeats == 1,
+                      sources=links,work_id=work_id,reply_to=retry)
     if signal=="delegate":
         org_decisions.queue(db,now,report_id)
-    org_chat.answer(db,actor,report_id,context["messages"])
-    org_chat.mark_received(db,actor,context)
+    if not retry:
+        org_chat.answer(db,actor,report_id,context["messages"])
+        org_chat.mark_received(db,actor,context)
     reflection = None
     if memory and not held:
         reflection = remember(db,now,actor,"personal",who,"note",title,memory,"Personal reflection")
@@ -779,13 +808,19 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                           AND (member_id!='owner' OR id<=?)""",
                        (actor,invited_through))
             next_at = 253402300799
+    # A retained packet cannot keep waking the same actor every five seconds.
+    # New mail can still interrupt the wait, including an owner correction.
+    ordinary = next_at
+    cutoff = invited_through if retry else 0
+    if retry:
+        next_at = max(now+3600,ordinary) if repeats else min(now+900,ordinary)
     # Group cursors cover only posts actually supplied. Preserve a manager's
     # owner wake across both a full page and a post arriving during inference.
-    if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1", (actor,)).fetchone()
+    if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1 AND id>?", (actor,cutoff)).fetchone()
             or (manager and db.execute("""SELECT 1 FROM org_chat_members c JOIN org_chat_log l
                     ON l.thread='group:'||c.group_id AND l.event_id>c.seen
                     JOIN org_events e ON e.id=l.event_id
-                    WHERE c.member_id=? AND e.member_id='owner' LIMIT 1""", (actor,)).fetchone())
+                    WHERE c.member_id=? AND e.member_id='owner' AND e.id>? LIMIT 1""", (actor,cutoff)).fetchone())
             or (not reader and org_inboxes.pending_invite(db,actor,now))):
         next_at = now
     review_at = now+REVIEW if manager and who["review_at"]<=now else who["review_at"]
@@ -793,6 +828,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         WHERE id=?""",(now,focus,outlook or who["outlook"],next_at,review_at,
                       compact(observation) if observation else who["tool"],actor))
     _complete_turn(db,ctl,key,now,usage,title)
+    if retry and now < next_at < ordinary:
+        return next_at, ordinary
 
 
 def _complete_turn(db,ctl,key,now,usage,title):
@@ -932,7 +969,12 @@ def process_one(swarm, *, clock=time.time):
             if _shutdown(swarm):
                 raise Interrupted()
             with inputs.recording(db,ended,actor=who["id"]):
-                _finish(db,key,ended,context,result,usage,observation,spec,trace,invited_through,revisions=revisions)
+                recovery = _finish(db,key,ended,context,result,usage,observation,spec,trace,
+                                   invited_through,revisions=revisions)
+            if recovery:
+                # Recording consumed the prior wake. An archive or reassignment
+                # can now cancel this correction without advancing ordinary work.
+                db.execute("INSERT OR REPLACE INTO org_brief_wakes VALUES(?,?,?)",(actor,*recovery))
     except Interrupted:
         with database(path,write=True) as db:
             _receipt(db,key,int(clock()),usage,"interrupted")

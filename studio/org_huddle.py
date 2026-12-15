@@ -115,10 +115,12 @@ def change(db, now, data, member=None):
 
     key = require(db,data.get("huddle_id"))
     if action == "post_huddle":
+        from . import org_episodes
         body = store.clean(data.get("body"), 800, "standup message")
         waiting = org_room.pending(db)
         pending = binding(db,waiting["id"]) if waiting else None
-        if pending and pending["huddle_id"]==key and pending["floor_id"] is not None:
+        if (pending and pending["huddle_id"]==key and
+                (pending["floor_id"] is not None or org_episodes.revises(waiting["question"],body))):
             org_room.cancel(db,now,waiting["id"],issue="The room moved to the next message.")
         msg = db.execute("""INSERT INTO org_huddle_messages(huddle_id,member_id,at,body)
                             VALUES(?,'owner',?,?)""",(key,now,body)).lastrowid

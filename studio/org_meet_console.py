@@ -1,4 +1,4 @@
-"""Process-local owner controls for a single foreground Meet participant.
+"""Process-local owner controls for one supervised Meet and its participants.
 
 The service only sees a short-lived authorization. The connector stores its own
 meeting history. Aster can recall relevant moments in a private question without
@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -53,6 +54,13 @@ class Permission:
 
 
 _VOICE_HINTS = {
+    "allowance": _LIMIT,
+    "interrupted": "The turn was interrupted before a reply could be sent.",
+    "guest_unavailable": "The guest’s audio handoff couldn’t be confirmed. Check their admission.",
+    "guest_waiting": "That guest hasn’t been confirmed in Meet yet.",
+    "guest_queued": "The connector accepted the reply on the guest’s own audio channel.",
+    "reconsidering": "The speaker continued. Aster is checking the follow-up before replying.",
+    "looking_up": "Aster is checking a public source.",
     "lookup_failed": "No public answer could be verified. Aster did not speak an unverified result.",
     "thinking": "Aster is considering a reply.",
     "busy": "Aster is finishing another turn. She’ll retry while the question is current.",
@@ -74,6 +82,8 @@ class Session:
         self.session = uuid.uuid4().hex
         self.bodies = grant.notes.bodies
         self.meet_guests = {}
+        self.party = None
+        self.participants, self.other_count = [], None
         self.memory_inputs = ()
         self.episode_rows = {}
         self.takeaway = ""
@@ -84,18 +94,60 @@ class Session:
         self.leave_failed = False
         self.failed = False
         self.voice_hint = self.voice_timing = ""
+        self._turn = None
+        self.last_outcome = None
+        self.feedback = self.last_action = ""
+
+    def begin_reply(self, direct):
+        self.finish_reply()
+        self._turn = (time.monotonic(), direct, "")
+        self.feedback = self.last_action = ""
+
+    def finish_reply(self):
+        # One observation per resolved input, never per poll or model invocation.
+        turn, self._turn = self._turn, None
+        if not turn:
+            return
+        started, direct, event = turn
+        if event in ("busy", "guest_waiting"):
+            return
+        if event == "listening" and direct:
+            event = "direct_listen"
+        if event in ("pause", "thinking", "looking_up", ""):
+            event = "interrupted"
+        if event == "reconsidering":
+            event = "superseded"
+        elapsed = round(max(0, time.monotonic()-started), 1)
+        self.last_outcome = {"outcome":event, "processing_seconds":elapsed}
+        try:
+            from . import org_improve
+            with org_store.database(self.owner.path,write=True) as db:
+                org_improve.voice_outcome(db, int(self.owner.clock()), event, elapsed, feedback=self.feedback)
+        except sqlite3.Error:
+            # A measurement failure cannot replay audio or stop a call.
+            self.last_outcome["recorded"] = False
 
     def voice(self, event):
+        if self._turn:
+            self._turn = (*self._turn[:2],event)
         hint = _VOICE_HINTS.get(event)
         if event == "listening" and self.grant.follow_discussion:
             hint = "Aster is following the discussion and chose to listen."
         self._hint(hint)
 
-    def voice_queued(self, reply, delivery):
+    def presence(self, people, count):
+        with self.owner.lock:
+            if self.owner.active is self and (people, count) != (self.participants, self.other_count):
+                self.participants, self.other_count = people, count
+                self.owner.revision += 1
+
+    def voice_queued(self, reply, delivery, *, guest=False):
         # Only local elapsed times. No claim about when the speaker stopped
         # or whether another participant heard the audio.
         timing = f"Audio queued in {reply + delivery:.1f}s · Reply {reply:.1f}s · Voice and handoff {delivery:.1f}s"
-        self._hint(_VOICE_HINTS["queued"], timing)
+        if self._turn and self._turn[2] != "lookup_failed":
+            self._turn = (*self._turn[:2], "clarified" if self.last_action == "ask" else "queued")
+        self._hint(_VOICE_HINTS["guest_queued" if guest else "queued"], timing)
 
     def _hint(self, hint, timing=""):
         with self.owner.lock:
@@ -129,6 +181,8 @@ class Session:
             raise org_runtime.Interrupted()
 
     def leave(self):
+        if self.party is not None:
+            self.party.close()
         with self._lock:
             if not self._leave_attempted and self._participant:
                 api, route = self._participant
@@ -150,6 +204,7 @@ class Controller:
         self.clock = clock
         self.lock = threading.RLock()
         self.active = self.rejoin = None
+        self.unconfirmed = []
         self.last_session = None
         self.checked = 0
         self.suggestion_id = 0
@@ -228,6 +283,8 @@ class Controller:
                 if self.stage == "idle" and self.checked and not ready:
                     detail = "Run Check setup again before requesting admission."
                 return dict(configured=configured, active=bool(self.active), state=self.stage,
+                            participants=self.active.participants if self.active else self.unconfirmed,
+                            other_count=self.active.other_count if self.active and self.stage=="joined" else None,
                             supports_guests=True, allow_guests=bool(self.active and self.active.grant.allow_guests
                                 and self.active.admitted(db, now)),
                             supports_public_lookup=True, allow_search=bool(self.active and self.active.grant.allow_search),
@@ -299,6 +356,8 @@ class Controller:
         options = ("shared_chat","include_notes","allow_rejoin","follow_discussion","use_memory","allow_search","allow_guests")
         if any(type(data.get(k, False)) is not bool for k in options):
             raise ValueError("Review the Meet options.")
+        if data.get("allow_guests") and data.get("participant_mode") != "separate":
+            raise ValueError("Refresh Standup and confirm separate Meet participants before inviting guests.")
         with org_store.database(self.path) as db, self.lock:
             if request in self.requests:
                 if self.requests[request] != digest:
@@ -376,6 +435,8 @@ class Controller:
                         self.rejoin = None
                         problem = _LEAVE_UNKNOWN
                     self.active = None
+                    seats = current.party.status() if current.party else current.participants
+                    self.unconfirmed = [p for p in seats if p["state"]=="uncertain"]
                     self._set("error" if problem else "ended",problem)
 
     def stop(self, session):

@@ -284,7 +284,7 @@ test("Web search needs explicit permission and fresh consent, including on a pho
   await app.toggle.click();
   assert.equal(await app.search.isChecked(),false);
   const hint=app.page.locator("#"+await app.search.getAttribute("aria-describedby"));
-  assert.match(await hint.innerText(),/only the public question.*Private history stays out/);
+  assert.match(await hint.innerText(),/only the public question and any clarifying words volunteered to complete it.*Private history stays out/);
   await app.input.fill(code);
   const consent=app.page.locator(".om-consent");
   for (const checked of [true,false,true]) {
@@ -293,6 +293,8 @@ test("Web search needs explicit permission and fresh consent, including on a pho
     assert.equal(await app.consent.isChecked(),false);
     assert.ok(await app.join.isDisabled());
     assert.equal((await consent.innerText()).includes("public web searches"),checked);
+    assert.equal((await consent.innerText()).includes("only the public question and words volunteered to clarify it"),checked);
+    assert.match(await consent.innerText(),/local storage of captions and aggregate counts of voice outcomes, handoff times and feedback cues/);
   }
   await app.fits();
   assert.deepEqual(await app.requests(),[]);
@@ -359,14 +361,16 @@ test("Guest speakers require an explicit session choice and fresh consent on a p
   await app.input.fill(code);
   assert.equal(await app.guests.isChecked(),false);
   const hint=app.page.locator("#"+await app.guests.getAttribute("aria-describedby"));
-  assert.match(await hint.innerText(),/Any participant.*named Studio members.*distinct AI voices.*single Meet tile.*rejoins/);
+  assert.match(await hint.innerText(),/Any participant.*named Studio members.*requests admission.*separately under their own name.*Once admitted.*own tile.*distinct AI voice.*rejoins/);
   await app.rejoin.check();
   for (const checked of [true,false,true]) {
     await app.consent.check();
     await app.guests.setChecked(checked);
     assert.equal(await app.consent.isChecked(),false);
     assert.ok(await app.join.isDisabled());
-    assert.equal((await app.page.locator(".om-consent").innerText()).includes("Studio guest voices"),checked);
+    const consent=await app.page.locator(".om-consent").innerText();
+    assert.equal(consent.includes("separate admission requests from named Studio guests"),checked);
+    assert.equal(consent.includes("AI voices on individual Meet tiles"),checked);
   }
   await app.consent.check();
   await app.guests.press("Enter");
@@ -378,13 +382,15 @@ test("Guest speakers require an explicit session choice and fresh consent on a p
   await app.join.click();
   const requests=await app.requests();
   assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
-    follow_discussion:true,use_memory:true,allow_guests:true,allow_rejoin:true,include_notes:false,approved_ids:[],
+    follow_discussion:true,use_memory:true,allow_guests:true,participant_mode:"separate",
+    allow_rejoin:true,include_notes:false,approved_ids:[],
     request_id:requests[0][1].request_id,revision:"9",epoch:4,enabled:false}]]);
   const status=app.page.locator(".om-status");
-  assert.match(await status.innerText(),/Guest speakers on/);
+  assert.match(await status.innerText(),/Guest invitations allowed/);
+  assert.ok(await app.page.locator(".om-roster").isHidden());
   await app.fits();
   await app.update({...joined,revision:"11",session:"return",allow_guests:false});
-  assert.doesNotMatch(await status.innerText(),/Guest speakers on/);
+  assert.doesNotMatch(await status.innerText(),/Guest invitations allowed/);
   await app.update({...ready,revision:"12",state:"ended"});
   assert.equal(await app.guests.isChecked(),false);
   assert.equal(await app.consent.isChecked(),false);
@@ -395,7 +401,84 @@ test("Guest speakers require an explicit session choice and fresh consent on a p
   const next=await app.requests();
   assert.equal(next.length,2);
   assert.equal(Object.hasOwn(next[1][1],"allow_guests"),false);
+  assert.equal(Object.hasOwn(next[1][1],"participant_mode"),false);
   assert.equal(next[1][1].allow_rejoin,false);
+});
+
+for (const width of [320,1080]) test("Each guest shows their own admission or exit status at "+width,async t=>{
+  const guests=[{id:"keiko",name:"Keiko Tann",state:"joining"},{id:"romi",name:"Romi Tejada",state:"waiting"}];
+  const state={...live,supports_guests:true,allow_guests:true,participants:guests,other_count:2};
+  const app=await fixture(t,{width,state});
+  const list=app.page.getByRole("list",{name:"Studio guests"});
+  const rows=list.locator("li");
+  const count=app.page.locator(".om-others");
+  assert.equal(await app.toggle.getAttribute("aria-expanded"),"false");
+  assert.deepEqual(await list.locator(".om-name").allTextContents(),["Keiko Tann","Romi Tejada"]);
+  assert.deepEqual(await list.locator(".om-state").allTextContents(),["Requesting admission","Waiting for admission"]);
+  assert.equal(await count.innerText(),"2 attendees outside Studio.");
+  await app.fits();
+  const next={...state,revision:"11",participants:guests.map((g,i)=>({...g,state:i?"error":"joined"})),other_count:1};
+  await app.update(next);
+  await app.update(state);
+  assert.match(await rows.nth(0).innerText(),/Keiko Tann\s*In Meet/);
+  assert.match(await rows.nth(1).innerText(),/Romi Tejada\s*Failed/);
+  assert.equal(await count.innerText(),"1 attendee outside Studio.");
+  await app.toggle.click();
+  await app.fits();
+  await app.update({...state,revision:"12",participants:[{...guests[0],state:"ended"},
+    {...guests[1],name:"<i>Romi</i>"+"x".repeat(110),state:"uncertain"}],other_count:0});
+  assert.equal(await count.innerText(),"0 attendees outside Studio.");
+  assert.equal(await list.locator("i").count(),0);
+  assert.deepEqual(await list.locator(".om-state").allTextContents(),["Ended","Exit unconfirmed · Check Meet"]);
+  await app.fits();
+  await app.update({...state,revision:"13",participants:[],other_count:null});
+  assert.ok(await list.isHidden());
+  assert.match(await count.innerText(),/outside Studio unavailable/);
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("Voice and guest updates stay visible when collapsed and never imply admission from a waiting room",async t=>{
+  const state={...live,follow_discussion:true,other_count:2,participants:[{id:"romi",name:"Romi Tejada",state:"joined"}]};
+  const app=await fixture(t,{state:{...state,state:"waiting",voice_hint:"Aster is considering a reply."},width:320});
+  const roster=app.page.locator(".om-roster");
+  assert.ok(await roster.isHidden());
+  assert.doesNotMatch(await app.page.locator(".om-status").innerText(),/Following the conversation/);
+  let revision=11;
+  for (const voice_hint of ["Aster is considering a reply.","Aster is following the discussion and chose to listen.",
+    "Aster couldn’t generate a spoken reply. Try asking again."]) {
+    await app.update({...state,revision:String(revision++),voice_hint});
+    assert.ok(await roster.getByText(voice_hint,{exact:true}).isVisible());
+    await app.fits();
+  }
+  await app.update(null);
+  assert.equal(await roster.textContent(),"");
+  assert.ok(await app.leave.isEnabled());
+  await app.update({...state,revision:"15",participants:[{id:"new",name:"New guest",state:"unknown"}],other_count:"4"});
+  assert.match(await roster.innerText(),/Status unavailable/);
+  assert.doesNotMatch(await roster.innerText(),/In Meet|4 attendees|Romi/);
+  await app.update({...live,session:"other-room",revision:"16"});
+  assert.equal(await roster.textContent(),"");
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("The last guest’s uncertain exit stays visible after Leave until a fresh result replaces it",async t=>{
+  const guest={id:"keiko",name:"Keiko Tann",state:"joined"};
+  const state={...live,participants:[guest],other_count:2,voice_hint:"Aster is considering a reply."};
+  const app=await fixture(t,{state,width:320});
+  const roster=app.page.locator(".om-roster");
+  await app.set({delay:true,reply:{...idle,state:"ended",revision:"11",
+    participants:[{...guest,state:"uncertain"}],other_count:2}});
+  await app.leave.click();
+  assert.doesNotMatch(await roster.textContent(),/In Meet|2 attendees|considering/);
+  await app.page.evaluate(()=>fixture.release());
+  await app.update(state);
+  assert.match(await roster.innerText(),/Keiko Tann\s*Exit unconfirmed · Check Meet/);
+  assert.doesNotMatch(await roster.innerText(),/In Meet|2 attendees|considering/);
+  assert.ok(await app.leave.isHidden());
+  await app.fits();
+  await app.update({...idle,revision:"12"});
+  assert.equal(await roster.textContent(),"");
+  assert.deepEqual(await app.requests(),[["/organization/meet",{action:"leave",session:"first-call"}]]);
 });
 
 test("Guest permission cannot survive changed setup, a new invitation or a lost poll",async t=>{
@@ -724,8 +807,22 @@ test("Standup keeps team controls, separate participant reports and Meet session
   await page.evaluate(s=>{fixture.room.connector=s;return fixture.refresh();},{...live,state:"waiting"});
   assert.equal(await page.getByText("Aster is in Meet.",{exact:true}).count(),0);
   assert.ok(await app.leave.isVisible());
+  const update=s=>page.evaluate(snapshot=>{fixture.room.connector=snapshot;return fixture.refresh();},s);
+  const call={...live,revision:"11",allow_guests:true,supports_guests:true,use_memory:true,other_count:3,
+    participants:[{id:"romi",name:"Romi Tejada",state:"waiting"}],voice_hint:"Aster is considering a reply."};
+  await update(call);
+  const roster=page.locator(".om-roster");
+  assert.match(await roster.innerText(),/3 attendees outside Studio/);
+  assert.match(await roster.innerText(),/Romi Tejada\s*Waiting for admission/);
+  assert.ok(await app.leave.isEnabled());
+  await app.fits();
+  await update({...call,now:live.now+1,participants:[{...call.participants[0],state:"joined"}],other_count:1});
+  assert.match(await roster.innerText(),/Romi Tejada\s*In Meet/);
+  assert.match(await roster.innerText(),/1 attendee outside Studio/);
+  await app.fits();
   await page.evaluate(()=>{fixture.fail=true;return fixture.refresh();});
   assert.ok(await page.getByText("Meet status unavailable.",{exact:true}).isVisible());
+  assert.equal(await roster.textContent(),"");
   assert.ok(await app.leave.isEnabled());
   await page.evaluate(()=>fixture.control.hide());
   assert.equal(await app.toggle.isVisible(),false);

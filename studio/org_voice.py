@@ -42,10 +42,11 @@ def verified(path):
         return False
 
 
-_LEADS = {
-    "coordinator": ("af_heart", 158),
+_MEMBER_VOICES = {
+    "coordinator": ("af_heart", 160),
     "engineering": ("bm_george", 153),
-    "marketing": ("af_bella", 169),
+    "engineering-tools": ("bf_emma", 157),
+    "marketing": ("af_bella", 165),
     "community": ("am_michael", 155),
     "developers": ("af_kore", 163),
 }
@@ -67,8 +68,8 @@ _MEET_GRACE = 30
 def _style(member_id):
     if not isinstance(member_id, str) or not member_id.strip():
         raise ValueError("Choose a Studio member.")
-    if member_id in _LEADS:
-        voice, rate = _LEADS[member_id]
+    if member_id in _MEMBER_VOICES:
+        voice, rate = _MEMBER_VOICES[member_id]
         return voice, None, 0, rate
     key = sha256(member_id.encode("utf-8")).digest()
     pool = _STYLES[key[0] % len(_STYLES)]
@@ -225,15 +226,25 @@ def _phonemizer(language):
     return EspeakBackend(language, preserve_punctuation=True, with_stress=True)
 
 
+def _pronunciation(text, language, vocab):
+    raw = _phonemizer(language).phonemize([text])[0]
+    if language == "en-us":
+        # Kokoro assigns duration per token. Render a US vowel as one sound
+        # instead of stretching eSpeak's separate glide or length marker.
+        for vowel, token in (("aɪ", "I"), ("eɪ", "A"), ("aʊ", "W"), ("oʊ", "O"),
+                             ("ɔɪ", "Y"), ("iː", "i"), ("uː", "u")):
+            raw = raw.replace(vowel, token)
+    return "".join(c for c in raw if c in vocab).strip()
+
+
 def _synthesize(model, style, text, dialect=None):
     import numpy as np
     first, second, mix, rate = style
     voice = model.get_voice_style(first)
     if second:
         voice = voice * (1 - mix / 100) + model.get_voice_style(second) * (mix / 100)
-    backend = _phonemizer(dialect or ("en-gb" if first.startswith("b") else "en-us"))
-    raw = backend.phonemize([text])[0]
-    phonemes = "".join(c for c in raw if c in model.tokenizer.vocab).strip()
+    language = dialect or ("en-gb" if first.startswith("b") else "en-us")
+    phonemes = _pronunciation(text, language, model.tokenizer.vocab)
     chunks = []
     total = 0
     for part in _parts(phonemes):
@@ -365,11 +376,14 @@ def speak(member_id: str, text: str, *, meet: bool = False, language=None) -> by
     global _worker, _worker_config, _last
     style = _style(member_id)
     dialect = None
-    if member_id == "coordinator" and isinstance(text, str) and len(text) <= 800:
+    if isinstance(text, str) and len(text) <= 800:
         locale = language_for(text, language)
         if locale.startswith("es-"):
             dialect = _LANGUAGES[locale]
-            style = ("ef_dora", None, 0, style[3])
+            # Aster has a dedicated Spanish voice. Keep guests recognizable
+            # while using the requested regional pronunciation for their lines.
+            if member_id == "coordinator":
+                style = ("ef_dora", None, 0, style[3])
     line = _plain(text, spanish=dialect is not None)
     key = (member_id, dialect, sha256(text.encode("utf-8")).digest())
     if not _SLOT.acquire(blocking=False):

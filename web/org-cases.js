@@ -76,6 +76,59 @@
     const d=new Date(seconds*1000);
     return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
   }
+  function voiceSignals(fields) {
+    const panel=el("details","oc-history oc-voice");
+    const summary=el("summary","","Voice signals");
+    const guide=el("p","oc-sub","Listening counts as a turn. The latest day and week include the current partial hour. Handoff runs from reply processing to connector acceptance. Playback time is unknown. Feedback cues are hints from words. Studio doesn’t infer vocal tone.");
+    const outcomes={queued:"Replies queued",clarified:"Clarifying questions queued",direct_listen:"Listened on direct prompts",
+      listening:"Chose to listen",superseded:"Conversation changed",expired:"Expired",unavailable:"Reply unavailable",
+      lookup_failed:"Lookup failed",unsuitable:"Unsuitable for speech",repeat:"Repeat skipped",interrupted:"Interrupted",
+      allowance:"Allowance reached",guest_unavailable:"Guest unavailable",delivery_failed:"Delivery failed"};
+    const timings={under_5s:"Under 5 s",under_15s:"5 to under 15 s",under_30s:"15 to under 30 s",
+      over_30s:"30 s or more",unknown:"Time unknown"};
+    const cues={delay:"Delay",missed_reply:"Missed reply",misunderstanding:"Misunderstanding",
+      lost_context:"Lost context",incorrect_result:"Incorrect result",voice_quality:"Voice quality",recovered:"Recovery"};
+    const periods={recent:"Latest 24 hours",previous:"Previous 24 hours",week:"Last 7 days"};
+    // Use only known numeric fields. Missing measurements are not zeros.
+    const describe=(values,labels)=>Object.entries(labels)
+      .filter(([key])=>Number.isSafeInteger(values?.[key]) && values[key]>0)
+      .map(([key,label])=>label+" ("+values[key]+")").join(" · ");
+    fields.append(panel);
+    let current;
+    return voice=>{
+      const sections=[];
+      let active=false;
+      for (const [key,name] of Object.entries(periods)) {
+        const period=voice?.[key];
+        if (!period) continue;
+        const total=Number.isSafeInteger(period.total) && period.total>=0 ? period.total : null;
+        const lines=[describe(period.counts,outcomes),describe(period.handoff,timings),describe(period.feedback,cues)];
+        if (total===null && !lines.some(Boolean)) continue;
+        if (total || lines.some(Boolean)) active=true;
+        const title=name+(total===null?"":" · "+total+(total===1?" turn":" turns"));
+        sections.push({title,lines});
+      }
+      const key=JSON.stringify(sections);
+      if (current===key) return;
+      current=key;
+      panel.hidden=!active;
+      if (panel.hidden) { panel.open=false; panel.replaceChildren(); return; }
+      if (!panel.children.length) panel.append(summary,guide);
+      panel.querySelectorAll("div").forEach(row=>row.remove());
+      for (const {title,lines} of sections) {
+        const row=el("div");
+        row.append(el("strong","",title));
+        lines.forEach((line,i)=>{
+          if (!line) return;
+          const p=el("p");
+          if (i) p.append(el("span","oc-sub",i===1?"Handoff timing · ":"Feedback cues · "));
+          p.append(line);
+          row.append(p);
+        });
+        panel.append(row);
+      }
+    };
+  }
   function engineering(receipt,job) {
     const panel=el("details","oc-engineering");
     const title=el("summary",receipt.current?"":"oc-alert","Engineering receipt #"+receipt.id+
@@ -519,7 +572,7 @@
           const same=next && next.base===settings.base && next.registration===settings.registration &&
             next.repo===settings.repo && next.target===settings.target &&
             next.can_submit===settings.can_submit;
-          if (improve && same) updateOutcome(next);
+          if (improve) updateOutcome(same?next:null);
           if (closing && requestId) {
             const row=data.cases.find(r=>r.id===last.case_id);
             const outcome=next?.last_job;
@@ -658,7 +711,10 @@
           edit("close_improvement");
         });
         fields.append(reason,outcome,closeFix);
+        const showVoice=voiceSignals(fields);
         updateOutcome=state=>{
+          showVoice(state?.voice);
+          if (!state) return;
           const job=state.last_job;
           // A successful closure receipt can beat the board refresh.
           const recorded=job && closedFix && closedFix.id===job.id && closedFix.case_id===job.case_id &&

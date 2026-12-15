@@ -1,6 +1,6 @@
 # Aster in Google Meet
 
-Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&member=coordinator) on the Studio Mac. **Google Meet** brings Aster Venn into one call as a separate participant. She greets the group with “Hey team.” The organization can stay stopped. Invitations and the weekday schedule never start a call.
+Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&member=coordinator) on the Studio Mac. **Google Meet** brings Aster Venn into one call as a separate participant. She opens with “Hi, how’s it going?” The organization can stay stopped. Invitations and the weekday schedule never start a call.
 
 ## Join from Standup
 
@@ -16,13 +16,25 @@ Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&
 
 Each model decision uses one Studio turn, even when Aster stays quiet. Short bursts of conversation are considered together. Aster can use up to 12 recent lines and eight earlier excerpts from the same call, selected for relevance and space. Only **Read shared chat** adds public messages. Earlier excerpts provide context and cannot trigger speech by themselves.
 
-For public facts, ask a self-contained question such as “What’s the temperature in Vancouver, BC?” In the full Studio, current temperatures come from NOAA station observations. Studio matches the city locally and discards stale measurements. For Meet, select **Allow public web searches** before joining. This applies to one meeting and its authorized rejoins. For other eligible searches Studio sends only the public question to Bing. Codex receives a bounded set of results for a spoken summary. Keep personal information out of the question. Aster says when she cannot verify the answer. An audio receipt means the connector accepted the clip. Check playback with a participant if the room stays silent.
+You can ask “What’s the temperature?” and supply the city when Aster asks. Aster uses recent turns from the same speaker to follow a clarification. A correction or another speaker can end that exchange. If the public question remains ambiguous, give the whole question in one turn. In the full Studio, current temperatures come from NOAA station observations. Studio matches the city locally and discards stale measurements. For Meet, select **Allow public web searches** before joining. This applies to one meeting and its authorized rejoins. For other eligible searches Studio sends the public question, which can include a detail you volunteered to complete it, to Bing. Codex receives a bounded set of results for a spoken summary. Keep personal information out of the question. Aster says when she cannot verify the answer. An audio receipt means the connector accepted the clip. Check playback with a participant if the room stays silent.
 
 ### Bring a colleague into a conversation
 
 In a Studio call, say “Aster, bring Keiko and the marketing lead into this call.” Studio opens a voice room or adds them to the current room. Ask “Keiko, what would you test?” for a direct reply. A colleague gets the discussion from the point they join. A private draft stays with its original audience until you confirm sharing it.
 
-In Meet, enable guest voices before joining. Anyone in that session can then ask Aster to bring a named colleague in. Each colleague takes a separate turn and speaks through Aster’s one Meet tile. The roster resets on exit. Enable guest voices again for a new session.
+In Meet, select **Allow Studio guest speakers** before joining. Anyone in that session can then ask “Aster, bring Keiko and Romi into the call.” Each guest requests admission separately under their own display name. Admit them in Meet when prompted. Studio shows each connection’s state. A guest can speak from their own tile after admission. These are guest participants with individual synthetic voices. Their display names do not establish ownership of a Google account.
+
+Aster reads the shared floor and routes a named question to the admitted member. Guests get only eligible discussion since their own admission. Audio goes to that member’s connection. If admission or audio fails, check the guest’s state before trying again. Leaving ends the guest invitations. Confirm departures in Meet if Studio reports an uncertain exit. Grant permission again on a new call.
+
+Studio counts other participant devices using the local connector’s join and leave events. That helps Aster recognize a one-on-one exchange. It cannot establish who is at a device or who heard a reply. When the count is unavailable, Aster can still follow the discussion.
+
+### How a recurring problem gets investigated
+
+Under **Daily work → Studio fixes → Voice signals**, compare handoff times, missed turns and feedback across recent periods. The connector reports whether it accepted the audio. Aster can also infer a possible problem from wording and repeated attempts. These are clues. She receives captions and chat, so she cannot assess vocal tone.
+
+Studio keeps hourly counts with the software revision. The seven-day view excludes older buckets, and the next recorded outcome prunes them. These counts contain no names, meeting identifiers, messages or captions. The connector’s own history and the memory settings below are separate.
+
+Aster sees these signals on ordinary coordinator turns. If Studio fixes are enabled and a problem recurs, she can commission an isolated Engineering task using synthetic examples. Engineers must demonstrate the failure on the registered base and run the checks on the proposed fix. The owner reviews changes before merging or installing. Aster can compare subsequent observations by running version. A drop in reports alone cannot prove a fix worked.
 
 ## English and Spanish
 
@@ -60,7 +72,7 @@ Aster’s saved takeaways remain in her personal Studio database beyond that win
 
 ## Local setup
 
-Use the full Studio with Codex, local voice assets and bundled FFmpeg. Keep Attendee on loopback. It handles captions and generated speech even with meeting audio and video recording disabled. Review its local retention settings.
+Use the full Studio with Codex, local voice assets and bundled FFmpeg. Keep Attendee on loopback. It handles captions and generated speech even with meeting audio and video recording disabled. Review its local retention settings. For Aster plus two guests, configure capacity for three simultaneous participants with one isolated, single-concurrency worker per participant. Each worker needs its own browser, audio devices and shared memory. Verify admission and playback with the host before relying on a new installation.
 
 Place `meet-connector.json` beside `studio.sqlite`. Use the actual local port and an absolute path to a separate file containing the local service token. Example paths are placeholders.
 

@@ -75,7 +75,8 @@ def packet(db, actor, *, now=None):
           WHERE e.peer_id=? AND e.unread=1
           ORDER BY CASE WHEN e.member_id='owner' AND e.kind IN ('message','decision')
                                 AND (SELECT reserve FROM org_control)>0 THEN 0
-                        WHEN e.member_id='owner' THEN 1 ELSE 2 END,e.id LIMIT 6""",(actor,))
+                        WHEN e.member_id='owner' AND e.kind='project' THEN 2
+                        WHEN e.member_id='owner' THEN 1 ELSE 3 END,e.id LIMIT 6""",(actor,))
     messages, requested, items = [], [], {}
     remaining = ATTACHMENT_BYTES
     # One structured project decision fits a turn. Acknowledge one Studio
@@ -242,10 +243,19 @@ def packet(db, actor, *, now=None):
     return messages, work, projects
 
 
-def acknowledge(db, actor, context, report, *, decision=None, now=None):
+def acknowledge(db, actor, context, report, *, decision=None, now=None, held=False):
+    """Keep a rejected assignment and unanswered owner mail available for correction."""
+    retry = None
     briefs = {b["project_id"]: b for b in context.get("studio", {}).get("briefs", ())}
     for msg in context["messages"]:
         item = briefs.get(msg.get("project_id"))
+        # A discarded report cannot answer the owner or complete an assignment.
+        # Keep the offered assignment even if the lead picked the wrong ID.
+        if held and not msg.get("held_event") and ((item and not item.get("issue")) or
+                (msg.get("sender") == "owner" and msg["kind"] in ("message","decision"))):
+            if item or retry is None:
+                retry = msg["id"]
+            continue
         # A turn can intentionally prioritize a different card. Preserve the
         # first invitation until there is room for its own response.
         if item and (item.get("issue") == "deferred" or
@@ -270,3 +280,4 @@ def acknowledge(db, actor, context, report, *, decision=None, now=None):
             continue
         db.execute("UPDATE org_events SET unread=0 WHERE id=? AND peer_id=?", (msg["id"],actor))
         db.execute("DELETE FROM org_delivery WHERE event_id=?", (msg["id"],))
+    return retry

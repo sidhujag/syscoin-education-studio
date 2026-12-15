@@ -1,11 +1,14 @@
 """Owner-supplied research references. Campaigns retain their own frozen copy."""
 import ipaddress
 import json
+from pathlib import Path
 import re
 import time
 
 
 def init(db):
+    from . import documents
+    documents.init(db)
     db.execute("""CREATE TABLE IF NOT EXISTS managed_research_sources (
         id TEXT PRIMARY KEY, entry TEXT NOT NULL, updated_at REAL NOT NULL)""")
 
@@ -28,6 +31,11 @@ def save(db, *, source_id, title, url, status, summary, excerpt):
         local_address = "." not in host or host.endswith((".localhost", ".local", ".internal"))
     if target.scheme != "https" or target.password is not None or local_address:
         raise ValueError("Choose a public HTTPS citation for the source.")
+    from . import documents
+    bundled = json.loads((Path(__file__).resolve().parents[1] / "sources" / "catalog.json").read_text())
+    reserved = set(documents.PAGES).union(item["id"] for item in bundled)
+    if entry["id"].removeprefix("owner-") in reserved or entry["id"].startswith(("pull-", "observation-")):
+        raise ValueError("Use a distinct ID for your own source. Official page IDs and owner- aliases are reserved.")
     if entry["id"] == "latest-release":
         raise ValueError("That source ID is reserved for an automatic release observation.")
     provenance_label = "Owner-supplied · "
@@ -43,13 +51,27 @@ def save(db, *, source_id, title, url, status, summary, excerpt):
 
 
 def library(db, builtins):
+    from . import documents
     entries = dict(builtins)
-    for key, value in db.execute("SELECT id,entry FROM managed_research_sources ORDER BY id"):
-        entries[key] = json.loads(value)
+    documents.overlay(db, entries)
+    saved = dict(db.execute("SELECT id,entry FROM managed_research_sources ORDER BY id"))
+    for key, value in saved.items():
+        entry = json.loads(value)
+        if key in entries or key.startswith(("pull-", "observation-")):
+            # Preserve a past owner snapshot for explicit comparison without
+            # letting it silently displace today's documentation.
+            alias = "owner-" + key
+            while alias in saved or alias in entries:
+                alias = "owner-" + alias
+            key = alias
+            entry.update(id=key, archived=True)
+        entries[key] = entry
     return entries
 
 
 def select(entries, topic, limit):
+    entries = {key: item for key, item in entries.items()
+               if not item.get("archived") or key in topic.casefold()}
     if len(entries) <= limit:
         return entries
     def words(value):

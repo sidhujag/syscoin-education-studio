@@ -1,86 +1,148 @@
-# Follow a zkSYS batch through settlement
+# zkSYS execution and direct settlement on NEVM
 
-Pinned upstream source: https://github.com/syscoin/sys-docs/blob/534a636764829659892690ddad6eb98e10ef9d0d/docs/architecture/zksys.mdx
+Pinned upstream source: https://github.com/syscoin/sys-docs/blob/8d4a8b462efdf5ef48b07eba6265ca186db896d1/docs/architecture/zksys.mdx
 
-zkSYS runs Ethereum-compatible applications on chains called Edgechains. An Edgechain executes transactions and publishes its batch data to Syscoin Core. **Gateway**, the shared settlement chain, checks a batch’s commitment and proof, then settles its own batches on NEVM. Edgechains can share that path while setting their own execution and fee policies. zkSYS server
+zkSYS runs Ethereum-compatible applications on chains called Edgechains. An Edgechain executes transactions and publishes its batch data to Syscoin Core. In the native settlement design, Core checks one proof for the batch. A contract on NEVM matches the proof receipt to the batch it expects. Core and NEVM form Syscoin’s base layer. Two applications can run in parallel while their users check both results against the same history.
 
-The Genesis example below uses a test verifier on Tanenbaum NEVM. See network and release status for deployments and verifier modes for the real-proof configuration.
+Check network status for availability. For a specific batch, identify the deployment’s settlement contract and verifier before you check the receipt.
 
 ## What zkSYS uses from each layer
 
-| Layer | What zkSYS uses it for |
+| Layer | What to check |
 | --- | --- |
-| Core and ChainLocks | Order publications and finalize Core history. |
-| PoDA | Publish the complete encoded batch data. A reader can fetch and hash the blobs. The Edge commit on Gateway carries their ordered identifiers. |
-| Gateway | Accept Edgechain batch commitments and proofs. |
-| NEVM | Settle Gateway batches. |
-| Airbender and the settlement verifier | Prove execution in batches and verify succinct claims about the state changes. |
-| SYS-linked issuance and fees | Allocate a separate reward token using base-asset stake and eligible collateral. Use that token for eligible execution fees through the Gas Tank. |
+| Edgechain | Which transactions ran, in what order, under which rules? |
+| Core data publication | Can you retrieve the encoded batch and match its ordered blob identifiers? |
+| Core proof verification | Which program and statement does the native proof receipt identify? |
+| NEVM | Did the verifier match the receipt to the expected batch and did the settlement contract execute it? |
+| Core finality | Does a verified ChainLock cover the Core block anchoring that settlement? |
 
 ## Follow an application transaction
 
-```mermaid
-flowchart TB
-    accTitle: Real-proof zkSYS design — follow the bytes, proof and two settlements
-    accDescr: The batcher publishes full blobs to Core and puts their ordered IDs in the Edge commit on Gateway. Gateway checks a DA metadata lookup and the wrapped proof. The Gateway block containing Edge batch execution belongs to a Gateway batch that settles on NEVM.
-    Batch["Seal a batch of zkSYS blocks"] --> Encode["Encode batch dataand derive blob IDs"]
-    Encode -->|Full blobs| Core["Publish on Syscoin Core"]
-    Encode -->|Ordered blob IDs| Gateway["Commit, prove and executethe Edge batch on Gateway"]
-    Core -.->|DA metadata lookup| Gateway
-    Batch --> Prove["Prove the state changebound to the DA commitment"]
-    Prove -->|Real wrapped proof| Gateway
-    Core -->|Retrieve and hash| Reader["Reader checks published bytes"]
-    Gateway -->|Gateway blocks| GBatch["Seal a Gateway batch"]
-    GBatch -->|Gateway commitment and proof| NEVM["Settle on Syscoin NEVM"]
-```
+<figure
+  className="batch-path"
+  aria-label="Compare a batch with the proof presented to the verifier"
+  onChange={event => event.currentTarget.querySelector('[role="status"]').scrollIntoView({block: 'nearest'})}
+>
+  <div className="batch-stage">
+    <strong>The 80 SYS booking is in batch 24</strong>
+    <p>An agent paid for telescope time. Which proof covers that payment?</p>
+  </div>
+  <div className="batch-branches">
+    <div className="batch-branch">
+      <strong>Expected</strong>
+      <p>Fingerprint of batch 24 and its published data</p>
+    </div>
+    <fieldset className="batch-branch proof-choice">
+      <legend>Select a proof receipt</legend>
+      <label><input type="radio" name="batchProof" value="24" defaultChecked /> Batch 24</label>
+      <label><input type="radio" name="batchProof" value="25" /> Batch 25</label>
+    </fieldset>
+  </div>
+  <div className="batch-stage batch-join" role="status" aria-atomic="true">
+    <div className="proof-match">
+      <strong>Match · Batch 24</strong>
+      <p>The proof receipt matches. Check that the contract executed batch 24, then check finality on Core.</p>
+    </div>
+    <div className="proof-mismatch">
+      <strong>Mismatch · Settlement rejected</strong>
+      <p>The proof is valid for batch 25. The two batches have different fingerprints (hashes), so this proof cannot settle the booking in batch 24.</p>
+    </div>
+  </div>
+  <figcaption>The numbers stand in for batch hashes. This example simulates the comparison.</figcaption>
+</figure>
 
-1. **Read the local receipt.** The sequencer orders the payment in an Edgechain block. The receipt records its execution status and logs. A batch later groups that block with others.
-2. **Identify the published data.** The batcher derives a 32-byte BLAKE2s ID from each encoded blob and submits the full blobs to Core. For 5 MiB of application data, the Edge commit carries three IDs, **96 bytes** in its blob-ID field. Anyone with a copy can hash each blob and match it against the ordered list. Batch publication · Encoding and exact wire sizes
-3. **Check execution against that data.** The proving program derives the blob IDs from the batch it executed. Keccak-256 commits to the IDs in order. The wrapped proof binds the state transition to the batch commitment. To accept it, the real verifier must check the proof against the agreed public input. A reader who wants to inspect a published payload fetches its bytes from Core or a retaining archive. Proving guest · Ordered commitment · Settlement public input
-4. **Match the two settlements.** Find the Edge batch’s execution event on Gateway. Its Gateway block belongs to a numbered Gateway batch. On NEVM, match that range to the Gateway batch’s commit, proof and execution records. Before submitting the Gateway commit, the node checks its own DA publications and the forwarded Edge blob references under its configured finality policy. Gateway commit checks
+1. **Read the receipt.** The labs’ agent books an hour for 80 SYS. Find the transaction receipt and the booking event. Use the block number to identify the batch that includes it. The same checks apply to a trade.
+2. **Identify the publication.** The batcher publishes the encoded bytes on Core. Anyone with a copy can recompute the blob identifiers. Their order matters. A stored digest alone cannot recreate missing data. Data availability
+3. **Match the proof.** Check the verifier address and the public input it accepted. The verified hash must match the value derived from the stored batches and chain settings. Matching a batch number alone is insufficient.
+4. **Confirm the history.** Find the execution event on NEVM. Identify the corresponding Core block and verify that a ChainLock covers that block or a descendant. A lock on the data publication alone is insufficient.
 
-Try the two-settlement check on Genesis. Edge block **10,968** belongs to Edge batch **10,436**. Gateway executed that batch in **block 31,362**. In turn, Gateway batch **9,448** covers blocks **31,360–31,362** and settled on Tanenbaum NEVM. The five public records span **22 minutes 37 seconds**. The NEVM proof transaction for this Gateway batch used the V8 testnet mock format. Trace the transaction and decode the proof format
+### How direct verification works
 
-## Why there are two proof stages
+The GKR protocol reduces a claim about a computation to checks on its circuit layers. WHIR checks claims about the polynomials used to represent that computation, with commitments built from hashes. Core runs the native verifier on the proof sidecar. The NEVM contract derives the expected receipt ID and queries the proof index at `0x67`. Receipt encoding and lookup The security of the deployed verifier depends on its parameters and implementation. Proof system background · WHIR paper
 
-The V32 server code separates execution V7 from proving V8. In the V8 proof path a worker proves the RISC-V batch program with Airbender. FRI is a low-degree test used by the proof system to check polynomial encodings of execution constraints. Merkle commitments bind queries to previously committed data. The server verifies the submitted proof and binds its output to the expected batch public input and program. Proof shape, recursion, and batch input checks all matter to what the verifier has accepted. Execution and proving versions · V8 proof verifier · Airbender source
+## How to verify settlement
 
-The separate SNARK stage aggregates and wraps proof work for an EVM-friendly verifier. The real proof producer checks that the deployed wrapper identifies itself as production mode and exposes the expected canonical verification key. An installed wrapper and valid public-input binding are part of the settlement security model. With a PLONK wrapper, the end-to-end system also has the wrapper's cryptographic and setup assumptions. The wrapper makes the proof cheap to verify in an EVM contract, at the cost of carrying those assumptions through settlement. Wrapper readiness · Wrapper implementation · Airbender prover implementation
+Check the contract address and verifier configuration for the network you use. Match the verified public inputs to the expected program, chain, batch and data commitment. Then check the execution event on NEVM. A successful application receipt alone cannot establish settlement. Find the batch and check its settlement
 
-## What Gateway changes
+## How to check the batch data
 
-Gateway processes compact references from multiple Edgechains. Each chain publishes its full batch data on Core and puts an ordered list of 32-byte digests in its Gateway commit. The validity proof binds execution to the data commitment. Edgechains still share Gateway’s capacity for transaction processing, proving, and settlement. Publication format · Testnet measurements
+The proof binds execution to the batch’s ordered blob IDs. To inspect the bytes, retrieve the full blobs from Core or a retaining archive. Hash each blob, preserve their order and check the commitment. Publication format · Retrieve a blob
 
-1. **Admit a commitment.** In compact-reference mode, Gateway verifies the commitment format and checks availability through its configured Core DA node. The v0.24.4 admission path checks metadata in a bounded batch and can fall back to a configured archive for missing entries. A reader can obtain the full payload and verify its digest. Admission does not itself download and hash every blob or establish confirmation. Availability check · DA client and archive lookup
-2. **Recover outstanding publications.** If a publication stalls and the configured recovery policy allows another attempt, the finality gate can fetch the full blob, authenticate it against its digest, and republish it. Recovery depends on bytes still being available, a funded wallet, and the bounded recovery rules. Authenticated recovery path
-3. **Check finality before settling.** Gateway's commit path checks its own publications and forwarded Edge commitments against the configured policy. The NEVM `0x63` precompile exposes registered digest membership as a separate on-chain interface. An application that needs to prove historical availability, replay, or ChainLock ancestry needs the corresponding evidence. Gateway commit gate · NEVM membership check
+The NEVM `0x63` precompile checks whether a digest is registered. To identify a specific publication and verify its finality, find its transaction in a canonical Core block and check the block’s ancestry against an accepted ChainLock. NEVM membership check
+
+## Wallets and post-quantum account authorization
+
+The native zkSYS Frame account design separates authorization from execution. An account holds a commitment to its next signing key. To authorize an action, the wallet supplies the public key, a SHA-256 SHRINCS signature and a new commitment. The account checks the current key and signature and retires the exposed authority when authorization succeeds. An account can keep its address across key changes.
+
+In the Pali account design, the EVM address is 160 bits. A deployed account stores a **separate 256-bit owner commitment** binding the chain ID, rotation counter, salt and public key. The wallet signs the next commitment. A successful authorization updates it before the application runs, so a reverted application call can still leave the new key in force. Read the account’s current commitment before signing again. Prefunding an undeployed address does not install that policy.
+
+Compare the security assumptions for a hidden commitment and a revealed signing key. Custom validators and recovery paths can have different rules. The same frame approach is planned for NEVM. Check the deployed account before assuming rotation is enforced. The draft frame transaction format does not specify a particular signature or rotation policy. Native Core spending uses a separate output policy.
+
+### How much does a compact signature cost?
+
+In the zkSYS Frame integration, checking a compact SHRINCS signature at depths 1–8 costs **10,000 gas plus 100 for warm access**. The sender pays the signed verification gas limit. The witness, account operations and application call contribute separately to the transaction cost. Pali uses 548, 564 or 580 signature bytes at depths 1–3.
+
+A separate execution test measured an extra depth-four compact signature check at **206,730 guest cycles**, about **16% fewer** than the **245,594** for ECDSA public-key recovery. Both include call overhead. The zkSYS virtual machine delegates SHA-256 rounds to a dedicated circuit. Test workload and measurements
+
+### What reaches Core?
+
+The app checks each signature. Core receives the encoded changes and a separate proof. The size of the changes depends on what the application writes.
+
+**1,000 swaps.** We executed the same 1,000 swaps four times with different SHA-256 SHRINCS signatures. Each run used 1,000 synthetic accounts, each signing one native Frame transaction. Each trader sold 1,000 units of A for at least 990 units of B. All orders filled. The batch replay reproduced that run’s 100 block hashes.
+
+| Signed orders by signature type | Bytes |
+| --- | ---: |
+| Compact, first slot (548 B) | 906,000 |
+| Compact, second slot (564 B) | 922,000 |
+| Compact, third slot (580 B) | 938,000 |
+| Stateless (5,777 B) | 6,135,000 |
+
+**The Core data blob measured 120,431 bytes in all four runs.** The encoder stored 120,400 bytes of batch data and a 31-byte prefix. The contents differed, so each blob had its own 32-byte BLAKE2s identifier. The pool ended with the same reserves in every run.
+
+For the first compact slot, signatures accounted for 548,000 of the 906,000 signed bytes. The first ten swaps added 10,000 A to the pool. The encoder recorded that increase once. The signed orders took **7.52 times** the space of the encoded data blob. Each run stopped at proof input generation. The comparison excludes proof bytes, receipts and surrounding block data. Applications that explicitly publish signatures in messages would include those bytes in the data.
+
+**320 transfers.** In a separate test, each of 32 blocks carried ten signed transfers. The 320 depth-four signatures occupied **190,720 bytes** in the execution inputs (596 bytes each). The publication encoder recorded the net changes for each block.
+
+| Per block | Bytes |
+| --- | ---: |
+| Header and counts | 54 |
+| Sender nonce and fee balance | 40 |
+| One net token debit | 35 |
+| Ten recipient credits | 350 |
+| **Total** | **479** |
+
+The transfer batch contained **15,328 bytes** before the 31-byte prefix. The signatures stayed in the execution inputs. Application code, stored values, logs and messages can change the total. The proof goes in a separate publication.
 
 ## SYS collateral, issuance, and gas
 
-SYS is the native balance on zkSYS. The zkSYS token is a separate 18-decimal ERC-20 issued on the Edgechain. In the reference design, native SYS staked on zkSYS and eligible Core Sentry collateral determine how accounts share scheduled zkSYS issuance. Wallets can use their issued or acquired zkSYS to prepay execution fees through the gas tank. Token contract · Reference deployment and roles
-
-```mermaid
-flowchart TB
-    accTitle: Reference contracts — how SYS stake can lead to a zkSYS gas payment
-    accDescr: Vault stake and observed Sentry collateral determine reward weight. Eligible accounts can claim scheduled zkSYS, deposit it for gas credit, and spend that credit on eligible fees. Base fees create surplus available to burn.
-    Stake["Native SYS stakein the Edgechain vault"] --> Weight["Eligible reward weight"]
-    Core["Eligible Sentry collateralobserved through NEVM"] --> Weight
-    Weight --> Issuer["Reference issuer contractClaim scheduled zkSYS issuance"]
-    Issuer --> Tank["Deposit zkSYS for gas credit"]
-    Tank --> Charge["Pay an eligible execution fee"]
-    Charge --> Refund["Refund and priority tipremain as credits"]
-    Charge --> Burn["Consumed credit freestokens for a later burn"]
-```
+When proving falls behind, independent workers can share the backlog. The reference design rewards operators already committed to Syscoin for doing this work. **SYS** stake and eligible Sentry collateral set reward weight. Senior Sentries can earn a service bonus for accepted duties. Both rewards are paid in **zkSYS**, a separate ERC-20 token that users can deposit in the Gas Tank to pay execution fees. Sending 80 SYS still requires 80 SYS. Check which contracts and roles are active before relying on either rewards or prepaid gas.
 
 ### Collateral and issuance
 
-1. **Stake native SYS.** The staking vault holds native SYS on zkSYS and reports an account's balance to the reward registry. A withdrawal lowers the account's stake and returns native SYS from its vault balance. Native staking vault
-2. **Recognize Core Sentry collateral.** The NEVM registry bridge derives collateral height from the registered Sentry address via precompile `0x62` and enqueues a membership observation for the Edgechain registry. Each relay samples the addresses supplied to it, so membership and reward weights depend on updates reaching zkSYS, including removals and replacements. The resulting weight can depend on collateral seniority and whether service accounting is active. Registry bridge · Membership update path
-3. **Claim scheduled rewards.** The weight registry feeds periodic issuance accounting. Eligible accounts claim the rewards attributed to them and the issuer mints the ERC-20. The cumulative schedule applies 20%, 12%, and 8% of the remaining cap in the first three schedule years, then 5% per year, prorated over periods, subject to the 210 million zkSYS cap. SYS stake affects the share of this schedule. The token has its own supply and carries no contractual right to redeem it for SYS. Reward weight registry · Issuer schedule and claims
+1. **Check the stake.** Only SYS deposited in the native staking vault earns stake weight. A wallet balance alone earns none. Withdrawing lowers the stake and returns native SYS.
+2. **Check Sentry membership separately.** The NEVM registry bridge looks up collateral height through `0x62` for each supplied address. Confirm that the Edgechain registry received the observation, including any removal or replacement. Check active and pending weight before calculating a share.
+3. **Check the claim.** The issuer mints zkSYS to the receiver the account specifies. With service accounting enabled, `claim` pays passive rewards and `claimServiceRewards` pays earned bonuses for specified periods. See the worked example and issuance schedule.
 
-The reference configuration grants the issuer `MINTER_ROLE` and the Gas Tank `BURNER_ROLE`. Role administrators can change those assignments, and the proxy administrator can upgrade the token. Token role checks · Bootstrap authority wiring
+The reference configuration grants the issuer `MINTER_ROLE` and the Gas Tank `BURNER_ROLE`. Role administrators can change those assignments, and the proxy administrator can upgrade the token. Token role checks
 
 ### Paying execution fees
 
-1. **Fund gas credit.** With an ERC-20 allowance, `fund` deposits zkSYS for the caller. `fundFor` deposits for another account, and that recipient owns the resulting credit. The tank holds one atomic zkSYS unit for each atomic credit unit. A holder can withdraw unused credit as zkSYS. Gas tank funding, typed balances, and withdrawals
-2. **Precharge.** The bootloader validates the sender's native SYS balance first. An ordinary transaction needs enough native balance for its value and maximum fee requirement even when it ultimately pays from the tank. Sufficient tank credit and execution resources allow the bootloader to precharge credit at the same numeric atomic-unit fee amount. Otherwise it can pay in native SYS. This native balance check is distinct from reward-eligible Sentry collateral and vault stake. Native balance validation · Bootloader fee selection
+For a self-paid Frame in the chain 5757 design, the payer must cover the full fee reserve in one asset.
+
+1. **Fund the tank.** After approving the Gas Tank, call `fund` for yourself or `fundFor` for another account. The recipient can withdraw unused credit as zkSYS. Each credit unit is backed by one atomic unit of zkSYS. This gives no right to redeem zkSYS for SYS.
+2. **Reserve the fee.** If `creditOf(payer)` covers the reserve, the entire fee comes from prepaid credit. Otherwise the payer needs enough native SYS for the entire reserve plus any SYS transfer. The two balances cannot be combined.
+3. **Settle the fee.** The payer gets the unused reserve back. The fee collector receives only the priority tip. Both use the selected asset. The base fee, including any applicable blob fee, burns. On the prepaid path this reduces `totalCredits()` while the backing zkSYS stays in the tank.
+4. **Check the backing.** Anyone can call `burnSurplus()` when the tank has burn permission and holds more zkSYS than outstanding credit. Only this separate burn reduces the ERC-20 supply.
+
+For example, reserve 12 credit units and refund 2. Of the 10 charged, the collector gets 2 and the remaining 8 burn, leaving 8 units of surplus backing. Where the RPC includes them, check `frameFeePaid` for the actual charge (10) and `frameFeeAsset` for `prepaidZkSys` or `nativeSys`. A missing asset field leaves the payment asset unknown.
+
+## Sequencing, proving, and recovery
+
+The sequencer orders transactions. A worker can prove one available batch while another proves the next. If the proof for batch 25 finishes first, the server still waits for the finalized receipt for batch 24 before it advances through 25. A senior Sentry’s proving duties give it no sequencing rights.
+
+Suppose one batch arrives each second and a proof takes two seconds. One worker falls behind. Two keep pace. A third can clear a backlog if enough independent jobs are ready. These times are illustrative. Measure batch preparation, publication, proof verification, settlement and finality separately. Even a finished proof can wait if the publisher lacks funds to submit it.
+
+- **Recovery.** To inspect published batch data, retrieve the encoded blobs and check their digests. To re-execute the original blocks, a replacement operator also needs the prior state, transactions, block context, protocol version and forced preimages. zkSYS keeps those inputs in its block replay archive and checks the replay against an authenticated history. Replay inputs and recovery checks
+- **Cross-chain messages.** Verify the message against the receiving contract's protocol and accepted settlement root. A source transaction receipt alone is insufficient evidence of destination delivery.
+
+Use the zkSYS command reference to check the network, inspect a deployment's issuance and gas contracts, or read the DA lifecycle for retention, retrieval, and membership checks.

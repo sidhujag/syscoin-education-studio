@@ -9,7 +9,7 @@ from unittest.mock import patch
 from studio import attention, editorial, manager, preview_review, triage
 from studio.__main__ import Studio
 from studio.manager_dispatch import dispatch_owner_commission
-from studio.swarm import SCROLL_STORY
+from studio.swarm import SCROLL_STORY, StepError
 
 
 class PreviewReviewTests(unittest.TestCase):
@@ -206,6 +206,88 @@ class PreviewReviewTests(unittest.TestCase):
                 self.queue(**option)
         self.assertEqual([], preview_review.history(self.path))
         self.assertEqual([], attention.peek(self.path))
+
+    def _release_story(self, run_id, draft):
+        with self.swarm._connection(write=True) as db:
+            db.execute("UPDATE tasks SET status='done' WHERE run_id=?",(run_id,))
+            db.execute("UPDATE runs SET status='done',result=? WHERE id=?",(json.dumps(draft),run_id))
+            db.execute("""INSERT INTO editorial_rounds(run_id,version,mode,origin,draft,run_updated,created_at,status,decision)
+                          VALUES(?,?,'openai','delivery',?,1000,1000,'complete','release')""",
+                       (run_id,editorial.version_of(draft),json.dumps(draft)))
+
+    def _editable_story(self):
+        self.enterContext(patch.object(self.swarm,"model_available",return_value=True))
+        self.enterContext(patch.object(self.swarm,"model_configured",return_value=True))
+        self.enterContext(patch.object(self.swarm,"_request",side_effect=AssertionError("Unexpected inference")))
+        order = manager.respond(self.swarm,"Create a scroll-driven Syscoin presentation on Core for my review.",
+                                "original-story")["commission"]
+        self.assertTrue(manager.process_one(self.swarm))
+        run_id = manager.request_status(self.path,"commission",order["request_id"])["result"]["run_id"]
+        packet = {"presentation_format":SCROLL_STORY,"title":"Comparing copies",
+                  "slides":[{"headline":"A second copy","explanation":"A longer explanation. "*40+"Keep the final words.",
+                             "source_ids":["data-availability"],
+                             "interaction":{"kind":"sequence","prompt":"Trace the copy.",
+                                            "states":[{"label":"Second","detail":"Read the second copy."}]},
+                             "visual":{"hero":"Both copies","kind":"compare"}},
+                            {"headline":"The commitment","explanation":"Compare the hashes.","source_ids":["auxpow-core"]}],
+                  "sources":[{"excerpt":"Excluded raw source text"}],"internal_detail":"Excluded internal metadata"}
+        self._release_story(run_id,packet)
+        self.assertTrue(preview_review.process_pending(self.swarm))
+        return run_id,packet,"commission:"+order["id"]
+
+    def test_revision_pins_complete_editable_text_and_checks_each_access(self):
+        original,packet,review = self._editable_story()
+        def revise():
+            return preview_review.queue_revision(self.swarm,preview_request_id=review,request_id="reverse-scenes",
+                                                 feedback="Reverse the two slides and keep all the wording.")
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            receipts = list(pool.map(lambda _:revise(),range(3)))
+        self.assertEqual(len({item["commission_id"] for item in receipts}),1)
+        self.assertTrue(manager.process_one(self.swarm))
+        self.assertFalse(manager.process_one(self.swarm))
+        with self.swarm._connection() as db:
+            row = db.execute("""SELECT t.* FROM tasks t JOIN runs r ON t.run_id=r.id
+                              WHERE r.owner_commission=? AND t.role='coordinator'""",(receipts[0]["commission_id"],)).fetchone()
+            worker = preview_review.revision_context(db,receipts[0]["commission_id"],None,path=self.path,role="researcher")
+            self.assertNotIn("original_presentation",worker)
+        context = self.swarm._context(dict(row))
+        self.assertIn("Reverse the two",context["owner_revision_feedback"])
+        self.assertEqual(context["original_presentation"]["slides"],packet["slides"])
+        self.assertNotIn("Excluded",json.dumps(context))
+        self._release_story(original,{**packet,"title":"Newly approved replacement"})
+        with self.assertRaises(StepError):
+            self.swarm._context(dict(row))
+
+    def test_original_holds_follow_already_revised_and_pending_edits(self):
+        original,packet,review = self._editable_story()
+        receipt = preview_review.queue_revision(self.swarm,preview_request_id=review,request_id="revision-one",
+                                                feedback="Move the section with the copy.")
+        self.assertTrue(manager.process_one(self.swarm))
+        with self.swarm._connection() as db:
+            child = db.execute("SELECT id FROM runs WHERE owner_commission=?",(receipt["commission_id"],)).fetchone()[0]
+        self._release_story(child,packet)
+        self.assertTrue(editorial.can_release(self.path,child))
+        self.assertTrue(preview_review.process_pending(self.swarm))
+        grandchild = preview_review.queue_revision(self.swarm,preview_request_id="commission:"+receipt["commission_id"],
+                                                   request_id="revision-two",feedback="Change the title again.")
+        attention.enqueue(self.path,event_key="hold-original",title="Review source",body="Check the scope again.",
+                          mode="openai",run_id=original,require_owner=True)
+        self.assertFalse(editorial.can_release(self.path,child))
+        triage.flag(self.path,"Review privately","Do not reuse this preview.",original)
+        self.assertTrue(editorial._held(self.path,child))
+        self.assertTrue(manager.process_one(self.swarm))
+        with self.swarm._connection() as db:
+            self.assertIsNone(db.execute("SELECT id FROM runs WHERE owner_commission=?",(grandchild["commission_id"],)).fetchone())
+        view = manager.state(self.path,include_provider=False)
+        self.assertNotIn("Comparing copies",json.dumps(view))
+        self.assertTrue(all(item["status"]=="withheld" for item in view["commissions"]))
+
+    def test_oversize_edit_is_rejected_before_creating_a_partial_revision(self):
+        _,_,review = self._editable_story()
+        with patch.object(preview_review,"MAX_REVISION_BYTES",500),self.assertRaisesRegex(ValueError,"too long"):
+            preview_review.queue_revision(self.swarm,preview_request_id=review,request_id="long-revision",
+                                          feedback="Keep all of the wording.")
+        self.assertFalse(manager.process_one(self.swarm))
 
     def test_review_keeps_a_local_owner_commission_video_available(self):
         with patch.object(self.swarm,"model_available",return_value=True), patch.object(self.swarm,"model_configured",return_value=True):

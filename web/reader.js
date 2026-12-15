@@ -181,80 +181,80 @@
     let chunk="";
     for(const word of words){
       if(chunk&&chunk.length+word.length+1>max){lines.push(chunk);chunk="";}
-      if(word.length>max){if(chunk)lines.push(chunk);chunk="";for(let i=0;i<word.length;i+=max)lines.push(word.slice(i,i+max));}
+      if(word.length>max){
+        if(chunk)lines.push(chunk);
+        chunk="";
+        const chars=Array.from(word);
+        for(let i=0;i<chars.length;i+=max)lines.push(chars.slice(i,i+max).join(""));
+      }
       else chunk=chunk?chunk+" "+word:word;
     }
     if(chunk)lines.push(chunk);return lines;
   }
-  // Choose a complete example from the released text. No new factual or deployment claims are generated.
+  // Keep an entire reviewed example together with every study-wide caveat.
+  // Scope is prose, so a keyword list cannot tell us which sentences to drop.
   function socialBeats() {
-    const words=t=>new Set(String(t||"").toLowerCase().match(/[a-z0-9]{3,}/g)||[]);
-    const title=packet.result.title||packet.topic||"Syscoin field study";
-    const topicWords=words(title);
-    function concise(text,limit=240) {
-      text=String(text||"").trim();
-      if(text.length<=limit)return text;
-      const sentences=typeof Intl.Segmenter==="function"?
-        Array.from(new Intl.Segmenter("en",{granularity:"sentence"}).segment(text),s=>s.segment.trim()):
-        text.match(/[^.!?]+[.!?]+(?:\s|$)/g)||[];
-      const selfContained=s=>s.length>=18&&s.length<=limit&&!/^(?:they|it|this|these|that|however|therefore|also|instead|see|source status)\b/i.test(s);
-      return sentences.find(selfContained)||"";
+    const words = text => new Set(String(text || "").toLowerCase().match(/[a-z0-9]{3,}/g) || []);
+    const title = packet.result.title || packet.topic || "Syscoin field study";
+    const topic = words(title);
+    const caveats = [...new Set((Array.isArray(packet.result.caveats) ? packet.result.caveats : [])
+      .filter(value => typeof value === "string" && value.trim()).map(value => value.trim()))];
+    const examples = slides.map((slide,chapter) => {
+      const {kind, prompt, states: choices} = slide.interaction || {};
+      const states = (Array.isArray(choices) ? choices : []).filter(entry =>
+        typeof entry?.label === "string" && typeof entry.detail === "string");
+      const sources = (Array.isArray(slide.source_ids) ? slide.source_ids : []).map(id => references.get(id)).filter(Boolean);
+      const overlap = [...words(slide.headline+" "+slide.explanation)].filter(word => topic.has(word)).length;
+      const rank = overlap * 4 + Math.min(states.length,3) + (sources.length ? 8 : 0);
+      return {slide,chapter,kind,prompt,states,sources,rank};
+    }).sort((a,b) => b.rank - a.rank || a.chapter - b.chapter);
+
+    const beats = [];
+    function beat(head, text, kind, example, state = -1) {
+      const {chapter = -1, sources = [], states = []} = example || {};
+      for (const body of chunks(text)) {
+        const seconds = Math.max(4, Array.from(body).length / 18, 1 + body.split(/\s+/).length * .32);
+        beats.push({head,body,kind,chapter,state,states:state < 0 ? [] : states,sources,seconds});
+      }
     }
-    const candidates=slides.map((slide,chapter)=>{
-      const inter=slide.interaction||{};
-      const states=(Array.isArray(inter.states)?inter.states:[]).filter(v=>typeof v?.label==="string"&&typeof v?.detail==="string");
-      const sources=(slide.source_ids||[]).map(id=>references.get(id)).filter(Boolean);
-      const share=[...words(slide.headline+" "+slide.explanation)].filter(w=>topicWords.has(w)).length;
-      return {slide,chapter,states,sources,kind:inter.kind,rank:share*4+Math.min(states.length,3)+(sources.length?8:0)};
+    function duration() { return beats.reduce((sum,b) => sum + b.seconds, 0); }
+    const closing = "Open the interactive episode to check the source links and caveats.";
+    for (const example of examples) {
+      const {slide,kind,prompt,states} = example;
+      beats.length = 0;
+      if (title.length > 85) beat("Field study", title, "Introduction");
+      const opener = title.length > 85 ? "What to check" : title;
+      beat(opener, prompt || "Follow one claim from its mechanism to its evidence.", "Field question", example);
+      // A repeated qualification inside the chosen explanation already appears
+      // verbatim on its own timeline. Deduplicate complete passages only.
+      for (const caveat of caveats) {
+        if (!slide.explanation.includes(caveat)) beat("Where the claim holds", caveat, "Scope", example);
+      }
+      const longHeadline = slide.headline.length > 85;
+      if (longHeadline) beat("The mechanism", slide.headline, "Chapter", example);
+      beat(longHeadline ? "How it works" : slide.headline, slide.explanation, "The mechanism", example);
+      const action = kind === "compare" ? "Compare the cases" : kind === "checkpoint" ? "Check the evidence" : "Trace the mechanism";
+      states.forEach((entry,i) => beat(entry.label, entry.detail, action, example, i));
+      beat("Read the full study", closing, "Continue reading");
+      if (duration() <= 90) break;
+    }
+    if (duration() > 90) {
+      // A full example plus its qualifications can exceed the render ceiling.
+      // Give readers a way to check the study without making a partial claim.
+      beats.length = 0;
+      beat("Which network?", "Open the interactive study and find the network and version used in the example.", "Reading guide");
+      beat("What is active?", "Compare the example with the linked references. Check the deployment status before applying it to a live network.", "Sources");
+      beat("What are the limits?", "Read the study notes for assumptions and exceptions. Check each step against those limits.", "Scope");
+      beat("Read the full study", closing, "Continue reading");
+    }
+    const seconds = duration();
+    const scale = Math.max(43,seconds) / seconds;
+    let elapsed = 0;
+    return beats.map(b => {
+      const start = elapsed;
+      elapsed += b.seconds * scale;
+      return {...b,start,end:elapsed};
     });
-    candidates.sort((a,b)=>b.rank-a.rank||a.chapter-b.chapter);
-    const lead=candidates[0],alt=candidates.find(c=>c.chapter!==lead.chapter&&c.sources.length);
-    const beats=[],seen=new Set();
-    function beat(head,body,chapter,state,states,kind,sources,seconds) {
-      if(!body||seen.has(body))return false;
-      seen.add(body);
-      beats.push({head,body,chapter,state,states,kind,sources,seconds});
-      return true;
-    }
-    const question=String(lead.slide.interaction?.prompt||"").trim();
-    const hook=question&&question.length<=145&&question.endsWith("?")?question:"Follow one claim from its mechanism to its evidence.";
-    beat(title,hook,-1,-1,[],"Field question",lead.sources,6);
-    const context=concise(lead.slide.explanation);
-    if(context)beat(lead.slide.headline,context,lead.chapter,-1,lead.states,"The mechanism",lead.sources,11);
-    const picks=[0,lead.states.length-1];
-    if(lead.states.length>2)picks.splice(1,0,1);
-    for(const i of new Set(picks)){
-      const state=lead.states[i];
-      if(!state)continue;
-      const detail=concise(state.detail,260);
-      beat(state.label,detail,lead.chapter,i,lead.states,
-        lead.kind==="compare"?"Compare the cases":lead.kind==="checkpoint"?"Check the evidence":"Trace the mechanism",lead.sources,9);
-    }
-    // A qualifying clause travels with the example. Prefer a named boundary from the lead chapter.
-    const limits=/\b(?:only|depends|requires?|check|verify|proposed|proposal|testnet|unless|cannot|separately|assumes?)\b/i;
-    const localBound=lead.states.map((st,i)=>({text:concise(st.detail,250),i})).find(v=>v.text&&limits.test(v.text)&&!seen.has(v.text));
-    const caveats=(Array.isArray(packet.result.caveats)?packet.result.caveats:[]).map(c=>concise(c,220))
-      .filter(c=>c&&limits.test(c)&&!/offline example|source-status reminders|local reference pack|failed research assignments/i.test(c));
-    if(localBound){
-      beat(lead.states[localBound.i].label,localBound.text,lead.chapter,localBound.i,lead.states,"What to verify",lead.sources,8);
-    }else if(caveats[0]){
-      beat("Where the claim holds",caveats[0],lead.chapter,-1,[],"Scope",lead.sources,8);
-    }else if(alt&&beats.length<5){
-      const extra=concise(alt.slide.explanation,230);
-      beat(alt.slide.headline,extra,alt.chapter,-1,alt.states,"Related evidence",alt.sources,9);
-    }
-    if(beats.length<3){
-      // Legacy text-only packet with unusually long sentences: use its actual source identity and reading guidance.
-      const named=lead.sources[0];
-      if(named)beat(named.title,"Read the cited reference alongside the episode’s explanation and compare their scope.",lead.chapter,-1,[],"Source to inspect",lead.sources,9);
-      const other=candidates.find(c=>c.chapter!==lead.chapter);
-      if(other)beat(other.slide.headline,"The full study walks through the evidence behind this chapter.",other.chapter,-1,[], "In the full episode",other.sources,7);
-    }
-    beat("Read the full study",title+(/[.!?]$/.test(title)?" ":". ")+"Open the interactive episode to check the source links and caveats.",-1,-1,[],"Continue reading",lead.sources,7);
-    const seconds=beats.reduce((sum,b)=>sum+b.seconds,0);
-    const scale=Math.max(43,Math.min(68,seconds))/seconds;
-    let elapsed=0;
-    return beats.map(b=>{const start=elapsed;elapsed+=b.seconds*scale;return {...b,start,end:elapsed};});
   }
   function prepareFilm() {
     const edition=new URLSearchParams(location.search).get("render");
@@ -282,14 +282,26 @@
     (Array.isArray(packet.result.caveats)?packet.result.caveats:[]).forEach(c=>{if(typeof c==="string")add("Scope of this study",c,slides.length,-1,[],"Study notes",[]);});
     }
     const duration=Math.ceil(frames[frames.length-1].end);
-    let stage, head,sub,kind,caption,traces,foot,counter,progress,last=-1;
+    let stage, bar,body,head,sub,kind,caption,traces,foot,counter,progress,last=-1;
     function makeStage(){
       document.body.classList.add("film");
       stage=node("section",null,"film-stage");stage.id="film-stage";if(social)stage.classList.add("social-cut");
-      const bar=node("div",null,"film-top");bar.append(node("strong","Proof Studies"),node("span","Syscoin education"));
-      const body=node("div",null,"film-body");kind=node("p",null,"film-code");head=node("h1",null,"film-title");
+      bar=node("div",null,"film-top");bar.append(node("strong","Proof Studies"),node("span","Syscoin education"));
+      body=node("div",null,"film-body");kind=node("p",null,"film-code");head=node("h1",null,"film-title");
       sub=node("p",null,"film-text");traces=node("ol",null,"film-trace");progress=node("div",null,"film-line");body.append(kind,head,sub,traces,progress);
       foot=node("div",null,"film-foot");caption=node("span",null,"film-source");counter=node("span");foot.append(caption,counter);stage.append(bar,body,foot);document.body.append(stage);
+      window.addEventListener("resize", fitShot);
+    }
+    // Reflow unusual combinations of long labels, titles and source status.
+    // Leave the full copy intact and reserve the gap for the arrival motion.
+    function fitShot() {
+      const height = stage.getBoundingClientRect().height;
+      if (!height) return;
+      const space = foot.getBoundingClientRect().top - bar.getBoundingClientRect().bottom - height * .05;
+      for (const scale of [1,.94,.88,.82,.76,.7,.64,.58,.52]) {
+        body.style.zoom = String(scale);
+        if (body.getBoundingClientRect().height <= space) break;
+      }
     }
     // Use the very same clock for preflight, rendering and the editor's shot list.
     const directions = ["route", "contrast", "checkpoint"];
@@ -307,7 +319,7 @@
     };
     window.readerDirection = name => {
       if (!directions.includes(name)) throw new Error("Unknown film direction.");
-      direction=name;
+      direction=name;last=-1;
     };
     window.readerDuration=duration;
     window.readerSeek=secs=>{
@@ -315,6 +327,7 @@
       const t=Math.max(0,Math.min(duration,Number(secs)||0));
       const idx=frames.findIndex(f=>t<f.end), i=idx<0?frames.length-1:idx,f=frames[i];
       if(last!==i){
+        stage.dataset.direction=direction;
         last=i;kind.textContent=f.kind+(f.chapter>=0&&f.chapter<slides.length?" · "+String(f.chapter+1).padStart(2,"0"):"");
         head.textContent=f.head;head.classList.toggle("long",f.head.length>74);sub.textContent=f.body;sub.classList.toggle("long",f.body.length>170);
         traces.replaceChildren();traces.hidden=f.states.length===0;
@@ -325,9 +338,10 @@
         // A compact source-status label fits small screens; full per-claim references remain in the reader.
         const statuses=[...new Set(f.sources.map(source=>source.status).filter(Boolean))];
         caption.textContent=statuses.length?statuses.join(" · "):(packet.mode==="demo"?"Local demo":"Reviewed episode");
+        foot.classList.toggle("dense",caption.textContent.length>110);
         counter.textContent=social?"Field study · "+(i+1)+" / "+frames.length:f.chapter>=0&&f.chapter<slides.length?"Chapter "+(f.chapter+1)+" / "+slides.length:f.kind;
+        fitShot();
       }
-      stage.dataset.direction=direction;
       // No CSS transition timers. A cut can be sought in either direction.
       const ease=x=>1-Math.pow(1-Math.max(0,Math.min(1,x)),3);
       const arrival=ease((t-f.start)/.52);

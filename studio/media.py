@@ -3,6 +3,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -13,6 +14,8 @@ from . import editorial, motion
 from .swarm import SCROLL_STORY, StepError
 
 ROOT = Path(__file__).resolve().parents[1]
+RENDER_LEASE = 1900
+MAX_ATTEMPTS = 3
 
 
 def init(path):
@@ -28,6 +31,21 @@ def init(path):
             db.execute("ALTER TABLE media_jobs ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0")
         if "output_tokens" not in columns:
             db.execute("ALTER TABLE media_jobs ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0")
+        if "delivery_issues" not in columns:
+            db.execute("ALTER TABLE media_jobs ADD COLUMN delivery_issues TEXT")
+
+
+def delivery_issues(row):
+    """Read the channel flags, falling back to the marker saved by older renderers."""
+    if "delivery_issues" in row.keys() and row["delivery_issues"] is not None:
+        try:
+            channels = json.loads(row["delivery_issues"])
+            if isinstance(channels,list):
+                return [channel for channel in ("x","instagram") if channel in channels]
+        except (TypeError,ValueError):
+            pass
+    return [channel for channel in ("x","instagram")
+            if re.search(r"\b"+channel+r" needs attention:",row["detail"] or "",re.I)]
 
 
 def available(path, ident, video):
@@ -63,6 +81,13 @@ def _finish(path, ident, status, detail):
         db.execute("UPDATE media_jobs SET status=?,detail=?,updated_at=? WHERE run_id=?", (status,detail[:550],int(time.time()),ident))
 
 
+def _wait(path, ident, detail, retry_at, *, unspent):
+    with closing(connect(path)) as db, db:
+        db.execute("""UPDATE media_jobs SET status='waiting',detail=?,updated_at=?,
+                   attempts=attempts-? WHERE run_id=? AND status='rendering'""",
+                   (detail,retry_at,int(unspent),ident))
+
+
 def _routes(file, persona):
     if not file.exists():
         return {}
@@ -70,7 +95,10 @@ def _routes(file, persona):
         info=os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_size > 32_000:
             raise ValueError("Distribution routes require an owner-controlled local file.")
-        return json.load(stream).get(persona,{})
+        routes = json.load(stream)
+        if not isinstance(routes, dict) or not isinstance(routes.get(persona, {}), dict):
+            raise ValueError("Invalid persona distribution routes.")
+        return routes.get(persona, {})
 
 
 def _destination(route):
@@ -87,22 +115,27 @@ def process_one(app, port):
     now = int(time.time())
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        candidates = db.execute("""SELECT r.id,r.persona,COALESCE(r.owner_commission,parent.owner_commission) AS owner_commission
+        expired = db.execute("""UPDATE media_jobs SET status='failed',updated_at=?,
+                             detail='Final rendering attempt expired. Video withheld.'
+                             WHERE status='rendering' AND updated_at<? AND attempts>=?""",
+                             (now,now-RENDER_LEASE,MAX_ATTEMPTS)).rowcount
+        candidates = db.execute("""SELECT r.id,r.persona,m.detail,m.delivery_issues,COALESCE(m.attempts,0)+1 AS attempt,
+            COALESCE(r.owner_commission,parent.owner_commission) AS owner_commission
             FROM runs r LEFT JOIN runs parent ON parent.id=r.editorial_parent LEFT JOIN media_jobs m ON r.id=m.run_id
             WHERE r.mode='openai' AND r.status='done'
               AND COALESCE(r.presentation_format,'')<>?
               AND EXISTS (SELECT 1 FROM editorial_rounds e WHERE e.run_id=r.id AND e.status='complete' AND e.decision='release') AND (m.run_id IS NULL OR
-              (m.status='waiting' AND ? AND m.updated_at<=?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<3))
-            ORDER BY r.created_at""",(SCROLL_STORY,bool(tools),now,now-1900))
+              (m.status='waiting' AND ? AND m.updated_at<=?) OR (m.status='rendering' AND m.updated_at<? AND m.attempts<?))
+            ORDER BY r.created_at""",(SCROLL_STORY,bool(tools),now,now-RENDER_LEASE,MAX_ATTEMPTS))
         run = next((r for r in candidates if editorial.can_release(path,r["id"])),None)
         if not run:
-            return False
+            return bool(expired)
         ident = run["id"]
         db.execute("""INSERT INTO media_jobs(run_id,status,updated_at,motion_sha256) VALUES(?,'rendering',?,'')
             ON CONFLICT(run_id) DO UPDATE SET status='rendering',updated_at=excluded.updated_at,
             attempts=attempts+1,motion_sha256=''""",(ident,now))
     if not tools:
-        _finish(path,ident,"waiting","Waiting for local Node, Chromium and H.264 FFmpeg.")
+        _wait(path,ident,"Waiting for local Node, Chromium and H.264 FFmpeg.",now,unspent=True)
         return False
     node,chrome,ffmpeg = tools
     folder=app.data/"renders"; folder.mkdir(parents=True,exist_ok=True)
@@ -116,46 +149,57 @@ def process_one(app, port):
                                env=env,cwd=ROOT,timeout=1800,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         motion.produce(app.swarm, ident, video, [], render, ffmpeg, env)
         message="Rendered H.264 video passed visual review at half-second intervals."
+        issues = delivery_issues(run)
         route_file=app.data/"draft-routes.json"
         if route_file.is_file() and run["persona"] and run["owner_commission"] is None and editorial.can_release(path, ident):
-            from .postmill import export_draft, publish_release, PostmillError
+            from .postmill import export_draft, ledger_for, publish_release, PostmillError
             persona=json.loads(run["persona"])["id"]
             for channel,route in _routes(route_file,persona).items():
                 if channel not in ("x","instagram"):
                     raise ValueError("Invalid persona distribution route.")
+                if channel in issues:
+                    message += f" {channel} needs attention: Check Postmill before retrying."
+                    continue
                 account,action=_destination(route)
-                def still_authorized():
-                    return (_routes(route_file,persona).get(channel)==route and
-                            editorial.can_release(path,ident) and motion.reviewed(social_video))
                 social_video=folder/(ident+"-social.mp4")
                 motion.produce(app.swarm, ident, social_video, ["--social"], render, ffmpeg, env)
-                kwargs={"account":account,"channel":channel,"media":social_video,"ledger":app.data/"postmill-drafts.sqlite3"}
+                social_digest = motion.digest(social_video)
+                def still_authorized():
+                    return (_routes(route_file,persona).get(channel)==route and
+                            editorial.can_release(path,ident) and motion.reviewed(social_video,expected=social_digest))
+                kwargs={"account":account,"channel":channel,"media":social_video,"ledger":ledger_for(app.data),
+                        "before_submit":still_authorized}
                 try:
                     if not still_authorized():
                         continue
                     if action=="publish":
-                        receipt=publish_release(app.packet(ident),authorized=True,before_submit=still_authorized,**kwargs)
+                        receipt=publish_release(app.packet(ident),authorized=True,**kwargs)
                         message += f" {channel}: {receipt['status']}."
                     else:
-                        export_draft(app.packet(ident),**kwargs)
-                        message += f" {channel} draft created."
+                        receipt=export_draft(app.packet(ident),**kwargs)
+                        message += f" {channel}: {receipt['status']}."
                 except PostmillError as exc:
+                    # Another channel can still interrupt this render. Save uncertainty now
+                    # so recovery cannot retry the affected channel against a changed route.
+                    issues.append(channel)
+                    with closing(connect(path)) as db, db:
+                        db.execute("UPDATE media_jobs SET delivery_issues=? WHERE run_id=?",
+                                   (json.dumps(issues),ident))
                     message += f" {channel} needs attention: {exc}."
         fingerprint = motion.digest(video)
         if not motion.reviewed(video, expected=fingerprint) or not editorial.can_release(path, ident):
             raise motion.Hold("Video or editorial decision changed. Review required.")
         with closing(connect(path)) as db, db:
-            db.execute("""UPDATE media_jobs SET status='ready', detail=?, updated_at=?, motion_sha256=?
-                WHERE run_id=?""", (message[:550], int(time.time()), fingerprint, ident))
+            db.execute("""UPDATE media_jobs SET status='ready', detail=?, updated_at=?, motion_sha256=?,delivery_issues=?
+                WHERE run_id=?""", (message[:550], int(time.time()), fingerprint, json.dumps(issues), ident))
     except motion.Hold as exc:
         _finish(path,ident,"failed",str(exc))
     except StepError as exc:
-        if exc.unspent and exc.retryable:
+        if exc.retryable and not exc.fatal and (exc.unspent or run["attempt"] < MAX_ATTEMPTS):
+            # Completed sheets are cached by motion for this exact candidate.
+            # Keep both the run charge and attempt on a spent provider retry.
             retry_at = int(time.time()) + max(15, int(exc.wait or 60))
-            with closing(connect(path)) as db, db:
-                db.execute("""UPDATE media_jobs SET status='waiting', detail=?, updated_at=?,
-                    attempts=attempts-1 WHERE run_id=?""",
-                    ("Waiting for the visual reviewer.",retry_at,ident))
+            _wait(path,ident,"Waiting for the visual reviewer.",retry_at,unspent=exc.unspent)
         else:
             _finish(path,ident,"failed","Visual review unavailable. Video withheld.")
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as exc:

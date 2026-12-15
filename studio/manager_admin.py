@@ -119,6 +119,11 @@ def _validate(action, arguments, request_id):
         raise ValueError("Invalid desk identifier.")
     if "run_id" in result and not triage.RUN_ID.fullmatch(result["run_id"]):
         raise ValueError("Invalid research run identifier.")
+    if action in ("configure_desk", "form_desk"):
+        from .manager_dispatch import desk_identity
+        for field in ("name", "voice", "beat"):
+            if field in result:
+                desk_identity(field, result[field])
     return result
 
 

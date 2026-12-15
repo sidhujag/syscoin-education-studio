@@ -2,144 +2,243 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
   <title>Syscoin Education Studio</title>
+  <link rel="icon" href="/syscoin-mark.svg">
   <link rel="stylesheet" href="/dashboard.css">
   <script src="/dashboard.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
-  <header class="masthead">
-    <div class="shell header-inner">
-      <a class="brand" href="/" aria-label="Syscoin Education Studio home">
-        <span class="sigil" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>Syscoin <strong>Studio</strong></span>
-      </a>
-      <a class="manager-launch" href="/manager/">Talk to manager <span aria-hidden="true">↗</span></a>
-      <details class="workspace-menu"><summary>Workspace</summary><nav aria-label="Workspace">
-        <a href="/personas/">Personas</a>
-        <a href="#runs">Runs</a>
-        <a href="#sources">Sources</a>
-        <a href="/learning/">Learning loop</a>
-        <a href="/attention/" id="owner-inbox">Owner inbox</a>
-      </nav></details>
-      <div id="connection" class="connection" role="status" data-state="loading"><span></span><span id="connection-text">Connecting</span></div>
+  <header class="mast">
+    <div class="shell">
+      <a class="brand" href="/" data-home><img src="/syscoin-mark.svg" alt="" width="32" height="32">Syscoin <strong>Studio</strong></a>
+      <nav aria-label="Studio">
+        <a href="/#pulse" class="pulse-link">Network &amp; R&amp;D</a>
+        <a href="/manager/">Manager</a>
+        <a href="/outreach/">Outreach</a>
+        <a href="/attention/">Inbox</a>
+        <details class="more">
+          <summary>More</summary>
+          <div>
+            <a href="/#pulse" class="pulse-link">Network &amp; R&amp;D</a>
+            <a href="/personas/">Personas</a>
+            <a href="/learning/">Learning</a>
+            <a href="/#sources">Research sources</a>
+            <a href="/#gallery">Episode gallery</a>
+            <a href="/#health">Studio details</a>
+          </div>
+        </details>
+      </nav>
     </div>
   </header>
-
-  <main id="main" class="shell">
-    <div class="intro">
-      <div>
-        <p class="eyebrow intro-kicker"><span aria-hidden="true"></span> Research workspace</p>
-        <h1>Education studio<span>.</span></h1>
-      </div>
-      <p class="intro-note">Follow an assignment from the research queue to its evidence. Turn verified findings into interactive lessons.</p>
+  <main class="shell" id="main">
+    <noscript>The studio needs JavaScript to load research and show live progress.</noscript>
+    <div class="offline" id="offline" role="alert" hidden>
+      <span id="offline-message"></span>
+      <button type="button" class="link-button" id="retry">Try again</button>
     </div>
-
-    <section class="launch-grid" aria-label="Start research or preview an episode">
-      <div class="panel composer">
-        <div class="section-heading">
-          <div><p class="eyebrow">Research</p><h2>Start a run</h2></div>
-          <span id="worker-cap" class="quiet-tag" hidden></span>
-        </div>
-        <p id="codex-allowance" hidden></p>
-        <form id="run-form">
-          <label for="topic">Research question</label>
-          <textarea id="topic" name="topic" rows="2" required maxlength="500" placeholder="Enter a research question">How can one mining hash satisfy two networks?</textarea>
-          <div class="form-grid">
-            <fieldset>
-              <legend>Execution mode</legend>
-              <div class="mode-options">
-                <label class="mode"><input type="radio" name="mode" value="demo" checked><span>Local demo</span></label>
-                <label class="mode" id="openai-label"><input id="openai-mode" type="radio" name="mode" value="openai" disabled><span>OpenAI</span></label>
+    <div id="overview">
+      <div class="opening">
+        <section class="composer" aria-labelledby="ask-heading">
+          <h1 id="ask-heading">Ask the swarm<span>.</span></h1>
+          <form id="run-form">
+            <div class="question">
+              <label class="sr-only" for="topic">Research question</label>
+              <textarea id="topic" name="topic" rows="3" required maxlength="2000" placeholder="What should the swarm investigate?" autocomplete="off" aria-describedby="mode-hint"></textarea>
+              <div class="composer-bar">
+                <div class="preferences">
+                  <label for="format" class="sr-only">What to create</label>
+                  <select id="format" name="format">
+                    <option value="investigation">Research answer</option>
+                    <option value="lesson">Interactive lesson</option>
+                    <option value="demo">Local demo</option>
+                  </select>
+                  <button class="settings" id="settings" type="button" aria-label="Research settings" title="Research settings" aria-controls="options" aria-expanded="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>
+                  </button>
+                </div>
+                <button class="primary" type="submit" id="submit-run" disabled><span id="send-label">Ask</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
               </div>
-            </fieldset>
-            <div class="count-field">
-              <label for="count">Assignments</label>
-              <input id="count" type="number" name="count" value="6" min="1" step="1" required>
+              <div id="options" hidden>
+                <label for="count">Research assignments</label>
+                <input id="count" type="number" name="count" value="6" min="2" max="12" step="1" required>
+                <small id="model-tiers"></small>
+              </div>
             </div>
-          </div>
-          <div class="composer-footer">
-            <p id="mode-hint">Runs with local fixtures and makes zero model calls.</p>
-            <button class="primary" type="submit" id="submit-run">Start run <span aria-hidden="true">↗</span></button>
-          </div>
-          <p id="form-error" role="alert" hidden></p>
-        </form>
+            <p class="helper" id="mode-hint">Checking live research availability…</p>
+            <p class="warning" id="form-error" role="alert" hidden></p>
+          </form>
+          <div id="sent" role="status"></div>
+          <article id="instant" aria-labelledby="instant-question" hidden>
+            <div class="section-heading">
+              <p id="instant-when" class="meta"></p>
+              <button type="button" id="dismiss" class="link-button" aria-label="Dismiss quick answer">Dismiss</button>
+            </div>
+            <h2 id="instant-question"></h2>
+            <div id="instant-answer" role="status"></div>
+            <div class="actions">
+              <a href="/#pulse" id="instant-source">View checks →</a>
+              <button type="button" id="deeper" class="secondary">Investigate further</button>
+            </div>
+          </article>
+        </section>
+        <aside class="summary" aria-label="Studio overview">
+          <section aria-labelledby="now-heading">
+            <div class="section-heading">
+              <h2 id="now-heading">Right now</h2>
+              <button type="button" class="connection" id="connection" data-state="loading" aria-label="Refresh studio" title="Refresh studio">
+                <i></i><span id="connection-text">Connecting</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+              </button>
+            </div>
+            <div class="signal" id="signal">
+              <svg viewBox="0 0 56 44" width="56" height="44" aria-hidden="true">
+                <path d="M9 22 32 6l16 16-16 16L9 22h39M32 6v32"/>
+                <circle cx="32" cy="6" r="3"/><circle cx="32" cy="38" r="3"/><circle cx="48" cy="22" r="3"/>
+                <circle cx="9" cy="22" r="4"/>
+              </svg>
+              <div><p id="now-status" role="status">Loading activity…</p><p id="schedule" class="meta"></p></div>
+            </div>
+            <p id="studio-warning" class="warning" hidden></p>
+          </section>
+          <section aria-labelledby="needs-heading">
+            <h2 id="needs-heading">Needs you</h2>
+            <a class="notice" id="owner-inbox" href="/attention/">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 5h12l3 8v6H3zM3 13h5l2 3h4l2-3h5"/></svg>
+              <span id="inbox-title">Owner inbox</span><span class="note" id="inbox-count"></span><span aria-hidden="true">→</span>
+            </a>
+            <a class="notice" id="outreach" href="/outreach/">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h11v3M4 5v14h14v-7M20 3l1 1-9 9-3 1 1-3z"/></svg>
+              <span id="outreach-title">Outreach sets</span><span class="note" id="outreach-count"></span><span aria-hidden="true">→</span>
+            </a>
+          </section>
+        </aside>
       </div>
-
-      <article class="episode-card">
-        <div class="episode-copy">
-          <p class="eyebrow">Interactive episode</p>
-          <h2>One hash,<br>two networks.</h2>
-          <p>Explore how Bitcoin and Syscoin decide whether the same mining work meets their own targets.</p>
-        </div>
-        <div class="episode-visual" aria-hidden="true">
-          <i class="orbit orbit-outer"></i><i class="orbit orbit-inner"></i>
-          <i class="orbit-axis axis-a"></i><i class="orbit-axis axis-b"></i>
-          <i class="core"></i><i class="orb orb-one"></i><i class="orb orb-two"></i>
-        </div>
-        <div class="episode-actions">
-          <a class="episode-action" href="/episodes/one-hash/">Open episode <span aria-hidden="true">↗</span></a>
-          <a class="episode-action" href="/episodes/one-hash/one-hash.mp4">Watch vertical cut <span aria-hidden="true">▶</span></a>
-        </div>
-      </article>
-    </section>
-
-    <section class="metrics" aria-label="Research totals">
-      <div><span>Runs</span><strong id="metric-runs">—</strong></div>
-      <div><span>Run tasks</span><strong id="metric-tasks">—</strong></div>
-      <div><span>Completed</span><strong id="metric-done">—</strong></div>
-      <div><span>Failed</span><strong id="metric-failed">—</strong></div>
-    </section>
-
-    <div id="runs" class="operations-grid">
-      <section class="panel run-browser" aria-labelledby="runs-heading">
-        <div class="section-heading"><h2 id="runs-heading">Run history</h2><span id="run-count" class="quiet-tag" hidden></span></div>
-        <div id="run-list" class="run-list"><p class="empty">Waiting for the local service.</p></div>
+      <section id="active" aria-labelledby="active-heading" hidden>
+        <h2 id="active-heading">Current work</h2>
+        <div id="active-list"></div>
       </section>
-
-      <section class="panel assignment-panel" aria-labelledby="task-heading">
+      <section id="pulse" aria-labelledby="pulse-heading">
+        <h2 id="pulse-heading" class="sr-only">Network &amp; development</h2>
+        <details class="monitor" id="network">
+          <summary>
+            <span class="section-heading"><span>Network</span><span id="network-when" class="meta"></span></span>
+            <span id="network-summary" class="monitor-copy">Checking for network observations…</span>
+          </summary>
+          <div id="network-details"></div>
+        </details>
+        <details class="monitor" id="development">
+          <summary>
+            <span class="section-heading"><span>Research &amp; development</span><span id="feed-when" class="meta"></span></span>
+            <span id="feed-summary" class="monitor-copy">Checking for project updates…</span>
+          </summary>
+          <div id="feed-details"></div>
+        </details>
+      </section>
+      <section id="recent" aria-labelledby="recent-heading">
         <div class="section-heading">
-          <div><p class="eyebrow">Selected run</p><h2 id="task-heading">Assignments</h2></div>
-          <span class="state-tag" id="run-state" hidden></span>
+          <h2 id="recent-heading">Recent work</h2>
+          <div id="filters" aria-label="Filter recent work" role="group">
+            <button type="button" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" data-filter="investigation" aria-pressed="false">Research</button>
+            <button type="button" data-filter="reviewed" aria-pressed="false">Reviewed</button>
+          </div>
         </div>
-        <div id="run-meta" class="run-meta" hidden></div>
-        <form id="steer-form" hidden><label for="steer-body">Interject in this run</label>
-          <input id="steer-body" minlength="3" maxlength="700" required placeholder="Ask the researchers to check a specific claim">
-          <button class="quiet-button" type="submit">Send direction</button><small id="steer-status" role="status"></small>
-        </form><div id="directions"></div>
-        <div id="task-list" class="task-list"><p class="empty">Start a run to see its assignments.</p></div>
+        <div id="run-list"><p class="empty">Loading your recent work…</p></div>
+        <button type="button" class="link-button" id="show-all" hidden></button>
       </section>
     </div>
 
-    <section class="panel editorial-panel" id="editorial-panel" aria-labelledby="editorial-heading" hidden>
-      <div class="section-heading">
-        <h2 id="editorial-heading">Editorial decision</h2>
-        <span id="editorial-state" class="state-tag"></span>
+    <section id="runs" hidden aria-labelledby="run-heading">
+      <div class="back-bar">
+        <a href="/" data-home>← Overview</a>
+        <a href="/" data-home="ask">Ask another question ↗</a>
       </div>
-      <div id="editorial-body"></div>
+      <p class="empty" id="run-missing" role="status" hidden></p>
+      <div id="run-detail" hidden>
+        <div class="section-heading">
+          <p id="run-meta" class="meta"></p>
+          <p id="run-state" role="status"></p>
+        </div>
+        <h1 id="run-heading" tabindex="-1"></h1>
+        <button type="button" id="expand-question" class="link-button" aria-expanded="false" hidden>Show full question</button>
+        <div id="run-links" class="actions"></div>
+        <div id="progress"></div>
+        <div id="run-problem" class="warning" role="alert" hidden></div>
+        <form id="steer-form" hidden>
+          <label for="steer-body">Guide the next step</label>
+          <div class="actions">
+            <input id="steer-body" minlength="3" maxlength="700" required placeholder="Add a question or point to check" autocomplete="off">
+            <button class="secondary" id="steer" type="submit">Send direction</button>
+          </div>
+          <p id="steer-status" role="status"></p>
+        </form>
+        <div id="directions"></div>
+        <div id="stop-controls" hidden>
+          <button id="stop" type="button" class="link-button">Stop investigation</button>
+          <div id="stop-confirm" hidden>
+            <p>Stop this investigation? It won’t continue to the next step.</p>
+            <div class="actions"><button type="button" class="secondary" id="confirm-stop">Yes, stop</button><button type="button" id="cancel-stop" class="link-button">Keep working</button></div>
+          </div>
+          <p id="stop-status" role="alert"></p>
+        </div>
+
+        <div id="answer"></div>
+        <div id="publication"></div>
+        <section id="editorial-panel" hidden aria-labelledby="editorial-heading">
+          <h2 id="editorial-heading">Editorial decision</h2>
+          <div id="editorial-body"></div>
+        </section>
+        <details class="fold" id="assignments">
+          <summary>Assignments <span class="note" id="task-count"></span></summary>
+          <div class="assignment-grid">
+            <div id="task-list"></div>
+            <section class="result-panel" aria-labelledby="result-heading">
+              <div class="section-heading">
+                <h3 id="result-heading" tabindex="-1">Assignment result</h3>
+                <button id="copy-result" class="secondary" type="button" hidden>Copy</button>
+              </div>
+              <div id="result-body"></div>
+            </section>
+          </div>
+        </details>
+        <details class="fold" id="activity">
+          <summary>Activity log</summary>
+          <div id="event-list"></div>
+        </details>
+      </div>
     </section>
+    <p id="copy-message" role="status"></p>
 
-    <div class="detail-grid">
-      <section class="panel result-panel" aria-labelledby="result-heading">
-        <div class="section-heading"><h2 id="result-heading">Assignment result</h2><button id="copy-result" class="quiet-button" type="button" hidden>Copy</button></div>
-        <div id="result-body"><p class="empty">Select an assignment to inspect its result.</p></div>
-        <p id="copy-message" class="sr-only" role="status"></p>
-      </section>
-
-      <section class="panel event-panel" aria-labelledby="event-heading">
-        <div class="section-heading"><h2 id="event-heading">Activity</h2></div>
-        <div id="event-list"><p class="empty">Activity appears when a run starts.</p></div>
-      </section>
-    </div>
-
-    <section id="sources" class="panel source-panel" aria-labelledby="source-heading">
-      <div class="section-heading"><div><p class="eyebrow">Evidence</p><h2 id="source-heading">Research sources</h2></div></div>
-      <div id="source-list" class="source-list"><p class="empty">Waiting for the source catalog.</p></div>
+    <section class="resources" aria-label="Studio resources">
+      <details class="fold" id="health">
+        <summary>Studio details</summary>
+        <div class="details-grid">
+          <div><h3>Workspace</h3><p id="worker-cap"></p><p id="metrics"></p></div>
+          <div><h3>Live research</h3><p id="provider-status"></p><p id="codex-allowance"></p></div>
+          <div><h3>Syscoin documentation</h3><p id="doc-status"></p><p id="revision"></p></div>
+        </div>
+      </details>
+      <details class="fold" id="sources">
+        <summary>Research sources</summary>
+        <div id="source-list" class="source-list"><p class="empty">Loading sources…</p></div>
+      </details>
+      <details class="fold" id="gallery">
+        <summary>Episode gallery</summary>
+        <div class="source-list">
+          <a href="/episodes/one-hash/">One hash, two networks ↗</a>
+          <a href="/episodes/one-hash/one-hash.mp4">Watch the vertical cut ↗</a>
+          <a href="/episodes/one-proof/">Did Bitcoin mine this block? ↗</a>
+          <a href="/episodes/proof-in-motion/">The Second Receipt ↗</a>
+          <a href="/episodes/syscoin-stack/">What happens after Send? ↗</a>
+          <a href="/episodes/syscoin-story/">Why build on Syscoin? ↗</a>
+        </div>
+      </details>
     </section>
-
-    <footer class="footer"><span>Syscoin Education Studio</span><a href="#main">Back to top ↑</a></footer>
+    <footer><span>Syscoin Education Studio</span><a href="#main">Back to top ↑</a></footer>
   </main>
 </body>
 </html>

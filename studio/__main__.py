@@ -1,6 +1,6 @@
 """Run the personal education studio on loopback."""
 import argparse
-from . import keypool
+from . import keypool, operations, research_feed, outreach, runtime
 from contextlib import closing
 import getpass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +15,7 @@ import threading
 from urllib.parse import unquote, urlsplit, parse_qs
 
 from . import capabilities, learning, personas, credentials, media, editorial, triage, owner, interjections, attention, community, owner_alerts, manager, manager_admin, local_session
-from .swarm import SCROLL_STORY, Swarm, model_provider
+from .swarm import INVESTIGATION, SCROLL_STORY, Swarm, model_provider
 
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("studio")
@@ -40,22 +40,104 @@ class Studio:
         attention.init(self.swarm.db_path)
         manager.init(self.swarm.db_path)
         manager_admin.init(self.swarm.db_path)
+        runtime.init(self.swarm.db_path)
         self.owner_token = owner.token(data)
         self.manager_token = owner.manager_token(data)
         self.manager_sessions = local_session.ManagerSessions()
         self.owner_sessions = local_session.BrowserSessions(scope=local_session.OWNER_SCOPE)
         self.stop = threading.Event()
         self.wake = threading.Event()
+        self.dispatch = threading.Event()
+        self.sync_docs = os.getenv("STUDIO_SYNC_DOCS") == "1"
+
+        self._install_gate = ROOT / ".install-pending"
+        self.accepting = threading.Event()
+        if not self._install_gate.exists():
+            self.accepting.set()
+        self.threads = []
+        self.started = False
+
+    def health(self):
+        state = runtime.readiness(self)
+        if not self.accepting.is_set():
+            return {**state, "preflight_ready": state["ready"], "ready": False}
+        return state
 
     def start(self, port):
-        threading.Thread(target=self._attention,daemon=True).start()
-        threading.Thread(target=self._community,daemon=True).start()
-        threading.Thread(target=self._private_reviews,daemon=True).start()
-        threading.Thread(target=self._board,daemon=True).start()
-        threading.Thread(target=self._render, args=(port,),daemon=True).start()
+        if self.started:
+            return
+
+        def run(target, *args):
+            # A staged install must be approved before any loop can claim work.
+            # Only the installer writes the revision. Rollback deletes the file.
+            while not self.accepting.wait(0.25):
+                if self.stop.is_set():
+                    return
+                try:
+                    revision = os.getenv("STUDIO_REVISION")
+                    if revision and self._install_gate.read_text() == revision:
+                        self.accepting.set()
+                except FileNotFoundError:
+                    if not self.accepting.is_set():
+                        return
+            if not self.stop.is_set():
+                target(*args)
+
+        def launch(target, *args):
+            thread = threading.Thread(target=run, args=(target, *args), daemon=True, name="studio-" + target.__name__.lstrip("_"))
+            self.threads.append(thread)
+            thread.start()
+
+        for action in (self._attention, self._community, self._private_reviews, self._board, self._dispatch,
+                       self._manage, self._outreach):
+            launch(action)
+        launch(self._render, port)
         for _ in range(self.workers):
-            threading.Thread(target=self._worker, daemon=True).start()
-        threading.Thread(target=self._manage, daemon=True).start()
+            launch(self._worker)
+        if self.sync_docs:
+            launch(self._documents)
+        if os.getenv("STUDIO_MONITOR") == "1":
+            launch(self._periodic, runtime.monitor, 10)
+            launch(self._periodic, research_feed.poll, 5)
+        self.started = True
+
+    def _periodic(self, action, interval):
+        while not self.stop.is_set():
+            try:
+                action(self.swarm)
+            except Exception:
+                LOG.exception("Could not refresh %s.", action.__name__)
+            self.stop.wait(interval)
+
+    def _outreach(self):
+        while not self.stop.is_set():
+            try:
+                if outreach.process_one(self.swarm):
+                    continue
+            except Exception:
+                LOG.exception("Outreach work interrupted.")
+            self.stop.wait(2)
+
+    def _documents(self):
+        from . import documents
+        while not self.stop.is_set():
+            try:
+                documents.refresh(self.swarm)
+            except Exception:
+                LOG.exception("Could not refresh the documentation cache.")
+            self.stop.wait(300)
+
+    def _dispatch(self):
+        # Owner work must not sit behind scheduled checks or network I/O.
+        while not self.stop.is_set():
+            self.dispatch.clear()
+            try:
+                if manager.process_one(self.swarm):
+                    self.wake.set()
+                    continue
+            except Exception:
+                LOG.exception("Commission dispatch interrupted.")
+            self.dispatch.wait(2)
 
     def _board(self):
         while not self.stop.is_set():
@@ -132,8 +214,6 @@ class Studio:
                 if self.swarm.model_provider == "api":
                     credentials.load_key(self.data)
                 credentials.load_postmill(self.data)
-                if manager.process_one(self.swarm):
-                    self.wake.set()
                 personas.check_due(self.swarm)
                 capabilities.sync_audience(self.swarm.db_path,automatic=True)
                 if learning.launch_followup(self.swarm):
@@ -146,7 +226,7 @@ class Studio:
         if editorial._held(self.swarm.db_path,ident): return None
         with closing(capabilities.connect(self.swarm.db_path)) as db:
             row = db.execute("SELECT id,topic,mode,status,result,model_provider,presentation_format FROM runs WHERE id=?", (ident,)).fetchone()
-        if not row or not row["result"]:
+        if not row or not row["result"] or row["presentation_format"] == INVESTIGATION:
             return None
         decision=editorial.records(self.swarm.db_path,ident).get(ident)
         if decision and decision.get("decision")=="release" and not editorial.can_release(self.swarm.db_path,ident):
@@ -206,6 +286,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         path = unquote(urlsplit(self.path).path)
+        if path == "/api/health":
+            return self.json(200, self.app.health())
+        if not self.app.accepting.is_set():
+            return self.json(503, {"error": "Studio is starting. Retry shortly."})
         for scope in (local_session.MANAGER_SCOPE, local_session.OWNER_SCOPE):
             if path == scope.path + "/session":
                 return self.browser_session_status(scope)
@@ -247,6 +331,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(404,{"error":"Unknown private route."})
         if path=="/attention/":
             return self.file(ROOT/"web","attention.html")
+        if path == "/outreach/":
+            return self.file(ROOT / "web", "outreach.html")
+        if path in ("/outreach.css", "/outreach.js", "/media-art.css", "/media-art.js",
+                    "/syscoin-mark.svg", "/zksys-mark.svg"):
+            return self.file(ROOT / "web", path[1:])
+        if path == "/api/outreach":
+            query = parse_qs(urlsplit(self.path).query)
+            run = query.get("run", [None])[0]
+            try:
+                return self.json(200, outreach.state(self.app.swarm, run, query.get("set", [None])[0]))
+            except ValueError as error:
+                return self.json(400, {"error": str(error)[:240]})
         if path == "/manager/":
             return self.file(ROOT / "web", "manager.html")
         if path in ("/manager.js", "/manager.css"):
@@ -262,6 +358,9 @@ class Handler(BaseHTTPRequestHandler):
             state = self.app.swarm.snapshot(run_id=picked) if re.fullmatch(r"[0-9a-f]{32}", picked) else self.app.swarm.snapshot()
             with closing(capabilities.connect(self.app.swarm.db_path)) as db:
                 hidden=set(editorial._held_ids(self.app.swarm.db_path,db))
+                state["health"] = runtime.overview(self.app, db, hidden)
+            state["operations"] = operations.state(self.app.swarm.db_path)
+            state["research_feed"] = research_feed.state(self.app.swarm.db_path, catalog=self.app.swarm.research_sources())
             for collection in ("runs","tasks","events"):
                 state[collection]=[r for r in state[collection] if r.get("run_id",r["id"]) not in hidden]
             state["attention"] = attention.summary(self.app.swarm.db_path)
@@ -273,6 +372,10 @@ class Handler(BaseHTTPRequestHandler):
                 run["editorial"] = board.get(run["id"])
                 if run["editorial"] and run["editorial"].get("decision")=="release" and not editorial.can_release(self.app.swarm.db_path,run["id"]):
                     run["editorial"]={**run["editorial"],"decision":"withheld","reason":"Release awaits owner review."}
+                run["outreach_eligible"] = bool(
+                    run["mode"] == "openai" and run["result"]
+                    and (run["status"] == "answered" or (run["editorial"] or {}).get("decision") == "release")
+                    and outreach.eligible(self.app.swarm.db_path, run["id"]))
                 run["directions"] = interjections.for_run(self.app.swarm.db_path,run["id"])
                 run["media"] = rendered.get(run["id"])
             state["config"] = {"openai_available": state["openai_configured"], "models": state["models"],
@@ -303,7 +406,8 @@ class Handler(BaseHTTPRequestHandler):
                      and result.get("presentation_format") == SCROLL_STORY)
             if match[2] == "story/" and not story:
                 return self.json(404, {"error": "A scroll presentation is unavailable for that run."})
-            return self.file(ROOT / "web", "story-player.html" if story else "reader.html")
+            social = match[2] == "episode/" and parse_qs(urlsplit(self.path).query).get("render") == ["social"]
+            return self.file(ROOT / "web", "story-player.html" if story and not social else "reader.html")
         if path.startswith("/episodes/one-hash/"):
             return self.file(ROOT / "episodes/one-hash", path.removeprefix("/episodes/one-hash/") or "index.html")
         if path.startswith("/episodes/one-proof/"):
@@ -442,12 +546,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed(mutating=True):
             return
+        if not self.app.accepting.is_set():
+            return self.json(503, {"error": "Studio is starting. Retry shortly."})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Expected application/json."})
         path = urlsplit(self.path).path
         try:
             size = int(self.headers.get("Content-Length", 0))
-            max_size = 32_768 if path == "/api/private/manager/admin" else 8_192
+            max_size = 32_768 if path in ("/api/private/manager/admin", "/api/outreach/update") else 8_192
             if not 2 <= size <= max_size:
                 return self.json(413, {"error": "Invalid request size."})
             data = json.loads(self.rfile.read(size))
@@ -463,17 +569,20 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.can_access_private(path):
                     return self.json(403,{"error":"Owner credential required."})
                 if path == "/api/private/manager/message":
-                    reply = manager.respond(self.app.swarm, data["text"], data["request_id"])
-                    self.app.wake.set()
+                    investigate = data.get("investigate", False)
+                    if type(investigate) is not bool:
+                        raise ValueError("Choose a message or an investigation.")
+                    reply = manager.respond(self.app.swarm, data["text"], data["request_id"], investigate=investigate)
+                    self.app.dispatch.set()
                     return self.json(200, reply)
                 if path == "/api/private/manager/commission":
                     receipt = manager.dispatch(self.app.swarm, desk_id=data["desk_id"], topic=data["topic"],
                         count=data.get("count", 4), mode=data.get("mode", "openai"), request_id=data["request_id"])
-                    self.app.wake.set()
+                    self.app.dispatch.set()
                     return self.json(200, receipt)
                 if path == "/api/private/manager/admin":
                     receipt = manager_admin.execute(self.app.swarm, data["action"], data["arguments"], data["request_id"])
-                    self.app.wake.set()
+                    self.app.dispatch.set()
                     return self.json(200, receipt)
                 if path == "/api/private/attention/action":
                     return self.json(200,attention.act(db_path,data["id"],data["action"],note=data.get("note",""),save_voice=data.get("save_voice") is True))
@@ -500,11 +609,31 @@ class Handler(BaseHTTPRequestHandler):
                         return self.json(202,{"status":"checking_source_references"})
                     return self.json(200,triage.review(self.app.swarm,data["id"]))
                 return self.json(404,{"error":"Unknown private route."})
+            if path == "/api/outreach":
+                return self.json(201, outreach.submit(self.app.swarm, data))
+            if path == "/api/outreach/update":
+                return self.json(200, outreach.update(self.app.swarm, data))
+            if path == "/api/ask":
+                topic = data.get("topic")
+                if not isinstance(topic, str) or not 1 <= len(topic.strip()) <= 2000:
+                    raise ValueError("Enter a question of up to 2,000 characters.")
+                # This route can only read locally collected information. Starting
+                # an investigation is a separate, explicitly identified request.
+                topic = topic.strip()
+                answer = operations.answer(db_path, topic)
+                if answer:
+                    return self.json(200, {"answer": answer, "source": "operations"})
+                answer = research_feed.answer(self.app.swarm, topic)
+                return self.json(200, {"answer": answer, "source": "research" if answer else None})
+            if path == "/api/runs/stop":
+                self.app.swarm.stop_investigation(data["id"])
+                return self.json(200, {"stopped": True})
             if path == "/api/runs/steer":
                 interjections.add(db_path,data["id"],data["body"])
                 return self.json(201,{"saved": True})
             if path == "/api/runs":
-                ident = self.app.swarm.create_run(data["topic"], data["count"], data["mode"])
+                ident = self.app.swarm.create_run(data["topic"], data["count"], data["mode"],
+                    presentation_format=data.get("presentation_format"), client_request=data.get("request_id"))
                 self.app.wake.set()
                 return self.json(201, {"id": ident})
             if path == "/api/personas/check":

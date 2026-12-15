@@ -1,31 +1,35 @@
 "use strict";
-const get = (id) => document.getElementById(id);
-const number = new Intl.NumberFormat("en-US");
-const time = new Intl.DateTimeFormat("en-US", {
-  hour: "2-digit", minute: "2-digit", second: "2-digit",
-});
-const runDate = new Intl.DateTimeFormat("en-US", {
-  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-});
-const complete = new Set(["done", "complete", "completed", "success", "succeeded"]);
-const failed = new Set(["failed", "error"]);
-const modelTiers = { worker: "Worker", analyst: "Analyst", lead: "Lead" };
-const signatures = new Map();
-const form = get("run-form");
-const openAiInput = get("openai-mode");
-let snapshot = { runs: [], tasks: [], events: [], sources: [], config: {} };
-let activeRunId = new URLSearchParams(window.location.search).get("run");
-let activeTaskId = null;
-let hasConnected = false;
-let nextUpdate = null;
-let inFlight = null;
-let submitting = false;
-let copiedResult = "";
 
-function element(tag, className, content) {
+const get = id => document.getElementById(id);
+const number = new Intl.NumberFormat("en-US");
+const stamp = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const clock = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" });
+const form = get("run-form");
+const signatures = new Map();
+const drafts = new Map();
+const steering = new Set();
+let snapshot = { runs: [], tasks: [], events: [], sources: [], config: {} };
+let activeRunId = requestedRun();
+let activeTaskId = null;
+let filter = "all";
+let showAll = false;
+let lastRefresh;
+let pendingRead;
+let nextUpdate;
+let submitting = false;
+const pendingRequests = new Map();
+let instantQuestion;
+let online = false;
+
+function requestedRun() {
+  const id = new URLSearchParams(location.search).get("run");
+  return id && /^[0-9a-f]{32}$/.test(id) ? id : null;
+}
+
+function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
-  if (content !== undefined) node.textContent = content;
+  if (text !== undefined) node.textContent = text;
   return node;
 }
 
@@ -34,593 +38,1133 @@ function setText(id, content) {
   if (node.textContent !== String(content)) node.textContent = content;
 }
 
-function block(name, values, render) {
+function message(id, text = "") {
+  setText(id, text);
+  get(id).hidden = !text;
+}
+
+// Keep the live regions small. Editing controls stay outside all replaceable blocks.
+function block(id, values, draw) {
   const key = JSON.stringify(values);
-  if (signatures.get(name) === key) return;
-  signatures.set(name, key);
-  const host = get(name);
-  const focusKey = host.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-  const offset = host.scrollTop;
-  render(host);
-  host.scrollTop = offset;
-  if (focusKey) {
-    const replacement = Array.from(host.querySelectorAll("[data-focus-key]"))
-      .find((node) => node.dataset.focusKey === focusKey);
-    replacement?.focus({ preventScroll: true });
+  if (signatures.get(id) === key) return;
+  const host = get(id);
+  const focused = host.contains(document.activeElement) && document.activeElement.dataset.key;
+  const opened = new Set([...host.querySelectorAll("details[open]")].map(node => node.dataset.key));
+  const top = host.scrollTop;
+  draw(host);
+  signatures.set(id, key);
+  if (opened.size || focused) {
+    for (const node of host.querySelectorAll("[data-key]")) {
+      if (node.tagName === "DETAILS" && opened.has(node.dataset.key)) node.open = true;
+      if (focused === node.dataset.key) node.focus({ preventScroll: true });
+    }
   }
+  host.scrollTop = top;
 }
 
-function empty(host, text) {
-  host.replaceChildren(element("p", "empty", text));
+function link(path, label, className) {
+  const node = element("a", className, label);
+  node.href = path;
+  node.dataset.key = path + label;
+  return node;
 }
 
-function statusValue(value) {
-  return String(value ?? "queued").toLowerCase();
+function runLink(id, label, className) {
+  const node = link("/?run=" + encodeURIComponent(id), label, className);
+  node.dataset.run = id;
+  return node;
 }
 
-function statusLabel(value) {
-  const status = statusValue(value);
-  if (complete.has(status)) return "Complete";
-  return status.replace(/[_-]/g, " ");
-}
-
-function statusTag(value) {
-  const badge = element("span", "state-tag", statusLabel(value));
-  badge.dataset.state = statusValue(value);
-  return badge;
-}
-
-function asCount(value) {
-  const numeric = Number(value);
-  return Number.isInteger(numeric) && numeric >= 0 ? numeric : 0;
-}
-
-function normalizeTime(raw) {
-  if (!raw) return null;
-  const value = typeof raw === "number" && raw < 1e11 ? raw * 1000 : raw;
-  const parsed = new Date(value);
-  return Number.isFinite(parsed.getTime()) ? parsed : null;
-}
-
-function eventDate(value) {
-  return normalizeTime(value.created_at ?? value.createdAt ?? value.timestamp ?? value.ts ?? value.at ?? value.time);
-}
-
-function runMode(value, provider) {
-  if (value !== "openai") return "Local demo";
-  return provider === "codex" ? "Codex plan" : "OpenAI API";
-}
-
-function ownerName(run) {
-  return typeof run?.persona?.name === "string" ? run.persona.name : "";
-}
-
-function safeLink(href) {
+function sourceLink(raw, label) {
   try {
-    const url = new URL(href);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+    const url = new URL(raw);
+    if (!["https:", "http:"].includes(url.protocol)) return null;
+    const node = link(url.href, label || url.hostname);
+    node.target = "_blank";
+    node.rel = "noopener noreferrer";
+    return node;
   } catch {
     return null;
   }
 }
 
-function textLink(href, label) {
-  const link = element("a", null, label);
-  link.href = href;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  return link;
-}
-
-function appendLinkedText(node, content) {
-  const pattern = /https?:\/\/[^\s<>"')\]}]+/g;
+function linkedText(content, className = "result-copy") {
+  const node = element("pre", className);
   let offset = 0;
-  for (const match of content.matchAll(pattern)) {
+  for (const match of content.matchAll(/https?:\/\/[^\s<>"')\]}]+/g)) {
     const token = match[0].replace(/[.,;:]+$/, "");
-    const url = safeLink(token);
+    const url = sourceLink(token, className === "quick-copy" ? "Source ↗" : token);
     if (!url) continue;
-    node.append(document.createTextNode(content.slice(offset, match.index)));
-    node.append(textLink(url, token));
+    node.append(content.slice(offset, match.index), url);
     offset = match.index + token.length;
   }
-  node.append(document.createTextNode(content.slice(offset)));
+  node.append(content.slice(offset));
+  return node;
 }
 
-function resultValue(value) {
-  if (typeof value === "string") return value.trim();
-  if (value !== null && value !== undefined) return JSON.stringify(value, null, 2);
-  return "";
+function disclosure(key, title) {
+  const node = element("details", "fold");
+  node.dataset.key = key;
+  const summary = element("summary", "", title);
+  summary.dataset.key = key + "-toggle";
+  node.append(summary);
+  return node;
+}
+
+function date(value) {
+  if (!value) return null;
+  const d = new Date(typeof value === "number" && value < 1e11 ? value * 1000 : value);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+function when(value, formatter = stamp) {
+  const d = date(value);
+  return d ? formatter.format(d) : "";
+}
+
+function plural(value, singular, multiple = singular + "s") {
+  return number.format(value) + " " + (value === 1 ? singular : multiple);
+}
+
+function human(value) {
+  const label = (value || "").replace(/[_-]/g, " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function list(parts) {
+  return parts.filter(Boolean).join(" · ");
+}
+
+function isInvestigation(run) {
+  return run.presentation_format === "investigation";
+}
+
+function active(run) {
+  return run.status === "queued" || run.status === "running";
+}
+
+function eligible(run) {
+  if (run.mode !== "openai" || !run.result || run.outreach_eligible !== true) return false;
+  return isInvestigation(run) ? run.status === "answered"
+    : run.status === "done" && run.editorial?.decision === "release";
+}
+
+function outreachLink(run) {
+  return link("/outreach/?run=" + encodeURIComponent(run.id), "Prepare outreach →", "outreach-link");
+}
+
+function providerName(provider) {
+  return provider === "codex" ? "Codex plan" : "OpenAI API";
+}
+
+function mode(run) {
+  return run.mode === "demo" ? "Local demo" : providerName(run.model_provider);
 }
 
 function modelLabel(model) {
-  if (typeof model !== "string") return "";
-  if (model === "codex-default") return "Codex CLI default";
-  if (model === "local") return "Local step";
-  return model;
-}
-
-function taskModel(task) {
-  const tier = Object.hasOwn(modelTiers, task.model_tier) ? modelTiers[task.model_tier] + " tier" : "";
-  return [tier, modelLabel(task.model)].filter(Boolean).join(" · ");
+  return ({ "codex-default": "Codex default", local: "Local step" })[model] || model;
 }
 
 function renderConfig() {
   const cfg = snapshot.config;
-  const available = cfg.openai_available === true;
+  const choice = get("format").value;
+  const live = choice !== "demo";
+  const research = choice === "investigation";
   const codex = cfg.model_provider === "codex";
   const provider = cfg.provider_status || {};
-  const liveLabel = codex ? "Codex plan" : "OpenAI API";
-  get("openai-label").querySelector("span").textContent = liveLabel;
-  openAiInput.disabled = !available;
-  if (!available && openAiInput.checked) form.querySelector('[value="demo"]').checked = true;
-  const useOpenAi = openAiInput.checked;
-  const tiers = Object.entries(modelTiers)
-    .map(([key, label]) => [label, modelLabel(cfg.models?.[key])])
-    .filter(([, model]) => model);
-  if (useOpenAi) {
-    const modelHint = tiers.length === 3 && tiers.every(([, model]) => model === tiers[0][1])
-      ? " All tiers use " + tiers[0][1] + "."
-      : tiers.length ? " " + tiers.map(([label, model]) => label + " uses " + model).join(" · ") + "." : "";
-    setText("mode-hint", (codex ? "Uses the Codex allowance shared with your ChatGPT account." : "Calls the OpenAI API and uses token credits.") + modelHint);
-  } else if (available) {
-    setText("mode-hint", "Runs with local fixtures and makes zero model calls.");
-  } else {
-    setText("mode-hint", codex ? "Live work needs a ChatGPT sign-in in the local Codex CLI." : "Live work needs an OpenAI API key.");
-  }
-  const cap = asCount(cfg.workers);
-  get("worker-cap").hidden = cap < 1;
-  if (cap > 0) {
-    const general = cfg.pool?.roles?.general;
-    const capacity = codex ? " · Codex plan"
-      : general?.profiles ? " · " + general.available + " API slots available" + (general.cooling_groups ? " · provider cooldown active" : "") : "";
-    setText("worker-cap", number.format(cap) + (cap === 1 ? " worker slot" : " worker slots") + capacity);
-  }
+  const configured = cfg.openai_available === true;
+  const checking = provider.auth === "checking";
+  const count = get("count");
+  count.min = research ? 2 : 1;
+  count.max = research ? 12 : cfg.max_assignments || 120;
+  get("topic").maxLength = research ? 2000 : 240;
+  setText("send-label", submitting ? "Starting…" : research ? "Ask" : live ? "Create" : "Try demo");
+  get("submit-run").disabled = submitting || !online || (choice === "lesson" && !configured);
+  get("deeper").hidden = !research || !configured;
+  get("deeper").disabled = get("deeper").hidden || submitting || !online;
+  get("dismiss").disabled = submitting;
+  const allowance = codex ? "your Codex plan" : "OpenAI API credits";
+  get("deeper").title = "Starts a live investigation using " + allowance + ".";
+  let hint = live ? "Uses " + allowance + "." : "Uses local examples. No model calls.";
+  if (research) hint = "Instant network and project updates. Other questions use " + allowance + ".";
+  if (live && !configured) hint = (research ? "Network and project updates are available. " : "")
+    + (codex ? "Sign in to Codex on this Mac" : "Configure an OpenAI API key") + " for live research.";
+  if (live && checking) hint = provider.reason || "Checking the local Codex allowance.";
+  else if (live && configured && provider.available === false) hint += " " + (provider.reason || "The provider is busy.") + " New work will queue.";
+  if (!lastRefresh) hint = "Checking live research availability…";
+  get("mode-hint").classList.toggle("warning", Boolean(lastRefresh) && choice === "lesson" && !configured && !checking);
+  setText("mode-hint", hint);
+  const tiers = Object.entries(cfg.models || {}).map(([tier, model]) => human(tier) + " — " + modelLabel(model));
+  setText("model-tiers", live ? list(tiers) : "This example runs locally.");
+}
+
+function renderSummary() {
+  const health = snapshot.health || {};
+  const attention = snapshot.attention;
+  const work = snapshot.runs.filter(active);
+  const paused = work.filter(run => run.paused_for_provider).length;
+  const running = work.filter(run => !run.paused_for_provider && run.status === "running" && run.running !== 0).length;
+  const waiting = work.length - running - paused;
+  const busy = health.outreach?.active;
+  const activity = [];
+  if (running) activity.push(plural(running, "run") + " running");
+  if (waiting) activity.push(plural(waiting, "run") + " queued");
+  if (paused) activity.push(plural(paused, "run") + " paused");
+  if (!work.length && health.active_runs) activity.push("Updating active work…");
+  if (busy) activity.push(plural(busy, "outreach job"));
+  if (health.docs?.checking) activity.push("Checking docs");
+  get("signal").classList.toggle("busy", Boolean(running || busy || health.docs?.checking));
+  setText("now-status", list(activity) || (snapshot.health ? "No research in progress" : "No active runs in recent work"));
+  const next = date(health.next_check);
+  const today = next?.toDateString() === new Date().toDateString();
+  const checkTime = today ? next.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : when(next);
+  setText("schedule", list([
+    health.desks != null && plural(health.desks, "desk"),
+    next && (next > new Date() ? "Next check " + checkTime : "Desk check due"),
+  ]));
+  message("studio-warning", list([health.ready === false && "Studio service needs attention.", health.docs?.problem]));
+  const open = attention?.open;
+  const unread = attention?.unread;
+  setText("inbox-title", open ? plural(open, "open inbox item") : open === 0 && !unread ? "Inbox clear" : "Owner inbox");
+  setText("inbox-count", unread ? number.format(unread) + " new" : "");
+  const review = health.outreach?.review;
+  setText("outreach-title", review ? plural(review, "outreach set") : "Outreach sets");
+  setText("outreach-count", review ? "Review" : review === 0 ? "None to review" : "");
+  get("outreach-count").classList.toggle("quiet", !review);
+}
+
+function renderHealth() {
+  const { config, health, runs } = snapshot;
+  const provider = config.provider_status || {};
+  const slots = health?.workers ?? config.workers;
+  const general = config.pool?.roles?.general;
+  setText("worker-cap", list([
+    slots && plural(slots, "worker slot"),
+    general?.profiles && config.model_provider !== "codex" && plural(general.available, "available API slot"),
+    general?.cooling_groups && "Provider cooldown active",
+  ]));
+  const sum = key => runs.reduce((total, run) => total + (run[key] || 0), 0);
+  setText("metrics", "In this view, " + list([plural(runs.length, "run"), plural(sum("total"), "assignment"),
+    number.format(sum("done")) + " complete", number.format(sum("failed")) + " failed"]));
+  const status = provider.reason || (!config.openai_available ? "Setup needed" : provider.available === false ? "Busy" : "Available");
+  setText("provider-status", list([providerName(config.model_provider), status]));
   const windows = (provider.windows || []).map(w => {
     const label = w.minutes === 10080 ? "Weekly" : w.minutes === 300 ? "5-hour" : w.minutes + "-minute";
-    const reset = normalizeTime(w.resets_at);
-    return label + " allowance · " + (100 - w.used_percent) + "% remaining" + (reset ? " · Resets " + runDate.format(reset) : "");
+    return list([label + " allowance " + (100 - w.used_percent) + "% left", w.resets_at && "Resets " + when(w.resets_at)]);
   });
-  const allowance = codex ? [...windows, provider.reason].filter(Boolean).join("\n") : "";
-  setText("codex-allowance", allowance);
-  get("codex-allowance").hidden = !allowance;
-  const count = get("count");
-  const max = asCount(cfg.max_assignments);
-  if (max > 0) {
-    const changed = count.max !== String(max);
-    count.max = max;
-    if (changed && Number(count.value) > max) count.value = max;
-  } else {
-    count.removeAttribute("max");
-  }
+  setText("codex-allowance", windows.join("\n"));
+  const docs = health?.docs;
+  setText("doc-status", list([
+    docs?.enabled === false && "Automatic checks off",
+    docs?.problem || (docs?.checking ? "Checking for changes…" : docs?.checked ? "Last checked " + when(docs.checked) : "No recent check recorded"),
+  ]));
+  setText("revision", docs?.revision ? "Revision " + docs.revision : "");
+  block("source-list", snapshot.sources, host => {
+    const links = snapshot.sources.map(source => sourceLink(source.source_pin || source.url, source.title + " ↗")).filter(Boolean);
+    host.replaceChildren(...(links.length ? links : [element("p", "empty", "No research sources are available.")]));
+  });
 }
 
-function renderMetrics() {
-  const tasks = snapshot.tasks.filter((task) => !["lead", "analyst", "synthesist"].includes(task.role));
-  const useTasks = tasks.length && !snapshot.runs.some((run) => typeof run.total === "number");
-  const sum = (field) => snapshot.runs.reduce((total, run) => total + asCount(run[field]), 0);
-  setText("metric-runs", number.format(snapshot.runs.length));
-  setText("metric-tasks", number.format(useTasks ? tasks.length : sum("total")));
-  setText("metric-done", number.format(useTasks ? tasks.filter((task) => complete.has(statusValue(task.status))).length : sum("done")));
-  setText("metric-failed", number.format(useTasks ? tasks.filter((task) => failed.has(statusValue(task.status))).length : sum("failed")));
+// A gap in the samples breaks the line. Do not plot missing heights as zero.
+function heightChart(check) {
+  const samples = check.history || [];
+  const heights = samples.map(sample => sample.head).filter(Number.isFinite);
+  if (heights.length < 2) return null;
+  const min = Math.min(...heights);
+  const range = Math.max(...heights) - min;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 90 30");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Recent block heights, " + heights.join(", "));
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  const segments = samples.map(({ head }, i) => {
+    if (!Number.isFinite(head)) return "";
+    const x = 2 + 86 * i / (samples.length - 1);
+    const y = range ? 27 - 24 * (head - min) / range : 15;
+    return (Number.isFinite(samples[i - 1]?.head) ? "L" : "M") + x + "," + y;
+  });
+  path.setAttribute("d", segments.join(""));
+  svg.append(path);
+  return svg;
 }
 
-function chooseRun(id) {
-  if (activeRunId === id) return;
-  activeRunId = id;
-  activeTaskId = null;
-  render();
-}
-
-function renderRuns(runs) {
-  get("run-count").hidden = false;
-  setText("run-count", number.format(runs.length));
-  block("run-list", [runs.map(({ id, topic, status, mode, model_provider, created_at, createdAt, persona }) =>
-    ({ id, topic, status, mode, model_provider, created_at, createdAt, persona })), activeRunId], (host) => {
-    if (!runs.length) {
-      empty(host, "No runs yet. Enter a research question above.");
+function renderNetwork(ops) {
+  setText("network-when", ops?.checked_at ? "Checked " + when(ops.checked_at) : "");
+  block("network-summary", ops, host => {
+    const head = ops?.checks?.find(check => check.id === "zksys_head");
+    const title = ops?.summary || (ops?.enabled ? "Waiting for the first check" : "Monitoring unavailable");
+    const summary = element("span");
+    for (const phrase of title.split(" · ")) {
+      if (summary.childNodes.length) summary.append(" · ");
+      const warning = /paused|regressed|warning|unavailable|stale/.test(phrase);
+      summary.append(element("span", warning ? "caution" : "", phrase));
+    }
+    host.replaceChildren(summary);
+    if (Number.isFinite(head?.head)) {
+      const chart = heightChart(head);
+      const metric = element("span", "head-height", "zkSYS #" + number.format(head.head));
+      metric.dataset.state = head.status;
+      metric.title = head.label + " · " + head.detail;
+      if (chart) metric.prepend(chart);
+      host.append(metric);
+    }
+  });
+  block("network-details", ops, host => {
+    host.replaceChildren();
+    if (!ops?.enabled) {
+      host.append(element("p", "empty", "No live network observations are available."));
       return;
     }
-    host.replaceChildren(...runs.map((run) => {
-      const button = element("button");
-      button.type = "button";
-      button.setAttribute("aria-pressed", String(run.id === activeRunId));
-      button.dataset.focusKey = "run-" + run.id;
-      const text = element("span");
-      text.append(element("span", "row-title", run.topic || "Untitled run"));
-      const created = eventDate(run);
-      text.append(element("span", "row-meta", [ownerName(run), runMode(run.mode, run.model_provider), created ? runDate.format(created) : ""].filter(Boolean).join(" · ")));
-      button.append(text, statusTag(run.status));
-      button.addEventListener("click", () => chooseRun(run.id));
-      return button;
-    }));
+    const priority = check => {
+      if (check.status === "warning") return 0;
+      if (check.source === "operator-health.json") return 3;
+      return ["unavailable", "stale"].includes(check.status) ? 1 : 2;
+    };
+    const checks = [...(ops?.checks || [])].sort((left, right) => priority(left) - priority(right));
+    for (const check of checks) {
+      const item = element("div", "observation");
+      const status = element("span", "state", human(check.status));
+      status.dataset.state = check.status;
+      const heading = element("div", "section-heading");
+      heading.append(element("h3", "", check.label), status);
+      item.append(heading, element("p", "", check.detail));
+      const source = check.source === "operator-health.json" ? "Local operator report" : check.source;
+      item.append(element("p", "meta", list([source, when(check.observed_at)])));
+      host.append(item);
+    }
+    if (!host.childElementCount) host.append(element("p", "empty", "No network observations are available."));
   });
 }
 
-function renderRunMeta(run) {
-  const badge = get("run-state");
-  const host = get("run-meta");
-  badge.hidden = !run;
-  host.hidden = !run;
-  if (!run) return;
-  badge.dataset.state = statusValue(run.status);
-  badge.textContent = run.status === "done" ? "Assignments complete" : statusLabel(run.status);
-  block("run-meta", [run.id, run.done, run.failed, run.total, run.mode, run.model_provider, run.paused_for_provider, run.status, run.result, run.persona, run.input_tokens, run.output_tokens, run.media, run.editorial], (section) => {
-    const total = asCount(run.total);
-    const done = asCount(run.done);
-    const failures = asCount(run.failed);
-    const ownerAndMode = [ownerName(run), runMode(run.mode, run.model_provider)].filter(Boolean).join(" · ");
-    const line = element("span", null, ownerAndMode + " · " + number.format(done) + " of " + number.format(total) + " assignments complete" + (failures ? " · " + number.format(failures) + " failed" : ""));
-    const progress = element("progress", "progress-line");
-    progress.max = Math.max(1, total);
-    progress.value = Math.min(Math.max(1, total), done + failures);
-    progress.setAttribute("aria-label", "Assignments settled");
-    section.replaceChildren(line, progress);
-    if (run.paused_for_provider) {
-      section.append(element("span", null, "Waiting for its original provider, " + runMode(run.mode, run.model_provider) + "."));
-    }
-    const inputTokens = asCount(run.input_tokens);
-    const outputTokens = asCount(run.output_tokens);
-    if (inputTokens + outputTokens > 0) {
-      section.append(element("span", null, number.format(inputTokens) + " input tokens · " + number.format(outputTokens) + " output tokens"));
-    }
-    if (run.status === "done" && run.result && typeof run.result === "object") {
-      const publication = element("div", "publication");
-      const headline = element("h3", null, run.result.title || "Generated episode");
-      const decision = run.editorial?.decision;
-      const released = decision === "release";
-      const story = run.result.presentation_format === "scroll-story";
-      const actions = element("div", "episode-actions");
-      const linkLabel = story && released ? "Open scroll story ↗" : released ? "Open reviewed presentation ↗" : "Open draft presentation ↗";
-      const link = element("a", "quiet-button episode-link", linkLabel);
-      link.href = "/runs/" + encodeURIComponent(run.id) + "/episode/";
-      actions.append(link);
-      if (released && run.media?.status === "ready") {
-        const video = element("a", "quiet-button episode-link", "Watch vertical video");
-        video.href = "/runs/" + encodeURIComponent(run.id) + "/video.mp4";
-        actions.append(video);
+function feedLabel(item) {
+  const kind = { open: "Open PR", merged: "Merged PR", release: "Release" }[item.kind];
+  return list([item.project || item.repo, item.upstream && "Upstream", kind, item.stale && "Stale"]);
+}
+
+function renderFeed(feed) {
+  const items = feed?.items || [];
+  const off = (feed?.enabled ?? snapshot.operations?.enabled) === false;
+  const status = off ? "Monitoring off" : feed?.status === "partial" ? "Partial" : (feed?.stale || feed?.status === "stale") && "Stale";
+  setText("feed-when", list([status, feed?.last_checked && "Checked " + when(feed.last_checked)]));
+  const first = items.find(item => !item.upstream && !item.stale) || items.find(item => !item.stale) || items[0];
+  block("feed-summary", [first, feed?.status, off], host => {
+    host.replaceChildren();
+    if (first) {
+      const headline = element("span", "headline");
+      headline.append(element("span", first.stale || off ? "caution" : "feed-label", feedLabel(first) + "  "), first.title);
+      host.append(headline);
+    } else host.append(off && feed?.roadmap?.length ? "View documented plans and status" :
+      !off && feed?.status === "pending" ? "Waiting for the first check" : "No project activity available");
+  });
+  block("feed-details", [feed, off], host => {
+    host.replaceChildren();
+    const coverage = feed?.total && !off ? feed.checked + " of " + feed.total + " fresh GitHub checks" : "";
+    host.append(element("p", "meta", list([coverage, feed?.last_success && "Last successful check " + when(feed.last_success),
+      !off && feed?.next_due && "Next check " + when(feed.next_due)])));
+    if (feed?.problem) host.append(element("p", "warning", feed.problem));
+    if (feed?.roadmap?.length) {
+      const plans = disclosure("roadmap", "Documented plans and status");
+      plans.append(element("p", "meta", list([feed.docs_stale && "Stale documentation", feed.docs_checked && "Checked " + when(feed.docs_checked)])));
+      for (const entry of feed.roadmap) {
+        const row = element("div", "observation");
+        row.append(sourceLink(entry.url, entry.title + " ↗") || element("span", "", entry.title), element("p", "meta", entry.status));
+        plans.append(row);
       }
-      if (decision) {
-        const editorial = element("a", "quiet-button episode-link", "Read editorial decision");
-        editorial.href = "#editorial-panel";
-        actions.append(editorial);
+      host.append(plans);
+    }
+    host.append(element("p", "meta", "A merge or release alone does not confirm network activation."));
+    const upstream = disclosure("upstream", "Upstream activity");
+    for (const item of items) {
+      const row = element("div", "observation");
+      row.append(element("p", "meta", list([feedLabel(item), item.repo, when(item.at)])),
+        sourceLink(item.url, item.title + " ↗") || element("span", "", item.title));
+      (item.upstream ? upstream : host).append(row);
+    }
+    if (upstream.childElementCount > 1) host.append(upstream);
+  });
+}
+
+function outcome(run) {
+  if (run.paused_for_provider) return "Waiting for " + mode(run);
+  if (run.status === "failed") return "Failed";
+  if (run.status === "done") {
+    return ({
+      release: "Reviewed", discard: "Declined", salvage: "Parts kept", revise: "Revision requested", withheld: "On hold",
+    })[run.editorial?.decision] || (run.editorial?.status === "pending" ? "In review" : "Draft complete");
+  }
+  return ({ cancelled: "Stopped", unresolved: "Unresolved" })[run.status] || human(run.status);
+}
+
+function title(run) {
+  return (!isInvestigation(run) && run.result?.title) || run.topic || "Untitled work";
+}
+
+function progressLine(run) {
+  const progress = element("progress");
+  progress.max = Math.max(1, run.total);
+  progress.value = run.done;
+  progress.setAttribute("aria-label", "Completed assignments");
+  return progress;
+}
+
+function taskName(task) {
+  return task.title || human(task.role) || "Assignment";
+}
+
+function stage(run, tasks) {
+  if (run.paused_for_provider) return outcome(run);
+  const current = tasks.filter(task => task.status === "running");
+  if (current.length) {
+    if (current.every(task => task.lease_until && date(task.lease_until) <= new Date())) return "Worker lease expired. Waiting for reassignment.";
+    return current.length === 1 ? taskName(current[0]) : plural(current.length, "assignment") + " running";
+  }
+  const waiting = tasks.filter(task => task.status === "queued");
+  if (waiting.length && waiting.every(task => date(task.available_at) > new Date())) {
+    const earliest = waiting.sort((a, b) => date(a.available_at) - date(b.available_at))[0];
+    return (earliest.attempts ? "Retry" : "Next step") + " scheduled for " + when(earliest.available_at);
+  }
+  const provider = snapshot.config.provider_status;
+  if (run.mode === "openai" && provider?.available === false) return provider.reason || "Waiting for " + mode(run);
+  return "Waiting for a worker";
+}
+
+function renderWork() {
+  const runs = [...snapshot.runs].sort((a, b) => date(b.updated_at) - date(a.updated_at));
+  const parents = new Set(runs.map(run => run.editorial_parent).filter(Boolean));
+  const work = runs.filter(active);
+  const recent = runs.filter(run => !active(run) && !parents.has(run.id)
+    && (filter === "all" || (filter === "investigation" ? isInvestigation(run) : eligible(run))));
+  const visibleRows = showAll ? recent : recent.slice(0, 5);
+  get("active").hidden = work.length === 0;
+  get("show-all").hidden = recent.length <= 5;
+  setText("show-all", showAll ? "Show less" : "Show all " + number.format(recent.length));
+  const rows = (runs, live) => runs.map(run => {
+    const tasks = live && snapshot.tasks.filter(task => task.run_id === run.id);
+    const description = live ? stage(run, tasks) : run.result?.reviewed === false ? run.result.limit : run.result?.answer;
+    const byline = list([
+      run.mode === "demo" ? "Local demo" : run.persona?.name || (isInvestigation(run) ? "Research" : "Lesson"),
+      run.editorial_parent && "Revision", when(run.updated_at || run.created_at),
+    ]);
+    return { id: run.id, title: title(run), status: outcome(run), text: description, byline, live, total: run.total,
+      done: run.done, eligible: eligible(run), state: run.status };
+  });
+  function draw(id, rows, empty) {
+    block(id, [rows, empty], host => {
+      if (!rows.length) {
+        host.replaceChildren(element("p", "empty", empty));
+        return;
       }
-      publication.append(headline, actions);
-      const outcome = new Map([
-        ["discard", "Editorial declined this draft before rendering."],
-        ["salvage", "Editorial kept parts of this draft and closed the run."],
-        ["revise", "Editorial requested changes to this draft."],
-        ["withheld", "Release awaits owner review."]
-      ]).get(decision);
-      if (outcome) publication.append(element("p", "publication-status", outcome));
-      if (released && run.media?.detail) publication.append(element("p", "publication-status", run.media.detail));
-      section.append(publication);
-      const captions = run.result.social;
-      if (captions && typeof captions === "object" && (captions.x || captions.instagram)) {
-        const details = element("details", "caption-details");
-        details.append(element("summary", null, released ? "Show social captions" : "Preview caption drafts"));
-        for (const [platform, caption] of [["X", captions.x], ["Instagram", captions.instagram]]) {
-          const value = resultValue(caption);
-          if (!value) continue;
-          const preview = element("pre", "result-copy");
-          appendLinkedText(preview, value);
-          const captionHeading = element("div", "caption-heading");
-          captionHeading.append(element("h3", null, platform));
-          const button = element("button", "quiet-button", "Copy");
-          button.type = "button";
-          button.setAttribute("aria-label", "Copy " + platform + " caption");
-          button.addEventListener("click", () => copyText(value, button));
-          captionHeading.append(button);
-          details.append(captionHeading, preview);
+      host.replaceChildren(...rows.map(row => {
+        const item = element("div", "work");
+        const button = runLink(row.id, "", "open-work");
+        const copy = element("span", "work-copy");
+        copy.append(element("span", "work-title", row.title));
+        if (row.text) copy.append(element("span", "excerpt", row.text));
+        copy.append(element("span", "meta", row.byline));
+        const status = element("span", "state", row.status);
+        status.dataset.state = row.eligible ? "reviewed" : row.state;
+        if (row.live) {
+          status.append(element("span", "meta", row.done + " of " + row.total + " done"), progressLine(row));
         }
-        section.append(details);
+        button.append(copy, status);
+        item.append(button);
+        if (row.eligible) item.append(outreachLink(row));
+        return item;
+      }));
+    });
+  }
+  draw("active-list", rows(work, true), "");
+  const empty = filter === "reviewed" ? "Reviewed live answers and lessons will appear here."
+    : filter === "investigation" ? "No completed investigations yet." : "Your completed work will appear here.";
+  draw("run-list", rows(visibleRows, false), empty);
+}
+
+function renderAnswer(run) {
+  const result = isInvestigation(run) && ["answered", "unresolved"].includes(run.status) && run.result;
+  block("answer", [run.id, result, run.status], host => {
+    host.replaceChildren();
+    if (!result) return;
+    const body = element("section", "finding");
+    const heading = element("div", "section-heading");
+    const disputed = run.status === "unresolved" && result.reviewed === false;
+    const conclusion = disputed ? "Changes requested" : run.status === "answered" ? "Answer" : "What we know";
+    heading.append(element("h2", "", conclusion));
+    if (!disputed && result.answer) heading.append(copyButton("answer", result.answer));
+    body.append(heading);
+    if (disputed) {
+      const objections = (result.reviews || []).filter(review => review.verdict === "revise");
+      for (const review of objections) {
+        body.append(element("h3", "", human(review.focus)), element("p", "answer-paragraph", review.note));
       }
+      if (!objections.length) body.append(element("p", "answer-paragraph", result.limit));
+    } else {
+      body.append(element("p", "answer-text", result.answer));
+      if (result.limit) body.append(element("h3", "", "Limits"), element("p", "answer-paragraph", result.limit));
+    }
+    if (result.next_check) body.append(element("h3", "", "What to check next"), element("p", "answer-paragraph", result.next_check));
+    if (run.status === "unresolved") {
+      const refine = element("button", "link-button", "Refine this question →");
+      refine.type = "button";
+      refine.onclick = () => {
+        if (submitting) return;
+        const topic = get("topic");
+        if (topic.value.trim() && topic.value !== run.topic &&
+            !confirm("Replace the unsent question in the dashboard with this one?")) return;
+        dismissInstant();
+        get("format").value = "investigation";
+        get("format").dispatchEvent(new Event("change"));
+        topic.value = run.topic;
+        visit(null, { focus: true, question: true });
+        topic.setSelectionRange(topic.value.length, topic.value.length);
+      };
+      body.append(refine);
+    }
+    if (disputed) {
+      const draft = disclosure("draft", "Inspect unapproved draft");
+      draft.append(element("p", "answer-paragraph", result.answer));
+      body.append(draft);
+    }
+
+    const cited = new Set((result.steps || []).flatMap(step => step.evidence_ids || []));
+    const evidence = (result.evidence || []).filter(record => cited.has(record.id));
+    const sources = new Map((result.sources || []).map(source => [source.id, source]));
+    const side = element("aside", "receipts");
+    side.append(element("h2", "", "Evidence"));
+    if (!evidence.length) side.append(element("p", "meta", "No source evidence cited."));
+    const receipts = new Map();
+    for (const [i, record] of evidence.entries()) {
+      const source = sources.get(record.source_id);
+      const item = disclosure("evidence-" + i, "[" + (i + 1) + "] " + (source?.title || record.source_id || "Source"));
+      if (record.finding) item.append(element("p", "", record.finding));
+      if (record.quote) item.append(element("blockquote", "", record.quote));
+      if (record.passage && record.passage !== record.quote) {
+        const passage = disclosure("passage-" + i, "Read in context");
+        passage.append(element("p", "", record.passage));
+        item.append(passage);
+      }
+      if (record.caveat) item.append(element("p", "meta", record.caveat));
+      if (source) {
+        item.append(element("p", "meta", source.status));
+        const original = sourceLink(source.url, "Open source ↗");
+        const pin = sourceLink(source.source_pin, "Pinned version ↗");
+        if (original) item.append(original);
+        if (pin) item.append(pin);
+      }
+      side.append(item);
+      receipts.set(record.id, { item, index: i + 1 });
+    }
+    if (result.steps?.length || result.counterpoint) {
+      const details = disclosure("steps", disputed ? "How the draft was developed" : "How the swarm reached this conclusion");
+      const steps = element("ol", "steps");
+      for (const step of result.steps || []) {
+        const row = element("li");
+        if (step.kind) row.append(element("span", "meta", human(step.kind)));
+        row.append(step.text);
+        for (const ref of step.evidence_ids || []) {
+          const receipt = receipts.get(ref);
+          if (!receipt) continue;
+          const button = element("button", "link-button", "[" + receipt.index + "]");
+          button.type = "button";
+          button.setAttribute("aria-label", "Show evidence " + receipt.index);
+          button.addEventListener("click", () => {
+            receipt.item.open = true;
+            receipt.item.querySelector("summary").focus({ preventScroll: true });
+            receipt.item.scrollIntoView({ block: "nearest" });
+          });
+          row.append(button);
+        }
+        steps.append(row);
+      }
+      details.append(steps);
+      if (result.counterpoint) details.append(element("h3", "", "Counterpoint"), element("p", "answer-paragraph", result.counterpoint));
+      body.append(details);
+    }
+    if (result.reviews?.length) {
+      const reviews = disclosure("reviews", "Independent review");
+      for (const review of result.reviews) {
+        reviews.append(element("h3", "", list([human(review.focus), human(review.verdict)])), element("p", "", review.note));
+      }
+      side.append(reviews);
+    }
+    host.append(body, side);
+  });
+}
+
+function renderPublication(run) {
+  const result = !isInvestigation(run) && run.status === "done" && run.result;
+  const released = run.editorial?.decision === "release";
+  block("publication", [run.id, result, released, run.media], host => {
+    host.replaceChildren();
+    if (!result) return;
+    const actions = element("div", "actions");
+    const path = "/runs/" + encodeURIComponent(run.id);
+    const kind = result.presentation_format === "scroll-story" ? "scroll story" : "lesson";
+    actions.append(link(path + "/episode/", "Open " + (released ? "" : "draft ") + kind + " ↗", "secondary"));
+    if (released && run.media?.status === "ready") actions.append(link(path + "/video.mp4", "Watch vertical video ↗", "secondary"));
+    host.append(actions);
+    if (released && run.media?.detail) host.append(element("p", "meta", run.media.detail));
+    if (result.social?.x || result.social?.instagram) {
+      const captions = disclosure("captions", released ? "Social captions" : "Draft captions");
+      for (const [platform, caption] of [["X", result.social.x], ["Instagram", result.social.instagram]]) {
+        const value = resultText(caption);
+        if (!value) continue;
+        const header = element("div", "section-heading");
+        header.append(element("h3", "", platform), copyButton(platform + " caption", value));
+        captions.append(header, linkedText(value));
+      }
+      host.append(captions);
     }
   });
 }
 
 function renderEditorial(run) {
-  const decision = run?.editorial;
-  const panel = get("editorial-panel");
-  panel.hidden = !decision || typeof decision !== "object";
-  if (panel.hidden) return;
-  const badge = get("editorial-state");
-  badge.dataset.state = statusValue(decision.decision);
-  badge.textContent = decision.decision ? statusLabel(decision.decision) : statusLabel(decision.status);
-  block("editorial-body", [run.id, decision, snapshot.sources], (host) => {
+  const decision = run.editorial;
+  get("editorial-panel").hidden = !decision;
+  block("editorial-body", [run.id, decision, snapshot.sources], host => {
     host.replaceChildren();
-    if (decision.reason) host.append(element("p", "editorial-reason", decision.reason));
-    const reviews = Array.isArray(decision.reviews) ? decision.reviews : [];
-    if (reviews.length) {
-      const list = element("ul", "editorial-reviews");
-      for (const review of reviews) {
-        if (!review || typeof review !== "object") continue;
-        const item = element("li");
-        const heading = element("div", "review-heading");
-        heading.append(element("h3", null, statusLabel(review.role || "Reviewer")), statusTag(review.vote));
-        if (review.blocking === true) heading.append(statusTag("block"));
-        item.append(heading, element("p", null, review.reason || "No reason recorded."));
-        list.append(item);
+    if (!decision) return;
+    if (decision.reason) host.append(element("p", "", decision.reason));
+    if (decision.dispatch_error) host.append(element("p", "warning", decision.dispatch_error));
+    if (decision.reviews?.length) {
+      const reviews = disclosure("votes", "Reviewer notes");
+      for (const review of decision.reviews) {
+        reviews.append(element("h3", "", list([human(review.role || "Reviewer"), human(review.vote), review.blocking && "Blocking"])),
+          element("p", "", review.reason || "No reason recorded."));
       }
-      host.append(list);
+      host.append(reviews);
     }
-
-    const fragments = Array.isArray(decision.fragments) ? decision.fragments : [];
-    if (fragments.length) {
-      const section = element("section", "editorial-section");
-      section.append(element("h3", null, "Kept fragments"));
-      const byId = new Map(snapshot.sources.map((source) => [source.id, source]));
-      const list = element("ul", "editorial-fragments");
-      for (const fragment of fragments) {
-        if (!fragment || typeof fragment !== "object") continue;
-        const item = element("li");
-        item.append(element("h3", null, fragment.headline || "Kept fragment"));
-        if (fragment.reason) item.append(element("p", null, fragment.reason));
-        const sourceIds = Array.isArray(fragment.source_ids) ? fragment.source_ids : [];
-        for (const sourceId of sourceIds) {
-          const source = byId.get(sourceId);
-          const href = source && safeLink(source.url);
-          if (href) item.append(textLink(href, source.title || sourceId));
+    if (decision.fragments?.length) {
+      const details = disclosure("fragments", "Kept fragments");
+      const sources = new Map(snapshot.sources.map(source => [source.id, source]));
+      for (const fragment of decision.fragments) {
+        details.append(element("h3", "", fragment.headline || "Kept fragment"));
+        if (fragment.reason) details.append(element("p", "", fragment.reason));
+        for (const id of fragment.source_ids || []) {
+          const source = sources.get(id);
+          const anchor = source && sourceLink(source.url, source.title || id);
+          if (anchor) details.append(anchor);
         }
-        list.append(item);
       }
-      section.append(list);
-      host.append(section);
-    }
-    if (decision.child_run_id) {
-      const link = element("a", "quiet-button editorial-child", "Open follow-up campaign ↗");
-      link.href = "/?run=" + encodeURIComponent(decision.child_run_id) + "#runs";
-      host.append(link);
+      host.append(details);
     }
   });
 }
 
-function taskName(task) {
-  return task.title || task.role || "Untitled assignment";
+function resultText(value) {
+  return typeof value === "string" ? value.trim() : value == null ? "" : JSON.stringify(value, null, 2);
 }
 
-function renderTasks(tasks, run) {
-  if (!tasks.some((task) => task.id === activeTaskId)) {
-    activeTaskId = tasks.find((task) => task.role === "lead")?.id ?? tasks[0]?.id ?? null;
-  }
-  const rows = tasks.map(task => [task.id, taskName(task), task.status, task.wave, task.role, taskModel(task)]);
-  block("task-list", [run?.id, rows, activeTaskId], (host) => {
-    if (!tasks.length) {
-      empty(host, run ? "Waiting for assignments in this run." : "Start a run to see its assignments.");
-      return;
-    }
-    host.replaceChildren(...tasks.map((task) => {
-      const button = element("button");
-      button.type = "button";
-      button.setAttribute("aria-pressed", String(task.id === activeTaskId));
-      button.dataset.focusKey = "task-" + task.id;
-      const text = element("span");
-      text.append(element("span", "row-title", taskName(task)));
-      text.append(element("span", "row-meta", [task.wave === 2 ? "Delegated follow-up" : task.role, taskModel(task)].filter(Boolean).join(" · ")));
-      button.append(text, statusTag(task.status));
-      button.addEventListener("click", () => {
-        activeTaskId = task.id;
-        render();
-      });
-      return button;
-    }));
-  });
+function copyButton(label, value) {
+  const node = element("button", "secondary", "Copy");
+  node.type = "button";
+  node.dataset.key = "copy-" + label;
+  node.setAttribute("aria-label", "Copy " + label);
+  node.addEventListener("click", () => copyText(value, node));
+  return node;
 }
 
-function renderResult(task) {
-  const source = task && (task.result ?? task.error);
-  copiedResult = resultValue(source);
-  get("copy-result").hidden = !copiedResult;
-  const effort = ["low", "medium", "high"].includes(task?.model_effort) ? task.model_effort + " reasoning effort" : "";
-  const model = [task ? taskModel(task) : "", effort].filter(Boolean).join(" · ");
-  const reason = typeof task?.model_reason === "string" ? task.model_reason : "";
-  block("result-body", [task?.id, task?.title, task?.status, task?.parent_id, task?.why, model, reason, copiedResult], (host) => {
-    if (!task) {
-      empty(host, "Select an assignment to inspect its result.");
-      return;
-    }
-    const title = element("h3", "result-title", taskName(task));
-    const details = [];
-    if (model) details.push(element("p", "row-meta", model));
-    if (reason) details.push(element("p", "row-meta", reason));
-    if (task.parent_id) {
-      const parent = snapshot.tasks.find(item => item.id === task.parent_id);
-      details.push(element("p","row-meta","Delegated from " + (parent?.title || task.parent_id) + ". " + (task.why || "")));
-      if (parent) {
-        const trace=element("button","quiet-button","Inspect originating assignment");
-        trace.onclick=()=>{activeTaskId=parent.id;render();};
-        details.push(trace);
-      }
-    }
-    if (!copiedResult) {
-      host.replaceChildren(title, ...details, element("p", "empty", "This assignment has no result yet."));
-      return;
-    }
-    const preview = element("pre", "result-copy");
-    appendLinkedText(preview, copiedResult);
-    host.replaceChildren(title, ...details, preview);
-  });
-}
-
-function renderEvents(events, run) {
-  block("event-list", [run?.id, events], (host) => {
-    if (!events.length) {
-      empty(host, run ? "No activity has been recorded for this run." : "Activity appears when a run starts.");
-      return;
-    }
-    const list = element("ol", "event-items");
-    [...events].sort((left, right) => (eventDate(right)?.getTime() ?? 0) - (eventDate(left)?.getTime() ?? 0))
-      .forEach((event) => {
-        const line = element("li");
-        const when = eventDate(event);
-        if (when) {
-          const tag = element("time", null, time.format(when));
-          tag.dateTime = when.toISOString();
-          line.append(tag);
-        }
-        line.append(element("span", null, event.message || event.type || "Activity recorded"));
-        list.append(line);
-      });
-    host.replaceChildren(list);
-  });
-}
-
-function renderSources(sources) {
-  block("source-list", sources, (host) => {
-    const entries = sources.flatMap((source) => {
-      const href = safeLink(source.url);
-      if (!href) return [];
-      const item = textLink(href, "");
-      item.append(element("span", null, source.title || new URL(href).hostname));
-      const arrow = element("span", null, "↗");
-      arrow.setAttribute("aria-hidden", "true");
-      item.append(arrow);
-      return [item];
-    });
-    if (entries.length) host.replaceChildren(...entries);
-    else empty(host, "The service supplied no research sources.");
-  });
-}
-
-function render() {
-  const runs = snapshot.runs;
-  if (!runs.some((run) => run.id === activeRunId)) {
-    activeRunId = runs[0]?.id ?? null;
-    activeTaskId = null;
-  }
-  const run = runs.find((candidate) => candidate.id === activeRunId);
-  const tasks = snapshot.tasks.filter((task) => run && task.run_id === run.id);
-  const events = snapshot.events.filter((event) => run && event.run_id === run.id);
-  renderConfig();
-  const unread=snapshot.attention?.unread||0;
-  setText("owner-inbox",unread ? "Owner inbox · "+unread+" new" : "Owner inbox");
-  get("owner-inbox").classList.toggle("needs-attention",unread>0);
-  renderMetrics();
-  renderRuns(runs);
-  renderRunMeta(run);
-  get("steer-form").hidden = !run || !["queued","running"].includes(run.status);
-  if (get("steer-form").dataset.run !== String(run?.id)) {
-    get("steer-body").value = ""; setText("steer-status","");
-    get("steer-form").dataset.run = String(run?.id);
-  }
-  block("directions", [run?.id,run?.directions], (host) => {
-    host.replaceChildren(...(run?.directions || []).map(d => element("p","quiet", "Your direction · "+d.body)));
-  });
-  renderEditorial(run);
-  renderTasks(tasks, run);
-  renderResult(tasks.find((task) => task.id === activeTaskId));
-  renderEvents(events, run);
-  renderSources(snapshot.sources);
-}
-
-function setConnection(state, label) {
-  get("connection").dataset.state = state;
-  setText("connection-text", label);
-}
-
-function refresh() {
-  if (inFlight) return inFlight;
-  inFlight = (async () => {
-    try {
-      const url = activeRunId ? "/api/state?run=" + encodeURIComponent(activeRunId) : "/api/state";
-      const response = await fetch(url, { headers: { Accept: "application/json" }, cache: "no-store" });
-      if (!response.ok) throw new Error("Could not get workspace state.");
-      const data = await response.json();
-      if (!Array.isArray(data.runs) || !Array.isArray(data.tasks) || !Array.isArray(data.events)) {
-        throw new Error("The service returned an unexpected state.");
-      }
-      snapshot = { ...data, sources: Array.isArray(data.sources) ? data.sources : [], config: data.config || {} };
-      hasConnected = true;
-      setConnection("ready", "Local service ready");
-      render();
-    } catch {
-      setConnection("offline", hasConnected ? "Connection lost" : "Service unavailable");
-      if (!hasConnected) empty(get("run-list"), "The local service is unavailable. Retrying automatically.");
-    } finally {
-      inFlight = null;
-      clearTimeout(nextUpdate);
-      nextUpdate = setTimeout(refresh, document.hidden ? 10000 : 1500);
-    }
-  })();
-  return inFlight;
-}
-
-function formError(message = "") {
-  const messageNode = get("form-error");
-  messageNode.textContent = message;
-  messageNode.hidden = !message;
-}
-
-async function submitRun(event) {
-  event.preventDefault();
-  if (submitting) return;
-  formError();
-  const values = new FormData(form);
-  const topic = String(values.get("topic") || "").trim();
-  const count = Number(values.get("count"));
-  const mode = values.get("mode") === "openai" ? "openai" : "demo";
-  if (!topic) {
-    formError("Enter a research question.");
-    get("topic").focus();
-    return;
-  }
-  if (!Number.isInteger(count) || count < 1) {
-    formError("Enter a whole number of assignments.");
-    get("count").focus();
-    return;
-  }
-  const submit = get("submit-run");
-  submitting = true;
-  submit.disabled = true;
-  const originalLabel = submit.firstChild.textContent;
-  submit.firstChild.textContent = "Starting… ";
-  try {
-    const response = await fetch("/api/runs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ topic, count, mode }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(typeof data.error === "string" && data.error ? data.error : "The run could not start.");
-    const id = data.id ?? data.run_id ?? data.run?.id;
-    if (inFlight) await inFlight;
-    activeRunId = id ?? null;
-    activeTaskId = null;
-    await refresh();
-  } catch (error) {
-    formError(error.message || "The run could not start.");
-  } finally {
-    submit.disabled = false;
-    submit.firstChild.textContent = originalLabel;
-    submitting = false;
-  }
-}
-
+let copyTimeout;
 async function copyText(value, button) {
   if (!value) return;
   try {
     await navigator.clipboard.writeText(value);
     button.textContent = "Copied";
     setText("copy-message", "Copied to clipboard.");
-    setTimeout(() => { button.textContent = "Copy"; }, 1300);
+    setTimeout(() => { button.textContent = "Copy"; }, 1400);
   } catch {
     setText("copy-message", "Clipboard unavailable. Select the text to copy it.");
+  }
+  clearTimeout(copyTimeout);
+  copyTimeout = setTimeout(() => setText("copy-message", ""), 3200);
+}
+
+function renderTasks(tasks, run) {
+  if (!tasks.some(task => task.id === activeTaskId)) {
+    activeTaskId = (tasks.find(task => task.status === "running") || tasks.find(task => task.status === "failed") || tasks[0])?.id;
+  }
+  const selected = tasks.find(task => task.id === activeTaskId);
+  const rows = tasks.map(task => [task.id, taskName(task), task.role, task.status, task.wave]);
+  setText("task-count", list([run.done + " of " + run.total + " complete", run.failed && run.failed + " failed"]));
+  block("task-list", [run.id, rows, activeTaskId], host => {
+    host.replaceChildren(...tasks.map(task => {
+      const button = element("button");
+      button.type = "button";
+      button.dataset.key = "task-" + task.id;
+      button.setAttribute("aria-pressed", String(task.id === activeTaskId));
+      const info = element("span", "", taskName(task));
+      info.append(element("span", "meta", task.wave === 2 ? "Delegated follow-up" : human(task.role)));
+      const status = element("span", "state", human(task.status));
+      status.dataset.state = task.status;
+      button.append(info, status);
+      button.addEventListener("click", () => inspectTask(task.id));
+      return button;
+    }));
+  });
+  const copy = resultText(selected?.result ?? selected?.error);
+  get("copy-result").hidden = !copy;
+  get("copy-result").onclick = event => copyText(copy, event.currentTarget);
+  block("result-body", [selected, run.id], host => {
+    host.replaceChildren();
+    if (!selected) {
+      host.append(element("p", "empty", "Waiting for assignments."));
+      return;
+    }
+    const task = selected;
+    host.append(element("h3", "", taskName(task)));
+    const model = list([task.model_tier && human(task.model_tier) + " tier", modelLabel(task.model),
+      task.model_effort && task.model_effort + " reasoning effort"]);
+    if (model) host.append(element("p", "meta", model));
+    if (task.model_reason) host.append(element("p", "meta", task.model_reason));
+    const timing = list([task.status === "running" && task.lease_until && "Worker lease ends " + when(task.lease_until),
+      task.status === "queued" && date(task.available_at) > new Date() && "Available " + when(task.available_at),
+      task.attempts && plural(task.attempts, "attempt")]);
+    if (timing) host.append(element("p", "meta", timing));
+    if (task.parent_id) {
+      const parent = tasks.find(other => other.id === task.parent_id);
+      host.append(element("p", "meta", "Delegated from " + (parent?.title || task.parent_id) + ". " + (task.why || "")));
+      if (parent) {
+        const trace = element("button", "link-button", "Inspect original assignment");
+        trace.type = "button";
+        trace.onclick = () => inspectTask(parent.id);
+        host.append(trace);
+      }
+    }
+    if (copy) host.append(linkedText(copy));
+    else host.append(element("p", "empty", "No result recorded yet."));
+  });
+}
+
+function inspectTask(id) {
+  activeTaskId = id;
+  renderSelected();
+  if (matchMedia("(max-width: 740px)").matches) get("result-heading").focus();
+}
+
+function renderEvents(run, events) {
+  block("event-list", [run.id, run.input_tokens, run.output_tokens, events], host => {
+    const rows = element("ol", "events");
+    for (const entry of events) {
+      const line = element("li");
+      line.append(element("time", "meta", when(entry.created_at, clock)), element("span", "", entry.message || entry.type || "Activity recorded"));
+      rows.append(line);
+    }
+    const usage = list([mode(run), run.input_tokens && plural(run.input_tokens, "input token"), run.output_tokens && plural(run.output_tokens, "output token")]);
+    host.replaceChildren(element("p", "meta", usage), rows);
+    if (!events.length) host.append(element("p", "empty", "No activity recorded for this run."));
+  });
+}
+
+function renderProgress(run, tasks, events) {
+  const running = active(run);
+  const live = tasks.filter(task => task.status === "running");
+  const latest = events[0];
+  const delayed = tasks.find(task => task.status === "queued" && task.error && date(task.available_at) > new Date());
+  const status = running && stage(run, tasks);
+  block("progress", [run.id, status, run.done, run.total, run.failed, latest, live.map(taskName)], host => {
+    host.replaceChildren();
+    if (!running) return;
+    const heading = element("div", "section-heading");
+    heading.append(element("h2", "", status), element("span", "meta", run.done + " of " + run.total + " assignments complete"));
+    host.append(heading, progressLine(run));
+    if (live.length > 1) {
+      const list = element("ul", "working");
+      for (const task of live) list.append(element("li", "", taskName(task)));
+      host.append(list);
+    }
+    if (latest) host.append(element("p", "meta", list([when(latest.created_at, clock), latest.message])));
+  });
+  const failed = tasks.find(task => task.status === "failed");
+  const issue = run.error || (running && (delayed?.error || failed?.error)) ||
+    (run.status === "failed" && (failed?.error || "The run failed. Check the assignments and activity log."));
+  message("run-problem", issue || "");
+  get("stop-controls").hidden = !running || !isInvestigation(run);
+  const draft = get("steer-body").value;
+  get("steer-form").hidden = !running && !draft;
+  get("steer").disabled = !online || !running || steering.has(run.id);
+  get("stop").disabled = !online;
+  if (!running && draft) setText("steer-status", "This run has ended. Your unsent direction is still here to copy.");
+  block("directions", [run.id, run.directions], host => {
+    host.replaceChildren(...(run.directions || []).map(item => element("p", "meta", "Your direction · " + item.body)));
+  });
+}
+
+function renderSelected(loading = false) {
+  const run = snapshot.runs.find(row => row.id === activeRunId);
+  get("run-detail").hidden = !run;
+  if (!run) {
+    message("run-missing", loading ? "Loading this work…" : "This run is unavailable in this workspace.");
+    // A previously visible run may have moved to a private queue. Drop its content.
+    for (const id of ["run-meta", "run-state", "run-heading", "run-links", "progress", "run-problem", "directions",
+      "answer", "publication", "editorial-body", "task-list", "result-body", "event-list"]) {
+      get(id).replaceChildren();
+      signatures.delete(id);
+    }
+    get("copy-result").onclick = null;
+    return;
+  }
+  message("run-missing");
+  const tasks = snapshot.tasks.filter(task => task.run_id === run.id);
+  const events = snapshot.events.filter(event => event.run_id === run.id);
+  setText("run-meta", list([run.persona?.name, isInvestigation(run) ? "Investigation" : "Lesson", mode(run), when(run.created_at)]));
+  setText("run-state", outcome(run));
+  get("run-state").dataset.state = run.status;
+  setText("run-heading", run.topic || title(run));
+  get("expand-question").hidden = (run.topic || "").length < 180;
+  get("run-heading").classList.toggle("short", !get("expand-question").hidden && get("expand-question").getAttribute("aria-expanded") === "false");
+  block("run-links", [run.id, eligible(run), run.editorial_parent, run.editorial?.child_run_id], host => {
+    host.replaceChildren();
+    if (eligible(run)) host.append(outreachLink(run));
+    if (run.editorial_parent) host.append(runLink(run.editorial_parent, "View original"));
+    if (run.editorial?.child_run_id) host.append(runLink(run.editorial.child_run_id, "View revision →"));
+  });
+  renderProgress(run, tasks, events);
+  renderAnswer(run);
+  renderPublication(run);
+  renderEditorial(run);
+  renderTasks(tasks, run);
+  renderEvents(run, events);
+}
+
+function render() {
+  renderConfig();
+  renderSummary();
+  renderNetwork(snapshot.operations);
+  renderFeed(snapshot.research_feed);
+  renderHealth();
+  renderWork();
+  if (activeRunId) renderSelected();
+}
+
+function visit(id, { focus = false, question = false, push = true } = {}) {
+  if (push) history.pushState(null, "", id ? "/?run=" + encodeURIComponent(id) : "/");
+  if (activeRunId !== id) {
+    if (activeRunId) drafts.set(activeRunId, get("steer-body").value);
+    get("steer-body").value = drafts.get(id) || "";
+    setText("steer-status", steering.has(id) ? "Saving…" : "");
+    setText("stop-status", "");
+    get("stop-confirm").hidden = true;
+    get("stop").hidden = false;
+    get("confirm-stop").disabled = false;
+    for (const section of get("run-detail").querySelectorAll("details[open]")) section.open = false;
+    get("expand-question").setAttribute("aria-expanded", "false");
+    setText("expand-question", "Show full question");
+    activeTaskId = null;
+    activeRunId = id;
+  }
+  get("overview").hidden = Boolean(id);
+  get("runs").hidden = !id;
+  if (id || !get("run-detail").hidden) renderSelected(true);
+  if (focus) {
+    window.scrollTo(0, 0);
+    if (id) get("run-heading").focus({ preventScroll: true });
+    else if (question) get("topic").focus({ preventScroll: true });
+  }
+  refresh(true);
+}
+
+function connection(connected) {
+  online = connected;
+  get("connection").dataset.state = connected ? "ready" : "offline";
+  setText("connection-text", connected ? "Live" : "Offline");
+  get("offline").hidden = connected;
+  get("connection").title = lastRefresh ? "Last update " + clock.format(lastRefresh) + " · Refresh" : "Refresh studio";
+  if (!connected) {
+    setText("offline-message", lastRefresh ? "Disconnected. Showing the last update from " + stamp.format(lastRefresh) + ". Retrying…"
+      : "The local studio is unavailable. Retrying…");
+    get("submit-run").disabled = true;
+    get("steer").disabled = true;
+    get("stop").disabled = true;
+    get("deeper").disabled = true;
+    get("signal").classList.remove("busy");
+    if (!lastRefresh) {
+      setText("now-status", "Activity unavailable");
+      setText("mode-hint", "Waiting for the studio to reconnect.");
+      setText("run-list", "Recent work is unavailable.");
+      setText("network-summary", "Network readings are unavailable.");
+      setText("feed-summary", "Project activity is unavailable.");
+      if (activeRunId) message("run-missing", "Run details are unavailable while offline.");
+    }
+  }
+}
+
+async function refresh(force = false) {
+  clearTimeout(nextUpdate);
+  if (pendingRead) {
+    if (!force) return;
+    pendingRead.abort();
+  }
+  const controller = new AbortController();
+  pendingRead = controller;
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const url = activeRunId ? "/api/state?run=" + encodeURIComponent(activeRunId) : "/api/state";
+    const response = await fetch(url, { signal: controller.signal, cache: "no-store", headers: { Accept: "application/json" } });
+    if (!response.ok) throw Error("Workspace unavailable.");
+    const data = await response.json();
+    if (controller !== pendingRead) return;
+    if (!Array.isArray(data.runs) || !Array.isArray(data.tasks) || !Array.isArray(data.events)) throw Error("Incomplete state.");
+    snapshot = { ...data, sources: data.sources || [], config: data.config || {} };
+    lastRefresh = new Date();
+    connection(true);
+    render();
+  } catch {
+    if (pendingRead === controller) connection(false);
+  } finally {
+    clearTimeout(timeout);
+    if (pendingRead === controller) {
+      pendingRead = null;
+      nextUpdate = setTimeout(refresh, document.hidden ? 12000 : 1300);
+    }
+  }
+}
+
+async function post(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    signal: AbortSignal.timeout(30000),
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || "The studio could not complete the request.");
+  return data;
+}
+
+function showInstant(topic, answer, source) {
+  instantQuestion = topic;
+  get("instant").hidden = false;
+  setText("instant-question", topic);
+  const research = source === "research";
+  const label = research ? "Project update" : "Network update";
+  setText("instant-when", source ? label + " · Answered " + clock.format(new Date()) : "No research started");
+  get("instant-answer").replaceChildren(linkedText(answer, "quick-copy"));
+  get("instant-answer").classList.toggle("warning", !source);
+  get("instant-source").dataset.monitor = source ? (research ? "development" : "network") : "";
+  setText("instant-source", source ? (research ? "View project updates →" : "View network checks →") : "View monitoring →");
+  setText("deeper", source ? "Investigate further" : "Start live investigation");
+}
+
+function dismissInstant() {
+  instantQuestion = null;
+  get("instant").hidden = true;
+  get("instant-answer").replaceChildren();
+  setText("instant-question", "");
+}
+
+// Only a digest and the retry id survive a reload in this tab. Never store question text.
+async function startRun(payload) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(payload)));
+  const key = "studio.pending." + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  let request = pendingRequests.get(key);
+  try { request ||= sessionStorage.getItem(key); } catch { /* Storage may be disabled. */ }
+  if (!/^[0-9a-f]{32}$/.test(request)) request = crypto.randomUUID().replaceAll("-", "");
+  pendingRequests.set(key, request);
+  try { sessionStorage.setItem(key, request); } catch { /* Retain the in-memory id. */ }
+  const { id } = await post("/api/runs", { ...payload, request_id: request });
+  if (!/^[0-9a-f]{32}$/.test(id)) throw Error("Couldn’t confirm the run. Retry to check the same request.");
+  pendingRequests.delete(key);
+  try { sessionStorage.removeItem(key); } catch { /* No persistent storage. */ }
+  return id;
+}
+
+async function submitRun(event, deeper = null) {
+  event.preventDefault();
+  if (submitting || !online || (deeper ? get("deeper").disabled : get("submit-run").disabled)) return;
+  message("form-error");
+  get("sent").replaceChildren();
+  const text = get("topic").value;
+  const topic = deeper || text.trim();
+  const { openai_available: configured, model_provider: provider } = snapshot.config;
+  const format = get("format").value;
+  if (deeper && format !== "investigation") return;
+  const count = get("count").valueAsNumber;
+  if (deeper && (!Number.isInteger(count) || count < 2 || count > 12)) {
+    get("options").hidden = false;
+    get("settings").setAttribute("aria-expanded", "true");
+    message("form-error", "Choose 2 to 12 assignments for a live investigation.");
+    get("count").focus();
+    return;
+  }
+  const limit = format === "investigation" ? 2000 : 240;
+  if (!topic || topic.length > limit) {
+    message("form-error", "Enter a question up to " + number.format(limit) + " characters.");
+    get("topic").focus();
+    return;
+  }
+  const payload = { topic, count, mode: format === "demo" ? "demo" : "openai" };
+  const unchanged = () => !activeRunId && get("topic").value === text &&
+    (deeper || (get("format").value === format && Number(get("count").value) === count));
+  submitting = true;
+  renderConfig();
+  try {
+    if (format === "investigation") {
+      payload.presentation_format = "investigation";
+      if (!deeper) {
+        // Only an explicit miss may fall through to a paid investigation.
+        try {
+          const reply = await post("/api/ask", { topic });
+          if (typeof reply.answer === "string" && reply.answer.trim() && ["operations", "research"].includes(reply.source)) {
+            showInstant(topic, reply.answer, reply.source);
+            if (unchanged()) get("topic").value = "";
+            return;
+          }
+          if (reply.answer !== null || reply.source !== null) throw Error("Unexpected update.");
+        } catch {
+          showInstant(topic, "Couldn’t check the local updates. Try asking again.", null);
+          return;
+        }
+        if (!unchanged()) {
+          message("form-error", "Your question or settings changed. Ask again when ready.");
+          return;
+        }
+      }
+      if (!snapshot.config.openai_available || !configured) {
+        message("form-error", snapshot.config.provider_status?.auth === "checking" || snapshot.config.openai_available
+          ? "No research started. Ask again when the provider is ready." : "This question needs a live investigation. Set up live research first.");
+        return;
+      }
+      if (provider !== snapshot.config.model_provider) {
+        message("form-error", "The live provider changed. Check the new settings and ask again.");
+        return;
+      }
+    }
+    const id = await startRun(payload);
+    dismissInstant();
+    if (unchanged()) {
+      if (!deeper) get("topic").value = "";
+      visit(id, { focus: true });
+    } else {
+      get("sent").replaceChildren(runLink(id, "Work started. View progress →"));
+      refresh(true);
+    }
+  } catch (error) {
+    message("form-error", error.name === "Error" ? error.message : "No confirmation received. Retry to check the same request.");
+  } finally {
+    submitting = false;
+    renderConfig();
   }
 }
 
 form.addEventListener("submit", submitRun);
-form.querySelectorAll('[name="mode"]').forEach((input) => input.addEventListener("change", renderConfig));
-get("copy-result").addEventListener("click", (event) => copyText(copiedResult, event.currentTarget));
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-refresh();
-
+get("deeper").onclick = event => { if (instantQuestion) submitRun(event, instantQuestion); };
+get("dismiss").onclick = () => { dismissInstant(); get("topic").focus(); };
+get("topic").addEventListener("keydown", event => {
+  if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+get("settings").addEventListener("click", () => {
+  get("options").hidden = !get("options").hidden;
+  get("settings").setAttribute("aria-expanded", String(!get("options").hidden));
+});
+get("count").addEventListener("invalid", () => {
+  get("options").hidden = false;
+  get("settings").setAttribute("aria-expanded", "true");
+});
+get("format").addEventListener("change", () => {
+  message("form-error");
+  renderConfig();
+  const count = get("count");
+  if (Number(count.value) < Number(count.min) || Number(count.value) > Number(count.max)) count.value = 6;
+});
+get("filters").addEventListener("click", event => {
+  const target = event.target.closest("button[data-filter]");
+  if (!target) return;
+  filter = target.dataset.filter;
+  showAll = false;
+  for (const button of get("filters").querySelectorAll("button")) button.setAttribute("aria-pressed", String(button === target));
+  renderWork();
+});
+get("show-all").onclick = () => { showAll = !showAll; renderWork(); };
+get("expand-question").onclick = event => {
+  const expanded = event.target.getAttribute("aria-expanded") === "true";
+  event.target.setAttribute("aria-expanded", String(!expanded));
+  event.target.textContent = expanded ? "Show full question" : "Show less";
+  get("run-heading").classList.toggle("short", expanded);
+};
 get("steer-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const button = event.submitter;
-  button.disabled = true;
+  if (get("steer").disabled) return;
+  const id = activeRunId;
+  const body = get("steer-body").value;
+  steering.add(id);
+  get("steer").disabled = true;
+  setText("steer-status", "Saving…");
   try {
-    const result = await fetch("/api/runs/steer",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:activeRunId,body:get("steer-body").value})});
-    const data = await result.json();
-    if (!result.ok) throw Error(data.error || "Interjection did not reach the run.");
-    get("steer-body").value = "";setText("steer-status","Saved for the next stage.");await refresh();
-  } catch(error) {setText("steer-status",error.message);} finally {button.disabled=false;}
+    await post("/api/runs/steer", { id, body });
+    if (activeRunId === id) {
+      if (get("steer-body").value === body) get("steer-body").value = "";
+      setText("steer-status", "Saved for the next step.");
+    } else if (drafts.get(id) === body) drafts.delete(id);
+    refresh(true);
+  } catch (error) {
+    if (activeRunId === id) setText("steer-status", error.message);
+  } finally {
+    steering.delete(id);
+    if (activeRunId === id) renderSelected();
+  }
 });
+function confirmStop(confirming) {
+  get("stop-confirm").hidden = !confirming;
+  get("stop").hidden = confirming;
+  get(confirming ? "cancel-stop" : "stop").focus();
+}
+get("stop").onclick = () => confirmStop(true);
+get("cancel-stop").onclick = () => confirmStop(false);
+get("confirm-stop").onclick = async () => {
+  const id = activeRunId;
+  get("confirm-stop").disabled = true;
+  setText("stop-status", "Stopping…");
+  try {
+    const result = await post("/api/runs/stop", { id });
+    if (!result.stopped) throw Error("The investigation could not be stopped.");
+    if (activeRunId === id) setText("stop-status", "Stopped.");
+    refresh(true);
+  } catch (error) {
+    if (activeRunId === id) {
+      setText("stop-status", error.message);
+      get("confirm-stop").disabled = false;
+    }
+  }
+};
+
+const more = document.querySelector(".more");
+document.addEventListener("click", event => {
+  const anchor = event.target.closest("a");
+  if (!more.contains(event.target) || anchor) more.open = false;
+  if (!anchor || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (anchor.dataset.run || anchor.hasAttribute("data-home")) {
+    event.preventDefault();
+    visit(anchor.dataset.run || null, { focus: true, question: anchor.dataset.home === "ask" });
+  } else if (anchor.origin === location.origin && anchor.pathname === "/" && anchor.hash) {
+    event.preventDefault();
+    history.pushState(null, "", anchor.getAttribute("href"));
+    if (anchor.hash !== "#main" && activeRunId) visit(null, { push: false });
+    if (anchor.dataset.monitor) {
+      const monitor = get(anchor.dataset.monitor);
+      monitor.open = true;
+      monitor.scrollIntoView({ block: "start" });
+    } else showAnchor();
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && more.open) {
+    more.open = false;
+    more.querySelector("summary").focus();
+  }
+});
+function showAnchor() {
+  const target = get(location.hash.slice(1));
+  if (!target || target.hidden) return;
+  if (target.tagName === "DETAILS") target.open = true;
+  target.scrollIntoView();
+}
+window.addEventListener("popstate", () => {
+  visit(requestedRun(), { push: false });
+  showAnchor();
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(true); });
+get("connection").onclick = get("retry").onclick = () => refresh(true);
+visit(activeRunId, { push: false });
+showAnchor();

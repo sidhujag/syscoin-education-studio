@@ -12,7 +12,7 @@ import time
 
 from . import attention, editorial, media, triage
 from .community import INLINE_SECRET
-from .swarm import SCROLL_STORY, requested_presentation_format
+from .swarm import SCROLL_STORY, STORY_EPISODE_SCHEMA, StepError, requested_presentation_format
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,7 @@ STANDALONE_DECKS = (DECK, PRESENTATION, *OVERVIEW_DECKS)
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 DECK_VIDEO = re.compile(r"[A-Za-z0-9_-]{1,64}\.mp4\Z")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+MAX_REVISION_BYTES = 64 * 1024
 DDL = """CREATE TABLE IF NOT EXISTS preview_reviews (
  request_id TEXT PRIMARY KEY, event_key TEXT NOT NULL UNIQUE, details TEXT NOT NULL, created_at INTEGER NOT NULL);"""
 COMMISSION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_jobs (
@@ -33,7 +34,7 @@ COMMISSION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_jobs (
 REVISION_DDL = """CREATE TABLE IF NOT EXISTS manager_preview_revisions (
  request_id TEXT PRIMARY KEY, preview_request_id TEXT NOT NULL, feedback TEXT NOT NULL,
  commission_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
- presentation_overview INTEGER NOT NULL DEFAULT 0);"""
+ presentation_overview INTEGER NOT NULL DEFAULT 0, original_run_id TEXT, original_version TEXT);"""
 
 
 def register_commission(db, commission_id, reference, presentation_format=None):
@@ -67,7 +68,7 @@ def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference
     if not isinstance(preview_request_id, str) or not REQUEST_ID.fullmatch(preview_request_id):
         raise ValueError("Choose a presentation to revise.")
     path = swarm.db_path
-    base = next((item for item in history(path, limit=50) if item["request_id"] == preview_request_id), None)
+    base = next(iter(history(path,request_id=preview_request_id)),None)
     if not base or (base["run_id"] and editorial._held(path, base["run_id"])):
         raise ValueError("The selected presentation is unavailable for revision.")
     with closing(connect(path)) as db, db:
@@ -76,6 +77,10 @@ def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference
         columns = {row["name"] for row in db.execute("PRAGMA table_info(manager_preview_revisions)")}
         if "presentation_overview" not in columns:
             db.execute("ALTER TABLE manager_preview_revisions ADD COLUMN presentation_overview INTEGER NOT NULL DEFAULT 0")
+        if "original_run_id" not in columns:
+            db.execute("ALTER TABLE manager_preview_revisions ADD COLUMN original_run_id TEXT")
+        if "original_version" not in columns:
+            db.execute("ALTER TABLE manager_preview_revisions ADD COLUMN original_version TEXT")
         existing = db.execute("SELECT * FROM manager_preview_revisions WHERE request_id=?", (request_id,)).fetchone()
         if existing:
             if (existing["preview_request_id"], existing["feedback"]) != (preview_request_id, feedback):
@@ -91,6 +96,9 @@ def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference
                               (base["run_id"],)).fetchone() if base["run_id"] else None
         overview = base["preview_path"] in OVERVIEW_DECKS
         presentation = SCROLL_STORY if base["preview_path"]==STORY else requested_presentation_format(feedback)
+        version = None
+        if base["run_id"]:
+            version, _ = _original_draft(db,path,base["run_id"])
         if previous:
             inherited = revision_context(db, previous["owner_commission"], previous["editorial_parent"])
             overview = bool(inherited.get("presentation_overview"))
@@ -110,12 +118,41 @@ def queue_revision(swarm, *, preview_request_id, feedback, request_id, reference
         register_commission(db, commission["id"], reference, presentation)
         fields = (request_id, preview_request_id, feedback, commission["id"], int(time.time()))
         db.execute("""INSERT INTO manager_preview_revisions
-                      (request_id,preview_request_id,feedback,commission_id,created_at,presentation_overview)
-                      VALUES(?,?,?,?,?,?)""", (*fields, int(overview)))
+                      (request_id,preview_request_id,feedback,commission_id,created_at,presentation_overview,
+                       original_run_id,original_version) VALUES(?,?,?,?,?,?,?,?)""",
+                   (*fields, int(overview), base["run_id"], version))
     return _revision_view(dict(zip(("request_id","preview_request_id","feedback","commission_id","created_at"), fields)), "queued")
 
 
-def revision_context(db, commission_id, parent_id):
+def _editable(value, schema):
+    """Only the editable presentation fields, including interactive copy and visual labels."""
+    if "anyOf" in schema:
+        return None if value is None else _editable(value,schema["anyOf"][0])
+    if schema["type"] == "object" and isinstance(value,dict):
+        return {key:_editable(value[key],field) for key,field in schema["properties"].items() if key in value}
+    if schema["type"] == "array" and isinstance(value,list):
+        return [_editable(item,schema["items"]) for item in value]
+    if schema["type"] == "string" and isinstance(value,str):
+        return value
+    raise ValueError("The original presentation contains an invalid editable field.")
+
+
+def _original_draft(db, path, run_id):
+    """Check release for each use. The revision stores a fingerprint, never a second copy."""
+    row = db.execute("SELECT result FROM runs WHERE id=? AND mode='openai' AND status='done'",(run_id,)).fetchone()
+    if not row or not row["result"] or not editorial.can_release(path,run_id):
+        raise ValueError("The original presentation is unavailable for revision.")
+    result = json.loads(row["result"])
+    draft = _editable(result,STORY_EPISODE_SCHEMA)
+    packed = json.dumps(draft,separators=(",",":"))
+    if len(packed.encode("utf-8"))>MAX_REVISION_BYTES:
+        raise ValueError("The original presentation is too long for a complete revision. Choose a shorter draft.")
+    if triage.SECRET.search(packed) or INLINE_SECRET.search(packed):
+        raise ValueError("The original presentation is unavailable for revision.")
+    return editorial.version_of(result),draft
+
+
+def revision_context(db, commission_id, parent_id, *, path=None, role=None):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='manager_preview_revisions'").fetchone():
         return {}
     if commission_id is None and parent_id:
@@ -127,6 +164,16 @@ def revision_context(db, commission_id, parent_id):
     context = {"owner_revision_feedback": row["feedback"]}
     if "presentation_overview" in row.keys() and row["presentation_overview"]:
         context["presentation_overview"] = True
+    if path is not None and "original_run_id" in row.keys() and row["original_run_id"]:
+        try:
+            version,draft = _original_draft(db,path,row["original_run_id"])
+            if version!=row["original_version"]:
+                raise ValueError("The preview has changed since the revision request.")
+        except (ValueError,OSError,sqlite3.Error):
+            raise StepError("The original presentation is unavailable or has changed. Request a new review.",
+                            fatal=True,unspent=True) from None
+        if role in ("coordinator","synthesis","critic","revision"):
+            context["original_presentation"] = draft
     return context
 
 
@@ -137,7 +184,7 @@ def _revision_view(row, status, replacement=None):
 
 def revisions(path):
     from .capabilities import connect
-    reviews = history(path, limit=50)
+    reviews = history(path, limit=50, include_pending=True)
     results = [_revision_view({
         "request_id": item["request_id"], "preview_request_id": item["replaces"], "feedback": None,
         "commission_id": None, "created_at": item["created_at"],
@@ -146,19 +193,23 @@ def revisions(path):
     by_id = {item["request_id"]: item for item in reviews if item["attention_id"]}
     with closing(connect(path)) as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='manager_preview_revisions'").fetchone():
-            rows = db.execute("""SELECT v.*,c.status AS launch_status,COALESCE(child.status,r.status) AS run_status,
+            rows = db.execute("""SELECT v.*,c.status AS launch_status,j.attention_id,COALESCE(child.status,r.status) AS run_status,
                                  (SELECT status FROM media_jobs m WHERE m.run_id=COALESCE(child.id,r.id)) AS media_status,
                                  (SELECT decision FROM editorial_rounds e WHERE e.run_id=COALESCE(child.id,r.id)
                                   AND e.status='complete' ORDER BY e.created_at DESC LIMIT 1) AS editorial_status
                                  FROM manager_preview_revisions v JOIN manager_commissions c ON c.id=v.commission_id
+                                 LEFT JOIN manager_preview_jobs j ON j.commission_id=v.commission_id
                                  LEFT JOIN runs r ON r.id=c.run_id LEFT JOIN runs child ON child.editorial_parent=r.id
-                                 ORDER BY v.created_at DESC LIMIT 24""").fetchall()
+                                 WHERE v.rowid IN (SELECT rowid FROM manager_preview_revisions ORDER BY created_at DESC,rowid DESC LIMIT 24)
+                                    OR (j.attention_id IS NULL AND c.status!='failed'
+                                        AND COALESCE(child.status,r.status,'queued') NOT IN ('closed','cancelled','failed'))
+                                 ORDER BY v.created_at DESC,v.rowid DESC""").fetchall()
             for row in rows:
                 replacement = "commission:" + row["commission_id"]
-                if replacement in by_id:
+                if replacement in by_id or row["attention_id"]:
                     results.append(_revision_view(row, "ready", replacement))
                 else:
-                    blocked = (row["launch_status"] == "failed" or row["run_status"] in ("failed", "closed")
+                    blocked = (row["launch_status"] == "failed" or row["run_status"] in ("failed", "closed", "cancelled")
                                or row["media_status"] == "failed" or row["editorial_status"] in ("salvage", "discard"))
                     results.append(_revision_view(row, "failed" if blocked else "in_progress" if row["run_status"] else "queued"))
     return sorted(results, key=lambda item: (item["created_at"], item["request_id"]), reverse=True)
@@ -336,7 +387,7 @@ def for_attention(db, attention_id):
     return _view(row) if row else None
 
 
-def history(path, limit=12):
+def history(path, limit=12, *, include_pending=False, request_id=None):
     """Manager-only history. Reading it leaves the inbox untouched."""
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("Choose 1–50 preview review records.")
@@ -351,5 +402,12 @@ def history(path, limit=12):
         db.row_factory = sqlite3.Row
         if not _table_available(db):
             return []
-        rows = db.execute(_SELECT + " ORDER BY p.created_at DESC,p.rowid DESC LIMIT ?", (limit,))
+        if request_id is not None:
+            rows = db.execute(_SELECT + " WHERE p.request_id=?",(request_id,))
+        elif include_pending:
+            rows = db.execute(_SELECT + """ WHERE a.status IS NULL OR a.status IN ('pending','open','acknowledged')
+                                  OR p.rowid IN (SELECT rowid FROM preview_reviews ORDER BY created_at DESC,rowid DESC LIMIT ?)
+                                  ORDER BY p.created_at DESC,p.rowid DESC""",(limit,))
+        else:
+            rows = db.execute(_SELECT + " ORDER BY p.created_at DESC,p.rowid DESC LIMIT ?", (limit,))
         return [_view(row) for row in rows]

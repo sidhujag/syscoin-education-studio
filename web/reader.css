@@ -58,3 +58,9 @@ body.film{background:#e6e8d6;overflow:hidden}body.film>.mast,body.film>main,body
   background:#d9e8ff;
   font-weight:700;
 }
+.reference, .notes-list, .trace button, .reveal button { overflow-wrap:anywhere; }
+.reveal button span:first-child { min-width:0; }
+.film-foot.dense { display:grid; gap:.65svh; }
+.film-foot.dense .film-source { font-size:clamp(9px,2.25vw,24px); line-height:1.28; }
+.film-foot.dense > span:last-child { text-align:right; }
+.film-body, .film-foot, .film-source { min-width:0; }

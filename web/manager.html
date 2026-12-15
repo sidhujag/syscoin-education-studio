@@ -1,82 +1,163 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark"><meta name="referrer" content="no-referrer">
-  <title>Studio manager · Syscoin Studio</title>
-  <link rel="stylesheet" href="/manager.css"><script defer src="/manager.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Manager · Syscoin Studio</title>
+  <link rel="icon" href="/syscoin-mark.svg">
+  <link rel="stylesheet" href="/manager.css">
+  <script defer src="/manager.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to manager</a>
-  <header class="mast"><a class="brand" href="/">Syscoin <strong>Studio</strong></a>
-    <nav aria-label="Owner tools" id="owner-nav" hidden><button class="text-button" id="lock" type="button">Lock manager</button></nav>
+  <header class="mast">
+    <div class="shell">
+      <a class="brand" href="/"><img src="/syscoin-mark.svg" alt="" width="32" height="32"><span>Syscoin <strong>Studio</strong></span></a>
+      <nav aria-label="Studio" id="owner-nav" hidden>
+        <a href="/manager/" aria-current="page">Manager</a>
+        <a class="wide-link" href="/outreach/">Outreach</a>
+        <a href="/attention/">Inbox<span id="inbox-count" hidden></span></a>
+        <details class="more" id="more">
+          <summary>More</summary>
+          <div>
+            <a class="narrow-link" href="/outreach/">Outreach</a>
+            <a href="/personas/">Personas</a>
+            <a href="/learning/">Learning</a>
+            <button id="lock" type="button">Lock manager</button>
+          </div>
+        </details>
+      </nav>
+    </div>
   </header>
-  <main id="main">
-    <div class="title"><h1>Studio manager<span>.</span></h1></div>
+  <main id="main" class="shell">
     <section id="gate" class="gate" aria-labelledby="gate-title">
-      <h2 id="gate-title">Unlock your conversation</h2>
+      <p class="eyebrow">Studio manager</p>
+      <h1 id="gate-title">Unlock your conversation</h1>
       <p>Approve access on this Mac to talk to your manager in this browser.</p>
       <button id="unlock" type="button" disabled>Unlock on this Mac</button>
-      <details id="pairing"><summary>Use the local pairing code</summary>
+      <details id="pairing" hidden>
+        <summary>Use the local pairing code</summary>
         <p>Run this command in your private checkout. This page will open when you approve.</p>
         <code id="pair-command"></code>
       </details>
       <p id="gate-status" role="status"></p>
     </section>
     <div id="workspace" hidden>
-      <aside class="review-alert" id="review-alert" aria-labelledby="review-heading" hidden>
-        <h2 id="review-heading">Ready for your review</h2>
-        <div id="review-list"></div>
-      </aside>
-      <section class="chat" aria-label="Manager conversation">
-        <div id="thread" role="log" aria-live="off" tabindex="0" aria-label="Conversation"></div>
-        <form id="chat-form">
-          <div id="review-context" class="review-context" hidden><span id="review-context-title"></span>
-            <button type="button" id="clear-review-context" class="text-button" aria-label="Remove preview from this message">Remove</button></div>
-          <label for="prompt" class="sr-only">Message the manager</label>
-          <textarea id="prompt" name="text" maxlength="2000" rows="2" placeholder="Message the manager…" autocomplete="off"></textarea>
-          <div class="composer-bar"><button type="button" id="standup-shortcut" class="quick">Daily standup</button>
-            <button id="send" type="submit">Send <span aria-hidden="true">↑</span></button></div>
-        </form>
-        <p class="status" id="chat-status" role="status"></p>
-        <span class="sr-only" id="announcement" role="status"></span>
-        <div class="actions" id="recovery" hidden><button class="secondary" id="retry-message" type="button">Retry message</button><button class="text-button" id="cancel-message" type="button">Dismiss</button></div>
-      </section>
-      <details id="tools" class="tools">
-        <summary>Studio tools</summary>
-        <div class="tool-content">
-          <label for="tool-view">View</label><select id="tool-view">
-            <option value="standup">Detailed standup</option><option value="commission">Research commissions</option><option value="admin-panel">Admin actions and receipts</option>
-          </select>
-          <section id="commission" hidden>
-          <form id="commission-form">
-            <label for="desk">Editorial desk</label><select id="desk" required></select>
-            <label for="topic">Research question</label><textarea id="topic" rows="2" maxlength="240" required placeholder="Which Syscoin commitment can a node independently verify?" autocomplete="off"></textarea>
-            <label for="count">Live research assignments</label><input type="number" id="count" min="1" max="12" step="1" value="4" required>
-            <div class="actions"><button type="submit" id="submit-commission">Commission desk</button><button class="text-button" type="button" id="cancel-commission" hidden>Start a different commission</button></div>
-          </form>
-          <p class="status" id="commission-status" role="status"></p><section id="receipts" aria-label="Commission receipts"></section>
-          </section>
-          <section id="admin-panel" hidden>
-          <p class="small admin-hint">You can also request these actions in chat. The manager can add questions to your Owner inbox. Existing items stay there for you to review and resolve.</p>
-          <form id="admin-form">
-            <label for="admin-action">Local studio action</label><select id="admin-action" required></select>
-            <p class="small" id="admin-description"></p>
-            <fieldset id="admin-inputs" aria-label="Action settings"></fieldset>
-            <div class="actions"><button id="submit-admin" type="submit">Run action</button><button class="text-button" type="button" id="cancel-admin" hidden>Start a different action</button></div>
-          </form>
-          <p class="status" id="admin-status" role="status"></p>
-          <section id="admin-history" aria-label="Admin receipts"></section>
-          </section>
-      <section id="standup" class="standup" aria-labelledby="standup-title">
-        <div class="section-head"><div><h2 id="standup-title" tabindex="-1">Last 24 hours</h2></div><button type="button" id="standup-refresh" class="secondary">Update report</button></div>
-        <p class="small" id="standup-window"></p>
-        <div id="standup-report"></div>
-        <p class="status" id="standup-status" role="status"></p>
-      </section>
-          <button type="button" class="text-button" id="open-inbox">Open owner inbox</button>
+      <div class="chat-head">
+        <div class="title">
+          <h1>Studio manager</h1>
+          <span id="manager-status" class="manager-status" role="status"></span>
         </div>
-      </details>
+        <button type="button" id="activity-toggle" class="secondary" aria-expanded="false" aria-controls="activity">Activity</button>
+      </div>
+      <section class="chat" aria-label="Manager conversation">
+        <div class="conversation">
+          <div id="welcome" hidden>
+            <h2>What should we look into?</h2>
+            <p>Ask a question, check in on your desks or start an investigation.</p>
+          </div>
+          <div id="thread" role="log" aria-live="off" tabindex="0" aria-label="Conversation"></div>
+          <button type="button" id="latest" hidden><span id="latest-label">Latest</span> <span id="latest-arrow" aria-hidden="true">↓</span></button>
+        </div>
+        <div class="composer">
+          <p class="status" id="chat-status" role="status"></p>
+          <span class="sr-only" id="announcement" role="status"></span>
+          <div class="actions" id="recovery" hidden>
+            <button class="secondary" id="retry-message" type="button">Retry message</button>
+            <button class="text-button" id="cancel-message" type="button">Dismiss</button>
+          </div>
+          <form id="chat-form">
+            <div id="review-context" class="review-context" hidden>
+              <span id="review-context-title"></span>
+              <button type="button" id="clear-review-context" class="text-button" aria-label="Remove preview from this message">Remove</button>
+            </div>
+            <label for="prompt" class="sr-only">Message the manager</label>
+            <textarea id="prompt" name="text" maxlength="2000" rows="2" placeholder="Message the manager…" autocomplete="off" aria-describedby="research-hint"></textarea>
+            <div class="composer-bar">
+              <button type="button" id="standup-shortcut" class="quick">Daily standup</button>
+              <button type="button" id="investigate" class="secondary" aria-describedby="research-hint" disabled>
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="6.5"/><path d="M13.5 13.5 18 18"/></svg>
+                Investigate
+              </button>
+              <button id="send" type="submit" aria-describedby="research-hint" disabled>Send <span aria-hidden="true">↑</span></button>
+            </div>
+          </form>
+          <p id="research-hint" class="small" aria-live="polite"></p>
+        </div>
+      </section>
+      <aside id="activity" aria-label="Studio activity">
+        <section class="attention">
+          <h2>Needs you</h2>
+          <a id="open-inbox" href="/attention/" target="_blank" rel="noopener noreferrer">
+            <span id="inbox-label">Open owner inbox</span><span aria-hidden="true">↗</span>
+          </a>
+          <details id="review-alert" hidden>
+            <summary id="review-heading">Previews for review</summary>
+            <div id="review-list"></div>
+          </details>
+        </section>
+        <section>
+          <h2>In progress</h2>
+          <div id="work-list"></div>
+          <a class="pulse-link" href="/#pulse" target="_blank" rel="noopener noreferrer">Network &amp; R&amp;D <span aria-hidden="true">↗</span></a>
+        </section>
+        <section id="results" hidden>
+          <h2>Recent results</h2>
+          <div id="result-list"></div>
+        </section>
+        <details id="tools" class="tools">
+          <summary>Studio tools</summary>
+          <div class="tool-content">
+            <label for="tool-view">View</label>
+            <select id="tool-view">
+              <option value="standup">Detailed standup</option>
+              <option value="commission">Research commissions</option>
+              <option value="admin-panel">Admin actions and receipts</option>
+            </select>
+            <section id="commission" hidden>
+              <form id="commission-form">
+                <label for="desk">Editorial desk</label><select id="desk" required></select>
+                <label for="topic">Research question</label>
+                <textarea id="topic" rows="2" maxlength="240" required placeholder="What can a node independently verify?" autocomplete="off"></textarea>
+                <label for="count">Live research assignments</label>
+                <input type="number" id="count" min="1" max="12" step="1" value="4" required>
+                <p id="commission-hint" class="small"></p>
+                <div class="actions">
+                  <button type="submit" id="submit-commission" aria-describedby="commission-hint">Commission desk</button>
+                  <button class="text-button" type="button" id="cancel-commission" hidden>Start a different commission</button>
+                </div>
+              </form>
+              <p class="status" id="commission-status" role="status"></p>
+              <section id="receipts" aria-label="Commission receipts"></section>
+            </section>
+            <section id="admin-panel" hidden>
+              <p class="small admin-hint">You can also request these actions in chat. The manager can add questions to your owner inbox. You review and resolve them there.</p>
+              <form id="admin-form">
+                <label for="admin-action">Local studio action</label><select id="admin-action" required></select>
+                <p class="small" id="admin-description"></p>
+                <fieldset id="admin-inputs" aria-label="Action settings"></fieldset>
+                <div class="actions">
+                  <button id="submit-admin" type="submit">Run action</button>
+                  <button class="text-button" type="button" id="cancel-admin" hidden>Start a different action</button>
+                </div>
+              </form>
+              <p class="status" id="admin-status" role="status"></p>
+              <section id="admin-history" aria-label="Admin receipts"></section>
+            </section>
+            <section id="standup" aria-labelledby="standup-title">
+              <div class="section-head">
+                <h3 id="standup-title" tabindex="-1">Last 24 hours</h3>
+                <button type="button" id="standup-refresh" class="secondary">Update report</button>
+              </div>
+              <p class="small" id="standup-window"></p>
+              <div id="standup-report"></div>
+              <p class="status" id="standup-status" role="status"></p>
+            </section>
+          </div>
+        </details>
+      </aside>
     </div>
   </main>
 </body>

@@ -1,0 +1,74 @@
+# How zkSYS scaling connects to SYS
+
+Pinned upstream source: https://github.com/syscoin/sys-docs/blob/8d4a8b462efdf5ef48b07eba6265ca186db896d1/docs/architecture/modular-alignment.mdx
+
+A rule is **enshrined** when all base-layer nodes must enforce it. An Edgechain can instead set its own rules and align economically with Syscoin. For example, the zkSYS reference contracts use SYS stake and eligible Sentry collateral to assign reward weight while keeping prover payments out of Core consensus. System architecture · zkSYS operator model
+
+| Trade-off | Enshrine more in the base protocol | Run it separately and align with the base |
+| --- | --- | --- |
+| **Shared guarantees** | The base protocol can enforce uniform validity or availability rules, give users common verification semantics, and reduce the number of independently governed interfaces. | Each execution layer can choose its own cadence, verifier, fee policy, and governance. It inherits the guarantees of the base services it actually uses. Users check its contract and exit assumptions separately. |
+| **Growth and cost** | Universal validation can make common functions widely accessible. More mandatory work per block raises node or prover requirements. Protocol-wide rules and upgrades coordinate the cost across all users. | Operators can execute applications and produce proofs in parallel. In the native design, Edgechains share Core’s capacity for publication and proof verification and NEVM’s capacity for settlement. Either can become congested. |
+| **Governance and failure** | Base rules give participants one place to check an invariant. Changes require base-level coordination, and a defect in mandatory verification can affect all validators. | Each layer can change policy without changing Core. This adds dependencies on sequencer replacement, prover participation, contract upgrade authority, and recovery or exit rules. |
+| **Economics** | The base protocol can specify who pays for mandatory work and who receives rewards. A universal policy can be difficult to adapt to specialized workloads. | An Edgechain can pay for its own specialized work. Charging gas in SYS creates a use for SYS. Reward eligibility linked to SYS stake or qualifying collateral adds a separate link to the base economy. |
+
+## What the base should be able to decide on its own
+
+Syscoin’s UTXO layer checks transfers, proof of work, data publication, and finality. In the direct zkSYS design, Core also verifies a native proof. NEVM derives the expected statement from the committed batch, including the ordered blob IDs, and checks for the matching Core receipt through `0x67`. The Edgechain decides how to reward the work. Core architecture · The original base-layer design
+
+Core lets miners submit valid work without a quorum vote for every new block. A loss of quorum can stall finality without halting mining above the last accepted ChainLock. New work must build on the locked history. Mining and the durable finality boundary
+
+## The economic feedback loop
+
+**The same SYS commitment that helps secure the base chain can qualify its operator to earn rewards for scaling an app.** The app still pays for publication and settlement on Syscoin. This gives apps a reason to spend SYS and operators a reason to keep SYS committed.
+
+1. **Demand creates work.** A busy app sends more batches. The publisher pays Core fees and the settlement sender pays NEVM gas in SYS. Both depend on actual usage, batch size and fee rates.
+2. **Proving can spread across existing operators.** A Sentry locks SYS to participate in finality. Seniority, subscription and credited duties determine eligibility for a zkSYS service bonus. Independent workers can prove different batches in parallel.
+3. **Work earns a separate asset.** The issuer allocates scheduled zkSYS rewards to eligible SYS stake and Sentry collateral, with a separate bonus for service. Earning zkSYS leaves that collateral in place. The bonus creates no extra SYS and does not spend the app’s Core fee.
+4. **The reward has a use.** Prepaid zkSYS can cover eligible execution fees. The base fee consumes credit, and the corresponding backing can be burned. The token also supports delegated votes. A governance system must specify which decisions those votes control.
+5. **Capacity can support further demand.** If the work is worthwhile, operators have a reason to stay or join. If proving was the bottleneck, shorter queues can make the app more useful. Additional demand then creates more work and another reason to pay for settlement in SYS.
+
+In this design, adding capacity changes **who can do the work** while each full node applies the same rules. Bitcoin miners can reuse their proof of work through merge-mining. Core checks the data and native proof, NEVM settles the batch, and Sentries attest to the history. A service reward grants no power to waive these checks.
+
+The feedback depends on demand, operating costs and the usefulness of the reward. More participants share a scheduled budget. Neither traffic nor burning guarantees a higher token price. SYS continues to follow its own issuance rules.
+
+## Who pays for the shared infrastructure?
+
+For a directly settled batch, the publisher pays a Core transaction fee for the data and the settlement sender pays NEVM gas. Track protocol issuance separately. A fee moves or burns a user’s existing balance. Issuance creates units under the rules of the paying chain.
+
+The diagram shows Core and NEVM mainnet payments and the zkSYS reference contracts. Network status
+
+| Payment path | Who receives value and under what rule |
+| --- | --- |
+| **Core producer and Sentry · mainnet** | The ordinary subsidy starts with a schedule that declines 5% per configured interval and returns zero after 50 reductions. Core subtracts a 10% governance portion before calculating the ordinary split. In the standard block template with a Sentry payee, the producer receives approximately one quarter of the ordinary subsidy and half of transaction fees. The selected Sentry starts at the greater of three quarters of the subsidy and **5.275 SYS**, then receives applicable collateral-seniority uplift and half the fees. Its registered payout can split the reward with an operator. The floor applies to the selected payee for a block. Subsidy schedule · Block rewards and Sentry payouts · Mainnet floor and seniority |
+| **PQ Sentry eligibility** | The subsidy schedule remains the same. Under the post-quantum design, a verified empty eligible Sentry set leaves the Sentry allocation unminted. The producer keeps its quarter of the ordinary subsidy and receives all transaction fees. A node missing the data needed to determine eligibility cannot make that empty-set decision. |
+| **NEVM block beneficiary** | NEVM credits **10.55 SYS** to the designated beneficiary of each eligible block. The transaction sender pays gas in SYS. The beneficiary receives the effective priority tip multiplied by gas used, and the consumed base fee burns. This issuance follows NEVM’s own rules, independent of Core’s declining subsidy. NEVM issuance and beneficiary · NEVM fee accounting |
+| **Public goods · mainnet** | Sentry funding votes can qualify a proposal. A triggered superblock mints the scheduled SYS payments to proposal addresses. Its nominal budget can move up or down 10% in response to utilization. Unspent capacity creates no treasury payout. Budget and payment rules |
+| **Edgechain execution · zkSYS design** | The fee collector receives the priority tip in native SYS or prepaid zkSYS credit. The base fee burns. Provers receive no automatic share of user fees. Trace a Frame fee |
+| **Edgechain rewards · zkSYS design** | The issuer mints zkSYS on claim. Eligible accounts earn passive rewards, and senior Sentries can qualify for a service bonus. Worked example |
+
+## Who gets paid for a proved batch?
+
+A native proof receipt identifies the statement and proof configuration. It identifies no worker and triggers no payout. In the direct settlement test, the Sentry operator signs a duty record with the assignment, slot and receipt ID. After proof acceptance the service credits the subscribed Sentry account once for that batch. The test simulates the proof index and cross-chain delivery. Check network status before counting on payments.
+
+The reference contracts separate three calculations.
+
+1. **Passive weight** adds active vault stake to at most 100,000 units of eligible Sentry weight. Weight registry
+2. **Admission** requires a completed duty quota, a valid subscription and a fresh membership observation. At 210,240 Core blocks of collateral age, a senior Sentry can qualify for 35,000 units of bonus weight in a future period. At 525,600 blocks the bonus rises to 100,000. These thresholds apply to the service registry.
+3. **Payment** depends on the fraction of duties credited during the paid period. The issuer divides the period budget by total passive and admitted bonus weight, then applies that fraction only to the account’s bonus.
+
+In the service accounting test, Alice and Bob each have 100,000 units of passive weight and Alice qualifies for 35,000 bonus units. For the same 235,000 total weight, assume a budget of **235 zkSYS** and a quota of two duties. The table shows amounts in zkSYS.
+
+| Duties credited to Alice’s operator | Alice’s passive share | Bob’s passive share | Service bonus earned | Unearned |
+| --- | ---: | ---: | ---: | ---: |
+| 2 of 2 | 100 | 100 | 35 | 0 |
+| 1 of 2 | 100 | 100 | 17.5 | 17.5 |
+
+With one credited duty Alice can claim 117.5 zkSYS. Bob still earns 100 zkSYS. The remaining 17.5 zkSYS stays unminted. Adding workers can increase proving capacity without changing who orders transactions.
+
+Reward weight, voting rights, and upgrade authority are separate grants of power. Core’s Sentries vote on treasury proposals. The Edgechain token supports delegated votes. In the reference configuration the issuer holds the mint role, the token administrator can govern role assignments, and the proxy administrator’s owner controls upgrades. Check the deployed network and contracts before assuming those roles apply. Core governance · Token roles and delegation · Proxy ownership
+
+## Tapering issuance and optional gas use
+
+Bitcoin’s mining subsidy halves every 210,000 blocks. Each year the zkSYS issuer subtracts all previously scheduled rewards from the **210 million zkSYS cap**. It schedules 20% of the remainder in year one, 12% in year two, 8% in year three and 5% each year thereafter, prorated across periods. Year one schedules 42 million zkSYS. Year two schedules 12% of 168 million, or 20.16 million zkSYS.
+
+An unearned bonus or a burn of surplus Gas Tank backing cannot increase the next year’s allowance. The issuer tracks what it already scheduled, even when fewer tokens circulate. The fee calculation uses the same number of atomic units for either asset. SYS and zkSYS can trade at different prices. Compare rollup economics

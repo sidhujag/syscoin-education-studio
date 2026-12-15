@@ -21,8 +21,10 @@ from .swarm import StepError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
 
 _RESERVE = 5
 _WEEK = 10080
+_CHECKING = "Checking the local Codex allowance."
 _slot = threading.Lock()
 _state_lock = threading.RLock()
+_probe_lock = threading.Lock()
 _cached = {}
 _cooldown_until = 0
 _cooldown_reason = ""
@@ -119,7 +121,9 @@ def _gate(windows):
         return "Waiting for a current weekly Codex allowance reading.", 30
     full = [w for w in windows if w["used_percent"] >= 100 - _RESERVE]
     if full:
-        return "The Codex allowance reached the 5% reserve.", max(w["resets_at"] for w in full) - time.time()
+        # A subscription-wide limit marker can close every reported window.
+        # Recheck at the first reset. Every subsequent launch still needs a fresh reading.
+        return "The Codex allowance reached the 5% reserve.", min(w["resets_at"] for w in full) - time.time()
     return "", 0
 
 
@@ -131,17 +135,47 @@ def _backoff(reason, seconds):
             _cooldown_until, _cooldown_reason = until, reason
 
 
+def _probe(key, binary, env, background=False):
+    # CLI processes can take seconds. Never hold the dashboard state lock while waiting.
+    with _probe_lock:
+        if background and _slot.locked():
+            return
+        signed = key[-1] and _auth(binary, env)
+        windows = _windows(binary, env) if signed else []
+        with _state_lock:
+            _cached.update(key=key, until=time.monotonic() + 30, signed=signed, windows=windows)
+
+
+def _current(key):
+    now = time.time()
+    return (_cached.get("key") == key and (time.monotonic() < _cached["until"] or _cooldown_until > now)
+            and all(w["resets_at"] > now for w in _cached["windows"]))
+
+
 def _summary(fresh=False):
     binary, env = _binary(), _env()
-    cache_key = (binary, env.get("HOME"), env.get("CODEX_HOME"), enabled())
+    key = (binary, env.get("HOME"), env.get("CODEX_HOME"), enabled())
+    if fresh:
+        # A cached dashboard answer never authorizes model use.
+        _probe(key, binary, env)
+    else:
+        started = None
+        with _state_lock:
+            probe = _cached.get("probe")
+            if not _current(key) and not _slot.locked() and not (probe and probe.is_alive()):
+                started = threading.Thread(target=_probe, args=(key, binary, env, True), daemon=True)
+                _cached["probe"] = started
+                started.start()
+        if started:
+            # Allow a fast local check to finish on cold start. Concurrent readers never wait.
+            started.join(0.04)
     with _state_lock:
-        now = time.monotonic()
-        if not fresh and _cached.get("key") == cache_key and now < _cached["until"]:
-            signed, windows = _cached["signed"], _cached["windows"]
-        else:
-            signed = enabled() and _auth(binary, env)
-            windows = _windows(binary, env) if signed else []
-            _cached.update(key=cache_key, until=now + 25, signed=signed, windows=windows)
+        same = _cached.get("key") == key
+        signed = same and _cached["signed"]
+        windows = _cached["windows"] if same else []
+        if not _current(key):
+            current = [w for w in windows if w["resets_at"] > time.time()]
+            return binary, env, signed, current, _CHECKING, 2
         reason, wait = _gate(windows) if signed else ("Sign in to the local Codex CLI using ChatGPT.", 30)
         cooling = _cooldown_until - time.time()
         if signed and cooling > 0:
@@ -152,8 +186,9 @@ def _summary(fresh=False):
 def status():
     _, _, signed, windows, reason, _ = _summary()
     busy = _slot.locked()
+    auth = "checking" if reason == _CHECKING else "chatgpt" if signed else "unavailable"
     return {"provider": "codex", "configured": signed, "available": signed and not reason and not busy,
-            "auth": "chatgpt" if signed else "unavailable", "maximum_parallel": 1, "active": int(busy),
+            "auth": auth, "maximum_parallel": 1, "active": int(busy),
             "reserve_percent": _RESERVE, "windows": [dict(w) for w in windows],
             "reason": reason or ("One Codex draft is in progress." if busy else "")}
 
@@ -242,7 +277,63 @@ def _guard_ready(binary):
         return False
 
 
-def _read_result(output):
+def _failure_code(line):
+    """Return an exact CLI error code, None for setup, or an empty string for ambiguous output."""
+    if re.fullmatch(rb"[a-z_]{1,64}", line):
+        return line.decode("ascii")
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return ""
+    if not isinstance(event, dict):
+        return ""
+    if event.get("type") in ("thread.started", "turn.started") and set(event) <= {"type", "thread_id", "turn_id"}:
+        return None
+    # A model item, partial response, usage report or unknown event rules out automatic retry.
+    fields = {"type", "code", "message", "param"}
+    if event.get("type") not in (None, "error", "turn.failed") or set(event) - fields - {"error"}:
+        return ""
+    if not any(name in event for name in ("type", "code", "error")):
+        return ""
+    error = event.get("error", event)
+    if not isinstance(error, dict) or set(error) - fields:
+        return ""
+    code = error.get("code") or error.get("type")
+    if code in (None, "error", "turn.failed"):
+        code = error.get("message")
+    return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,64}", code) else ""
+
+
+def _failure(output, stderr, windows):
+    codes = {_failure_code(line.strip()) for stream in (output, stderr) for line in stream.splitlines() if line.strip()}
+    codes.discard(None)
+    # Unstructured diagnostics can delay further calls, but never authorize replay.
+    text = stderr.lower()
+    if codes & {"usage_limit_reached", "insufficient_quota", "billing_hard_limit_reached"} or any(
+            marker in text for marker in (b"usage limit", b"usage_limit_reached", b"quota exceeded", b"hard_limit")):
+        reason = "Codex reported a subscription usage limit."
+        now = time.time()
+        _backoff(reason, min((w["resets_at"] for w in windows), default=now + 60) - now)
+        return StepError(reason)
+    if "rate_limit_exceeded" in codes or any(marker in text for marker in (b"rate limit", b"rate_limit", b"too many requests")):
+        reason = "Codex reported a temporary rate limit."
+        _backoff(reason, 60)
+        if codes == {"rate_limit_exceeded"}:
+            # Charge the attempt so Swarm's normal attempt and run limits bound the retry.
+            return StepError(reason, retryable=True, wait=60)
+        return StepError(reason)
+    if codes & {"rollout_budget_exceeded", "token_budget_exceeded", "max_output_tokens", "max_output_tokens_exceeded"}:
+        return StepError("Codex reached the draft's completion budget.")
+    if "context_length_exceeded" in codes:
+        return StepError("The draft exceeded the Codex context window.")
+    if codes & {"invalid_json_schema", "invalid_response_format"}:
+        return StepError("Codex rejected the structured draft format.")
+    if codes & {"model_not_found", "unsupported_model"}:
+        return StepError("The selected Codex model is unavailable.")
+    return StepError("The Codex CLI could not finish the structured draft.")
+
+
+def _read_result(output, windows=(), stderr=b""):
     final = None
     usage = None
     for line in output.splitlines():
@@ -267,7 +358,7 @@ def _read_result(output):
                 raise StepError("The Codex CLI did not provide valid token usage.")
             usage = values
         elif event_type in ("turn.failed", "error"):
-            raise StepError("The Codex CLI could not finish the structured draft.")
+            raise _failure(output, stderr, windows)
     try:
         result = json.loads(final)
     except (TypeError, ValueError):
@@ -324,8 +415,12 @@ def _exchange(child, prompt, timeout):
 
 
 def _run(args, prompt, cwd, env, timeout, windows):
-    with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, start_new_session=True) as child:
+    try:
+        process = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+    except OSError:
+        raise StepError("The Codex CLI could not start.", unspent=True) from None
+    with process as child:
         try:
             out, err = _exchange(child, prompt, timeout)
         except subprocess.TimeoutExpired:
@@ -336,17 +431,8 @@ def _run(args, prompt, cwd, env, timeout, windows):
             _stop(child)
             raise
     if child.returncode:
-        text = (err + b"\n" + out).lower()
-        if any(marker in text for marker in (b"usage limit", b"usage_limit_reached", b"quota exceeded", b"hard_limit")):
-            reason = "Codex reported a subscription usage limit."
-            _backoff(reason, min(w["resets_at"] for w in windows) - time.time())
-        elif any(marker in text for marker in (b"rate limit", b"rate_limit", b"too many requests")):
-            reason = "Codex reported a temporary rate limit."
-            _backoff(reason, 60)
-        else:
-            reason = "The Codex CLI could not finish the structured draft."
-        raise StepError(reason)
-    return _read_result(out)
+        raise _failure(out, err, windows)
+    return _read_result(out, windows, err)
 
 
 def _matches(value, schema):
@@ -435,10 +521,8 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
                     raise StepError("Codex returned a draft that did not match the requested schema.", usage=usage)
                 return result, usage
             except OSError:
-                raise StepError("The Codex CLI could not start.", unspent=True) from None
+                raise StepError("Codex stopped unexpectedly. Usage for that attempt is unknown.") from None
     finally:
         if file_slot is not None:
             os.close(file_slot)
-        with _state_lock:
-            _cached.clear()
         _slot.release()

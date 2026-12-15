@@ -1,0 +1,133 @@
+# Native proof verification and historical sync
+
+Pinned upstream source: https://github.com/syscoin/sys-docs/blob/8d4a8b462efdf5ef48b07eba6265ca186db896d1/docs/architecture/native-proofs.mdx
+
+Live Core nodes check a batch proof as it arrives. A node joining later can verify that the receipt belongs to finalized history without downloading an old proof. **Repeating the proof check still requires a matching proof.**
+
+The native integration targets zkSYS chain **5757** with settlement on Syscoin NEVM **57**. The public Genesis testnet uses **57057**. Check network status, the settlement contracts and the rules active at the block in question. Core applies these rules only once both PoDA and post-quantum activation heights have been reached. A network with ordinary blob publication can still lack native proof support.
+
+## What Core verifies
+
+A *sidecar* travels alongside a transaction. The block that includes the transaction is its *carrier*. The transaction retains a small commitment even when a node deletes the sidecar.
+
+| Publication | What a live Core node checks | What the transaction retains |
+| --- | --- | --- |
+| Batch data | Hash the encoded blob with the selected algorithm and compare it with the expected digest. | A 32-byte blob digest for the zkSYS encoding. |
+| Native proof | Run the native verifier on the full proof and match the verified outputs to the receipt. | A 33-byte typed receipt. |
+
+For a native proof, `CheckNativeReceipt` calls `sysnat_verify`. The proof must be nonempty, a multiple of four bytes and at most 2 MiB. The verifier consumes the proof and returns two 32-byte values in order. The recursion hash identifies the program and its recursion schedule. The statement identifies what that program proved about the batch.
+
+```text
+id          = Keccak256(recursionHash || batchStatement)
+coreReceipt = 0x02 || id
+```
+
+The digest covers the **verified result**. Two proofs of that result under the same program can have the same receipt. Hashing the proof file will therefore give the wrong identifier. The 33 bytes exclude transaction framing, block data and the separate batch data commitments.
+
+## What scales with another prover?
+
+A sequencer can order batches faster than one worker can prove them. Several eligible workers can prove different batches at once. Core still verifies every required proof. NEVM still settles in order. A slow proof can therefore hold up a later batch that finished first.
+
+### How much fits in a block?
+
+In the native Core integration, PoDA has **32 shared publication slots per block**. Each carries at most **2 MiB**, giving a combined ceiling of **64 MiB**. A proof uses one slot even when smaller than 2 MiB. For example, one block could carry 31 data blobs and one proof. The batch encoder has its own limit.
+
+This lets Core run the proof verifier directly. NEVM contracts check a small receipt against their own expected inputs. A contract does not have to receive a megabyte of proof calldata or reproduce all the verifier operations in Solidity. The cost moves to live node bandwidth and native verification. Both constrain sustained throughput.
+
+### What has been measured?
+
+The native integration experiment used one RTX 5090 and a synthetic queue. A proof for **320 ERC-20 transfers** took **1,408,180 bytes**, within one publication slot. Core checked it locally.
+
+| Interval | Two warm runs | Approximate rate |
+| --- | --- | --- |
+| Proving stages | 19.986 s and 20.067 s | 16 transfers/s |
+| Through local worker publication | 22.542 s and 22.617 s | 14.2 transfers/s |
+
+These times exclude network settlement and finality. The project estimates **20 transfers/s per active prover** for comparable work. An idle Sentry contributes no proving capacity. With enough independent batches, aggregate proving capacity can approach the sum of the workers’ rates. The sustainable transaction rate also depends on sequencing, bytes per batch, proof size, verification time and settlement capacity. Adding provers does not increase the block budget.
+
+### What if each proof covers more payments?
+
+Adding provers helps with a queue of independent jobs. Batching more payments per proof can also conserve publication slots. A separate paired measurement ran two synthetic workloads with the same one-pass configuration and experimental fee accounting on one RTX 5090.
+
+| ERC-20 transfers | Proving stages | Raw native proof |
+| ---: | ---: | ---: |
+| 320 | 39.830 s | 1,403,796 bytes |
+| 3,840 | 306.798 s | 1,403,572 bytes |
+
+The second proof covered **12 times as many transfers** in almost the same space. Both raw proofs fit the 2 MiB size limit. The larger job took about 7.7 times as long to prove and produced 136,380 serialized bytes of batch data. A raw proof size excludes that data and transaction framing.
+
+For a packing example, assume each job needs one data slot and one proof slot. Twelve jobs of 320 transfers would use 24 of 32 slots. One job of 3,840 would use two. This models publication space only. The limit varies with the workload, job size and program, and an app that waits to fill a bigger batch may delay the first payment. Keep the paired measurement separate from the warm-queue timing above.
+
+### How much space does a proof take?
+
+An optimized 320-transfer test carried **1,264,679 bytes** of proof data in place of 1,401,652 raw bytes. That fits in one 2 MiB publication slot. The reader uses shared setup tables and reconstructs the omitted values before verification. This measurement covers the encoded proof alone. The batch data and transaction framing are separate.
+
+### Proof soundness
+
+The GKR and WHIR design has an estimated soundness of **about 140 bits**. The parameter notes specify 152 bits per term. The estimate for the batch proof depends on how error probabilities combine across checks, repetitions and recursion under the chosen hash assumptions.
+
+## What NEVM verifies
+
+In the direct settlement path, the Executor derives the expected statement from the committed batches. The contract verifier uses the configured recursion hash and one public input. Its proof array is empty because Core received the proof.
+
+1. Compute `id = keccak256(abi.encode(RECURSION_HASH, publicInput))` using the expected 32-byte values.
+2. Call `receipt(bytes32)` at `0x67` with the **32-byte ID** in the settlement block’s chain context. Require a nonzero ID and an exact 32-byte match. A zero result, missing response or failed call leaves the check unsatisfied. The data lookup at 0x63 answers a separate question.
+3. Check the NEVM execution event for the intended chain and batch. Find the Core block anchoring that execution and verify ChainLock coverage of that block.
+
+For example, suppose the proof is published at height 100 and the latest lock is on that block. A settlement anchored at 103 is still open to reorganization. A lock at 105 covers both only if both blocks are ancestors of that exact locked block. A proof receipt alone says nothing about which worker earned a service reward.
+
+### Check a native receipt at a specific block
+
+On a deployment with the native index enabled, use a node that can serve the historical NEVM state. Set `recursion_hash` and `batch_statement` to the expected 32-byte hex values, `nevm_rpc` to the NEVM endpoint and `settlement_block` to the execution block number. Use the canonical block hash to confirm the same branch before and after a number-based lookup.
+
+```bash
+encoded=$(cast abi-encode 'inputs(bytes32,bytes32)' "$recursion_hash" "$batch_statement")
+id=$(cast keccak "$encoded")
+cast call --rpc-url "$nevm_rpc" --block "$settlement_block" \
+  0x0000000000000000000000000000000000000067 'receipt(bytes32)(bytes32)' "$id"
+```
+
+Compare the return value with the nonzero `id`. This reads the index at the end of the block. To establish what the contract accepted during execution, check the transaction and event logs as well. A lookup at the latest tip can reflect a later publication.
+
+## When a node can omit the bytes
+
+Three decisions use different clocks. **Median time past (MTP)** comes from block timestamps. Advancing a local clock does not make a recent proof historical under these rules.
+
+| Decision | Time since publication | Required evidence |
+| --- | --- | --- |
+| Require the bytes | **Up to 2 hours**, inclusive, by reference MTP | During normal block validation a lock cannot replace recent bytes. Core checks any supplied sidecar at any age. |
+| Allow pruning | **More than 6 hours** by accepted lock MTP | The lock must cover the carrier on the active chain. A later publication of the same key can extend retention. |
+| Omit bytes in ordinary relay | **More than 8 hours** by qualified best header MTP | The carrier must also satisfy the six-hour expiry test on that finalized branch. |
+
+For the two-hour check, Core uses the best header when it passes header validation, has sufficient cumulative work, has no ChainLock conflict and descends from the carrier. If it does not qualify, Core uses the active tip for an active carrier, or the carrier itself otherwise. A header on another branch cannot age out a required proof. The eight-hour test always requires a qualified best header.
+
+### What happens during initial sync?
+
+A new node can request a stripped historical block provisionally once the eight-hour header test passes. If a sidecar is missing, Core records the unchecked publication when it connects the block. Download progress and readiness are separate.
+
+- **Bytes available.** The node can check the missing data locally.
+- **Old bytes unavailable.** To clear the outstanding history check through finality, the carrier must be an ancestor of the accepted lock or the locked block itself. The lock must in turn be on the connected chain.
+- **Recent bytes missing.** If the unchecked carrier is still within two hours of the connected tip by MTP, Core needs the bytes even with a lock.
+
+Core stays in initial sync and withholds local signing while this history is unresolved. After initial sync, accepting an older omission requires a previous local check or authenticated finality covering that history. The eight-hour rule controls automatic omission in transport. It does not grant finality.
+
+For example, suppose the best header is nine hours ahead of a publication but the newest lock is still **before** it. A joining node can download the stripped block. It cannot finish sync on that evidence alone. A later accepted lock covering the publication can resolve the historical gap even before the separate pruning threshold is met.
+
+## What protects a joining node?
+
+The node checks header work, block ancestry and the authority of the certificates it accepts. A certificate cannot waive live validation of a required proof. A synchronized node also restricts which competing branch a live certificate can select. That live window alone cannot authenticate a fresh node’s starting history. Recovery uses the activation boundary and historical certificate rules.
+
+When a node skips a proof, it relies on the network’s live validation and finality assumptions for that computation. It can establish which receipt the chain accepted. It cannot recover the proof from the receipt or independently recheck its validity without a matching proof.
+
+## How to repeat the check
+
+On a Core node supporting native receipts, supply the full typed receipt as 66 hex characters beginning with `02`. The final argument requests the sidecar. Here `id` is the hex value derived above, including its `0x` prefix.
+
+```bash
+core_receipt="02${id#0x}"
+syscoin-cli getnevmblobdata "$core_receipt" true
+```
+
+If retained, the `data` field contains the proof in hex. Decode it, run the matching native verifier and compare the derived typed receipt to the carrier transaction. If the node has pruned the bytes, retrieve a matching proof from an archive. Keep the verifier configuration and batch inputs too. Replaying the application additionally needs the ordered batch data and prior state.
+
+For implementation review, trace `ProcessNEVMData` and `CheckMissingPoDA` at block connection, `OmitHistoricalPoDA` for relay, `HasUncoveredPoDA` for initial sync and `LimitPoDACarrierPruning` for block retention. Check the implementation running on the target network against the deployment information.

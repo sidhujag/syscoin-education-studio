@@ -1,47 +1,56 @@
 # What a hash establishes about data availability
 
-Pinned upstream source: https://github.com/syscoin/sys-docs/blob/534a636764829659892690ddad6eb98e10ef9d0d/docs/architecture/data-availability.mdx
+Pinned upstream source: https://github.com/syscoin/sys-docs/blob/8d4a8b462efdf5ef48b07eba6265ca186db896d1/docs/architecture/data-availability.mdx
 
-import {BlobRetentionFigure} from '@site/src/components/ProtocolFigures';
+Syscoin’s Proof of Data Availability (PoDA) lets applications publish blobs on Core. A publication transaction commits to the blob’s digest. Core validates and relays the full bytes for recent publications. The zkSYS code calls this “Bitcoin DA” because Core is merge-mined. The blob bytes are published on Syscoin. Core blob RPCs · zkSYS batcher
 
-Syscoin’s Proof of Data Availability (PoDA) lets applications publish blobs on Core. A publication transaction commits to the blob’s digest. Core validates and relays the full bytes for recent publications. With zkSYS, the Edgechain sends full blobs to Core and sends their ordered digests to Gateway for settlement. The zkSYS code calls this “Bitcoin DA” because Core is merge-mined. The blob bytes are published on Syscoin. Core release notes · zkSYS batcher
+In the direct zkSYS design, an Edgechain publishes the full blobs on Core. Its batch settles directly on NEVM, Syscoin’s L1 smart contract layer. The batch commitment binds the blob IDs **in order**. Swapping two distinct IDs changes the commitment even when each blob matches its own ID. Check network status for availability and identify the verifier for your deployment.
 
-```mermaid
-flowchart TB
-    accTitle: How an Edgechain batch publishes data and references
-    accDescr: The batcher sends the full blobs to Core and their ordered digests to Gateway. Gateway checks availability before admission and the configured publication policy before commit. An independent reader fetches the blobs and checks their hashes.
-    Batch["Edgechain batcher"]
-    Batch -->|Full blobs| Core["Syscoin Core"]
-    Batch -->|Ordered digests| Gateway["Gateway"]
-    Core -.->|Publication checks| Gateway
-    Core -->|Blob bytes| Reader["Reader checks hashes"]
-```
+<figure className="batch-path" aria-label="One batch, two checks">
+  <div className="batch-stage">
+    <strong>One batch, three blobs</strong>
+    <p>The encoder computes an identifier for each blob, in order.</p>
+  </div>
+  <div className="batch-branches">
+    <div className="batch-branch">
+      <strong>Core</strong>
+      <p>Publishes the full bytes of blobs A, B and C.</p>
+    </div>
+    <div className="batch-branch">
+      <strong>NEVM</strong>
+      <p>Matches Core’s proof receipt to the batch that names A, B and C.</p>
+    </div>
+  </div>
+  <div className="batch-stage batch-join">
+    <strong>Check the order</strong>
+    <p>Fetch each blob and hash it. Reversing B and C changes the commitment even if every individual hash is correct.</p>
+  </div>
+  <figcaption>The ordered list contains 3 × 32 bytes. A reader still needs the full blobs to reconstruct the data.</figcaption>
+</figure>
 
-Gateway checks availability before admission and checks canonical publication under the configured confirmation or finality policy before commit. Archives can serve retained blobs to readers after Core’s serving window closes. Availability and finality checks
+A reader can check a publication against the canonical Core block and the required confirmation or ChainLock policy. Once Core’s serving window closes, the reader needs a retained copy to verify the bytes again. Availability and finality checks
 
-## How much crosses Gateway?
+## How much data does a batch publish?
 
-A **5 MiB** Edge batch illustrates what changes for the aggregator. Core receives **5,242,911 bytes**, including the 31-byte length prefix, split across three blobs. In the earlier full-data design, Gateway would have carried the Edge payload in a **5,243,040-byte relay message**. The v0.24.4 Edge commit supplies three ordered BLAKE2s digests totaling **96 bytes**. Gateway adds the batch context and forwards a **288-byte relay message**. Core still propagates the payload, and readers still need it for replay. Earlier full-data relay · Current blob encoder · Current relay encoder
+For **5 MiB** of application data, the zkSYS encoder adds a 31-byte length prefix and splits **5,242,911 bytes** across three blobs. Their ordered IDs take **96 bytes**. That counts only the three 32-byte digests. Batch context, transaction framing and proof data add separate costs. Blob encoding
 
-| Edge public data | Core blobs in v0.24.4 | Edge commit DA field, earlier → compact | Gateway relay message, earlier → compact |
+| Application data | Encoded bytes published on Core | Blobs | Ordered IDs |
 | --- | ---: | ---: | ---: |
-| 1 KiB | 1 | 1,154 → 32 B | 1,184 → 224 B |
-| 2 MiB minus 31 B | 1 | 2,097,251 → 32 B | 2,097,312 → 224 B |
-| Exactly 2 MiB | 2 | 2,097,346 → 64 B | 2,097,312 → 256 B |
-| 5 MiB | 3 | 5,243,138 → 96 B | 5,243,040 → 288 B |
-| 64 MiB minus 31 B (encoder limit) | 32 | 67,110,947 → 1,024 B | 67,109,024 → 1,216 B |
+| 1 KiB | 1,055 B | 1 | 32 B |
+| 2 MiB minus 31 B | 2,097,152 B | 1 | 32 B |
+| Exactly 2 MiB | 2,097,183 B | 2 | 64 B |
+| 5 MiB | 5,242,911 B | 3 | 96 B |
+| 64 MiB minus 31 B (encoder limit) | 67,108,864 B | 32 | 1,024 B |
 
-These are byte counts from the two encoders for the same application input. The earlier Edge commit field included the payload and per-blob headers. Its Gateway relay used a 160-byte ABI header and rounded the payload up to a 32-byte boundary. The compact Edge field uses 32 bytes per blob. Its relay adds 192 bytes for the version, chain, batch, commitment, and dynamic-array encoding. The two fields belong to successive hops. Each excludes the surrounding transaction, proof, and other Gateway state changes. Earlier commit field · Current commit field · Current relay message layout
-
-At the upper encoding bound, the Gateway relay message shrinks from 67,109,024 to 1,216 bytes, a ratio of about **55,188 to 1**. The host and proving guest enforce the 31-byte prefix, which is why exactly 2 MiB of application data already needs two digests. Gateway also caps all forwarded references in one batch at 32. These counts apply to the Gateway relay. Core still carries the full payload. Gateway limits · Capacity and settlement tradeoffs
+The prefix explains why exactly 2 MiB of application data already needs two blobs. Each new blob adds 32 bytes to the list. Core still carries the full encoded payload. Encoder limits · Capacity and settlement tradeoffs
 
 ## Why BLAKE2s fits the prover
 
-Edge proofs must bind execution to the batch bytes that readers can retrieve. In Syscoin’s V8 proving guest, the batch program computes standard **BLAKE2s-256** over each chunk of the length-prefixed batch. The full payload takes this hash path. Airbender’s proving library can delegate its BLAKE2s round work to a specialized circuit. An ordinary Core node or archive reader can verify the identical 32-byte digest with a conventional BLAKE2s implementation. Guest commitment calculation · Proving and ordinary implementations · Delegated round processing
+Edge proofs must bind execution to the batch bytes that readers can retrieve. In the zkSYS proving guest, the batch program computes standard **BLAKE2s-256** over each chunk of the length-prefixed batch. The full payload takes this hash path. Airbender’s proving library can delegate its BLAKE2s round work to a specialized circuit. An ordinary Core node or archive reader can verify the identical 32-byte digest with a conventional BLAKE2s implementation. zkSYS execution patches · Proving and ordinary implementations · Delegated round processing
 
-The guest then applies **Keccak-256** to the ordered list of blob digests. For the 5 MiB example, this outer hash processes 96 bytes. Gateway binds the references to their chain and batch and hashes them into its ordered root. The SNARK wrapper verifies aggregated execution proof work at settlement and brings its own assumptions. This division places the prover-friendly hash on the largest input while preserving the commitment format expected by the settlement contracts. Edge commitment · Gateway reference binding · Settlement wrapper
+The guest then applies **Keccak-256** to the ordered list of blob digests. For the 5 MiB example, this outer hash processes 96 bytes. The largest input goes through the prover-friendly hash. Edge commitment · Settlement and verifier checks
 
-The zkSYS team reported these commitment costs for the same nine-blob workload, estimated at roughly 1.1 MiB. The counts cover RISC-V guest work to build the commitment. The full proof also covers application execution, delegated circuits, aggregation, and wrapping. The report does not include the input fixture or benchmark runner. Original cycle counts · Testnet report
+The zkSYS team reported these commitment costs for the same nine-blob workload, estimated at roughly 1.1 MiB. The counts cover RISC-V guest work to build the commitment. Execution and the rest of proof production add separate costs. The report does not include the input fixture or benchmark runner. Original cycle counts · Testnet report
 
 ![Logarithmic chart of guest cycles. KZG used 540 million cycles, Keccak used 154 million, and BLAKE2s used 300 thousand.](../../static/img/da-proving-cost.png)
 
@@ -53,9 +62,11 @@ The zkSYS team reported these commitment costs for the same nine-blob workload, 
 
 ## What the hash commits to
 
-Core accepts a legacy Keccak-256 digest or a BLAKE2s-256 digest. The typed BLAKE2s form is the byte `0x01` followed by the 32-byte digest where a versioned identifier is called for. Core decodes the algorithm and digest separately, recomputes the selected hash on supplied bytes, and rejects a mismatch. For Core blob lookups and the NEVM membership interface, use the 32-byte digest. Hash the exact payload bytes, including their order, and retain the algorithm alongside the identifier. SHA3-256 and Ethereum Keccak-256 are distinct algorithms. Core encoding · Core blob checks · Core lookup
+Core accepts a Keccak-256 digest or a BLAKE2s-256 digest. The typed BLAKE2s form is the byte `0x01` followed by the 32-byte digest where a versioned identifier is called for. Core decodes the algorithm and digest separately, recomputes the selected hash on supplied bytes, and rejects a mismatch. For Core blob lookups and the NEVM membership interface, use the 32-byte digest. Hash the exact payload bytes, including their order, and retain the algorithm alongside the identifier. SHA3-256 and Ethereum Keccak-256 are distinct algorithms. Core encoding · Core blob checks · Core lookup
 
 To verify the commitment, fetch the complete blob and recompute its digest. A Core block can carry up to **32 blobs of 2 MiB each**, for a total of **64 MiB**. The zkSYS batch encoder also limits a batch to 32 blobs. Its 31-byte length prefix leaves **67,108,833 application bytes** at that limit. BLAKE2 specification · Core size limits · zkSYS batch limits
+
+In the native proof integration, proof publications consume slots in that same block budget. A batch that fills all 32 slots with data will need a different block for its proof. The 256-bit digest size specifies the output length. Preimage and collision resistance have different costs.
 
 ## How PoW and compact relay protect the data path
 
@@ -71,13 +82,16 @@ Take a block with 32 publications of 2 MiB each. A peer that already has all 32 
 | Availability lookup | Local Core blob metadata, or the configured PoDA archive response | A source reports the blob. Retrieve and hash the bytes when the application needs independent integrity verification. |
 | Publication and finality | Canonical Core block containing the publication, with the required confirmations or ChainLock | The publication satisfies a specified settlement policy. |
 | NEVM membership | The `0x63` precompile returns the exact 32-byte digest | NEVM recognizes the digest as registered. The rules for expiry depend on the deployment. |
-| Execution validity | A settlement proof accepted by the active verifier for the expected batch | The verifier accepted a particular state transition under its configured proof system. |
+| Execution validity | A native proof receipt matching the expected program and batch statement | Core verified the proof. Check NEVM execution separately. |
 
-Gateway’s DA client checks Core metadata in batches using `getnevmblobdata` with `getdata=false`. It can query a configured PoDA archive for missing entries. The commit path separately checks inclusion and the configured finality policy. On Tanenbaum, the one-confirmation test configuration also permits a narrow fallback for previously registered NEVM digests. Mainnet and ChainLock policies require their own publication evidence. DA client · Commit policy · Tanenbaum fallback
+A `getnevmblobdata` query with `getdata=false` returns metadata. To verify a payload, retrieve the bytes and recompute the digest. To check finality, identify the publication’s block and verify its place in the locked history.
 
 ## Retention and replay
 
-Core compares a block’s median time past (MTP) with the node’s adjusted current time to decide whether it needs the blob bytes. A *sidecar* is the blob payload supplied with the transaction that commits to its digest. Released validation rules · Time constants
+A *sidecar* carries the bytes for a publication. Follow the rules active at the carrier block’s height.
+
+- **Native proof integration.** Core uses same-branch block times for both ordinary data and proofs. Missing old bytes can leave sync pending until the node checks them or authenticates the exact finalized history. See native proofs and historical sync.
+- **Ordinary PoDA before native activation.** The table below uses the node’s adjusted current time minus the publication block’s median time past (MTP). Core validation rules · Time constants
 
 | Age of the block by that clock | Sidecar rule |
 | --- | --- |
@@ -89,12 +103,21 @@ At the 150-second mainnet block target, a sustained 64 MiB per block would avera
 
 ### Why a ChainLock changes when Core can delete bytes
 
-On mainnet, Core can prune the stored blob and metadata when the last accepted ChainLock’s block MTP is more than six hours after the blob’s recorded MTP. Until the threshold is locked in, a reorganization may move the tip back into the lookup window. Tanenbaum can also prune on a database flush using the active tip’s MTP. Mainnet ChainLock pruning · Pruning and testnet flush
+Under the ordinary mainnet rules, Core can prune the stored blob and metadata when the last accepted ChainLock’s block MTP is more than six hours after the blob’s recorded MTP. Until the threshold is locked in, a reorganization may move the tip back into the lookup window. Tanenbaum can also prune on a database flush using the active tip’s MTP. Mainnet ChainLock pruning · Pruning and testnet flush
 
-Core 5.1.3 serves `getnevmblobdata` from stored metadata until pruning removes it. With tip-based expiry, the lookup stops serving a blob once the **active tip’s MTP** passes the six-hour boundary, even while its bytes remain on disk. Core 5.1.3 lookup · Tip-based expiry rule
+A node using tip-based expiry stops serving a blob through `getnevmblobdata` once the **active tip’s MTP** passes the six-hour boundary, even while the bytes remain on disk.
 
-
-
-NEVM’s `0x63` precompile checks digest membership. With the canonical membership index, the check uses the active **50,001-block window**, even for historical `eth_call` queries. A positive result can outlast Core’s blob service or reflect a later publication of the same digest. To establish when a particular publication happened, find its transaction in the original canonical Core block. Released precompile · Canonical index rules
+NEVM’s `0x63` precompile checks digest membership. A positive result can outlast Core’s blob service or reflect a later publication of the same digest. To establish when a particular publication happened, find its transaction in the original canonical Core block. NEVM precompile
 
 ### What can someone verify a week later?
+
+Keep the evidence needed for the application’s retention period. Core’s live serving window and the zkSYS replay archive serve separate purposes.
+
+| What you need to verify | What to retain |
+| --- | --- |
+| Can I verify the proof again? | Save the native proof sidecar, typed receipt, program identity and expected statement. Repeat the proof check |
+| Which batch settled? | The settlement transaction and enough context to check the chain, batch commitment, verifier, execution event and finality. Settlement checks |
+| What data did the batch publish? | The original Core block hash and transaction ID, the ordered digests, and the encoded blobs. Hash each blob, reassemble them in order, and check the batch commitment. Batch encoding and commitment |
+| Can another operator replay the blocks? | A known prior state and canonical history, plus transaction inputs, block context, protocol version, and any forced preimages from the block replay archive. Replay archive |
+
+Use the zkSYS and DA command reference to query a blob and verify its bytes.

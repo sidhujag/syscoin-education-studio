@@ -1,10 +1,15 @@
+from contextlib import closing, redirect_stderr, redirect_stdout
+from io import StringIO
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
-from studio import postmill
+from studio import attention, credentials, editorial, manager, media, motion, postmill
+from studio.__main__ import Studio
 
 
 PACKET = {
@@ -234,6 +239,147 @@ class PostmillTests(unittest.TestCase):
             self.assertEqual(postmill.packet_from_run("episode-1", "http://127.0.0.1:8765"), PACKET)
         self.assertEqual(call.call_args.kwargs, {})
         self.assertTrue(call.call_args.args[0].endswith("/api/runs/episode-1/packet"))
+
+
+class AutomaticDraftTests(unittest.TestCase):
+    def setUp(self):
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict("os.environ", {"HOME": str(self.data), "STUDIO_MODEL_PROVIDER": "api",
+                                "POSTMILL_URL": "https://postmill.invalid", "POSTMILL_API_KEY": "fixture"}, clear=True))
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline test")))
+        self.enterContext(patch.object(media, "binaries", return_value=("node", "chrome", "ffmpeg")))
+        self.enterContext(patch.object(motion, "produce", side_effect=self.make_video))
+        self.enterContext(patch.object(postmill, "_request", side_effect=self.transport))
+        self.app = Studio(self.data, 1)
+        self.ident = uuid4().hex
+        self.route = self.data / "draft-routes.json"
+        self.route.write_text(json.dumps({"core-watch": {"x": "owned"}}))
+        self.route.chmod(0o600)
+        self.uploads, self.posts = 0, []
+        self.after_lookup = self.after_upload = lambda: None
+        result = PACKET["result"]
+        with self.app.swarm._connection(write=True) as db:
+            db.execute("""INSERT INTO runs(id,topic,mode,status,research_count,catalog,models,
+                created_at,updated_at,result,persona)
+                VALUES(?,'Mining targets','openai','done',1,'{}','{}',1,1,?,?)""",
+                       (self.ident, json.dumps(result), json.dumps({"id": "core-watch"})))
+            db.execute("""INSERT INTO editorial_rounds(run_id,version,mode,origin,draft,run_updated,
+                created_at,status,decision) VALUES(?,?,'openai','delivery',?,1,1,'complete','release')""",
+                       (self.ident, editorial.version_of(result), json.dumps(result)))
+
+    @staticmethod
+    def make_video(swarm, ident, path, *args, content=b"example"):
+        path.write_bytes(bytes(4) + b"ftypmp42" + content)
+        review = path.with_suffix(".motion") / "review.json"
+        review.parent.mkdir(exist_ok=True)
+        review.write_text(json.dumps({"passed": True, "sha256": motion.digest(path)}))
+
+    def transport(self, url, **kwargs):
+        if url.endswith("/integrations"):
+            self.after_lookup()
+            return [{"id": "owned", "identifier": "x"}]
+        if url.endswith("/upload"):
+            self.uploads += 1
+            self.after_upload()
+            return {"id": "asset", "path": "/file.mp4"}
+        if url.endswith("/posts"):
+            self.posts.append(json.loads(kwargs["data"])["type"])
+            return {"postId": "first"}
+        self.fail("Unexpected distribution request")
+
+    def assert_withheld(self, uploads=1):
+        self.assertTrue(media.process_one(self.app, 8765))
+        self.assertEqual(self.uploads, uploads)
+        self.assertEqual(self.posts, [])
+        # A failed check happens before /posts, so no ambiguous creation to reserve.
+        with closing(sqlite3.connect(postmill.ledger_for(self.data))) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM postmill_drafts").fetchone()[0], 0)
+
+    def test_draft_route_revoked_during_lookup_stops_upload(self):
+        self.after_lookup = lambda: self.route.write_text("{}")
+        self.assert_withheld(uploads=0)
+
+    def test_draft_route_revoked_during_upload_stops_post(self):
+        self.after_upload = lambda: self.route.write_text("{}")
+        self.assert_withheld()
+
+    def test_owner_hold_during_upload_stops_draft(self):
+        self.after_upload = lambda: attention.enqueue(
+            self.app.swarm.db_path, event_key="pause", title="Stop", body="Please hold this episode.",
+            run_id=self.ident, mode="openai", require_owner=True)
+        self.assert_withheld()
+
+    def test_even_a_newly_reviewed_replacement_is_not_the_uploaded_cut(self):
+        cut = self.data / "renders" / (self.ident + "-social.mp4")
+        self.after_upload = lambda: self.make_video(None, self.ident, cut, content=b"replacement")
+        self.assert_withheld()
+
+    def cli(self, *options):
+        packet = self.data / "run.json"
+        packet.write_text(json.dumps(self.app.packet(self.ident)))
+        with patch.object(credentials, "default_data", return_value=self.data), \
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            return postmill.main(["draft", "--packet", str(packet), "--account", "owned", "--channel", "x", *options])
+
+    def test_explicit_cli_ledger_overrides_service_default(self):
+        ledger = self.data / "custom.sqlite"
+        self.assertEqual(self.cli("--ledger", str(ledger)), 0)
+        self.assertTrue(ledger.is_file())
+        self.assertFalse(postmill.ledger_for(self.data).exists())
+
+    def test_uncertain_cli_outcome_still_blocks_the_service(self):
+        with patch.object(postmill, "_request", side_effect=[
+                [{"id": "owned", "identifier": "x"}], postmill.PostmillError("Timeout")]):
+            self.assertEqual(self.cli(), 1)
+        self.assertTrue(media.process_one(self.app, 8765))
+        self.assertIn("outcome is unknown", media.receipts(self.app.swarm.db_path)[self.ident]["detail"])
+        self.assertEqual((self.posts, self.uploads), ([], 0))
+
+    def test_default_cli_and_service_ledger_deduplicate_across_route_upgrade(self):
+        self.assertEqual(self.cli(), 0)
+        with patch.object(credentials, "default_data", return_value=self.data):
+            self.assertTrue(postmill.export_draft(self.app.packet(self.ident), account="owned", channel="x")["reused"])
+        self.route.write_text(json.dumps({"core-watch": {"x": {"action": "publish", "account": "owned"}}}))
+        self.assertTrue(media.process_one(self.app, 8765))
+        self.assertEqual(self.posts, ["draft"])
+        self.assertEqual(self.uploads, 0)
+
+    def test_local_video_readiness_keeps_each_unconfirmed_channel_visible_across_recovery(self):
+        self.route.write_text(json.dumps({"core-watch":{"x":"owned","instagram":"owned-ig"}}))
+        with patch.object(postmill,"export_draft",side_effect=[
+                postmill.PostmillError("No receipt. "+"Long diagnostic. "*80),
+                postmill.PostmillError("No confirmation.")]) as submit:
+            self.assertTrue(media.process_one(self.app,8765))
+            path = self.app.swarm.db_path
+            with self.app.swarm._connection(write=True) as db:
+                # A retry of local rendering must not re-submit under an updated route.
+                db.execute("UPDATE media_jobs SET status='waiting',updated_at=0 WHERE run_id=?",(self.ident,))
+            self.route.write_text(json.dumps({"core-watch":{"x":"another","instagram":"another-ig"}}))
+            self.assertTrue(media.process_one(self.app,8765))
+            self.assertEqual(submit.call_count,2)
+        run = manager.run_details(path,self.ident)
+        self.assertEqual(run["media"]["status"],"ready")
+        self.assertEqual(run["media"]["delivery_issues"],["x","instagram"])
+        self.assertEqual(run["submissions"],[])
+        for answer in (manager._run_text(run),manager._run_text(run,detailed=True),
+                       manager.state(path,include_provider=False)["standup"]["text"],
+                       manager.respond(self.app.swarm,"What do you need from me?","delivery-attention")["reply"]["text"]):
+            self.assertIn("X and Instagram",answer)
+            self.assertIn("unconfirmed",answer)
+            self.assertIn("Check Postmill",answer)
+            self.assertNotIn("Long diagnostic",answer)
+
+    def test_manager_reads_pre_migration_delivery_notice_without_a_network_call(self):
+        path = self.app.swarm.db_path
+        with self.app.swarm._connection(write=True) as db:
+            db.execute("ALTER TABLE media_jobs DROP COLUMN delivery_issues")
+            db.execute("INSERT INTO media_jobs(run_id,status,detail,updated_at) VALUES(?,'ready',?,1)",
+                       (self.ident,"Local render ready. x needs attention: No confirmation."))
+        for _ in range(2):
+            run = manager.run_details(path,self.ident)
+            self.assertIn("Delivery to X is unconfirmed",manager._run_text(run,detailed=True))
+            media.init(path)
+        self.assertEqual((self.posts,self.uploads),([],0))
 
 
 if __name__ == "__main__":

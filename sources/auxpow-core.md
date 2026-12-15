@@ -1,12 +1,8 @@
-# How Bitcoin merge mining works
+# Syscoin Core, merge mining, NEVM and finality
 
-Pinned upstream source: https://github.com/syscoin/sys-docs/blob/534a636764829659892690ddad6eb98e10ef9d0d/docs/architecture/core.mdx
-
-import {CoreExecutionFigure} from '@site/src/components/ProtocolFigures';
+Pinned upstream source: https://github.com/syscoin/sys-docs/blob/8d4a8b462efdf5ef48b07eba6265ca186db896d1/docs/architecture/core.mdx
 
 Syscoin Core validates SYS payments, data publications, and the proof of work that orders them. Sentry Nodes sign ChainLocks that finalize Core history. NEVM is Syscoin’s Ethereum-compatible execution layer. It executes smart contracts and follows the block order established by Core. Each layer has its own transaction records, block hashes, and RPC interface.
-
-
 
 ## What Bitcoin merge-mining contributes
 
@@ -33,7 +29,7 @@ Near the tip, a peer can send a compact block with six-byte short transaction ID
 
 ## Proof of work and finality
 
-Proof of work gives Core the basis for choosing among valid candidate histories. Once a node accepts and enforces a ChainLock, it also requires new blocks to descend from the locked block. A node can therefore follow a growing tip while blocks above the last ChainLock are still awaiting finality. To determine whether a deposit is covered, check its block hash and confirm that it is an ancestor of the accepted ChainLock. ChainLock implementation · Core commands
+Proof of work gives Core the basis for choosing among valid candidate histories. Once a node accepts and enforces a ChainLock, it also requires new blocks to descend from the locked block. A node can therefore follow a growing tip while blocks above the last ChainLock are still awaiting finality. To check whether a deposit is covered, verify that its block is the locked block itself or one of its ancestors. ChainLock implementation · Core commands
 
 ## What survives a finality outage
 
@@ -43,7 +39,19 @@ Proof of work gives Core the basis for choosing among valid candidate histories.
 | New ChainLocks stall | It can accept valid descendants of the last locked block. Confirmation by a fresh ChainLock waits for Sentry voting to recover. |
 | A candidate conflicts with an enforced ChainLock | It rejects the candidate regardless of its accumulated work. |
 
-Near the tip, an incoming certificate must share the active chain’s ancestor five blocks before its target. A competing history that respects the existing ChainLock can still win by cumulative work and become eligible for a new certificate. Mainnet ancestry rule
+## Which competing branch can a new lock select?
+
+The post-quantum ChainLock rules limit what a **new live certificate** can select on a synchronized node. An accepted lock continues to protect its history as the signing window moves forward.
+
+1. Derive the latest eligible target height `H` from the active tip and signing schedule. The candidate must be at exactly `H`. A late certificate for an older round fails live admission.
+2. Let `L` be the signing lag. At height `H − L`, the candidate and the active chain must contain the **same block hash**. This boundary is measured from the target, even when the tip has advanced beyond the first signing height.
+3. Check the certificate’s authority and preserve the last durably accepted lock. The candidate chain must independently pass the difficulty, proof of work, AuxPoW where used, and block validation rules, including required live sidecar checks.
+
+For example, suppose the latest eligible target is 1,000 and the lag is five. A branch that shares block 995 and diverges at 996 passes the ancestry test. One with a different block at 995 fails it. The first branch can still fail another check, including a conflict with an accepted lock.
+
+The window limits certificate admission. It places no fixed depth limit on work-based reorganizations **above** the last lock during an outage. A smaller miner can win a short race by chance. Even a majority of the work cannot make an enforcing node accept a branch that removes its locked block. Proof-of-work probabilities
+
+`IsLiveChainLockCandidateAdmissible` checks the height and shared ancestor. Historical certificate recovery and initial sync without old sidecars have separate requirements.
 
 ## Choosing the right record for a transaction
 
@@ -56,6 +64,6 @@ Near the tip, an incoming certificate must share the active chain’s ancestor f
 
 NEVM’s `latest` tag refers to its execution head. When using `safe` or `finalized`, check the returned block and your node’s finality information. Finality information can lag during synchronization or recovery. NEVM RPC commands
 
-## Released behavior
+## Which finality rules apply?
 
-Mainnet ChainLocks use BLS quorum signatures and distributed key generation (DKG). The post-quantum ChainLock design replaces the signing mechanism with hash-based signatures. See network and release status for deployment details.
+The post-quantum ChainLock design uses hash-based Sentry signatures. For a specific block, check the network parameters and the rules active at that height.

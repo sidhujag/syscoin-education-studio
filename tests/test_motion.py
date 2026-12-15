@@ -138,6 +138,47 @@ class MotionTests(unittest.TestCase):
         self.assertFalse(self.video.exists())
         self.assertFalse(media.available(self.swarm.db_path,"trial",self.video))
 
+    def test_worker_retries_only_the_unfinished_sheet_after_a_provider_wait(self):
+        with self.swarm._connection(write=True) as db:
+            db.execute("DELETE FROM media_jobs")
+        busy = motion.StepError("Provider temporarily unavailable", retryable=True, wait=90)
+        self.swarm._request.side_effect = [self.choice, self.good, busy, self.end]
+        with patch.object(media.time, "time", return_value=10000) as clock:
+            job = self.run_worker()
+            self.assertEqual((job["status"], job["updated_at"], job["attempts"]), ("waiting", 10090, 1))
+            self.assertFalse(self.video.exists())
+            clock.return_value = 10089
+            with patch.object(media, "binaries", return_value=("node", "chrome", "ffmpeg")):
+                self.assertFalse(media.process_one(self.app, 1234))
+            self.assertEqual(self.swarm._request.call_count, 3)
+            clock.return_value += 1
+            job = self.run_worker()
+        self.assertEqual((job["status"], job["attempts"]), ("ready", 2))
+        self.assertTrue(media.available(self.swarm.db_path, "trial", self.video))
+        self.assertEqual(self.swarm._request.call_count, 4)
+        self.assertEqual(self.swarm._request.call_args.args[2]["last_sample"], 65)
+        with self.swarm._connection() as db:
+            self.assertEqual(db.execute("SELECT api_calls FROM runs").fetchone()[0], 4)
+
+    def test_worker_limits_spent_retries_and_reaps_a_crashed_final_attempt(self):
+        with self.swarm._connection(write=True) as db:
+            db.execute("DELETE FROM media_jobs")
+        busy = motion.StepError("Retry later", retryable=True)
+        self.swarm._request.side_effect = [self.choice] + [busy] * media.MAX_ATTEMPTS
+        with patch.object(media.time, "time", return_value=10000) as clock:
+            for attempt in range(1, media.MAX_ATTEMPTS + 1):
+                job = self.run_worker()
+                self.assertEqual(job["attempts"], attempt)
+                self.assertEqual(job["status"], "waiting" if attempt < media.MAX_ATTEMPTS else "failed")
+                clock.return_value += 100
+            with self.swarm._connection(write=True) as db:
+                db.execute("UPDATE media_jobs SET status='rendering',updated_at=0")
+            self.assertTrue(media.process_one(self.app, 1234))
+            self.assertEqual(media.receipts(self.swarm.db_path)["trial"]["status"], "failed")
+            self.assertFalse(media.process_one(self.app, 1234))
+        self.assertEqual(self.swarm._request.call_count, media.MAX_ATTEMPTS + 1)
+        self.assertFalse(self.video.exists())
+
     def test_ready_requires_durable_receipt_and_usage_matches(self):
         self.swarm._request.side_effect = [self.choice,self.good,self.end]
         job = self.run_worker()

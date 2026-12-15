@@ -1,15 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
 from studio import codex_runner as runner
-from studio.swarm import StepError
+from studio.swarm import INVESTIGATION, StepError, Swarm
 
 
 SCHEMA = {"type": "object", "properties": {"message": {"type": "string"}},
@@ -155,6 +157,109 @@ class CodexTests(unittest.TestCase):
                 self.request()
         self.launch.assert_not_called()
 
+    def test_first_reset_rechecks_both_windows_instead_of_pinning_the_week(self):
+        now = int(time.time())
+        account = {"rateLimits": {
+            "rateLimitReachedType": "rate_limit_reached",
+            "primary": {"windowDurationMins": 300, "usedPercent": 100, "resetsAt": now + 120},
+            "secondary": {"windowDurationMins": 10080, "usedPercent": 10, "resetsAt": now + 604800},
+        }}
+        self.quota.return_value = runner.codex_quota._windows(account)
+        with patch.object(time, "time", return_value=now) as clock:
+            with self.assertRaises(StepError) as limit:
+                self.request()
+            self.assertTrue(limit.exception.unspent)
+            self.assertEqual(limit.exception.wait, 120)
+            clock.return_value += 121
+            self.quota.return_value = [{**self.week, "minutes": 300, "used_percent": 2}, self.week]
+            self.assertTrue(runner.available())
+            # A healthy dashboard reading cannot override a changed weekly reserve at launch.
+            self.quota.return_value = [{**self.week, "used_percent": 95}]
+            with self.assertRaisesRegex(StepError, "reserve"):
+                self.request()
+        self.launch.assert_not_called()
+
+    def test_rate_rejection_requeues_once_with_a_charged_attempt(self):
+        app = Swarm(Path(self.temp) / "studio.sqlite", Path(__file__).resolve().parents[1] / "sources")
+        now = int(time.time())
+        def limited(*_):
+            raise runner._failure(b"", b"rate_limit_exceeded", [self.week])
+        self.launch.side_effect = limited
+        with patch.object(time, "time", return_value=now) as clock, patch.object(app, "_planning", return_value={}):
+            ident = app.create_run("How is Syscoin merge mined?", 2, "openai", presentation_format=INVESTIGATION)
+            self.assertTrue(app.tick())
+            with app._connection() as db:
+                row = db.execute("""SELECT t.status,t.attempts,t.available_at,r.api_calls FROM runs r
+                                    JOIN tasks t ON r.id=t.run_id WHERE r.id=?""", (ident,)).fetchone()
+                self.assertEqual(tuple(row), ("queued", 1, now + 60, 1))
+            self.assertFalse(app.tick())
+            clock.return_value += 61
+            self.assertTrue(app.tick())
+            clock.return_value += 61
+            self.assertFalse(app.tick())
+            with app._connection() as db:
+                row = db.execute("""SELECT t.status,t.attempts,r.api_calls FROM runs r
+                                    JOIN tasks t ON r.id=t.run_id WHERE r.id=?""", (ident,)).fetchone()
+                self.assertEqual(tuple(row), ("failed", 2, 2))
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_slow_idle_probe_is_shared_and_does_not_block_status(self):
+        entered, release = threading.Event(), threading.Event()
+        def slow(*_):
+            entered.set()
+            release.wait(2)
+            return True
+        self.auth.side_effect = slow
+        try:
+            before = time.monotonic()
+            status = runner.status()
+            self.assertLess(time.monotonic() - before, 0.5)
+            self.assertTrue(entered.wait(0.5))
+            self.assertEqual(status["auth"], "checking")
+            for _ in range(30):
+                self.assertFalse(runner.available())
+            self.auth.assert_called_once()
+            self.quota.assert_not_called()
+        finally:
+            release.set()
+            runner._cached["probe"].join(1)
+        self.assertTrue(runner.available())
+        self.quota.assert_called_once()
+
+    def test_ui_remains_available_during_fresh_preflight_and_keeps_the_snapshot(self):
+        self.assertTrue(runner.available())
+        entered, release = threading.Event(), threading.Event()
+        def slow(*_):
+            entered.set()
+            release.wait(2)
+            return True
+        self.auth.side_effect = slow
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(self.request)
+            try:
+                self.assertTrue(entered.wait(1))
+                before = time.monotonic()
+                status = runner.status()
+                self.assertLess(time.monotonic() - before, 0.5)
+                self.assertEqual((status["active"], status["available"]), (1, False))
+                with self.assertRaisesRegex(StepError, "in progress"):
+                    self.request()
+                self.launch.assert_not_called()
+            finally:
+                release.set()
+            self.assertEqual(job.result(timeout=1), ({"message": "hello"}, (17, 8)))
+        self.assertTrue(runner.available())
+        self.launch.assert_called_once()
+        self.assertEqual(self.auth.call_count, 2)
+        self.assertEqual(self.quota.call_count, 2)
+
+    def test_io_error_after_launch_cannot_claim_an_unspent_attempt(self):
+        self.launch.side_effect = OSError("private diagnostic")
+        with self.assertRaises(StepError) as failure:
+            self.request()
+        self.assertFalse(failure.exception.retryable or failure.exception.unspent)
+        self.assertNotIn("private diagnostic", str(failure.exception))
+
 
 class CliOutputTests(unittest.TestCase):
     def test_cli_login_cannot_substitute_api_key(self):
@@ -171,6 +276,34 @@ class CliOutputTests(unittest.TestCase):
                        b'{"type":"turn.completed","usage":{"input_tokens":true,"output_tokens":0}}'):
             with self.assertRaises(StepError):
                 runner._read_result(output)
+
+    def test_exact_limit_is_retryable_but_mixed_or_ambiguous_output_is_not(self):
+        error = b'{"type":"turn.failed","error":{"code":"rate_limit_exceeded","message":"private detail"}}'
+        with patch.object(runner, "_backoff"), self.assertRaises(StepError) as limited:
+            runner._read_result(b'{"type":"turn.started"}\n' + error)
+        self.assertTrue(limited.exception.retryable)
+        self.assertFalse(limited.exception.unspent)
+        self.assertEqual(limited.exception.wait, 60)
+        self.assertNotIn("private", str(limited.exception))
+        for out, err in ((events({"message":"partial"}), b"rate_limit_exceeded"),
+                         (b'{"type":"item.started","item":{"type":"reasoning"}}', error),
+                         (error, b"unexpected disconnect"), (b"", b"rate limit after stream failure"),
+                         (b"", b"private detail usage_limit_reached"), (b"", b"unknown_error")):
+            with self.subTest(out=out, err=err), patch.object(runner, "_backoff"):
+                failure = runner._failure(out, err, [])
+                self.assertFalse(failure.retryable or failure.unspent)
+                self.assertNotIn("private", str(failure))
+
+    def test_fixed_cli_diagnostics_do_not_echo_provider_details(self):
+        for code, category in (("rollout_budget_exceeded", "completion budget"),
+                               ("context_length_exceeded", "context window"),
+                               ("invalid_json_schema", "structured draft format"),
+                               ("model_not_found", "model is unavailable")):
+            payload = json.dumps({"type":"turn.failed", "error":{"code":code, "message":"private detail"}}).encode()
+            with self.subTest(code=code), self.assertRaisesRegex(StepError, category) as failure:
+                runner._read_result(payload)
+            self.assertNotIn("private", str(failure.exception))
+            self.assertFalse(failure.exception.retryable or failure.exception.unspent)
 
     def test_only_fixed_cli_output_is_returned_and_time_is_bounded(self):
         with tempfile.TemporaryDirectory() as cwd:

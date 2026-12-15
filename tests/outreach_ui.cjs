@@ -1,0 +1,373 @@
+// node --test tests/outreach_ui.cjs with playwright-core on NODE_PATH. All requests are intercepted.
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { chromium } = require("playwright-core");
+const origin = "http://localhost:39809", run = "a".repeat(32), other = "b".repeat(32);
+const archived = "c".repeat(32), pending = "d".repeat(32);
+let browser;
+before(async () => { browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH }); });
+after(async () => browser?.close());
+
+function campaign(id, run_id, status = "approved") {
+  return { id, run_id, status, created_at: 1786420000, channels: ["x"], sources: [], evidence: [],
+    pieces: [{ channel: "x", revision: 1, status, text: "Selected draft " + id, title: "",
+      body: "What can one hash prove?", slides: [], evidence_ids: [] }] };
+}
+
+async function desk(t, search, width = 1280, config = {}) {
+  const page = await browser.newPage({ viewport: { width, height: 850 } });
+  const errors = [], reads = [], recent = Array.from({ length: 20 }, (_, i) => campaign(i.toString(16).padStart(32, "0"), run));
+  const old = campaign(archived, run), review = campaign(pending, other, "review");
+  page.setDefaultTimeout(6000);
+  page.on("pageerror", e => errors.push(e.message));
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async value => { window.copied = value; } },
+  }));
+  const files = ["/media-art.css", "/media-art.js", "/outreach.css", "/outreach.js", "/syscoin-mark.svg"];
+  await page.context().route("**/*", route => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin === origin && request.method() === "GET") {
+      if (url.pathname === "/outreach/" || files.includes(url.pathname)) {
+        return route.fulfill({ path: path.join(__dirname, "../web", url.pathname === "/outreach/" ? "outreach.html" : url.pathname) });
+      }
+      if (url.pathname === "/api/outreach") {
+        const query = Object.fromEntries(url.searchParams);
+        reads.push(query);
+        if (query.set === "invalid") return route.fulfill({ status: 400, json: { error: "Invalid set." } });
+        // Only a direct set lookup can reach an archived set outside the newest 20.
+        const rows = [...recent, review];
+        if (query.set === archived) rows.push(old);
+        return route.fulfill({ json: {
+          runs: [{ id: other, topic: "Other research", eligible: true, outreach_status: review.status === "review" ? "review" : "active" },
+            { id: run, topic: "Selected investigation", eligible: true }],
+          campaigns: rows.filter(item => !query.run || item.run_id === query.run),
+          channels: [{ id: "x", label: "X", max_chars: 220 }, { id: "instagram", label: "Instagram", max_chars: 1400 },
+            { id: "telegram", label: "Telegram", max_chars: 1800 }], model_available: true, model_configured: true, ...config,
+        } });
+      }
+    }
+    errors.push(request.method() + " " + url.href);
+    return route.abort();
+  });
+  await page.goto(origin + "/outreach/" + search);
+  await page.locator("#loading").waitFor({ state: "hidden" });
+  return { page, old, review, reads };
+}
+
+test("an old set link resolves its own run and rechecks both IDs before export", async t => {
+  const { page, old, reads } = await desk(t, "?set=" + archived, 360);
+  assert.deepEqual(reads[0], { set: archived });
+  assert.equal(await page.inputValue("#run"), run);
+  assert.equal(await page.inputValue("#campaign"), archived);
+  assert.equal(await page.textContent(".preview"), old.pieces[0].text);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+  await page.getByRole("button", { name: "Copy text" }).click();
+  await page.waitForFunction(() => window.copied);
+  assert.equal(await page.evaluate(() => window.copied), old.pieces[0].text);
+  assert.deepEqual(reads.at(-1), { run, set: archived });
+  Object.assign(old, { status: "blocked", pieces: [], channels: [] });
+  await page.evaluate(() => { window.copied = null; });
+  await page.getByRole("button", { name: "Copy text" }).click();
+  await page.locator("#hold").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), null);
+  assert.equal(await page.locator(".preview").count(), 0);
+});
+
+test("a manager run link stays on that investigation while an older review is available elsewhere", async t => {
+  const { page, reads } = await desk(t, "?run=" + run);
+  assert.deepEqual(reads[0], { run });
+  assert.equal(await page.inputValue("#run"), run);
+  assert.equal(await page.getAttribute("footer .dashboard", "href"), "/?run=" + run);
+  assert.equal(await page.getAttribute(".brand", "href"), "/");
+  assert.equal(await page.getByRole("link", { name: "Dashboard", exact: true }).getAttribute("href"), "/");
+  assert.equal(await page.locator("#run option").first().textContent(), "Your review · Other research");
+  await page.selectOption("#run", other);
+  await page.getByRole("button", { name: "Approve draft" }).waitFor();
+  assert.equal(await page.inputValue("#campaign"), pending);
+  assert.deepEqual(reads.at(-1), { run: other });
+});
+
+test("the estimate and prepare button stay in reach as channel selections change", async t => {
+  for (const [width, height, provider] of [[1440, 768, "api"], [768, 820, "codex"], [320, 680, "api"]]) {
+    const { page } = await desk(t, "?run=" + run + "&set=new", width, { model_provider: provider, campaigns: [] });
+    await page.setViewportSize({ width, height });
+    const cost = page.locator("#cost"), submit = page.locator("#create");
+    assert.ok(await submit.isDisabled());
+    assert.ok(await cost.isHidden());
+    const options = page.locator("#channels input");
+    await options.nth(0).check();
+    assert.match(await cost.innerText(), /^2 planned model calls/);
+    await options.nth(1).check();
+    assert.match(await cost.innerText(), /^4 planned model calls/);
+    assert.match(await cost.innerText(), provider === "api" ? /API credits/ : /Codex plan/);
+    assert.match(await cost.innerText(), /rechecks and length fixes can add calls/);
+    assert.ok(await submit.isEnabled());
+    for (const target of [submit, cost]) {
+      const rect = await target.boundingBox();
+      assert.ok(rect.y >= 0 && rect.y + rect.height <= height, "visible before submitting at " + width);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await options.nth(1).uncheck();
+    await options.nth(0).uncheck();
+    assert.ok(await submit.isDisabled());
+    assert.ok(await cost.isHidden());
+  }
+});
+
+test("paused drafting explains the provider charge before queuing and setup remains required", async t => {
+  for (const configured of [true, false]) {
+    const { page } = await desk(t, "?run=" + run + "&set=new", 320, {
+      model_configured: configured, model_available: false, model_provider: "codex", campaigns: [],
+    });
+    await page.locator("#channels input").first().check();
+    assert.equal(await page.isEnabled("#create"), configured);
+    assert.equal(await page.isVisible("#cost"), configured);
+    assert.match(await page.innerText("#model"), configured ? /paused/ : /Set up/);
+    if (configured) {
+      assert.equal(await page.innerText("#create"), "Queue draft");
+      assert.match(await page.innerText("#cost"), /Codex plan/);
+    }
+  }
+});
+
+test("an older pending set takes priority over the latest 20 archived drafts", async t => {
+  const { page, review } = await desk(t, "");
+  assert.equal(await page.inputValue("#campaign"), pending);
+  await page.getByRole("button", { name: "Edit draft" }).click();
+  await page.fill("textarea[name=body]", "My unsaved changes");
+  review.pieces[0].revision++;
+  await page.click("#refresh");
+  await page.locator("#stale").waitFor();
+  assert.equal(await page.inputValue("textarea[name=body]"), "My unsaved changes");
+  assert.ok(await page.isDisabled("#save"));
+});
+
+test("a mismatched run and set never opens an unrelated draft", async t => {
+  const { page, reads } = await desk(t, "?run=" + other + "&set=" + archived);
+  assert.deepEqual(reads[0], { run: other, set: archived });
+  assert.ok(await page.isVisible("#missing"));
+  assert.equal(await page.locator(".preview").count(), 0);
+  assert.equal(await page.inputValue("#run"), other);
+});
+
+test("a background check remains visible beyond the finished archive limit", async t => {
+  const { page, reads, review } = await desk(t, "");
+  review.status = review.pieces[0].status = "checking";
+  review.progress = "Checking X";
+  await page.goto(origin + "/outreach/");
+  await page.locator("#progress").waitFor();
+  assert.match(await page.textContent("#progress"), /Checking X/);
+  await Promise.all([page.waitForResponse(r => r.url().includes("/api/outreach")), page.click("#refresh")]);
+  assert.deepEqual(reads.at(-1), { run: other, set: pending });
+});
+
+test("invalid links offer a way back without selecting another set", async t => {
+  const { page } = await desk(t, "?set=invalid");
+  assert.match(await page.textContent("#offline"), /link is invalid/);
+  assert.equal(await page.getAttribute("#offline a", "href"), "/outreach/");
+  assert.ok(await page.isHidden("#desk"));
+});
+
+test("a failed check preserves other channels' approvals and carousel exports", async t => {
+  const { page, review, reads } = await desk(t, "?set=" + pending);
+  const x = review.pieces[0], updates = [];
+  Object.assign(review, { status: "failed", error: "Telegram check failed", can_retry: true,
+    channels: ["x", "instagram", "telegram"], sources: [{ id: "ref", title: "Reference", url: "https://example.org/" }],
+    evidence: [{ id: "E", source_id: "ref", quote: "Each chain has its own target." }] });
+  review.pieces.push({ ...x, channel: "instagram", status: "approved", evidence_ids: ["E"],
+    slides: ["Mining work", "Two targets", "Separate checks"].map(title => ({ title, body: x.body, evidence_ids: ["E"] })) },
+    { ...x, channel: "telegram", status: "checking" });
+  await page.route(origin + "/api/outreach/update", route => {
+    const data = route.request().postDataJSON();
+    updates.push(data);
+    if (data.action === "approve") x.status = "approved";
+    return route.fulfill({ json: { id: pending } });
+  });
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.click("#refresh");
+  await page.getByText(review.error).waitFor();
+  assert.equal(await button("Edit draft").count(), 0);
+  await button("Approve draft").click();
+  await button("Copy text").waitFor();
+  assert.deepEqual(updates, [{ id: pending, action: "approve", channel: "x", revision: 1 }]);
+  assert.ok(await page.getByText(review.error).isVisible());
+  assert.ok(await button("Try again").isEnabled());
+  assert.ok(await button("Cancel set").isEnabled());
+  await button("Copy text").click();
+  await page.waitForFunction(() => window.copied);
+  assert.equal(await page.evaluate(() => window.copied), x.text);
+  await page.locator(".row").filter({ hasText: "Telegram" }).click();
+  assert.equal(await page.locator("#detail .actions button").count(), 0);
+  await page.locator(".row").filter({ hasText: "Instagram" }).click();
+  assert.equal(await button("Edit draft").count(), 0);
+  await page.locator(".ma-zip:enabled").waitFor();
+  const before = reads.length;
+  const [download] = await Promise.all([page.waitForEvent("download", { timeout: 20000 }), page.click(".ma-png")]);
+  assert.equal(download.suggestedFilename(), "syscoin-slide-01.png");
+  assert.ok(reads.length > before);
+  assert.deepEqual(reads.at(-1), { run: other, set: pending });
+});
+
+async function refreshDesk(page) {
+  const result = page.waitForResponse(response => new URL(response.url()).pathname === "/api/outreach");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await result;
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
+test("an unsaved X edit survives a failed Telegram recheck, reconnect and retry", async t => {
+  const { page, review } = await desk(t, "?set=" + pending, 360);
+  const x = review.pieces[0], telegram = { ...x, channel: "telegram" }, updates = [];
+  review.channels.push("telegram");
+  review.pieces.push(telegram);
+  review.evidence.push({ id: "A", source_id: "ref", quote: "The data can be checked." });
+  x.evidence_ids = ["A"];
+  await page.route(origin + "/api/outreach/update", route => {
+    const data = route.request().postDataJSON();
+    updates.push(data);
+    if (data.action === "retry") review.status = "checking";
+    return route.fulfill({ json: { id: pending } });
+  });
+  await refreshDesk(page);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("Edit draft").click();
+  const body = page.locator("textarea[name=body]");
+  const typed = "Keep my own work through the independent Telegram check.";
+  await body.fill(typed);
+  await body.evaluate(el => el.setSelectionRange(8, 12));
+  review.status = telegram.status = "checking";
+  telegram.revision++;
+  await refreshDesk(page);
+  assert.ok(await page.isDisabled("#save"));
+  review.status = "failed";
+  review.error = "Telegram check failed.";
+  review.can_retry = true;
+  await refreshDesk(page);
+  assert.equal(await body.count(), 1, "other channel failure must leave this editor intact");
+  assert.equal(await body.inputValue(), typed);
+  assert.deepEqual(await body.evaluate(el => [el === document.activeElement, el.selectionStart, el.selectionEnd]), [true, 8, 12]);
+  assert.ok(await page.isDisabled("#save"));
+  assert.ok(await page.isChecked("input[name=refs]"));
+  assert.equal(await button("Approve draft").count(), 0);
+  assert.equal(await button("Copy text").count(), 0);
+  await page.locator("#detail form").evaluate(el => el.requestSubmit());
+  assert.deepEqual(updates, []);
+  await page.route("**/api/outreach?*", route => route.fulfill({ status: 503, json: { error: "Try later" } }), { times: 1 });
+  await refreshDesk(page);
+  assert.ok(await page.isVisible("#offline"));
+  assert.equal(await body.inputValue(), typed);
+  await refreshDesk(page);
+  await button("Try again").click();
+  await page.locator("#progress .busy").waitFor();
+  assert.equal(await body.inputValue(), typed);
+  review.status = telegram.status = "review";
+  await refreshDesk(page);
+  assert.equal(await body.inputValue(), typed);
+  assert.ok(await page.isEnabled("#save"));
+  assert.deepEqual(updates, [{ action: "retry", id: pending }]);
+  await button("Save and recheck").click();
+  await button("Edit draft").waitFor();
+  assert.deepEqual(updates[1], { id: pending, action: "edit", channel: "x", revision: 1,
+    title: "", body: typed, evidence_ids: ["A"], slides: [] });
+});
+
+test("a hold detaches the editor and only the original draft can resume it", async t => {
+  const { page, review } = await desk(t, "?set=" + pending, 320);
+  const x = review.pieces[0];
+  x.evidence_ids = ["E"];
+  review.evidence.push({ id: "E", source_id: "ref", quote: "Only this source supports the draft." });
+  await refreshDesk(page);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("Edit draft").click();
+  const value = "My local sentence stays here until I decide.";
+  await page.fill("textarea[name=body]", value);
+  const original = { ...review };
+  Object.assign(review, { status: "blocked", pieces: [], channels: [], evidence: [] });
+  await refreshDesk(page);
+  assert.ok(await page.isVisible("#hold"));
+  assert.ok(await page.isVisible("#paused-edit"));
+  assert.equal(await page.locator("#detail textarea, #detail blockquote, #save, .preview").count(), 0);
+  assert.equal(await button("Copy text").count(), 0);
+  assert.ok(await page.isDisabled("#run"));
+  assert.ok(await page.isDisabled("#campaign"));
+  Object.assign(review, original);
+  await refreshDesk(page);
+  assert.equal(await page.inputValue("textarea[name=body]"), value);
+  assert.ok(await page.isEnabled("#save"));
+  assert.ok(await page.isHidden("#paused-edit"));
+  // A new approval arrives after the last poll and before the save is clicked.
+  x.status = review.status = "approved";
+  await button("Save and recheck").click();
+  await page.locator("#stale").waitFor();
+  assert.match(await page.innerText("#stale"), /changed elsewhere/);
+  assert.equal(await page.inputValue("textarea[name=body]"), value);
+  assert.ok(await page.isDisabled("#save"));
+  assert.equal(await button("Copy text").count(), 0);
+  await button("Discard edits").click();
+  assert.equal(await page.innerText(".preview"), x.text);
+  assert.ok(await button("Copy text").isEnabled());
+  await button("Edit draft").click();
+  await page.fill("textarea[name=body]", "Different unsaved words.");
+  Object.assign(review, { status: "blocked", pieces: [], channels: [], evidence: [] });
+  await refreshDesk(page);
+  await button("Discard edits").click();
+  assert.ok(await page.isEnabled("#run"));
+  assert.ok(await page.isHidden("#paused-edit"));
+  Object.assign(review, original);
+  await refreshDesk(page);
+  assert.equal(await page.locator("#detail textarea").count(), 0);
+  assert.ok(await page.isVisible(".preview"));
+});
+
+test("a provider switch blocks editing and retries but leaves approvals intact", async t => {
+  const config = { model_provider: "api" };
+  const { page, review } = await desk(t, "?set=" + pending, 390, config);
+  const button = name => page.getByRole("button", { name, exact: true });
+  review.provider = "codex";
+  await refreshDesk(page);
+  assert.match(await page.innerText("#progress"), /Switch back to Codex/);
+  assert.equal(await button("Edit draft").count(), 0);
+  assert.ok(await button("Approve draft").isEnabled());
+  config.model_provider = "codex";
+  await refreshDesk(page);
+  await button("Edit draft").click();
+  await page.fill("textarea[name=body]", "Preserve this while the provider changes.");
+  config.model_provider = "api";
+  await refreshDesk(page);
+  assert.ok(await page.isDisabled("#save"));
+  assert.match(await page.innerText("#stale"), /original provider/);
+  config.model_provider = "codex";
+  await refreshDesk(page);
+  assert.ok(await page.isEnabled("#save"));
+  assert.match(await page.inputValue("textarea[name=body]"), /Preserve this/);
+  await button("Discard edits").click();
+  review.pieces[0].status = "approved";
+  review.status = "failed";
+  review.can_retry = true;
+  config.model_provider = "api";
+  await refreshDesk(page);
+  assert.equal(await button("Try again").count(), 0);
+  assert.ok(await button("Copy text").isEnabled());
+  config.model_provider = "codex";
+  await refreshDesk(page);
+  assert.ok(await button("Try again").isEnabled());
+});
+
+test("an exact channel match opens the existing set without commissioning more work", async t => {
+  const { page, review, reads } = await desk(t, "?run=" + other + "&set=new", 320, { model_provider: "api" });
+  review.provider = "codex";
+  review.status = review.pieces[0].status = "approved";
+  await refreshDesk(page);
+  await page.check('#channels input[value="x"]');
+  assert.equal(await page.innerText("#create"), "Open draft set");
+  assert.match(await page.innerText("#cost"), /no new model calls/);
+  await page.check('#channels input[value="instagram"]');
+  assert.match(await page.innerText("#cost"), /4 planned model calls use OpenAI API credits/);
+  await page.uncheck('#channels input[value="instagram"]');
+  await page.click("#create");
+  await page.locator(".preview").waitFor();
+  assert.equal(await page.inputValue("#campaign"), pending);
+  assert.deepEqual(reads.at(-1), { run: other, set: pending });
+});

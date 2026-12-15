@@ -60,6 +60,64 @@ class ManagerAdminChatTests(unittest.TestCase):
         self.assertEqual(self.desk("core-watch")["hours"],8)
         self.assertEqual(self.desk("tanenbaum-lab")["hours"],36)
 
+    def test_schedule_and_assignments_disambiguate_a_live_and_demo_namesake(self):
+        settings = dict(name="Evidence Review",hours=3,source_ids=["auxpow-core"],
+                        voice="Check the chronology and explain technical words.",
+                        beat="Check public wording against the sources cited in Syscoin educational materials.",
+                        syscoin_value="Help readers understand the evidence behind a claim.")
+        ids = {mode:manager_admin.execute(self.swarm,"form_desk",{**settings,"mode":mode},"create-"+mode)["desk_id"]
+               for mode in ("demo","openai")}
+        with patch.object(self.swarm,"_request",side_effect=AssertionError("Local desk lookup invoked a model")):
+            for i,prompt in enumerate(("Set Evidence Review to check every 7 hours","Pause Evidence Review",
+                                       "Have Evidence Review explain Syscoin finality","Pause demo Core Watch")):
+                result = self.ask(prompt,f"ambiguous-{i}")
+                self.assertFalse(result["admin_receipts"])
+                self.assertFalse(result["commissions"])
+                self.assertIn("desk ID",result["reply"]["text"])
+            self.ask("Set live Evidence Review to check every 5 hours","live-schedule")
+            self.ask("Pause the local demo Evidence Review","demo-pause")
+            receipt = self.ask("Have live Evidence Review explain Syscoin finality","live-brief")["commission"]
+        self.assertEqual(receipt["desk_id"],ids["openai"])
+        self.assertEqual(self.desk(ids["openai"])["hours"],5)
+        self.assertEqual(self.desk(ids["openai"])["enabled"],1)
+        self.assertEqual(self.desk(ids["demo"])["hours"],3)
+        self.assertEqual(self.desk(ids["demo"])["enabled"],0)
+        self.assertEqual(self.desk("core-watch")["enabled"],1)
+
+    def test_first_check_and_recurring_interval_are_one_schedule_change(self):
+        prompts = ("Schedule Core Watch to check in 2 hours and set Core Watch to check every 8 hours",
+                   "Set Core Watch to check every 8 hours and schedule Core Watch to check in 2 hours",
+                   "Schedule Core Watch to check in 2 hours and every 8 hours")
+        for index,prompt in enumerate(prompts):
+            now = 1_798_000_000 + index
+            with patch("time.time",return_value=now):
+                result = self.ask(prompt,f"timing-{index}")
+                self.assertEqual(result,self.ask(prompt,f"timing-{index}"))
+            self.assertEqual(len(result["admin_receipts"]),1)
+            saved = self.desk("core-watch")
+            self.assertEqual((saved["hours"],saved["next_due"]),(8,now+7200))
+        conflict = self.ask("Set Core Watch to 5 hours and set Core Watch to 9 hours","conflict")
+        self.assertFalse(conflict["admin_receipts"])
+        self.assertEqual(self.desk("core-watch"),saved)
+        regular = self.ask("Have Core Watch check every 4 hours","short-cadence")
+        self.assertFalse(regular["commissions"])
+        self.assertEqual(self.desk("core-watch")["hours"],4)
+
+    def test_saved_desk_beat_keeps_links_local_and_private_paths_never_save(self):
+        beat = "Follow releases at https://github.com/syscoin/syscoin and explain their scope."
+        manager_admin.execute(self.swarm,"configure_desk",dict(desk_id="core-watch",beat=beat),"public-reference")
+        for field in ("voice","beat"):
+            with self.assertRaisesRegex(ValueError,"public-safe identity"):
+                manager_admin.execute(self.swarm,"configure_desk",{"desk_id":"core-watch",field:"Read /Users/owner/notes"},
+                                      "unsafe-"+field)
+        self.ask("Have Core Watch explain Syscoin release scope","dispatch")
+        self.assertTrue(manager.process_one(self.swarm))
+        with self.swarm._connection() as db:
+            self.assertEqual(db.execute("SELECT beat FROM personas WHERE id='core-watch'").fetchone()[0],beat)
+            sent = json.loads(db.execute("SELECT persona FROM runs").fetchone()[0])
+        self.assertIn("explain their scope",sent["beat"])
+        self.assertNotIn("https://",sent["beat"])
+
     def test_inbox_read_and_add_preserve_all_existing_entries(self):
         private = "Owner-only body from the original assessment"
         ident = attention.enqueue(self.path,event_key="original-owner-item",title="Evidence timing question",

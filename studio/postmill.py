@@ -17,9 +17,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from . import credentials
+
 MAX_JSON = 2 * 1024 * 1024
 MAX_MEDIA = 48 * 1024 * 1024
-DEFAULT_LEDGER = Path(__file__).resolve().parents[1] / ".studio" / "postmill-drafts.sqlite3"
+DEFAULT_LEDGER = credentials.DEFAULT_DATA / "postmill-drafts.sqlite3"
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 PROVIDERS = {
     "x": {"x", "twitter"},
@@ -270,6 +272,11 @@ def _upload(base, key, video, draft_key):
     return {"id": result["id"], "path": path}
 
 
+def ledger_for(data):
+    """Use the receipt database belonging to this Studio data directory."""
+    return Path(data) / DEFAULT_LEDGER.name
+
+
 def _ledger(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -339,7 +346,7 @@ def _x_disclosure_supported(base, key, account):
 
 def _still_authorized(check):
     if check is not None and (not callable(check) or check() is not True):
-        raise PostmillError("The publication grant or release decision changed. Nothing was submitted.")
+        raise PostmillError("The distribution grant or release decision changed. No post was submitted.")
 
 
 def _send_episode(packet, *, account, channel, media, ledger, publish, before_submit=None):
@@ -347,11 +354,12 @@ def _send_episode(packet, *, account, channel, media, ledger, publish, before_su
         raise PostmillError("Choose x or instagram as the caption lane.")
     account = _id(account, "Postmill account ID")
     run_id, caption = _episode(packet, channel)
-    if publish:
-        if not media:
-            raise PostmillError("Release delivery requires a rendered MP4.")
-        _still_authorized(before_submit)
+    if publish and not media:
+        raise PostmillError("Release delivery requires a rendered MP4.")
+    _still_authorized(before_submit)
     base, key = _credentials()
+    if ledger is None:
+        ledger = ledger_for(credentials.default_data())
     # Share the draft key with release submissions. Existing draft receipts never
     # lead to a second outgoing post if the owner changes the route afterward.
     draft_key = hashlib.sha256(json.dumps([base, run_id, account, channel]).encode()).hexdigest()
@@ -374,8 +382,11 @@ def _send_episode(packet, *, account, channel, media, ledger, publish, before_su
                 note = "Postmill did not advertise X's AI disclosure field. Created a draft for manual labeling."
             else:
                 publish_now = True
+        attachments = []
+        if media:
+            video = _read_video(media)
             _still_authorized(before_submit)
-        attachments = [_upload(base, key, _read_video(media), draft_key)] if media else []
+            attachments.append(_upload(base, key, video, draft_key))
         operation = "now" if publish_now else "draft"
         post = {
             "type": operation,
@@ -391,8 +402,9 @@ def _send_episode(packet, *, account, channel, media, ledger, publish, before_su
             "tags": [],
             "posts": [post],
         }
-        if publish:
-            _still_authorized(before_submit)
+        # Upload can outlive an account route, owner approval or visual review.
+        # Draft creation is also an external mutation and needs the same gate.
+        _still_authorized(before_submit)
         dispatched = True
         response = _request(
             base + "/public/v1/posts", method="POST", key=key,
@@ -420,12 +432,13 @@ def _send_episode(packet, *, account, channel, media, ledger, publish, before_su
     return receipt
 
 
-def export_draft(packet, *, account, channel, media=None, ledger=DEFAULT_LEDGER):
+def export_draft(packet, *, account, channel, media=None, ledger=None, before_submit=None):
     """Create one draft using an explicit Postmill integration ID and caption lane."""
-    return _send_episode(packet, account=account, channel=channel, media=media, ledger=ledger, publish=False)
+    return _send_episode(packet, account=account, channel=channel, media=media, ledger=ledger,
+                         publish=False, before_submit=before_submit)
 
 
-def publish_release(packet, *, account, channel, media=None, ledger=DEFAULT_LEDGER,
+def publish_release(packet, *, account, channel, media=None, ledger=None,
                     authorized=False, before_submit=None):
     """Submit a released X video after explicit grant; fall back to a draft without label support."""
     if authorized is not True or not callable(before_submit):
@@ -437,8 +450,8 @@ def publish_release(packet, *, account, channel, media=None, ledger=DEFAULT_LEDG
 
 
 def main(argv=None):
-    from .credentials import default_data, load_postmill
-    load_postmill(default_data())
+    data = credentials.default_data()
+    credentials.load_postmill(data)
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     overview = sub.add_parser("analytics", help="Read a bounded analytics summary")
@@ -452,7 +465,7 @@ def main(argv=None):
     draft.add_argument("--account", required=True)
     draft.add_argument("--channel", choices=sorted(PROVIDERS), required=True)
     draft.add_argument("--media", type=Path)
-    draft.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
+    draft.add_argument("--ledger", type=Path, default=ledger_for(data))
     args = parser.parse_args(argv)
     try:
         if args.action == "analytics":

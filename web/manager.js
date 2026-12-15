@@ -21,10 +21,12 @@
     admin: {form:"admin-form", fields:["admin-action","admin-inputs"], submit:"submit-admin", cancel:"cancel-admin", status:"admin-status", normal:"Run action", retry:"Retry action"},
   };
   const attempts = new Map();
-  let lastCapabilities="", lastAdminHistory="", lastReviews="";
+  let lastCapabilities="", lastAdminHistory="", lastReviews="", lastActivity="";
   let token="", epoch=0, timer=0, state=null, signed=false, pairing=null, pairingBusy=false;
   let syncing=false, checking=false, lastRefresh=0, connectionIssue="", queue=[];
   let lastDesks="", lastStandup="", lastReceipts="", scrollToLatest=true, reviewDraft=null;
+  let following=true, activeCount=0, nextPoll=0, newResult="";
+  const compact=window.matchMedia("(max-width:900px)");
   const previews=new Map(), chatNodes=new Map();
   const pendingKey="studio.manager.pending.message", queueKey="studio.manager.message-queue";
   const messageId=/^[a-f0-9-]{36}$/i, reviewId=/^[A-Za-z0-9_.:-]{1,128}$/;
@@ -35,8 +37,8 @@
       sessionStorage.removeItem(pendingKey);
       if(!queue.length){sessionStorage.removeItem(queueKey);return;}
       // Only keep a payload until Studio confirms that it owns the message.
-      sessionStorage.setItem(queueKey,JSON.stringify(queue.map(({id,text,created_at,phase,saved,replays,error})=>
-        ({id,text:saved?undefined:text,created_at,phase,saved,replays,error}))));
+      sessionStorage.setItem(queueKey,JSON.stringify(queue.map(({id,text,created_at,phase,saved,replays,error,investigate})=>
+        ({id,text:saved?undefined:text,created_at,phase,saved,replays,error,investigate}))));
     } catch {}
   }
   function restoreQueue() {
@@ -50,7 +52,7 @@
         seen.add(item.id);
         const text=typeof item.text==="string"&&item.text.length<=messageLimit?item.text:undefined;
         const phase=item.phase==="failed"?"failed":item.phase==="queued"&&text?"queued":"recovering";
-        return [{id:item.id,text,phase,saved:item.saved===true,created_at:item.created_at,
+        return [{id:item.id,text,phase,saved:item.saved===true,created_at:item.created_at,investigate:item.investigate===true,
           replays:item.replays===1?1:0,error:typeof item.error==="string"?item.error.slice(0,350):undefined}];
       });
     } catch {return [];}
@@ -62,13 +64,15 @@
     epoch++;token="";state=null;signed=false;pairing=null;pairingBusy=false;syncing=false;checking=false;
     queue=[];lastRefresh=0;connectionIssue="";reviewDraft=null;
     if(forget)storeQueue();
-    attempts.clear();previews.clear();chatNodes.clear();clearTimeout(timer);
+    attempts.clear();previews.clear();chatNodes.clear();clearTimeout(timer);timer=0;nextPoll=0;
     for (const controller of requests) controller.abort();
     requests.clear();lastDesks="";lastStandup="";lastReceipts="";lastCapabilities="";lastAdminHistory="";scrollToLatest=true;
     el("workspace").hidden=true;el("owner-nav").hidden=true;el("gate").hidden=false;
-    el("review-alert").hidden=true;el("review-list").replaceChildren();lastReviews="";
-    for (const id of ["thread","standup-report","standup-window","receipts","desk","admin-inputs","admin-action","admin-description","admin-history","pair-command"]) el(id).replaceChildren();
-    for (const id of ["chat-status","announcement","commission-status","standup-status","admin-status"])message(id);
+    el("review-alert").hidden=true;el("review-alert").open=false;el("more").open=false;
+    lastReviews="";lastActivity="";following=true;activeCount=0;newResult="";showActivity(false);
+    for (const id of ["latest","results","welcome","inbox-count"])el(id).hidden=true;
+    for (const id of ["thread","review-list","work-list","result-list","standup-report","standup-window","receipts","desk","admin-inputs","admin-action","admin-description","admin-history","pair-command"]) el(id).replaceChildren();
+    for (const id of ["inbox-count","inbox-label","review-heading","manager-status","chat-status","announcement","commission-status","standup-status","admin-status"])message(id);
     el("chat-form").reset();el("commission-form").reset();el("tools").open=false;el("tool-view").selectedIndex=0;
     updateReviewDraft();
     el("recovery").hidden=true;el("unlock").disabled=true;el("pairing").hidden=true;el("pairing").open=false;
@@ -123,18 +127,29 @@
     if(video)return path.startsWith(prefix)&&/^[A-Za-z0-9_-]{1,64}\.mp4$/.test(path.slice(prefix.length))?path:null;
     return path;
   }
+  function updateBilling() {
+    const provider=state?.provider?.provider;
+    const allowance=provider==="codex"?"your Codex plan":provider==="api"?"OpenAI API credits":"your model allowance";
+    // Only new work uses the allowance. A draft command may reopen an existing set.
+    const work=reviewDraft?"AI revisions":"Live research, new drafts and AI replies";
+    message("research-hint",signed?work+" use "+allowance+".":"");
+    message("commission-hint",signed?"Live research uses "+allowance+".":"");
+  }
   function updateReviewDraft() {
     const prompt=el("prompt"), badge=el("review-context");
     badge.hidden=!reviewDraft;
     el("review-context-title").textContent=reviewDraft?"Request changes to "+reviewDraft.title:"";
     prompt.placeholder=reviewDraft?"What should change?":"Message the manager…";
     prompt.maxLength=reviewDraft?feedbackLimit:messageLimit;
+    el("investigate").hidden=Boolean(reviewDraft);
+    updateBilling();
   }
   function reviewPrefix(id) {
     return "Revise preview ["+id+"]: ";
   }
   function openReviewDraft(item) {
     reviewDraft={id:item.request_id,title:item.title||"this preview"};
+    showActivity(false);
     updateReviewDraft();updateComposer();el("prompt").focus();
   }
   function drawReviews(data) {
@@ -154,6 +169,8 @@
     for(const details of host.querySelectorAll("details[open]"))known.add(details.dataset.id);
     const newReview=open.length&&alert.hidden;
     lastReviews=signature;alert.hidden=!open.length;host.replaceChildren();
+    el("review-heading").textContent=open.length+" preview"+(open.length===1?"":"s")+" for review";
+    if(!open.length)alert.open=false;
     if(!open.length)return;
     function entry(item) {
       const box=make("article",null,"review-item"),title=make("h3",item.title||"Presentation preview");
@@ -187,13 +204,7 @@
       }
       return box;
     }
-    host.append(entry(open[0]));
-    if(open.length>1){
-      const more=make("details",null,"review-more");more.dataset.id="more";more.open=known.has("more");
-      more.append(make("summary",String(open.length-1)+" more preview"+(open.length===2?"":"s")));
-      for(const item of open.slice(1))more.append(entry(item));
-      host.append(more);
-    }
+    for(const item of open)host.append(entry(item));
     if(newReview)message("announcement","A presentation is ready for your review.");
   }
   function deskLink(id,label,desks) {
@@ -202,6 +213,106 @@
   }
   function runLink(id,label="Campaign receipt") {
     return typeof id==="string"&&/^[a-f0-9]{32}$/.test(id)?link("/?run="+id+"#runs",label):null;
+  }
+  function outreachLink(id,label="Prepare outreach",setId) {
+    const valid=value=>typeof value==="string"&&/^[a-f0-9]{32}$/.test(value);
+    if(!valid(id)||(setId!=null&&!valid(setId)))return null;
+    const a=link("/outreach/?run="+id+(setId?"&set="+setId:""),label);
+    a.title=setId?"Review this local draft set. Nothing was sent.":"Prepare a local draft for review. Nothing is sent.";
+    return a;
+  }
+  const investigating=c=>c.presentation_format==="investigation"&&c.status!=="withheld";
+  const active=c=>["queued","launching","running","launched"].includes(c.status);
+  const settled=c=>["answered","unresolved"].includes(c.status);
+  function releasedEpisode(run,editorial){
+    const latest=editorial.find(r=>r.run_id===run?.id);
+    return run?.mode==="openai"&&run.status==="done"&&latest?.status==="complete"&&latest.decision==="release";
+  }
+  function receiptLinks(row,label) {
+    if(!investigating(row))return [runLink(row.run_id,label)];
+    const links=[runLink(row.run_id,settled(row)?"View answer":active(row)?"View progress":"View run")];
+    if(row.status==="answered"&&row.mode==="openai")links.push(outreachLink(row.run_id));
+    return links;
+  }
+  function researchProgress(host,row){
+    const {done,total}=row.progress||{};
+    if(!active(row)||!Number.isInteger(done)||!Number.isInteger(total)||total<=0||done<0||done>total)return;
+    const bar=make("progress");bar.max=total;bar.value=done;
+    bar.setAttribute("aria-label","Research assignments completed");
+    bar.setAttribute("aria-valuetext",done+" of "+total);
+    bar.title=done+" of "+total+" research assignments complete";
+    host.append(bar);
+  }
+  function showActivity(open){
+    const button=el("activity-toggle");
+    el("workspace").classList.toggle("show-activity",open);
+    button.setAttribute("aria-expanded",String(open));
+    button.textContent=open?"Chat":"Activity";
+  }
+  function jumpToMessage(key){
+    const node=chatNodes.get(key)?.node;
+    if(!node)return;
+    showActivity(false);
+    const thread=el("thread");
+    thread.scrollTop+=node.getBoundingClientRect().top-thread.getBoundingClientRect().top-16;
+    node.tabIndex=-1;node.focus({preventScroll:true});
+    updateLatest();
+  }
+  function activityRow(row){
+    const box=make("article",null,"entry");
+    const key=row.request_id+"/manager";
+    const title=row.topic||row.desk_name||"Research";
+    let lead;
+    if(investigating(row)&&chatNodes.has(key)){
+      lead=make("button",title,"jump");lead.type="button";
+      lead.onclick=()=>jumpToMessage(key);
+      lead.title="Show in conversation";
+    }else lead=runLink(row.run_id,title)||make("strong",title);
+    lead.classList.add("summary-text");
+    box.append(lead);
+    const status=row.progress?.stage||capital(row.status);
+    box.append(make("p",[row.desk_name,status].filter(Boolean).join(" · "),"small"));
+    researchProgress(box,row);
+    if(investigating(row))attachLinks(box,receiptLinks(row));
+    else if(row.status==="released")attachLinks(box,[outreachLink(row.run_id)]);
+    return box;
+  }
+  function drawActivity(data,commissions){
+    const open=data.standup?.counts?.open_attention;
+    const working=commissions.filter(active);
+    const known=new Set(working.map(c=>c.run_id).filter(Boolean));
+    for(const run of rows(data.standup?.active)){
+      if(!run.id||known.has(run.id)||run.status==="withheld")continue;
+      working.push({...run,run_id:run.id});
+    }
+    const results=commissions.filter(c=>investigating(c)&&!active(c));
+    for(const run of rows(data.standup?.campaigns)){
+      if(!run.id||run.mode!=="openai"||results.some(r=>r.run_id===run.id))continue;
+      if(investigating(run)&&settled(run))results.push({...run,run_id:run.id});
+      else if(releasedEpisode(run,rows(data.standup?.editorial)))results.push({...run,run_id:run.id,status:"released"});
+    }
+    const recent=results.sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at)).slice(0,3);
+    activeCount=working.length;
+    const signature=JSON.stringify([open,working,recent,connectionIssue,
+      [...working,...recent].map(c=>chatNodes.has(c.request_id+"/manager"))]);
+    if(signature===lastActivity)return;
+    lastActivity=signature;
+    const hasItems=Number.isSafeInteger(open)&&open>0;
+    el("inbox-count").hidden=!hasItems;
+    el("inbox-count").textContent=hasItems?String(open):"";
+    el("inbox-label").textContent=hasItems?open+" open inbox item"+(open===1?"":"s"):
+      open===0?"No open inbox items":"Open owner inbox";
+    el("open-inbox").classList.toggle("pending",hasItems);
+    const work=el("work-list"),moreOpen=work.querySelector("details")?.open;
+    work.replaceChildren(...working.slice(0,3).map(activityRow));
+    if(working.length>3){
+      const more=make("details");more.open=Boolean(moreOpen);
+      more.append(make("summary",String(working.length-3)+" more in progress"),...working.slice(3).map(activityRow));
+      work.append(more);
+    }
+    if(!working.length)work.append(make("p",connectionIssue?"Checking activity…":"No active assignments.","empty"));
+    el("results").hidden=!recent.length;
+    el("result-list").replaceChildren(...recent.map(activityRow));
   }
   function attachLinks(host,items) {
     const links=items.filter(Boolean);
@@ -219,12 +330,19 @@
     const count=Number.isSafeInteger(row.count)?String(row.count)+" assignment"+(row.count===1?"":"s"):"";
     host.append(make("p",[capital(row.status),count,row.mode==="openai"?"Live":"Local demo",when(row.updated_at||row.created_at)].filter(Boolean).join(" · "),"small"));
     if(row.detail)host.append(make("p",row.detail,"body"));
-    attachLinks(host,[deskLink(row.desk_id,row.desk_name,desks),runLink(row.run_id)]);
+    attachLinks(host,[deskLink(row.desk_id,row.desk_name,desks),...receiptLinks(row)]);
     return host;
   }
   function chatLink(ref,desks,reviewed){
     if(ref?.kind==="desk")return deskLink(ref.id,ref.label,desks);
     if(ref?.kind==="run")return runLink(ref.id,ref.label||"Campaign receipt");
+    if(ref?.kind==="pulse"&&!ref.id)return link("/#pulse",ref.label||"View studio activity");
+    if(ref?.kind==="outreach"){
+      if((ref.run_id&&ref.run_id!==ref.id)||(ref.set_id!=null&&!ref.id))return null;
+      return ref.id===""||ref.id==null?link("/outreach/",ref.label||"Open outreach desk"):
+        outreachLink(ref.id,ref.label||"Prepare outreach",ref.set_id);
+    }
+    if(ref?.kind==="learning"&&!ref.id)return link("/learning/",ref.label||"Learning");
     if(ref?.kind==="preview"){
       const item=reviewed.get(ref.id);
       const asset=item&&reviewAsset(item);
@@ -243,34 +361,76 @@
     }
     return null;
   }
+  function investigationRow(row,receipt){
+    const block=make("section",null,"investigation");
+    block.classList.toggle("warning",!active(row)&&row.status!=="answered");
+    const heading=active(row)?"Investigating":row.status==="answered"?"Answer":
+      row.status==="unresolved"?"Unresolved":"Investigation "+row.status;
+    block.append(make("strong",[heading,row.desk_name].filter(Boolean).join(" · ")));
+    if(row.detail)block.append(make("p",row.detail,"body"));
+    researchProgress(block,row);
+    if(receipt&&receipt!==row.detail){
+      const original=make("details");
+      original.append(make("summary","Original receipt"),make("p",receipt,"body"));
+      block.append(original);
+    }
+    return block;
+  }
   function chatRow(entry,commissions,desks,reviewed) {
     const item=make("article",null,entry.role==="owner"?"chat-row owner":"chat-row");
     const header=make("div",null,"byline");header.append(make("strong",entry.role==="owner"?"You":"Studio manager"));
     if(entry.created_at)header.append(make("time",when(entry.created_at)));
+    const visible=commissions.filter(row=>row.status!=="withheld");
+    const investigation=visible.find(row=>investigating(row)&&row.request_id===entry.request_id);
+    if(entry.role==="owner"&&(entry.investigate||investigation))header.append(make("span","Investigation","review-label"));
     item.append(header);
     if(entry.status==="responding"){
       const work=make("p",null,"working"),dots=make("span",null,"dots");dots.setAttribute("aria-hidden","true");
       dots.append(make("i"),make("i"),make("i"));
       work.append(make("span",entry.workingLabel||"Manager is working…"),dots);item.append(work);
     }else if(entry.status==="queued")item.append(make("p","Queued to send after the current reply.","queue-label"));
+    else if(entry.role==="manager"&&investigation)item.append(investigationRow(investigation,entry.text));
     else {
       const revision=entry.role==="owner"&&/^Revise preview \[[A-Za-z0-9_.:-]{1,128}\]:\s*/i.exec(entry.text||"");
       if(revision)header.append(make("span","Review feedback","review-label"));
       item.append(make("p",revision?entry.text.slice(revision[0].length):entry.text||"","body"));
     }
     const references=rows(entry.links).map(ref=>chatLink(ref,desks,reviewed)).filter(Boolean);
-    const receiptIds=new Set([entry.commission_id,...rows(entry.commission_ids)].filter(Boolean));
-    for(const receipt of commissions.filter(c=>receiptIds.has(c.id)&&c.status!=="withheld")){
-      const label=receiptIds.size>1&&receipt.desk_name?receipt.desk_name+" campaign":"Campaign receipt";
-      references.push(deskLink(receipt.desk_id,receipt.desk_name,desks),runLink(receipt.run_id,label));
+    if(entry.role==="manager")for(const receipt of visible){
+      const label=visible.length>1&&receipt.desk_name?receipt.desk_name+" campaign":"Campaign receipt";
+      references.push(deskLink(receipt.desk_id,receipt.desk_name,desks),...receiptLinks(receipt,label));
     }
-    attachLinks(item,[...new Map(references.filter(Boolean).map(a=>[a.href,a])).values()]);
+    attachLinks(item,[...new Map(references.filter(Boolean).map(a=>[a.href||a,a])).values()]);
     if(entry.role==="manager")for(const admin of rows(entry.admin_receipts))item.append(adminReceipt(admin,desks));
     return item;
   }
+  function updateLatest(){
+    const host=el("thread");
+    following=host.scrollHeight-host.scrollTop-host.clientHeight<24;
+    const target=chatNodes.get(newResult)?.node;
+    const top=target&&target.getBoundingClientRect().top-host.getBoundingClientRect().top;
+    if(!target||(top>=-12&&top<host.clientHeight-48))newResult="";
+    el("latest").hidden=following&&!newResult;
+    el("latest").classList.toggle("new-result",Boolean(newResult));
+    message("latest-label",newResult?"New result":"Latest");
+    message("latest-arrow",newResult&&top<0?"↑":"↓");
+  }
+  function showLatest(){
+    const host=el("thread");
+    host.scrollTop=host.scrollHeight;
+    updateLatest();
+  }
+  function firstVisible(host){
+    const edge=host.getBoundingClientRect().top;
+    for(const node of host.children){
+      const rect=node.getBoundingClientRect();
+      if(rect.bottom>edge)return {key:node.dataset.key,offset:rect.top-edge};
+    }
+    return null;
+  }
   function drawChat() {
     if(!state)return;
-    const host=el("thread"), atEnd=host.scrollHeight-host.scrollTop-host.clientHeight<48;
+    const host=el("thread"),anchor=following||scrollToLatest?null:firstVisible(host);
     const entries=new Map(),commissions=[...rows(state.commissions)],desks=rows(state.desks);
     const reviewed=new Map(rows(state.preview_reviews).map(item=>[item.request_id,item]));
     function add(entry,overlay=false) {
@@ -279,50 +439,92 @@
       if(!overlay||!current||(current.status==="responding"&&entry.status==="done"))entries.set(key,entry);
     }
     for(const entry of rows(state.conversation))add(entry);
-    for(const result of previews.values()){
+    const held=new Set(commissions.filter(c=>c.status==="withheld").map(c=>c.id));
+    for(const [id,result] of previews){
+      if(rows(result.commissions).some(c=>held.has(c.id))){previews.delete(id);continue;}
       add(result.owner,true);add(result.reply,true);
-      for(const row of rows(result.commissions))if(!commissions.some(c=>c.id===row.id))commissions.push(row);
+      for(const row of rows(result.commissions)){
+        // A status reply can already contain the run while the overview still says queued.
+        const index=commissions.findIndex(c=>c.id===row.id),current=commissions[index];
+        if(!current)commissions.push(row);
+        else if(row.status==="withheld"||active(current)&&(!current.run_id&&row.run_id||!active(row)||
+          Date.parse(row.updated_at)>Date.parse(current.updated_at)))commissions[index]=row;
+      }
     }
     for(const pending of queue){
       const {id,created_at,phase,text}=pending;
-      if(text)add({request_id:id,role:"owner",text,status:"done",created_at},true);
+      if(text)add({request_id:id,role:"owner",text,status:"done",created_at,investigate:pending.investigate},true);
       const workingLabel={sending:"Sending to Studio…",confirming:"Checking delivery…",recovering:"Restoring the message…"}[phase];
       add({request_id:id,role:"manager",created_at,status:["failed","queued"].includes(phase)?phase:"responding",
         text:phase==="failed"?pending.error:"",workingLabel},true);
     }
     for(const [key,record] of chatNodes)if(!entries.has(key)){record.node.remove();chatNodes.delete(key);}
     const ownerTimes=new Map([...entries.values()].filter(r=>r.role==="owner").map(r=>[r.request_id,r.created_at]));
-    const time=entry=>Date.parse(ownerTimes.get(entry.request_id)||entry.created_at)||0;
-    const ordered=[...entries].sort(([,a],[,b])=>time(a)-time(b)||
+    const time=entry=>{
+      const stamp=ownerTimes.get(entry.request_id)||entry.created_at;
+      return typeof stamp==="number"?(Math.abs(stamp)<1e11?stamp*1000:stamp):Date.parse(stamp)||0;
+    };
+    // Studio timestamps a follow-up when the server accepts it. Later follow-ups
+    // may already have been typed, so keep the whole pending queue in send order.
+    const order=new Map(queue.map((turn,i)=>[turn.id,i+1]));
+    const ordered=[...entries].sort(([,a],[,b])=>(order.get(a.request_id)||0)-(order.get(b.request_id)||0)||time(a)-time(b)||
       (a.request_id===b.request_id?(a.role==="owner"?-1:1):0));
-    let position=0;
+    let position=0,updatedReply=null;
     for(const [key,entry] of ordered) {
       const relevant=commissions.filter(c=>c.id===entry.commission_id||rows(entry.commission_ids).includes(c.id));
       const assets=rows(entry.links).filter(ref=>ref?.kind==="preview").map(ref=>reviewed.get(ref.id));
       const signature=JSON.stringify([entry,relevant,assets,desks.map(d=>[d.id,d.name])]);
       let record=chatNodes.get(key);
       if(!record||record.signature!==signature){
-        const node=chatRow(entry,commissions,desks,reviewed);
-        if(record)record.node.replaceWith(node);
-        record={node,signature};chatNodes.set(key,record);
+        const node=chatRow(entry,relevant,desks,reviewed);
+        node.dataset.key=key;
+        if(entry.role==="manager"&&entry.status==="done")updatedReply=node;
+        const job=entry.role==="manager"&&relevant.find(c=>investigating(c)&&c.request_id===entry.request_id);
+        if(record?.inProgress&&job&&settled(job)){
+          newResult=key;message("announcement","An investigation has a new result.");
+        }
+        if(record){
+          if(record.node.querySelector("details[open]")&&node.querySelector("details"))node.querySelector("details").open=true;
+          record.node.replaceWith(node);
+        }
+        record={node,signature,inProgress:job&&active(job)};chatNodes.set(key,record);
       }
       if(host.children[position]!==record.node)host.insertBefore(record.node,host.children[position]||null);
       position++;
     }
-    if(atEnd||scrollToLatest)host.scrollTop=host.scrollHeight;scrollToLatest=false;
+    // Retry controls and queue notices change the room left for the thread.
+    el("welcome").hidden=Boolean(entries.size||connectionIssue);
+    drawActivity(state,commissions);
     updateComposer();
+    // Hold the first visible turn steady when a result grows above it. Long new
+    // answers open at the beginning, so the first line is never skipped.
+    const retained=anchor&&chatNodes.get(anchor.key)?.node;
+    if(retained)host.scrollTop+=retained.getBoundingClientRect().top-host.getBoundingClientRect().top-anchor.offset;
+    else if(following||scrollToLatest){
+      if(updatedReply&&updatedReply===host.lastElementChild&&updatedReply.offsetHeight>host.clientHeight-32){
+        host.scrollTop+=updatedReply.getBoundingClientRect().top-host.getBoundingClientRect().top-16;
+      }else host.scrollTop=host.scrollHeight;
+    }
+    scrollToLatest=false;updateLatest();
   }
   function updateComposer(){
     const pending=activeTurn(), failed=pending?.phase==="failed", waiting=Math.max(0,queue.length-1);
     const hasCapacity=signed&&queue.length<queueLimit;
-    el("send").disabled=!hasCapacity||!el("prompt").value.trim();el("standup-shortcut").disabled=!hasCapacity;
+    el("send").disabled=!hasCapacity||!el("prompt").value.trim();
+    el("investigate").disabled=el("send").disabled||Boolean(reviewDraft);
+    el("standup-shortcut").disabled=!hasCapacity;
     el("recovery").hidden=!failed;el("retry-message").hidden=!pending?.text;
     const queued=waiting>0?`${waiting} follow-up${waiting===1?"":"s"} queued.`:"";
     let detail=connectionIssue;
-    if(failed)detail="Retry or dismiss the unsent message to continue.";
+    if(failed)detail=pending.text?"Retry or dismiss the unsent message to continue.":"Dismiss the missing receipt to continue.";
     else if(queue.length>=queueLimit)detail="The send queue is full. Keep typing while the manager catches up.";
     else if(pending?.phase==="confirming")detail="Checking whether Studio received your message.";
     message("chat-status",[detail,queued].filter(Boolean).join(" "),Boolean(connectionIssue||failed));
+    const replying=pending||rows(state?.conversation).some(r=>r.role==="manager"&&r.status==="responding");
+    const status=connectionIssue?connectionIssue.startsWith("Loading")?"Connecting":"Reconnecting":
+      failed?"Delivery failed":replying?"Replying":activeCount?activeCount+" in progress":"Ready";
+    message("manager-status",status);
+    el("manager-status").dataset.tone=failed||connectionIssue?"warn":replying||activeCount?"busy":"ready";
   }
   function drawDesks(data) {
     const desks=rows(data.desks), enabled=desks.filter(d=>d.enabled&&d.mode==="openai");
@@ -331,13 +533,18 @@
     const select=el("desk"),chosen=select.value;select.replaceChildren();
     for(const desk of enabled){const opt=make("option",desk.name||desk.id);opt.value=desk.id;select.append(opt);}
     if(enabled.some(d=>d.id===chosen))select.value=chosen;
-    else if(!enabled.length){const opt=make("option","No enabled live desk");opt.value="";select.append(opt);}
+    else if(!enabled.length||el("topic").value.trim()){
+      // Keep a draft unassigned if its original desk was paused from chat.
+      const opt=make("option",enabled.length?"Choose another live desk":"No enabled live desk");
+      opt.value="";select.prepend(opt);select.value="";
+    }
     if(Number.isSafeInteger(data.max_assignments)&&data.max_assignments>0)el("count").max=String(data.max_assignments);
     actionControls("commission");
   }
   function drawReceipts(data) {
     const commissions=rows(data.commissions);
-    const key=JSON.stringify(commissions);if(key===lastReceipts)return;lastReceipts=key;
+    const key=JSON.stringify([commissions,rows(data.desks).map(d=>[d.id,d.name])]);
+    if(key===lastReceipts)return;lastReceipts=key;
     const box=el("receipts");box.replaceChildren();
     if(commissions.length)box.append(make("h3","Recent commissions"));
     for(const c of [...commissions].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)).slice(0,12)) {
@@ -508,8 +715,9 @@
   function drawStandup(data) {
     const report=data.standup, desks=rows(data.desks);
     if(!report || typeof report!=="object")return;
-    const key=JSON.stringify([report,desks.map(d=>[d.id,d.name])]);if(key===lastStandup)return;lastStandup=key;
     el("standup-window").textContent=[when(report.since),when(report.until)].filter(Boolean).join(" – ");
+    const key=JSON.stringify([{...report,since:null,until:null},desks.map(d=>[d.id,d.name])]);
+    if(key===lastStandup)return;lastStandup=key;
     const box=el("standup-report");box.replaceChildren();
     if(report.text)box.append(make("p",report.text,"body"));
     const campaigns=rows(report.campaigns), active=rows(report.active), checks=rows(report.check_ins), formations=rows(report.formations), editorial=rows(report.editorial), media=rows(report.media);
@@ -531,6 +739,7 @@
       if(/^[a-f0-9]{32}$/.test(id)){
         links.push(link("/runs/"+id+"/episode/","Read episode"));
         if(completed)links.push(link("/runs/"+id+"/video.mp4","Watch video"));
+        if(releasedEpisode(campaignById.get(id),editorial))links.push(outreachLink(id));
       }
       attachLinks(li,links);
     });
@@ -566,6 +775,7 @@
   }
   function render(data) {
     state=data;el("gate").hidden=true;el("workspace").hidden=false;el("owner-nav").hidden=false;
+    updateBilling();
     for(const [kind,attempt] of attempts) {
       if(attempt.busy)continue;
       const confirmed=(kind==="admin"?rows(data.admin?.history):rows(data.commissions))
@@ -580,16 +790,18 @@
       const pending=activeTurn();
       if(r.status==="done"){
         previews.delete(r.request_id);
-        if(pending?.id===r.request_id)finishTurn(pending);
+        if(pending?.id===r.request_id)finishTurn(pending,true);
       }else if(r.status==="responding"&&pending?.id===r.request_id){
         markSaved(pending);
       }
     }
     drawDesks(data);drawChat();drawReviews(data);drawReceipts(data);drawAdmin(data);selectView();
   }
-  function finishTurn(pending){
+  function finishTurn(pending,inOverview=false){
     if(activeTurn()!==pending)return;
-    queue.shift();storeQueue();lastRefresh=0;message("announcement","Manager replied.");schedule(0);
+    queue.shift();storeQueue();
+    if(!inOverview&&!queue.length)lastRefresh=0;
+    message("announcement","Manager replied.");schedule(0);
   }
   function selectView(){
     const chooser=el("tool-view");
@@ -598,7 +810,10 @@
     if(state&&el("tools").open&&chooser.value==="standup")drawStandup(state);
   }
   function schedule(ms){
-    clearTimeout(timer);timer=setTimeout(poll,ms);
+    // A slower refresh must never postpone an already scheduled queue handoff.
+    const due=Date.now()+ms;
+    if(timer&&nextPoll<=due)return;
+    clearTimeout(timer);nextPoll=due;timer=setTimeout(poll,ms);
   }
   function markSaved(pending){
     pending.phase="responding";
@@ -613,7 +828,7 @@
       previews.set(id,result);
       if(previews.size>40)previews.delete(previews.keys().next().value);
     }
-    if(result.reply.status==="done"||alreadySaved)finishTurn(pending);
+    if(result.reply.status==="done"||alreadySaved)finishTurn(pending,alreadySaved);
     else markSaved(pending);
     drawChat();return true;
   }
@@ -623,7 +838,7 @@
     if(pending.phase==="queued"){postMessage(pending);return;}
     if(checking)return;
     const saved=rows(state?.conversation).find(row=>row.role==="manager"&&row.request_id===pending.id);
-    if(saved?.status==="done"){finishTurn(pending);drawChat();return;}
+    if(saved?.status==="done"){finishTurn(pending,true);drawChat();return;}
     checking=true;
     try{
       const exact=await api("/requests/message/"+encodeURIComponent(pending.id),undefined,owner);
@@ -651,7 +866,7 @@
     }catch(e){
       if(owner!==epoch)return;
       connectionIssue="Connection interrupted. Reconnecting…";updateComposer();
-    }finally{if(owner===epoch)syncing=false;}
+    }finally{if(owner===epoch){syncing=false;if(lastRefresh===0)schedule(0);}}
   }
   async function enterWorkspace(){
     signed=true;pairing=null;el("unlock").disabled=true;el("pairing").hidden=true;
@@ -674,11 +889,13 @@
     }
   }
   async function poll(){
+    timer=0;
     const owner=epoch;
     if(signed){
-      if(Date.now()-lastRefresh>=9000)refresh();
+      const busy=activeCount>0||rows(state?.conversation).some(r=>r.status==="responding");
+      if(Date.now()-lastRefresh>=(busy?4000:9000))refresh();
       recover(owner);
-      schedule(activeTurn()&&activeTurn().phase!=="failed"?900:6000);
+      schedule(activeTurn()&&activeTurn().phase!=="failed"?900:busy?4000:6000);
       return;
     }
     try{if(!pairingBusy)await session(owner);}
@@ -689,7 +906,9 @@
     if(!signed||activeTurn()!==pending||pending.busy||!pending.text)return;
     const owner=epoch;pending.busy=true;pending.phase="sending";storeQueue();drawChat();schedule(250);
     try{
-      const result=await api("/message",{text:pending.text,request_id:pending.id},owner);
+      const body={text:pending.text,request_id:pending.id};
+      if(pending.investigate)body.investigate=true;
+      const result=await api("/message",body,owner);
       if(owner!==epoch||activeTurn()!==pending)return;
       if(!receipt(pending,result))throw Error("Unconfirmed delivery.");
     }catch(e){
@@ -700,14 +919,14 @@
       if(owner===epoch){pending.busy=false;schedule(200);}
     }
   }
-  function sendChat(text,fromComposer){
+  function sendChat(text,fromComposer,investigate=false){
     const content=text.trim();
-    if(!state||!signed||!content||queue.length>=queueLimit)return;
+    if(!state||!signed||!content||queue.length>=queueLimit||investigate&&reviewDraft)return;
     const prefix=fromComposer&&reviewDraft?reviewPrefix(reviewDraft.id):"";
     if(content.length>(prefix?feedbackLimit:messageLimit)){message("chat-status",`Use at most ${prefix?feedbackLimit:messageLimit} characters.`,true);return;}
-    const pending={id:crypto.randomUUID(),text:prefix+content,created_at:new Date().toISOString(),phase:"queued",replays:0};
+    const pending={id:crypto.randomUUID(),text:prefix+content,created_at:new Date().toISOString(),phase:"queued",replays:0,investigate};
     queue.push(pending);storeQueue();
-    if(fromComposer){el("prompt").value="";reviewDraft=null;updateReviewDraft();}
+    if(fromComposer){el("prompt").value="";reviewDraft=null;updateReviewDraft();el("prompt").focus({preventScroll:true});}
     scrollToLatest=true;drawChat();
     message("announcement",queue.length===1?"Sending your message.":"Follow-up queued.");
     if(queue.length===1)postMessage(pending);
@@ -745,7 +964,7 @@
       }else{
         el("topic").value="";message(action.status,"Commission recorded"+(result.desk_name?" for "+result.desk_name:"")+".");
       }
-      schedule(0);
+      lastRefresh=0;schedule(0);
     } catch(error){
       if(owner!==epoch)return;
       attempt.busy=false;
@@ -784,15 +1003,17 @@
     catch{if(owner===epoch)message("chat-status","Lock could not be confirmed. Try Lock manager again.",true);}
   }
   el("chat-form").onsubmit=e=>{e.preventDefault();sendChat(el("prompt").value,true);};
+  el("investigate").onclick=()=>sendChat(el("prompt").value,true,true);
   el("prompt").oninput=updateComposer;
   el("prompt").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&!e.repeat){e.preventDefault();sendChat(el("prompt").value,true);}};
-  el("clear-review-context").onclick=()=>{reviewDraft=null;updateReviewDraft();el("prompt").focus();};
+  el("clear-review-context").onclick=()=>{reviewDraft=null;updateReviewDraft();updateComposer();el("prompt").focus();};
   el("retry-message").onclick=()=>{const pending=activeTurn();if(pending?.text)postMessage(pending);};
   el("cancel-message").onclick=()=>{if(activeTurn()?.phase==="failed"){queue.shift();storeQueue();drawChat();schedule(0);}};
   for(const [kind,action] of Object.entries(actions)){
     el(action.form).addEventListener("submit",event=>{event.preventDefault();submit(kind);});
     el(action.cancel).addEventListener("click",()=>{attempts.delete(kind);actionControls(kind);message(action.status);});
   }
+  el("desk").onchange=()=>actionControls("commission");
   el("admin-action").onchange=()=>{adminFields();actionControls("admin");message("admin-status");};
   document.querySelector(".skip").onclick=e=>{
     e.preventDefault();el("main").tabIndex=-1;el("main").focus();
@@ -800,7 +1021,23 @@
   el("tools").ontoggle=selectView;
   el("tool-view").onchange=selectView;el("standup-refresh").onclick=()=>refresh(true);
   el("standup-shortcut").onclick=()=>sendChat("Daily standup",false);
-  el("open-inbox").onclick=openInbox;el("lock").onclick=signOut;el("unlock").onclick=unlock;
+  el("lock").onclick=signOut;el("unlock").onclick=unlock;
+  el("activity-toggle").onclick=()=>showActivity(el("activity-toggle").getAttribute("aria-expanded")!=="true");
+  compact.addEventListener("change",()=>showActivity(false));
+  el("latest").onclick=()=>{
+    if(newResult){const key=newResult;newResult="";jumpToMessage(key);return;}
+    showLatest();el("thread").focus({preventScroll:true});
+  };
+  el("thread").onscroll=updateLatest;
+  new ResizeObserver(()=>{if(signed&&following)showLatest();}).observe(el("thread"));
+  document.addEventListener("click",e=>{if(!el("more").contains(e.target))el("more").open=false;});
+  document.addEventListener("keydown",e=>{
+    if(e.key!=="Escape")return;
+    if(el("more").open){el("more").open=false;el("more").querySelector("summary").focus();}
+    else if(compact.matches&&el("workspace").classList.contains("show-activity")){
+      showActivity(false);el("activity-toggle").focus();
+    }
+  });
   window.addEventListener("hashchange",activate);
   window.addEventListener("pagehide",()=>lock("",false));
   window.addEventListener("pageshow",e=>{if(e.persisted)activate();});

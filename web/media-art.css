@@ -1,0 +1,48 @@
+.media-art {
+  container: media-art / inline-size;
+  border-top: 1px solid var(--line);
+  padding-top: 24px;
+  margin-top: 24px;
+}
+.ma-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .98fr);
+  align-items: center;
+  gap: clamp(24px, 5cqw, 65px);
+  max-width: 1010px;
+  margin-inline: auto;
+}
+.ma-preview { width: 100%; max-width: 456px; margin-inline: auto; touch-action: pan-y pinch-zoom; }
+.ma-preview canvas, .ma-small { display: block; width: 100%; height: auto; }
+.ma-preview canvas { border-radius: 10px; box-shadow: 0 12px 36px #02090940; }
+.ma-panel { display: flex; flex-direction: column; align-items: stretch; }
+.ma-title { font: 400 clamp(26px, 3.3cqw, 38px)/1.12 var(--serif); letter-spacing: -.035em; }
+.ma-meta, .ma-label, .ma-count { font: 12px/1.5 var(--mono); color: var(--muted); }
+.ma-meta { margin-top: 7px; }
+.ma-thumbs { display: flex; gap: clamp(5px, 1cqw, 12px); margin-top: 24px; }
+.ma-thumb {
+  flex: 0 1 83px; min-width: 0; border-radius: 6px; border: 2px solid transparent;
+  padding: 3px; background: var(--panel);
+}
+.ma-thumb:hover { border-color: var(--muted); }
+.ma-thumb[aria-pressed="true"] { border-color: var(--mint); }
+.ma-small { border-radius: 2px; }
+.ma-nav { display: flex; align-items: center; gap: 16px; margin-block: 12px 21px; }
+.ma-arrow { width: 43px; height: 43px; border-radius: 50%; padding: 0; font: 22px/1 var(--sans); }
+.ma-arrow:hover, .ma-png:hover:enabled { background: var(--raised); color: var(--mint); }
+.ma-sources { padding-block: 16px; min-height: 99px; border-top: 1px solid var(--line); }
+.ma-label { color: var(--mint); text-transform: uppercase; letter-spacing: .09em; font-size: 11px; }
+.ma-source { margin-top: 5px; font-size: 14px; text-wrap: pretty; }
+.ma-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.ma-actions button { min-height: 44px; }
+.ma-zip { border-color: var(--mint); background: var(--mint); color: #10241a; font-weight: 650; }
+.ma-zip:hover:enabled { background: #c8f3d9; }
+.ma-status { color: var(--muted); margin-top: 9px; font-size: 13px; }
+@container media-art (max-width: 610px) {
+  .ma-layout { display: flex; flex-direction: column; gap: 16px; max-width: 410px; }
+  .ma-panel { width: 100%; }
+  .ma-thumbs { margin-top: 15px; }
+  .ma-nav { margin-block: 8px 14px; }
+  .ma-sources { min-height: 0; padding-block: 12px 18px; }
+  .ma-actions button { flex: 1 0 auto; padding-inline: 10px; }
+}

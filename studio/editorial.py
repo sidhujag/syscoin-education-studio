@@ -10,7 +10,8 @@ import uuid
 
 from . import triage
 from .capabilities import connect
-from .swarm import MAX_EVIDENCE_QUOTE, MIN_EVIDENCE_QUOTE, STRING, StepError, object_schema
+from .swarm import (MAX_EVIDENCE_QUOTE, MIN_EVIDENCE_QUOTE, MAX_RUN_CALLS, STRING, StepError, RunCapacityError,
+                    has_run_capacity, object_schema)
 
 DECISIONS = ("release", "revise", "salvage", "discard")
 EDITORS = ("protocol", "teaching", "coordinator")
@@ -67,13 +68,23 @@ def init(path):
         db.executescript(DDL)
 
 
+def _lineage(db):
+    """Editorial rewrites and owner-requested preview edits inherit the source's holds."""
+    links = "SELECT id,editorial_parent FROM runs WHERE editorial_parent IS NOT NULL"
+    if any(col[1]=="original_run_id" for col in db.execute("PRAGMA table_info(manager_preview_revisions)")):
+        links += """ UNION ALL SELECT r.id,v.original_run_id FROM runs r
+                     JOIN manager_preview_revisions v ON v.commission_id=r.owner_commission
+                     WHERE v.original_run_id IS NOT NULL"""
+    return links
+
+
 def _held_ids(path,db):
     # The specialist queue supplies identifiers only. Private notes never enter a panel context.
     direct=set(triage.held_runs(path))
     if not direct:
         return []
-    descendants=db.execute("""WITH RECURSIVE held(id) AS (
-        SELECT value FROM json_each(?) UNION SELECT r.id FROM runs r JOIN held h ON r.editorial_parent=h.id)
+    descendants=db.execute(f"""WITH RECURSIVE links(child,parent) AS ({_lineage(db)}), held(id) AS (
+        SELECT value FROM json_each(?) UNION SELECT l.child FROM links l JOIN held h ON l.parent=h.id)
         SELECT id FROM held""",(pack(sorted(direct)),)).fetchall()
     return [r[0] for r in descendants]
 
@@ -396,14 +407,29 @@ def _reserve(swarm):
             result=_unavailable(row["editor"],"Editorial reservation expired before a response was committed.")
             db.execute("UPDATE editorial_votes SET status='done',output=?,token=NULL WHERE run_id=? AND version=? AND editor=?",
                        (pack(result),row["run_id"],row["version"],row["editor"]))
-        for rnd in db.execute("""SELECT e.*,r.model_provider FROM editorial_rounds e JOIN runs r ON r.id=e.run_id
+        for rnd in db.execute("""SELECT e.*,r.model_provider,r.models,r.api_calls FROM editorial_rounds e JOIN runs r ON r.id=e.run_id
                 WHERE e.status='pending' AND (e.mode='demo' OR r.model_provider=?)
                 AND e.run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY e.created_at""",(swarm.model_provider,hidden)).fetchall():
             votes={row["editor"]:row for row in db.execute("SELECT * FROM editorial_votes WHERE run_id=? AND version=?",(rnd["run_id"],rnd["version"]))}
             finished=all(role in votes and votes[role]["status"]=="done" for role in EDITORS)
             if finished:
                 _finalize(db,rnd,hidden);return True
-            if rnd["mode"]=="openai" and not live_ready:
+            live=rnd["mode"]=="openai"
+            model=json.loads(rnd["models"])["analyst"] if live else "local fixture"
+            if live and rnd["api_calls"]>=MAX_RUN_CALLS:
+                # An in-flight reservation may still be refunded before send.
+                if any(v["status"]=="running" for v in votes.values()):
+                    continue
+                for editor in EDITORS:
+                    output=_unavailable(editor,"The campaign reached its model call limit before this review.")
+                    db.execute("""INSERT INTO editorial_votes(run_id,version,editor,status,model,output)
+                               VALUES(?,?,?,'done',?,?) ON CONFLICT(run_id,version,editor) DO UPDATE
+                               SET status='done',model=excluded.model,output=excluded.output
+                               WHERE editorial_votes.status='waiting'""",
+                               (rnd["run_id"],rnd["version"],editor,model,pack(output)))
+                _finalize(db,rnd,hidden)
+                return True
+            if live and not live_ready:
                 continue
             for editor in EDITORS:
                 previous=votes.get(editor)
@@ -412,12 +438,14 @@ def _reserve(swarm):
                 if editor=="coordinator" and not all(k in votes and votes[k]["status"]=="done" for k in EDITORS[:2]):
                     continue
                 token=uuid.uuid4().hex
-                model=swarm.models["analyst"] if rnd["mode"]=="openai" else "local fixture"
                 db.execute("""INSERT INTO editorial_votes(run_id,version,editor,status,token,deadline,model)
                            VALUES(?,?,?,'running',?,?,?) ON CONFLICT(run_id,version,editor) DO UPDATE
-                           SET status='running',token=excluded.token,deadline=excluded.deadline WHERE editorial_votes.status='waiting'""",
+                           SET status='running',token=excluded.token,deadline=excluded.deadline,model=excluded.model
+                           WHERE editorial_votes.status='waiting'""",
                            (rnd["run_id"],rnd["version"],editor,token,time.time()+LEASE_SECONDS,model))
-                return dict(rnd),editor,token,_context(db,rnd,editor,hidden)
+                if live:
+                    db.execute("UPDATE runs SET api_calls=api_calls+1 WHERE id=?", (rnd["run_id"],))
+                return {**rnd,"model":model},editor,token,_context(db,rnd,editor,hidden)
     return None
 
 
@@ -461,6 +489,15 @@ def _finalize(db,rnd,hidden):
                (decision,reason[:1800],brief,rnd["run_id"],rnd["version"]))
 
 
+def _refund_dispatch(swarm, row, deadline, reason):
+    # Refund this unsent reservation only. Keep its delay to avoid an immediate retry.
+    with closing(connect(swarm.db_path)) as db, db:
+        db.execute("""UPDATE editorial_rounds SET dispatch_attempts=dispatch_attempts-1,dispatch_error=?
+                      WHERE run_id=? AND version=? AND revision_run_id IS NULL
+                        AND dispatch_attempts=? AND dispatch_after=?""",
+                   (reason,row["run_id"],row["version"],row["dispatch_attempts"]+1,deadline))
+
+
 def _dispatch(swarm):
     now=time.time()
     live_ready=swarm.model_available()
@@ -478,22 +515,35 @@ def _dispatch(swarm):
             WHERE e.decision='revise' AND e.revision_run_id IS NULL AND e.dispatch_attempts<3 AND e.dispatch_after<=?
             AND (e.mode='demo' OR (r.model_provider=? AND ?=1))
             AND e.run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY e.created_at LIMIT 1""",(now,swarm.model_provider,live_ready,hidden)).fetchone()
-        if not row:
+        if not row or not has_run_capacity(db, swarm.model_provider):
             return False
         db.execute("UPDATE editorial_rounds SET dispatch_attempts=dispatch_attempts+1,dispatch_after=? WHERE run_id=? AND version=?",
                    (now+90,row["run_id"],row["version"]))
     if _held(swarm.db_path,row["run_id"]):
+        _refund_dispatch(swarm,row,now+90,"Waiting for the candidate to be available.")
         return False
     child=None;error=""
     try:
         child=swarm.create_run(row["topic"],min(row["research_count"],4),row["mode"],
                                editorial_revision={"parent_id":row["run_id"],"version":row["version"],"brief":row["brief"]})
+    except RunCapacityError:
+        _refund_dispatch(swarm,row,now+90,"Waiting for a campaign slot.")
+        return False
     except (ValueError,RuntimeError,sqlite3.Error) as exc:
         error=f"Revision dispatch deferred ({type(exc).__name__})."
     with closing(connect(swarm.db_path)) as db, db:
         db.execute("UPDATE editorial_rounds SET revision_run_id=COALESCE(revision_run_id,?),dispatch_error=? WHERE run_id=? AND version=?",
                    (child,error,row["run_id"],row["version"]))
     return True
+
+
+def _park_unsent(swarm,rnd,token,delay):
+    """Refund only an owned, provably unsent reservation, keeping a bounded backoff."""
+    with closing(connect(swarm.db_path)) as db,db:
+        parked=db.execute("""UPDATE editorial_votes SET status='waiting',token=NULL,deadline=?
+                             WHERE token=? AND status='running'""",(time.time()+delay,token))
+        if parked.rowcount and rnd["mode"]=="openai":
+            db.execute("UPDATE runs SET api_calls=MAX(0,api_calls-1) WHERE id=?", (rnd["run_id"],))
 
 
 def process_one(swarm):
@@ -505,22 +555,25 @@ def process_one(swarm):
         return _dispatch(swarm)
     rnd,editor,token,ctx=job
     if _held(swarm.db_path,rnd["run_id"]):
+        _park_unsent(swarm,rnd,token,20)
         return False
     incoming=outgoing=0
+    unspent=False
     try:
         if rnd["mode"]=="demo":
             output=_demo(editor,ctx)
         else:
-            output,incoming,outgoing=swarm.persona_decision(ctx,VERDICT if editor=="coordinator" else REVIEW,INSTRUCTIONS[editor]+SUFFIX)
+            override={"model":rnd["model"]} if rnd["model"]!=swarm.models["analyst"] else {}
+            output,incoming,outgoing=swarm.persona_decision(ctx,VERDICT if editor=="coordinator" else REVIEW,
+                                                           INSTRUCTIONS[editor]+SUFFIX,**override)
         output=_validated(editor,output,len(ctx["slides"]))
     except (StepError,ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError) as e:
         # Avoid exposing keys/provider payloads. The model is not called twice for an ambiguous response.
-        if isinstance(e,StepError) and getattr(e,"unspent",False):
+        unspent=isinstance(e,StepError) and e.unspent
+        if unspent and e.retryable:
             # Admission raced another worker before the request reached the provider. Park this same slot.
             delay=max(5,min(float(e.wait or 20),300))
-            with closing(connect(swarm.db_path)) as db,db:
-                db.execute("UPDATE editorial_votes SET status='waiting',token=NULL,deadline=? WHERE token=? AND status='running'",
-                           (time.time()+delay,token))
+            _park_unsent(swarm,rnd,token,delay)
             return True
         usage=getattr(e,"usage",None)
         if isinstance(usage,tuple) and len(usage)==2:
@@ -531,9 +584,11 @@ def process_one(swarm):
         if rnd["run_id"] in _held_ids(swarm.db_path,db):
             # Suppress the contents of the in-flight response. Keep the reservation and its one-call accounting.
             output=_unavailable(editor,"The candidate became unavailable during review.")
-        db.execute("""UPDATE editorial_votes SET status='done',output=?,input_tokens=?,output_tokens=?,token=NULL
+        saved=db.execute("""UPDATE editorial_votes SET status='done',output=?,input_tokens=?,output_tokens=?,token=NULL
                       WHERE run_id=? AND version=? AND editor=? AND token=? AND status='running'""",
                    (pack(output),max(0,int(incoming)),max(0,int(outgoing)),rnd["run_id"],rnd["version"],editor,token))
+        if saved.rowcount and unspent and rnd["mode"]=="openai":
+            db.execute("UPDATE runs SET api_calls=MAX(0,api_calls-1) WHERE id=?", (rnd["run_id"],))
     return True
 
 
@@ -543,8 +598,8 @@ def can_release(path,run_id):
         return False
     with closing(connect(path)) as db:
         from . import attention
-        parents=db.execute("""WITH RECURSIVE family(id) AS (VALUES (?) UNION
-            SELECT r.editorial_parent FROM runs r JOIN family f ON r.id=f.id WHERE r.editorial_parent IS NOT NULL)
+        parents=db.execute(f"""WITH RECURSIVE links(child,parent) AS ({_lineage(db)}), family(id) AS (VALUES (?) UNION
+            SELECT l.parent FROM links l JOIN family f ON l.child=f.id)
             SELECT id FROM family""",(run_id,)).fetchall()
         if any(attention.blocks_release(path,r["id"]) for r in parents):
             return False

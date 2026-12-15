@@ -19,12 +19,14 @@ from .expert_approach import public_reasoning_patterns
 
 MAX_RESEARCH = 120
 MAX_ACTIVE_RUNS = 4
+INVESTIGATION = "investigation"
+MAX_QUESTION = 2_000
 MAX_AUXILIARY_CALLS = 12
 MAX_RUN_CALLS = 145
 MAX_FOLLOWUPS = 12
 MAX_ATTEMPTS = 2
 LEASE_SECONDS = 240
-REQUEST_TIMEOUTS = {"replan": 75, "coordinator": 90, "researcher": 45, "synthesis": 150, "critic": 100, "revision": 150}
+REQUEST_TIMEOUTS = {"replan": 75, "coordinator": 100, "researcher": 90, "synthesis": 150, "critic": 100, "revision": 150}
 MAX_RESPONSE_BYTES = 1_000_000
 MAX_REQUEST_BYTES = 320_000
 MAX_SOURCE_BYTES = 16_000
@@ -33,6 +35,7 @@ MAX_EVIDENCE_QUOTE = 220
 MAX_REVIEW_NOTES = 8
 MAX_REVIEW_CHARS = 24_000
 MAX_SOURCES = 12
+MAX_CATALOG = 64
 MAX_EXTRA_SOURCES = 2
 MAX_MODEL_REASON = 180
 MAX_RESEARCH_FINDING = 1_600
@@ -61,6 +64,7 @@ TEXT_FORMAT_FIELDS = {
     "synthesis": EPISODE_TEXT_FIELDS,
     "revision": EPISODE_TEXT_FIELDS,
     "coordinator": PLAN_TEXT_FIELDS,
+    "replan": {"reason": ("replanning justification", 500)},
     "researcher": {"finding": ("finding", MAX_RESEARCH_FINDING), "caveat": ("caveat", MAX_RESEARCH_CAVEAT)},
 }
 OPTIONAL_TEXT_FIELDS = {("researcher", "caveat")}
@@ -78,6 +82,9 @@ VISUAL_FIELD = "slides[].visual"
 MODEL_TIERS = ("worker", "analyst", "lead")
 CODEX_RESEARCH_EFFORT = {"worker":"low", "analyst":"medium", "lead":"high"}
 ROLE_MODELS = {
+    "analyst": "lead",
+    "reviewer": "analyst",
+    "revision_analyst": "lead",
     "replan": "analyst",
     "coordinator": "analyst",
     "researcher": "worker",
@@ -332,7 +339,7 @@ INSTRUCTIONS = {
         "its originating finding and caveat, and the available frozen sources. Drop unrelated proposals even if their source is eligible. Read the interjections. "
         "Use campaign_findings to check what previous waves established and to recognize evidence that supports stopping. "
         "Select only distinct, consequential questions whose proposed source and tool can help. Use fanout "
-        "for multiple selected parent_ids, narrow for one, stop for none. Explain the scope decision. "
+        "for multiple selected parent_ids, narrow for one, stop for none. Explain the scope decision in at most 400 characters. "
         "The selected parent_ids must identify actual proposing assignments. Keep within remaining_slots. "
         "Omit deferred proposals; provide one model_choices entry for each selected parent_id. "
         "A proposal's recommended tier is advisory. Confirm it or set a different tier based on the work."
@@ -401,6 +408,17 @@ INSTRUCTIONS = {
 
 for _review_role in ("researcher","critic"):
     INSTRUCTIONS[_review_role] += OWNER_HANDOFF_PROMPT
+
+
+class RunCapacityError(ValueError):
+    """The assignment can be retried when a slot frees up."""
+
+
+def has_run_capacity(db, provider):
+    return db.execute(
+        "SELECT COUNT(*) FROM runs WHERE status IN ('queued','running') AND (mode='demo' OR model_provider=?)",
+        (provider,),
+    ).fetchone()[0] < MAX_ACTIVE_RUNS
 
 
 class StepError(Exception):
@@ -532,7 +550,7 @@ def _validate_source(source, sources):
     return url
 
 
-def _extra_catalog(entries, base):
+def _extra_catalog(entries, base, *, verified_change=False):
     if entries is None:
         return {}
     if not isinstance(entries, (list, tuple)) or len(entries) > MAX_EXTRA_SOURCES:
@@ -547,6 +565,9 @@ def _extra_catalog(entries, base):
             path = urllib.parse.unquote(url.path)
             official_repo = re.match(r"^/syscoin/[a-z0-9][a-z0-9_.-]*(?:/|$)", path, re.I)
             ambiguous_path = any(part in (".", "..") for part in path.split("/")) or "\\" in path
+            if verified_change:
+                from .change_review import is_change_source
+                official_repo = is_change_source(entry)
             if url.scheme != "https" or url.netloc.lower() != "github.com" or not official_repo or ambiguous_path:
                 raise ValueError("Extra sources must come from the official Syscoin GitHub organization.")
             excerpt = _clean(entry["excerpt"], MAX_SOURCE_BYTES, "source excerpt", min_len=MIN_EVIDENCE_QUOTE)
@@ -564,8 +585,8 @@ def _load_catalog(source_dir):
     catalog_path = directory / "catalog.json"
     with catalog_path.open(encoding="utf-8") as handle:
         catalog = json.loads(handle.read(64_000))
-    if not isinstance(catalog, list) or not 1 <= len(catalog) <= MAX_SOURCES:
-        raise ValueError(f"Catalog requires 1–{MAX_SOURCES} entries.")
+    if not isinstance(catalog, list) or not 1 <= len(catalog) <= MAX_CATALOG:
+        raise ValueError(f"Catalog requires 1–{MAX_CATALOG} entries.")
     sources = {}
     for entry in catalog:
         try:
@@ -581,6 +602,8 @@ def _load_catalog(source_dir):
             sources[source["id"]] = source
         except (TypeError, KeyError, StepError) as error:
             raise ValueError("Invalid entry in source catalog.") from error
+    from .documents import attach_pins
+    attach_pins(sources)
     return sources
 
 
@@ -637,9 +660,14 @@ class Swarm:
             if "model_provider" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN model_provider TEXT NOT NULL DEFAULT 'api'")
                 db.execute("UPDATE runs SET model_provider='local' WHERE mode='demo'")
+            if "client_request" not in columns:
+                db.execute("ALTER TABLE runs ADD COLUMN client_request TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS runs_client_request ON runs(client_request) WHERE client_request IS NOT NULL")
             if "presentation_format" not in columns:
                 db.execute("ALTER TABLE runs ADD COLUMN presentation_format TEXT")
             task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+            if "cancelled_lease" not in task_columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN cancelled_lease TEXT")
             if "model_tier" not in task_columns:
                 db.execute("ALTER TABLE tasks ADD COLUMN model_tier TEXT")
             if "model_reason" not in task_columns:
@@ -692,16 +720,26 @@ class Swarm:
             db.close()
 
     def create_run(self, topic, count, mode, *, persona=None, extra_sources=None, editorial_revision=None,
-                   owner_commission=None, presentation_format=None):
-        try:
-            topic = _clean(topic, 240, "topic")
-        except StepError as error:
-            raise ValueError("Topic must be between 1 and 240 characters.") from error
+                   owner_commission=None, presentation_format=None, client_request=None,
+                   desk_lease=None, desk_commit=None, desk_sources=None):
+        if presentation_format == INVESTIGATION:
+            from . import investigation
+            if mode != "openai" or type(count) is not int or not 2 <= count <= investigation.MAX_RESEARCHERS:
+                raise ValueError("Use a live provider and a budget of 2–12 research assignments.")
+            topic = investigation.question(topic)
+        else:
+            try:
+                topic = _clean(topic, 240, "topic")
+            except StepError as error:
+                raise ValueError("Topic must be between 1 and 240 characters.") from error
+        if client_request is not None and (owner_commission or editorial_revision or not isinstance(client_request, str)
+                                            or not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", client_request)):
+            raise ValueError("Choose a stable request ID for this run.")
         if type(count) is not int or not 1 <= count <= MAX_RESEARCH:
             raise ValueError(f"Research tasks must be between 1 and {MAX_RESEARCH}.")
         if mode not in ("demo", "openai"):
             raise ValueError("Mode must be demo or openai.")
-        if presentation_format not in (None,SCROLL_STORY):
+        if presentation_format not in (None,SCROLL_STORY,INVESTIGATION):
             raise ValueError("Unsupported presentation format.")
         selected_format = presentation_format or requested_presentation_format(topic)
         if owner_commission is not None and (
@@ -710,7 +748,7 @@ class Swarm:
         ):
             raise ValueError("An owner commission requires a stable reference and an assigned desk.")
         configured = mode == "demo" or self.model_configured()
-        if not configured and owner_commission is None:
+        if not configured and owner_commission is None and not client_request:
             raise ValueError(self.model_requirement())
         provider = self.model_provider if mode == "openai" else "local"
         if persona is not None:
@@ -724,6 +762,23 @@ class Swarm:
         run_id = uuid.uuid4().hex
         now = time.time()
         with self._connection(write=True) as db:
+            if desk_lease is not None:
+                desk_id, lease, scheduled = desk_lease
+                current = db.execute("""SELECT enabled,standby_since,mode FROM personas
+                    WHERE id=? AND lease=? AND lease_until>?""", (desk_id, lease, time.time())).fetchone()
+                if (not current or not persona or persona["id"] != desk_id or
+                        scheduled and (not current["enabled"] or current["standby_since"] is not None
+                                       or current["mode"] != mode)):
+                    raise ValueError("Desk check is no longer current.")
+            if client_request:
+                previous = db.execute("SELECT * FROM runs WHERE client_request=?", (client_request,)).fetchone()
+                if previous:
+                    if (previous["topic"], previous["research_count"], previous["mode"], previous["presentation_format"]) != (
+                            topic, count, mode, selected_format):
+                        raise ValueError("This request ID is already in use by a different run.")
+                    return previous["id"]
+                if not configured:
+                    raise ValueError(self.model_requirement())
             if owner_commission is not None:
                 existing = db.execute(
                     "SELECT id,topic,research_count,mode,persona,presentation_format FROM runs WHERE owner_commission=?",
@@ -749,7 +804,15 @@ class Swarm:
             extra_count = len(extra_sources) if isinstance(extra_sources, (list, tuple)) else 0
             if isinstance(extra_sources, (list, tuple)) and any(isinstance(item, dict) and isinstance(item.get("id"),str) and item["id"] in entries for item in extra_sources):
                 raise ValueError("Duplicate source ID.")
-            base = source_registry.select(entries, topic, MAX_SOURCES - min(extra_count, MAX_EXTRA_SOURCES))
+            slots = MAX_SOURCES - min(extra_count, MAX_EXTRA_SOURCES)
+            frozen = dict(desk_sources or {})
+            if presentation_format == INVESTIGATION:
+                frozen.update(investigation.scope_sources(self.db_path, topic, entries))
+            if len(frozen) > slots or any(key != src["id"] or key == "latest-release"
+                                          for key, src in frozen.items()):
+                raise ValueError("The desk must cite a smaller set of library sources.")
+            base = {**frozen, **source_registry.select(
+                {key: src for key, src in entries.items() if key not in frozen}, topic, slots - len(frozen))}
             extra = _extra_catalog(extra_sources, base)
             catalog_json = _packed({**base, **extra})
             extra_json = _packed(list(extra)) if extra else None
@@ -764,7 +827,7 @@ class Swarm:
                 if not isinstance(parent_id, str) or not re.fullmatch(r"[0-9a-f]{32}", parent_id) or not isinstance(version, str) or not 1 <= len(version) <= 128 or not isinstance(brief, str) or not 1 <= len(brief) <= 2600:
                     raise ValueError("Invalid parent, version or editorial brief.")
                 parent = db.execute("SELECT * FROM runs WHERE id=? AND mode=?", (parent_id, mode)).fetchone()
-                if not parent or parent["editorial_parent"] or parent["status"] not in ("done", "failed"):
+                if not parent or parent["presentation_format"] == INVESTIGATION or parent["editorial_parent"] or parent["status"] not in ("done", "failed"):
                     raise ValueError("A revision must have an original, settled campaign in the same mode.")
                 if mode == "openai" and parent["model_provider"] != provider:
                     raise ValueError("A revision must use the original campaign's model provider.")
@@ -780,19 +843,22 @@ class Swarm:
                         if "visual" in previous:
                             slide["visual"] = previous["visual"]
                 revision_json = _packed({"parent_id":parent_id, "version":version, "brief":brief, "prior_slides":prior_slides})
-            active = db.execute(
-                "SELECT COUNT(*) FROM runs WHERE status IN ('queued','running') AND (mode='demo' OR model_provider=?)",
-                (self.model_provider,),
-            ).fetchone()[0]
-            if active >= MAX_ACTIVE_RUNS:
-                raise ValueError(f"At most {MAX_ACTIVE_RUNS} active runs are allowed.")
+            if not has_run_capacity(db, self.model_provider):
+                # One extra queue position for the owner's first investigation
+                # when a set of long-running lessons occupies every slot.
+                reserved = selected_format == INVESTIGATION and db.execute(
+                    """SELECT COUNT(*)=? AND COUNT(*) FILTER (WHERE presentation_format='investigation')=0
+                       FROM runs WHERE status IN ('running','queued') AND (mode='demo' OR model_provider=?)""",
+                    (MAX_ACTIVE_RUNS, self.model_provider)).fetchone()[0]
+                if not reserved:
+                    raise RunCapacityError(f"At most {MAX_ACTIVE_RUNS} active runs are allowed.")
             db.execute(
                 """INSERT INTO runs
-                   (id,topic,mode,status,research_count,catalog,models,persona,extra_sources,editorial_parent,editorial_revision,created_at,updated_at,model_provider,owner_commission,presentation_format)
-                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (id,topic,mode,status,research_count,catalog,models,persona,extra_sources,editorial_parent,editorial_revision,created_at,updated_at,model_provider,owner_commission,presentation_format,client_request)
+                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     run_id, topic, mode, count, catalog_json, _packed(self.models),
-                    persona_json, extra_json, parent_id, revision_json, now, now, provider, owner_commission, selected_format,
+                    persona_json, extra_json, parent_id, revision_json, now, now, provider, owner_commission, selected_format, client_request,
                 ),
             )
             run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
@@ -800,8 +866,30 @@ class Swarm:
                 from .personas import _wake_standby
                 _wake_standby(db, persona["id"], mode, now, reason="Woke for an owner commission.")
             self._enqueue(db, run, 0, "coordinator", "Define the research plan")
-            self._event(db, run_id, None, f"Queued {count} source-backed research assignments.")
+            self._event(db, run_id, None, f"Planning research with room for up to {count} assignments.")
+            if desk_commit is not None:
+                desk_commit(db, run_id)
         return run_id
+
+    def stop_investigation(self, run_id):
+        from . import editorial
+        with self._connection(write=True) as db:
+            row = db.execute("SELECT * FROM runs WHERE id=? AND presentation_format=?", (run_id, INVESTIGATION)).fetchone()
+            if not row or run_id in editorial._held_ids(self.db_path, db):
+                raise ValueError("Choose a visible investigation.")
+            if row["status"] == "cancelled":
+                return
+            if row["status"] not in ("queued", "running"):
+                raise ValueError("The investigation has already finished.")
+            now = time.time()
+            # Revoke task leases. An in-flight model request may finish but
+            # cannot write a result or create another wave after this point.
+            db.execute("UPDATE runs SET status='cancelled',updated_at=? WHERE id=?", (now, run_id))
+            # Retain only the receipt deadline for service handoff. The result lease is revoked.
+            db.execute("""UPDATE tasks SET status='cancelled',updated_at=?,cancelled_lease=lease,
+                       lease=NULL,lease_until=CASE WHEN status='running' AND lease IS NOT NULL THEN lease_until END
+                       WHERE run_id=? AND status IN ('queued','running')""", (now, run_id))
+            self._event(db, run_id, None, "Stopped locally. No further assignments will launch.")
 
     def quarantine(self, run_id):
         with self._connection(write=True) as db:
@@ -824,6 +912,8 @@ class Swarm:
             else "local"
         )
         effort = CODEX_RESEARCH_EFFORT[tier] if role == "researcher" and run["model_provider"] == "codex" else None
+        if run["presentation_format"] == INVESTIGATION and role != "researcher":
+            effort = CODEX_RESEARCH_EFFORT.get(tier)
         now = time.time()
         db.execute(
             """INSERT INTO tasks
@@ -866,7 +956,7 @@ class Swarm:
     def _claim(self):
         # The subscription may be signed out or out of capacity after a restart.
         # Keep its existing live work queued and continue to service local fixtures.
-        can_infer = self.model_provider == "api" or self.model_available()
+        can_infer = self.model_available()
         now = time.time()
         with self._connection(write=True) as db:
             self._reap(db, now)
@@ -878,8 +968,10 @@ class Swarm:
                        WHERE t.status='queued' AND t.available_at <= ?
                        AND r.status IN ('queued','running')
                        AND (r.mode='demo' OR (r.model_provider=? AND (t.role='delivery' OR ?)))
-                       ORDER BY t.created_at,t.ordinal LIMIT 1""",
-                    (now,self.model_provider,can_infer),
+                       ORDER BY CASE WHEN r.presentation_format='investigation' OR r.owner_commission IS NOT NULL
+                                          OR r.updated_at<? THEN 0 ELSE 1 END,
+                                r.updated_at,t.created_at,t.ordinal LIMIT 1""",
+                    (now,self.model_provider,can_infer,now - 120),
                 ).fetchone()
                 if task is None:
                     return None
@@ -911,7 +1003,21 @@ class Swarm:
             if task["mode"] == "demo" or task["role"] == "delivery":
                 raw = self._local(task, context)
             else:
+                # Local lookups may take seconds. A user can stop the run
+                # while they are being prepared, before any model work starts.
+                with self._connection() as db:
+                    if not db.execute("""SELECT 1 FROM tasks WHERE id=? AND lease=?
+                                       AND status='running' AND lease_until>?""",
+                                      (task["id"], task["lease"], time.time())).fetchone():
+                        self._finish(task, None, usage, StepError("Stopped before model request.", unspent=True))
+                        return True
                 raw, usage = self._openai(task, context)
+            if task["mode"] == "openai" and task["role"] in ("researcher", "critic"):
+                with self._connection() as db:
+                    if not db.execute("SELECT 1 FROM tasks WHERE id=? AND lease=? AND status='running'",
+                                      (task["id"], task["lease"])).fetchone():
+                        self._finish(task, None, usage, None)
+                        return True
             if task["mode"]=="openai" and task["role"]=="researcher" and raw.get("needs_private_review") is True:
                 from . import triage
                 source=context["source"]
@@ -949,13 +1055,22 @@ class Swarm:
                 (task["id"], task["lease"]),
             ).fetchone()
             if active is None:
+                # The result was revoked, but an in-flight request can still
+                # return a meter receipt. Settle it exactly once, never its text.
+                receipt = db.execute("""UPDATE tasks SET cancelled_lease=NULL,lease_until=NULL,
+                    input_tokens=input_tokens+?,output_tokens=output_tokens+?
+                    WHERE id=? AND status='cancelled' AND cancelled_lease=?""",
+                    (*usage, task["id"], task["lease"]))
+                if receipt.rowcount and error and error.unspent:
+                    db.execute("UPDATE runs SET api_calls=MAX(0,api_calls-1) WHERE id=?", (task["run_id"],))
+                    db.execute("UPDATE tasks SET attempts=MAX(0,attempts-1) WHERE id=?", (task["id"],))
                 return
             if error and error.unspent:
                 db.execute("UPDATE runs SET api_calls=MAX(0,api_calls-1) WHERE id=?",(task["run_id"],))
                 db.execute("UPDATE tasks SET attempts=MAX(0,attempts-1) WHERE id=?",(task["id"],))
             text_retry = isinstance(error, TextFormatError) and task["mode"] == "openai"
             retry = error is not None and (error.retryable or text_retry) and (
-                error.unspent or (task["role"] != "replan" and task["attempts"] < MAX_ATTEMPTS)
+                error.unspent or ((task["role"] != "replan" or text_retry) and task["attempts"] < MAX_ATTEMPTS)
             )
             status = "queued" if retry else "failed" if error else "done"
             db.execute(
@@ -987,6 +1102,12 @@ class Swarm:
         db.execute("UPDATE runs SET status='closed',error=?,updated_at=? WHERE id=?", (reason,time.time(),run["id"]))
         self._event(db,run["id"],None,"Closed outside the Syscoin education mission. "+reason)
 
+    def _synthesize(self, db, run, ordinal):
+        if run["presentation_format"] == INVESTIGATION:
+            self._enqueue(db, run, ordinal, "analyst", "Draft an answer from the evidence")
+        else:
+            self._enqueue(db, run, ordinal, "synthesis", "Synthesize the episode")
+
     def _advance(self, db, run_id):
         run = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         if run["status"] != "running":
@@ -999,6 +1120,11 @@ class Swarm:
         workers = [row for row in rows if row["role"] == "researcher"]
         last = rows[-1]
         role = last["role"]
+        if run["presentation_format"] == INVESTIGATION:
+            from . import investigation
+            if role in investigation.ANSWER_ROLES:
+                investigation.advance(self, db, run, rows)
+                return
         if role == "researcher":
             if all(row["status"] != "done" for row in workers):
                 self._abort(db, run_id, "Every research assignment failed. No draft was delivered.")
@@ -1007,16 +1133,17 @@ class Swarm:
             self._event(db, run_id, None, f"Research finished with {len(workers) - failed} successful assignments.")
             spare = run["research_count"] - len(workers)
             previous_reviews = sum(row["role"] == "replan" for row in rows)
-            if spare and (not previous_reviews or (previous_reviews < 3 and _proposals(workers))):
+            if spare and (not previous_reviews or (previous_reviews < 3 and _proposals(workers))) and (
+                    run["presentation_format"] != INVESTIGATION or _proposals(workers)):
                 self._enqueue(db,run,last["ordinal"]+1,"replan","Decide which research gaps merit follow-up")
                 self._event(db,run_id,None,f"Coordinator is reviewing research gaps for up to {spare} follow-up assignments.")
             else:
-                self._enqueue(db,run,last["ordinal"]+1,"synthesis","Synthesize the episode")
+                self._synthesize(db, run, last["ordinal"] + 1)
             return
         if role == "replan":
             if last["status"]=="failed":
                 self._event(db,run_id,last["id"],"Optional replanning failed. Continuing with completed source evidence.")
-                self._enqueue(db,run,last["ordinal"]+1,"synthesis","Synthesize the episode")
+                self._synthesize(db, run, last["ordinal"] + 1)
                 return
             replan=json.loads(last["result"])
             proposals={p["parent_id"]:p for p in _proposals(workers)}
@@ -1038,7 +1165,7 @@ class Swarm:
                 self._enqueue(db,run,last["ordinal"]+number,"researcher",proposal["question"][:180],payload,
                               model_choice=choices.get(proposal["parent_id"]))
             if not selected:
-                self._enqueue(db,run,last["ordinal"]+1,"synthesis","Synthesize the episode")
+                self._synthesize(db, run, last["ordinal"] + 1)
             return
         if last["status"] == "failed":
             self._abort(db, run_id, f"{last['title']} failed: {last['error']}")
@@ -1051,12 +1178,16 @@ class Swarm:
             lenses = plan["lenses"]
             initial = run["research_count"]-_reserve_followups(run)
             catalog = json.loads(run["catalog"])
+            if run["presentation_format"] == INVESTIGATION:
+                initial = min(len(lenses), initial)
             auxiliary_calls = 0
             for index in range(initial):
                 lens = lenses[index % len(lenses)]
-                angle = FOCUSES[(index // len(lenses)) % len(FOCUSES)]
+                # Visit each assigned source before repeating it from another angle.
                 source_ids = lens["source_ids"]
-                source_id = source_ids[(index // (len(lenses) * len(FOCUSES))) % len(source_ids)]
+                visit = index // len(lenses)
+                source_id = source_ids[visit % len(source_ids)]
+                angle = FOCUSES[(visit // len(source_ids)) % len(FOCUSES)]
                 source = catalog[source_id]
                 tool = lens.get("tool", "source_lookup")
                 if tool != "source_lookup":
@@ -1065,7 +1196,8 @@ class Swarm:
                     else:
                         tool = "source_lookup"
                 self._enqueue(
-                    db, run, index + 1, "researcher", f"{lens['title']} · {angle}",
+                    db, run, index + 1, "researcher",
+                    lens["title"] if run["presentation_format"] == INVESTIGATION else f"{lens['title']} · {angle}",
                     {
                         "source_id": source_id,
                         "question": lens["question"],
@@ -1102,6 +1234,9 @@ class Swarm:
             self._event(db, run_id, None, "Episode brief and drafts are ready.")
 
     def _context(self, task):
+        if task["role"] == "coordinator":
+            from . import investigation
+            investigation.prepare_change(self, task)
         with self._connection() as db:
             run = db.execute("SELECT * FROM runs WHERE id=?", (task["run_id"],)).fetchone()
             catalog = json.loads(run["catalog"])
@@ -1113,8 +1248,8 @@ class Swarm:
                             if key not in ("tool_receipt", "text_format_field", "plan_format_field")},
                 "persona": json.loads(run["persona"]) if run["persona"] else None,
             }
-            if run["presentation_format"]==SCROLL_STORY:
-                common["presentation_format"] = SCROLL_STORY
+            if run["presentation_format"]:
+                common["presentation_format"] = run["presentation_format"]
             if run["mode"] == "openai" and role in REASONING_ROLES:
                 common["public_reasoning_patterns"] = public_reasoning_patterns()
             common["operator_interjections"]=[]
@@ -1123,12 +1258,21 @@ class Swarm:
                 common["operator_interjections"]=for_run(self.db_path,run["id"])[-5:]
             if run["owner_commission"] or run["editorial_parent"]:
                 from .preview_review import revision_context
-                common.update(revision_context(db, run["owner_commission"], run["editorial_parent"]))
+                common.update(revision_context(db, run["owner_commission"], run["editorial_parent"],
+                                               path=self.db_path, role=role))
             if run["editorial_revision"]:
                 common["editorial_revision"] = json.loads(run["editorial_revision"])
+            if run["presentation_format"] == INVESTIGATION:
+                from . import investigation
+                if role in investigation.ANSWER_ROLES:
+                    return investigation.context(db, run, common, role, catalog)
+                if role == "coordinator":
+                    common["prior_work"] = investigation.prior_work(db, self.db_path, run)
             if role == "coordinator":
                 return {
                     **common,
+                    "research_budget": {"total": run["research_count"],
+                                        "first_wave": min(8, run["research_count"] - _reserve_followups(run))},
                     "catalog": {key: _source_link(value, include_summary=True) for key, value in catalog.items()},
                     "planning": self._planning(run),
                 }
@@ -1239,6 +1383,9 @@ class Swarm:
 
     def _openai(self, task, context):
         role = task["role"]
+        from . import investigation
+        if role in investigation.ANSWER_ROLES:
+            return investigation.request(self, task, context)
         schema = SCHEMAS[role]
         if role == "researcher":
             schema = {**schema, "properties": {**schema["properties"],
@@ -1249,6 +1396,17 @@ class Swarm:
             + " If an attributed persona is present, honor its editorial voice and beat. "
               "Never invent personal or lived experiences for the persona."
         )
+        if role == "coordinator" and context.get("research_budget"):
+            if context.get("presentation_format") == INVESTIGATION:
+                instructions = investigation.plan_guide(context) + MODEL_TIER_GUIDE + PLAN_TEXT_GUIDE + " " + MISSION_BRIEF
+            else:
+                instructions += " Plan at most research_budget.first_wave lenses and put the decisive source first in each."
+            schema = _planning_schema(schema, context["catalog"])
+        elif role == "researcher":
+            only = context["source"]["id"]
+            schema = {**schema, "properties": {**schema["properties"],
+                      "source_ids": {"type":"array", "items":{"type":"string", "enum":[only]}}}}
+            instructions += " The sole source_ids entry must be " + only + ". Keep any follow-up question under 260 characters and its reason under 260."
         overview = context.get("presentation_overview") is True
         scroll_story = context.get("presentation_format")==SCROLL_STORY
         if scroll_story and role in STORY_DIRECTIONS:
@@ -1287,9 +1445,9 @@ class Swarm:
             effort=task.get("model_effort"),
         )
 
-    def persona_decision(self, context, schema, instructions):
+    def persona_decision(self, context, schema, instructions, *, model=None):
         result, usage = self._request(
-            "persona_decision", self.models["analyst"], context, schema, instructions,
+            "persona_decision", model or self.models["analyst"], context, schema, instructions,
             output_tokens=1600, timeout=60, effort="low",
         )
         return result, *usage
@@ -1331,22 +1489,23 @@ class Swarm:
                     with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as reply:
                         body = reply.read(MAX_RESPONSE_BYTES + 1)
                 except urllib.error.HTTPError as error:
-                    status = error.code
-                    if status in (401,403):
-                        slot.block(group=False)
-                        raise StepError(f"OpenAI rejected authorization (HTTP {status}).",fatal=True) from None
-                    if status == 429:
-                        try:
-                            code=json.loads(error.read(8192)).get("error",{}).get("code")
-                        except (ValueError,AttributeError,OSError):
-                            code=None
-                        if code in ("insufficient_quota","billing_hard_limit_reached"):
-                            slot.block(group=True)
-                            raise StepError("OpenAI reported a hard quota stop.",fatal=True) from None
-                        wait=keypool.retry_after(error.headers)
-                        slot.cooldown(wait)
-                        raise StepError("Provider capacity temporarily limited.",retryable=True,wait=wait or 5) from None
-                    raise StepError(f"OpenAI returned HTTP {status}.",retryable=status in (408,409) or status>=500) from None
+                    with contextlib.closing(error):
+                        status = error.code
+                        if status in (401,403):
+                            slot.block(group=False)
+                            raise StepError(f"OpenAI rejected authorization (HTTP {status}).",fatal=True) from None
+                        if status == 429:
+                            try:
+                                code=json.loads(error.read(8192)).get("error",{}).get("code")
+                            except (ValueError,AttributeError,OSError):
+                                code=None
+                            if code in ("insufficient_quota","billing_hard_limit_reached"):
+                                slot.block(group=True)
+                                raise StepError("OpenAI reported a hard quota stop.",fatal=True) from None
+                            wait=keypool.retry_after(error.headers)
+                            slot.cooldown(wait)
+                            raise StepError("Provider capacity temporarily limited.",retryable=True,wait=wait or 5) from None
+                        raise StepError(f"OpenAI returned HTTP {status}.",retryable=status in (408,409) or status>=500) from None
         except keypool.KeyPoolUnavailable as error:
             raise StepError("Waiting for authorized OpenAI capacity.",retryable=error.retry_after is not None,
                             fatal=error.retry_after is None,wait=error.retry_after,unspent=True) from None
@@ -1469,6 +1628,9 @@ class Swarm:
         if not isinstance(raw, dict):
             raise StepError("The model result was not a JSON object.")
         role = task["role"]
+        from . import investigation
+        if role in investigation.ANSWER_ROLES:
+            return investigation.validate(role, context, raw)
         try:
             if role == "coordinator":
                 decision=raw["mission"]["decision"]
@@ -1510,7 +1672,7 @@ class Swarm:
                         if parent not in selected or parent in choices:
                             raise StepError("A model choice did not match a selected follow-up.")
                         choices[parent] = _research_model_choice(item)
-                return {"decision":choice,"reason":_clean(raw["reason"],500,"replanning justification"),"parent_ids":selected,
+                return {"decision":choice,"reason":_task_text(raw["reason"],role,"reason"),"parent_ids":selected,
                         "model_choices":[{"parent_id":parent, **choices.get(parent, _default_model_choice("researcher"))}
                                          for parent in selected]}
             if role == "researcher":
@@ -1601,7 +1763,19 @@ class Swarm:
             runs = db.execute(
                 "SELECT * FROM runs ORDER BY created_at DESC LIMIT 8"
             ).fetchall()
-            included_old_run = False
+            # Keep ongoing work, recent answers and released lessons accessible
+            # when autonomous desks start several drafts overnight.
+            explore = ["SELECT * FROM runs WHERE status IN ('queued','running')",
+                       "SELECT * FROM runs WHERE presentation_format='investigation' ORDER BY created_at DESC LIMIT 4"]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='editorial_rounds'").fetchone():
+                explore.append("""SELECT * FROM runs WHERE mode='openai' AND status='done' AND id IN (
+                                  SELECT run_id FROM editorial_rounds WHERE decision='release' AND status='complete')
+                                  ORDER BY created_at DESC LIMIT 2""")
+            for query in explore:
+                for extra in db.execute(query):
+                    if all(r["id"] != extra["id"] for r in runs):
+                        runs.append(extra)
+            included_old_run = bool(run_id and any(r["id"] == run_id for r in runs[8:]))
             if isinstance(run_id, str) and all(row["id"] != run_id for row in runs):
                 requested = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
                 if requested:
@@ -1609,6 +1783,11 @@ class Swarm:
                     included_old_run = True
             run_ids = [row["id"] for row in runs]
             placeholders = ",".join("?" for _ in run_ids)
+            board_usage = {}
+            if run_ids and "input_tokens" in {c["name"] for c in db.execute("PRAGMA table_info(editorial_votes)")}:
+                board_usage = {r["run_id"]: r for r in db.execute(
+                    f"""SELECT run_id,SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens
+                        FROM editorial_votes WHERE run_id IN ({placeholders}) GROUP BY run_id""", run_ids)}
             motion_usage = {}
             if run_ids and "input_tokens" in {c["name"] for c in db.execute("PRAGMA table_info(media_jobs)")}:
                 motion_usage = {r["run_id"]: r for r in db.execute(
@@ -1648,6 +1827,8 @@ class Swarm:
                 payload=json.loads(row["payload"])
                 task.update({name:payload.get(name) for name in ("parent_id","why","approved_by","question")})
                 task["wave"]=payload.get("wave",1)
+            task["available_at"] = _timestamp(row["available_at"]) if row["available_at"] else None
+            task["lease_until"] = _timestamp(row["lease_until"]) if row["lease_until"] else None
             task["created_at"] = _timestamp(row["created_at"])
             task["updated_at"] = _timestamp(row["updated_at"])
             task_views.append(task)
@@ -1655,7 +1836,7 @@ class Swarm:
                 row["run_id"], dict.fromkeys(("total", "done", "failed", "queued", "running", "input_tokens", "output_tokens"), 0)
             )
             counts["total"] += 1
-            counts[row["status"]] += 1
+            counts[row["status"]] = counts.get(row["status"], 0) + 1
             counts["input_tokens"] += row["input_tokens"]
             counts["output_tokens"] += row["output_tokens"]
 
@@ -1682,9 +1863,10 @@ class Swarm:
             counts = counters.get(row["id"], {})
             for key in ("total", "done", "failed", "queued", "running", "input_tokens", "output_tokens"):
                 view[key] = counts.get(key, 0)
-            if row["id"] in motion_usage:
-                for key in ("input_tokens", "output_tokens"):
-                    view[key] += motion_usage[row["id"]][key]
+            for usage in (motion_usage, board_usage):
+                if row["id"] in usage:
+                    for key in ("input_tokens", "output_tokens"):
+                        view[key] += usage[row["id"]][key]
             run_views.append(view)
 
         events = [{**dict(row), "created_at": _timestamp(row["created_at"])} for row in event_rows]
@@ -1704,7 +1886,7 @@ class Swarm:
 
 def _source_link(source, *, include_summary=False):
     fields = ("id", "title", "url", "status", "summary") if include_summary else ("id", "title", "url", "status")
-    return {key: source[key] for key in fields}
+    return {key: source[key] for key in (*fields, "source_pin") if key in source}
 
 
 def _slide_limit(context):
@@ -1786,17 +1968,17 @@ DEMO_INTERACTIONS = {
     "pq-plan": (
         "checkpoint", "Inspect what the proposed signer and verifier must each know.",
         (
-            ("Signer state", "A scheduled WOTS+ signer must keep track of which one-time leaves it has used, including after a crash."),
+            ("Signer state", "The SHRINCS design separates a Sentry’s identity key from its scheduled voting keys."),
             ("Verifier evidence", "A node checks the signatures against a registry snapshot and the relevant ancestry."),
-            ("Deployment check", "This is a regtest design in this source pack. Check network and release status before describing activation."),
+            ("Deployment check", "Check which signing rules are active on the network and block you are reading."),
         ),
     ),
     "network-status": (
         "compare", "Switch networks to see where each deployment claim applies.",
         (
-            ("Mainnet", "Core and NEVM operate on mainnet. The source pack lists BLS ChainLocks on Core mainnet."),
+            ("Mainnet", "Core and NEVM share one settlement history on Syscoin."),
             ("Testnet", "Tanenbaum NEVM uses chain ID 5700. The zkSYS Genesis testnet uses chain ID 57057."),
-            ("Regtest", "The source pack lists PQ ChainLocks on regtest with the mainnet activation height unset."),
+            ("Deployment", "Match any activation claim to the network status page and its effective height."),
         ),
     ),
     "data-availability": (
@@ -1874,8 +2056,19 @@ def _bounded_data(value, depth=0):
     return None
 
 
+def _planning_schema(schema, catalog):
+    # Avoid mutating shared schemas across simultaneous campaigns.
+    lenses = schema["properties"]["lenses"]
+    item = lenses["items"]
+    ids = {"type": "array", "items": {"type": "string", "enum": list(catalog)}}
+    item = {**item, "properties": {**item["properties"], "source_ids": ids}}
+    return {**schema, "properties": {**schema["properties"], "lenses": {**lenses, "items": item}}}
+
+
 def _reserve_followups(run):
     count=run["research_count"]
+    if "presentation_format" in run.keys() and run["presentation_format"] == INVESTIGATION:
+        return max(count - 8, count // 3) if count >= 4 else 0
     if count<4:
         return 0
     if run["mode"]=="demo":

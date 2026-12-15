@@ -2,6 +2,8 @@
 (() => {
   const el = id => document.getElementById(id);
   const stage = el("stage"), canvas = el("canvas"), panel = el("panel"), track = el("track");
+  const spread = el("headline").closest?.(".spread");
+  const capture = new URLSearchParams(location.search).has("render");
   const outgoing = document.createElement("canvas");
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const exportShell = document.documentElement.cloneNode(true);
@@ -18,18 +20,20 @@
   const clip = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
   const ease = v => { const p = clip(v); return p * p * (3 - 2 * p); };
   const mix = (a, b, p) => a + (b - a) * p;
-  const string = (v, limit) => typeof v === "string" ? v.trim().slice(0, limit) : "";
+  // Python validates Unicode code points. A partial sentence can reverse a
+  // deployment claim, so never fall back to an abbreviated version.
+  const string = (v, limit) => {
+    if (typeof v !== "string") return "";
+    const text = v.trim();
+    if (Array.from(text).length > limit) throw Error("A story field exceeds the supported length.");
+    return text;
+  };
   const array = value => Array.isArray(value) ? value : [];
   const node = (tag, text, className) => {
     const element = document.createElement(tag);
     if (text) element.textContent = text;
     if (className) element.className = className;
     return element;
-  };
-  const abbreviate = (value, max) => {
-    if (value.length <= max) return value;
-    const cut = value.slice(0, max), last = cut.lastIndexOf(" ");
-    return cut.slice(0, last > max * .7 ? last : max).trimEnd() + "…";
   };
   function safeUrl(raw) {
     try {
@@ -43,7 +47,7 @@
     if (!packet || (packet.presentation_format && packet.presentation_format !== "scroll-story")) {
       throw Error("A scroll story is unavailable for this campaign.");
     }
-    const sources = array(packet.sources).slice(0, 48).flatMap(source => {
+    const sources = array(packet.sources).slice(0, 64).flatMap(source => {
       const id = string(source?.id, 100), title = string(source?.title, 240), url = safeUrl(source?.url);
       return id && title && url ? [{id, title, url, status: string(source.status, 180)}] : [];
     });
@@ -67,8 +71,8 @@
     });
     if (!slides.length) throw Error("This story has no readable scenes.");
     return {mode: raw.mode === "demo" ? "demo" : "openai", result: {
-      presentation_format: "scroll-story", title: string(packet.title, 240) || "Syscoin Studio story", sources, slides,
-      caveats: array(packet.caveats).slice(0, 10).map(c => string(c, 400)).filter(Boolean),
+      presentation_format: "scroll-story", title: string(packet.title, 245) || "Syscoin Studio story", sources, slides,
+      caveats: array(packet.caveats).slice(0, 10).map(c => string(c, 420)).filter(Boolean),
     }};
   }
 
@@ -205,8 +209,11 @@
 
   let packet, slides = [], current = -1, step = -1, position = 0, frame = 0, seeking = false;
   let trigger = null, savedCSS = "", savedJS = "";
-  const sceneTime = 10;
   const interactive = value => value.interaction.states.length > 1;
+  function notesFor(scene, index) {
+    const statuses = scene.source_ids.map(id => packet.result.sources.find(s => s.id === id)?.status);
+    return [...new Set(statuses.filter(Boolean)), ...(index === slides.length-1 ? packet.result.caveats : [])];
+  }
   function sourceList(scene, container) {
     const values = scene.source_ids.map(id => packet.result.sources.find(source => source.id === id)).filter(Boolean);
     if (!values.length) return;
@@ -253,16 +260,18 @@
       }
     }
     panel.showModal();
+    panel.scrollTop = 0;
   }
   function setChapter(index) {
     current = index; step = -1;
     const scene = slides[index], visual = scene.visual;
+    if (spread) spread.scrollTop = 0;
     stage.dataset.scene = String(index);
     stage.dataset.theme = themes[index % themes.length];
     stage.dataset.visual = visual.kind;
-    el("headline").textContent = abbreviate(scene.headline, 150);
+    el("headline").textContent = scene.headline;
     el("headline").classList.toggle("long", scene.headline.length > 78);
-    el("summary").textContent = abbreviate(scene.explanation, 250);
+    el("summary").textContent = scene.explanation;
     el("visual-hero").textContent = visual.hero;
     el("visual-hero").hidden = !visual.hero;
     const facts = el("visual-facts"); facts.replaceChildren();
@@ -285,11 +294,24 @@
     el("interaction-prompt").textContent = scene.interaction.prompt || "Explore the diagram";
     const controls = el("states"); controls.replaceChildren();
     scene.interaction.states.forEach((entry, stateIndex, options) => {
-      const button = node("button", abbreviate(entry.label, 38));
+      const button = node("button", entry.label);
       button.type = "button"; button.setAttribute("aria-label", entry.label);
+      if (capture) button.append(node("span", entry.detail));
       button.onclick = () => go(index + (stateIndex + .76) / options.length);
       controls.append(button);
     });
+    if (capture && spread) {
+      // A film has no evidence dialog. Show every outcome and the reviewed
+      // scope in the scene itself, including text below the first viewport.
+      spread.querySelector(".capture-notes")?.remove();
+      const notes = notesFor(scene,index);
+      if (notes.length) {
+        const list = node("section", "", "capture-notes");
+        list.append(node("h2", "Sources and scope"));
+        notes.forEach(note => list.append(node("p", note)));
+        spread.append(list);
+      }
+    }
     el("position").textContent = `${index === 0 ? "Scroll to explore · " : ""}Chapter ${index + 1} of ${slides.length}`;
     el("announcement").textContent = scene.headline;
     el("previous").disabled = index === 0;
@@ -306,9 +328,10 @@
       step = nextStep;
       stage.dataset.step = String(step);
       [...el("states").children].forEach((button, i) => button.setAttribute("aria-pressed", String(i === step)));
-      el("state-detail").textContent = abbreviate(states[step]?.detail || "", 148);
+      el("state-detail").textContent = states[step]?.detail || "";
     }
     el("progress").value = Math.min(1, (position + .0001) / slides.length);
+    if (capture && spread) spread.scrollTop = (spread.scrollHeight - spread.clientHeight) * clip((progress-.08)/.84);
     draw(scene, progress, index, step);
     if (!motion.matches && index > 0 && progress < .17) {
       const previous = slides[index - 1];
@@ -386,16 +409,29 @@
     }
     packet = clean(incoming); slides = packet.result.slides;
     document.title = packet.result.title + " · Syscoin Studio";
-    el("story-title").textContent = abbreviate(packet.result.title, 100) + (packet.mode === "demo" ? " · Local demo" : "");
+    el("story-title").textContent = packet.result.title + (packet.mode === "demo" ? " · Local demo" : "");
     el("journey").hidden = false; el("loading").hidden = true;
     el("download").hidden = Boolean(embedded);
     track.style.minHeight = (100 + 86 * slides.length) + "svh";
-    const renderer = new URLSearchParams(location.search).has("render");
-    if (renderer) stage.dataset.capture = "true";
+    if (capture) stage.dataset.capture = "true";
     setPosition(0);
     readScroll();
-    window.readerDuration = slides.length * sceneTime;
-    window.readerSeek = seconds => { seeking = true; cancelAnimationFrame(frame); frame = 0; setPosition((Number(seconds) || 0) / sceneTime); };
+    const spans = slides.map((scene,i) => {
+      if (!capture) return 10;
+      const text = [scene.headline,scene.explanation,scene.interaction.prompt,
+        ...scene.interaction.states.flatMap(state => [state.label,state.detail]),...notesFor(scene,i)];
+      return Math.max(10,Math.ceil(Array.from(text.join(" ")).length/18));
+    });
+    window.readerDuration = spans.reduce((sum, seconds) => sum + seconds, 0);
+    window.readerSeek = seconds => {
+      seeking = true; cancelAnimationFrame(frame); frame = 0;
+      let i = 0, offset = Math.max(0, Number(seconds) || 0);
+      while (i < spans.length-1 && offset >= spans[i]) {
+        offset -= spans[i];
+        i++;
+      }
+      setPosition(i + offset/spans[i]);
+    };
     window.addEventListener("scroll", readScroll, {passive: true});
     new ResizeObserver(() => { if (seeking) setPosition(position); else readScroll(); }).observe(canvas);
     motion.addEventListener?.("change", () => setPosition(position));

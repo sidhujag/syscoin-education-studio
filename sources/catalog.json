@@ -1,36 +1,36 @@
 [
   {
     "id": "auxpow-core",
-    "title": "How Bitcoin merge mining works",
+    "title": "Syscoin Core, merge mining, NEVM and finality",
     "url": "https://docs.syscoin.org/docs/architecture/core",
-    "status": "mainnet",
+    "status": "documented architecture",
     "summary": "A miner builds one Bitcoin-compatible parent header. Its coinbase commits to the candidate Syscoin block via an auxiliary Merkle root. The parent header commits to its coinbase through the parent transaction tree. Syscoin tests that parent hash against its own target and verifies the proofs. Bitcoin separately applies Bitcoin\u2019s target and its other validation rules. Check Bitcoin\u2019s active chain before saying a particular parent was mined on Bitcoin.",
     "path": "auxpow-core.md",
     "github_path": "docs/architecture/core.mdx"
   },
   {
     "id": "auxpow-validation",
-    "title": "Syscoin Core v5.1.3 AuxPoW validation",
+    "title": "AuxPoW validation in Syscoin Core",
     "url": "https://github.com/syscoin/syscoin/blob/ff8df9b44d603faf3cf78af28c633a066a8ec9a7/src/auxpow.cpp",
-    "status": "released implementation",
+    "status": "pinned implementation",
     "summary": "CAuxPow::check reconstructs the chain Merkle root from the child block hash and the auxiliary branch. It checks the parent coinbase branch against the parent header Merkle root, and the merged-mining root in the coinbase input. Target verification belongs to the surrounding block validation path. The auxiliary tree binds the child header, while the parent transaction tree binds the coinbase.",
     "path": "auxpow-validation.md"
   },
   {
     "id": "pq-plan",
-    "title": "Post-quantum ChainLocks",
+    "title": "Post-quantum spending and ChainLocks",
     "url": "https://docs.syscoin.org/docs/architecture/post-quantum",
-    "status": "regtest design",
-    "summary": "Syscoin\u2019s proposed ChainLocks authenticate Sentry identities with SLH-DSA and scheduled finality votes with WOTS+. A Core node verifies individual signatures against a registry snapshot and checks ancestry. The signer must preserve one-time leaf state across crashes. The design concerns finality votes. Spending, data publication, and execution proofs each have separate assumptions. Refer to network and release status before describing activation.",
+    "status": "integration design",
+    "summary": "How SHA-256 SHRINCS works across spending, identity and scheduled signing. Separate protections for a hidden key, a revealed key, block inclusion and finality. Check network status for activation.",
     "path": "pq-plan.md",
     "github_path": "docs/architecture/post-quantum.mdx"
   },
   {
     "id": "network-status",
-    "title": "Network and release status",
+    "title": "Network status and activation",
     "url": "https://docs.syscoin.org/docs/intro/status",
     "status": "deployment status",
-    "summary": "The December 2026 documentation lists Core and NEVM on mainnet, Tanenbaum NEVM chain ID 5700 and zkSYS Genesis chain ID 57057 on testnet. Core mainnet uses BLS ChainLocks. PQ ChainLocks are on regtest and their mainnet activation height is unset. The worked Genesis example uses a mock settlement proof. Establish a deployment\u2019s specific verifier before making claims about a batch.",
+    "summary": "Check deployment, network identifiers and upgrade status before describing what is live. Distinguish the mainnet, public testnet, integration work and reference designs.",
     "path": "network-status.md",
     "github_path": "docs/intro/status.mdx"
   },
@@ -45,10 +45,10 @@
   },
   {
     "id": "zksys",
-    "title": "Follow a zkSYS batch through settlement",
+    "title": "zkSYS execution and direct settlement on NEVM",
     "url": "https://docs.syscoin.org/docs/architecture/zksys",
     "status": "deployment dependent",
-    "summary": "zkSYS separates execution, the batch proof, data publication, and settlement. Genesis is on testnet. A reader can inspect a specific batch on the settlement layer to identify the verifier and proof type. Testnet examples must identify mock proofs where used.",
+    "summary": "How an Edgechain executes a batch, publishes data and proves the result in the direct settlement design. Covers SYS collateral, zkSYS fees, sequencing, recovery and wallet authorization. Use network status for deployment claims.",
     "path": "zksys.md",
     "github_path": "docs/architecture/zksys.mdx"
   },
@@ -92,5 +92,48 @@
     "status": "draft cryptography research",
     "summary": "The Syscoin PVUGC draft describes a conditional mathematical extraction result and identifies the stronger security reduction still needed for its proposed post-quantum witness KEM.",
     "path": "witness-kem-research.md"
+  },
+  {
+    "id": "native-proofs",
+    "title": "Native proof verification and historical sync",
+    "url": "https://docs.syscoin.org/docs/architecture/native-proofs",
+    "status": "integration design",
+    "summary": "What live Core nodes check, what NEVM needs for settlement, how proving scales across workers, and when historical sync can omit payloads. Separate measurements from capacity estimates.",
+    "path": "native-proofs.md",
+    "github_path": "docs/architecture/native-proofs.mdx"
+  },
+  {
+    "id": "modular-alignment",
+    "title": "How zkSYS scaling connects to SYS",
+    "url": "https://docs.syscoin.org/docs/architecture/modular-alignment",
+    "status": "reference design",
+    "summary": "How senior Sentries earn a service bonus, what zkSYS issuance pays for and how the Gas Tank, burn and tips work. Separate demand, fee use and issuance from price claims.",
+    "path": "modular-alignment.md",
+    "github_path": "docs/architecture/modular-alignment.mdx"
+  },
+  {
+    "id": "architecture",
+    "title": "How the Syscoin stack fits together",
+    "url": "https://docs.syscoin.org/docs/architecture/overview",
+    "status": "architecture guide",
+    "summary": "Where transactions execute, what Bitcoin merge mining contributes, and how to check Syscoin records across layers.",
+    "path": "architecture.md",
+    "github_path": "docs/architecture/overview.mdx"
+  },
+  {
+    "id": "bitcoin-mining",
+    "title": "Bitcoin mining and pool rewards",
+    "url": "https://developer.bitcoin.org/devguide/mining.html",
+    "status": "Studio reading notes on the Bitcoin developer guide",
+    "summary": "How a miner searches for a Bitcoin block and how a pool records work. Distinguish the target, a pool share, the block reward and a miner\u2019s own payout.",
+    "path": "bitcoin-mining.md"
+  },
+  {
+    "id": "bitcoin-payment",
+    "title": "Verify Bitcoin inclusion and payment outputs",
+    "url": "https://developer.bitcoin.org/reference/rpc/getrawtransaction.html",
+    "status": "Studio reading notes on Bitcoin Core RPC",
+    "summary": "Check the active chain with getrawtransaction, a txid and an explicit block hash. Verify the amount and locking script in the actual output before attributing a payment.",
+    "path": "bitcoin-payment.md"
   }
 ]

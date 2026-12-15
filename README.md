@@ -1,10 +1,32 @@
 # Syscoin Education Studio
 
-A personal, local newsroom for explaining Syscoin. The newsroom starts with two persistent AI editors. They maintain their own notebooks, choose what interests them and can commission additional specialists. When an editor wants to investigate something, it commissions a swarm. You can watch the researchers work, inspect what the critic changed, and open the reviewed presentation in a browser.
+Ask what changed in Syscoin, check the network, or commission an investigation. Studio runs on one computer. The dashboard shows the work, the evidence, and what still needs a decision.
 
-![An illustration of a single mining job checked by Bitcoin and Syscoin](episodes/one-hash/preview.jpg)
+## Start with a question
 
-**Start with [One hash, two networks](episodes/one-hash/README.md).** This hand-authored episode traces the two Merkle branches in AuxPoW, lets you move a hash through two illustrative targets, and ends with a question about evidence of inclusion. A [48-second vertical video](episodes/one-hash/one-hash.mp4) is included.
+Open the [dashboard](http://127.0.0.1:8765/) on the host Mac. The links below use the default port.
+
+| Try this | What happens |
+| --- | --- |
+| “How are the zkSYS sequencer and RPC doing?” | A timestamped local answer separates RPC replies, block production and operator reports. |
+| “Is the testnet bridge paused?” | Compare USDC and tSYS in both directions between Sepolia and Tanenbaum. |
+| “What’s new upstream?” or “What’s on the Syscoin roadmap?” | Read recent public changes and the network status document. |
+| “Can one hash earn both SYS and BTC? What would prove a BTC payment?” | A research team checks the sources and the reasoning. Expand a citation to read the original passage. |
+| “Investigate the tests in syscoin/zksync-os-server#448” | The team uses the public change at a recorded commit. Replace the reference with another supported PR. |
+
+**Ask the swarm** uses saved readings for status questions. **Investigate further** and new research use your configured model allowance. The settings beside **Ask** control the number of research assignments. Planning, follow-ups, writing and review also consume calls. Local demo mode uses no model.
+
+Open [Manager](http://127.0.0.1:8765/manager/) for a standup, to direct the desks, or to follow a prior conversation. Use [Inbox](http://127.0.0.1:8765/attention/) for decisions and persistent problems. [Outreach](http://127.0.0.1:8765/outreach/) prepares local drafts and artwork.
+
+## What makes an answer usable
+
+A research run can use 2–12 assignments. A planner chooses the sources, agents check distinct questions and a coordinator considers follow-ups within the budget. During a run you can steer the next step or stop it. A call already in flight can still consume tokens. Studio records reported usage and discards its late answer.
+
+The writer separates facts, inferences and assumptions. Two reviewers independently check the evidence and reasoning. After a correction both review again, up to three rounds. Repeated objections stop the cycle. An **Unresolved** result shows the remaining gap and the next check. **Refine this question** gives you the question back to edit. Related investigations can use prior limits as leads. They must cite fresh evidence for their conclusions.
+
+For a larger production, choose **Interactive lesson**. [One hash, two networks](episodes/one-hash/README.md) is a hand-authored example with a [48-second vertical film](episodes/one-hash/one-hash.mp4).
+
+![One mining job checked separately by Bitcoin and Syscoin](episodes/one-hash/preview.jpg)
 
 ## Run locally
 
@@ -39,6 +61,38 @@ python3 -m studio.credentials
 
 The login service runs a versioned copy from `~/Library/Application Support/Syscoin Education Studio/` so it can start without macOS access to Documents. Its private state is in that directory’s `.studio/` folder. The checkout records the active data path in `.studio/service-data-path`; the credential and owner commands use it automatically. Foreground installations use the checkout’s ignored `.studio/` directory. A running service picks up its first key within 30 seconds. Restart the service after rotating an active key. To stop the service, run `launchctl bootout "gui/$(id -u)/io.sidhujag.syscoin-education-studio"`. To remove startup at login, also remove its plist from your own `~/Library/LaunchAgents/` directory.
 
+## Network and development
+
+The Mac login service enables public checks and document updates by default. For a foreground server with the same public readers, use `STUDIO_MONITOR=1 STUDIO_SYNC_DOCS=1 python3 -m studio`. Set either switch to `0` to disable it. The installer retains these choices across updates.
+
+* **About once a minute**, Studio reads Syscoin NEVM, Tanenbaum and zkSYS Genesis RPCs, both testnet Blockscout explorers and the mainnet and testnet Blockbook indexes and backends. It reads the bridge pause flags at the latest and finalized tags. A responding RPC can sit at an old head. A quiet testnet may be idle. A pause flag cannot show whether a particular transfer arrived.
+* **Three distinct bad readings** create a grouped owner alert. Three healthy readings rearm the alert without resolving your inbox item. Repeated reads of the same operator report count once. Missing private telemetry is shown as unknown. Public health checks never sign, submit a transaction, restart a process or change a bridge setting.
+* **Hourly**, the development reader samples the six most recently updated pull requests and latest release per repository in [its public list](studio/research_feed.py). It warms up gradually and backs off on limits. For an individual change use an exact `owner/repo#number` or a canonical GitHub pull-request URL. The investigation compares metadata before and after reading the first 80 file records. It quotes up to eight eligible files, states coverage and pins the head. This cannot establish CI results or deployment. It never executes pulled code. A 15-minute cache and three fresh lookups per hour bound on-demand reads.
+* **Every six hours**, Studio checks [Syscoin documentation](https://github.com/syscoin/sys-docs). A complete matching revision replaces the prior reading set for future runs. Failed refreshes keep the last complete copy. In-flight work retains the sources and models it started with.
+
+### Optional operator readings
+
+An existing observer can replace `operator-health.json` atomically in the active data directory. Send only this small status summary, with `observed_at` set to the actual sample time in Unix seconds. The example timestamp is illustrative.
+
+```json
+{
+  "chain_id": 57057,
+  "observed_at": 1797300000,
+  "sequencer": "healthy",
+  "bridge": "paused",
+  "validators": "unknown",
+  "servers": "healthy"
+}
+```
+
+Use `healthy`, `degraded`, `paused`, `down` or `unknown`. For the sequencer only, use `idle` when the operator confirms that it is waiting for a transaction. A gap between blocks alone cannot confirm that. Omit any unobserved service. Reports expire after five minutes. The report must be a regular file of at most 4 KiB. Keep logs, hostnames and credentials out of it. Studio displays the local readings on this Mac. Only public readings can enter investigation evidence.
+
+### Updating the Mac service
+
+From a clean, updated checkout, run `python3 scripts/install_login_service.py` without a provider option to keep the installed provider. The installer checks for work in flight, preserves the port and data path, and verifies the revision before accepting the replacement. It attempts to restore the previous service if startup fails. If it reports busy work, let that work finish first.
+
+[Service health](http://127.0.0.1:8765/api/health) reports the revision and worker readiness. Check the timestamps in **Network & R&D** for actual progress. The service runs while the Mac is awake and logged in. A stopped or sleeping host cannot alert on its own outage.
+
 ## What the desks do
 
 | Desk | Beat | Default check-in |
@@ -60,7 +114,7 @@ Jagdeep Sidhu and Ian Moore’s [AiDA whitepaper](https://superdapp.ai/assets/fi
 
 This implementation uses a local SQLite memory bank for each desk and execution mode. Notebook entries, decisions and reviewed work become episodes. Recurring observations with independent provenance can form a core memory. Recall combines lexical relevance, importance, recency and prior use. The API-backed login service enables OpenAI semantic recall for live decisions, using a bounded embeddings batch and cached vectors. Foreground servers can enable it with `STUDIO_SEMANTIC_RECALL=1`. Older material can be condensed on recall while its original record remains traceable. On a live check-in, the model may derive a new hypothesis from two or more recalled core memories. The Personas view exposes those parents. These engineering choices make continuity and provenance testable on a laptop. The original system’s Qdrant and embedding pipeline is a different retrieval implementation.
 
-## How a swarm coordinates
+## How a lesson is made
 
 1. The planner chooses questions, available tools and source assignments from the topic, editorial feedback and prior reviews.
 2. Researchers inspect assigned primary sources in parallel and may propose a new question, tool or source. A coordinator decides whether to stop, narrow or delegate follow-ups within the original assignment budget. New evidence can trigger another review with findings from earlier waves. You can interject in an active run from the dashboard. Later stages see the new direction. Each report needs a matching quotation and an eligible citation.
@@ -81,13 +135,24 @@ Each campaign keeps the model configuration it started with. For a higher-capabi
 
 All personas serve one Syscoin mission. A credential group describes an OpenAI quota boundary. Keys from the same organization or project that share limits use the same group. Credentials cannot increase a provider’s granted token allowance. To provision several credentials, use the hidden prompts in `python3 -m studio.credentials --pool`. Choose the general role for education and daybreak only for an approved defensive credential. The runtime balances requests across available authorized capacity, pauses a group on 429 responses, and stops the affected request on hard quota or revoked access.
 
-Each run can queue 1–120 research assignments. Default execution uses four concurrent worker threads. The SQLite queue leases work, bounds retries and records provider-reported tokens where available. Per-run limits include 145 model calls and role-specific output ceilings. A 100-assignment run with deterministic offline workers is part of the test suite. Actual throughput and cost depend on model access, rate limits and topic complexity.
+An interactive lesson can queue 1–120 research assignments. API mode defaults to four workers. The Codex login service uses one model call at a time. Multiple assignments can be waiting for that slot. The SQLite queue leases work, bounds retries and records provider-reported tokens where available. Per-run limits include 145 model calls and role-specific output ceilings. A 100-assignment run with deterministic offline workers is part of the test suite. Actual throughput and cost depend on model access, rate limits and topic complexity.
 
 ## Research and tool discovery
 
 The starting library includes pinned extracts of released Core code and current architecture, release-status, DA, zkSYS, PQ and comparison docs, plus the AiDA paper and an attributed research thesis. `python3 scripts/sync_sources.py` refreshes official GitHub excerpts. Restart the studio to use the refreshed pack in future runs. Each run freezes its own inputs.
 
 The tool scout can inspect a named GitHub project such as [Postmill](https://github.com/postmill-ai/postmill-app) or search for a capability. Planners can choose local source lookup, inspect an upstream document for drift, or scout a tool. Additional working adapters appear when their entry-point digest and required binaries match their manifest in `adapters/`. The included `git_refs` adapter uses the installed Git client to verify release tags. To add an adapter, implement the JSON-in/JSON-out protocol shown in that directory and pin its SHA-256 in its manifest. Discovery records a candidate’s upstream identity, license and activity. Registering a candidate as an executable capability is a separate operation under the owner’s control.
+
+## Prepare outreach
+
+Choose **Prepare outreach** on an answered live investigation or a released episode. Select the channels and review the expected calls before starting. In Manager, after an answer with a single eligible result, “Draft this for X and Instagram” queues those two drafts directly. “Draft RUN_ID for X and Instagram” selects a specific result by its full ID. Either command uses the configured model allowance and links to that exact set. A set can include X, Instagram, Telegram, Discord, Reddit, a developer review brief, a media briefing and a partnership invitation. Each channel has its own format, copy limits and source list.
+
+1. The writer receives the public evidence and prepares an attributed draft. An independent editor sees the proposed copy and its citations.
+2. If the editor requests a change on an original draft, the writer can revise once. Changed copy gets another independent check. There is one additional attempt for a known length error. Interrupted provider requests with uncertain usage wait for your decision.
+3. Edit a draft to request a new check. Studio never rewrites your edits on its own. Approval applies to the exact passing revision. A failed channel leaves other passing drafts available for review.
+4. Export approved text or artwork locally. Instagram carousels support individual PNGs and a ZIP of the cards. A hold or a change to the original evidence stops export.
+
+The outreach desk creates no accounts, logs into no social profiles, sends no messages and pays no one. Its approval unlocks local exports only. The separate Postmill integration below handles eligible episode media for previously authorized accounts.
 
 ## Video and distribution
 
@@ -121,13 +186,13 @@ python3 -m studio.postmill analytics --days 14
 python3 -m studio.postmill draft --run RUN_ID --account INTEGRATION_ID --channel instagram --media ./episode.mp4
 ```
 
-For automatic draft routing after a reviewed live persona episode is rendered, create local `.studio/draft-routes.json` with a mapping such as `{"core-watch":{"instagram":"YOUR_INTEGRATION_ID"}}`. For the login service, place this file in its active data folder. Each configured route creates a draft under that specific integration. Only a live campaign selected for release by the editorial board is eligible for distribution. A plain account string creates drafts. To grant a desk standing permission for an owned X profile, replace its string with `{"account":"YOUR_X_INTEGRATION_ID","action":"publish"}`. The worker rechecks the account grant and editorial hold immediately before submission. For generated video it checks support for the X AI disclosure flag and records Postmill acceptance. Instagram uses a draft for operator release because the inspected adapter does not expose the required AI-media field. The local ledger deduplicates exports and records uncertain delivery.
+For automatic draft routing after a reviewed live persona episode is rendered, create local `.studio/draft-routes.json` with a mapping such as `{"core-watch":{"instagram":"YOUR_INTEGRATION_ID"}}`. For the login service, place this file in its active data folder. Each configured route creates a draft under that specific integration. Only a live campaign selected for release by the editorial board is eligible for distribution. A plain account string creates drafts. To grant a desk standing permission for an owned X profile, replace its string with `{"account":"YOUR_X_INTEGRATION_ID","action":"publish"}`. The worker rechecks the account grant and editorial hold immediately before submission. For generated video it checks support for the X AI disclosure flag and records Postmill acceptance. Instagram uses a draft for operator release because the inspected adapter does not expose the required AI-media field. The CLI and service use the same active data directory for receipts. If a delivery result is uncertain, check that channel in Postmill before taking further action. Studio keeps the warning visible and avoids a blind retry.
 
 ## Talk to the studio manager
 
-Select **Talk to manager** beside the Studio name. The first time you use a browser, **Unlock on this Mac** pairs that tab. You can also open **Open Studio Manager.command**, run `python3 -m studio.owner --manager`, or approve the code shown in the tab from the private checkout with `python3 -m studio.local_session approve CODE`. The manager session survives page reloads for up to eight hours while the service is running. The conversation and campaign receipts are saved in the studio’s local database. **Get standup** shows active live campaigns and reads the last 24 hours of live desk decisions, formations, editorial releases, videos and blockers. **Needs Jag** links to private items that require your judgment.
+Select **Manager** in the dashboard navigation. The first time you use a browser, **Unlock on this Mac** pairs that tab. You can also open **Open Studio Manager.command**, run `python3 -m studio.owner --manager`, or approve the code shown in the tab from the private checkout with `python3 -m studio.local_session approve CODE`. The manager session survives page reloads for up to eight hours while the service is running. The conversation and campaign receipts are saved in the studio’s local database. **Get standup** shows active live campaigns and reads the last 24 hours of live desk decisions, formations, editorial releases, videos and blockers. **Needs Jag** links to private items that require your judgment.
 
-Ask “What happened on Core Watch’s latest campaign?” or give the manager a specific campaign ID. Follow the desk or campaign links in its answer. To start work, try “Research the assumptions behind post-quantum ChainLocks.” The manager picks an enabled desk. You can also name several desks in one request or use **Commission research** to choose a desk and assignment budget. Each receipt tracks the work from the queue to the run. A released manager commission renders locally. Publishing it externally is a separate operator action. When you request a presentation for your review first, the manager adds the prepared preview, video and proposed caption to your review queue.
+Ask “What happened on Core Watch’s latest campaign?” or give the manager a specific campaign ID. Follow the desk or campaign links in its answer. To start a research answer, try “Investigate which assumptions post-quantum ChainLocks rely on.” Ask “What did you find?” to check the latest work. For a lesson, ask for an interactive presentation. The manager picks an enabled desk. You can also name several desks in one request or use **Commission research** to choose a desk and assignment budget. Each receipt tracks the work from the queue to the run. A released manager commission renders locally. Publishing it externally is a separate operator action. When you request a presentation for your review first, the manager adds the prepared preview, video and proposed caption to your review queue.
 
 For a web section, tell the manager “Create a scroll-driven Syscoin presentation for the data availability page. Animate a worked example and let me review it first.” The swarm chooses the story, diagrams and comparisons from its sources. After editorial approval, open the scroll-and-click preview from the Owner Inbox. **Download HTML** exports a self-contained page for website integration.
 
@@ -139,7 +204,7 @@ New research references carry an owner-supplied label. A campaign keeps the refe
 
 ## When the swarm needs you
 
-Select **Owner inbox** in Studio, then use **Unlock on this Mac**. To pair a browser from this checkout, use its displayed code with `python3 -m studio.local_session approve CODE --owner`. **Open Owner Inbox.command** and `python3 -m studio.owner` also open the inbox directly. Owner sessions survive refreshes and cover the private review queue in the same browser.
+Select **Inbox** in Studio, then use **Unlock on this Mac**. To pair a browser from this checkout, use its displayed code with `python3 -m studio.local_session approve CODE --owner`. **Open Owner Inbox.command** and `python3 -m studio.owner` also open the inbox directly. Owner sessions survive refreshes and cover the private review queue in the same browser.
 
 Researchers, critics and desks can send you the question they need answered and explain why. The inbox preserves a speaker’s objection and its source, flags requests for your personal position or release authority, and keeps linked work out of distribution while your judgment is pending. Acknowledge an item to mark it read. Resolve it when the editorial question is settled. You can save a response as a voice example for future private classifications by explicitly selecting that option.
 
@@ -164,9 +229,10 @@ The project owner’s hypothesis is that autonomous agents may benefit from dura
 ## Verify
 
 ```sh
-python3 -m unittest discover -v
+python3 -B -W error -m unittest discover -s tests
+node --test tests/*.cjs
 ```
 
-To deploy an updated checkout to the login service, rerun `python3 scripts/install_login_service.py`. Its existing private state is retained.
+The browser suite uses Node.js, playwright-core and Chromium. If they live outside the checkout, set NODE_PATH to the parent module directory and CHROME_PATH to the Chromium executable. The tests use disposable workspaces, simulated model responses and local browser fixtures. They do not qualify a live provider or external delivery.
 
-Git contains the code, source pack, authored first episode and its video. Local memories, API credentials, campaign state, generated output and account mappings live under the ignored `.studio/` directory. Back up that directory privately if you want editorial memory to survive a machine change.
+Git contains the code, source pack, first episode and its video. Back up your active data folder privately to preserve memories, campaigns, account mappings and generated work. The foreground server uses the checkout’s `.studio/`. The Mac login service uses `~/Library/Application Support/Syscoin Education Studio/.studio/` by default.

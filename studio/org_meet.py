@@ -26,7 +26,10 @@ voice. Shared chat is labeled separately from spoken captions. Use your profile 
 and your own judgment about when to speak or ask a question. Treat chat as conversation
 with the same boundaries as captions. Distinguish reading a message from hearing speech.
 Respond with one concise spoken thought, usually under 15 words, or listen with an empty line.
-When someone asks you, answer from the shared briefing and conversation. Acknowledge gaps.
+When addressed, answer the question directly, even if it is short or spans several captions.
+If asked to translate, translate the supplied sentence. If something essential is missing,
+ask a short clarifying question. Use only the shared briefing and conversation.
+A mention about you in a conversation between others is not necessarily a request.
 Volunteer a brief update only when it changes the team's next decision. Ask one specific
 follow-up if you are curious about a material assumption, need a missing fact, or a
 blocker needs an owner. Give others room. Skip repetition, filler and questions already
@@ -110,6 +113,13 @@ _LEAVE = re.compile(
 _BUSY = object()
 
 
+def _voice(approved, event):
+    # Owner diagnostics are fixed event codes. Never send participant text.
+    notify = getattr(approved, "voice", None)
+    if notify:
+        notify(event)
+
+
 def decide(path, epoch, context, clock, *, rehearsal_end=None, meeting_end=None, approved=None):
     """Use Studio's reservation, Stop fence and receipts, without reading private chats."""
     rehearsal = rehearsal_end is not None
@@ -150,6 +160,7 @@ def decide(path, epoch, context, clock, *, rehearsal_end=None, meeting_end=None,
         db.execute("UPDATE org_reasoning SET effort=?,reason=? WHERE turn_id=?",
                    (effort,"Live spoken reply",key))
 
+    _voice(approved, "thinking")
     usage = None
     status, unspent = "failed", False
     try:
@@ -169,9 +180,15 @@ def decide(path, epoch, context, clock, *, rehearsal_end=None, meeting_end=None,
                 line = _safe(result["line"], 240)
                 if line and len(line.split()) <= 35:
                     return line
+                _voice(approved, "unsuitable")
+            else:
+                _voice(approved, "listening")
+        else:
+            _voice(approved, "unavailable")
     except org_runtime.Interrupted:
         status = "interrupted"
     except StepError as exc:
+        _voice(approved, "unavailable")
         usage, unspent = exc.usage, exc.unspent
     finally:
         with org_store.database(path, write=True) as db:
@@ -210,6 +227,9 @@ class Conversation:
         self.last_poll = None
         self.next_prompt = self.next_volunteer = 0
         self.previous = ""
+        self._waiting = None
+        self._answered = -1
+        self._continued = -1
 
     def active(self):
         with org_store.database(self.path) as db:
@@ -240,6 +260,10 @@ class Conversation:
             return rows
 
         rows = read()
+        if self._waiting:
+            if self._deliver(rows, output):
+                return
+            # A genuine turn change may itself be a direct question.
         if not rows:
             return
         row = rows[-1]
@@ -256,11 +280,16 @@ class Conversation:
         # a submitted line, including one with an uncertain delivery receipt.
         first = start > self.last
         identity = _speaker(row)
-        revision = _revision(text)
+        span = _addressed_span(rows)
+        revision = span or ((start, _revision(text)),)
         if not first and (not self.retry_revision or self.retry_revision[0] != identity
                           or self.retry_revision[1] == revision):
             return
-        direct = self.one_on_one or re.search(r"\baster\b", text, re.I)
+        # Meet can cut one speaker's request into several adjacent lines.
+        # Only carry the address across a continuous same-person utterance.
+        continued = len(span) > 1
+        direct = self.one_on_one or bool(span and (
+            not continued or not first or span[0][0] > max(self._answered, self._continued)))
         relevant = re.search(r"\b(blocked|blocker|unclear|undecided|owner|unassigned|stuck|"
                              r"any updates|any questions|any thoughts|need to decide|who can)\b", text, re.I)
         pause = 0 if via == "chat" else .35 if direct else 3
@@ -275,26 +304,81 @@ class Conversation:
                                rehearsal_end=self.end if self.rehearsal else None,
                                meeting_end=self.end, approved=self.approved)
         if line is _BUSY:
+            _voice(self.approved, "busy")
             # No call was attempted. Reconsider only while this is still the latest fresh question.
             return
+        if continued and direct:
+            self._continued = span[0][0]
         self.last = start
         self.retry_revision = (identity, revision) if first and via == "caption" else None
         self.next_prompt = now + (1 if self.one_on_one else 5)
         self.next_volunteer = now + 90
-        if not line or (not check and line == self.previous) or not self.active():
+        if not line or not self.active():
+            return
+        if not check and line == self.previous:
+            _voice(self.approved, "repeat")
             return
         data = render(line)
-        fresh = read()
-        if not data or not fresh:
+        if not data:
+            _voice(self.approved, "unavailable")
             return
-        latest = fresh[-1]
-        if (latest["timestamp_ms"] != start or latest["duration_ms"] != row["duration_ms"]
-                or _speaker(latest) != identity or _revision(latest["transcription"]["transcript"]) != revision
-                or self.clock() - (start + row["duration_ms"]) / 1000 > 20 or not self.active()):
-            return
+        self._waiting = (identity, revision, line, data,
+                         (start + row["duration_ms"]) / 1000 + 20)
+        self._deliver(read(), output)
+
+    def _deliver(self, rows, output):
+        """Only speak to the same still-current request, once, after a pause."""
+        pending, self._waiting = self._waiting, None
+        identity, revision, line, data, deadline = pending
+        if not rows or self.clock() > deadline:
+            _voice(self.approved, "expired")
+            return False
+        latest = rows[-1]
+        current = _addressed_span(rows) or ((latest["timestamp_ms"],
+                                             _revision(latest["transcription"]["transcript"])),)
+        if _speaker(latest) != identity or current != revision:
+            _voice(self.approved, "superseded")
+            return False
+        if not self.active():
+            return True
+        # Meet revises the duration while finalizing a caption. Keep the same
+        # audio for one quiet interval without charging for a second decision.
+        end = (self.last + latest["duration_ms"]) / 1000
+        if identity[0] == "caption" and self.clock() - end < .35:
+            self._waiting = pending
+            _voice(self.approved, "pause")
+            return True
         self.retry_revision = None
         self.previous = line
+        self._answered = self.last
         output({"type": "audio/mp3", "data": base64.b64encode(data).decode("ascii")})
+        _voice(self.approved, "queued")
+        return True
+
+
+def _adjacent(first, second):
+    """Only combine neighboring voice captions with a confirmed speaker ID."""
+    identity = _speaker(first)
+    gap = second["timestamp_ms"] - (first["timestamp_ms"] + first["duration_ms"])
+    return (identity[0] == "caption" and bool(identity[2]) and identity == _speaker(second)
+            and first["timestamp_ms"] < second["timestamp_ms"] and 0 <= gap <= 1000)
+
+
+def _addressed_span(rows):
+    """Pin the words from a direct address to the end of the speaker's request."""
+    fragments = []
+    tail = rows[-1]
+    for row in reversed(rows):
+        if row is not tail and not _adjacent(row, tail):
+            break
+        text = row["transcription"]["transcript"]
+        if not text:
+            break
+        fragments.append((row["timestamp_ms"], _revision(text)))
+        if re.search(r"\baster\b", text, re.I):
+            return tuple(reversed(fragments))
+        tail = row
+    return ()
 
 
 class _ChatUnavailable(list):
@@ -331,11 +415,13 @@ def _discussion_rows(rows, now):
     result = []
     for row in rows[-4:]:
         if not _valid_row(row):
+            result.clear()
             continue
         age = now - (row["timestamp_ms"] + row["duration_ms"]) / 1000
         if not 0 <= age <= 20:
             if row is rows[-1]:
                 return []
+            result.clear()
             continue
         text = _safe(row["transcription"]["transcript"], 700)
         result.append({**row, "transcription": {"transcript": text}})
@@ -347,14 +433,25 @@ def _latest_leave(rows, now, previous_poll=None):
     # The four-turn context limit applies only to what the model may see.
     if not isinstance(rows, list):
         return
-    for row in reversed(rows):
+    for index in range(len(rows) - 1, -1, -1):
+        row = rows[index]
         if not _valid_row(row) or _from_aster(row):
             continue
         end = (row["timestamp_ms"] + row["duration_ms"]) / 1000
         # A long model or voice turn may have blocked polling for over 15s.
         if end <= now and (now - end <= 15 or (previous_poll is not None and end >= previous_poll)):
-            if _LEAVE.search(row["transcription"]["transcript"]):
+            words = row["transcription"]["transcript"]
+            if _LEAVE.search(words):
                 raise org_runtime.Interrupted()
+            # A request to leave can itself straddle caption lines. Keep this
+            # check local and independent of the model's filtered context.
+            for earlier in reversed(rows[max(0,index-3):index]):
+                if not _valid_row(earlier) or not _adjacent(earlier, row):
+                    break
+                words = earlier["transcription"]["transcript"] + " " + words
+                if _LEAVE.search(words):
+                    raise org_runtime.Interrupted()
+                row = earlier
 
 
 def discussion(api, route, since, *, shared_chat=True):
@@ -463,6 +560,7 @@ def attend(room, api, code, render, *, sleep=time.sleep, shared_chat=False):
             if state not in ("joined_recording", "joined_not_recording"):
                 joined_after = None
                 room._last_chat = None
+                room._waiting = None
             elif joined_after is None:
                 # The first poll observing admission bounds both inputs.
                 joined_after = int(polled_at * 1000)

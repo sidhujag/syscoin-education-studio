@@ -48,6 +48,20 @@ class Permission:
                 bool(ctl["enabled"]) == self.enabled and self.notes.current(db, now))
 
 
+_VOICE_HINTS = {
+    "thinking": "Aster is considering a reply.",
+    "busy": "Aster is finishing another turn. She’ll retry while the question is current.",
+    "listening": "Aster chose to listen. Address her by name to ask a direct question.",
+    "unsuitable": "The reply was too long or unsuitable for speech. Try a shorter question.",
+    "unavailable": "Aster couldn’t generate a spoken reply. Try asking again.",
+    "repeat": "Aster skipped a duplicate answer.",
+    "pause": "Aster is waiting for a pause.",
+    "superseded": "The conversation changed before Aster could speak. Ask again and pause.",
+    "expired": "The question expired before playback. Ask again and pause.",
+    "queued": "The connector accepted Aster’s last spoken reply.",
+}
+
+
 class Session:
     def __init__(self, owner, grant):
         self.owner = owner
@@ -60,6 +74,15 @@ class Session:
         self._leave_attempted = False
         self.leave_failed = False
         self.failed = False
+        self.voice_hint = ""
+
+    def voice(self, event):
+        hint = _VOICE_HINTS.get(event)
+        with self.owner.lock:
+            if (hint and self.owner.active is self and self.owner.stage == "joined"
+                    and not self.cancel.is_set() and self.voice_hint != hint):
+                self.voice_hint = hint
+                self.owner.revision += 1
 
     def current(self, db, now):
         return not self.cancel.is_set() and self.grant.valid(db, now)
@@ -178,6 +201,7 @@ class Controller:
                 if self.stage == "idle" and self.checked and not ready:
                     detail = "Run Check setup again before requesting admission."
                 return dict(configured=configured, active=bool(self.active), state=self.stage,
+                            voice_hint=self.active.voice_hint if self.active and self.stage=="joined" else "",
                             detail=_LIMIT if remaining==0 and not self.active else detail,
                             remaining=remaining, session=self.active.session if self.active else "",
                             approved_ids=list(notes.ids), checked_at=self.checked, now=now,

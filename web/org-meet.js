@@ -43,6 +43,8 @@
     const windowInfo=el("div","window",permission,revoke);
     const suggestion=el("p","suggestion");
     suggestion.setAttribute("role","status");
+    const voice=el("p","suggestion");
+    voice.setAttribute("role","status");
     const detail=el("p","hint");
     const check=button("Check setup","check");
     const readiness=el("span","hint");
@@ -55,6 +57,8 @@
     const chat=checkbox(), notes=checkbox(), rejoin=checkbox(), consent=checkbox();
     const noteLabel=el("span","count");
     const join=button("Join Meet","join");
+    const nextStep=el("p","hint");
+    nextStep.setAttribute("role","status");
     const setup=el("div","setup",
       el("div","fields",
         el("div","row",check,readiness),
@@ -68,12 +72,14 @@
         el("p","terms","Aster joins one Google Meet call for up to 30 minutes. This works while the organization is stopped and is separate from the private room."),
         el("label","option",rejoin,"Let Aster choose to rejoin this meeting if I ask in private Standup within the original 30 minutes. Leave revokes this permission."),
         el("label","option",consent,"Everyone agrees to Aster’s AI voice, local retention of captions and sending text to Codex, including any selected chat or notes."),
-        join
+        join,nextStep
       )
     );
-    const panel=el("div","panel",suggestion,detail,setup);
+    const panel=el("div","panel",suggestion,voice,detail,setup);
     panel.id="meet-"+crypto.randomUUID();
     toggle.setAttribute("aria-controls",panel.id);
+    nextStep.id=panel.id+"-next";
+    join.setAttribute("aria-describedby",nextStep.id);
     const notice=el("p","notice");
     notice.setAttribute("role","status");
     const root=el("section","meet",bar,windowInfo,notice,panel);
@@ -98,6 +104,8 @@
         state.remaining===0 && !active ? "No Studio turns left" :
         labels.get(state.state) || (ready ? "Ready" : "Setup required"));
       status.classList.toggle("om-live",fresh && active && state.state==="joined");
+      text(voice,fresh && active && state.state==="joined" && pending?.action!=="leave" ?
+        state.voice_hint || "" : "");
       leave.hidden=!active;
       leave.disabled=busy || !state.session || (fresh && state.state==="leaving");
       windowInfo.hidden=!fresh || rejoinDeadline<=Date.now();
@@ -130,6 +138,10 @@
       notes.disabled=code.disabled || !count;
       consent.disabled=code.disabled || !ready || !code.value.trim();
       join.disabled=consent.disabled || !consent.checked;
+      nextStep.hidden=!ready || active || busy || !join.disabled;
+      text(nextStep,nextStep.hidden ? "" : !code.value.trim() ?
+        "Enter the meeting link or code to enable the consent checkbox." :
+        "Once everyone agrees, check the box above to enable Join Meet.");
     }
     function update(next) {
       if (destroyed || document.hidden) return;

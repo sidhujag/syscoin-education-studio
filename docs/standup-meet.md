@@ -12,6 +12,12 @@ Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&
 
 Aster can also offer a brief update or ask about a blocker. Each model decision counts toward the allowance, including a decision to stay quiet. A busy worker, late caption or interruption can prevent a reply.
 
+## If Aster stays quiet
+
+Expand **Google Meet** in Studio to see the last voice update. Aster can choose to listen. If someone else speaks before her reply is ready, she yields. A new caption that only adjusts timing lets her finish the same reply after a pause. For a direct question, start with “Aster” and give her time to respond.
+
+With **Read shared chat** enabled, send “Aster, can you read this?” to everyone and pause. This short check uses local speech and skips the model. A connector acknowledgment confirms that the audio request arrived. Someone on the call must confirm they heard it.
+
 ## What travels between calls
 
 - **Read shared chat** includes new messages addressed to everyone. Aster answers aloud. Without this option she follows captions. The model also receives her speaking style and screened active traits.

@@ -101,6 +101,51 @@ test("Offline check sends only its action and never joins",async t=>{
   assert.ok(await app.join.isDisabled());
 });
 
+test("Verified setup explains what still blocks Join and updates after consent resets",async t=>{
+  const app=await fixture(t,{width:320});
+  await app.toggle.click();
+  const hint=app.page.locator("#"+await app.join.getAttribute("aria-describedby"));
+  await app.input.fill("   ");
+  assert.ok(await app.consent.isDisabled());
+  assert.match(await hint.innerText(),/Enter the meeting link or code/);
+  await app.fits();
+  await app.input.fill(code);
+  assert.ok(await app.consent.isEnabled());
+  assert.ok(await app.join.isDisabled());
+  assert.match(await hint.innerText(),/Once everyone agrees/);
+  await app.consent.check();
+  assert.ok(await app.join.isEnabled());
+  assert.ok(await hint.isHidden());
+  await app.chat.check();
+  assert.ok(await app.join.isDisabled());
+  assert.ok(await hint.isVisible());
+  assert.match(await hint.innerText(),/Once everyone agrees/);
+  await app.update({...idle,ready:false});
+  assert.ok(await hint.isHidden());
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("Only a fresh joined session shows the voice status alongside Meet details",async t=>{
+  const voice_hint="Aster is preparing a spoken reply.";
+  const joined={...live,voice_hint,detail:"Choose Leave to end the call."};
+  const app=await fixture(t,{state:joined,width:320});
+  const hint=app.page.getByText(voice_hint,{exact:true});
+  await app.toggle.click();
+  assert.ok(await hint.isVisible());
+  assert.ok(await app.page.getByText(joined.detail,{exact:true}).isVisible());
+  await app.fits();
+  await app.update(null);
+  assert.equal(await hint.count(),0);
+  await app.update(joined);
+  assert.ok(await hint.isVisible());
+  await app.update({...joined,state:"leaving",revision:"11"});
+  assert.equal(await hint.count(),0);
+  await app.update({...idle,voice_hint,state:"ended",revision:"12"});
+  await app.update(joined);
+  assert.equal(await hint.count(),0);
+  assert.deepEqual(await app.requests(),[]);
+});
+
 test("A stopped organization can join by deliberate click with exactly the approved options",async t=>{
   const app=await fixture(t);
   const url="https://meet.google.com/"+code;

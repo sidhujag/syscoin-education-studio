@@ -124,6 +124,26 @@ class MeetConsole(TestCase):
         self.assertEqual(self.finish()["rejoin_until"], 0)
         self.assertEqual(self.api.call_args_list, [call(""), call("/bot_late/leave", {})])
 
+    def test_voice_hints_are_fixed_and_end_with_session(self):
+        def joined(room, api, *args, **kwargs):
+            room.approved.progress("joined")
+            self.entered.set()
+            self.release.wait(5)
+        self.attend.side_effect = joined
+        self.ctl.action(self.request())
+        self.assertTrue(self.entered.wait(5))
+        session = self.attend.call_args.args[0].approved
+        for event in ("thinking", "superseded", "listening", "pause", "queued"):
+            session.voice(event)
+            state = self.ctl.state()
+            self.assertEqual(state["voice_hint"], console._VOICE_HINTS[event])
+            self.assertEqual(state["state"], "joined")
+        session.voice("private caption")
+        self.assertNotIn("private caption", str(self.ctl.state()))
+        self.assertEqual(self.finish()["voice_hint"], "")
+        session.voice("thinking")
+        self.assertEqual(self.ctl.state()["voice_hint"], "")
+
     def test_identical_retry_while_joined_and_after_end_never_repeats_admission(self):
         def connected(room, api, *args, **kwargs):
             room.approved.attach(api, "/bot_joined")

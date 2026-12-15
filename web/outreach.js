@@ -457,8 +457,14 @@
     const cancelled = set.status === "cancelled";
     const changedProvider = providerChanged(set);
     const hideDrafts = cancelled || Boolean(editing?.nodes) || (failed && !set.pieces.length);
-    $("progress").hidden = !(pendingSet || failed || cancelled || changedProvider);
-    update("progress", [set.id, set.status, set.progress, set.error, set.can_retry, online, changedProvider, Boolean(editing)], host => {
+    $("progress").hidden = !(pendingSet || failed || cancelled || changedProvider || set.unknown_usage);
+    update("progress", [set.id, set.status, set.progress, set.error, set.can_retry, set.unknown_usage, online, changedProvider, Boolean(editing)], host => {
+      if (set.unknown_usage && (set.unknown_usage > 1 || !set.error?.includes("unknown token usage"))) {
+        const count = set.unknown_usage;
+        host.append(node("p", "Token usage is unknown for " + count +
+          (count === 1 ? " earlier request." : " earlier requests.") + " The call count includes " +
+          (count === 1 ? "it." : "them."), "warning"));
+      }
       if (changedProvider && !cancelled) {
         const provider = set.provider === "codex" ? "Codex" : "the OpenAI API";
         host.append(node("p", "Switch back to " + provider + " to edit or retry this set. Existing approvals are unchanged.", "warning"));

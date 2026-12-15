@@ -64,6 +64,35 @@ class OutreachReceipts(TestCase):
         self.assertFalse(outreach.process_one(self.t.swarm))
         self.assertEqual(self.t.swarm._request.call_count, 1)
 
+    def test_completed_timeout_releases_worker_and_reconciles_across_owner_retry(self):
+        self.review(TimeoutError())
+        token, = self.pending()
+        with self.t.swarm._connection() as db:
+            self.assertEqual(db.execute("SELECT deadline FROM outreach_pending_usage").fetchone()[0], 0)
+        self.assertEqual(self.t.current()["unknown_usage"], 1)
+        self.t.update(self.key, "retry")
+        self.t.swarm._request.side_effect = self.t.infer
+        self.t.settle()
+        self.assertEqual(self.t.current()["status"], "review")
+        self.assertEqual(self.t.current()["unknown_usage"], 1)
+        with self.t.swarm._connection(write=True) as db:
+            outreach._settle_usage(db, self.key, token, (15, 7), True)
+            outreach._settle_usage(db, self.key, token, (15, 7), False)
+        result = self.t.current()
+        self.assertEqual((result["calls"], result["input_tokens"], result["output_tokens"]), (2, 125, 50))
+        self.assertEqual(result["unknown_usage"], 0)
+        self.assertEqual(result["status"], "review")
+
+    def test_receipt_updates_warning_without_resubmitting_failed_review(self):
+        self.review(TimeoutError())
+        token, = self.pending()
+        with self.t.swarm._connection(write=True) as db:
+            outreach._settle_usage(db, self.key, token, (5, 4), False)
+        state = self.t.current()
+        self.assertIn("reconciled", state["error"])
+        self.assertEqual((state["unknown_usage"], state["status"]), (0, "failed"))
+        self.assertFalse(outreach.process_one(self.t.swarm))
+
     def test_confirmed_unspent_failure_releases_the_request(self):
         row = self.review(StepError("Synthetic refusal.", unspent=True))
         self.assertEqual((row["calls"], row["input_tokens"], row["output_tokens"]), (0, 0, 0))

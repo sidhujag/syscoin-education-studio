@@ -233,7 +233,10 @@ def _configure(db, ctl, action, data, provider, now):
 
 
 def _modify(db, ctl, data, provider, now):
+    from . import org_huddle
     action = data.get("action")
+    if action in ("open_huddle","close_huddle","post_huddle"):
+        return org_huddle.change(db,now,data)
     if action=="chat_seen":
         return org_chat.seen(db,data)
     if action in ("create_group","add_group","remove_group"):
@@ -277,7 +280,11 @@ def _modify(db, ctl, data, provider, now):
     else:
         target = member(db,_id(data.get("member_id")))
     key = target["id"]
+    if action in ("invite_huddle","remove_huddle"):
+        return org_huddle.change(db,now,data,key)
     if action=="ask":
+        if "huddle_id" in data or "floor_id" in data:
+            return org_huddle.ask(db,data,target,provider,now)
         return org_room.ask(db,target,data.get("body"),provider,now,data["request_id"])
     if action=="remember":
         note = remember(db,now,"owner",data["scope"],target,data["kind"],data["title"],data["body"],

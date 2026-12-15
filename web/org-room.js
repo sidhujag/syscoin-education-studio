@@ -51,18 +51,19 @@
     const currentMember = () => members.get(current);
 
     const schedule = el("span","schedule");
-    const open = el("a","stage","Open speaker view");
+    const open = el("a","stage","Present an answer");
     open.href="/organization/stage/";
-    open.setAttribute("aria-label","Open speaker view");
+    open.setAttribute("aria-label","Present an answer");
     open.target="_blank";
     open.rel="noopener noreferrer";
     const clear = button("Clear speaker view",()=>clearStage(true));
     clear.hidden=true;
     const announced = status();
+    const meetStatus=el("p","fine");
     const heading = el("div","heading",
-      el("div","intro",el("h2",null,"Standup"),el("p","timing","Weekdays at 11 AM Pacific",schedule)),
-      el("div","sharing",el("div","links",open,clear),
-        el("p","fine","In Meet, share only the speaker tab with sound."),announced));
+      el("div","intro",el("h2",null,"Standup"),el("p","timing","Weekdays at 11 AM Pacific",schedule),meetStatus));
+    const presentation=el("div","sharing",el("div","links",open,clear),
+      el("p","fine","Opens a playback tab for screen sharing."),announced);
 
     // Search is confined to the active roster already held by the owner page.
     const search = el("input","search");
@@ -150,6 +151,7 @@
         selectedId=id;
         onSpeaker(id);
       }
+      if (teamRoom?.active()) { teamRoom.update(); return; }
       question.focus({preventScroll:true});
       question.scrollIntoView({block:"nearest"});
     }
@@ -240,18 +242,45 @@
     }
     function syncListener() {
       if (room?.can_listen!==undefined && (recording || !consent.hidden)) stopListening();
-      if (!available() || failed || !currentMember() || !window.StudioListen || room?.can_listen!==true) {
+      if (teamRoom?.active() || !available() || failed || !currentMember() || !window.StudioListen || room?.can_listen!==true) {
         disconnect();
         return;
       }
       if (local) { local.view.update(); return; }
       const scope=local={id:current,active:false};
-      const canListen=()=>local===scope && scope.id===current && available() && !failed && !busy &&
+      const canListen=()=>local===scope && scope.id===current && !teamRoom?.active() && available() && !failed && !busy &&
         !recording && Boolean(currentMember()) && room?.can_listen===true;
       localHost.hidden=false;
       try {
         scope.view=window.StudioListen.mount(localHost,{
           request,canListen,
+          call:{
+            name:named(currentMember()).split(" ")[0],
+            ready:()=>canListen() && enabled() && !pending() && !cancelling && !presenting,
+            reply:async (body,signal)=>{
+              const live=()=>!signal.aborted && canListen() && scope.active && !presenting;
+              if (!live() || !enabled() || pending() || cancelling || !body || body.length>800) throw Error();
+              const latest=Math.max(0,...room.items.map(i=>i.id));
+              let requestId;
+              const result=await act({action:"ask",member_id:scope.id,body},{
+                signal,onRequestId:value=>{requestId=value;}
+              });
+              if (!live() || !requestId || !valid(result?.item_id) || result.item_id<=latest ||
+                  result.replayed || result.recovered || result.error || result.ok===false) throw Error();
+              // Only this call's exact receipt can authorize automatic playback.
+              while (live()) {
+                const item=room.items.find(i=>i.id===result.item_id);
+                if (item) {
+                  if (item.request_id!==requestId || item.member_id!==scope.id || item.question!==body) throw Error();
+                  if (item.status==="answered" && item.answer?.trim()) return item.id;
+                  if (item.status!=="pending") throw Error();
+                }
+                await new Promise(resolve=>setTimeout(resolve,700));
+                if (live() && !room.items.some(i=>i.id===result.item_id && i.status!=="pending")) await read();
+              }
+              throw Error();
+            }
+          },
           begin(){
             if (!canListen() || scope.active) return false;
             expected=null;
@@ -445,15 +474,15 @@
       clearSubmittedDraft(sent);
       sent.controller.abort();
     }
-    // Enter on a checkbox can implicitly submit its form. Only activating
-    // Ask itself (pointer, keyboard or assistive technology) can spend allowance.
+    // The typed draft can only be submitted by activating Ask. A voice call
+    // has its own explicit consent and never uses the contents of this form.
     composer.onsubmit=event=>event.preventDefault();
     ask.onkeydown=event=>{
       if (event.repeat && (event.key==="Enter" || event.key===" ")) event.preventDefault();
     };
     ask.onclick=async event=>{
       event.preventDefault();
-      if (!event.isTrusted || !available() || busy || cancelling || ask.disabled || !currentMember() || pending() ||
+      if (!event.isTrusted || teamRoom?.active() || !available() || busy || cancelling || ask.disabled || !currentMember() || pending() ||
           !enabled() || recording || local?.active) return;
       const id=current, raw=question.value, body=raw.trim(), previous=sequence;
       if (!body || raw.length>800) return;
@@ -667,7 +696,7 @@
       else endStage();
     }
     function openStage(event) {
-      if (!event.isTrusted || !available()) return event.preventDefault();
+      if (!event.isTrusted || !available() || local?.active) return event.preventDefault();
       quiet();
       clearStage();
       try {
@@ -740,7 +769,7 @@
       log.children[first]?.scrollIntoView({block:"nearest"});
     });
     const transcriptPanel=el("section","transcript",
-      el("div","line",el("h3",null,"Transcript"),count),replies,log,older);
+      el("div","line",el("h3",null,"Transcript"),count,presentation),replies,log,older);
     function entry(item) {
       const node=el("article","entry");
       node.tabIndex=-1;
@@ -765,7 +794,7 @@
       return row;
     }
     function transcript() {
-      const items=room?.items || [];
+      const items=(room?.items || []).filter(item=>!item.huddle_id);
       const shown=items.slice(0,visible);
       const keep=new Set(shown.map(item=>item.id));
       for (const [id,row] of rows) {
@@ -807,8 +836,19 @@
       });
     }
 
-    const privacy=el("p","private","Private AI team · Synthetic voices. Present only public answers.");
-    const pane=el("div","pane",composer,load,transcriptPanel);
+    const privacy=el("p","private","Private Studio room · Talk to one AI team member here. Google Meet is separate.");
+    const privatePane=el("div","private-pane",composer,transcriptPanel);
+    const pane=el("div","pane",load,privatePane);
+    const teamRoom=window.StudioHuddle?.mount({el,text,button,portrait,heading,pane,request,act,read,choose,
+      get:()=>({room,current,members,failed,available:available(),pending:pending(),busy:busy||Boolean(cancelling)}),
+      switchMode(group){
+        quietPrivate();
+        clearStage();
+        privatePane.hidden=group;
+        text(privacy,group ? "Team room · Everyone invited can see new messages and choose whether to reply." :
+          "Private Studio room · Talk to one AI team member here. Google Meet is separate.");
+        if (!group) syncListener();
+      }});
     root.append(heading,privacy,el("div","workspace",picker,pane));
     host.replaceChildren(root);
     older.hidden=true;
@@ -830,6 +870,9 @@
         }
         const prior=pending();
         room=result;
+        const meet=room.meet;
+        text(meetStatus,meet?.participant && meet.participant!=="no current confirmation" ?
+          "Aster in Meet · "+meet.participant : "");
         failed=false;
         reconcileSubmission();
         if (receipt && room.items.some(item=>item.id>=receipt.id)) receipt=null;
@@ -850,6 +893,7 @@
         load.replaceChildren(room ? "Couldn’t refresh. The transcript may be out of date. " : "Couldn’t load standup. ",
           button("Retry",read));
       }
+      teamRoom?.update();
       syncListener();
       refreshControls();
       renderSpeakers();
@@ -871,7 +915,8 @@
       return read();
     }
     const lock=document.getElementById("lock-owner");
-    function quiet() { expected=null; disconnect(); stopListening(); stopAudio(); }
+    function quietPrivate() { expected=null; disconnect(); stopListening(); stopAudio(); }
+    function quiet() { quietPrivate(); teamRoom?.stop(); }
     function lockOwner() {
       quiet();
       clearStage();
@@ -883,9 +928,9 @@
         all.close();
       } catch {}
     }
-    function visibility() { if (document.hidden) quiet(); else syncListener(); }
+    function visibility() { if (document.hidden) quiet(); else { syncListener(); teamRoom?.update(); } }
     function protect(event) {
-      if (drafts.size || busy) { event.preventDefault(); event.returnValue=""; }
+      if (drafts.size || busy || teamRoom?.draft()) { event.preventDefault(); event.returnValue=""; }
     }
     function hide() {
       if (hidden) return;

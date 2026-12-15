@@ -4,12 +4,33 @@ The private Studio room works on its own. The separate Meet connector is an opt-
 
 ## Before a call
 
-1. Confirm that participants agree to an AI participant, live caption processing and synthesized replies. Aster appears as **Aster Venn (AI)**. Confirm who can admit Aster and remove the participant if needed.
+1. Confirm that participants agree to an AI participant, live caption processing and synthesized replies. **Aster Venn** introduces herself aloud as Studio’s AI coordinator. Confirm who can admit Aster and remove her if needed.
 2. Use a local [Attendee server](https://github.com/attendee-labs/attendee#self-hosting) on loopback. Check the server's storage, access and deletion settings. The adapter requests no audio or video recording. The service still handles [meeting captions](https://docs.attendee.dev/guides/transcription/) and stores transcript and output audio data.
 3. Use the existing Studio Python environment, voice assets, bundled FFmpeg and Codex account. Set `STUDIO_MODEL_PROVIDER=codex` and supply `STUDIO_ATTENDEE_KEY` privately to the process. Check the existing organization's budget and enabled state. This connector never starts it.
 4. Optionally prepare a short briefing approved for everyone in the meeting. Aster can use what is shared there and in the discussion. Private team chats, the owner inbox and unpublished reports stay outside the meeting prompt.
 
-## Supervise one call
+## Rehearse privately
+
+In Studio, choose **Standup → Aster Venn → Call Aster**. Review the consent notice, then choose **Start voice call**. Keep the tab visible. Speak and pause. The microphone switches off during each answer, then listens again. Each question is transcribed locally, sent to Codex as text and saved with the answer in Studio. The call ends after eight replies, ten minutes or a silent 30-second turn. **End call** stops capture and playback. A submitted question may still finish in the transcript.
+
+**Microphone** lets you review a single question before sending. **Meet tab audio** captures sound coming from the tab. **Present an answer** opens a playback screen for sharing one selected response.
+
+For a separate one-on-one Google Meet, keep the organization stopped, use a fresh private meeting and confirm consent. With the local connector available on its configured port, run
+
+```sh
+python -m studio.org_meet --database /path/to/existing-studio.db \
+  --port 18765 --rehearse --consent
+```
+
+Enter the code at the private prompt. Admit Aster within two minutes. The ten-minute limit starts at code entry. Address her by name and pause for captions to settle. Say “Aster, please leave” or use Control-C to end the rehearsal. Confirm departure in Meet.
+
+## Bring a group together in Studio
+
+Open **Team room**, choose a member and invite them to voice or chat. **Post to room** shares a note for free. **Ask room** offers the question to everyone once. Each member sees the replies so far and can speak up or pass. The first turn rotates. Each decision uses a Codex turn, including a pass.
+
+Choose **Start group call** for a microphone conversation. Voice replies play one at a time. Chat replies appear alongside them. Changing who is in the room or how they participate ends the current voice session. **Private** returns to your one-on-one conversation without closing the room. **Close room** ends the shared session.
+
+## Supervise one weekday call
 
 From the checkout containing the adapter, during the weekday 11:00–11:30 a.m. Vancouver window, run the following only after consent. Replace the file paths with the existing database and optional briefing. The local port defaults to 8000.
 

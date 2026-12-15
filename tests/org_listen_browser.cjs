@@ -42,7 +42,7 @@ async function fixture(t,config={}) {
     };
     const capture=async (mode,opts)=>{
       state.prompts.push({mode,opts});
-      if (config.deny) throw Error("No permission");
+      if (config.deny) throw new DOMException("Private data",config.deny===true ? "NotAllowedError" : config.deny);
       if (config.delay) await new Promise(resolve=>{ window.allow=resolve; });
       const tracks=mode==="tab" ? [makeTrack("video")] : [];
       if (config.signal) {
@@ -66,6 +66,7 @@ async function fixture(t,config={}) {
       return {getTracks:()=>tracks};
     };
     Object.defineProperty(navigator,"mediaDevices",{value:{
+      enumerateDevices:async()=>config.inputs || [],
       getDisplayMedia:opts=>capture("tab",opts),
       getUserMedia:opts=>capture("mic",opts)
     }});
@@ -129,6 +130,41 @@ async function review(p) {
   await button(p,"Finish question").click();
 }
 const snapshot=p=>p.evaluate(()=>({...state,tracks:state.tracks.map(t=>t.readyState)}));
+
+test("Microphone errors name the blocked step without exposing device details",async t=>{
+  for (const [options,reason] of [
+    [{deny:true},/Privacy & Security/],
+    [{deny:"NotFoundError"},/No matching microphone/],
+    [{deny:"NotReadableError"},/microphone couldn’t start/],
+    [{noWorklet:true},/local audio processor/]
+  ]) {
+    const p=await fixture(t,options);
+    await start(p,"mic");
+    await button(p,"Microphone").waitFor();
+    assert.match(await p.textContent("#host"),reason);
+    assert.doesNotMatch(await p.textContent("#host"),/Private data/);
+    assert.equal((await snapshot(p)).calls.length,0);
+  }
+});
+
+test("A microphone choice is local and silent Meet output points to the microphone",async t=>{
+  const p=await fixture(t,{inputs:[{kind:"audioinput",deviceId:"micA",label:"Headset"}],width:320});
+  await button(p,"Microphone").click();
+  await p.getByLabel("Microphone input").selectOption({label:"Headset"});
+  await p.getByRole("checkbox").check();
+  await button(p,"Start microphone").click();
+  await button(p,"Finish question").waitFor();
+  assert.equal((await snapshot(p)).prompts[0].opts.audio.deviceId.exact,"micA");
+  await p.evaluate(()=>feed());
+  await p.waitForFunction(()=>document.querySelector("meter").value>0);
+  await button(p,"Discard").click();
+  await start(p);
+  await button(p,"Finish question").waitFor();
+  await p.evaluate(()=>feed(16000,0));
+  await button(p,"Finish question").click();
+  assert.match(await p.textContent("#host"),/Microphone for your own voice/);
+  assert.equal((await snapshot(p)).calls.length,0);
+});
 
 test("Tab capture needs fresh consent, never uses video, and sends only on explicit transcription",async t=>{
   const p=await fixture(t,{width:320});

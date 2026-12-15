@@ -12,6 +12,7 @@ from .swarm import StepError
 LOG = logging.getLogger(__name__)
 LEASE = 360
 REVIEW = 2*DAY
+MEET_REHEARSAL = "Private Meet rehearsal"
 
 
 class Interrupted(Exception):
@@ -112,20 +113,24 @@ def _reserve(db,ctl,actor,now):
     return key, actor, model
 
 
-def _live(db, key, now, status="working"):
+def _live(db, key, now, status="working", *, rehearsal=False):
+    # The foreground rehearsal can use only its own tagged coordinator turn.
+    # It expires on Start, even if the participant is still connected.
     row = db.execute("""SELECT t.member_id FROM org_turns t JOIN org_control c ON c.epoch=t.epoch
-        JOIN org_members m ON m.id=t.member_id WHERE (c.enabled OR EXISTS(
-          SELECT 1 FROM org_questions q WHERE q.turn_id=t.id AND q.status='pending'))
-        AND m.active AND t.id=?
-        AND t.status=? AND t.deadline>?""", (key,status,now)).fetchone()
+        JOIN org_members m ON m.id=t.member_id
+        WHERE m.active AND t.id=? AND t.status=? AND t.deadline>?
+        AND CASE WHEN t.result=? THEN ? AND NOT c.enabled AND t.member_id='coordinator'
+                 ELSE NOT ? AND (c.enabled OR EXISTS(
+                   SELECT 1 FROM org_questions q WHERE q.turn_id=t.id AND q.status='pending'))
+            END""", (key,status,now,MEET_REHEARSAL,rehearsal,rehearsal)).fetchone()
     if not row:
         raise Interrupted()
     return row["member_id"]
 
 
-def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None):
+def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None, rehearsal=False):
     with database(path,write=True) as db:
-        _live(db,key,now,"preparing")
+        _live(db,key,now,"preparing",rehearsal=rehearsal)
         if inputs and not inputs.current(db,now):
             raise Interrupted()
         if question_context is not None:

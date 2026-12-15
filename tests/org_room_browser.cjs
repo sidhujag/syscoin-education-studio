@@ -191,7 +191,7 @@ const btn=(root,name)=>root.getByRole("button",{name,exact:true});
 
 async function openSpeaker(page) {
   const [popup]=await Promise.all([page.context().waitForEvent("page"),
-    page.getByRole("link",{name:"Open speaker view",exact:true}).click()]);
+    page.getByRole("link",{name:"Present an answer",exact:true}).click()]);
   popup.setDefaultTimeout(3500);
   await popup.waitForLoadState();
   assert.ok(await popup.evaluate(()=>opener===null));
@@ -473,7 +473,7 @@ test("Audio stops on visibility change, leaving the room, and lock without resum
 test("Only the chosen answer ID goes to the speaker tab. Opening, refreshing and late acknowledgments reveal nothing.",async t=>{
   const app=await fixture(t,{width:300,viewport:320});
   const {page,row}=app;
-  const link=page.getByRole("link",{name:"Open speaker view",exact:true});
+  const link=page.getByRole("link",{name:"Present an answer",exact:true});
   assert.equal(await link.getAttribute("href"),"/organization/stage/");
   assert.equal(await link.getAttribute("target"),"_blank");
   assert.equal(await page.locator("a").count(),1);

@@ -36,7 +36,153 @@ class Meeting(TestCase):
     def tick(self):
         self.room.consider(lambda:list(self.rows), self.render, self.audio.append)
 
-    def test_only_brief_and_bounded_captions_reach_model(self):
+    def rehearsal(self):
+        self.f.update("UPDATE org_control SET enabled=0")
+        self.room = meet.Conversation(self.f.path, self.epoch, self.f.now+1800, "",
+                                      clock=lambda: self.f.now, rehearsal=True)
+
+    def test_rehearsal_is_a_separate_explicit_stopped_only_mode(self):
+        argv = ["standup", "--database", str(self.f.path)]
+        with patch.object(meet, "attend") as attend, patch.object(meet.getpass, "getpass") as prompt, \
+             patch("sys.stderr", io.StringIO()):
+            for args in (["--rehearse"], ["--rehearse", "--join", "--consent"], ["--rehearse", "--consent"]):
+                with self.subTest(args=args), patch("sys.argv", argv+args), self.assertRaises(SystemExit):
+                    meet.main()
+            prompt.assert_not_called()
+            attend.assert_not_called()
+            self.rehearsal()
+            prompt.return_value = "abc-defg-hij"
+            with patch("sys.argv", argv+["--rehearse", "--consent"]), \
+                 patch.object(meet.Path, "is_file", return_value=True), \
+                 patch.object(meet.org_room, "next_meeting", side_effect=AssertionError()), \
+                 patch.dict("os.environ", {"STUDIO_ATTENDEE_KEY": "local-test"}), \
+                 patch.object(meet.codex_runner, "available", return_value=True), \
+                 patch.object(meet, "audio", return_value=b"mp3"):
+                meet.main()
+            self.assertTrue(attend.call_args.args[0].rehearsal)
+            self.assertEqual(attend.call_args.args[2], "abc-defg-hij")
+            self.assertEqual(self.f.one("SELECT enabled FROM org_control")[0], 0)
+
+    def test_rehearsal_greets_once_then_counts_only_one_real_response(self):
+        self.rehearsal()
+        api = Mock(side_effect=[{"id": "bot_test"}, {"state": "waiting_room"},
+                               {"state": "joined_not_recording"}, [], {},
+                               {"state": "joined_recording"}, self.rows, self.rows, {},
+                               {"state": "joined_recording"}, self.rows, {"state": "ended"}])
+        with patch("sys.stdout", io.StringIO()) as log:
+            meet.attend(self.room, api, "abc-defg-hij", self.render, sleep=lambda _: None)
+        calls = [c.args for c in api.call_args_list]
+        config = calls[0][1]
+        self.assertEqual(config["deduplication_key"], "studio-aster-rehearsal")
+        self.assertEqual(config["bot_name"], "Aster Venn")
+        self.assertIn("AI coordinator", self.render.call_args_list[0].args[0])
+        self.assertEqual(config["recording_settings"], {"format":"none"})
+        self.assertEqual(config["automatic_leave_settings"]["max_uptime_seconds"], 600)
+        self.assertEqual(config["automatic_leave_settings"]["waiting_room_timeout_seconds"], 120)
+        self.assertEqual([c.args[0] for c in self.render.call_args_list], [meet.GREETING + " Can you hear me?", self.line])
+        self.assertEqual([c[0] for c in calls].count("/bot_test/output_audio"), 2)
+        self.f.request.assert_called_once()
+        self.assertEqual(tuple(self.f.one("SELECT enabled,epoch FROM org_control")), (0, self.epoch))
+        self.assertFalse(self.f.rows("SELECT * FROM org_questions"))
+        self.assertEqual(tuple(self.f.one("SELECT charged,input_tokens,output_tokens,status,result FROM org_turns")),
+                         (1, *scripted.USAGE, "completed", org_runtime.MEET_REHEARSAL))
+        self.assertIn("Waiting for admission", log.getvalue())
+        for private in ("abc-defg-hij", "Some Name", "what do you need", self.line):
+            self.assertNotIn(private, log.getvalue())
+
+    def test_rehearsal_uses_saved_style_without_private_context(self):
+        self.rehearsal()
+        self.f.update("""UPDATE org_members SET personality='Practical and kind.',
+                         interests='Architecture and tennis.' WHERE id='coordinator'""")
+        self.f.update("UPDATE org_minds SET outlook='Confidential change of view.' WHERE id='coordinator'")
+        self.f.ask("coordinator", "Private owner message")
+        self.tick()
+        context, _, prompt = self.f.request.call_args.args[2:5]
+        self.assertEqual(context["profile"], {"personality": "Practical and kind.",
+                                              "interests": "Architecture and tennis."})
+        self.assertIn("saved personality", prompt)
+        self.assertNotIn("Private owner message", json.dumps(context))
+        self.assertNotIn("Confidential change of view", json.dumps(context))
+        self.f.now += 8
+        self.add("Aster, what interests you?")
+        self.f.update("UPDATE org_members SET interests='https://example.org/' WHERE id='coordinator'")
+        self.tick()
+        self.assertEqual(self.f.request.call_args.args[2]["profile"]["interests"], "")
+
+    def test_rehearsal_stops_on_timeout_or_state_change_before_greeting(self):
+        for change in ("timeout", "epoch", "start"):
+            with self.subTest(change=change), patch("sys.stdout", io.StringIO()):
+                self.rehearsal()
+                self.f.update("UPDATE org_control SET epoch=?", self.epoch)
+                def race(line):
+                    if change == "timeout":
+                        self.f.now += 600
+                    elif change == "epoch":
+                        self.f.update("UPDATE org_control SET epoch=epoch+1")
+                    else:
+                        self.f.update("UPDATE org_control SET enabled=1")
+                    return b"mp3"
+                api = Mock(side_effect=[{"id":"bot_test"},{"state":"joined_recording"},{}])
+                meet.attend(self.room, api, "abc-defg-hij", race, sleep=lambda _: None)
+                api.assert_called_with("/bot_test/leave", {})
+                self.assertEqual(api.call_count, 3)
+                self.f.request.assert_not_called()
+
+    def test_rehearsal_does_not_displace_questions_or_exceed_budget(self):
+        self.rehearsal()
+        with org_store.database(self.f.path, write=True) as db:
+            meet.org_room.ask(db, org_store.member(db, "coordinator"), "My private question", "codex", self.f.now)
+        self.tick()
+        self.f.request.assert_not_called()
+        with org_store.database(self.f.path, write=True) as db:
+            self.assertEqual(meet.org_room.pending(db)["question"], "My private question")
+            meet.org_room.cancel(db, self.f.now)
+        self.f.update("UPDATE org_control SET budget=1")
+        for index in range(2):
+            self.f.now += 8
+            self.add(f"Aster, what about item {index}?")
+            self.tick()
+        self.assertEqual(self.f.usage()["calls"], 1)
+        self.f.request.assert_called_once()
+        self.assertEqual(len(self.audio), 1)
+
+    def test_stopped_rehearsal_turn_cannot_be_reused_as_other_work(self):
+        self.rehearsal()
+        with org_store.database(self.f.path, write=True) as db:
+            key, *_ = org_runtime._reserve(db, org_store.settings(db), "coordinator", self.f.now)
+            with self.assertRaises(org_runtime.Interrupted):
+                org_runtime._live(db, key, self.f.now, "preparing", rehearsal=True)
+            db.execute("UPDATE org_turns SET result=?", (org_runtime.MEET_REHEARSAL,))
+            with self.assertRaises(org_runtime.Interrupted):
+                org_runtime._live(db, key, self.f.now, "preparing")
+            self.assertEqual(org_runtime._live(db,key,self.f.now,"preparing",rehearsal=True), "coordinator")
+            db.execute("UPDATE org_turns SET member_id='engineering'")
+            with self.assertRaises(org_runtime.Interrupted):
+                org_runtime._live(db, key, self.f.now, "preparing", rehearsal=True)
+
+    def test_rehearsal_start_during_preparation_suppresses_charge(self):
+        self.rehearsal()
+        def start(*args, **kwargs):
+            self.f.update("UPDATE org_control SET enabled=1")
+            return self.model(*args, **kwargs)
+        self.f.request.side_effect = start
+        self.tick()
+        self.assertEqual(tuple(self.f.one("SELECT charged,status FROM org_turns")), (0,"interrupted"))
+        self.assertFalse(self.audio)
+
+    def test_rehearsal_state_change_after_send_keeps_only_usage(self):
+        self.rehearsal()
+        def start(*args, **kwargs):
+            result = self.model(*args, **kwargs)
+            self.f.update("UPDATE org_control SET enabled=1,epoch=epoch+1")
+            return result
+        self.f.request.side_effect = start
+        self.tick()
+        self.assertEqual(tuple(self.f.one("SELECT charged,input_tokens,output_tokens,status FROM org_turns")),
+                         (1, *scripted.USAGE, "interrupted"))
+        self.assertFalse(self.audio)
+
+    def test_only_role_style_brief_and_bounded_captions_reach_model(self):
         self.f.ask("coordinator", "Private discussion here")
         self.rows.clear()
         for index in range(6):
@@ -51,6 +197,8 @@ class Meeting(TestCase):
         for private in ("Private discussion", "Some Name", "private-id", "Statement 0", "example.org"):
             self.assertNotIn(private,json.dumps(context))
         self.assertTrue(context["addressed"])
+        self.assertEqual(set(context["profile"]), {"personality"})
+        self.assertEqual(self.f.request.call_args.args[4], meet.PROMPT)
         self.assertEqual(context["brief"], "We have a test build.")
         self.assertEqual(self.audio,[{"type":"audio/mp3","data":"bXAz"}])
         self.assertEqual(tuple(self.f.one("SELECT charged,input_tokens,output_tokens,status FROM org_turns")),
@@ -154,12 +302,16 @@ class Meeting(TestCase):
 
     def test_single_supervised_session_uses_local_audio_and_observes_end(self):
         api = Mock(side_effect=[{"id":"bot_test"}, {"state":"waiting_room"},
-                   {"state":"joined_recording"}, self.rows,self.rows,{},{"state":"ended"}])
+                   {"state":"joined_recording"}, [], {}, {"state":"joined_recording"},
+                   self.rows,self.rows,{},{"state":"ended"}])
         meet.attend(self.room,api,"abc-defg-hij",self.render,sleep=lambda _:None)
         calls = [c.args for c in api.call_args_list]
-        self.assertEqual(calls[0][1]["bot_name"],"Aster Venn (AI)")
+        self.assertEqual(calls[0][1]["bot_name"],"Aster Venn")
+        self.assertEqual([c.args[0] for c in self.render.call_args_list], [meet.GREETING, self.line])
+        self.assertIn("AI coordinator", meet.GREETING)
         self.assertEqual(calls[0][1]["recording_settings"],{"format":"none"})
-        self.assertEqual(calls[5],("/bot_test/output_audio",{"type":"audio/mp3","data":"bXAz"}))
+        self.assertEqual(calls[4],("/bot_test/output_audio",{"type":"audio/mp3","data":"bXAz"}))
+        self.assertEqual(calls[8], calls[4])
         self.assertEqual(calls[-1],("/bot_test",))
 
     def test_window_close_leaves_once(self):
@@ -194,4 +346,5 @@ class Meeting(TestCase):
             with self.assertRaises(error):
                 meet.attend(self.room,api,"abc-defg-hij",self.render,sleep=lambda _:None)
             api.assert_called_with("/bot_test/leave",{})
+            self.assertNotIn("/bot_test/output_audio", [c.args[0] for c in api.call_args_list])
         self.f.request.assert_not_called()

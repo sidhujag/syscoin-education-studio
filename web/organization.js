@@ -237,7 +237,7 @@
       } else if (data.next_at > data.now+10) message = "Running · next check "+time(data.next_at);
       else message = "Running · choosing the next member";
     } else if (view==="room") {
-      message = "Background work is stopped. You can ask one person at a time here.";
+      message = "Background work is stopped. You can still talk privately or open a team room.";
     } else if (view==="studio") {
       message = "Organization stopped. Studio desks keep their own schedules.";
     } else if (!config.started_at) message = "Ready when you are. Start to give your coordinator the first turn.";

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("studio")
 RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/|story/)")
 ORG_ROUTE = re.compile(r"/api/private/organization(?:/(member|events|work|notes|people|projects|replay|room|stage|voice|chats?))?")
-ORG_ASSET = re.compile(r"/(?:organization|org-(?:tree|inspector|memory|work|portraits|stories|projects|room|stage|listen|chat))\.(?:js|css)")
+ORG_ASSET = re.compile(r"/(?:organization|org-(?:tree|inspector|memory|work|portraits|stories|projects|room|stage|listen|chat|huddle))\.(?:js|css)")
 
 
 def _contributor_response(handler, *, private=False, data=None):

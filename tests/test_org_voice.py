@@ -106,6 +106,61 @@ class KokoroSpeech(TestCase):
             self.assertTrue(0 < mix < 30 and 145 <= rate <= 175)
         self.launch.assert_not_called()
 
+    def test_meet_heartbeat_preserves_model_only_across_long_silence(self):
+        # Advance the idle timer deterministically, without a real speech model.
+        with patch.object(voice, "threading") as threads, patch.object(voice, "monotonic") as clock:
+            threads.Timer.side_effect = lambda seconds, callback: Mock(interval=seconds)
+            voice.speak("coordinator", "One line", meet=True)
+            worker, idle = voice._worker, voice._expiry
+            self.assertEqual(idle.interval, voice._IDLE)
+            clock.return_value = 115
+            voice.keep_meet_warm()
+            self.assertIs(voice._expiry, idle)
+            threads.current_thread.return_value = idle
+            clock.return_value = 120
+            voice._expire()
+            self.assertIsNone(voice._last)
+            self.assertIs(voice._worker, worker)
+            self.assertEqual(voice._expiry.interval, voice._MEET_GRACE - 5)
+            # Another heartbeat can extend the warm model through a second gap.
+            threads.current_thread.return_value = voice._expiry
+            clock.return_value = 140
+            voice.keep_meet_warm()
+            clock.return_value = 145
+            voice._expire()
+            self.assertIs(voice._worker, worker)
+            voice.speak("coordinator", "One line", meet=True)
+            self.launch.assert_called_once()
+            self.assertEqual(len(worker.stdin.getvalue().splitlines()), 2)
+            voice._expire()  # Stale timer racing with the fresh reply.
+            self.assertIsNotNone(voice._last)
+            threads.current_thread.return_value = voice._expiry
+            clock.return_value += voice._IDLE
+            voice._expire()
+            self.assertIsNone(voice._worker)
+            self.assertIsNone(voice._last)
+
+    def test_meet_heartbeat_never_launches_or_extends_private_or_busy_workers(self):
+        voice.keep_meet_warm()
+        self.launch.assert_not_called()
+        voice.speak("coordinator", "First", meet=True)
+        with voice._SLOT:
+            voice.keep_meet_warm()
+        self.assertIsNone(voice._meet_until)
+        voice.keep_meet_warm()
+        self.assertIsNotNone(voice._meet_until)
+        voice.speak("coordinator", "Other", meet=False)
+        voice.keep_meet_warm()
+        self.assertIsNone(voice._meet_until)
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_heartbeat_does_not_revive_an_exited_meet_worker(self):
+        voice.speak("coordinator", "One line", meet=True)
+        voice._worker.poll.return_value = 1
+        voice.keep_meet_warm()
+        self.assertIsNone(voice._meet_until)
+        self.launch.assert_called_once()
+
     def test_clean_private_pipe_and_24khz_pcm(self):
         line = ('-n hidden-text\n [[rate 800]] ［［slnc 500］］ <voice name="Other">zkSYS</voice>'
                 ' and $SYS on Syscoin. Check 3 < 4.\x00 [testnet only]')

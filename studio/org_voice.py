@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import threading
+from time import monotonic
 import unicodedata
 import wave
 
@@ -59,6 +60,7 @@ _HZ = 24000
 _MAX_FRAMES = 180 * _HZ
 _TIMEOUT = 30
 _IDLE = 120
+_MEET_GRACE = 30
 
 
 def _style(member_id):
@@ -226,15 +228,15 @@ def _request(worker, style, text):
     return buffer.getvalue()
 
 
-_worker = _worker_config = _expiry = _last = None
+_worker = _worker_config = _expiry = _last = _meet_until = None
 
 
 def _stop():
-    global _worker, _worker_config, _expiry, _last
+    global _worker, _worker_config, _expiry, _last, _meet_until
     worker = _worker
     if _expiry:
         _expiry.cancel()
-    _worker = _worker_config = _expiry = _last = None
+    _worker = _worker_config = _expiry = _last = _meet_until = None
     if worker:
         try:
             worker.stdin.close()
@@ -248,15 +250,42 @@ def _stop():
         worker.stdout.close()
 
 
+def keep_meet_warm():
+    """Refresh a live Meet worker on a joined heartbeat without starting one."""
+    global _meet_until
+    if not _SLOT.acquire(blocking=False):
+        return
+    try:
+        if _worker is not None and _worker_config[1] and _worker.poll() is None:
+            _meet_until = monotonic() + _MEET_GRACE
+    finally:
+        _SLOT.release()
+
+
+def _schedule_expiry(delay):
+    global _expiry
+    _expiry = threading.Timer(delay, _expire)
+    _expiry.daemon = True
+    _expiry.start()
+
+
 def _expire():
+    global _last
     with _SLOT:
-        if _expiry is threading.current_thread():
+        if _expiry is not threading.current_thread():
+            return
+        # Only the model stays warm. Drop speech on its original deadline.
+        _last = None
+        remaining = _meet_until - monotonic() if _meet_until is not None else 0
+        if remaining > 0 and _worker.poll() is None:
+            _schedule_expiry(remaining)
+        else:
             _stop()
 
 
 def speak(member_id: str, text: str, *, meet: bool = False) -> bytes:
     """Render an approved line as mono WAV. Never queue a second request."""
-    global _worker, _worker_config, _expiry, _last
+    global _worker, _worker_config, _last
     style, line = _style(member_id), _plain(text)
     key = (member_id, sha256(text.encode("utf-8")).digest())
     if not _SLOT.acquire(blocking=False):
@@ -271,9 +300,7 @@ def speak(member_id: str, text: str, *, meet: bool = False) -> bytes:
             _expiry.cancel()
         if not _last or _last[0] != key:
             _last = (key, _request(_worker, style, line))
-        _expiry = threading.Timer(_IDLE, _expire)
-        _expiry.daemon = True
-        _expiry.start()
+        _schedule_expiry(_IDLE)
         return _last[1]
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         _stop()

@@ -184,3 +184,257 @@ class RollingCaptions(TestCase):
         self.poll()
         self.decide.assert_not_called()
         self.output.assert_not_called()
+
+
+class SharedChat(TestCase):
+    def setUp(self):
+        self.now = 100.1
+        self.room = meet.Conversation(None, 1, 1800, "", clock=lambda: self.now)
+        self.room.active = Mock(return_value=True)
+        self.rows = []
+        self.messages = [self.message(100, "Aster, can you read this?")]
+        self.decide = self.enterContext(patch.object(meet, "decide", return_value="Tomorrow."))
+        self.render = Mock(return_value=b"voice")
+        self.output = Mock()
+
+    @staticmethod
+    def message(at, text, **kw):
+        return {"text": text, "timestamp_ms": int(at*1000), "sender_name": "Demo",
+                "sender_uuid": "person-one", "to": "everyone", **kw}
+
+    def poll(self):
+        def read(path):
+            return self.rows if path.endswith("transcript") else {"results": list(reversed(self.messages))}
+        self.room.consider(lambda: meet.discussion(read, "/bot_demo", 95000), self.render, self.output)
+
+    def start(self):
+        self.poll()
+        self.output.assert_called_once()
+        self.output.reset_mock()
+        self.decide.assert_not_called()
+        self.now += 21
+
+    def test_21_seconds_same_person_one_unnamed_follow_up_even_after_speech(self):
+        self.start()
+        self.rows = [fragment("Good morning", 115000, uuid="another")]
+        self.messages.append(self.message(121, "Traduce esto al inglés por favor"))
+        self.poll()
+        self.poll()
+        self.output.assert_called_once()
+        self.decide.assert_called_once()
+        payload = self.decide.call_args.args[2]
+        self.assertTrue(payload["shared_chat_follow_up"])
+        self.assertEqual([t["via"] for t in payload["discussion"]], ["chat","chat"])
+        self.assertNotIn("person-one", str(payload))
+        self.assertNotIn("Demo", str(payload))
+        self.now += 5
+        self.messages.pop()
+        self.messages.append(self.message(126, "Unrelated conversation"))
+        self.poll()
+        self.decide.assert_called_once()
+
+    def test_deleted_parent_during_generation_suppresses_follow_up(self):
+        self.start()
+        self.messages.append(self.message(121, "What day?"))
+        def retract(line):
+            self.messages.pop(0)
+            return b"voice"
+        self.render.side_effect = retract
+        self.poll()
+        self.decide.assert_called_once()
+        self.output.assert_not_called()
+
+    def test_other_person_or_private_or_filtered_message_cannot_prompt(self):
+        self.start()
+        for kwargs in (dict(sender_uuid="other"), dict(sender_uuid=None), dict(to="someone")):
+            self.messages[1:] = [self.message(121, "What day?", **kwargs)]
+            self.poll()
+        self.messages[1:] = [self.message(121, "https://example.invalid")]
+        self.poll()
+        self.decide.assert_not_called()
+        self.output.assert_not_called()
+
+    def test_similar_display_name_does_not_claim_follow_up(self):
+        self.start()
+        self.messages.append(self.message(121, "What day?", sender_uuid="another"))
+        self.poll()
+        self.now += 1
+        self.messages[1:] = [self.message(122, "What day?")]
+        self.poll()
+        self.decide.assert_not_called()
+
+    def test_expiry_and_missing_original(self):
+        self.start()
+        anchor = self.messages.pop()
+        self.messages.append(self.message(121, "What day?"))
+        self.poll()
+        self.now += 30
+        self.messages[:] = [anchor, self.message(151, "What day?")]
+        self.poll()
+        self.decide.assert_not_called()
+
+    def test_direct_chat_after_two_seconds_does_not_wait_for_group_voice_delay(self):
+        self.poll()
+        self.now += 2
+        self.messages.append(self.message(102, "Aster, when do we start?"))
+        self.poll()
+        self.poll()
+        self.decide.assert_called_once()
+        self.assertEqual(self.output.call_count, 2)
+
+    def test_other_chat_and_unsafe_content_do_not_inherit_address(self):
+        self.start()
+        self.messages.extend([self.message(115, "https://example.invalid"), self.message(121, "When?")])
+        self.poll()
+        self.decide.assert_not_called()
+
+    def test_changed_parent_cannot_authorize_follow_up(self):
+        self.start()
+        self.messages[0]["text"] = "Aster, are you speaking?"
+        self.messages.append(self.message(121, "What day?"))
+        self.poll()
+        self.decide.assert_not_called()
+
+    def test_deleted_then_restored_message_does_not_reopen_follow_up(self):
+        self.start()
+        anchor = self.messages.pop()
+        self.poll()
+        self.messages[:] = [anchor, self.message(121, "What day?")]
+        self.poll()
+        self.decide.assert_not_called()
+
+    def test_follow_up_fails_closed_if_chat_is_unavailable_at_playback(self):
+        self.start()
+        self.messages.append(self.message(121, "When?"))
+        def remove(_):
+            self.messages = None
+            return b"voice"
+        self.render.side_effect = remove
+        def read(path):
+            if path.endswith("transcript"):
+                return []
+            if self.messages is None:
+                raise TimeoutError
+            return self.messages
+        self.room.consider(lambda: meet.discussion(read, "/bot_demo", 95000), self.render, self.output)
+        self.decide.assert_called_once()
+        self.output.assert_not_called()
+
+    def test_message_id_replacement_and_whole_second_ties(self):
+        self.messages[0]["id"] = "first"
+        self.start()
+        self.messages[0]["id"] = "substitute"
+        self.messages.append(self.message(121, "Any details?"))
+        self.poll()
+        self.decide.assert_not_called()
+        self.messages[:] = [self.message(122, "Aster, can you read this?")]
+        self.now += 1
+        self.poll()
+        self.now += 2
+        self.messages.insert(0, self.message(122, "Wait", sender_uuid="other"))
+        self.messages.append(self.message(124, "Any details?"))
+        self.poll()
+        self.decide.assert_not_called()
+
+    def test_busy_does_not_carry_permission_over_a_follow_up_edit(self):
+        self.start()
+        self.messages.append(self.message(121, "Tomorrow?"))
+        self.decide.side_effect = [meet._BUSY, "Obsolete"]
+        self.poll()
+        self.messages[-1]["text"] = "Tomorrow!"
+        self.now += 1
+        self.poll()
+        self.decide.assert_called_once()
+        self.output.assert_not_called()
+
+    def test_meet_speech_heartbeat_tracks_admission(self):
+        self.room.approved = None
+        self.room.path = None
+        states = iter(["waiting_room", "joined_recording", "joined_recording", "ended"])
+        def api(path, body=None):
+            if not path:
+                return {"id":"bot_demo"}
+            if path == "/bot_demo" and not body:
+                return {"state": next(states)}
+            return []
+        def tick(_):
+            self.now += 9
+        with patch.object(meet, "_report"), patch.object(meet.org_voice, "keep_meet_warm") as warm:
+            meet.attend(self.room, api, "abc-defg-hij", self.render, sleep=tick)
+        self.assertEqual(warm.call_count, 2)
+
+
+class SpokenFollowUps(TestCase):
+    def setUp(self):
+        self.now = 100
+        self.room = meet.Conversation(None, 1, 1900, "", clock=lambda: self.now)
+        self.room.active = Mock(return_value=True)
+        self.decide = self.enterContext(patch.object(meet, "decide", side_effect=["First.", "Second."]))
+        self.rows = []
+        self.output = Mock()
+        self.render = Mock(return_value=b"voice")
+
+    def speak(self, text, at=100, member="one", via="caption"):
+        self.now = at
+        self.rows.append(dict(fragment(text, (at-2)*1000, uuid=member), via=via))
+        self.poll()
+
+    def poll(self):
+        self.room.consider(lambda: self.rows, self.render, self.output)
+
+    def test_spoken_alias_then_room_mic_check_uses_local_audio(self):
+        self.speak("Could we ask Astra for an update?")
+        self.speak("Can you hear me?", 117, member="two")
+        self.decide.assert_called_once()
+        self.assertIn("captions", self.render.call_args.args[0])
+        self.assertEqual(self.output.call_count, 2)
+        self.speak("Which build?", 124, member="two")
+        self.decide.assert_called_once()
+
+    def test_alias_mic_check_without_punctuation_and_no_model(self):
+        self.speak("Astor is my mic working")
+        self.decide.assert_not_called()
+        self.output.assert_called_once()
+
+    def test_chat_product_mentions_and_stale_checks_do_not_prompt(self):
+        self.speak("Are you using GPT-6.3 Astra?")
+        self.speak("Astor, can you hear me?", 112, via="chat")
+        self.speak("Is my mic working?", 152)
+        self.decide.assert_not_called()
+        self.output.assert_not_called()
+
+    def test_continuation_is_limited_to_one_spoken_question(self):
+        self.speak("Aster, tell us about the wallet.")
+        self.speak("When can we test it?", 118)
+        self.speak("One more thing?", 126)
+        self.assertEqual(self.decide.call_count, 2)
+        self.assertEqual(self.output.call_count, 2)
+
+    def test_interruption_ends_the_spoken_exchange(self):
+        self.speak("Aster, tell us about the wallet.")
+        self.speak("I can explain.", 108, "two")
+        self.speak("When can we test it?", 116)
+        self.decide.assert_called_once()
+        self.output.assert_called_once()
+
+    def test_spoken_follow_up_correction_replaces_unplayed_answer_once(self):
+        self.decide.side_effect = ["First.", "Old answer.", "Corrected."]
+        self.speak("Aster, what is next?")
+        def edit(_):
+            self.rows[-1]["transcription"]["transcript"] = "And the next day?"
+            return b"stale"
+        self.render.side_effect = edit
+        self.speak("And tomorrow?", 108)
+        self.output.assert_called_once()
+        self.render.side_effect = None
+        self.poll()
+        self.poll()
+        self.assertEqual(self.output.call_count, 2)
+        self.assertEqual(self.render.call_args.args, ("Corrected.",))
+
+    def test_spoken_alias_split_exit_has_priority_over_new_question(self):
+        self.rows = [fragment("Astra", 96000), fragment("please leave the call.", 97000)]
+        with self.assertRaises(org_runtime.Interrupted):
+            self.speak("Aster, what is next?", member="two")
+        self.decide.assert_not_called()
+        self.output.assert_not_called()

@@ -14,9 +14,11 @@ Aster can also offer a brief update or ask about a blocker. Each model decision 
 
 ## If Aster stays quiet
 
-Expand **Google Meet** in Studio to see the last voice update. Aster can choose to listen. If someone else speaks before her reply is ready, she yields. A new caption that only adjusts timing lets her finish the same reply after a pause. For a direct question, start with “Aster” and give her time to respond.
+Expand **Google Meet** in Studio to see the last voice update. Aster can choose to listen. If someone else speaks before her reply is ready, she yields. A new caption that only adjusts timing lets her finish the same reply after a pause. For a direct question, start with “Aster” and give her time to respond. Aster follows Meet’s captions. She recognizes common caption spellings of her name in spoken questions. You can ask one more question within 25 seconds of her spoken reply if Meet identifies you as the same speaker and nobody else has taken the floor.
 
-With **Read shared chat** enabled, send “Aster, can you read this?” to everyone and pause. This short check uses local speech and skips the model. A connector acknowledgment confirms that the audio request arrived. Someone on the call must confirm they heard it.
+With **Read shared chat** enabled, address Aster in a message to everyone. She replies aloud. You can send one follow-up within 45 seconds without repeating her name if yours is the next public message and Meet provides the same participant ID. Other people can keep talking in between. Aster uses the two chat messages for that follow-up. Edits, deleted messages or a change of sender can end the exchange. Start a new question with her name.
+
+To check audio, send “Aster, can you read this?” to everyone and pause. This short check uses local speech and skips the model. A connector acknowledgment confirms that the audio request arrived. Someone on the call must confirm they heard it.
 
 ## What travels between calls
 

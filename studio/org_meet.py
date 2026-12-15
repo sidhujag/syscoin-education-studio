@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+from typing import NamedTuple
 
 from . import codex_runner, org_brain, org_meet_memory, org_personality, org_room, org_runtime, org_store, org_voice
 from .swarm import StepError
@@ -29,7 +30,10 @@ Respond with one concise spoken thought, usually under 15 words, or listen with 
 When addressed, answer the question directly, even if it is short or spans several captions.
 If asked to translate, translate the supplied sentence. If something essential is missing,
 ask a short clarifying question. Use only the shared briefing and conversation.
-A mention about you in a conversation between others is not necessarily a request.
+Meet captions sometimes transcribe your name as Astra or Astor. Use context to tell a
+question for you from a product discussion or a conversation between other people.
+A shared chat follow-up is from the same participant who just addressed you.
+Answer it aloud if it continues their request. Listen if they moved on or addressed someone else.
 Volunteer a brief update only when it changes the team's next decision. Ask one specific
 follow-up if you are curious about a material assumption, need a missing fact, or a
 blocker needs an owner. Give others room. Skip repetition, filler and questions already
@@ -111,6 +115,7 @@ _LEAVE = re.compile(
 
 
 _BUSY = object()
+_FOLLOW_MS = 45000
 
 
 def _voice(approved, event):
@@ -196,9 +201,28 @@ def decide(path, epoch, context, clock, *, rehearsal_end=None, meeting_end=None,
             org_runtime._receipt(db, key, int(clock()), usage, status, label, unspent)
 
 
+_SPOKEN_NAME = re.compile(r"\b(?:astra|astor)\b", re.I)
+
+
+def _spoken_address(text):
+    """Consider plausible vocatives in captions. Typed product names stay literal."""
+    if not _SPOKEN_NAME.search(text):
+        return False
+    if re.search(r"\b(?:gpt[- ]?[0-9.]*|model|using|use|about|with|of)\s+(?:astra|astor)\b"
+                 r"|\b(?:astra|astor)\s+(?:model|api|pricing|costs?|version)\b", text, re.I):
+        return False
+    return bool("?" in text or _connection_check(text, "caption")
+                or re.search(r"\b(?:you|your|please|hey|hola|puedes|podrías|traduce|oye)\b", text, re.I)
+                or re.match(r"^\s*(?:astra|astor)\s*[,!:]", text, re.I))
+
+
 def _connection_check(text, via):
     """Answer literal transport checks from the input we just received."""
+    if via == "caption":
+        text = _SPOKEN_NAME.sub("Aster", text)
     question = re.sub(r"[,.?!]+", " ", text.casefold()).split()
+    if via == "caption" and question[:1] in (["hey"], ["hi"]) and question[1:2] == ["aster"]:
+        question.pop(0)
     if question[:1] == ["aster"]:
         question.pop(0)
     if question[-1:] == ["aster"]:
@@ -225,11 +249,40 @@ class Conversation:
         self.retry_revision = None
         self._last_chat = None
         self.last_poll = None
-        self.next_prompt = self.next_volunteer = 0
+        self.next_prompt = self.next_chat = self.next_volunteer = 0
+        self._clear_chat()
         self.previous = ""
         self._waiting = None
         self._answered = -1
         self._continued = -1
+        self._mic_until = 0
+        self._voice_partner = None
+
+    def _clear_chat(self):
+        self._chat_anchor = self._follow_candidate = None
+        self._chat_answer = ""
+
+    def _follow(self, rows, now):
+        """Bind just the next public message to the participant who addressed us."""
+        anchor = self._chat_anchor
+        if not anchor:
+            return
+        if now * 1000 > anchor.when + _FOLLOW_MS:
+            self._clear_chat()
+            return
+        if isinstance(rows, _ChatUnavailable):
+            return
+        newest = next((r for r in reversed(rows) if _valid_row(r) and r.get("via") == "chat"),
+                      None) if isinstance(rows, list) else None
+        if newest and newest.get("chat_open"):
+            key = newest.get("chat_key")
+            if key == anchor and not self._follow_candidate:
+                return
+            if newest.get("chat_parent") == anchor and self._follow_candidate in (None, key):
+                self._follow_candidate = key
+                return
+        # Deletion, edits, another sender or a filtered message break the pair.
+        self._clear_chat()
 
     def active(self):
         with org_store.database(self.path) as db:
@@ -247,13 +300,20 @@ class Conversation:
                 # A timeout is not a deletion. Keep only this room's most recent
                 # public message, and never let it hide a newer spoken turn.
                 cached = self._last_chat
-                if cached and (not rows or rows[-1]["timestamp_ms"] < cached["timestamp_ms"]):
+                if (cached and not cached.get("chat_parent")
+                        and (not rows or rows[-1]["timestamp_ms"] < cached["timestamp_ms"])):
                     rows.append(cached)
             else:
                 self._last_chat = None
             now = self.clock()
             _latest_leave(rows, now, self.last_poll)
             self.last_poll = now
+            self._follow(rows, now)
+            if self._voice_partner:
+                speaker, until, _ = self._voice_partner
+                if (now > until or not isinstance(rows, list)
+                        or _speaker_changed(rows, self._answered, speaker)):
+                    self._voice_partner = None
             rows = _discussion_rows(rows, now)
             if rows and rows[-1].get("via") == "chat":
                 self._last_chat = rows[-1]
@@ -281,26 +341,45 @@ class Conversation:
         first = start > self.last
         identity = _speaker(row)
         span = _addressed_span(rows)
-        revision = span or ((start, _revision(text)),)
+        revision = _request_revision(row, span)
         if not first and (not self.retry_revision or self.retry_revision[0] != identity
                           or self.retry_revision[1] == revision):
             return
         # Meet can cut one speaker's request into several adjacent lines.
         # Only carry the address across a continuous same-person utterance.
         continued = len(span) > 1
-        direct = self.one_on_one or bool(span and (
+        follow_up = (self._chat_anchor if via == "chat" and self._follow_candidate
+                     and row.get("chat_key") == self._follow_candidate else None)
+        direct = self.one_on_one or bool(follow_up) or bool(span and (
             not continued or not first or span[0][0] > max(self._answered, self._continued)))
+        mic = _connection_check(text, via) if via == "caption" else ""
+        # An explicit room mic check just after someone addressed Aster can be
+        # answered locally. No identity or earlier conversation is reused.
+        if mic and now <= self._mic_until:
+            direct = True
+        spoken_follow = (via == "caption" and not direct and not span and
+                         self._voice_partner is not None and identity == self._voice_partner[0]
+                         and self._voice_partner[2] in (None, start)
+                         and start > self._answered and "?" in text)
+        direct = direct or spoken_follow
         relevant = re.search(r"\b(blocked|blocker|unclear|undecided|owner|unassigned|stuck|"
                              r"any updates|any questions|any thoughts|need to decide|who can)\b", text, re.I)
         pause = 0 if via == "chat" else .35 if direct else 3
-        if ((not direct and not relevant) or age < pause
-                or (first and now < (self.next_prompt if direct else self.next_volunteer))):
+        ready = (self.next_chat if via == "chat" or mic else self.next_prompt) if direct else self.next_volunteer
+        if ((not direct and not relevant) or age < pause or (first and now < ready)):
             return
         turns = [{"speaker": "Aster" if _from_aster(r) else "participant",
                   "via": r.get("via", "caption"), "text": r["transcription"]["transcript"]} for r in rows]
-        check = _connection_check(text, via) if direct else ""
-        line = check or decide(self.path, self.epoch, {"brief": self.brief, "discussion": turns,
-                               "addressed": bool(direct), "previous_response": self.previous}, self.clock,
+        context = {"brief": self.brief, "discussion": turns,
+                   "addressed": bool(direct), "previous_response": self.previous}
+        if follow_up:
+            # Keep the typed exchange separate from intervening speech.
+            context["shared_chat_follow_up"] = True
+            context["discussion"] = [{"speaker": "participant", "via": "chat", "text": follow_up.words},
+                                     turns[-1]]
+            context["previous_response"] = self._chat_answer
+        check = (mic if via == "caption" else _connection_check(text, via)) if direct and not follow_up else ""
+        line = check or decide(self.path, self.epoch, context, self.clock,
                                rehearsal_end=self.end if self.rehearsal else None,
                                meeting_end=self.end, approved=self.approved)
         if line is _BUSY:
@@ -309,8 +388,20 @@ class Conversation:
             return
         if continued and direct:
             self._continued = span[0][0]
+        if direct and span:
+            self._mic_until = now + 30
+        elif mic:
+            self._mic_until = 0
+        # Allow the one material correction on this same follow-up, without
+        # opening a continuing chain of unaddressed questions.
+        self._voice_partner = (identity, self._voice_partner[1], start) if spoken_follow else None
         self.last = start
         self.retry_revision = (identity, revision) if first and via == "caption" else None
+        if via == "chat":
+            self._clear_chat()
+            if span and row.get("chat_open"):
+                self._chat_anchor = row["chat_key"]
+        self.next_chat = now + 1
         self.next_prompt = now + (1 if self.one_on_one else 5)
         self.next_volunteer = now + 90
         if not line or not self.active():
@@ -322,21 +413,22 @@ class Conversation:
         if not data:
             _voice(self.approved, "unavailable")
             return
-        self._waiting = (identity, revision, line, data,
+        partner = identity if via == "caption" and span and (identity[2] or "").strip() and direct else None
+        self._waiting = (identity, revision, follow_up, partner, line, data,
                          (start + row["duration_ms"]) / 1000 + 20)
         self._deliver(read(), output)
 
     def _deliver(self, rows, output):
         """Only speak to the same still-current request, once, after a pause."""
         pending, self._waiting = self._waiting, None
-        identity, revision, line, data, deadline = pending
+        identity, revision, follow_up, partner, line, data, deadline = pending
         if not rows or self.clock() > deadline:
             _voice(self.approved, "expired")
             return False
         latest = rows[-1]
-        current = _addressed_span(rows) or ((latest["timestamp_ms"],
-                                             _revision(latest["transcription"]["transcript"])),)
-        if _speaker(latest) != identity or current != revision:
+        current = _request_revision(latest, _addressed_span(rows))
+        if (_speaker(latest) != identity or current != revision
+                or (follow_up and latest.get("chat_parent") != follow_up)):
             _voice(self.approved, "superseded")
             return False
         if not self.active():
@@ -352,15 +444,43 @@ class Conversation:
         self.previous = line
         self._answered = self.last
         output({"type": "audio/mp3", "data": base64.b64encode(data).decode("ascii")})
+        self._voice_partner = (partner, self.clock() + 25, None) if partner else None
+        if identity[0] == "chat" and self._chat_anchor:
+            self._chat_answer = line
         _voice(self.approved, "queued")
         return True
+
+
+class _ChatKey(NamedTuple):
+    # Only the words are model context. The identity and message ID stay local.
+    when: int
+    sender: tuple
+    words: str
+    message_id: str
+
+
+def _request_revision(row, span):
+    if row.get("via") == "chat":
+        return row.get("chat_key") or (row["timestamp_ms"], row["transcription"]["transcript"])
+    return span or ((row["timestamp_ms"], _revision(row["transcription"]["transcript"])),)
+
+
+def _speaker_changed(rows, since, speaker):
+    for row in reversed(rows):
+        if not _valid_row(row):
+            return True
+        if row["timestamp_ms"] < since:
+            break
+        if row.get("via", "caption") == "caption" and not _from_aster(row) and _speaker(row) != speaker:
+            return True
+    return False
 
 
 def _adjacent(first, second):
     """Only combine neighboring voice captions with a confirmed speaker ID."""
     identity = _speaker(first)
     gap = second["timestamp_ms"] - (first["timestamp_ms"] + first["duration_ms"])
-    return (identity[0] == "caption" and bool(identity[2]) and identity == _speaker(second)
+    return (identity[0] == "caption" and bool((identity[2] or "").strip()) and identity == _speaker(second)
             and first["timestamp_ms"] < second["timestamp_ms"] and 0 <= gap <= 1000)
 
 
@@ -375,7 +495,9 @@ def _addressed_span(rows):
         if not text:
             break
         fragments.append((row["timestamp_ms"], _revision(text)))
-        if re.search(r"\baster\b", text, re.I):
+        phrase = " ".join(r["transcription"]["transcript"] for r in rows[-len(fragments):])
+        if (re.search(r"\baster\b", text, re.I)
+                or (row.get("via", "caption") == "caption" and _spoken_address(phrase))):
             return tuple(reversed(fragments))
         tail = row
     return ()
@@ -428,6 +550,11 @@ def _discussion_rows(rows, now):
     return result
 
 
+def _leave_words(row):
+    text = row["transcription"]["transcript"]
+    return _SPOKEN_NAME.sub("Aster", text) if row.get("via", "caption") == "caption" else text
+
+
 def _latest_leave(rows, now, previous_poll=None):
     # Honor a fresh request even if several people spoke in the same poll.
     # The four-turn context limit applies only to what the model may see.
@@ -440,7 +567,7 @@ def _latest_leave(rows, now, previous_poll=None):
         end = (row["timestamp_ms"] + row["duration_ms"]) / 1000
         # A long model or voice turn may have blocked polling for over 15s.
         if end <= now and (now - end <= 15 or (previous_poll is not None and end >= previous_poll)):
-            words = row["transcription"]["transcript"]
+            words = _leave_words(row)
             if _LEAVE.search(words):
                 raise org_runtime.Interrupted()
             # A request to leave can itself straddle caption lines. Keep this
@@ -448,7 +575,7 @@ def _latest_leave(rows, now, previous_poll=None):
             for earlier in reversed(rows[max(0,index-3):index]):
                 if not _valid_row(earlier) or not _adjacent(earlier, row):
                     break
-                words = earlier["transcription"]["transcript"] + " " + words
+                words = _leave_words(earlier) + " " + words
                 if _LEAVE.search(words):
                     raise org_runtime.Interrupted()
                 row = earlier
@@ -475,20 +602,39 @@ def discussion(api, route, since, *, shared_chat=True):
     messages = page.get("results") if isinstance(page, dict) else page
     if not isinstance(messages, list):
         return _ChatUnavailable(sorted(rows, key=lambda row: row["timestamp_ms"]))
-    for item in messages:
-        if not isinstance(item, dict) or item.get("to") != "everyone":
-            continue
+    public = [item for item in messages if isinstance(item, dict) and item.get("to") == "everyone"
+              and type(item.get("timestamp_ms")) is int and since <= item["timestamp_ms"] < 2**63]
+    public.sort(key=lambda item: item["timestamp_ms"])
+    parent = None
+    for i, item in enumerate(public):
+        # Even a filtered or malformed public message breaks a chat pair.
+        previous, parent = parent, None
         when = item.get("timestamp_ms")
         body = item.get("text")
         sender = item.get("sender_name", "")
-        if (type(when) is not int or not since <= when < 2**63 or not isinstance(body, str)
-                or not isinstance(sender, str)):
+        if not isinstance(body, str) or not isinstance(sender, str):
             continue
         body = re.sub(r"^\s*@aster\b", "Aster", body, flags=re.I)
-        if not _safe(body, 700) and not _LEAVE.search(body):
+        clean = _safe(body, 700)
+        if (not clean or clean.casefold() in ("[redacted]", "[deleted]")) and not _LEAVE.search(body):
             continue
-        rows.append({"speaker_name": sender, "timestamp_ms": when,
-                     "duration_ms": 0, "transcription": {"transcript": body}, "via": "chat"})
+        uid = item.get("sender_uuid")
+        row = {"speaker_name": sender, "timestamp_ms": when, "duration_ms": 0,
+               "transcription": {"transcript": body}, "via": "chat"}
+        message_id = item.get("id", "")
+        if isinstance(uid, str) and uid.strip() and clean and isinstance(message_id, str):
+            row["speaker_uuid"] = uid
+            key = row["chat_key"] = _ChatKey(when, _speaker(row), clean, message_id)
+            # The connector rounds to whole seconds. Never infer the order of a tie.
+            if ((i == 0 or public[i-1]["timestamp_ms"] < when) and
+                    (i+1 == len(public) or public[i+1]["timestamp_ms"] > when)):
+                row["chat_open"] = i+1 == len(public)
+                if re.search(r"\baster\b", clean, re.I):
+                    parent = key
+                elif (previous and previous.sender == key.sender
+                      and when - previous.when <= _FOLLOW_MS):
+                    row["chat_parent"] = previous
+        rows.append(row)
     return sorted(rows, key=lambda row: row["timestamp_ms"])
 
 
@@ -560,6 +706,9 @@ def attend(room, api, code, render, *, sleep=time.sleep, shared_chat=False):
             if state not in ("joined_recording", "joined_not_recording"):
                 joined_after = None
                 room._last_chat = None
+                room._clear_chat()
+                room._voice_partner = None
+                room._mic_until = 0
                 room._waiting = None
             elif joined_after is None:
                 # The first poll observing admission bounds both inputs.
@@ -579,6 +728,8 @@ def attend(room, api, code, render, *, sleep=time.sleep, shared_chat=False):
                 presence = {"joined_recording":"joined","joined_not_recording":"joined",
                             "waiting_room":"waiting for admission","ready":"preparing","joining":"joining",
                             "connecting":"connecting"}.get(state,"no current confirmation")
+                if presence == "joined":
+                    org_voice.keep_meet_warm()
                 last_report = room.clock()
                 _report(room.path,room.epoch,"participant",presence,last_report)
             if state in ("joined_recording", "joined_not_recording"):

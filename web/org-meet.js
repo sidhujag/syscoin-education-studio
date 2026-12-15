@@ -65,6 +65,7 @@
         el("label","field","Meeting link or code",code),
         invitation,
         el("label","option",chat,"Read shared chat"),
+        el("p","hint","Start a message to everyone with “Aster”. She replies aloud. You can follow up once within 45 seconds if yours is the next message."),
         el("label","option",notes,noteLabel),
         el("p","hint","In Memory, choose Find standup lessons to review Aster’s notes. For a new personal lesson, select Aster Venn and check Approve for standup.")
       ),

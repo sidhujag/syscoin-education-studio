@@ -42,11 +42,19 @@ For a supervised call, follow the [Standup and Meet guide](standup-meet.md). Con
 
 **Stopped** applies to the organization. Check **Studio activity** for separately scheduled desks, feeds and monitoring. The standalone room has no public network sampler.
 
+## Delegate routine decisions
+
+In **Decisions**, turn on **Let Aster handle routine questions**. Managers can refer a choice to Aster on a regular turn. She replies with a reason or brings a specific question to you. **Ask Aster** forwards an eligible question and its attached work. For an explicit owner approval, Aster gives you a recommendation and leaves the decision open. Your unsent reply stays in the browser.
+
+The badge counts questions waiting for you. **Recent decisions by Aster** shows her responses. Turning delegation off returns unanswered questions to you. The option uses the existing budget and respects Stop.
+
+Aster can accept eligible private drafts, including current drafts she already reviewed. You can request changes or **Add owner sign-off** to enable the separate handoff and edition steps. Only you can authorize a merge, spending, publication, disclosure, access or a live change.
+
 ## Give the team one outcome
 
 If several readers hit the same error, open a separate brief. For example, ask “Check which release fixes the quickstart. Cite the release notes and write a two-step guide for new users.”
 
-1. In **Brief Aster**, specify the outcome and evidence. Choose **Engineering, then Marketing** or one team. To use checked research, select an eligible investigation and verify its title and date. **Save brief** stores the assignment locally. It waits while the team is stopped.
+1. In **Brief Aster**, specify the outcome and evidence. Engineering is the default. Choose Marketing or a joint brief when you need it. To use checked research, select an eligible investigation and verify its title and date. **Save brief** stores the assignment locally. It waits while the team is stopped.
 2. Before starting the team, check staffing, read-only testnet access and the rolling allowance. Keep sensitive data out of prompts. For a joint brief, Aster checks Engineering’s evidence before Marketing drafts the explanation, then reviews both pieces.
 3. Open the named work and check each revision. Choose **Request changes** or **Review outcome → Accept locally**. A changed source needs fresh review. Local acceptance leaves the support case open and grants no publication or deployment permission.
 4. In **History**, open the accepted brief and **Save handoff** for a private JSON receipt of the work, review and linked research. A later hold can block new downloads. Keep previously saved copies private.

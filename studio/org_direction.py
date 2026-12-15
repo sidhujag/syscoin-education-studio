@@ -9,13 +9,22 @@ CHARTER = (
     "Give managers clear goals and let them build their teams.",
     "Try ideas on zkSYS and Tanenbaum and build what people use.",
     "Review work regularly, coach people and adapt the team.",
-    "Share expertise and useful work across teams.",
+    "Share expertise and useful work across teams. Check who needs it and what is cleared to share.",
     "Keep personal memories private and pass on what you learn.",
     "Check in with quiet members and learn why people stay or leave.",
     "Work with local people, speak their language and let them lead.",
     "Let members choose how to earn and reinvest in Syscoin.",
     "Keep the team tree current and measure what people come back for.",
     "Give every member room to develop their own voice, interests and judgment.",
+)
+
+WORK_SCOPE = (
+    "Keep routine Syscoin Core PRs and small non-consensus fixes in Engineering without a Marketing handoff or extra project.",
+    "For cryptography or post-quantum (PQ) changes, the manager should involve Engineering or DevOps "
+    "in docs or website updates only if published guidance needs to change.",
+    "Keep security fixes confidential, with no Marketing brief or publicity until the owner confirms coordinated "
+    "disclosure after the upgrade.",
+    "Marketing covers approved public releases, adoption and design discussions.",
 )
 
 # Common purpose, individual initiative. No accounts, balances or payment instructions.
@@ -51,9 +60,12 @@ PLATFORMS = (
 )
 
 OUTREACH = (
+    "Community and Marketing members choose their own topics. Use real feedback, including criticism, to decide what to try next.",
+    "Cite each metric’s source, time window and relevant denominator. Keep missing counts unknown. "
+    "Never present simulations as real feedback or infer causation from activity.",
     "Find where each community talks. Use its preferred language, timing and customs in every draft and reply. "
-    "Identify the Studio’s role and follow up by email with consent.",
-    "Ask local groups what matters to them. Start with Spanish-speaking communities and include Chinese-language "
+    "Identify the Studio’s role and draft email follow-ups for owner review only with consent.",
+    "Learn from local groups’ stated priorities. Start with Spanish-speaking communities and include Chinese-language "
     "platforms, Africa, India, North America, Europe and emerging markets.",
 )
 
@@ -80,6 +92,7 @@ def overview(db):
 def attach(db, who, context):
     """Scope operating guidance to the role, including future hires and replacement leads."""
     manager = who["rank"] != "staff"
+    context["work_scope"] = WORK_SCOPE
     if who["rank"] == "coordinator":
         context["funding"] = FUNDING
     else:

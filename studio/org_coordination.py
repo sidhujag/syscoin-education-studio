@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS org_briefs_workflow (
  CHECK((source_id IS NULL) = (source_version IS NULL))
 );
 CREATE INDEX IF NOT EXISTS org_brief_phase ON org_briefs_workflow(phase,project_id DESC);
+CREATE TABLE IF NOT EXISTS org_brief_local_reviews(
+ project_id INTEGER NOT NULL REFERENCES org_briefs_workflow(project_id),
+ revision INTEGER PRIMARY KEY REFERENCES org_project_updates(id),
+ engineering_work INTEGER REFERENCES org_work(id), marketing_work INTEGER REFERENCES org_work(id),
+ source_id TEXT, source_version TEXT, accepted_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS org_brief_local_history ON org_brief_local_reviews(project_id,revision DESC);
 """
 
 CLOSED = ("accepted", "archived")
@@ -101,6 +108,75 @@ def _evidence(db, now, row):
     return source, work, issue
 
 
+def _record_local(db, now, row):
+    """Record Aster's decision only. No owner update, permission, notification or export."""
+    if (row["phase"]!="owner" or row["status"]!="done" or row["last_author"]!="coordinator"
+            or row["updated_at"]>now or row["work_id"]!=(row["marketing_work"] or row["engineering_work"])):
+        return 0
+    key, revision = row["project_id"], row["revision"]
+    if not db.execute("""SELECT 1 FROM org_project_updates u WHERE project_id=? AND id=?
+                  AND kind='update' AND manager_id='coordinator' AND member_id='coordinator'
+                  AND status='done' AND work_id IS NULL AND created_at<=?
+                  AND NOT EXISTS(SELECT 1 FROM org_brief_local_reviews WHERE revision=u.id)""",
+                  (key,revision,now)).fetchone():
+        return 0
+    # A final review has no attachment of its own. Check each actual submission
+    # by the corresponding team, in order, before pinning its immutable work ID.
+    previous = 0
+    for team in HEADS:
+        work_id = row[team+"_work"]
+        if row["track"] not in ("joint",team):
+            if work_id is not None:
+                return 0
+            continue
+        entry = db.execute("""SELECT u.id,w.id AS work,w.kind,w.source_code!='' AS code
+                    FROM org_project_updates u JOIN org_work w ON w.id=u.work_id AND w.member_id=u.member_id
+                    JOIN org_members m ON m.id=u.member_id
+                    WHERE u.project_id=? AND u.id<? AND u.kind='update' AND u.manager_id='coordinator'
+                      AND u.member_id=u.lead_id AND m.sector=? AND m.rank='manager'
+                    ORDER BY u.id DESC LIMIT 1""", (key,revision,team)).fetchone()
+        if (not entry or entry["work"]!=work_id or entry["id"]<=previous or entry["code"]
+                or entry["kind"] not in ("brief","design","storyboard")):
+            return 0
+        previous = entry["id"]
+    if _evidence(db, now, row)[2]:
+        return 0
+    db.execute("""INSERT INTO org_brief_local_reviews
+               (project_id,revision,engineering_work,marketing_work,source_id,source_version,accepted_at)
+               VALUES(?,?,?,?,?,?,?)""", (key,revision,row["engineering_work"],row["marketing_work"],
+                                           row["source_id"],row["source_version"],now))
+    return 1
+
+
+def delegate_local(db, now):
+    """Apply an explicit owner opt-in to existing, still-current final reviews."""
+    from . import org_decisions
+    if not integrated(db) or not org_decisions.enabled(db):
+        return 0
+    rows = db.execute(_JOIN + """ WHERE b.phase='owner' AND p.status='done'
+                         AND u.member_id='coordinator' AND NOT EXISTS
+                         (SELECT 1 FROM org_brief_local_reviews r WHERE r.revision=p.last_update)""")
+    return sum(_record_local(db,now,row) for row in rows.fetchall())
+
+
+def _local(db, now, row, issue=None):
+    if (not row or row["phase"]!="owner" or row["status"]!="done" or row["last_author"]!="coordinator"
+            or row["work_id"]!=(row["marketing_work"] or row["engineering_work"]) or issue):
+        return None
+    receipt = db.execute("""SELECT revision,engineering_work,marketing_work,accepted_at
+            FROM org_brief_local_reviews WHERE project_id=? AND revision=? AND engineering_work IS ?
+              AND marketing_work IS ? AND source_id IS ? AND source_version IS ? AND accepted_at<=?""",
+            (row["project_id"],row["revision"],row["engineering_work"],row["marketing_work"],
+             row["source_id"],row["source_version"],now)).fetchone()
+    if receipt and (issue is not None or not _evidence(db,now,row)[2]):
+        return dict(receipt)
+
+
+def local_review(db, now, project_id):
+    """Only current private-use receipts count. A later owner decision supersedes one."""
+    return _local(db, now, brief(db,project_id))
+
+
 def _acceptance(db, row):
     # Replacing a sector lead appends a custody change to the project
     # timeline. It cannot sign another decision on the owner's behalf.
@@ -115,6 +191,11 @@ def _item(db, now, row):
     keys = ("project_id","track","phase","revision","title","body","lead_id","lead_name",
             "created_at","updated_at","status","update_text","last_author","feedback")
     item = {k: row[k] for k in keys}
+    item["local_review"] = _local(db,now,row,issue)
+    item["local_accepted"] = bool(item["local_review"])
+    item["local_history"] = [dict(entry) for entry in db.execute("""
+        SELECT revision,engineering_work,marketing_work,accepted_at FROM org_brief_local_reviews
+        WHERE project_id=? ORDER BY revision DESC LIMIT 12""", (row["project_id"],))]
     accepted = _acceptance(db,row)
     if accepted:
         item.update(revision=accepted["id"],updated_at=accepted["created_at"],
@@ -130,6 +211,12 @@ def board(db, now, *, before=None, history=False, reviews=False, project_id=None
         raise ValueError("Open the full Studio for cross-team briefs.")
     from . import org_signals
     counts = dict(db.execute("SELECT phase,count(*) FROM org_briefs_workflow GROUP BY phase"))
+    delegated = [r["project_id"] for r in db.execute(_JOIN + """
+        JOIN org_brief_local_reviews a ON a.project_id=b.project_id AND a.revision=p.last_update
+        WHERE b.phase='owner' AND p.status='done'""") if _local(db,now,r)]
+    if delegated:
+        counts["owner"] -= len(delegated)
+        counts["local"] = len(delegated)
     if project_id is not None:
         item = brief(db, project_id)
         if not item:
@@ -139,9 +226,11 @@ def board(db, now, *, before=None, history=False, reviews=False, project_id=None
         if reviews and history:
             raise ValueError("Choose open reviews or historical work.")
         which = "IN" if history else "NOT IN"
-        scope = "b.phase='owner'" if reviews else f"b.phase {which} ('accepted','archived')"
+        scope = ("b.phase='owner' AND b.project_id NOT IN (SELECT value FROM json_each(?))"
+                 if reviews else f"b.phase {which} ('accepted','archived')")
+        args = [json.dumps(delegated)] if reviews else []
         rows = db.execute(_JOIN+f""" WHERE {scope} AND b.project_id<?
-                                     ORDER BY b.project_id DESC LIMIT ?""", (before or MAX_ID,PAGE+1)).fetchall()
+                                     ORDER BY b.project_id DESC LIMIT ?""", (*args,before or MAX_ID,PAGE+1)).fetchall()
     return {"at":now, "signals":org_signals.snapshot(db,now), "heads":_heads(db),
             "counts":counts, "items":[_item(db,now,r) for r in rows[:PAGE]],
             "next_before":rows[PAGE-1]["project_id"] if len(rows)>PAGE else None}
@@ -415,6 +504,10 @@ def advance(db, who, now, decision, work_id, row, context):
 
     projects._apply(db,who,now,decision,work_id)
     db.execute("UPDATE org_briefs_workflow SET phase=?,recheck_at=NULL WHERE project_id=?", (next_phase,key))
+    if actor == "coordinator" and next_phase=="owner":
+        from . import org_decisions
+        if org_decisions.enabled(db):
+            _record_local(db,now,brief(db,key))
     if actor != "coordinator" and work_id:
         column = "engineering_work" if phase == "engineering" else "marketing_work"
         db.execute(f"UPDATE org_briefs_workflow SET {column}=? WHERE project_id=?", (work_id,key))
@@ -437,10 +530,13 @@ Aster: for plan use status active and lead_id from heads for next_team. On check
 check_marketing inspect the attached work. To accept, set active and the next_team lead if one remains,
 otherwise done with unchanged lead. To request revision set active with the same team's lead. You can
 also pause or block it. Never supply your own deliverable on these reviews. Leave owner decisions to the owner.
+A local_accepted brief is ready for private use under Aster's review. Do not request that approval again.
+Only the owner can separately sign off for export or editions. No brief approval authorizes publication.
 Assigned lead: on your active engineering or marketing stage, ask specialists for input as needed.
 Submit your own deliverable together with an update (empty status and lead_id). Engineering should give
 reproducible evidence and remaining uncertainty. Marketing should create an accurate, reviewable local
-draft drawing on the technical findings, never an announcement that something shipped. You may report
+draft drawing on the technical findings, never an announcement that something shipped. Respect any
+platforms the owner specifies. Otherwise choose channels and formats for the intended audience. You may report
 progress without a deliverable. An actual submission returns to Aster automatically. Do not forward it twice.
 """
 
@@ -476,6 +572,8 @@ def attach(db, who, now, context, *, standup=False):
         item = {k:row[k] for k in ("project_id","revision","track","phase")}
         source, work, issue = _evidence(db,now,row)
         item["issue"] = issue
+        if phase=="owner":
+            item["local_accepted"] = bool(_local(db,now,row,issue))
         if issue == "source":
             conceal(project)
             for msg in context["messages"]:
@@ -537,5 +635,7 @@ def current(db, now, context, *, standup=False, answer=""):
             return False
         expected = "" if item["issue"] == "deferred" else item["issue"]
         if expected != _evidence(db,now,row)[2]:
+            return False
+        if "local_accepted" in item and item["local_accepted"] != bool(_local(db,now,row,expected)):
             return False
     return True

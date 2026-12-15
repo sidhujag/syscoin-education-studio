@@ -145,7 +145,21 @@
       </section>
       <section data-section="decisions" hidden>
         <div class="section-heading"><h2>For your decision</h2></div>
-        <p class="muted">Replies stay inside the team. They cannot authorize spending, publication or deployment.</p>
+        <div id="delegation" hidden>
+          <div class="delegation-row">
+            <div id="delegation-control"></div>
+            <span id="delegation-count" class="muted"></span>
+          </div>
+          <p id="delegation-policy" class="muted">Aster answers on regular turns within the existing budget. You can still reply or dismiss.
+            <span data-full-studio>Turning this on also lets Aster accept eligible briefs for private use, including existing reviews.</span>
+            Only you can approve merges, spending, publishing or live changes.</p>
+          <p id="delegation-feedback" role="status"></p>
+          <details id="decision-history" hidden>
+            <summary>Recent decisions by Aster</summary>
+            <div id="decision-records"></div>
+          </details>
+        </div>
+        <p id="decision-scope" class="muted">Replies stay inside the team. They cannot authorize spending, publication or deployment.</p>
         <div id="questions"></div>
       </section>
       <footer><span id="capacity"></span><button type="button" id="refresh">Refresh</button></footer>

@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import time
+from . import org_decisions
 
 from . import org_chat, org_direction, org_brain as brain, org_growth, org_knowledge as knowledge, org_runtime, org_work, org_readers, org_projects, org_room
 from .org_store import (DAY, Conflict, clean, compact, database, event, hire, init, integer,
@@ -46,11 +47,13 @@ def _members(db, now, key=None):
     return [{**dict(r),"working":bool(r["working"])} for r in db.execute(query+where,args)]
 
 
-def _events(db, where, values=(), count=24):
+def _events(db, where, values=(), count=24, *, owner_first=False):
+    order = """EXISTS(SELECT 1 FROM org_decision_queue q WHERE q.event_id=e.id
+               AND q.action IS NULL AND m.active),""" if owner_first else ""
     rows = db.execute(f"""SELECT e.*,m.name,p.name AS peer_name,
         m.rank='staff' AND m.sector='community' AS simulated FROM org_events e
         LEFT JOIN org_members m ON e.member_id=m.id LEFT JOIN org_members p ON e.peer_id=p.id
-        WHERE {where} ORDER BY e.id DESC LIMIT ?""", (*values,count))
+        WHERE {where} ORDER BY {order} e.id DESC LIMIT ?""", (*values,count))
     return [{**dict(r),"simulated":bool(r["simulated"]),"name":r["name"] or ("Studio" if r["member_id"]=="studio" else "Owner"),"sources":json.loads(r["sources"])} for r in rows]
 
 
@@ -186,13 +189,19 @@ def state(db,now,provider):
                    THEN min(b.next_at,b.review_at) ELSE b.next_at END) FROM org_minds b
                    JOIN org_members m ON m.id=b.id WHERE m.active""").fetchone()[0]
     coordinator = _events(db,"e.member_id='coordinator' AND e.kind IN ('progress','waiting','blocked','owner')",count=1)
-    return {"now":now, "config":ctl,"members":_members(db,now),"metrics":_stats(db,now),
+    decisions = _events(db,"e.attention=1 AND e.resolved_at IS NULL",owner_first=True)
+    delegation = org_decisions.snapshot(db,decisions,now)
+    if delegation["waiting"]:
+        wake = min(wake or now,max(now,delegation["next_at"]))
+    metrics = _stats(db,now)
+    metrics["decisions"] -= delegation["waiting"]
+    return {"now":now, "config":ctl,"members":_members(db,now),"metrics":metrics,
             "chat_unread":org_chat.unseen(db),
             "usage":org_runtime.allowance(db,now),"provider":provider,"model":org_growth.MODEL,
             "active":active_turns[0] if active_turns else None,"active_turns":active_turns,"finishing":waiting,
             "next_at":max(ctl["next_at"],wake or now) if ctl["enabled"] else None,
             "coordinator":coordinator[0] if coordinator else None,"readers":org_readers.summary(db),
-            "decisions":_events(db,"e.attention=1 AND e.resolved_at IS NULL"),
+            "decisions":decisions,"delegation":delegation,
             "activity":_events(db,"1",count=20),"charter":brain.CHARTER,"purpose":brain.PURPOSE,
             "markets":org_direction.overview(db),"funding":org_direction.FUNDING}
 
@@ -315,6 +324,11 @@ def _configure(db, ctl, action, data, provider, now):
 def _modify(db, ctl, data, provider, now):
     from . import org_huddle
     action = data.get("action")
+    if action=="delegate_decisions":
+        return org_decisions.configure(db,now,data)
+    if action=="delegate_decision":
+        ident = integer(data.get("event_id"),1,2**63-1,"decision ID")
+        return org_decisions.queue(db,now,ident)
     if action in ("open_huddle","close_huddle","post_huddle"):
         return org_huddle.change(db,now,data)
     if action=="voice_invite":

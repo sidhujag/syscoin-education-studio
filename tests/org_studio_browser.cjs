@@ -192,6 +192,9 @@ test("selected source and lost POST never turn Enter or retry into a second requ
   const goal=p.getByLabel("Outcome");
   await p.getByText("Checked source",{exact:true}).waitFor();
   assert.equal(await p.getByRole("dialog").getByLabel("Title",{exact:true}).inputValue(),source.title);
+  const track=p.getByRole("dialog").getByLabel("Team",{exact:true});
+  assert.equal(await track.inputValue(),"engineering");
+  await track.selectOption("joint");
   await goal.fill("Explain the two targets in a short script.");
   await p.getByRole("dialog").getByLabel("Title",{exact:true}).press("Enter");
   await capture(p,"composer-390");
@@ -205,6 +208,7 @@ test("selected source and lost POST never turn Enter or retry into a second requ
   assert.equal(writes[0].source_id,source.id);
   assert.equal(writes[0].source_version,source.version);
   assert.equal(writes[0].action,"brief");
+  assert.equal(writes[0].track,"joint");
 });
 test("explicit unavailable link never substitutes a different answer",async t=>{
   const {p,writes}=await pageFor(t,{query:"&source="+source.id,unavailable:true});
@@ -233,7 +237,10 @@ test("brief instructions stay intact while data refreshes",async t=>{
   await btn(p,"Brief Aster").click();
   await p.getByRole("dialog").getByLabel("Title",{exact:true}).fill("Testnet readiness");
   await p.getByLabel("Outcome").fill("Give me the latest verified readings.");
-  await p.getByRole("dialog").getByLabel("Team",{exact:true}).selectOption("engineering");
+  const track=p.getByRole("dialog").getByLabel("Team",{exact:true});
+  assert.equal(await track.inputValue(),"engineering");
+  assert.deepEqual(await track.locator("option").evaluateAll(options=>options.map(o=>o.value)),
+    ["engineering","joint","marketing"]);
   board.signals.inbox.open=5;
   await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
   await p.getByText("5 open · 8 unread",{exact:true}).waitFor({state:"attached"});
@@ -695,4 +702,54 @@ test("Start requires an explicit confirmation and respects the original budget",
   await p.locator("#go").click();
   await p.locator("#settings").waitFor({state:"hidden"});
   assert.deepEqual(writes.map(x=>[x.action,x.budget,x.testnet]),[["start",6,false]]);
+});
+
+test("Aster's private acceptance permits optional owner review without export or edition access",async t=>{
+  const {p,board,writes}=await pageFor(t,{width:320,height:568});
+  const item=board.items[0];
+  const local={revision:17,marketing_work:2,engineering_work:1,accepted_at:now};
+  Object.assign(item,{local_accepted:true,local_review:local,local_history:[local]});
+  board.counts={owner:0,local:1};
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await p.getByText("Aster accepted privately",{exact:true}).waitFor();
+  assert.doesNotMatch(await p.locator(".ad-summary").innerText(),/for your review/);
+  for (const text of ["Save handoff","Draft from accepted revision","Review outcome"])
+    assert.equal(await btn(p,text).count(),0);
+  assert.equal(await p.getByRole("link",{name:"Open source in Outreach"}).count(),0);
+  await widthOK(p);
+  await p.route("**/organization/projects?*",route=>route.fulfill({json:{items:[{updates:[
+    {id:17,name:"Aster Venn",member_id:"coordinator",kind:"update",created_at:now,body:"Checked both drafts."}
+  ]}]}}));
+  await btn(p.locator(".ad-card"),"History").click();
+  await p.getByText(/Aster accepted Work #1 and Work #2 for private use/).waitFor();
+  await btn(p.getByRole("dialog"),"Close").click();
+  await btn(p,"Add owner sign-off").click();
+  await p.getByText(/One mining attempt/).waitFor();
+  await widthOK(p);
+  assert.deepEqual(writes,[]);
+  await btn(p,"Sign off as owner").click();
+  await p.getByText("Accepted for local use.",{exact:true}).waitFor();
+  assert.deepEqual(writes.map(w=>[w.action,w.project_id,w.revision,w.decision]),[["review_brief",7,17,"accept"]]);
+});
+
+test("a private receipt can't follow a substituted work or unblock a held source",async t=>{
+  const {p,board,writes}=await pageFor(t);
+  const item=board.items[0];
+  item.local_accepted=true;
+  item.local_review={revision:17,engineering_work:1,marketing_work:2,accepted_at:now};
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await btn(p,"Add owner sign-off").click();
+  await p.getByText(/One mining attempt/).waitFor();
+  item.work.marketing.id=4;
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await p.getByText(/This brief has changed/).waitFor();
+  assert.ok(await btn(p,"Sign off as owner").isDisabled());
+  await btn(p.getByRole("dialog"),"Close").click();
+  assert.equal(await p.getByText("Aster accepted privately",{exact:true}).count(),0);
+  item.issue="source";
+  item.work.marketing.id=2;
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await p.getByText(/The investigation changed/).waitFor();
+  assert.equal(await btn(p,"Add owner sign-off").count(),0);
+  assert.deepEqual(writes,[]);
 });

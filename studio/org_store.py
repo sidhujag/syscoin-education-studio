@@ -116,12 +116,13 @@ def database(path, write=False):
 
 def init(path, now=None):
     now = int(time.time() if now is None else now)
-    from . import org_chat
+    from . import org_chat, org_decisions
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_room, org_inboxes
     with closing(connect(path)) as db, db:
         db.executescript(roster.SCHEMA + knowledge.SCHEMA + SCHEMA + org_readers.SCHEMA + org_projects.SCHEMA + org_growth.SCHEMA
                          + org_semantic.SCHEMA + org_personality.SCHEMA + org_agenda.SCHEMA
-                         + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA)
+                         + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA
+                         + org_decisions.SCHEMA)
         full = db.execute("SELECT 1 FROM sqlite_master WHERE name='runs' AND type='table'").fetchone()
         if full:
             from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
@@ -135,6 +136,7 @@ def init(path, now=None):
                 db.execute("ALTER TABLE org_repositories ADD COLUMN runner TEXT NOT NULL DEFAULT ''")
             org_coordination.upgrade(db)
             org_coding.upgrade(db)
+            org_coding.reconcile_failures(db,now)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")

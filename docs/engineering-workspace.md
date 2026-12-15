@@ -26,11 +26,13 @@ Add `--allow-pr --target main` to registration for a repository that should acce
 
 To submit a tested local patch later, enable `--allow-pr` on the same checkout with the same target, base and test plan. Studio keeps the existing verification. Review the exact commit in Daily work and authorize its submission. Changing the checkout, base, target or test plan requires fresh verification.
 
-## Hand off a pull request to Marketing
+## Decide who needs the change
 
-Request social drafts when authorizing the PR, or choose **Send to Marketing** on the confirmed PR later. Studio checks the GitHub receipt against the tested commit. The Marketing lead receives a private brief with the PR link, commit, engineering summary and scope of the local checks. Work can begin while Aster is on a call. The original issue, review notes, patch and logs stay with Engineering.
+Keep routine fixes with Engineering. For a post-quantum change, ask Engineering or DevOps to check whether operators need updated steps, examples or website guidance. Keep confidential fixes private until the upgrade and coordinated disclosure.
 
-Marketing writes separate X, Reddit and Instagram drafts. Aster reviews them and sends them to you under **Aster’s briefs**. Drafting uses organization turns and waits while the organization is stopped. If creating the brief fails, retry **Send to Marketing** on the same PR. Studio reuses an existing brief. This step never publishes posts.
+For a public design discussion, adoption story or release, you can opt in when authorizing a PR or choose **Send to Marketing** later. Studio checks the GitHub receipt against the tested commit and shares the link, commit, engineering summary and scope of local checks. The issue, private review, patch and logs stay with Engineering.
+
+Marketing chooses the angle and channels and can recommend skipping an announcement. Aster reviews drafts privately. Drafting uses normal organization turns and waits while stopped. Retrying **Send to Marketing** reuses an existing brief. Only the owner can approve publication.
 
 ## Let Aster improve Studio
 

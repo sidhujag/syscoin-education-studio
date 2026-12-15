@@ -114,6 +114,11 @@ class CodeMarketing(TestCase):
         self.assertEqual(stage["project_id"], brief["project_id"])
         self.assertEqual(stage["next_team"], "marketing")
         self.assertIn(brief["body"], [p["body"] for p in marketing["projects"]])
+        for instruction in ("choose the angle and channels", "One channel is enough", "routine fix",
+                            "Do not imply a merge, release or deployment", "link the PR",
+                            "Aster for private review", "Only the owner can approve publication", "No posting"):
+            self.assertIn(instruction, brief["body"])
+        self.assertNotIn("three distinct", brief["body"])
         self.assert_public_only(marketing)
 
     def test_unrequested_pr_needs_explicit_approval_of_the_current_head(self):

@@ -67,7 +67,7 @@ The Mac login service enables public checks and document updates by default. For
 
 * **About once a minute**, Studio reads Syscoin NEVM, Tanenbaum and zkSYS Genesis RPCs, both testnet Blockscout explorers and the mainnet and testnet Blockbook indexes and backends. It reads the bridge pause flags at the latest and finalized tags. A responding RPC can sit at an old head. A quiet testnet may be idle. A pause flag cannot show whether a particular transfer arrived.
 * **Three distinct bad readings** create a grouped owner alert. Three healthy readings rearm the alert without resolving your inbox item. Repeated reads of the same operator report count once. Missing private telemetry is shown as unknown. Public health checks never sign, submit a transaction, restart a process or change a bridge setting.
-* **Hourly**, the development reader samples the six most recently updated pull requests and latest release per repository in [its public list](studio/research_feed.py). It warms up gradually and backs off on limits. For an individual change use an exact `owner/repo#number` or a canonical GitHub pull-request URL. The investigation compares metadata before and after reading the first 80 file records. It quotes up to eight eligible files, states coverage and pins the head. This cannot establish CI results or deployment. It never executes pulled code. A 15-minute cache and three fresh lookups per hour bound on-demand reads.
+* **Hourly**, the development reader samples the six most recently updated pull requests and latest release per repository in [its public list](studio/research_feed.py). It warms up gradually and backs off on limits. For an individual change use an exact `owner/repo#number` or a canonical GitHub pull-request URL. The investigation compares metadata before and after reading the first 80 file records. It quotes up to eight eligible files, states coverage and pins the head. This cannot establish CI results or deployment. It never executes pulled code. A 15-minute cache and three fresh lookups per hour bound on-demand reads. Ask about one PR at a time. A request for a particular head must match the observed commit. A merge alone does not prove a change is running on mainnet.
 * **Every six hours**, Studio checks [Syscoin documentation](https://github.com/syscoin/sys-docs). A complete matching revision replaces the prior reading set for future runs. Failed refreshes keep the last complete copy. In-flight work retains the sources and models it started with.
 
 ### Optional operator readings
@@ -152,6 +152,14 @@ Choose **Prepare outreach** on an answered live investigation or a released epis
 3. Edit a draft to request a new check. Studio never rewrites your edits on its own. Approval applies to the exact passing revision. A failed channel leaves other passing drafts available for review.
 4. Export approved text or artwork locally. Instagram carousels support individual PNGs and a ZIP of the cards. A hold or a change to the original evidence stops export.
 
+A present-tense network claim is tied to a fresh public reading. If the observation expires or a newer reading contradicts it, the set is withheld. For a lasting report, describe what was observed at a specific block or time. Recheck the network before sharing any operational update.
+
+### Keep each channel distinct
+
+Open [Channel voices](http://127.0.0.1:8765/profiles/) to set a disclosed editorial name, audience and writing direction. The profile includes a bio for an account you control. A new set remembers the direction it started with. The writer sees only the direction for its channel and the originating desk’s writing style. The fact checker receives the copy and evidence without those preferences.
+
+With learning enabled, the writer can use patterns from up to eight recent, eligible approvals for that desk, channel and editorial name. These patterns describe length, opening questions and example use. They contain no prior claims, personal replies or notebook entries. Editing a piece removes its influence until you approve the new revision. Changing audience or tone preserves history. Switching the name selects a separate history. Turn off learning to ignore earlier cues and stop new samples. The profile page summarizes eligible examples across desks for that name.
+
 The outreach desk creates no accounts, logs into no social profiles, sends no messages and pays no one. Its approval unlocks local exports only. The separate Postmill integration below handles eligible episode media for previously authorized accounts.
 
 ## Video and distribution
@@ -203,6 +211,8 @@ Give local API clients the manager-scoped bearer credential from `manager-client
 New research references carry an owner-supplied label. A campaign keeps the reference version it used when it started. Use `GET /api/private/manager` for the standup and conversation, `GET /api/private/manager/runs/<id>` for tasks and editorial decisions, and `GET /api/private/manager/desks/<id>` for desk activity. Send `text` and a stable `request_id` to `POST /api/private/manager/message`. Retrying the same request retrieves its original result. For a direct admin operation, use the action and argument schema in `GET /api/private/manager` and send `action`, `arguments` and a stable `request_id` to `POST /api/private/manager/admin`.
 
 ## When the swarm needs you
+
+Open [Inbox](http://127.0.0.1:8765/attention/) and choose **Unlock on this Mac**. The dashboard shows counts while the private inbox keeps decisions, review requests and network notices ahead of imported conversations. Filter by priority or discussion, or search across titles, speakers and message text. A bookmark can open an older item on the correct page. If another tab changes the order while you move between pages, the list restarts on page one and tells you why. Browsing and filtering do not resolve items.
 
 Select **Inbox** in Studio, then use **Unlock on this Mac**. To pair a browser from this checkout, use its displayed code with `python3 -m studio.local_session approve CODE --owner`. **Open Owner Inbox.command** and `python3 -m studio.owner` also open the inbox directly. Owner sessions survive refreshes and cover the private review queue in the same browser.
 

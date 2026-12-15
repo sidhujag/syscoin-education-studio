@@ -155,29 +155,35 @@ def _seen(path, event_key):
         return db.execute("SELECT 1 FROM community_seen WHERE event_key=?", (event_key,)).fetchone() is not None
 
 
-def _remember(path, event_key, now):
+def _remember(path, feed, event_key, now):
+    # Private intake is independently idempotent on event_key. Count the
+    # durable receipt once, even if this worker never advances its cursor.
     with closing(connect(path)) as db, db:
-        db.execute("INSERT OR IGNORE INTO community_seen(event_key,stored_at) VALUES(?,?)", (event_key, now))
+        stored = db.execute("INSERT OR IGNORE INTO community_seen(event_key,stored_at) VALUES(?,?)",
+                            (event_key, now)).rowcount
+        if stored:
+            db.execute("UPDATE community_feeds SET imported=imported+1 WHERE id=?", (feed.id,))
+        return stored
 
 
-def _finish(path, feed, token, now, *, imported, watermark, pending, page):
+def _finish(path, feed, token, now, *, watermark, pending, page):
     with closing(connect(path)) as db, db:
         db.execute(
             """UPDATE community_feeds SET watermark=?,pending=?,page=?,next_due=?,last_success=?,
-                      imported=imported+?,failures=0,error='',lease=NULL,lease_until=0 WHERE id=? AND lease=?""",
-            (watermark, pending, page, now + (BACKLOG_INTERVAL if page or pending else feed.interval), now, imported, feed.id, token),
+                      failures=0,error='',lease=NULL,lease_until=0 WHERE id=? AND lease=?""",
+            (watermark, pending, page, now + (BACKLOG_INTERVAL if page or pending else feed.interval), now, feed.id, token),
         )
 
 
-def _failed(path, feed, row, token, now, error, imported, *, reset_page=False):
+def _failed(path, feed, row, token, now, error, *, reset_page=False):
     failures = min(12, row["failures"] + 1)
     delay = max(min(21600, 120 * 2**failures), error.retry_after)
     with closing(connect(path)) as db, db:
         db.execute(
-            """UPDATE community_feeds SET failures=?,next_due=?,error=?,imported=imported+?,
+            """UPDATE community_feeds SET failures=?,next_due=?,error=?,
                          page=CASE WHEN ? THEN '' ELSE page END,lease=NULL,lease_until=0
                WHERE id=? AND lease=?""",
-            (failures, now + delay, str(error), imported, reset_page, feed.id, token),
+            (failures, now + delay, str(error), reset_page, feed.id, token),
         )
         if error.platform_wide:
             db.execute(
@@ -337,6 +343,7 @@ def _x_page(feed, row, page, token):
         if isinstance(u, dict) and _digits(u.get("id"))
     } if isinstance(users, list) else {}
     entries = []
+    incomplete = False
     for post in posts[:PAGE_SIZE]:
         if not isinstance(post, dict) or not (ident := _digits(post.get("id"))):
             continue
@@ -345,18 +352,26 @@ def _x_page(feed, row, page, token):
         user = authors.get(author_id, {})
         login = user.get("username")
         notification = None
-        if (author_id and author_id != feed.target and when >= row["baseline"] and user.get("protected") is False
-                and isinstance(login, str) and X_LOGIN.fullmatch(login) and not AUTOMATION.search(login)):
+        if author_id != feed.target and when >= row["baseline"] and user.get("protected") is not True:
+            if user.get("protected") is not False or not isinstance(login, str) or not X_LOGIN.fullmatch(login):
+                # A missing expansion may be temporary. Keep the current page
+                # retryable without admitting a post whose visibility is unknown.
+                incomplete = True
+                continue
+            if AUTOMATION.search(login):
+                entries.append((None, int(ident)))
+                continue
             history = post.get("edit_history_post_ids")
             root_id = _digits(history[0]) if isinstance(history, list) and history else ""
-            notification = _event(root_id or ident, "x", login, feed.label, post.get("text"), when,
+            notification = _event(root_id or ident, "x:" + feed.target, login, feed.label + " · " + feed.target,
+                                  post.get("text"), when,
                                   ("https://x.com/" + login + "/status/" + ident, "https://x.com/" + login),
                                   edit=ident if root_id and root_id != ident else None)
         entries.append((notification, int(ident)))
     next_page = meta.get("next_token", "")
     if not isinstance(next_page, str) or (next_page and not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", next_page)):
         raise FeedError("The X mentions feed returned an invalid page token.")
-    return entries, next_page
+    return entries, next_page, incomplete
 
 
 def poll_due(swarm, *, now=None):
@@ -381,8 +396,11 @@ def poll_due(swarm, *, now=None):
                 raise FeedError("The configured X read credential is unavailable.", retry_after=3600)
             _verify_x(feed, token)
         for _ in range(PAGE_BUDGET):
-            entries, next_page = (_github_page(feed, row, page) if feed.provider == "github"
-                                  else _x_page(feed, row, page, token))
+            partial = False
+            if feed.provider == "github":
+                entries, next_page = _github_page(feed, row, page)
+            else:
+                entries, next_page, partial = _x_page(feed, row, page, token)
             incomplete = False
             for event, progress in entries:
                 if event is not None and not _seen(path, event["event_key"]):
@@ -390,9 +408,10 @@ def poll_due(swarm, *, now=None):
                         incomplete = True
                         break
                     attention.enqueue(path, **event)
-                    _remember(path, event["event_key"], now)
-                    imported += 1
+                    imported += _remember(path, feed, event["event_key"], now)
                 pending = max(pending, progress)
+            if partial:
+                raise FeedError("X did not return all author details. Retrying this page.")
             if incomplete:
                 # Re-read this page after a budget pause and skip durable event receipts.
                 if feed.provider == "github" and not page:
@@ -407,12 +426,12 @@ def poll_due(swarm, *, now=None):
         else:
             watermark = row["watermark"]
             pending_value = str(pending)
-        _finish(path, feed, nonce, now, imported=imported, watermark=watermark, pending=pending_value, page=page)
+        _finish(path, feed, nonce, now, watermark=watermark, pending=pending_value, page=page)
     except FeedError as error:
-        _failed(path, feed, row, nonce, now, error, imported,
+        _failed(path, feed, row, nonce, now, error,
                 reset_page=feed.provider == "x" and bool(page) and error.status == 400)
     except (ValueError, OSError):
-        _failed(path, feed, row, nonce, now, FeedError("The private intake could not accept this public feed."), imported)
+        _failed(path, feed, row, nonce, now, FeedError("The private intake could not accept this public feed."))
     return imported
 
 

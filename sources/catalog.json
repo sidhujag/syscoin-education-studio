@@ -17,6 +17,14 @@
     "path": "auxpow-validation.md"
   },
   {
+    "id": "auxpow-target",
+    "title": "Syscoin merge mining checks the parent hash against the child target",
+    "url": "https://github.com/syscoin/syscoin/blob/ff8df9b44d603faf3cf78af28c633a066a8ec9a7/src/validation.cpp#L1871-L1878",
+    "status": "Syscoin Core v5.1.3 source excerpts and worked example",
+    "summary": "Syscoin checks the AuxPoW parent header hash against the Syscoin block's nBits target. A toy example shows how the same hashing work can qualify for SYS while missing Bitcoin's target and earning no BTC block reward.",
+    "path": "auxpow-target.md"
+  },
+  {
     "id": "pq-plan",
     "title": "Post-quantum spending and ChainLocks",
     "url": "https://docs.syscoin.org/docs/architecture/post-quantum",
@@ -122,18 +130,18 @@
   },
   {
     "id": "bitcoin-mining",
-    "title": "Bitcoin mining and pool rewards",
-    "url": "https://developer.bitcoin.org/devguide/mining.html",
-    "status": "Studio reading notes on the Bitcoin developer guide",
-    "summary": "How a miner searches for a Bitcoin block and how a pool records work. Distinguish the target, a pool share, the block reward and a miner\u2019s own payout.",
+    "title": "Bitcoin mining, pool shares and payouts",
+    "url": "https://developer.bitcoin.org/devguide/mining.html#pool-mining",
+    "status": "Bitcoin developer guide and Bitcoin Core v30.0 source excerpts",
+    "summary": "Bitcoin checks its own target. A merge miner can earn both BTC and SYS when both chains accept their blocks and rewards pay the miner. A pool share, a coinbase paying the pool and a separate payout require different evidence.",
     "path": "bitcoin-mining.md"
   },
   {
     "id": "bitcoin-payment",
     "title": "Verify Bitcoin inclusion and payment outputs",
-    "url": "https://developer.bitcoin.org/reference/rpc/getrawtransaction.html",
-    "status": "Studio reading notes on Bitcoin Core RPC",
-    "summary": "Check the active chain with getrawtransaction, a txid and an explicit block hash. Verify the amount and locking script in the actual output before attributing a payment.",
+    "url": "https://bitcoincore.org/en/doc/30.0.0/rpc/rawtransactions/getrawtransaction/",
+    "status": "Bitcoin Core v30.0 RPC and source excerpts",
+    "summary": "Check a Bitcoin coinbase or a miner's separate payout on a local node. Use getrawtransaction with an explicit block hash and verbosity 1, require in_active_chain true, then match value and scriptPubKey.hex on the same output.",
     "path": "bitcoin-payment.md"
   }
 ]

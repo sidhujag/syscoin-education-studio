@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Channel voices · Syscoin Studio</title>
+  <link rel="icon" href="/syscoin-mark.svg">
+  <link rel="stylesheet" href="/outreach.css">
+  <link rel="stylesheet" href="/profiles.css">
+  <script defer src="/profiles.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to profiles</a>
+  <header class="mast">
+    <div class="shell">
+      <a class="brand" href="/"><img src="/syscoin-mark.svg" alt="" width="32" height="32">Syscoin <strong>Studio</strong></a>
+      <nav aria-label="Studio">
+        <a href="/outreach/">Outreach</a>
+        <a href="/">Dashboard</a>
+        <a href="/manager/">Manager</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <div class="intro">
+      <div>
+        <h1>Channel voices<span>.</span></h1>
+        <p>Set the name, audience and tone for future drafts. Existing sets keep their original profiles.</p>
+      </div>
+      <button id="reload" type="button" class="subtle" aria-label="Refresh profiles" title="Refresh profiles" disabled>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+        <span>Refresh</span>
+      </button>
+    </div>
+    <p id="error" class="warning" role="alert" hidden></p>
+    <div id="loading" class="notice" role="status">Loading channel profiles…</div>
+    <noscript>Enable JavaScript to edit channel profiles.</noscript>
+    <div id="workspace" hidden>
+      <aside id="chooser" aria-label="Channels">
+        <div class="choose-head">
+          <h2>Channels</h2>
+          <button id="unsaved" type="button" class="subtle" hidden></button>
+        </div>
+        <select id="channel" aria-label="Channel"></select>
+        <div id="choices"></div>
+      </aside>
+      <section id="unknown" class="notice" hidden>
+        <h2>Channel unavailable</h2>
+        <p>Choose a listed channel to view or edit its profile.</p>
+      </section>
+      <form id="editor" autocomplete="off" aria-labelledby="heading" novalidate>
+        <div class="profile-head">
+          <h2 id="heading"></h2>
+          <span id="state" class="badge"></span>
+        </div>
+        <fieldset id="fields">
+          <label for="name">Editorial name <span class="counter" id="name-count" aria-hidden="true"></span></label>
+          <input required type="text" id="name" name="name" minlength="2" aria-describedby="name-help">
+          <p class="hint" id="name-help">Use a publication name. Keep links, handles and private details out of the profile.</p>
+          <label for="audience">Audience <span class="counter" id="audience-count" aria-hidden="true"></span></label>
+          <input required type="text" id="audience" name="audience" minlength="3" aria-describedby="audience-help">
+          <p class="hint" id="audience-help">Who are you writing for? This appears in the public bio.</p>
+          <label for="voice">Writing direction <span class="counter" id="voice-count" aria-hidden="true"></span></label>
+          <textarea required id="voice" name="voice" minlength="10" rows="4" placeholder="Describe the tone, the examples to use and what to leave out."></textarea>
+          <label class="learning" for="learn">
+            <span>Learn from approved drafts</span>
+            <input id="learn" name="learn" type="checkbox" role="switch" aria-describedby="learn-help">
+          </label>
+          <p class="hint" id="learn-help">Use writing patterns from up to eight drafts approved for this channel and editorial name.</p>
+        </fieldset>
+        <div id="conflict" hidden>
+          <h3>This profile changed elsewhere</h3>
+          <p id="conflict-note" role="alert"></p>
+          <div id="comparison" hidden>
+            <h4>Latest saved profile</h4>
+            <dl id="latest"></dl>
+            <div class="actions">
+              <button type="button" id="keep" class="secondary">Keep my edits</button>
+              <button type="button" id="accept" class="subtle">Use saved profile</button>
+            </div>
+          </div>
+        </div>
+        <p id="problem" class="warning" role="alert" hidden></p>
+        <div class="save-bar">
+          <button type="submit" class="primary" id="save" disabled>Save profile</button>
+          <button type="button" class="subtle" id="discard" hidden>Discard changes</button>
+          <span id="status" role="status"></span>
+        </div>
+      </form>
+      <aside id="preview" aria-label="Profile preview and learning">
+        <section class="bio-card" aria-labelledby="bio-heading">
+          <div id="cover" aria-hidden="true"></div>
+          <div class="bio-text">
+            <h2 id="bio-heading" class="overline">Public bio</h2>
+            <p id="bio"></p>
+            <button class="secondary" id="copy" type="button">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>
+              Copy bio
+            </button>
+            <p class="hint" id="copy-status" role="status"></p>
+          </div>
+        </section>
+        <section id="insights" aria-labelledby="insights-heading">
+          <h2 id="insights-heading">Style cues</h2>
+          <p id="approved"></p>
+          <ul id="lessons"></ul>
+          <p id="learning-note" class="hint"></p>
+        </section>
+      </aside>
+    </div>
+    <footer><span id="credit">Syscoin education · AI-assisted</span><a href="/outreach/">Back to outreach →</a></footer>
+  </main>
+</body>
+</html>

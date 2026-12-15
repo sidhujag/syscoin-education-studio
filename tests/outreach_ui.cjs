@@ -371,3 +371,106 @@ test("an exact channel match opens the existing set without commissioning more w
   assert.equal(await page.inputValue("#campaign"), pending);
   assert.deepEqual(reads.at(-1), { run: other, set: pending });
 });
+
+function channelFixture() {
+  const xOnly = campaign(pending, other, "review");
+  const mixed = campaign(archived, run, "approved");
+  mixed.channels.push("reddit");
+  mixed.pieces.push({ ...mixed.pieces[0], channel: "reddit", title: "Sample", text: "Reddit only" });
+  const config = {
+    campaigns: [xOnly, mixed], model_provider: "api",
+    channels: [{ id: "x", label: "X", max_chars: 220 },
+      { id: "reddit", label: "Reddit", max_chars: 3600, profile: "Field notes" }],
+  };
+  return { xOnly, mixed, config };
+}
+
+test("a channel link survives holds and reloads without falling back to the first channel", async t => {
+  const { config, mixed } = channelFixture();
+  const { page } = await desk(t, "?channel=reddit", 320, config);
+  assert.equal(await page.inputValue("#run"), run);
+  assert.equal(await page.inputValue("#campaign"), archived);
+  assert.equal(await page.innerText(".preview"), "Reddit only");
+  const held = { ...mixed, channels: [], pieces: [], status: "blocked" };
+  config.campaigns[1] = held;
+  await refreshDesk(page);
+  assert.ok(await page.isVisible("#hold"));
+  assert.equal(await page.locator(".preview").count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get("channel"), "reddit");
+  await page.reload();
+  await page.locator("#hold").waitFor();
+  config.campaigns[1] = mixed;
+  await refreshDesk(page);
+  assert.equal(await page.innerText(".preview"), "Reddit only");
+  assert.equal(new URL(page.url()).searchParams.get("channel"), "reddit");
+  await page.goto(origin + "/outreach/?run=" + other + "&set=" + pending + "&channel=reddit");
+  await page.locator("#missing").waitFor();
+  assert.match(await page.innerText("#missing"), /Reddit draft unavailable/);
+  assert.ok(await page.isHidden("#workspace"));
+  assert.equal(await page.getByRole("button", { name: "Approve draft" }).count(), 0);
+  assert.equal(await page.locator(".preview").count(), 0);
+  await page.click("#new");
+  assert.ok(await page.isChecked('#channels input[value="reddit"]'));
+  assert.ok(!await page.isChecked('#channels input[value="x"]'));
+});
+
+test("a channel handoff without a matching set preselects its voice and keeps choices on refresh", async t => {
+  const { config } = channelFixture();
+  const { page } = await desk(t, "?run=" + other + "&channel=reddit", 320, config);
+  const selected = () => page.locator("#channels input:checked").evaluateAll(nodes => nodes.map(n => n.value));
+  assert.deepEqual(await selected(), ["reddit"]);
+  assert.equal(await page.inputValue("#campaign"), "new");
+  assert.equal(await page.getByRole("link", { name: "Channel voices" }).getAttribute("href"), "/profiles/");
+  assert.match(await page.innerText("#channels"), /Field notes/);
+  await page.check('#channels input[value="x"]');
+  await page.focus('#channels input[value="reddit"]');
+  config.channels[1].profile = "<b>New voice</b>";
+  await refreshDesk(page);
+  assert.match(await page.innerText("#channels"), /<b>New voice<\/b>/);
+  assert.equal(await page.locator("#channels b").count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement.value), "reddit");
+  assert.deepEqual(await selected(), ["x", "reddit"]);
+  await page.reload();
+  await page.locator("#compose").waitFor();
+  assert.deepEqual(await selected(), ["x", "reddit"]);
+  assert.equal(new URL(page.url()).searchParams.get("channel"), "reddit");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  config.campaigns = config.campaigns.filter(item => item.run_id === run);
+  await page.selectOption("#run", run);
+  await page.locator(".preview").waitFor();
+  await page.selectOption("#run", other);
+  await page.locator("#compose").waitFor();
+  assert.deepEqual(await selected(), [], "switching runs does not inherit the old paid order");
+  assert.ok(await page.isDisabled("#create"));
+});
+
+test("a pressed free action cannot turn into a paid order during a keyboard or pointer gesture", async t => {
+  const { config, xOnly } = channelFixture();
+  const { page } = await desk(t, "?run=" + other + "&set=new&channel=x", 1280, config);
+  const posts = [];
+  await page.route(origin + "/api/outreach", route => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { error: "Captured fresh order" } });
+  });
+  for (const keyboard of [true, false]) {
+    xOnly.status = "review";
+    await refreshDesk(page);
+    assert.equal(await page.innerText("#create"), "Open draft set");
+    if (keyboard) {
+      await page.focus("#create");
+      await page.keyboard.down("Space");
+    } else {
+      await page.hover("#create");
+      await page.mouse.down();
+    }
+    xOnly.status = "cancelled";
+    await refreshDesk(page);
+    assert.equal(await page.innerText("#create"), "Prepare draft");
+    if (keyboard) await page.keyboard.up("Space");
+    else await page.mouse.up();
+    assert.deepEqual(posts, []);
+  }
+  await page.click("#create");
+  await page.getByText("Captured fresh order").waitFor();
+  assert.deepEqual(posts, [{ run_id: other, channels: ["x"] }]);
+});

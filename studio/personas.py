@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS personas (
  enabled INTEGER NOT NULL DEFAULT 1, hours INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT 'openai',
  interest TEXT NOT NULL DEFAULT '', next_due INTEGER NOT NULL DEFAULT 0, lease TEXT, lease_until INTEGER DEFAULT 0,
  standby_since INTEGER, lifecycle_reason TEXT NOT NULL DEFAULT '', lifecycle_at INTEGER);
-CREATE TABLE IF NOT EXISTS persona_notes (id INTEGER PRIMARY KEY, persona_id TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'demo', body TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS persona_notes (id INTEGER PRIMARY KEY, persona_id TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'demo', body TEXT NOT NULL, created_at INTEGER NOT NULL, request_id TEXT);
 CREATE TABLE IF NOT EXISTS persona_interests (
  persona_id TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('demo','openai')),
  interest TEXT NOT NULL, PRIMARY KEY(persona_id,mode)
@@ -145,8 +145,13 @@ def init(path):
                                    ("lifecycle_at", "INTEGER")):
             if column not in persona_columns:
                 db.execute(f"ALTER TABLE personas ADD COLUMN {column} {definition}")
-        if "mode" not in [row["name"] for row in db.execute("PRAGMA table_info(persona_notes)")]:
+        note_columns = {row["name"] for row in db.execute("PRAGMA table_info(persona_notes)")}
+        if "mode" not in note_columns:
             db.execute("ALTER TABLE persona_notes ADD COLUMN mode TEXT NOT NULL DEFAULT 'demo'")
+        if "request_id" not in note_columns:
+            db.execute("ALTER TABLE persona_notes ADD COLUMN request_id TEXT")
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS persona_note_request
+                      ON persona_notes(request_id) WHERE request_id IS NOT NULL""")
         columns = {row["name"] for row in db.execute("PRAGMA table_info(persona_decisions)")}
         if "syscoin_value" not in columns:
             db.execute("ALTER TABLE persona_decisions ADD COLUMN syscoin_value TEXT NOT NULL DEFAULT ''")
@@ -174,7 +179,7 @@ def _lifecycle(row):
     return {"state":state, "reason":reason, "updated_at":row["lifecycle_at"]}
 
 
-def _profile(db, ident, hidden=None):
+def _profile(db, ident, hidden=None, *, history_mode=None):
     row = db.execute("SELECT * FROM personas WHERE id=?", (ident,)).fetchone()
     if not row:
         raise ValueError("Unknown persona.")
@@ -193,13 +198,19 @@ def _profile(db, ident, hidden=None):
     if formation:
         profile["formation"] = {k:formation[k] for k in formation.keys() if k != "evidence"}
         profile["formation"]["sources"] = json.loads(formation["evidence"])
-    profile["notes"] = [dict(r) for r in db.execute("SELECT id,body,mode,created_at FROM persona_notes WHERE persona_id=? ORDER BY id DESC LIMIT 12", (ident,))]
+    # The owner view spans modes. A check-in needs its own complete history
+    # window, regardless of how many newer entries the other mode has.
+    profile["notes"] = [dict(r) for r in db.execute(
+        """SELECT id,body,mode,created_at FROM persona_notes
+           WHERE persona_id=? AND (? IS NULL OR mode=?) ORDER BY id DESC LIMIT 12""",
+        (ident,history_mode,history_mode))]
     profile["decisions"] = [{**dict(r), "evidence":json.loads(r["evidence"]),
                              "team_assessment":json.loads(r["team_assessment"]) if r["team_assessment"] else None} for r in db.execute(
         """SELECT d.id,d.action,d.subject,d.reason,d.note,d.evidence,d.run_id,d.created_at,d.mode,d.input_tokens,d.output_tokens,
            d.syscoin_value,d.model_provider,d.model,d.team_assessment,f.persona_id AS formed_desk_id,f.origin AS formation_origin
            FROM persona_decisions d LEFT JOIN persona_formations f ON f.decision_id=d.id
-           WHERE d.persona_id=? ORDER BY d.id DESC LIMIT 18""", (ident,))]
+           WHERE d.persona_id=? AND (? IS NULL OR d.mode=?) ORDER BY d.id DESC LIMIT 18""",
+        (ident,history_mode,history_mode))]
     if hidden is None:
         hidden=set(editorial._held_ids(Path(db.execute("PRAGMA database_list").fetchone()["file"]),db))
     profile["decisions"]=[d for d in profile["decisions"] if d.get("run_id") not in hidden]
@@ -279,28 +290,57 @@ def _configure_desk(db, ident, data, next_due):
 
 
 def configure(path, ident, data):
-    hours = data.get("hours")
-    next_due = int(time.time()) + hours * 3600 if type(hours) is int else 0
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        next_due = None
+        if "expected" in data:
+            # The editor supplies the original value of each field it changed.
+            # A concurrent manager edit to another field survives this save.
+            expected = data["expected"]
+            fields = {"enabled","mode","hours","voice","beat"}
+            if not isinstance(expected,dict) or not expected or not expected.keys() <= (fields & data.keys()):
+                raise ValueError("Choose the desk settings to change.")
+            row = db.execute("SELECT enabled,mode,hours,voice,beat,next_due FROM personas WHERE id=?", (ident,)).fetchone()
+            if not row:
+                raise ValueError("Unknown persona.")
+            current = {**row, "enabled":bool(row["enabled"])}
+            for key, original in expected.items():
+                if type(original) is not type(current[key]) or current[key] not in (original, data[key]):
+                    raise ValueError("Desk settings changed elsewhere. Review the latest settings before saving.")
+            data = {**current, **{key:data[key] for key in expected}}
+            if (data["hours"],data["mode"]) == (current["hours"],current["mode"]) and not (
+                    data["enabled"] and not current["enabled"]):
+                next_due = current["next_due"]
+        if next_due is None:
+            hours = data.get("hours")
+            next_due = int(time.time()) + hours * 3600 if type(hours) is int else 0
         _configure_desk(db, ident, data, next_due)
 
 
-def _store_note(db, ident, body, mode, now):
+def _store_note(db, ident, body, mode, now, *, request_id=None):
     note = _text(body, 1500, "notebook entry")
+    if request_id is not None:
+        if not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", request_id):
+            raise ValueError("Invalid notebook request ID.")
+        prior = db.execute("SELECT id,persona_id,mode,body FROM persona_notes WHERE request_id=?", (request_id,)).fetchone()
+        if prior:
+            if prior["persona_id"] != ident or prior["body"] != note or (mode is not None and prior["mode"] != mode):
+                raise ValueError("This request ID belongs to a different notebook entry.")
+            return prior["id"], prior["mode"]
     profile = _profile(db, ident)
     mode = mode or profile["mode"]
     if mode not in ("demo", "openai"):
         raise ValueError("Choose a notebook mode.")
     _assert_mode(profile, mode)
-    note_id = db.execute("INSERT INTO persona_notes(persona_id,mode,body,created_at) VALUES(?,?,?,?)",
-                         (ident, mode, note, now)).lastrowid
+    note_id = db.execute("INSERT INTO persona_notes(persona_id,mode,body,created_at,request_id) VALUES(?,?,?,?,?)",
+                         (ident, mode, note, now, request_id)).lastrowid
     return note_id, mode
 
 
-def add_note(path, ident, body, mode=None):
+def add_note(path, ident, body, mode=None, *, request_id=None):
     with closing(connect(path)) as db, db:
-        _, mode = _store_note(db, ident, body, mode, int(time.time()))
+        db.execute("BEGIN IMMEDIATE")
+        _, mode = _store_note(db, ident, body, mode, int(time.time()), request_id=request_id)
     memory.sync(path,ident,mode)
 
 
@@ -711,10 +751,14 @@ def check(swarm, ident, mode=None, *, scheduled=False):
     live_ready = mode == "demo" or swarm.model_available()
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        profile = _profile(db,ident)
-        mode = mode or profile["mode"]
+        if mode is None:
+            configured = db.execute("SELECT mode FROM personas WHERE id=?", (ident,)).fetchone()
+            if not configured:
+                raise ValueError("Unknown persona.")
+            mode = configured["mode"]
         if mode not in ("demo","openai"):
             raise ValueError("Choose demo or openai.")
+        profile = _profile(db,ident,history_mode=mode)
         _assert_mode(profile, mode)
         if mode == profile["mode"] and profile["lifecycle"]["state"] == "standby":
             if scheduled: return
@@ -744,7 +788,6 @@ def check(swarm, ident, mode=None, *, scheduled=False):
         team_roster = _team_roster(db, mode)
         roster_capacity = _formation_capacity(db)
         profile["standby_available"] = not _standby_blocker(db, ident, mode)
-    profile["notes"] = [n for n in profile["notes"] if n["mode"] == mode]
     release_packet = None
     run_id = None
     saved_reflection = None
@@ -782,7 +825,7 @@ def check(swarm, ident, mode=None, *, scheduled=False):
             team_context, eligible_peers = _team_context(team_roster, profile["beat"], directory)
             context = {"memories": selected, "desk":{k:profile[k] for k in ("name","voice","beat","notes","interest")},
                        "journal":[{k:d[k] for k in ("action","subject","reason","note")} for d in profile["decisions"] if d["mode"] == mode][:8],
-                       "signals":list(citations.values()), "learning":planning_context(path,mode,profile["beat"]),
+                       "signals":list(citations.values()), "learning":planning_context(path,mode,profile["beat"],persona_id=ident),
                        "peer_desks":eligible_peers,"peer_inbox":profile["inbox"], "team_roster":team_context,
                        "standby_available":profile["standby_available"],
                        "desk_formation":{"available":bool(roster_capacity), "remaining":roster_capacity,"roster_size":len(team_roster)}}

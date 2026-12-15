@@ -1,5 +1,6 @@
 """Tools available to the planner and durable editorial feedback shared across runs."""
 import base64
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -24,6 +25,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS learning_notes (
  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, topic TEXT NOT NULL,
  body TEXT NOT NULL, created_at INTEGER NOT NULL, run_id TEXT);
+CREATE TABLE IF NOT EXISTS audience_snapshots (
+ starts_on TEXT NOT NULL, ends_on TEXT NOT NULL, note_id INTEGER NOT NULL UNIQUE,
+ channels TEXT NOT NULL, PRIMARY KEY(starts_on,ends_on));
 CREATE TABLE IF NOT EXISTS tool_runs (
  id INTEGER PRIMARY KEY, query TEXT NOT NULL, results TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS learning_schedule (
@@ -162,16 +166,46 @@ def learning_state(db_path):
         }
 
 
-def planning_context(db_path, mode, topic):
+def _audience_feedback(db, db_path, persona_id):
+    row = db.execute("""SELECT n.topic,n.body,s.starts_on,s.ends_on,s.channels FROM learning_notes n
+        LEFT JOIN audience_snapshots s ON s.note_id=n.id
+        WHERE n.kind='analytics' AND n.run_id IS NULL ORDER BY s.ends_on DESC,n.id DESC LIMIT 1""").fetchone()
+    if not row:
+        return []
+    if persona_id is None:
+        # Unassigned research can use the workspace overview, including
+        # legacy snapshots from before channel attribution was available.
+        body = row["body"]
+    else:
+        if not row["channels"]:
+            return []
+        from .media import _routes, _destination
+        try:
+            routes = _routes(Path(db_path).parent / "draft-routes.json", persona_id)
+            owned = {(channel, _destination(route)[0]) for channel, route in routes.items()}
+        except (OSError, ValueError):
+            return []
+        channels = [c for c in json.loads(row["channels"]) if (c["platform"], c["id"]) in owned]
+        if not channels:
+            return []
+        body = _audience_report(row["starts_on"], row["ends_on"], channels)
+    return [{"topic": row["topic"], "note": body[:600], "kind": "analytics"}]
+
+
+def planning_context(db_path, mode, topic, *, persona_id=None):
     init(db_path)
-    state = learning_state(db_path)
     words = _words(topic)
     from .editorial import _held_ids, reusable
     with closing(connect(db_path)) as db:
         held = set(_held_ids(db_path, db))
-        modes = dict(db.execute("SELECT id,mode FROM runs"))
-        notes = [note for note in state["notes"]
-                 if not note["run_id"] or (note["run_id"] not in held and modes.get(note["run_id"]) == mode)]
+        # Select the eligible window first. Other modes, held work and
+        # automatic metric refreshes cannot evict an operator's question.
+        notes = db.execute("""SELECT n.topic,n.kind,n.body FROM learning_notes n LEFT JOIN runs r ON r.id=n.run_id
+            WHERE (n.kind='operator' OR n.run_id IS NOT NULL) AND (n.run_id IS NULL OR r.mode=?)
+            AND COALESCE(n.run_id,'') NOT IN (SELECT value FROM json_each(?))
+            ORDER BY n.id DESC LIMIT 50""", (mode,json.dumps(sorted(held)))).fetchall()
+        audience = _audience_feedback(db, db_path, persona_id) if mode == "openai" else []
+        discoveries = db.execute("SELECT results FROM tool_runs ORDER BY id DESC LIMIT 3").fetchall()
         reviews = db.execute("""SELECT r.id,r.topic,t.result FROM tasks t JOIN runs r ON t.run_id=r.id
             WHERE t.role='critic' AND t.status='done' AND r.mode=? AND r.status='done'
             ORDER BY t.updated_at DESC LIMIT 16""", (mode,)).fetchall()
@@ -184,15 +218,58 @@ def planning_context(db_path, mode, topic):
     reviews=[r for r in reviews if r["id"] not in held]
     relevant = sorted(reviews, key=lambda row: -len(words & _words(row["topic"])))[:4]
     fragments = reusable(db_path, mode, topic)
-    return {"reusable_fragments": fragments[:4], "tools": manifest(), "feedback": [{"topic": n["topic"], "note": n["body"][:600], "kind": n["kind"]} for n in ranked[:6]],
+    feedback = [{"topic": n["topic"], "note": n["body"][:600], "kind": n["kind"]} for n in ranked[:6-len(audience)]]
+    return {"reusable_fragments": fragments[:4], "tools": manifest(), "feedback": feedback + audience,
             "past_reviews": [{"topic": row["topic"], "feedback": json.loads(row["result"]).get("feedback", [])[:2]} for row in relevant],
             "editorial_outcomes": [{"topic": row["topic"], "decision": row["decision"], "reason": (row["reason"] or "")[:550]}
                 for row in sorted((r for r in board if r["id"] not in held), key=lambda r: -len(words & _words(r["topic"])))[:4]],
-            "scouted_tools": [card["repo"] for row in state["discoveries"][:3] for card in row["results"][:2]]}
+            "scouted_tools": [card["repo"] for row in discoveries for card in json.loads(row["results"])[:2]]}
+
+
+def _metric_text(items):
+    # Keep numeric observations and machine metric names. Account display
+    # names, free-form labels and discussion text do not belong in planning.
+    metrics = []
+    for item in items:
+        key = item["metric"]
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,47}", key):
+            continue
+        label = key.replace("_", " ").capitalize()
+        previous = f" (previous {item['previousTotal']})" if "previousTotal" in item else ""
+        metrics.append(f"{label}: {item['total']}{previous}.")
+        if len(metrics) == 5:
+            break
+    return metrics
+
+
+def _audience_report(start, end, channels, overall=()):
+    # Give each account its first observation before adding detail. Keep
+    # whole values, even when several profiles share a channel.
+    header = f"Postmill from {start} to {end}."
+    groups = [("All channels", overall)] if overall else []
+    counts = Counter(c["platform"] for c in channels)
+    positions = Counter()
+    for channel in channels:
+        platform = channel["platform"]
+        positions[platform] += 1
+        label = platform.capitalize()
+        if counts[platform] > 1:
+            label += f" account {positions[platform]}"
+        groups.append((label, channel["metrics"]))
+    lines = [""] * len(groups)
+    remaining = 600 - len(header)
+    for i in range(5):
+        for j, (label, metrics) in enumerate(groups):
+            if i < len(metrics):
+                text = (" " if lines[j] else f" {label} · ") + metrics[i]
+                if len(text) <= remaining:
+                    lines[j] += text
+                    remaining -= len(text)
+    return header + "".join(lines)
 
 
 def sync_audience(path, *, automatic=False):
-    from .postmill import analytics, configured
+    from .postmill import analytics, configured, PROVIDERS
     if automatic:
         if not configured():
             return False
@@ -204,9 +281,29 @@ def sync_audience(path, *, automatic=False):
             if row and now-row[0]<86400:
                 return False
             db.execute("INSERT OR REPLACE INTO audience_refresh VALUES(1,?)",(now,))
-    summary=analytics()
-    lines=[f"Postmill from {summary['from']} to {summary['to']}."]
-    for item in summary.get("kpis",[])[:5]:
-        lines.append(f"{item.get('label') or item.get('metric')}: {item.get('total')} (previous {item.get('previousTotal','unknown')}).")
-    add_note(path,"analytics","Audience observations"," ".join(lines)[:590])
+    summary = analytics()
+    start, end = summary["from"], summary["to"]
+    channels = []
+    for item in summary.get("channels", []):
+        name = item["platform"].lower()
+        platform = next((key for key, aliases in PROVIDERS.items() if name in aliases), name)
+        metrics = _metric_text(item["kpis"])
+        if metrics and re.fullmatch(r"[a-z][a-z0-9_-]{0,40}", platform):
+            channels.append({"platform": platform, "id": item["id"], "metrics": metrics})
+    channels.sort(key=lambda c: (c["platform"],c["id"]))
+    body = _audience_report(start, end, channels, _metric_text(summary.get("kpis", [])))
+    encoded = json.dumps(channels, sort_keys=True)
+    # A refreshed reporting period replaces its own observation. Keep the
+    # account mapping local, separate from the public Learning page.
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        old = db.execute("""SELECT s.note_id,s.channels,n.body FROM audience_snapshots s
+            JOIN learning_notes n ON n.id=s.note_id WHERE starts_on=? AND ends_on=?""",(start,end)).fetchone()
+        if old is None:
+            note = _store_note(db, "analytics", "Audience observations", body)
+            db.execute("INSERT INTO audience_snapshots(starts_on,ends_on,note_id,channels) VALUES(?,?,?,?)",
+                       (start,end,note,encoded))
+        elif old["channels"] != encoded or old["body"] != body:
+            db.execute("UPDATE learning_notes SET body=?,created_at=? WHERE id=?", (body,int(time.time()),old["note_id"]))
+            db.execute("UPDATE audience_snapshots SET channels=? WHERE note_id=?", (encoded,old["note_id"]))
     return True

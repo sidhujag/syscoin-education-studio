@@ -207,7 +207,7 @@ function renderSummary() {
   const waiting = work.length - running - paused;
   const busy = health.outreach?.active;
   const activity = [];
-  if (running) activity.push(plural(running, "run") + " running");
+  if (running) activity.push(plural(running, "run") + " in progress");
   if (waiting) activity.push(plural(waiting, "run") + " queued");
   if (paused) activity.push(plural(paused, "run") + " paused");
   if (!work.length && health.active_runs) activity.push("Updating active work…");

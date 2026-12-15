@@ -20,15 +20,26 @@ MAX_ROUNDS = 3
 
 
 def question(value):
+    from . import change_review
     from .manager_dispatch import commission_brief
     from .swarm import INVESTIGATION
-    return commission_brief(value, INVESTIGATION)
+    text, reference = change_review.resolve(commission_brief(value, INVESTIGATION))
+    if reference and re.search(r"^(?:(?:please|can you|could you|would you|investigate|and|then)\s+)*"
+                               r"(?:write|create|run|rerun|execute|fix|patch|implement|push|merge|approve|"
+                               r"publish|send|commit|deploy|apply|edit)\b", text, re.I):
+        raise ValueError("I can explain a public PR and its test changes. I can’t edit code, run tests or publish changes.")
+    return commission_brief(text, INVESTIGATION)
 
 
 def scope_sources(path, question, entries):
     """Keep deployment status and public observations with the question."""
     from . import operations
     pinned = {"network-status": entries["network-status"]} if "network-status" in entries else {}
+    if re.search(r"\b(?:auxpow|merge[- ]?min(?:e[dr]?|ing)|mining|miner|hashing work)\b", question, re.I):
+        # The Merkle path, both target rules and payment inclusion are separate checks.
+        for key in ("auxpow-core", "auxpow-validation", "auxpow-target", "bitcoin-mining", "bitcoin-payment"):
+            if key in entries:
+                pinned[key] = entries[key]
     selected = operations._topics(question)
     # An explanatory prompt must still receive current public readings,
     # even when "why" or "investigate" kept it out of the quick-answer path.
@@ -74,18 +85,24 @@ def prepare_change(swarm, task):
     from .swarm import INVESTIGATION, MAX_SOURCES, _extra_catalog
     with swarm._connection() as db:
         run = db.execute("SELECT * FROM runs WHERE id=?", (task["run_id"],)).fetchone()
-    if (run["presentation_format"] != INVESTIGATION or "#" not in run["topic"] or
-            run["status"] not in ("queued", "running")):
+    if run["presentation_format"] != INVESTIGATION or run["status"] not in ("queued", "running"):
+        return
+    try:
+        topic, reference = change_review.resolve(run["topic"])
+    except ValueError as error:
+        raise StepError(str(error), unspent=True) from None
+    if not reference:
         return
     catalog = json.loads(run["catalog"])
-    if any(change_review.is_change_source(entry) for entry in catalog.values()):
+    pinned = [entry for entry in catalog.values() if entry["id"].startswith("pull-")]
+    if pinned:
+        if len(pinned) != 1 or not change_review.matches(pinned[0], topic, reference):
+            raise StepError("The saved evidence does not match the requested PR.", unspent=True)
         return
-    items, note = change_review.enrich(swarm.db_path, run["topic"])
+    items, note = change_review.enrich(swarm.db_path, topic)
     if not items:
-        if note:
-            raise StepError(note, unspent=True)
-        return
-    if not all(change_review.is_change_source(entry) for entry in items):
+        raise StepError(note or "The requested PR has no verified evidence.", unspent=True)
+    if len(items) != 1 or not change_review.matches(items[0], topic, reference):
         raise StepError("No verified GitHub source was returned.", unspent=True)
     extras = json.loads(run["extra_sources"] or "[]")
     removable = [key for key in catalog if key != "network-status" and key not in extras
@@ -176,7 +193,7 @@ def _supplement(evidence, catalog, rows):
     if "network-status" in catalog:
         keys["network-status"] = None
     if {"bitcoin", "auxpow", "mining"} & terms:
-        for key in ("bitcoin-mining", "bitcoin-payment"):
+        for key in ("bitcoin-mining", "bitcoin-payment", "auxpow-target", "auxpow-validation"):
             if key in catalog:
                 keys[key] = None
     for number, key in enumerate(keys, 1):
@@ -355,6 +372,17 @@ def advance(swarm, db, run, rows):
     cited = {key for step in result["steps"] for key in step["evidence_ids"]}
     evidence = [e for e in evidence if e["id"] in cited]
     supported = accepted and result["outcome"] == "supported"
+    if supported:
+        from . import change_review
+        try:
+            topic, reference = change_review.resolve(run["topic"])
+            missing_change = reference and not any(
+                change_review.matches(catalog[e["source_id"]], topic, reference) for e in evidence)
+        except ValueError:
+            missing_change = True
+        if missing_change:
+            supported = False
+            result["limit"] = "The answer lacks verified evidence from the requested PR."
     result.update(reviews=reviews, evidence=evidence, sources=_references(catalog, evidence),
                   outcome="supported" if supported else "open", reviewed=accepted)
     if not accepted:

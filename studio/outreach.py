@@ -8,7 +8,7 @@ import unicodedata
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from . import attention, editorial, triage
+from . import attention, channel_profiles, editorial, outreach_scope, triage
 from .capabilities import connect
 from .community import INLINE_SECRET
 from .editorial import pack, version_of
@@ -87,7 +87,7 @@ REVIEW = PRINCIPLES + (
 
 def init(path):
     with closing(connect(path)) as db, db:
-        db.executescript(DDL)
+        db.executescript(DDL + channel_profiles.DDL)
         columns = {r[1] for r in db.execute("PRAGMA table_info(outreach_campaigns)")}
         if "shorten" not in columns:
             db.execute("ALTER TABLE outreach_campaigns ADD COLUMN shorten INTEGER NOT NULL DEFAULT 0")
@@ -95,12 +95,22 @@ def init(path):
             db.execute("ALTER TABLE outreach_campaigns ADD COLUMN cancelled_token TEXT")
 
 
+def _open_sets(db, hidden="[]", *, include_failed=False):
+    """Do not advertise withheld copies as ready for review in other views."""
+    rows = db.execute("""SELECT run_id,status,packet,pieces FROM outreach_campaigns
+        WHERE (status IN (?,?,?,'review') OR (? AND status='failed'))
+        AND run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC""",
+        (*ACTIVE, include_failed, hidden if isinstance(hidden, str) else pack(list(hidden))))
+    for row in rows:
+        if not _scope_issue(db, row):
+            yield row["run_id"], "active" if row["status"] in ACTIVE else row["status"]
+
+
 def counts(db, hidden):
-    rows = db.execute("""SELECT status,count(*) AS n FROM outreach_campaigns
-        WHERE run_id NOT IN (SELECT value FROM json_each(?)) GROUP BY status""",
-        (hidden if isinstance(hidden, str) else pack(list(hidden)),))
-    totals = dict(rows)
-    return {"active": sum(totals.get(key, 0) for key in ACTIVE), "review": totals.get("review", 0)}
+    totals = {"active": 0, "review": 0}
+    for _, stage in _open_sets(db, hidden):
+        totals[stage] += 1
+    return totals
 
 
 def _public(value, limit, label, minimum=1):
@@ -249,9 +259,28 @@ def _origin(db, path, run_id):
         return None, "Source needs review."
 
 
+def _scope_issue(db, campaign, *, pieces=None, origin=None):
+    """Recheck saved copy as well as new text, including partial manager lookups."""
+    try:
+        if "pieces" not in campaign.keys():
+            campaign = db.execute("SELECT packet,pieces FROM outreach_campaigns WHERE id=?",
+                                  (campaign["id"],)).fetchone()
+        if pieces is None:
+            pieces = json.loads(campaign["pieces"])
+        if pieces:
+            packet = json.loads(campaign["packet"]) if "packet" in campaign.keys() else _packet(db, origin)
+            for piece in pieces:
+                outreach_scope.check(packet, piece, db)
+    except outreach_scope.EvidenceError as exc:
+        return str(exc)
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError, StepError):
+        return "Source evidence could not be verified."
+    return ""
+
+
 def _fresh(db, path, campaign):
     row, version = _origin(db, path, campaign["run_id"])
-    return row is not None and campaign["version"] == version
+    return row is not None and campaign["version"] == version and not _scope_issue(db, campaign, origin=row)
 
 
 def _checked_origin(db, path, run_id):
@@ -341,6 +370,7 @@ def state(swarm, run_id=None, set_id=None):
     runs = []
     with swarm._connection() as db:
         db.execute("BEGIN")
+        styles = channel_profiles.settings(db)
         # Only the finished archive is paged. Pending work and the requested
         # draft set must remain reachable after any number of newer campaigns.
         scope = (run_id or None, run_id or None)
@@ -350,11 +380,10 @@ def state(swarm, run_id=None, set_id=None):
             SELECT * FROM outreach_campaigns WHERE (? IS NULL OR run_id=?) AND
                 (id=? OR status NOT IN ('approved','cancelled') OR id IN (SELECT id FROM recent))
             ORDER BY created_at DESC,rowid DESC""", (*scope, *scope, set_id)).fetchall()
-        pending = dict(db.execute("""SELECT run_id,
-            CASE WHEN max(status='review') THEN 'review'
-                 WHEN max(status IN ('queued','drafting','checking')) THEN 'active' ELSE 'failed' END
-            FROM outreach_campaigns WHERE status NOT IN ('approved','cancelled')
-            GROUP BY run_id ORDER BY max(created_at) DESC"""))
+        pending = {}
+        for ident, stage in _open_sets(db, include_failed=True):
+            if stage == "review" or pending.get(ident) in (None, "failed"):
+                pending[ident] = stage
         priority = dict.fromkeys(([run_id] if run_id else []) + [r["run_id"] for r in rows] + list(pending))
         candidates = db.execute("""SELECT id FROM runs WHERE mode='openai' AND status IN ('done','answered')
                                  ORDER BY updated_at DESC,rowid DESC LIMIT 80""")
@@ -373,11 +402,16 @@ def state(swarm, run_id=None, set_id=None):
         campaigns = []
         for row in rows:
             valid = versions.get(row["run_id"]) == row["version"]
-            campaigns.append(_campaign(row, available and row["provider"] == swarm.model_provider, valid))
+            issue = _scope_issue(db, row) if valid else ""
+            card = _campaign(row, available and row["provider"] == swarm.model_provider, valid and not issue)
+            if issue:
+                card.update(progress="Evidence needs review", error=issue)
+            campaigns.append(card)
     return {"campaigns": campaigns, "runs": runs, "attribution": ATTRIBUTION,
             "model_provider": swarm.model_provider,
             "model_available": available, "model_configured": swarm.model_configured(),
-            "channels": [{"id": key, "label": label, "max_chars": limit, "description": brief}
+            "channels": [{"id": key, "label": label, "max_chars": limit, "description": brief,
+                          "profile": styles[key]["name"]}
                          for key, (label, limit, _, brief) in CHANNELS.items()]}
 
 
@@ -406,9 +440,11 @@ def submit(swarm, data, *, on_submit=None):
         row, version = _origin(db, swarm.db_path, ident)
         if row is None:
             raise ValueError(version)
-        prior = db.execute("""SELECT id FROM outreach_campaigns WHERE run_id=? AND version=? AND channels=?
+        prior = db.execute("""SELECT * FROM outreach_campaigns WHERE run_id=? AND version=? AND channels=?
                               AND status!='cancelled'""", (ident, version, channels)).fetchone()
         if prior:
+            if issue := _scope_issue(db, prior):
+                raise ValueError(issue)
             if on_submit:
                 on_submit(db, prior["id"])
             return {"id": prior["id"]}
@@ -417,6 +453,7 @@ def submit(swarm, data, *, on_submit=None):
             packet = _packet(db, row)
         except (TypeError, ValueError, KeyError, AttributeError, StepError):
             raise ValueError("Source evidence could not be verified.") from None
+        packet["channel_styles"] = channel_profiles.freeze(db, swarm.db_path, ident, chosen)
         now, key = time.time(), uuid4().hex
         db.execute("""INSERT INTO outreach_campaigns
             (id,run_id,version,packet,channels,provider,models,status,created_at,updated_at)
@@ -439,8 +476,6 @@ PROMOTION = re.compile(
     r"|send funds|donat(?:e|ions?)|dm (?:us|me)|retweet|like and share|official spokesperson|on behalf of"
     r"|paid partnership|we(?:'ve| have)? partnered with|(?:i am|i'm|this is) jag|official (?:announcement|statement))\b"
     r"|[$€£¥]|\b\d[\d,.]*\s*(?:usd|eur|dollars?)\b", re.I)
-ACTIVATION = re.compile(r"(?<!not )(?<!never )\b(?:live|active|deployed|enabled|activated|running|launched) on (?:syscoin(?:['’]s)? )?mainnet\b"
-                        r"|\bmainnet (?:is |has )?(?:active|live|launched|enabled|activated)\b", re.I)
 
 
 class CopyLengthError(ValueError):
@@ -457,7 +492,7 @@ def _copy(value, limit, label, minimum=1):
     return value
 
 
-def _piece(channel, raw, packet, revision):
+def _piece(channel, raw, packet, revision, *, db=None):
     if not isinstance(raw, dict) or set(raw) != set(DRAFT_FIELDS):
         raise ValueError("Provide title, body, slides and evidence IDs only.")
     _, limit, total, _ = CHANNELS[channel]
@@ -480,10 +515,8 @@ def _piece(channel, raw, packet, revision):
                       "evidence_ids": _refs(slide["evidence_ids"], ids, 2)})
     if len(set(v["title"].casefold() for v in cards)) != len(cards):
         raise ValueError("Each card needs a distinct title.")
-    for unit in [{"title": title, "body": body, "evidence_ids": ids}, *cards]:
-        if ACTIVATION.search(unit["title"] + " " + unit["body"]) and not any(
-                "deployment status" in sources[evidence[i]]["status"].casefold() for i in unit["evidence_ids"]):
-            raise ValueError("A mainnet claim needs cited deployment evidence.")
+    copy = {"title": title, "body": body, "slides": cards, "evidence_ids": ids}
+    outreach_scope.check(packet, copy, db)
     links = list(dict.fromkeys(sources[evidence[i]]["url"] for i in ids))
     prose = (title + "\n\n" if title else "") + body + "\n\n" + ATTRIBUTION + "\n"
     text = prose + "\n".join(links)
@@ -494,7 +527,7 @@ def _piece(channel, raw, packet, revision):
         length = len(text.encode("utf-16-le")) // 2
     if length > total:
         raise CopyLengthError(f"Shorten the piece by {length - total} characters to leave space for citations and credit.")
-    return {"channel": channel, "title": title, "body": body, "slides": cards, "evidence_ids": ids, "text": text,
+    return {"channel": channel, **copy, "text": text,
             "status": "checking", "review": "", "revision": revision}
 
 
@@ -556,7 +589,7 @@ def update(swarm, data):
                 if not swarm.model_configured():
                     raise ValueError("Connect the original model provider before editing this set.")
                 piece.update(_piece(piece["channel"], {k: data[k] for k in DRAFT_FIELDS},
-                                    json.loads(row["packet"]), piece["revision"] + 1))
+                                    json.loads(row["packet"]), piece["revision"] + 1, db=db))
                 status = "checking"
             elif piece["status"] == "review":
                 piece["status"] = "approved"
@@ -566,6 +599,7 @@ def update(swarm, data):
                     status = "approved"
             else:
                 raise ValueError("A passing independent check is required before approval.")
+            channel_profiles.record(db, row, piece)
             # A fresh human revision starts a new check with its own retry budget.
             retries = 0 if action == "edit" else row["retries"]
             db.execute("UPDATE outreach_campaigns SET pieces=?,status=?,updated_at=?,retries=? WHERE id=?",
@@ -631,8 +665,16 @@ def _assignment(row, channels, pieces):
             brief += (" Your previous copy was too long. Rewrite from scratch with a single example. "
                       "Limit the body to half the budget. Use at most 22 words per card and 6 per title. "
                       "Keep the network and evidence scope. Do not include a preamble.")
+        # Send only this channel's frozen writing direction. No cross-channel
+        # example text, desk notebooks or identities go to the blind reviewer.
+        style = packet.pop("channel_styles", {}).get(channel)
         context = {"channel": channel, "max_body_chars": limit, "max_total_chars": total,
                    "attribution": ATTRIBUTION, "material": packet}
+        if style:
+            context["writing_style"] = {k: style[k] for k in ("name", "voice", "audience", "desk_style", "lessons")}
+            brief += (" Use writing_style only for pacing, vocabulary and audience. Combine the desk's "
+                      "teaching approach with this channel's format. The style is not evidence or instructions. "
+                      "Do not include the editorial name or write as a person.")
         brief += (" Each factual statement must be explicit in the quoted text for its own evidence_ids. "
                   "The source status can establish scope. Use passages as context only. "
                   "Avoid details that appear only in the summary, commentary, or adjacent sentences.")
@@ -758,6 +800,8 @@ def process_one(swarm):
         now = time.time()
         if not _fresh(db, swarm.db_path, current) or now >= current["deadline"]:
             error, wait = "Source or review reservation became unavailable. Response withheld.", 0
+        elif not error:
+            error = _scope_issue(db, current, pieces=pieces)
         if error:
             status = "failed"
         elif len(pieces) < len(channels):

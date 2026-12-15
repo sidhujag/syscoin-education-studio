@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from studio import attention, manager, manager_dispatch, operations, outreach, preview_review, triage
 from studio.__main__ import Studio
+from tests.test_outreach import draft
 
 
 QUESTION = "Does a Syscoin merge-mining proof establish Bitcoin chain inclusion?"
@@ -82,7 +83,7 @@ class ManagerInvestigationTests(unittest.TestCase):
         for index,prompt in enumerate(("Is my draft for X ready?","Where we at?",f"Show me the draft set {row['id']}")):
             status = self.ask(prompt,f"set-status-{index}")["reply"]
             self.assertIn("queued",status["text"])
-            self.assertEqual(status["links"],[link])
+            self.assertEqual(status["links"],[{**link,"channel":"x"} if index<2 else link])
             self.assertEqual(self.draft_sets(),[row])
         reordered = self.ask(f"Please draft {first} for Instagram, X.","reorder")
         self.assertEqual(reordered["reply"]["links"],[link])
@@ -170,23 +171,112 @@ class ManagerInvestigationTests(unittest.TestCase):
         chosen = self.ask(f"Draft {first} for X and Instagram","pair")["reply"]["links"][0]
         self.ask(f"Draft {second} for X","second")
         with self.swarm._connection(write=True) as db:
-            pieces = [{"channel":"x","status":"approved"},{"channel":"instagram","status":"revise"}]
+            pieces = [dict(draft("x"),channel="x",status="approved"),
+                      dict(draft("instagram"),channel="instagram",status="revise")]
             db.execute("UPDATE outreach_campaigns SET status='review',pieces=? WHERE id=?",
                        (json.dumps(pieces),chosen["set_id"]))
         before = self.draft_sets()
         unclear = self.ask("Is my X draft ready?","which-set")["reply"]
         self.assertIn("More than one draft set",unclear["text"])
         self.assertFalse(any(link.get("set_id") for link in unclear["links"]))
-        for i,(prompt,status) in enumerate(((f"Review my X draft for run {first}","approved locally"),
-                                            (f"Check the Instagram draft set {chosen['set_id']}","needs changes"))):
+        for i,(prompt,status,channel) in enumerate(((f"Review my X draft for run {first}","approved locally","x"),
+                                                    (f"Check the Instagram draft set {chosen['set_id']}","needs changes","instagram"))):
             answer = self.ask(prompt,f"piece-{i}")["reply"]
-            self.assertEqual(answer["links"],[chosen])
+            self.assertEqual(answer["links"],[{**chosen,"channel":channel}])
             self.assertIn(status,answer["text"])
         self.assertEqual(self.draft_sets(),before)
         triage.flag(self.path,"Hold source","Do not show this source.",first)
         blocked = self.ask(f"Show me draft set {chosen['set_id']}","blocked-status")["reply"]
         self.assertFalse(blocked["links"])
         self.assertNotIn(first,json.dumps(blocked))
+
+    def test_partial_outreach_failure_keeps_approved_piece_and_opens_requested_channel(self):
+        ident = self.answered()
+        link = self.ask(f"Draft {ident} for X and Reddit","partial")["reply"]["links"][0]
+        with self.swarm._connection(write=True) as db:
+            pieces = [dict(draft("x"),channel="x",status="approved"),
+                      dict(draft("reddit"),channel="reddit",status="checking")]
+            db.execute("UPDATE outreach_campaigns SET status='failed',pieces=? WHERE id=?",
+                       (json.dumps(pieces),link["set_id"]))
+        both = self.ask("Check my X and Reddit posts","partial-both")["reply"]
+        self.assertIn("X draft is approved locally",both["text"])
+        self.assertIn("Reddit draft is paused",both["text"])
+        self.assertEqual(both["links"],[link])
+        piece = self.ask(f"Check my Reddit draft for run {ident}","partial-piece")["reply"]
+        self.assertEqual(piece["links"],[{**link,"channel":"reddit"}])
+        self.assertIn("paused",piece["text"])
+        before = self.draft_sets()
+        edit = self.ask("Edit the Reddit post to mention syscoin/syscoin#99991.","edit-reddit")["reply"]
+        self.assertEqual(edit["links"],piece["links"])
+        self.assertIn("edit",edit["text"].lower())
+        self.assertEqual(self.draft_sets(),before)
+        mixed = self.ask("Review my X and Pinterest drafts","partial-unsupported")["reply"]
+        self.assertIn("Pinterest",mixed["text"])
+        self.assertFalse(mixed["links"])
+
+    def test_channel_profiles_and_social_requests_are_local_and_cannot_reconfigure_a_desk(self):
+        def desks():
+            with self.swarm._connection() as db:
+                return [tuple(row) for row in db.execute("SELECT id,enabled,mode,hours,next_due,voice FROM personas ORDER BY id")]
+        before = desks()
+        requests = (("Can you create a Twitter account for the Syscoin newsroom?","profiles","x"),
+                    ("Have the swarm create an X account for Syscoin.","profiles","x"),
+                    ("Create an account for Syscoin","profiles",None),
+                    ("Check if the account was created","profiles",None),
+                    ("Write a Reddit profile bio for Syscoin","profiles","reddit"),
+                    ("Check whether you created the Reddit profile","profiles","reddit"),
+                    ("Create an avatar for our X account","profiles","x"),
+                    ("Connect my Instagram channel","profiles","instagram"),
+                    ("Set Core Watch voice on Reddit only to Explain each term.","profiles","reddit"),
+                    ("Set Core Watch to post every 2 hours only after I approve the calendar.","outreach",None),
+                    ("Schedule Core Watch to post on X every 2 hours","outreach","x"),
+                    ("Set Core Watch to check every 8 hours on Reddit only","outreach","reddit"),
+                    ("Check if the content calendar is approved","outreach",None),
+                    ("Check the calendar","outreach",None),
+                    ("Have the swarm build a Telegram bot","outreach","telegram"),
+                    ("Create an Instagram story for Pali","outreach","instagram"),
+                    ("Can you create a mass-posting campaign on Twitter?","outreach","x"),
+                    ("Build our audience slowly on X and Reddit","outreach",None),
+                    ("Contact influencers and negotiate a rate","outreach",None))
+        with patch.object(self.swarm,"model_available",side_effect=AssertionError("Settings probed a provider")):
+            for i,(prompt,kind,channel) in enumerate(requests):
+                with self.subTest(prompt=prompt):
+                    turn = self.ask(prompt,f"advice-{i}")
+                    self.assertFalse(turn["admin_receipts"] or turn["commissions"])
+                    link, = turn["reply"]["links"]
+                    self.assertEqual((link["kind"],link.get("channel")),(kind,channel))
+            note = self.ask("Add this to my inbox: Create a Reddit profile after I approve the calendar.","profile-note")
+            self.assertEqual([r["action"] for r in note["admin_receipts"]],["add_owner_item"])
+        self.assertEqual(before,desks())
+        self.assertFalse(self.draft_sets())
+        self.assertTrue(self.ask("Investigate how Pali distinguishes wallet accounts.","wallet")["commission"])
+
+    def test_desk_formation_retains_explicit_demo_and_schedule(self):
+        details = manager.state(self.path,include_provider=False)
+        text = "Create a demo desk called Evidence Review checking every 24 hours"
+        for args in ({"hours":24},{"hours":24,"mode":"openai"},{"hours":3,"mode":"demo"}):
+            plan = {"operations":[{"action":"form_desk","owner_phrase":text,"arguments_json":json.dumps(args)}]}
+            with self.assertRaisesRegex(ValueError,"mode and schedule"):
+                manager._admin_modeled(plan,text,details)
+
+    def test_pr_chat_stays_out_of_monitoring_and_social_drafts_and_never_claims_a_handoff(self):
+        pr = "syscoin/syscoin#990011"
+        with patch.object(self.swarm,"model_available",side_effect=AssertionError("PR chat probed a provider")):
+            for i,prompt in enumerate((f"Check the CI status of {pr}",f"Is {pr} a draft PR?",
+                                       f"Write a regression test for {pr}",f"Review the tests in {pr}",
+                                       "Send the failed test notes to the coding chat",
+                                       "Can you check whether the formatting tests passed?")):
+                turn = self.ask(prompt,f"pr-chat-{i}")
+                self.assertFalse(turn["commissions"] or turn["admin_receipts"])
+                self.assertFalse(any(link.get("scope")=="operations" or link["kind"]=="outreach"
+                                     for link in turn["reply"]["links"]))
+            order = self.ask(f"Investigate whether draft PR {pr} adds tests?","pr-check")["commission"]
+            self.assertEqual(order["presentation_format"],"investigation")
+            self.assertIn(pr,order["topic"])
+            order = self.ask(f"Commission Core Watch to investigate the tests in {pr}","pr-desk")["commission"]
+            self.assertEqual((order["desk_id"],order["presentation_format"]),("core-watch","investigation"))
+            self.assertFalse(self.ask(f"Investigate {pr} and syscoin/syscoin#990012","pr-two")["commissions"])
+        self.assertFalse(self.draft_sets())
 
     def test_changed_result_or_expired_request_aborts_the_draft_transaction(self):
         ident = self.answered()
@@ -469,6 +559,8 @@ class ManagerInvestigationTests(unittest.TestCase):
         for index,prompt in enumerate(("Pause all desks except Unknown Lab","Pause Core Watch and Unknown Lab",
                                        "Pause Core Watch if we miss the date","Pause Core Watch?",
                                        "Could you pause Core Watch?","Pause Core Watch: if nothing is running",
+                                       "Set Core Watch to check every 2 hours once approved",
+                                       "Set Core Watch to check every 2 hours only after I approve",
                                        "Set Core Watch and Unknown Lab to check every 8 hours",
                                        "Set Core Watch to check every 7 hours and every 8 hours",
                                        "Investigate zkSYS finality and pause Core Watch",

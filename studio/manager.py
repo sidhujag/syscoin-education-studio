@@ -10,7 +10,8 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import attention, capabilities, community, editorial, interjections, operations, postmill, research_feed, triage
+from . import attention, capabilities, change_review, community, editorial, interjections, investigation
+from . import operations, postmill, research_feed, triage
 from .capabilities import connect
 from .manager_dispatch import PRIVATE_MATERIAL, PRIVATE_PATH, commission_brief
 from .media import delivery_issues
@@ -89,10 +90,29 @@ CHECK_OPENING = re.compile(r"^(?:check|review|show|explain|look into|look up|fin
                            r"what|when|how|why|which|where|are|is|has|did|was|were|any|status|progress)\b",re.I)
 OUTREACH = re.compile(r"\b(?:outreach|promotion(?:al)? (?:material|copy|content)|community (?:material|posts?|replies|reply|drafts?)|"
                       r"social (?:media )?(?:posts?|content|copy|captions?)|tweets?|"
+                      r"(?:write|create|draft|prepare) (?:a |some |\d+ )?posts?|"
                       r"(?:posts?|captions?|threads?|replies|copy|content) (?:on|for|to) (?:x|twitter|instagram|reddit|discord|linkedin|telegram)|"
                       r"(?:x|twitter|instagram|reddit|discord|linkedin|telegram) (?:posts?|threads?|reply|replies|captions?|copy|content|carousels?)|"
                       r"developer review brief|media briefing|partnership conversation|"
                       r"promote (?:it|this|that|syscoin|zksys))\b", re.I)
+OTHER_CHANNEL = re.compile(r"\b(?:linkedin|facebook|tiktok|youtube|bluesky|mastodon|pinterest|threads\.net|snapchat)\b",re.I)
+CHANNEL_CONTEXT = re.compile(r"\b(?:x|twitter|instagram|reddit|telegram|discord|social(?: media)?|outreach|"
+                             r"media briefing|partnership conversation|developer review)\b",re.I)
+CHANNEL_SETTING = re.compile(r"\b(?:accounts?|settings?|profiles?|bios?|avatars?|logos?|handles?|identit(?:y|ies)|"
+                             r"voice|tone|personas?|display name|credentials?|connect(?:ed|ing)?|disconnect|"
+                             r"sign[ -]?up|register|log[ -]?in|configure|set up|what can you do with)\b|^link\b",re.I)
+PROFILE_REQUEST = re.compile(r"\b(?:(?:local|brand|editorial|channel) (?:voices?|profiles?|settings?)|profile (?:bio|avatar)|"
+                             r"(?:social|supported) channels?|(?:connect|link|configure|show) (?:my |the |a )?channels?|"
+                             r"(?:register|sign up for|connect|creat(?:e|ed)|open|set up|write) "
+                             r"(?:(?:an?|new|my|our|the|this|local) ){0,3}(?:accounts?|avatars?|profiles?|bios?)|"
+                             r"(?:profile|account) (?:has been |was |is )?(?:created|set up|approved|connected))\b",re.I)
+SOCIAL_ACTION = re.compile(r"\b(?:mass[- ]?post(?:s|ing)?|auto[- ]?post(?:s|ing)?|(?:content|posting|editorial) calendar|"
+                           r"(?:content|post(?:ing)?|publishing) schedule|direct messages?|dms?|negotiate|"
+                           r"buy followers|(?:paid|sponsored) (?:promotion|outreach|posts?)|ad (?:spend|campaign)|"
+                           r"(?:write|create|send) (?:an? |some |\d+ )?messages?|"
+                           r"(?:grow|build|increase|expand) (?:my |our |the |an )?(?:audience|following|reach)|"
+                           r"(?:contact|message|pay|hire|reach out to) (?:the |a |an |our )?(?:influencers?|"
+                           r"creators?|publishers?|journalists?|partners?|promoters?|moderators?|developers?))\b",re.I)
 DRAFT_COMMAND = re.compile(r"(?:please +)?draft +(?P<target>this|that|it|(?:(?:run|campaign) +)?[a-f0-9]{32})"
                            r" +for +(?P<channels>[a-z ,&]+?)[.!]?",re.I|re.ASCII)
 DRAFT_MENTION = re.compile(r"\bdraft\s+(?:this|that|it|these|those|(?:(?:run|campaign)\s+)?[a-f0-9]{32})\b"
@@ -155,6 +175,7 @@ INBOX_CHANGE = re.compile(r"\b(?:delete|remove|dismiss|clear|empty|resolve|purge
 READ_INBOX = re.compile(r"^(?:show|list|read|check|inspect|summari[sz]e|open|tell me|what|which|how many|how is|is there|anything)\b",re.I)
 INBOX_ADD = re.compile(r"^(?:add|put|save|record|capture|flag)\s+(?:(?P<before>.+?)\s+(?:to|in|into)\s+|(?:to|in|into)\s+)"
                        r"(?:(?:my|the|our)\s+)?(?:owner\s+)?inbox(?:\s*[:—]\s*|\s+that\s+|\s+)?(?P<after>.*)$",re.I|re.S)
+NOTE_ADD = re.compile(r"^(?:add|save|record|put)\b[^:—]*\b(?:note|notebook|feedback)\b[^:—]*[:—]",re.I)
 ADMIN_VERBS = (r"pause|resume|enable|disable|stop|start|activate|set|configure|change|schedule|reschedule|adjust|turn|"
                r"add|put|save|update|record|capture|flag|create|form|commission|take care of|have|make")
 ADMIN_SCOPE = re.compile(r"\b(?:desk|desks|inbox|check[- ]?in|cadence|schedule|hours?|voice|beat|interest|"
@@ -641,7 +662,7 @@ def _queue(db, path, *, desk_id, topic, count, mode, request_id, turn_request_id
     minimum = 2 if presentation_format == INVESTIGATION else 1
     if type(count) is not int or not minimum <= count <= MAX_ASSIGNMENTS:
         raise ValueError(f"Choose {minimum}–{MAX_ASSIGNMENTS} research assignments.")
-    topic = commission_brief(topic, presentation_format)
+    topic = investigation.question(topic) if presentation_format==INVESTIGATION else commission_brief(topic, presentation_format)
     existing = db.execute("SELECT * FROM manager_commissions WHERE request_id=?", (request_id,)).fetchone()
     if existing:
         if (existing["desk_id"], existing["topic"], existing["research_count"], existing["mode"],
@@ -1498,6 +1519,7 @@ def _admin_clause(command, details):
         if not desks:
             raise ValueError("That excludes every desk. No settings changed.")
     elif (toggle or schedule) and re.search(r"\b(?:if|unless|when|except|excluding|other than|without|instead|but|not|or|"
+                                           r"once|until|upon|provided|pending|after(?!\s+\d)|as soon as|only after|"
                                            r"(?:and|then) (?:show|tell|report|check|review|explain))\b",heading,re.I):
         raise ValueError("Give one unconditional setting and the desks it applies to. No settings changed.")
     elif toggle and desks and not (cadence or next_check):
@@ -1558,7 +1580,7 @@ def _check_admin_plan(operations):
 
 def _admin_clauses(command):
     # Note text is data, even when it contains another imperative or a newline.
-    if INBOX_ADD.fullmatch(command) or re.match(r"^(?:add|save|record|put)\b[^:—]*\b(?:note|notebook|feedback)\b[^:—]*[:—]",command,re.I):
+    if INBOX_ADD.fullmatch(command) or NOTE_ADD.match(command):
         return [command]
     trigger = rf"(?=(?i:{ADMIN_VERBS})\b)"
     return re.split(rf"(?:\s*[;\n]\s*|(?i:,?\s+and\s+)){trigger}",command)
@@ -1599,7 +1621,13 @@ def _admin_modeled(raw, command, details):
             raise ValueError("Name the desk whose settings or notebook you want to change.")
         if "run_id" in arguments and (not isinstance(arguments["run_id"],str) or arguments["run_id"] not in proof):
             raise ValueError("Identify the campaign you want to associate with this change.")
-        if action != "form_desk":
+        if action == "form_desk":
+            requested = command if len(proposed)==1 else proof
+            timing = CADENCE.search(requested)
+            if (re.search(r"\bdemo\b",requested,re.I) and arguments.get("mode")!="demo"
+                    or timing and arguments.get("hours")!=int(timing[1])):
+                raise ValueError("The new desk must keep the requested mode and schedule.")
+        else:
             for field in ("body","interest","voice","beat","url","excerpt"):
                 if field in arguments and (not isinstance(arguments[field],str) or arguments[field] not in proof):
                     raise ValueError("Provide the exact text for that Studio change.")
@@ -2157,7 +2185,7 @@ def _investigation_assignment(path, text, details, *, investigate):
     if re.search(r"\b(?:and|then)\s+(?:draft|create|prepare|make|produce|write)\b",topic,re.I) and (
             CREATIVE_DELIVERABLE.search(topic) or OUTREACH.search(topic)):
         raise ValueError("Do you want the evidence checked first, or a draft from existing work? Nothing was queued.")
-    topic = commission_brief(topic, INVESTIGATION)
+    topic = investigation.question(topic)
     return {"desk_id":target[0]["id"] if target else _choose_desk(path,topic),"topic":topic,"count":INVESTIGATION_ASSIGNMENTS,
             "mode":"openai","presentation_format":INVESTIGATION}
 
@@ -2270,9 +2298,44 @@ def _confirmed_run(db, request_id):
     return run["id"] if run else None
 
 
+def _named_channels(text):
+    from . import outreach
+    names = re.sub(r"\b(?:twitter|tweets?)\b","x",text.lower().replace("social media","social"))
+    return [key for key in outreach.CHANNELS if re.search(r"\b"+re.escape(key)+r"\b",names)]
+
+
+def _channel_advice(command):
+    """A social account or publishing schedule cannot be configured as a research desk."""
+    text = re.sub(r"https?://\S+","",command,flags=re.I)
+    platform = CHANNEL_CONTEXT.search(text) or OTHER_CHANNEL.search(text)
+    settings = (platform and CHANNEL_SETTING.search(text)) or PROFILE_REQUEST.search(text)
+    schedule = re.search(r"\b(?:schedul\w*|calendar|cadence|every|hourly|daily|weekly)\b",text,re.I)
+    posting = re.search(r"\b(?:posts?|posting|publish(?:ing)?|tweets?|send)\b",text,re.I)
+    channel_admin = platform and ADMIN_START.match(text) and (schedule or DESK_CONTROL.match(text))
+    social_work = platform and re.search(r"\b(?:followers?|audience growth|advertis\w*|sponsor\w*|messages?|bots?|"
+                                          r"reels?|stories|story|campaigns?)\b",text,re.I)
+    if social_work and (RECORD_ID.search(text) or re.search(r"\b(?:drafts?|posts?|captions?)\b",text,re.I)):
+        social_work = False
+    if not (settings or channel_admin or SOCIAL_ACTION.search(text) or social_work or schedule and posting
+            or re.search(r"\b(?:the|my|our) calendar\b",text,re.I)):
+        return None
+    if settings:
+        link = {"kind":"profiles","id":"","label":"Channel profiles"}
+        answer = "Open Channel profiles to set a disclosed local name and editorial voice for each supported channel. "
+    else:
+        link = {"kind":"outreach","id":"","label":"Open outreach desk"}
+        answer = "Outreach can prepare local drafts from reviewed work for you to check. "
+    if schedule or channel_admin:
+        answer += "Desk schedules control research checks. I can’t approve a calendar or schedule social posts here. "
+    if len(channels := _named_channels(text))==1 and not OTHER_CHANNEL.search(text):
+        link["channel"] = channels[0]
+    return {"text":answer+"Studio does not register accounts, send messages, negotiate or pay. No settings changed.",
+            "links":[link]}
+
+
 def _draft_set_reply(db, path, set_id, requested=()):
     from . import outreach
-    row = db.execute("SELECT run_id,version,channels,status,pieces FROM outreach_campaigns WHERE id=?",(set_id,)).fetchone()
+    row = db.execute("SELECT run_id,version,channels,status,pieces,packet FROM outreach_campaigns WHERE id=?",(set_id,)).fetchone()
     if not row or not outreach._fresh(db,path,row):
         return {"text":"That draft set is unavailable or waiting on source review.","links":[]}
     channels = json.loads(row["channels"])
@@ -2281,18 +2344,23 @@ def _draft_set_reply(db, path, set_id, requested=()):
     stages = {"queued":"is queued","drafting":"is being written","checking":"is being checked",
               "review":"is ready for review","revising":"is being revised","revise":"needs changes",
               "failed":"is paused","approved":"is approved locally","cancelled":"is cancelled"}
-    if requested:
+    if requested or row["status"]=="failed":
         pieces = {piece["channel"]:piece["status"] for piece in json.loads(row["pieces"])}
         if row["status"]=="cancelled":
             pieces.clear()
-        text = " ".join(f"The {outreach.CHANNELS[key][0]} draft {stages[pieces.get(key,row['status'])]}." for key in requested)
+        if row["status"]=="failed":
+            pieces = {k:v for k,v in pieces.items() if v in ("approved","review","revise")}
+        text = " ".join(f"The {outreach.CHANNELS[key][0]} draft {stages[pieces.get(key,row['status'])]}."
+                        for key in requested or channels)
     else:
         labels = ", ".join(outreach.CHANNELS[key][0] for key in channels)
         text = f"The local draft set for {labels} {stages[row['status']]}."
     if not requested and row["status"] in ("review","queued","drafting","checking"):
         text += " Review the wording and AI disclosure in Outreach."
-    return {"text":text+" Nothing was sent.",
-            "links":[{"kind":"outreach","id":row["run_id"],"run_id":row["run_id"],"set_id":set_id,"label":"View draft set"}]}
+    link = {"kind":"outreach","id":row["run_id"],"run_id":row["run_id"],"set_id":set_id,"label":"View draft set"}
+    if len(requested or channels)==1:
+        link["channel"] = (requested or channels)[0]
+    return {"text":text+" Nothing was sent.","links":[link]}
 
 
 def _draft_status(path, command, details):
@@ -2311,14 +2379,13 @@ def _draft_status(path, command, details):
         if not previous:
             return None
         with closing(connect(path)) as db:
-            return _draft_set_reply(db,path,previous)
+            return _draft_set_reply(db,path,previous,[links[0]["channel"]] if links[0].get("channel") else [])
     if not re.search(r"\b(?:drafts?|outreach|posts?|captions?|tweets?|carousels?|developer review brief|"
                      r"media briefing|partnership conversation|(?:the )?one (?:for|on))\b",command,re.I):
         return None
-    names = re.sub(r"\b(?:twitter|tweets?)\b","x",command.lower().replace("social media","social"))
-    requested = [key for key in outreach.CHANNELS if re.search(r"\b"+key+r"\b",names)]
-    if re.search(r"\b(?:linkedin|facebook|tiktok|youtube|bluesky|mastodon)\b",command,re.I):
-        return {"text":"That channel isn’t available in Outreach. Which supported channel should I check?"}
+    requested = _named_channels(command)
+    if unsupported := OTHER_CHANNEL.search(command):
+        return {"text":f"{unsupported[0]} isn’t available in Outreach. Which supported channel should I check?"}
     if not requested and re.search(r"\b(?:video|episode|presentation|creative|slideshow|preview)\b",command,re.I):
         return None
     if not requested and not re.search(r"\b(?:outreach|draft sets?|(?:my|our|the|this|that) drafts?)\b",command,re.I):
@@ -2386,6 +2453,8 @@ def _draft_outreach(swarm, command, request_id, token):
 
 def _outreach_reply(path, text, details):
     from . import outreach
+    channels = _named_channels(text)
+    select = {"channel":channels[0]} if len(channels)==1 and not OTHER_CHANNEL.search(text) else {}
     explicit = RECORD_ID.search(text)
     ident = explicit[0].lower() if explicit else None
     if ident:
@@ -2398,11 +2467,24 @@ def _outreach_reply(path, text, details):
             ident = next(iter(runs)) if len(runs)==1 else None
     if ident and outreach.eligible(path,ident):
         return {"text":"Open this work in the outreach desk to prepare a disclosed draft from its sources. Nothing was sent.",
-                "links":[{"kind":"outreach","id":ident,"run_id":ident,"label":"Prepare outreach"}]}
+                "links":[{"kind":"outreach","id":ident,"run_id":ident,"label":"Prepare outreach",**select}]}
     return {"text":"Open the outreach desk and choose an answered investigation or a released episode for your draft. "
                    "If you need sources first, ask me to investigate the claim. You can review the wording and disclosure "
                    "before sharing it. Nothing was posted or sent.",
-            "links":[{"kind":"outreach","id":"","label":"Open outreach desk"}]}
+            "links":[{"kind":"outreach","id":"","label":"Open outreach desk",**select}]}
+
+
+def _change_request(swarm, text, details, investigate):
+    """An explicit investigation checks a public PR. Routine engineering questions stay local."""
+    explicit = investigate or INVESTIGATE.fullmatch(POLITE.sub("",text,count=1))
+    if change_review.mentions(text):
+        if not explicit and (target := _assignment_target(DIRECTIVE.fullmatch(text),details)):
+            explicit = INVESTIGATE.fullmatch(POLITE.sub("",target[1],count=1))
+        if explicit:
+            assignment = _investigation_assignment(swarm.db_path,text,details,investigate=True)
+            return {"text":"","assignments":[assignment]}
+    if not explicit and (reply := change_review.manager_reply(swarm,text)):
+        return {"text":reply,"links":[{"kind":"pulse","id":"","label":"View studio activity","scope":"research"}]}
 
 
 def respond(swarm, text, request_id, *, investigate=False):
@@ -2433,6 +2515,25 @@ def respond(swarm, text, request_id, *, investigate=False):
         return complete(text=details["standup"]["text"],links=links)
     if ACKNOWLEDGEMENT.fullmatch(text):
         return complete(text="You’re welcome." if "thank" in text.lower() else "Got it.")
+    command = _admin_command(text)
+    if not (INBOX_ADD.fullmatch(command) or NOTE_ADD.match(command) or REVISION_FORM.fullmatch(text)):
+        if advice := _channel_advice(command):
+            return complete(**advice)
+        if re.match(r"^(?:edit|update|revise|rewrite|change|reword|correct)\b",command,re.I) and (
+                OUTREACH.search(command) or CHANNEL_CONTEXT.search(command) and re.search(r"\bdrafts?\b",command,re.I)):
+            # A PR in suggested copy is part of an edit, not a request to inspect code.
+            draft = _draft_status(path,"Show "+command,details) or _outreach_reply(path,text,details)
+            if any(link.get("set_id") for link in draft.get("links",[])):
+                draft["text"] += " Open it in Outreach to edit the wording when it’s ready for review. I haven’t changed it."
+            return complete(**draft)
+        if re.match(r"^rename\b",command,re.I) and _admin_desks(command,details["desks"]):
+            return complete(text="I can’t rename an existing desk. You can change its voice, beat or research schedule.")
+    if not (INBOX.search(command) or REVISION_FORM.fullmatch(text) or _admin_request(command,details)):
+        try:
+            if reply := _change_request(swarm,text,details,investigate):
+                return complete(**reply)
+        except ValueError as error:
+            return complete(text=str(error))
     if status := _draft_status(path,POLITE.sub("",text,count=1),details):
         return complete(**status)
     intent, latest_investigation = _followup(text)
@@ -2441,7 +2542,6 @@ def respond(swarm, text, request_id, *, investigate=False):
         return complete(**(_without_repeats(details,progress) if intent in ("progress","eta") else progress))
     if status := _work_lookup(path,text,details):
         return complete(**status)
-    command = _admin_command(text)
     if DRAFT_MENTION.search(text) and not (INBOX_ADD.fullmatch(command) or REVISION_FORM.fullmatch(text)):
         if not investigate and (draft := DRAFT_COMMAND.fullmatch(text)):
             if response := _draft_outreach(swarm,draft,request_id,token):

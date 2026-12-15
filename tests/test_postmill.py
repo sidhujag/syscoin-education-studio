@@ -1,5 +1,6 @@
 from contextlib import closing, redirect_stderr, redirect_stdout
 from io import StringIO
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -46,6 +47,105 @@ class PostmillTests(unittest.TestCase):
         self.assertIsNone(postmill._NoRedirect().redirect_request(
             None, None, 307, "", None, "https://unrelated.example"
         ))
+
+    def test_normalize_only_the_service_authority_and_default_port(self):
+        for given, expected in (
+            ("HTTPS://PostMill.EXAMPLE:443/Case/", "https://postmill.example/Case"),
+            ("https://POSTMILL.example.:8443/", "https://postmill.example:8443"),
+            ("http://LOCALHOST:80/", "http://localhost"),
+            ("http://[0:0:0:0:0:0:0:1]:80", "http://[::1]"),
+        ):
+            with self.subTest(given=given):
+                self.assertEqual(postmill._origin(given), expected)
+
+    def test_alias_reuses_publication_but_other_port_and_path_remain_distinct(self):
+        transport = [[{"id": "int_x", "identifier": "x"}],
+                     {"output": {"settings": {"properties": {"made_with_ai": {"type": "boolean"}}}}},
+                     {"id": "asset", "path": "/file.mp4"}, {"id": "post"}]
+        with patch.object(postmill, "_request", side_effect=transport * 3) as request:
+            for url, reused in (("https://POSTMILL.example:443/", False), ("https://postmill.example", True),
+                                ("https://postmill.example:8443", False), ("https://postmill.example/Team", False)):
+                with patch.dict("os.environ", {"POSTMILL_URL": url}):
+                    self.assertEqual(self._publish()["reused"], reused)
+        posts = [c for c in request.call_args_list if c.args[0].endswith("/posts")]
+        self.assertEqual(len(posts), 3)
+        self.assertEqual(len({c.kwargs["idempotency_key"] for c in posts}), 3)
+
+    def test_pending_alias_cannot_make_a_second_request_during_the_first_upload(self):
+        def transport(url, **kwargs):
+            if url.endswith("/integrations"):
+                return [{"id": "int_x", "identifier": "x"}]
+            if url.endswith("/upload"):
+                with patch.dict("os.environ", {"POSTMILL_URL": "https://POSTMILL.example:443/"}):
+                    with self.assertRaisesRegex(postmill.PostmillError, "pending"):
+                        self._publish()
+                return {"id": "asset", "path": "/test.mp4"}
+            return {"id": "draft"}
+
+        video = self.ledger.with_suffix(".mp4")
+        video.write_bytes(bytes(4) + b"ftypmp42")
+        with patch.object(postmill, "_request", side_effect=transport) as request:
+            postmill.export_draft(PACKET, account="int_x", channel="x", media=video, ledger=self.ledger)
+        self.assertEqual(request.call_count, 3)
+
+    def legacy_row(self, base, *, pending=False):
+        key = hashlib.sha256(json.dumps([base, PACKET["id"], "int_x", "x"]).encode()).hexdigest()
+        receipt = {"run_id": PACKET["id"], "account_id": "int_x", "channel": "x",
+                   "status": "draft", "ids": ["older-draft"], "reused": False}
+        with closing(sqlite3.connect(self.ledger)) as db, db:
+            db.execute("CREATE TABLE postmill_drafts(idempotency_key TEXT PRIMARY KEY,receipt TEXT)")
+            db.execute("INSERT INTO postmill_drafts VALUES(?,?)", (key, None if pending else json.dumps(receipt)))
+
+    def test_pre_upgrade_default_port_alias_honors_prior_draft(self):
+        self.legacy_row("https://POSTMILL.example:443")
+        with patch.object(postmill, "_request") as request:
+            receipt = self._publish()
+            self.assertEqual((receipt["status"], receipt["ids"], receipt["reused"]), ("draft", ["older-draft"], True))
+            request.assert_not_called()
+
+    def test_pre_upgrade_pending_alias_stays_ambiguous(self):
+        self.legacy_row("https://postmill.example:443", pending=True)
+        with patch.object(postmill, "_request") as request:
+            with self.assertRaisesRegex(postmill.PostmillError, "outcome is unknown"):
+                self._publish()
+            request.assert_not_called()
+
+    def test_original_address_identifies_an_unknown_old_reservation_without_clearing_it(self):
+        raw = "https://PoStMiLl.ExAmPlE:443"
+        self.legacy_row(raw, pending=True)
+        with patch.object(postmill, "_request") as request:
+            with self.assertRaisesRegex(postmill.PostmillError, "unknown destination"):
+                self._publish()
+            with patch.dict("os.environ", {"POSTMILL_URL": raw}), \
+                    self.assertRaisesRegex(postmill.PostmillError, "outcome is unknown"):
+                self._publish()
+            with self.assertRaisesRegex(postmill.PostmillError, "outcome is unknown"):
+                self._publish()
+            request.assert_not_called()
+        with patch.object(postmill, "_request", side_effect=[
+                [{"id": "other", "identifier": "x"}], {"id": "independent"}]):
+            receipt = postmill.export_draft(PACKET, channel="x", account="other", ledger=self.ledger)
+        self.assertEqual(receipt["ids"], ["independent"])
+        with closing(sqlite3.connect(self.ledger)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM postmill_drafts WHERE receipt IS NULL").fetchone()[0], 1)
+
+    def test_new_ambiguous_submission_does_not_block_an_independent_account(self):
+        with patch.object(postmill, "_request", side_effect=[
+                [{"id": "int_x", "identifier": "x"}], postmill.PostmillError("Timeout"),
+                [{"id": "other", "identifier": "x"}], {"id": "new-draft"}]):
+            with self.assertRaisesRegex(postmill.PostmillError, "Timeout"):
+                postmill.export_draft(PACKET, channel="x", account="int_x", ledger=self.ledger)
+            receipt = postmill.export_draft(PACKET, channel="x", account="other", ledger=self.ledger)
+        self.assertEqual(receipt["ids"], ["new-draft"])
+
+    def test_legacy_receipt_with_unknown_spelling_requires_review_instead_of_another_post(self):
+        self.legacy_row("https://PoStMiLl.ExAmPlE:443")
+        with patch.object(postmill, "_request") as request:
+            with self.assertRaisesRegex(postmill.PostmillError, "unverified service"):
+                self._publish()
+            with patch.dict("os.environ", {"POSTMILL_URL": "https://PoStMiLl.ExAmPlE:443/"}):
+                self.assertTrue(self._publish()["reused"])
+            request.assert_not_called()
 
     def test_analytics_summarizes_only_numeric_public_fields(self):
         raw = {
@@ -294,6 +394,7 @@ class AutomaticDraftTests(unittest.TestCase):
         # A failed check happens before /posts, so no ambiguous creation to reserve.
         with closing(sqlite3.connect(postmill.ledger_for(self.data))) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM postmill_drafts").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM postmill_destinations").fetchone()[0], 0)
 
     def test_draft_route_revoked_during_lookup_stops_upload(self):
         self.after_lookup = lambda: self.route.write_text("{}")
@@ -302,6 +403,70 @@ class AutomaticDraftTests(unittest.TestCase):
     def test_draft_route_revoked_during_upload_stops_post(self):
         self.after_upload = lambda: self.route.write_text("{}")
         self.assert_withheld()
+
+    def rerender(self):
+        with self.app.swarm._connection(write=True) as db:
+            db.execute("UPDATE media_jobs SET status='waiting',updated_at=0 WHERE run_id=?", (self.ident,))
+        self.assertTrue(media.process_one(self.app, 8765))
+        return media.receipts(self.app.swarm.db_path)[self.ident]
+
+    def test_invalid_plan_in_either_order_stops_all_channels_but_keeps_local_video(self):
+        x = {"x": {"account": "owned", "action": "publish"}}
+        for bad in ({"reddit": "unsupported"}, {"instagram": "bad id"}, {"instagram": "owned"},
+                    {"instagram": {"account": "other", "action": "send"}}):
+            for routes in ({**x, **bad}, {**bad, **x}):
+                with self.subTest(routes=routes), patch.object(postmill, "_request") as request:
+                    self.route.write_text(json.dumps({"core-watch": routes}))
+                    job = self.rerender()
+                    self.assertEqual(job["status"], "ready")
+                    self.assertIn("Distribution skipped", job["detail"])
+                    self.assertTrue(media.available(self.app.swarm.db_path, self.ident,
+                                                    self.data / "renders" / (self.ident + ".mp4")))
+                    request.assert_not_called()
+        self.route.write_text(json.dumps({"core-watch": {"x": "owned"}}))
+        self.rerender()
+        self.assertEqual(self.posts, ["draft"])
+
+    def test_duplicate_json_grants_and_missing_later_caption_block_the_plan(self):
+        with patch.object(postmill, "_request") as request:
+            self.route.write_text('{"core-watch":{"x":"owned","x":{"account":"owned","action":"publish"}}}')
+            self.assertIn("Distribution skipped", self.rerender()["detail"])
+            self.route.write_text(json.dumps({"core-watch": {"x": "owned", "instagram": "owned-ig"}}))
+            packet = self.app.packet(self.ident)
+            del packet["result"]["social"]["instagram"]
+            with patch.object(self.app, "packet", return_value=packet):
+                self.assertIn("Distribution skipped", self.rerender()["detail"])
+            request.assert_not_called()
+
+    def test_invalid_sibling_added_during_upload_revokes_the_plan(self):
+        self.after_upload = lambda: self.route.write_text(json.dumps(
+            {"core-watch": {"x": "owned", "reddit": "unsupported"}}))
+        self.assert_withheld()
+
+    def test_missing_second_integration_blocks_the_first_upload(self):
+        self.route.write_text(json.dumps({"core-watch": {"x": "owned", "instagram": "missing"}}))
+        job = self.rerender()
+        self.assertEqual((self.posts, self.uploads), ([], 0))
+        self.assertEqual(media.delivery_issues(job), ["x", "instagram"])
+
+    def test_valid_two_channel_plan_reuses_both_receipts_after_recovery(self):
+        self.route.write_text(json.dumps({"core-watch": {
+            "x": {"account": "owned", "action": "publish"}, "instagram": "owned-ig"}}))
+
+        def transport(url, **kwargs):
+            if url.endswith("/integrations"):
+                return [{"id": "owned", "identifier": "x"}, {"id": "owned-ig", "identifier": "instagram"}]
+            if url.endswith("/integration-settings/owned"):
+                return {"output": {"settings": {"properties": {"made_with_ai": {"type": "boolean"}}}}}
+            return self.transport(url, **kwargs)
+
+        with patch.object(postmill, "_request", side_effect=transport):
+            self.assertEqual(media.delivery_issues(self.rerender()), [])
+        with patch.dict("os.environ", {"POSTMILL_URL": "https://POSTMILL.invalid:443/"}), \
+                patch.object(postmill, "_request") as requests:
+            self.assertEqual(media.delivery_issues(self.rerender()), [])
+            requests.assert_not_called()
+        self.assertEqual((self.posts, self.uploads), (["now", "draft"], 2))
 
     def test_owner_hold_during_upload_stops_draft(self):
         self.after_upload = lambda: attention.enqueue(

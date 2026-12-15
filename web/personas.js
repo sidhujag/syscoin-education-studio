@@ -1,8 +1,8 @@
 "use strict";
 (() => {
   const $=id=>document.getElementById(id);
-  const drafts=new Map(), status=new Map(), pending=new Set(), checkModes=new Map();
-  let state={personas:[],openai_available:false}, selected=new URLSearchParams(location.search).get("desk") || "", revision=0, poll=0;
+  const drafts=new Map(), status=new Map(), pending=new Set(), checkModes=new Map(), noteRequests=new Map();
+  let state={personas:[],openai_available:false}, selected=new URLSearchParams(location.search).get("desk"), revision=0, poll=0;
   const perPage=12;
   let rosterPage=0, initialized=false;
   function liveLabel(){return state.model_provider==="codex"?"Codex plan":"OpenAI API";}
@@ -98,7 +98,7 @@
   function showMessages(){
     [["check","check-status","check"],["note","note-status","add-note"],["config","config-status","save"]].forEach(([kind,label,button])=>{
       const info=status.get(key(kind));$(label).textContent=info?.message||"";$(label).classList.toggle("error",Boolean(info?.error));
-      $(button).disabled=pending.has(key(kind)) || kind==="check"&&$("check-mode").value==="openai"&&!state.openai_available;
+      $(button).disabled=!current() || pending.has(key(kind)) || kind==="check"&&$("check-mode").value==="openai"&&!state.openai_available;
     });
   }
   async function api(url,data){
@@ -252,19 +252,39 @@
       box.append(entry);
     });
   }
-  function configFromFields(){
-    return {mode:$("mode").value,voice:$("voice").value,beat:$("beat").value,enabled:$("enabled").checked,hours:$("hours").value};
+  function draftFor(id){
+    if(!drafts.has(id))drafts.set(id,{edits:{},note:""});
+    return drafts.get(id);
+  }
+  function settings(p){
+    return {mode:p.mode==="openai"?"openai":"demo",voice:p.voice||"",beat:p.beat||"",enabled:Boolean(p.enabled),hours:p.hours??24};
+  }
+  function editSetting(event){
+    const p=current(), field=event.target.id;
+    if(!p||!Object.hasOwn(settings(p),field))return;
+    const edits=draftFor(p.id).edits;
+    const value=field==="enabled"?$(field).checked:$(field).value;
+    const original=edits[field]?.original??settings(p)[field];
+    if(String(value)===String(original)&&!pending.has(key("config")))delete edits[field];
+    else edits[field]={original,value};
+    if(!pending.has(key("config")))setMessage(p.id,"config",Object.keys(edits).length?"Unsaved changes.":"");
   }
   function retain(){
     if(!renderedEditor)return;
-    drafts.set(renderedEditor,{note:$("note").value,config:configFromFields()});checkModes.set(renderedEditor,$("check-mode").value);
+    draftFor(renderedEditor).note=$("note").value;
+    checkModes.set(renderedEditor,$("check-mode").value);
   }
-  function display(reset=false){
+  function display(){
     const people=state.personas;
-    if(!people.some(p=>p.id===selected))selected=people[0]?.id||"";
+    if(selected===null&&people.length)selected=people[0].id;
     $("workspace").hidden=!people.length;
     renderRoster();
-    const p=current();$("editor").hidden=!p;if(!p)return;
+    const p=current();$("editor").hidden=!p;
+    $("connection").textContent=p?"":people.length?"This desk is unavailable. Select an editor to continue.":"No editors have been configured.";
+    $("connection").classList.toggle("error",!p&&people.length>0);
+    if(!p){
+      retain();renderedEditor="";showMessages();return;
+    }
     formation(p);
     const switched=p.id!==renderedEditor;
     const next=p.enabled&&p.next_due?when(p.next_due):"";
@@ -273,12 +293,16 @@
     $("name").textContent=p.name || p.id;$("beat-copy").textContent=p.beat || "";
     $("voice-copy").textContent=p.voice?"Voice · "+p.voice:"";
     $("interest-copy").textContent=p.interest?"Currently curious about · "+p.interest:"";$("interest-copy").hidden=!p.interest;
-    if(switched||reset){
-      const draft=drafts.get(selected),settings=draft?.config||p;
-      $("voice").value=settings.voice || "";$("beat").value=settings.beat || "";$("hours").value=settings.hours??24;
-      $("enabled").checked=Boolean(settings.enabled);$("mode").value=settings.mode==="openai"?"openai":"demo";
+    const draft=draftFor(p.id);
+    // Polls refresh untouched fields, including a pause made in another tab.
+    for(const [field,saved] of Object.entries(settings(p))){
+      const value=draft.edits[field]?.value??saved;
+      if(field==="enabled")$(field).checked=value;
+      else if($(field).value!==String(value))$(field).value=value;
+    }
+    if(switched){
       $("check-mode").value=checkModes.get(selected) || (p.mode==="openai"&&state.openai_available?"openai":"demo");
-      $("note").value=draft?.note || "";renderedEditor=p.id;
+      $("note").value=draft.note;renderedEditor=p.id;
     }
     const demoOnly=p.formation?.mode==="demo";
     $("mode").querySelector('option[value="openai"]').disabled=demoOnly;
@@ -295,7 +319,7 @@
       $(location.hash.slice(1))?.scrollIntoView({block:"nearest"});
     }
   }
-  async function load(reset=false){
+  async function load(){
     const attempt=++revision;
     try{
       const fresh=await api("/api/personas");if(attempt!==revision)return;
@@ -303,17 +327,19 @@
       state=fresh;
       for(const select of [$("mode"),$("check-mode")])select.querySelector('option[value="openai"]').textContent=liveLabel();
       $("memory-mode").querySelector('option[value="openai"]').textContent="Live";
-      $("connection").textContent=state.personas.length?"":"No editors have been configured.";
-      $("connection").classList.remove("error");display(reset);
+      display();
     }catch(error){if(attempt!==revision)return;$("connection").textContent=error.message || "Could not reach the local persona desk.";$("connection").classList.add("error");}
   }
   async function perform(kind,endpoint,payload,busy,done,onSuccess){
-    const id=selected,k=key(kind,id);if(!id||pending.has(k))return;
+    const id=selected,k=key(kind,id);if(!current()||renderedEditor!==id||pending.has(k))return;
     pending.add(k);setMessage(id,kind,busy);
     try{
-      const result=await api(endpoint,{id,...payload});onSuccess?.(id,result);
+      const data=typeof payload==="function"?await payload(id):payload;
+      const result=await api(endpoint,{id,...data});
+      if(kind!=="check"&&result?.saved!==true)throw new Error("Save not confirmed. Try again.");
+      const message=onSuccess?.(id,result);
       if(kind==="check"&&result?.action==="error")setMessage(id,kind,result.reason || "The editor reported an error.",true);
-      else setMessage(id,kind,done);
+      else setMessage(id,kind,message||done);
       await load();
     }catch(err){setMessage(id,kind,err.message || "Request failed.",true);}
     finally{pending.delete(k);if(id===selected)showMessages();}
@@ -322,7 +348,7 @@
   $("previous").addEventListener("click",()=>{rosterPage--;renderRoster();});
   $("next").addEventListener("click",()=>{rosterPage++;renderRoster();});
   window.addEventListener("popstate",()=>{
-    retain();selected=new URLSearchParams(location.search).get("desk") || state.personas[0]?.id || "";
+    retain();selected=new URLSearchParams(location.search).get("desk");
     $("desk-search").value="";initialized=false;display();
   });
   $("check-mode").addEventListener("change",()=>{checkModes.set(selected,$("check-mode").value);memories();showMessages();});
@@ -333,16 +359,48 @@
   });
   $("note-form").addEventListener("submit",e=>{
     e.preventDefault();const body=$("note").value.trim();if(!body){setMessage(selected,"note","Enter an observation first.",true);return;}
-    perform("note","/api/personas/note",{body,mode:$("check-mode").value},"Saving observation…","Observation saved.",id=>{
-      const d=drafts.get(id);if(d?.note.trim()===body)d.note="";
+    const mode=$("check-mode").value;
+    let retryKey;
+    perform("note","/api/personas/note",async id=>{
+      // Keep an unanswered request across reloads without storing the notebook text.
+      const bytes=new TextEncoder().encode(JSON.stringify([id,mode,body]));
+      const digest=await crypto.subtle.digest("SHA-256",bytes);
+      retryKey="studio-note:"+Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
+      let request_id=noteRequests.get(retryKey);
+      try{request_id ||= sessionStorage.getItem(retryKey);}catch{}
+      request_id ||= crypto.randomUUID();
+      noteRequests.set(retryKey,request_id);
+      try{sessionStorage.setItem(retryKey,request_id);}catch{}
+      return {body,mode,request_id};
+    },"Saving observation…","Observation saved.",id=>{
+      noteRequests.delete(retryKey);
+      try{sessionStorage.removeItem(retryKey);}catch{}
+      const d=draftFor(id);if(d.note.trim()===body)d.note="";
       if(selected===id&&$("note").value.trim()===body)$("note").value="";
     });
   });
+  $("settings-form").addEventListener("input",editSetting);
   $("settings-form").addEventListener("submit",e=>{
-    e.preventDefault();const f=configFromFields(),hours=Number(f.hours),voice=f.voice.trim(),beat=f.beat.trim();
+    e.preventDefault();if(!current())return;
+    const hours=Number($("hours").value),voice=$("voice").value.trim(),beat=$("beat").value.trim();
     if(!voice||!beat||!Number.isInteger(hours)||hours<1){setMessage(selected,"config","Enter a voice, a coverage beat and whole hours between checks.",true);return;}
-    perform("config","/api/personas/config",{voice,beat,hours,enabled:f.enabled,mode:f.mode},"Saving editor settings…","Editor settings saved.",id=>{
-      const draft=drafts.get(id);if(draft)delete draft.config;
+    const submitted={...draftFor(selected).edits};
+    if(!Object.keys(submitted).length){setMessage(selected,"config","Editor settings are already saved.");return;}
+    const values={voice,beat,hours,enabled:$("enabled").checked,mode:$("mode").value};
+    const update={mode:values.mode,expected:{}};
+    for(const [field,edit] of Object.entries(submitted)){
+      update[field]=values[field];
+      update.expected[field]=edit.original;
+    }
+    perform("config","/api/personas/config",update,"Saving editor settings…","Editor settings saved.",id=>{
+      const edits=draftFor(id).edits,desk=state.personas.find(p=>p.id===id);
+      for(const [field,edit] of Object.entries(submitted)){
+        if(desk)desk[field]=values[field];
+        // A later keystroke replaces the edit object, even while another desk is visible.
+        if(edits[field]===edit)delete edits[field];
+        else if(edits[field])edits[field].original=values[field];
+      }
+      if(Object.keys(edits).length)return "Earlier settings saved. Newer edits still need saving.";
     });
   });
   function startPolling(){clearInterval(poll);if(!document.hidden){load();poll=setInterval(()=>load(),12000);}}

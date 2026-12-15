@@ -73,6 +73,17 @@ class Investigation(unittest.TestCase):
         row = self.row(ident)
         return row["status"], json.loads(row["result"] or "{}")
 
+    def test_bitcoin_and_syscoin_target_checks_survive_source_selection(self):
+        topic = "Can one miner earn both BTC and SYS with the same hashing work?"
+        run = self.swarm.create_run(topic, 3, "openai", presentation_format=INVESTIGATION)
+        with self.swarm._connection() as db:
+            entries = json.loads(db.execute("SELECT catalog FROM runs WHERE id=?", (run,)).fetchone()[0])
+        self.assertLessEqual(len(entries), 12)
+        for key in ("auxpow-core", "auxpow-target", "auxpow-validation", "bitcoin-payment", "bitcoin-mining"):
+            self.assertIn(key, entries)
+        self.assertIn("getParentBlockHash", entries["auxpow-target"]["excerpt"])
+        self.assertIn("in_active_chain", entries["bitcoin-payment"]["excerpt"])
+
     def test_results_only_use_cited_frozen_passages_and_prior_limits(self):
         ident = self.start()
         status, result = self.settle(ident)

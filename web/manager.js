@@ -337,10 +337,18 @@
     if(ref?.kind==="desk")return deskLink(ref.id,ref.label,desks);
     if(ref?.kind==="run")return runLink(ref.id,ref.label||"Campaign receipt");
     if(ref?.kind==="pulse"&&!ref.id)return link("/#pulse",ref.label||"View studio activity");
-    if(ref?.kind==="outreach"){
+    if(ref?.kind==="outreach"||ref?.kind==="profiles"){
+      if(ref.channel!=null&&!["x","instagram","telegram","discord","reddit","developer","media","partnership"].includes(ref.channel))return null;
+      const channel=ref.channel?"?channel="+ref.channel:"";
+      if(ref.kind==="profiles"){
+        if(ref.id||ref.run_id||ref.set_id!=null)return null;
+        return link("/profiles/"+channel,ref.label||"Channel profiles");
+      }
       if((ref.run_id&&ref.run_id!==ref.id)||(ref.set_id!=null&&!ref.id))return null;
-      return ref.id===""||ref.id==null?link("/outreach/",ref.label||"Open outreach desk"):
-        outreachLink(ref.id,ref.label||"Prepare outreach",ref.set_id);
+      if(ref.id===""||ref.id==null)return link("/outreach/"+channel,ref.label||"Open outreach desk");
+      const anchor=outreachLink(ref.id,ref.label||"Prepare outreach",ref.set_id);
+      if(anchor&&ref.channel)anchor.setAttribute("href",anchor.getAttribute("href")+"&channel="+ref.channel);
+      return anchor;
     }
     if(ref?.kind==="learning"&&!ref.id)return link("/learning/",ref.label||"Learning");
     if(ref?.kind==="preview"){

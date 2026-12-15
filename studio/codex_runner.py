@@ -190,7 +190,7 @@ def status():
     return {"provider": "codex", "configured": signed, "available": signed and not reason and not busy,
             "auth": auth, "maximum_parallel": 1, "active": int(busy),
             "reserve_percent": _RESERVE, "windows": [dict(w) for w in windows],
-            "reason": reason or ("One Codex draft is in progress." if busy else "")}
+            "reason": reason or ("A Codex task is in progress." if busy else "")}
 
 
 def configured():
@@ -473,13 +473,13 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
     if len(prompt) + len(declaration) > MAX_REQUEST_BYTES:
         raise StepError("Codex request exceeded the local size limit.", unspent=True)
     if not _slot.acquire(blocking=False):
-        raise StepError("One Codex draft is in progress.", retryable=True, wait=8, unspent=True)
+        raise StepError("A Codex task is in progress.", retryable=True, wait=8, unspent=True)
     file_slot = None
     try:
         try:
             file_slot = _file_slot()
         except BlockingIOError:
-            raise StepError("One Codex draft is in progress.", retryable=True, wait=8, unspent=True) from None
+            raise StepError("A Codex task is in progress.", retryable=True, wait=8, unspent=True) from None
         except OSError:
             raise StepError("The local Codex reservation is unavailable.", retryable=True, wait=30, unspent=True) from None
         with _state_lock:

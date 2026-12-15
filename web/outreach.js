@@ -3,7 +3,8 @@
 (() => {
   const $ = id => document.getElementById(id);
   const params = new URLSearchParams(location.search);
-  let runId = params.get("run"), setId = params.get("set"), channel = params.get("channel");
+  let runId = params.get("run"), setId = params.get("set"), channel = params.get("channel") || null;
+  let chosen = [...new Set(params.getAll("channel").filter(Boolean))], pressedOrder;
   let data, online = false, saving = false, editing = null, disposeArt;
   let timer, pending, messageTimer;
   const active = ["queued", "drafting", "checking"];
@@ -73,6 +74,11 @@
   const campaign = () => sets().find(item => item.id === setId);
   const priority = items => items.find(item => item.status === "review") ||
     items.find(item => active.includes(item.status)) || items.find(item => item.status === "failed");
+  function suggestedSet(items) {
+    if (!channel) return priority(items);
+    const matches = items.filter(set => !["cancelled", "blocked"].includes(set.status) && set.channels.includes(channel));
+    return priority(matches) || matches[0];
+  }
   const pieceFor = id => campaign()?.pieces?.find(piece => piece.channel === id);
   const spec = id => data.channels.find(item => item.id === id);
   const providerChanged = set => Boolean(set.provider && data.model_provider && set.provider !== data.model_provider);
@@ -113,7 +119,7 @@
   // Keep unsaved work only in this tab. A hold removes the editor and all its citations from
   // the page. Reattach them only to the original run, set and channel when available again.
   function protectEdits(set) {
-    const unavailable = editing && (!run()?.eligible || runId !== editing.runId ||
+    const unavailable = editing && ($("workspace").hidden || !run()?.eligible || runId !== editing.runId ||
       set?.id !== editing.setId || ["blocked", "cancelled"].includes(set.status) ||
       editing.piece.channel !== channel || !set.channels.includes(channel) || !pieceFor(channel));
     $("paused-edit").hidden = !unavailable;
@@ -165,16 +171,20 @@
   }
   function compose() {
     $("brief-title").textContent = run().topic;
+    const focused = $("channels").contains(document.activeElement) && document.activeElement;
     update("channels", [runId, data.channels], host => {
       for (const item of data.channels) {
         const label = node("label", "", "option");
         const copy = node("span");
         copy.append(node("strong", item.label), node("small", shortBriefs[item.id] || item.description));
+        if (item.profile) copy.append(node("small", "Voice · " + item.profile));
         const check = node("input");
         check.type = "checkbox";
         check.value = item.id;
+        check.checked = chosen.includes(item.id);
         label.append(icon(item.id), copy, check);
         host.append(label);
+        if (focused && focused.value === item.id) check.focus({ preventScroll: true });
       }
     });
     updateBrief();
@@ -206,13 +216,17 @@
     if (runId) query.set("run", runId);
     document.querySelectorAll(".dashboard").forEach(link => { link.href = query.size ? "/?" + query : "/"; });
     if (setId) query.set("set", setId);
-    if (campaign() && channel) query.set("channel", channel);
+    if (channel) query.set("channel", channel);
+    if (setId === "new") {
+      for (const id of chosen) if (id !== channel) query.append("channel", id);
+    }
     history.replaceState(null, "", location.pathname + (query.size ? "?" + query : ""));
   }
-  function chooseSet(id) {
+  function chooseSet(id, target = null) {
     if (editing || saving) return;
     setId = id;
-    channel = null;
+    channel = target;
+    chosen = target ? [target] : [];
     signatures.delete("channels");
     render();
     refresh();
@@ -222,22 +236,33 @@
       // Resolve a direct set link before applying the desk's default review priority.
       runId = data.campaigns.find(item => item.id === setId)?.run_id;
     } else if (!runId) {
-      const focus = priority(data.campaigns);
+      const focus = suggestedSet(data.campaigns);
       runId = focus?.run_id || data.runs.find(item => item.eligible)?.id;
       if (!setId) setId = focus?.id;
     }
-    if (!setId) {
+    if (!setId && run()?.eligible) {
       const choices = sets();
-      setId = (priority(choices) || choices[0])?.id;
+      setId = suggestedSet(choices)?.id || (!channel && choices[0]?.id) || "new";
     }
     const set = campaign();
-    if (!editing && set && !set.channels.includes(channel)) {
+    const missingSet = hasSetId() && !set;
+    const empty = !missingSet && !runId && !data.runs.length;
+    const held = !missingSet && !empty && (!run()?.eligible || set?.status === "blocked");
+    // A held set has no channels. Preserve the requested channel until its data returns.
+    if (set && !held && !channel) {
       const actionable = set.status === "failed" ? ["review", "approved"] : ["revise", "review"];
       channel = set.pieces.find(p => actionable.includes(p.status))?.channel || set.channels[0];
     }
-    const missing = hasSetId() && !set;
-    const empty = !missing && !runId && !data.runs.length;
-    const held = !missing && !empty && (!run()?.eligible || set?.status === "blocked");
+    const unavailable = set ? channel && (!spec(channel) || !set.channels.includes(channel)) :
+      setId === "new" && chosen.some(id => !spec(id));
+    const missing = missingSet || (!held && !empty && unavailable);
+    if (missing) {
+      const label = spec(channel)?.label || "Requested channel";
+      $("missing").querySelector("h2").textContent = unavailable ? label + " draft unavailable" : "Draft set unavailable";
+      $("missing").querySelector("p").textContent = unavailable ?
+        "This link doesn’t match an available channel. Choose another set or start a new one." :
+        "This link doesn’t match an available draft set. Choose another set or research run.";
+    }
     $("desk").hidden = false;
     $("loading").hidden = true;
     $("empty").hidden = !empty;
@@ -245,7 +270,7 @@
     $("pickers").hidden = !data.runs.length;
     $("hold").hidden = !held;
     $("compose").hidden = empty || held || missing || Boolean(set);
-    $("workspace").hidden = empty || held || !set;
+    $("workspace").hidden = empty || held || missing || !set;
     $("attribution").textContent = data.attribution || "Syscoin education · AI-assisted";
     protectEdits(set);
     if ($("workspace").hidden) {
@@ -619,7 +644,7 @@
       if (create) {
         if (sets().some(item => item.id === result.id)) say("Opened the existing set for these channels.");
         setId = result.id;
-        channel = null;
+        if (!values.channels.includes(channel)) channel = null;
       }
       if (action === "edit") {
         clearDraft();
@@ -670,6 +695,8 @@
     if (editing || saving) return;
     runId = event.target.value;
     setId = channel = null;
+    chosen = [];
+    signatures.delete("channels");
     clearDraft();
     data = null;
     $("desk").hidden = true;
@@ -677,16 +704,34 @@
     refresh();
   };
   $("campaign").onchange = event => chooseSet(event.target.value);
-  $("new").onclick = () => chooseSet("new");
+  $("new").onclick = () => chooseSet("new", !$("missing").hidden && spec(channel) ? channel : null);
   $("channels").onchange = () => {
     setId = "new";
+    chosen = selection();
+    if (!chosen.includes(channel)) channel = chosen.length === 1 ? chosen[0] : null;
     updateBrief();
+    pickers();
+  };
+  // A poll can change Open to Prepare while a key or pointer is still held down.
+  function orderSignature() {
+    return JSON.stringify([runId, $("create").dataset.reopen, data.model_provider, data.model_available,
+      selection().map(id => [id, spec(id)?.profile])]);
+  }
+  $("create").onpointerdown = () => { pressedOrder = orderSignature(); };
+  $("create").onkeydown = event => {
+    if (!event.repeat && (event.key === " " || event.key === "Enter")) pressedOrder = orderSignature();
   };
   $("compose").onsubmit = event => {
     event.preventDefault();
+    const pressed = pressedOrder;
+    pressedOrder = null;
     if ($("create").disabled || editing || saving || $("compose").hidden) return;
+    if (pressed && pressed !== orderSignature()) {
+      say("Draft options changed. Review the updated cost before continuing.", true);
+      return;
+    }
     const existing = $("create").dataset.reopen;
-    if (existing) chooseSet(existing);
+    if (existing) chooseSet(existing, channel);
     else mutate("create", { run_id: runId, channels: selection() });
   };
   $("refresh").onclick = refresh;

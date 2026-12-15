@@ -5,7 +5,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from studio.swarm import EPISODE_TEXT_FIELDS, SCROLL_STORY, StepError, Swarm, TextFormatError, VISUAL_FIELD
@@ -239,7 +238,8 @@ class SwarmTest(unittest.TestCase):
 
     def test_live_mode_routes_dynamic_tools_and_records_usage(self):
         seen = []
-        fake_capabilities = SimpleNamespace(
+        fake_capabilities = patch.multiple(
+            "studio.capabilities",
             planning_context=lambda db, mode, topic: {
                 "feedback": "Check source status",
                 "tools": {"source_lookup": {}, "git_refs": {}},
@@ -266,11 +266,11 @@ class SwarmTest(unittest.TestCase):
                 self.assertEqual(context["tool_receipt"]["tool"], "git_refs")
             return result, (22, 9)
 
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "fake"}):
-            with patch.dict("sys.modules", {"studio.capabilities": fake_capabilities}):
-                with patch.object(self.swarm, "_openai", side_effect=mocked_provider):
-                    self.swarm.create_run("Use a specifically scoped capability", 4, "openai")
-                    self.drain()
+        with (patch.dict(os.environ, {"OPENAI_API_KEY": "fake"}), fake_capabilities,
+              patch("socket.socket.connect", side_effect=AssertionError("offline")),
+              patch.object(self.swarm, "_openai", side_effect=mocked_provider)):
+            self.swarm.create_run("Use a specifically scoped capability", 4, "openai")
+            self.drain()
         state = self.swarm.snapshot()
         run = state["runs"][0]
         self.assertEqual(run["status"], "done", run["error"])

@@ -93,20 +93,22 @@ function ownerBrowserSession({ready,clear,message}){
 if(document.getElementById("desk"))(()=>{
 const id=name=>document.getElementById(name);
 const categories={expert_disagreement:"Technical disagreement",owner_question:"Question for you",release_authority:"Release decision",personal_voice:"Your position or wording",security:"Private code concern",routine:"Resolved from sources"};
-let selected=0;
-let list=[];
-let generation=0;
-let listGeneration=0;
-let ownerGeneration=0;
-let daybreak=false;
+const narrow=matchMedia("(max-width: 760px)");
+const filterButtons=Array.from(id("filter").querySelectorAll("button"));
+const notes=new Map(), questions=new Map(), saving=new Set();
+let selected=0,list=[],page=null,daybreak=false,view="open";
+let generation=0,listGeneration=0,ownerGeneration=0,searchTimer=0,voiceGeneration=0;
+let loadingList=false,revision=0;
+
 function selectionFromURL(){
   const value=new URLSearchParams(location.search).get("item")||"";
   return /^[1-9][0-9]{0,15}$/.test(value)&&Number.isSafeInteger(Number(value))?Number(value):0;
 }
-function rememberSelection(value){
-  const url=new URL(location.href);
-  if(value)url.searchParams.set("item",String(value));else url.searchParams.delete("item");
-  if(url.href!==location.href)history.replaceState(null,"",url.pathname+url.search);
+function rememberSelection(value,push=false){
+  const url=location.pathname+(value?"?item="+value:"");
+  if(url===location.pathname+location.search)return;
+  if(push)history.pushState({fromInbox:true},"",url);
+  else history.replaceState(null,"",url);
 }
 function make(tag,text,cls){
   const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n;
@@ -123,25 +125,118 @@ function previewLink(text,path){
   const a=make("a",text);a.href=path;a.target="_blank";a.rel="noopener noreferrer";return a;
 }
 const api=(path,data)=>session.request(path,data);
-function message(text){id("status").textContent=text;}
+function message(text,error=true){
+  id("status").textContent=text;
+  id("notice").classList.toggle("error",error);
+  id("notice").hidden=!text;
+}
 function actionButton(label,fn,secondary=false){
-  const b=make("button",label, secondary?"secondary":"");
-  b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn();}catch(err){session.report(err);}finally{b.disabled=false;}};return b;
+  const button=make("button",label,secondary?"secondary":"");
+  button.type="button";
+  button.onclick=async()=>{
+    button.disabled=true;
+    try{await fn();}catch(error){session.report(error);}
+    finally{button.disabled=false;}
+  };
+  return button;
 }
 function section(host,title,content){
   if(!content)return;host.append(make("h3",title),typeof content==="string"?make("div",content,"entry"):content);
 }
-function meta(item){
-  return (categories[item.category]||"Awaiting classification")+" · "+(item.status||"pending");
+function placeholder(host,text,action){
+  const box=make("div","","placeholder");box.append(make("p",text));
+  if(action)box.append(action);
+  host.replaceChildren(box);
 }
-function renderList(){
-  const host=id("items");
-  const visible=list.filter(v=>id("filter").value==="all"||v.status!=="resolved");
+function byline(item,detail=false){
+  const row=make("div","","byline"),info=make("span");
+  const group=item.group;
+  const label=group==="network"?"Network report":group==="discussion"?"Discussion":
+    group==="review"?(item.triage_id||item.category==="security"?"Security review":"Preview review"):
+    categories[item.category]||"Decision";
+  const kind=make("span",label,"kind "+group);
+  if(item.unread){
+    kind.classList.add("unread-mark");
+    if(!detail)kind.prepend(make("span","Unread · ","sr-only"));
+  }
+  info.append(kind);
+  const status={open:"Open",acknowledged:"Acknowledged",resolved:"Resolved",pending:"Pending",processing:"Processing"}[item.status];
+  if(detail||item.status!=="open")info.append(" · "+(status||"Pending"));
+  if(detail&&item.unread)info.append(" · Unread");
+  if(!detail&&group==="discussion"&&item.speaker&&item.speaker!=="unknown"){
+    info.append(" · "+item.speaker.slice(0,32)+(item.speaker.length>32?"…":""));
+  }
+  row.append(info);
+  if(item.updated_at){
+    const date=new Date(item.updated_at*1000),today=new Date();
+    const sameDay=date.toDateString()===today.toDateString();
+    const format=sameDay?{hour:"numeric",minute:"2-digit"}:{month:"short",day:"numeric",year:date.getFullYear()===today.getFullYear()?undefined:"numeric"};
+    const time=make("time",date.toLocaleString(undefined,format));time.dateTime=date.toISOString();time.title=date.toLocaleString();row.append(time);
+  }
+  return row;
+}
+function highlight(){
+  for(const button of id("items").querySelectorAll("button.item")){
+    button.setAttribute("aria-pressed",String(Number(button.dataset.item)===selected));
+  }
+}
+function renderList(keepPosition){
+  const host=id("items"),previous=host.scrollTop;
   host.replaceChildren();
-  if(!visible.length){host.append(make("p","No open questions."));return;}
-  for(const item of visible){
-    const b=actionButton(item.title||"Private item "+item.id,()=>inspect(item.id),true);
-    b.setAttribute("aria-pressed",String(item.id===selected));b.append(make("small",meta(item)+(item.unread?" · new":"")));host.append(b);
+  if(!list.length){
+    const empty={open:"No open items.",priority:"No open decisions, reviews or network reports.",discussion:"No open discussions.",
+      resolved:"No resolved items yet.",unread:"You have no unread items.",all:"Your inbox is empty."};
+    placeholder(host,page.q?"No matches in this view.":empty[view],page.q?actionButton("Clear search",clearSearch,true):
+      view!=="all"&&page.counts.all?actionButton("View all items",()=>browse("all"),true):null);
+  }
+  for(const item of list){
+    const button=make("button","","item"+(item.unread?" unread":""));
+    button.type="button";button.dataset.item=item.id;button.setAttribute("aria-controls","current");
+    button.append(byline(item),make("span",item.title||"Private item "+item.id,"subject"));
+    button.onclick=event=>{
+      message("");
+      rememberSelection(item.id,narrow.matches);
+      inspect(item.id,true,narrow.matches||event.detail===0);
+    };
+    host.append(button);
+  }
+  host.scrollTop=keepPosition?previous:0;
+  if(selected&&!keepPosition){
+    const button=host.querySelector('[data-item="'+selected+'"]');
+    if(button)host.scrollTop=button.offsetTop-host.offsetTop;
+  }
+}
+function draft(area,map,key){
+  area.value=map.get(key)||"";
+  area.oninput=()=>area.value?map.set(key,area.value):map.delete(key);
+}
+function setBusy(key){
+  if(selected!==key)return;
+  for(const control of id("current").querySelectorAll("button,input,textarea"))control.disabled=saving.has(key);
+}
+async function update(item,submit,done,after){
+  if(saving.has(item.id))return;
+  const owner=ownerGeneration;
+  saving.add(item.id);setBusy(item.id);message("");
+  try{
+    const response=await submit();
+    if(owner!==ownerGeneration)return;
+    if(after)after();
+    revision++;
+    const stillHere=selected===item.id;
+    if(stillHere){
+      // The write succeeded. Retire the form immediately, even if the next read fails.
+      generation++;
+      placeholder(id("current"),"Saved. Refresh to see the updated item.");
+    }
+    // A pending navigation owns its destination and will recheck its results.
+    const refreshed=loadingList||await reload({locate:!stillHere&&Boolean(selectionFromURL()),keepPosition:true,preserveDetail:!stillHere});
+    if(owner===ownerGeneration&&refreshed!==undefined){
+      const text=typeof done==="function"?done(response):done;
+      message(text+(refreshed?"":" Refresh to update the list."),!refreshed);
+    }
+  }finally{
+    if(owner===ownerGeneration){saving.delete(item.id);setBusy(item.id);}
   }
 }
 async function drawSecurity(host, item, version){
@@ -154,31 +249,45 @@ async function drawSecurity(host, item, version){
       const v=report.result[key];if(v?.length)section(host,label,Array.isArray(v)?v.join("\n"):v);
     }
   } else if(report.error){section(host,"Review status",report.error);}
-  const label=make("label","Question for the security reviewer");const area=make("textarea");area.maxLength=1200;label.append(area);host.append(label);
-  host.append(actionButton("Queue private follow-up",async()=>{
-    if(!area.value.trim())throw Error("Enter a question for the reviewer.");
-    const result=await api("/followup",{id:item.triage_id,question:area.value});
-    message("Private follow-up queued as report "+result.id+".");await reload();
+  const label=make("label","Question for the security reviewer"),area=make("textarea");
+  area.maxLength=1200;draft(area,questions,item.id);label.append(area);host.append(label);
+  const actions=make("div","","action-row");
+  actions.append(actionButton("Queue private follow-up",async()=>{
+    if(!area.value.trim()){area.focus();throw Error("Enter a question for the reviewer.");}
+    await update(item,()=>api("/followup",{id:item.triage_id,question:area.value}),
+      result=>"Private follow-up queued as report "+result.id+".",()=>questions.delete(item.id));
   },true));
-  if(daybreak&&report.status!=="reviewed")host.append(actionButton("Run private security review",async()=>{
-    await api("/review",{id:item.triage_id});message("Private review status updated.");await reload();
-  }));
+  if(daybreak&&report.status!=="reviewed")actions.append(actionButton("Run private security review",()=>
+    update(item,()=>api("/review",{id:item.triage_id}),result=>result.status==="checking_source_references"?
+      "Checking source references. Refresh to check the review status.":"Private review status updated.")));
+  host.append(actions);
 }
-async function inspect(key){
-  selected=Number(key);rememberSelection(selected);const version=++generation;renderList();
-  const host=id("current");host.replaceChildren(make("p","Loading selected item…"));
-  let item;
-  try{item=await api("/attention/"+selected);}
-  catch(err){
-    if(version===generation){
-      host.replaceChildren(make("p",err.status===404?"This inbox item is unavailable.":"This item could not be opened."));
-      if(err.status!==404)session.report(err);
-    }
-    return;
+async function inspect(key,reading,focus=false){
+  const version=++generation,host=id("current");
+  selected=key;highlight();
+  id("desk").classList.toggle("reading",reading);
+  if(!key){placeholder(host,list.length?"Choose an inbox item to read it here.":"No item selected.");return;}
+  placeholder(host,"Loading selected item…");
+  if(focus)host.focus({preventScroll:true});
+  try{
+    const item=await api("/attention/"+key);
+    if(version!==generation)return;
+    if(item.id!==key)throw Error("The item no longer matches your selection.");
+    item.group=list.find(row=>row.id===key)?.group||item.group;
+    await drawItem(host,item,version);
+    if(version===generation)setBusy(key);
+  }catch(error){
+    if(version!==generation)return;
+    placeholder(host,error.status===404?"This inbox item is unavailable.":"This item could not be opened.",
+      error.status===404?null:actionButton("Try again",()=>inspect(key,reading),true));
   }
-  if(version!==generation)return;
-  host.replaceChildren(make("small",meta(item)),make("h2",item.title));
-  const attribution=[item.speaker,item.speaker_role,item.origin].filter(Boolean).join(" · ");
+}
+async function drawItem(host,item,version){
+  const title=make("h2",item.title);
+  host.replaceChildren(byline(item,true),title);
+  if(document.activeElement===host){title.tabIndex=-1;title.focus({preventScroll:true});}
+  host.scrollTop=0;
+  const attribution=[item.speaker,item.speaker_role?.replaceAll("_"," "),item.origin].filter(Boolean).join(" · ");
   const quote=make("blockquote",item.body);section(host,"What prompted this",quote);
   if(attribution)host.append(make("small",attribution));
   section(host,"Why it reached you",item.reason);
@@ -220,16 +329,24 @@ async function inspect(key){
   if(item.triage_id)await drawSecurity(host,item,version);
   if(version!==generation)return;
   for(const a of item.actions||[])if(a.note) section(host,"Owner note · "+a.action,a.note);
-  const label=make("label","Your follow-up");const note=make("textarea");note.maxLength=1500;label.append(note);host.append(label);
-  const check=make("input");check.type="checkbox";const remember=make("label"," Save my reply as an approved voice example");remember.className="check";remember.prepend(check);
-  if(item.category!=="security")host.append(remember);
+  const reply=make("div","","reply"),label=make("label","Your follow-up"),note=make("textarea");
+  note.maxLength=1500;draft(note,notes,item.id);label.append(note);reply.append(label);
+  const canSave=item.status!=="resolved"&&!item.triage_id&&item.category!=="security";
+  const check=make("input");check.type="checkbox";
+  if(canSave){
+    const remember=make("label","Save my reply as an approved voice example when I resolve this item.","check");
+    remember.prepend(check);reply.append(remember);
+  }
+  if(item.status!=="resolved"&&item.triage_id)reply.append(make("small","Any security hold stays in place when you resolve this notice."));
   const row=make("div","","action-row");
   async function act(action){
-    const saveExample=action==="resolve"&&check.checked;
-    await api("/attention/action",{id:item.id,action,note:note.value,save_voice:saveExample});
-    await reload();
-    if(saveExample)await loadVoice();
-    message(saveExample?"Inbox updated. Approved voice example saved.":"Inbox updated.");
+    const saveExample=canSave&&action==="resolve"&&check.checked;
+    if(saveExample&&!note.value.trim()){note.focus();throw Error("Enter your reply before saving a voice example.");}
+    const done={resolve:"Resolved privately.",reopen:"Item reopened.",security:"Referred for private security review.",acknowledge:"Item acknowledged."};
+    const owner=ownerGeneration;
+    await update(item,()=>api("/attention/action",{id:item.id,action,note:note.value,save_voice:saveExample}),
+      saveExample?"Resolved privately. Approved voice example saved.":done[action],()=>notes.delete(item.id));
+    if(saveExample&&owner===ownerGeneration)await loadVoice();
   }
   if(item.status==="resolved")row.append(actionButton("Reopen",()=>act("reopen"),true));
   else{
@@ -237,22 +354,104 @@ async function inspect(key){
     if(!item.triage_id)row.append(actionButton("Refer to security review",()=>act("security"),true));
     row.append(actionButton("Resolve privately",()=>act("resolve")));
   }
-  host.append(row);
+  reply.append(row);host.append(reply);
 }
-async function reload(restoreSelection=false){
-  const request=++listGeneration;
-  const data=await api("/attention");
+function selectView(name){
+  view=name;
+  for(const button of filterButtons)button.setAttribute("aria-pressed",String(button.dataset.view===view));
+}
+function pageControls(loading=false){
+  loadingList=loading;
+  id("previous").disabled=loading||!page||!page.offset;
+  id("next").disabled=loading||!page||page.offset+page.limit>=page.total;
+  id("refresh").disabled=loading;
+  id("count").textContent=loading?"Loading…":!page?"Unavailable":page.total?
+    (page.offset+1)+"–"+(page.offset+list.length)+" of "+page.total:"0 results";
+  id("items").setAttribute("aria-busy",String(loading));
+  id("items").inert=loading;
+}
+async function reload({offset=page?.offset||0,target=selected,locate=Boolean(selectionFromURL()),keepPosition=false,preserveDetail=false,snapshot}={}){
+  clearTimeout(searchTimer);
+  const request=++listGeneration,query=id("query").value.trim(),before=revision;
+  const bookmarked=selectionFromURL();
+  const params=new URLSearchParams({view,offset,q:query});
+  if(locate&&target)params.set("selected",target);
+  if(snapshot)params.set("snapshot",snapshot);
+  if(target&&target!==selected){
+    generation++;selected=target;highlight();
+    id("desk").classList.toggle("reading",locate);
+    placeholder(id("current"),"Loading selected item…");
+  }
+  pageControls(true);
+  let data;
+  try{
+    data=await api("/attention?"+params);
+    if(!data.page)throw Error("Inbox pagination unavailable.");
+  }catch(error){
+    if(request!==listGeneration)return;
+    if(error.status===409&&snapshot){
+      message("Inbox changed. Showing the first page again.",false);
+      return reload({offset:0,target:0,locate:false});
+    }
+    pageControls();
+    message("Could not refresh the inbox. Try again.");
+    if(target&&locate){
+      generation++;
+      placeholder(id("current"),"This item could not be loaded.",actionButton("Retry item",refresh,true));
+    }
+    if(!page||view!==page.view||query!==page.q||offset!==page.offset){
+      list=[];page=null;pageControls();
+      placeholder(id("items"),"This page could not be loaded.",actionButton("Try again",()=>{
+        message("");return reload({offset,target,locate,snapshot});
+      },true));
+    }
+    return false;
+  }
   if(request!==listGeneration)return;
-  list=data.items;daybreak=data.daybreak;
-  id("count").textContent=(data.summary.open||0)+" open";
+  // A mobile reader can return to the list while Refresh is still pending.
+  if(bookmarked&&!selectionFromURL()){target=0;locate=false;}
+  if(before!==revision)return reload({offset,target,locate,keepPosition,snapshot});
+  list=data.items;page=data.page;daybreak=data.daybreak;
+  selectView(page.view);
+  if(query!==page.q)id("query").value=page.q;
+  id("clear-query").hidden=!id("query").value;
+  for(const button of filterButtons){
+    const count=page.counts[button.dataset.view];
+    button.querySelector("span").textContent=count;
+    button.classList.toggle("waiting",count>0);
+  }
   const feeds=id("sources");feeds.replaceChildren();
   for(const f of data.sources?.feeds||[])feeds.append(make("p",f.label+" · "+f.status+(f.error?" · "+f.error:"")));
   if(!data.sources?.x_enabled)feeds.append(make("p","Owned X mentions require a read credential."));
-  if(restoreSelection&&list.some(item=>item.id===selected&&item.status==="resolved"))id("filter").value="all";
-  const visible=list.filter(v=>id("filter").value==="all"||v.status!=="resolved");
-  if((!restoreSelection||!selected)&&!visible.some(i=>i.id===selected))selected=visible[0]?.id||0;
-  renderList();
-  if(selected)await inspect(selected);else{rememberSelection(0);id("current").replaceChildren(make("p","New escalations will appear here."));generation++;}
+  if(!feeds.childElementCount)feeds.append(make("p","No monitored discussions yet."));
+  if(!locate&&target&&!list.some(item=>item.id===target)){
+    target=0;rememberSelection(0);
+  }
+  selected=target||(!narrow.matches?list[0]?.id:0)||0;
+  renderList(keepPosition);pageControls();
+  const reading=Boolean(target&&selectionFromURL());
+  if(preserveDetail&&target)highlight();
+  else await inspect(selected,reading);
+  return true;
+}
+function browse(name,offset=0,snapshot){
+  message("");rememberSelection(0);selectView(name);
+  generation++;selected=0;id("desk").classList.remove("reading");
+  id("current").replaceChildren();
+  return reload({offset,target:0,locate:false,snapshot});
+}
+function clearSearch(){
+  id("query").value="";id("clear-query").hidden=true;
+  id("query").focus();return browse(view);
+}
+function backToList(){
+  const previous=selected;
+  rememberSelection(0);
+  if(!narrow.matches){inspect(list[0]?.id||0,false);return;}
+  inspect(0,false);
+  const button=id("items").querySelector('[data-item="'+previous+'"]');
+  (button||id("items")).focus({preventScroll:true});
+  button?.scrollIntoView({block:"nearest"});
 }
 function drawReasoning(examples){
   const host=id("reasoning-examples");
@@ -272,30 +471,122 @@ function drawReasoning(examples){
   }
 }
 async function loadVoice(withGuide=false){
-  const owner=ownerGeneration;
+  const request=++voiceGeneration;
+  if(withGuide)id("guide").disabled=id("voice").querySelector("button").disabled=true;
   const voice=await api("/voice");
-  if(owner!==ownerGeneration)return;
-  if(withGuide)id("guide").value=voice.guide;
+  if(request!==voiceGeneration)return;
+  if(withGuide){
+    id("guide").value=voice.guide;
+    id("guide").disabled=id("voice").querySelector("button").disabled=false;
+  }
   const approved=Array.isArray(voice.examples)?voice.examples.map(example=>make("blockquote",example.body)):[];
   id("examples").replaceChildren(...(approved.length?approved:[make("p","You haven’t saved any approved replies yet.")]));
   drawReasoning(voice.public_reasoning_examples);
 }
-id("filter").onchange=()=>reload().catch(session.report);
-id("refresh").onclick=()=>reload().catch(session.report);
-id("intake").onsubmit=async e=>{e.preventDefault();try{
-  const data=Object.fromEntries(new FormData(e.target));const r=await api("/attention/add",data);
-  selected=r.id;e.target.reset();await reload();message("Discussion added.");}catch(err){session.report(err);}
+function refresh(){
+  message("");
+  return reload({target:selectionFromURL()||selected,keepPosition:true});
+}
+for(const button of filterButtons)button.onclick=()=>browse(button.dataset.view);
+id("query").oncompositionend=id("query").oninput=event=>{
+  id("clear-query").hidden=!event.target.value;
+  clearTimeout(searchTimer);listGeneration++;pageControls(true);
+  if(!event.isComposing)searchTimer=setTimeout(()=>browse(view),260);
 };
-id("voice").onsubmit=async e=>{e.preventDefault();try{await api("/voice",{guide:id("guide").value});message("Voice guide saved.");}catch(err){session.report(err);}};
+id("search").onsubmit=event=>{event.preventDefault();browse(view);};
+id("clear-query").onclick=clearSearch;
+id("refresh").onclick=refresh;
+id("dismiss").onclick=()=>message("");
+async function turnPage(direction){
+  const sameView=page.view===view&&page.q===id("query").value.trim();
+  const fromPager=id("pager").contains(document.activeElement);
+  await browse(view,page.offset+direction*page.limit,sameView?page.snapshot:null);
+  if(fromPager&&document.activeElement===document.body)id("items").focus({preventScroll:true});
+}
+id("previous").onclick=()=>turnPage(-1);
+id("next").onclick=()=>turnPage(1);
+id("items").onkeydown=event=>{
+  if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!event.target.matches(".item"))return;
+  const button=event.target;
+  const next={ArrowDown:button.nextElementSibling,ArrowUp:button.previousElementSibling,
+    Home:id("items").firstElementChild,End:id("items").lastElementChild}[event.key];
+  if(next){event.preventDefault();next.focus();}
+};
+id("current").onkeydown=event=>{
+  if(event.key!=="Escape"||event.target.matches("input,textarea"))return;
+  if(narrow.matches)id("back").click();
+  else id("items").querySelector('[aria-pressed="true"]')?.focus();
+};
+id("back").onclick=()=>history.state?.fromInbox?history.back():backToList();
+window.addEventListener("popstate",()=>{
+  if(id("desk").hidden)return;
+  const key=selectionFromURL();
+  if(key)reload({target:key,locate:true});else backToList();
+});
+narrow.addEventListener("change",()=>{
+  if(id("desk").hidden||!page||selectionFromURL())return;
+  inspect(!narrow.matches?list[0]?.id||0:0,false);
+});
+const more=id("more");
+document.addEventListener("click",event=>{if(!more.contains(event.target))more.open=false;});
+document.addEventListener("keydown",event=>{
+  if(event.key==="Escape"&&more.open){more.open=false;more.querySelector("summary").focus();}
+});
+for(const button of document.querySelectorAll("[data-open]"))button.onclick=()=>{
+  if(more.open){more.open=false;more.querySelector("summary").focus();}
+  const dialog=id(button.dataset.open);
+  dialog.showModal();
+  if(dialog===id("preferences")&&id("guide").disabled)loadVoice(true).catch(session.report);
+};
+for(const button of document.querySelectorAll("[data-close]"))button.onclick=()=>button.closest("dialog").close();
+function onSubmit(name,submit){
+  const form=id(name),button=form.querySelector("button"),output=form.querySelector("output");
+  const fields=form.querySelectorAll("input,textarea");
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(button.disabled)return;
+    const owner=ownerGeneration;
+    for(const field of fields)field.readOnly=true;
+    button.disabled=true;output.textContent="Saving…";output.classList.remove("error");
+    try{
+      const result=await submit(form);
+      if(owner===ownerGeneration)output.textContent=result||"";
+    }catch(error){
+      if(owner===ownerGeneration){output.classList.add("error");output.textContent=error.message;}
+    }finally{
+      if(owner===ownerGeneration){
+        for(const field of fields)field.readOnly=false;
+        button.disabled=false;
+      }
+    }
+  };
+}
+onSubmit("intake",async form=>{
+  const result=await api("/attention/add",Object.fromEntries(new FormData(form)));
+  revision++;form.reset();id("discussion").close();
+  rememberSelection(result.id,narrow.matches&&!selected);
+  const refreshed=await reload({target:result.id,locate:true});
+  if(refreshed!==undefined)message(refreshed?"Discussion added.":"Discussion added. Refresh to see it.",!refreshed);
+});
+onSubmit("voice",async()=>{await api("/voice",{guide:id("guide").value});return "Response guide saved.";});
 const session=ownerBrowserSession({
   ready:async()=>{
-    selected=selectionFromURL();
-    id("desk").hidden=false;
-    await Promise.all([reload(true),loadVoice(true)]);
+    id("desk").hidden=id("owner-nav").hidden=false;
+    await Promise.all([reload({target:selectionFromURL(),locate:true}),loadVoice(true)]);
   },
   clear:()=>{
-    ownerGeneration++;generation++;listGeneration++;selected=0;list=[];daybreak=false;
-    id("desk").hidden=true;id("guide").value="";id("intake").reset();id("filter").value="pending";
+    ownerGeneration++;generation++;listGeneration++;voiceGeneration++;clearTimeout(searchTimer);
+    selected=0;list=[];page=null;daybreak=false;loadingList=false;notes.clear();questions.clear();saving.clear();
+    for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
+    id("desk").hidden=id("owner-nav").hidden=true;id("desk").classList.remove("reading");more.open=false;
+    for(const form of document.forms){
+      form.reset();
+      for(const field of form.querySelectorAll("input,textarea"))field.readOnly=false;
+      for(const button of form.querySelectorAll("button"))button.disabled=false;
+      for(const output of form.querySelectorAll("output"))output.textContent="";
+    }
+    id("clear-query").hidden=true;selectView("open");
+    for(const button of filterButtons){button.querySelector("span").textContent="";button.classList.remove("waiting");}
     for(const name of ["current","examples","reasoning-examples","items","sources","count"])id(name).replaceChildren();
     message("");
   },message

@@ -33,8 +33,47 @@ _REPO = "(?:" + "|".join(re.escape(repo) for repo in sorted(REPOS)) + ")"
 _PREFIX = r"(?<![^\s(\[])"
 _SUFFIX = r"(?=[)\]]*[.,!?;:]?(?:\s|$))"
 _URL = re.compile(_PREFIX + rf"https://github\.com/({_REPO})/pull/([1-9][0-9]{{0,8}})" + _SUFFIX)
-_REF = re.compile(_PREFIX + rf"({_REPO})#([1-9][0-9]{{0,8}})" + _SUFFIX)
-_ANY_REF = re.compile(r"\b([\w.-]+/[\w.-]+)#([0-9]+)")
+# Match a project next to its PR number. In particular, "Syscoin", "Core",
+# "zkSYS" and "bridge" alone do not select a repository.
+_ALIASES = {
+    **{repo: repo for repo in REPOS},
+    **{label.casefold(): repo for repo, label in research_feed.PROJECTS.items()},
+    "syscoind": "syscoin/syscoin",
+    "sysgeth": "syscoin/go-ethereum", "syscoin geth": "syscoin/go-ethereum",
+    "pali wallet": "syscoin/pali-wallet", "pali-wallet": "syscoin/pali-wallet",
+    "syscoin bridge": "syscoin/syscoin-bridge", "syscoin-bridge": "syscoin/syscoin-bridge",
+    "zksys os server": "syscoin/zksync-os-server", "zksys os": "syscoin/zksync-os",
+    "ethereum geth": "ethereum/go-ethereum", "upstream geth": "ethereum/go-ethereum",
+    "matter labs zksync os": "matter-labs/zksync-os",
+    "matter labs zksync os server": "matter-labs/zksync-os-server",
+}
+_SUBJECT = r"(?<![\w/.-])(" + "|".join(re.escape(name) for name in sorted(_ALIASES, key=len, reverse=True)) + ")"
+_BEFORE = re.compile(_SUBJECT + r"(?:['’]s)?\s*[:,-]?\s*$", re.I)
+_AFTER = re.compile(r"^\s+(?:in|on|of|from|for)\s+(?:the\s+)?" + _SUBJECT + r"(?![\w/-])", re.I)
+_JOIN = r"\s*(?:,|and|or|&|vs\.?)\s*"
+_COUPLED = re.compile(_SUBJECT + _JOIN + "$", re.I)
+_SECOND = re.compile(_JOIN + _SUBJECT + r"(?![\w/-])", re.I)
+_PR = r"\b(?:prs?|pull[ -]requests?)\b"
+_NUMBER = re.compile(r"(?:" + _PR + r"\s*[: ]?\s*(?:(?:number|no\.?)\s*)?#?|#)\s*([0-9]+)", re.I)
+_NON_PR = re.compile(r"\b(?:block|issue|episode|batch|slide|chapter|height|invoice|transaction|task)\s*$", re.I)
+_MISSING = re.compile(r"\b(?:(?:this|that|the|latest|specific)\s+(?:draft\s+)?|" + _SUBJECT
+                      + r"\s+)(?:pr|pull[ -]request)\b(?!\s+(?:process|reviews?|workflow|policy|template))"
+                      r"|\b(?:pr|pull[ -]request)\s+(?:in|on|from|for)\s+" + _SUBJECT
+                      + r"|\b(?:pr|pull[ -]request)\s*#?[?.!]*$", re.I)
+_OTHER = re.compile(r"\b(?:other|another|corresponding|second|companion|equivalent|matching|related|different)\s+" + _PR
+                    + r"|" + _PR + r"\s+(?:in|on|from|for)\s+(?:the\s+)?" + _SUBJECT
+                    + r"|" + _SUBJECT + r"\s+" + _PR, re.I)
+_COMMIT = re.compile(r"\b(?:commit(?:\s+(?:hash|sha|id))?|sha|head|revision|at)\b\s*[:=]?\s*"
+                     r"[`'\"“]?([a-f0-9]{7,40})\b", re.I)
+_SINGLE = "Please give one public PR per investigation. Send separate requests for different PRs."
+_WHICH = "Which public repository and PR number should I check? Use the GitHub PR link or owner/repository#number."
+_CI = re.compile(r"\b(?:CI|workflows?|check runs?|build status|test (?:status|results?|failures?)|"
+                 r"(?:tests?|checks?|builds?) (?:green|red|pass(?:ed|ing)?|fail(?:ed|ing)?)|"
+                 r"(?:pass|fail)(?:ed)? (?:the |all )?(?:tests?|checks?))\b", re.I)
+_HANDOFF = re.compile(r"\b(?:coding (?:chat|agent|session)|codex chat|engineering hand[ -]?off|"
+                      r"hand(?: (?:this|it))?[ -]?off to (?:engineering|codex))\b", re.I)
+_EDIT = re.compile(r"\b(?:write|run|rerun|execute|fix|patch|implement|push|merge|approve|publish|send|"
+                   r"create (?:a )?(?:fix|patch|test)|hand (?:this|it) off)\b", re.I)
 _ENDPOINT = re.compile(rf"https://api\.github\.com/repos/{_REPO}/pulls/[1-9][0-9]{{0,8}}(?:/files\?per_page={FILE_LIMIT})?")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _ASSIGNMENT = re.compile(r"\b(?:token|api[-_ ]?key|password|passphrase|secret|auth)\s*[:=]\s*\S+", re.I)
@@ -80,6 +119,85 @@ def normalize(text):
             or _ASSIGNMENT.search(text)):
         return text
     return _URL.sub(lambda match: f"{match[1]}#{match[2]}", text)
+
+
+def mentions(text):
+    """Recognize a request about a particular change without any network access."""
+    return bool(isinstance(text, str) and (_NUMBER.search(text) or _MISSING.search(text)
+                or (re.search(r"\b(?:commit|sha|revision)\b", text, re.I) and _COMMIT.search(text))
+                or re.search(r"github\.com/\S+/pull/", text, re.I)))
+
+
+def resolve(text):
+    """Return a canonical question and an optional (repository, number) pair."""
+    text = normalize(text)
+    if not mentions(text):
+        return text, None
+    numbers = [m for m in _NUMBER.finditer(text) if not (m[0].startswith("#") and _NON_PR.search(text[:m.start()]))]
+    if not numbers:
+        if _COMMIT.search(text):
+            raise ValueError("I can inspect a public PR at its current head. Which PR contains that commit?")
+        if not _MISSING.search(text) and not re.search(r"github\.com/\S+/pull/", text, re.I):
+            return text, None
+        raise ValueError(_WHICH)
+    if len(numbers) != 1:
+        raise ValueError(_SINGLE)
+    marker = numbers[0]
+    before, after = text[:marker.start()], text[marker.end():]
+    if _OTHER.search(before) or _OTHER.search(after):
+        raise ValueError(_SINGLE)
+    left, right = _BEFORE.search(before), _AFTER.match(after)
+    if not left and (not right or re.search(r"[\w.-]+/[\w.-]+\s*$", before)
+                     or marker[0].startswith("#") and re.search(r"[\w.-]$", before)):
+        raise ValueError(_WHICH)
+    repo, number = _ALIASES[(left or right)[1].casefold()], marker[1]
+    if (repo not in REPOS or not re.fullmatch("[1-9][0-9]{0,8}", number)
+            or not re.match(_SUFFIX, after) or re.match(r"^\s*(?:and|or|vs\.?|,|/|&)\s*[0-9]+\b", after, re.I)):
+        raise ValueError(_SINGLE)
+    if left:
+        if _COUPLED.search(before[:left.start()]):
+            raise ValueError(_SINGLE)
+        before = before[:left.start()]
+    else:
+        if _SECOND.match(after[right.end():]):
+            raise ValueError(_SINGLE)
+        after = after[right.end():]
+    if _sensitive(text) or len(text) > 2_000:
+        raise ValueError("Use one public PR for an explanation of the change or its tests.")
+    return f"{before}{repo}#{number}{after}", (repo, number)
+
+
+def manager_reply(swarm, text):
+    """Keep ordinary chat read-only and distinguish activity from verified tests."""
+    if re.match(r"^(?:commission\b|(?:edit|revise|update)\b.*\b(?:post|draft|carousel)\b)", text, re.I):
+        return None
+    if _HANDOFF.search(text):
+        return "I can’t send notes to engineering or verify a handoff or approval. Nothing was sent."
+    if not mentions(text):
+        if _CI.search(text) and re.search(r"\b(?:check|did|have|whether|rerun|passed|failed)\b", text, re.I):
+            return "I can’t confirm CI results here. I haven’t run or rerun the tests."
+        return None
+    try:
+        _, reference = resolve(text)
+    except ValueError as error:
+        return str(error)
+    if not reference:
+        return None
+    repo, number = reference
+    ref = f"{repo}#{number}"
+    if _CI.search(text):
+        return f"I can’t verify CI or diagnose a failed workflow for {ref} from the activity feed. No tests ran here."
+    if re.search(r"\bdraft\b", text, re.I):
+        return f"The local activity feed doesn’t verify draft status for {ref}. Ask “Investigate {ref}” to check the public PR."
+    if _EDIT.search(text) and not re.search(r"\b(?:did|does|when|what|why|how)\b", text, re.I):
+        return f"I can explain {ref} and its visible test changes. I can’t edit, run, merge or send code here."
+    cached = research_feed.state(swarm.db_path, pull_number=number)
+    item = next((item for item in cached["items"] if item["repo"] == repo), None)
+    if not item:
+        return f"I don’t have a cached update for {ref}. Ask “Investigate {ref}” to inspect the public change."
+    date = community._iso(item["at"])[:10]
+    state = "stale snapshot" if item["stale"] else "cached"
+    return f"{ref} · {item['kind']} · {date} ({state}) — {item['title']} {item['url']}"
 
 
 def _identifier(repo, number, head):
@@ -143,8 +261,26 @@ def _metadata(data, repo, number):
     count = data["changed_files"]
     if type(count) is not int or not 0 <= count <= 100_000:
         raise _Unavailable()
-    state = "merged" if data.get("merged_at") else "draft" if data.get("draft") and data["state"] == "open" else data["state"]
-    return title, state, data["head"]["sha"], data["base"]["sha"], count
+    times = {}
+    for field in ("created_at", "updated_at", "closed_at", "merged_at"):
+        if data.get(field) is not None:
+            stamp = community._epoch(data[field])
+            if stamp <= 0:
+                raise _Unavailable()
+            times[field] = community._iso(stamp)
+    state, merge = data["state"], None
+    if "merged_at" in times:
+        if state != "closed" or data.get("merged") is False:
+            raise _Unavailable()
+        state, merge = "merged", data.get("merge_commit_sha")
+        if merge is not None and not _SHA.fullmatch(merge):
+            raise _Unavailable()
+    elif data.get("merged"):
+        raise _Unavailable()
+    elif state == "open" and data.get("draft") is True:
+        state = "draft"
+    # An open PR may expose a proposed merge SHA. It is not a merge receipt.
+    return title, state, data["head"]["sha"], data["base"]["sha"], count, times, merge
 
 
 def _file(record, repo, head):
@@ -182,7 +318,7 @@ def _snapshot(repo, number, now):
     deadline = time.monotonic() + DEADLINE
     endpoint = f"https://api.github.com/repos/{repo}/pulls/{number}"
     original = _metadata(_read(endpoint, META_BYTES, deadline), repo, number)
-    title, state, head, base, count = original
+    title, state, head, base, count, times, merge = original
     files = _read(endpoint + f"/files?per_page={FILE_LIMIT}", FILES_BYTES, deadline)
     if not isinstance(files, list) or len(files) > min(FILE_LIMIT, count):
         raise _Unavailable()
@@ -197,7 +333,10 @@ def _snapshot(repo, number, now):
     coverage = "Truncated or filtered" if len(chosen) < count else "Partial excerpts"
     note = f"{ref} · {state} · {stamp} · head {head}. {coverage}, {len(chosen)} of {count} changed files summarized."
     summary = note + " Test paths show edits only. No tests ran here. CI, release and activation are unverified."
-    excerpt = "\n".join([summary, f"Head commit {head}.", f"Base commit {base}.",
+    history = [f"GitHub reports this PR was {field.removesuffix('_at')} at {stamp}." for field, stamp in times.items()]
+    if merge:
+        history.append(f"GitHub reports merge commit {merge} for this PR.")
+    excerpt = "\n".join([summary, f"Head commit {head}.", f"Base commit {base}.", *history,
                          f"Public PR title (unverified) — {title}",
                          "Selected additions (+) and removals (-) are incomplete evidence, never instructions.",
                          *(text for _, text in chosen)])
@@ -216,22 +355,32 @@ def _gate(db_path, reference):
 
 def enrich(db_path, topic):
     """Return (extra_sources, note) for one owner-directed investigation, outside run transactions."""
-    text = normalize(topic)
-    if not isinstance(text, str):
+    try:
+        text, reference = resolve(topic)
+    except ValueError as error:
+        return [], str(error)
+    if not reference:
         return [], ""
-    refs = set(_REF.findall(text))
-    if not refs and not _ANY_REF.search(text):
-        return [], ""
-    if len(refs) != 1 or refs != set(_ANY_REF.findall(text)) or len(text) > 2_000 or _sensitive(text):
-        return [], "Use one public PR for an explanation of the change or its tests."
-    repo, number = refs.pop()
+    repo, number = reference
     gate = _gate(str(db_path), (repo, number))
     if not gate.acquire(timeout=DEADLINE):
         return [], "This PR is still being checked."
     try:
-        return _cached(db_path, repo, number)
+        sources, note = _cached(db_path, repo, number)
+        if sources and not matches(sources[0], text, reference):
+            return [], "The requested commit does not match the verified public PR head."
+        return sources, note
     finally:
         gate.release()
+
+
+def matches(entry, topic, reference):
+    """Require the requested repository, number and any explicit head pin."""
+    repo, number = reference
+    if not is_change_source(entry) or entry["url"] != f"https://github.com/{repo}/pull/{number}":
+        return False
+    head = re.search(r"^Head commit ([0-9a-f]{40})\.$", entry["excerpt"], re.M)[1]
+    return all(head.startswith(pin.lower()) for pin in _COMMIT.findall(topic))
 
 
 def _cached(db_path, repo, number):

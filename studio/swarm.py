@@ -1349,7 +1349,11 @@ class Swarm:
         try:
             from .capabilities import planning_context
 
-            return _bounded_data(planning_context(self.db_path, run["mode"], run["topic"]))
+            persona = run["persona"] if "persona" in run.keys() else None
+            if isinstance(persona, str) and persona:
+                persona = json.loads(persona)
+            scope = {"persona_id": persona["id"]} if isinstance(persona, dict) and persona.get("id") else {}
+            return _bounded_data(planning_context(self.db_path, run["mode"], run["topic"], **scope))
         except Exception as error:
             return {"status": "unavailable", "reason": type(error).__name__}
 

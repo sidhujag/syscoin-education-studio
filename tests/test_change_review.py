@@ -276,3 +276,138 @@ class ChangeReviewTests(unittest.TestCase):
         self.assertIn("8 of 81", note)
         self.assertIn("tests/test_final.py", sources[0]["excerpt"])
         self.assertLessEqual(len(sources[0]["excerpt"].encode()), min(review.EXCERPT_LIMIT, swarm.MAX_SOURCE_BYTES))
+
+    def test_scoped_pr_names_resolve_without_guessing_or_changing_general_questions(self):
+        from studio import investigation
+        for repo, name in review.research_feed.PROJECTS.items():
+            with self.subTest(repo=repo):
+                expected = f"{repo}#609"
+                self.assertEqual(investigation.question(f"{name} PR #609"), expected)
+                self.assertEqual(investigation.question(f"Pull request 609 in {name}"), expected)
+        for text in ("Syscoin Core PR#609", "SYSCOIN CORE pull request no. 609",
+                     "PR #609 in syscoin/syscoin", "syscoin/syscoin #609"):
+            self.assertEqual(investigation.question(text), REF)
+        self.assertEqual(investigation.question("Explain Syscoin Bridge PR #609"),
+                         "Explain syscoin/syscoin-bridge#609")
+        for text in ("What is block #609?", "How does the Syscoin Core PR process work?",
+                     "How should reviewers explain a change?", "Does issue #609 refer to this block?"):
+            self.assertEqual(investigation.question(text), text)
+        self.open.assert_not_called()
+
+    def test_unscoped_unsupported_or_mixed_references_never_queue(self):
+        from studio import manager
+        from studio.__main__ import Studio
+        cases = ["compare syscoin/syscoin#609 and syscoin/syscoin-bridge#609",
+                 "compare syscoin/syscoin#609 and Syscoin Bridge PR #609",
+                 "compare Syscoin Core PR #609 to the corresponding PR in Syscoin Bridge",
+                 "compare Syscoin Core PR #609 with the Syscoin Bridge PR for display changes",
+                 "compare the Syscoin Bridge PR with Syscoin Core PR #609",
+                 "compare Syscoin Core PRs #609 and #610", "compare Syscoin Core and Syscoin Bridge PR #609",
+                 "explain PR #609 in Syscoin Core and Syscoin Bridge", "explain PR #609",
+                 "explain the Syscoin Core PR", "explain unknown/project#609 on Syscoin Core",
+                 "review unknown/project#609", "review zkSYS PR #609", "review Syscoin PR #609",
+                 "explain Syscoin Core PR #0", "review this PR", "write a regression test for " + REF]
+        with patch.dict("os.environ", {"HOME": str(self.db.parent), "STUDIO_MODEL_PROVIDER": "api"}, clear=True):
+            studio = Studio(self.db.parent, 1).swarm
+            studio.model_configured = studio.model_available = lambda: True
+            with patch.object(studio, "_request", side_effect=AssertionError("No inference expected")):
+                for i, text in enumerate(cases):
+                    with self.subTest(text=text):
+                        with self.assertRaises(ValueError):
+                            studio.create_run(text, 2, "openai", presentation_format=swarm.INVESTIGATION)
+                        turn = manager.respond(studio, "Investigate " + text, f"pr-validation-manager-{i}")
+                        self.assertFalse(turn["commissions"])
+                        self.assertIn("PR", turn["reply"]["text"])
+            with studio._connection() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM manager_commissions").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone()[0], 0)
+        self.open.assert_not_called()
+
+    def test_explicit_alias_uses_exact_source_and_respects_an_owner_commit_pin(self):
+        from studio.__main__ import Studio
+        from studio import manager
+        self.serve([file()])
+        with patch.dict("os.environ", {"HOME": str(self.db.parent), "STUDIO_MODEL_PROVIDER": "api"}, clear=True):
+            studio = Studio(self.db.parent, 1).swarm
+            studio.model_configured = studio.model_available = lambda: True
+            request = "amount-formatting-0001"
+            turn = manager.respond(studio, "Investigate how Syscoin Core PR #609 changes amount formatting.", request)
+            self.assertTrue(turn["commissions"])
+            self.assertTrue(manager.process_one(studio))
+            run_id = manager.request_status(self.db, "commission", request)["result"]["run_id"]
+            self.check_frozen(studio, run_id, LINK)
+            self.assertTrue(review.enrich(self.db, f"{REF} at commit {HEAD}")[0])
+            self.assertTrue(review.enrich(self.db, f"{REF} at commit `{HEAD[:12]}`")[0])
+            for pin in (f"at commit {BASE}", f"at commit `{BASE[:12]}`", f"at {BASE}"):
+                sources, problem = review.enrich(self.db, f"{REF} {pin}")
+                self.assertFalse(sources)
+                self.assertIn("does not match", problem)
+            for number, question in enumerate((f"{REF} at commit {BASE}", "Syscoin Core PR #610")):
+                cached, _ = review.enrich(self.db, REF)
+                ident = studio.create_run(question, 2, "openai", presentation_format=swarm.INVESTIGATION,
+                                          extra_sources=cached, client_request=f"pr-validation-head-{number}")
+                with studio._connection() as db:
+                    task = db.execute("SELECT * FROM tasks WHERE run_id=?", (ident,)).fetchone()
+                with self.assertRaises(swarm.StepError) as caught:
+                    studio._context(dict(task))
+                self.assertTrue(caught.exception.unspent)
+        self.assertEqual(self.open.call_count, 3)
+
+    def test_verified_merge_time_and_sha_are_distinct_from_head_and_capture_time(self):
+        merged = dict(metadata(count=1), state="closed", merged_at="2026-09-01T12:30:00Z",
+                      merge_commit_sha="c"*40, created_at="2026-08-30T01:02:03Z")
+        self.open.side_effect = [response(merged), response([file()]), response(merged)]
+        sources, _ = review.enrich(self.db, REF)
+        excerpt = sources[0]["excerpt"]
+        for value in (HEAD, BASE, "c"*40, merged["merged_at"], merged["created_at"], review.community._iso(NOW)):
+            self.assertIn(value, excerpt)
+        pending = dict(metadata(number=610, count=1), merge_commit_sha="d"*40)
+        self.open.side_effect = [response(pending), response([file()]), response(pending)]
+        sources, _ = review.enrich(self.db, CORE + "#610")
+        self.assertNotIn("d"*40, sources[0]["excerpt"])
+        self.assertNotIn("merged", sources[0]["status"])
+
+    def test_plain_pr_chat_never_runs_tests_sends_messages_or_starts_work(self):
+        from studio import manager
+        from studio.__main__ import Studio
+        with patch.dict("os.environ", {"HOME": str(self.db.parent), "STUDIO_MODEL_PROVIDER": "api"}, clear=True):
+            studio = Studio(self.db.parent, 1).swarm
+            prompts = ("Check the CI status of " + REF, "Is " + REF + " a draft PR?",
+                       "Write a regression test for " + REF, "Review the tests in " + REF,
+                       "Check whether the engineering handoff has been approved", "Hand this off to engineering",
+                       "Hand this off to a coding chat", "Can you check whether the tests passed?")
+            with patch.object(studio, "_request", side_effect=AssertionError("Local status only")):
+                for i, prompt in enumerate(prompts):
+                    turn = manager.respond(studio, prompt, f"change-local-000{i}")
+                    self.assertFalse(turn["commissions"])
+                    self.assertNotIn("outreach", [link["kind"] for link in turn["reply"]["links"]])
+                    self.assertNotIn("operations", [link.get("scope") for link in turn["reply"]["links"]])
+                    self.assertEqual(turn["reply"]["source"], "local")
+                for i, prompt in enumerate(("Were all checks green", "Did all tests pass", "Was CI green")):
+                    turn = manager.respond(studio, f"{prompt} on {REF}?", f"change-ci-000{i}")
+                    self.assertIn("CI", turn["reply"]["text"])
+                    self.assertFalse(turn["commissions"])
+        self.open.assert_not_called()
+
+    def test_approved_but_uncited_pr_cannot_be_answered_or_used_for_outreach(self):
+        from studio import investigation, outreach
+        from studio.__main__ import Studio
+        with patch.dict("os.environ", {"HOME": str(self.db.parent), "STUDIO_MODEL_PROVIDER": "api"}, clear=True):
+            studio = Studio(self.db.parent, 1).swarm
+            studio.model_configured = lambda: True
+            run_id = studio.create_run("How did Syscoin Core PR #609 change formatting?", 2, "openai",
+                                       presentation_format=swarm.INVESTIGATION)
+        result = {"outcome": "supported", "steps": [{"evidence_ids": ["E1"]}]}
+        rows = [{"role": "analyst", "result": json.dumps(result)}]
+        rows.extend({"role": "reviewer", "status": "done", "payload": json.dumps({"focus": focus}),
+                     "result": json.dumps({"verdict": "approve", "note": "approved"})}
+                    for focus in investigation.REVIEWS)
+        with studio._connection(write=True) as db:
+            run = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+            with patch.object(investigation, "_evidence", return_value=[{"id": "E1", "source_id": "network-status"}]):
+                investigation.advance(studio, db, run, rows)
+            saved = db.execute("SELECT status,result FROM runs WHERE id=?", (run_id,)).fetchone()
+            self.assertEqual(saved["status"], "unresolved")
+            self.assertIn("requested PR", json.loads(saved["result"])["limit"])
+        self.assertFalse(outreach.eligible(self.db, run_id))
+        self.open.assert_not_called()

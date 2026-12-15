@@ -208,10 +208,10 @@ class DeskResilienceTests(StudioFixture):
     def test_unexpected_first_desk_exception_does_not_starve_the_batch(self):
         original = personas._profile
 
-        def profile(db, ident):
+        def profile(db, ident, **kwargs):
             if ident == FIRST:
                 raise RuntimeError("unreadable desk")
-            return original(db, ident)
+            return original(db, ident, **kwargs)
 
         self.swarm.persona_decision.return_value = (decision("idle"), 6, 2)
         with patch.object(personas, "_profile", side_effect=profile), self.assertLogs("studio.personas") as logs:

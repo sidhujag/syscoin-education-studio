@@ -1,6 +1,6 @@
 """Run the personal education studio on loopback."""
 import argparse
-from . import keypool, operations, research_feed, outreach, runtime
+from . import channel_profiles, keypool, operations, research_feed, outreach, runtime
 from contextlib import closing
 import getpass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -313,9 +313,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(404, {"error": "No matching studio record."})
                 return self.json(200, detail)
             if path=="/api/private/attention":
-                return self.json(200,{"items":attention.list_items(self.app.swarm.db_path),
-                    "summary":attention.summary(self.app.swarm.db_path),"sources":community.state(self.app.swarm.db_path),
-                    "daybreak":keypool.configured("daybreak")})
+                db_path = self.app.swarm.db_path
+                try:
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=5)
+                    inbox = attention.inbox_page(db_path, query) if query else {"items": attention.list_items(db_path)}
+                except attention.InboxChanged as exc:
+                    return self.json(409, {"error": str(exc)})
+                except ValueError as exc:
+                    return self.json(400, {"error": str(exc)[:200]})
+                return self.json(200, {**inbox, "summary": attention.summary(db_path),
+                                      "sources": community.state(db_path), "daybreak": keypool.configured("daybreak")})
             if path=="/api/private/voice":
                 return self.json(200,attention.get_voice(self.app.swarm.db_path))
             attention_item=re.fullmatch(r"/api/private/attention/([0-9]+)",path)
@@ -331,6 +338,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(404,{"error":"Unknown private route."})
         if path=="/attention/":
             return self.file(ROOT/"web","attention.html")
+        if path == "/profiles/":
+            return self.file(ROOT / "web", "profiles.html")
+        if path in ("/profiles.css", "/profiles.js"):
+            return self.file(ROOT / "web", path[1:])
+        if path == "/api/profiles":
+            return self.json(200, channel_profiles.state(self.app.swarm))
         if path == "/outreach/":
             return self.file(ROOT / "web", "outreach.html")
         if path in ("/outreach.css", "/outreach.js", "/media-art.css", "/media-art.js",
@@ -609,6 +622,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self.json(202,{"status":"checking_source_references"})
                     return self.json(200,triage.review(self.app.swarm,data["id"]))
                 return self.json(404,{"error":"Unknown private route."})
+            if path == "/api/profiles":
+                try:
+                    return self.json(200, channel_profiles.save(self.app.swarm, data))
+                except channel_profiles.Conflict as exc:
+                    return self.json(409, {"error": str(exc)})
             if path == "/api/outreach":
                 return self.json(201, outreach.submit(self.app.swarm, data))
             if path == "/api/outreach/update":
@@ -641,7 +659,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.app.wake.set()
                 return self.json(200, result)
             if path == "/api/personas/note":
-                personas.add_note(db_path, data["id"], data["body"], data.get("mode"))
+                personas.add_note(db_path, data["id"], data["body"], data.get("mode"),
+                                  request_id=data.get("request_id"))
                 return self.json(201, {"saved": True})
             if path == "/api/personas/config":
                 personas.configure(db_path, data["id"], data)
@@ -674,6 +693,12 @@ class Handler(BaseHTTPRequestHandler):
             LOG.warning("Local Studio request returned %s", args[1])
 
 
+class StudioServer(ThreadingHTTPServer):
+    # Several tabs can refresh at once after wake. A larger listen backlog
+    # lets those short bursts queue without raising the model worker limit.
+    request_queue_size = 128
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
@@ -686,7 +711,7 @@ def main():
     if args.ask_key and model_provider() == "api" and not keypool.configured("general"):
         os.environ["OPENAI_API_KEY"] = getpass.getpass("OpenAI API key: ").strip()
     app = Studio(args.data, args.workers)
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+    with StudioServer(("127.0.0.1", args.port), Handler) as server:
         server.app = app
         app.start(server.server_port)
         print(f"Syscoin Education Studio  http://127.0.0.1:{server.server_port}/", flush=True)

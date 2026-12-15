@@ -88,6 +88,13 @@ def _wait(path, ident, detail, retry_at, *, unspent):
                    (detail,retry_at,int(unspent),ident))
 
 
+def _unique_routes(pairs):
+    routes = dict(pairs)
+    if len(routes) != len(pairs):
+        raise ValueError("Duplicate distribution route or setting.")
+    return routes
+
+
 def _routes(file, persona):
     if not file.exists():
         return {}
@@ -95,7 +102,7 @@ def _routes(file, persona):
         info=os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_size > 32_000:
             raise ValueError("Distribution routes require an owner-controlled local file.")
-        routes = json.load(stream)
+        routes = json.load(stream, object_pairs_hook=_unique_routes)
         if not isinstance(routes, dict) or not isinstance(routes.get(persona, {}), dict):
             raise ValueError("Invalid persona distribution routes.")
         return routes.get(persona, {})
@@ -104,9 +111,24 @@ def _routes(file, persona):
 def _destination(route):
     if isinstance(route,str):
         return route,"draft"
-    if isinstance(route,dict) and isinstance(route.get("account"),str) and route.get("action") in ("draft","publish"):
+    if isinstance(route,dict) and set(route) == {"account", "action"} and route["action"] in ("draft","publish"):
         return route["account"],route["action"]
     raise ValueError("Invalid distribution account or action.")
+
+
+def _route_plan(routes, packet):
+    """Validate the entire desk's route file and all captions before the first delivery."""
+    from . import postmill
+    plan = {}
+    for channel, route in routes.items():
+        if channel not in postmill.PROVIDERS:
+            raise ValueError("Unsupported distribution channel.")
+        account, action = _destination(route)
+        if not postmill._valid_id(account) or any(target == account for target, _ in plan.values()):
+            raise ValueError("Invalid or repeated distribution account.")
+        postmill._episode(packet, channel)
+        plan[channel] = (account, action)
+    return plan
 
 
 def process_one(app, port):
@@ -154,30 +176,41 @@ def process_one(app, port):
         if route_file.is_file() and run["persona"] and run["owner_commission"] is None and editorial.can_release(path, ident):
             from .postmill import export_draft, ledger_for, publish_release, PostmillError
             persona=json.loads(run["persona"])["id"]
-            for channel,route in _routes(route_file,persona).items():
-                if channel not in ("x","instagram"):
-                    raise ValueError("Invalid persona distribution route.")
-                if channel in issues:
-                    message += f" {channel} needs attention: Check Postmill before retrying."
-                    continue
-                account,action=_destination(route)
+            packet = app.packet(ident)
+            try:
+                routes = _routes(route_file,persona)
+                plan = _route_plan(routes,packet)
+            except (OSError, ValueError, PostmillError):
+                # A bad route must not invalidate the separate, reviewed local video.
+                message += " Distribution skipped. Check all channels, accounts, actions and captions in the route plan."
+                plan = {}
+            for channel in issues:
+                message += f" {channel} needs attention: Check Postmill before retrying."
+                plan.pop(channel, None)
+            if plan:
                 social_video=folder/(ident+"-social.mp4")
                 motion.produce(app.swarm, ident, social_video, ["--social"], render, ffmpeg, env)
                 social_digest = motion.digest(social_video)
+
                 def still_authorized():
-                    return (_routes(route_file,persona).get(channel)==route and
-                            editorial.can_release(path,ident) and motion.reviewed(social_video,expected=social_digest))
+                    try:
+                        return (_routes(route_file,persona) == routes and editorial.can_release(path,ident)
+                                and motion.reviewed(social_video,expected=social_digest))
+                    except (OSError, ValueError):
+                        return False
+
+            for channel,(account,action) in plan.items():
                 kwargs={"account":account,"channel":channel,"media":social_video,"ledger":ledger_for(app.data),
-                        "before_submit":still_authorized}
+                        "before_submit":still_authorized,
+                        "other_routes":[(lane,target) for lane,(target,_) in plan.items() if lane != channel]}
                 try:
                     if not still_authorized():
-                        continue
+                        break
                     if action=="publish":
-                        receipt=publish_release(app.packet(ident),authorized=True,**kwargs)
-                        message += f" {channel}: {receipt['status']}."
+                        receipt=publish_release(packet,authorized=True,**kwargs)
                     else:
-                        receipt=export_draft(app.packet(ident),**kwargs)
-                        message += f" {channel}: {receipt['status']}."
+                        receipt=export_draft(packet,**kwargs)
+                    message += f" {channel}: {receipt['status']}."
                 except PostmillError as exc:
                     # Another channel can still interrupt this render. Save uncertainty now
                     # so recovery cannot retry the affected channel against a changed route.

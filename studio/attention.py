@@ -415,6 +415,94 @@ def list_items(path):
             ORDER BY unread DESC,updated_at DESC,id DESC LIMIT 120""")]
 
 
+# Only the owner browser gets categories, search and pagination. The public
+# dashboard continues to receive three anonymous counters.
+INBOX_LIMIT = 36
+_INBOX_VIEWS = {
+    "open": "status!='resolved'",
+    "priority": "status!='resolved' AND bucket!='discussion'",
+    "discussion": "status!='resolved' AND bucket='discussion'",
+    "unread": "unread=1",
+    "resolved": "status='resolved'",
+    "all": "1",
+}
+_GROUP = """CASE
+    WHEN origin='system' AND event_key LIKE 'network:%' THEN 'network'
+    WHEN category='security' OR triage_id IS NOT NULL OR event_key LIKE 'preview-review:%' THEN 'review'
+    WHEN COALESCE(category,hint,'owner_question') IN ('owner_question','routine')
+         AND (origin LIKE 'community%' OR origin IN ('github','social','reader','x','instagram')) THEN 'discussion'
+    ELSE 'decision' END"""
+_ORDER = """(status='resolved'), (bucket='discussion'), unread DESC, updated_at DESC, id DESC"""
+
+
+class InboxChanged(ValueError):
+    """A previous page no longer describes the current ordering."""
+
+
+def inbox_page(path, query):
+    """Return one consistent page, optionally locating a bookmarked item."""
+    if (set(query) - {"view", "offset", "q", "selected", "snapshot"} or
+            any(len(values) != 1 for values in query.values())):
+        raise ValueError("Choose one view and one search.")
+    view = query.get("view", ["open"])[0]
+    text = query.get("q", [""])[0].strip()
+    offset = query.get("offset", ["0"])[0]
+    selected = query.get("selected", [""])[0]
+    previous = query.get("snapshot", [""])[0]
+    if (view not in _INBOX_VIEWS or not re.fullmatch("[0-9]{1,10}", offset)
+            or len(text) > 100 or any(ord(c) < 32 for c in text)
+            or previous and not re.fullmatch("[0-9a-f]{64}", previous)
+            or selected and not re.fullmatch("[1-9][0-9]{0,15}", selected)):
+        raise ValueError("Choose a valid inbox view and up to 100 search characters.")
+    mirror_triage(path)
+    with triage._connection(path) as db:
+        db.execute("BEGIN")
+        # Search treats % and _ as literal characters. Casefold also handles
+        # translated discussions where SQLite's built-in lower() is ASCII only.
+        db.create_function("fold", 1, str.casefold)
+        cte = f"WITH entries AS (SELECT *, {_GROUP} AS bucket FROM owner_attention)"
+        sums = ", ".join(f"count(*) FILTER (WHERE {condition}) AS [{name}]"
+                         for name, condition in _INBOX_VIEWS.items())
+        counts = dict(db.execute(f"{cte} SELECT {sums} FROM entries").fetchone())
+
+        def matching():
+            where = _INBOX_VIEWS[view]
+            if text:
+                where += " AND instr(fold(title || char(10) || speaker || char(10) || body), :q)>0"
+            return f"{cte} SELECT * FROM entries WHERE {where}", {"q": text.casefold()}
+
+        def locate():
+            statement, params = matching()
+            ranked = f"SELECT id, row_number() OVER (ORDER BY {_ORDER}) - 1 AS pos FROM ({statement})"
+            return db.execute(f"SELECT pos FROM ({ranked}) WHERE id=:id",
+                              {**params, "id": int(selected)}).fetchone()
+
+        if selected:
+            position = locate()
+            if position is None and db.execute("SELECT 1 FROM owner_attention WHERE id=?", (int(selected),)).fetchone():
+                view, text = "all", ""
+                position = locate()
+            if position is not None:
+                offset = position[0]
+        statement, params = matching()
+        # Acknowledging an item can move it without changing the count or
+        # notification cursor. Compare the exact order in this read snapshot.
+        digest = sha256(json.dumps([view, text]).encode())
+        total = 0
+        for entry in db.execute(f"SELECT id FROM ({statement}) ORDER BY {_ORDER}", params):
+            digest.update(entry[0].to_bytes(8, "big", signed=True))
+            total += 1
+        snapshot = digest.hexdigest()
+        if previous and previous != snapshot:
+            raise InboxChanged("Inbox changed. Refresh before continuing.")
+        offset = (min(int(offset), max(total - 1, 0)) // INBOX_LIMIT) * INBOX_LIMIT
+        rows = db.execute(f"{statement} ORDER BY {_ORDER} LIMIT :limit OFFSET :offset",
+                          {**params, "limit": INBOX_LIMIT, "offset": offset})
+        return {"items": [{**_item_view(row), "group": row["bucket"]} for row in rows],
+                "page": {"view": view, "q": text, "snapshot": snapshot, "limit": INBOX_LIMIT, "total": total,
+                         "offset": offset, "counts": counts}}
+
+
 def _item_detail(db, row):
     from . import preview_review
 

@@ -421,6 +421,21 @@ test("the manager opens exactly the draft set it prepared",async t=>{
   assert.equal(await anchors.first().getAttribute("href"),"/outreach/?run="+run+"&set="+setId);
 });
 
+test("channel status opens that piece and channel settings open its local profile",async t=>{
+  const app=await fixture(t),{page,data}=app;
+  const setId="e".repeat(32);
+  const result=turn("reddit-link","Show my Reddit draft","Open the local draft or edit the channel voice.");
+  const ref={kind:"outreach",id:run,run_id:run,set_id:setId,channel:"reddit"};
+  const profile={kind:"profiles",id:"",channel:"reddit"};
+  result.reply.links=[ref,profile,{...ref,channel:"x&set=new"},{...profile,channel:"unknown"},{...profile,id:run}];
+  data.conversation.push(result.owner,result.reply);
+  await app.start();
+  const anchors=page.locator("#thread a");
+  await anchors.first().waitFor();
+  assert.deepEqual(await anchors.evaluateAll(items=>items.map(a=>a.getAttribute("href"))),
+    ["/outreach/?run="+run+"&set="+setId+"&channel=reddit","/profiles/?channel=reddit"]);
+});
+
 async function checkMobileComposer(page,allowance){
   assert.match(await page.innerText("#research-hint"),allowance);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

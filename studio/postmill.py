@@ -73,7 +73,16 @@ def _origin(raw, *, local_only=False):
         raise PostmillError("The Studio packet service must be on loopback.")
     if url.scheme == "http" and not _loopback(host):
         raise PostmillError("Postmill requires HTTPS away from loopback.")
-    return urlunsplit((url.scheme, url.netloc, path, "", ""))
+    # urlsplit().hostname normalizes DNS case. The original netloc retains
+    # case and explicit default ports, which must not split receipt identity.
+    host = host.removesuffix(".")
+    if not host:
+        raise PostmillError("Enter a valid service base URL.")
+    if ":" in host:
+        host = "[" + ipaddress.IPv6Address(host).compressed + "]"
+    if port is not None and port != (443 if url.scheme == "https" else 80):
+        host += f":{port}"
+    return urlunsplit((url.scheme, host, path, "", ""))
 
 
 def configured():
@@ -284,29 +293,81 @@ def _ledger(path):
     db.execute("""CREATE TABLE IF NOT EXISTS postmill_drafts (
         idempotency_key TEXT PRIMARY KEY, receipt TEXT
     )""")
+    # Preserve the old keys and receipts. A separate identity also survives an
+    # interruption between reserving a delivery and recording the response.
+    db.execute("""CREATE TABLE IF NOT EXISTS postmill_destinations (
+        idempotency_key TEXT PRIMARY KEY, canonical_key TEXT NOT NULL,
+        run_id TEXT NOT NULL, account_id TEXT NOT NULL, channel TEXT NOT NULL
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS postmill_canonical ON postmill_destinations(canonical_key)")
     return db
 
 
-def _reserve(ledger, draft_key):
+def _delivery_key(base, run_id, account, channel):
+    return hashlib.sha256(json.dumps([base, run_id, account, channel]).encode()).hexdigest()
+
+
+def _legacy_bases(base):
+    """Old keys hashed the original authority. Include configured spelling
+    and common DNS/port forms, including for reservations without receipts."""
+    url = urlsplit(base)
+    host = url.hostname
+    if ":" in host:
+        names = {f"[{host}]", f"[{ipaddress.IPv6Address(host).exploded}]"}
+    else:
+        first, dot, suffix = host.partition(".")
+        names = {host, host.upper(), first.upper() + dot + suffix, host + "."}
+    ports = ("", ":443" if url.scheme == "https" else ":80") if url.port is None else (f":{url.port}",)
+    authorities = {name + port for name in names for port in ports}
+    raw = os.environ.get("POSTMILL_URL")
+    if raw and _origin(raw) == base:
+        authorities.add(urlsplit(raw).netloc)
+    return {urlunsplit((url.scheme, authority, url.path, "", "")) for authority in authorities}
+
+
+def _reserve(ledger, draft_key, *, aliases, identity):
     with closing(_ledger(ledger)) as db, db:
-        inserted = db.execute(
-            "INSERT OR IGNORE INTO postmill_drafts VALUES (?, NULL)", (draft_key,)
-        ).rowcount
-        if inserted:
-            return None
-        row = db.execute(
-            "SELECT receipt FROM postmill_drafts WHERE idempotency_key = ?", (draft_key,)
-        ).fetchone()
-        if row and row[0]:
-            return {**json.loads(row[0]), "reused": True}
-        raise PostmillError("A prior draft request or release submission is pending or its outcome is unknown. Check Postmill before retrying.")
+        # A concurrent CLI and service must decide on all aliases together.
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("""SELECT idempotency_key,receipt FROM postmill_drafts
+            WHERE idempotency_key IN (SELECT value FROM json_each(?)
+                UNION SELECT idempotency_key FROM postmill_destinations WHERE canonical_key=?)""",
+            (json.dumps(sorted(aliases | {draft_key})),draft_key)).fetchall()
+        if len(rows) > 1:
+            raise PostmillError("Multiple receipts exist for the same delivery. Check Postmill before retrying.")
+        if rows:
+            old_key, receipt = rows[0]
+            # Matching the original configured spelling positively identifies
+            # even a pre-upgrade pending row. Keep it pending for this target.
+            db.execute("INSERT OR IGNORE INTO postmill_destinations VALUES(?,?,?,?,?)",
+                       (old_key, draft_key, *identity))
+            if not receipt:
+                db.commit()
+                raise PostmillError("A prior draft request or release submission is pending or its outcome is unknown. Check Postmill before retrying.")
+            return {**json.loads(receipt), "reused": True}
+        # A legacy NULL contains no run, account or service, only a hash. Never
+        # guess that a new submission is independent of an unidentified post.
+        legacy = db.execute("""SELECT d.receipt FROM postmill_drafts d
+            LEFT JOIN postmill_destinations s USING(idempotency_key)
+            WHERE s.idempotency_key IS NULL AND CASE WHEN json_valid(d.receipt) THEN
+                json_extract(d.receipt,'$.run_id')=? AND json_extract(d.receipt,'$.account_id')=?
+                AND json_extract(d.receipt,'$.channel')=? ELSE 1 END LIMIT 1""", identity).fetchone()
+        if legacy:
+            if not legacy[0]:
+                raise PostmillError("An older request has an unknown destination and outcome. Check Postmill and reconcile the old reservation before submitting.")
+            raise PostmillError("A previous delivery to this account has an unverified service address. Check Postmill before retrying.")
+        db.execute("INSERT INTO postmill_drafts VALUES (?, NULL)", (draft_key,))
+        db.execute("INSERT INTO postmill_destinations VALUES(?,?,?,?,?)", (draft_key, draft_key, *identity))
+        return None
 
 
 def _release(ledger, draft_key):
     with closing(_ledger(ledger)) as db, db:
-        db.execute(
+        deleted = db.execute(
             "DELETE FROM postmill_drafts WHERE idempotency_key = ? AND receipt IS NULL", (draft_key,)
-        )
+        ).rowcount
+        if deleted:
+            db.execute("DELETE FROM postmill_destinations WHERE idempotency_key=?", (draft_key,))
 
 
 def _finalize(ledger, draft_key, receipt):
@@ -349,7 +410,7 @@ def _still_authorized(check):
         raise PostmillError("The distribution grant or release decision changed. No post was submitted.")
 
 
-def _send_episode(packet, *, account, channel, media, ledger, publish, before_submit=None):
+def _send_episode(packet, *, account, channel, media, ledger, publish, before_submit=None, other_routes=()):
     if channel not in PROVIDERS:
         raise PostmillError("Choose x or instagram as the caption lane.")
     account = _id(account, "Postmill account ID")
@@ -362,15 +423,23 @@ def _send_episode(packet, *, account, channel, media, ledger, publish, before_su
         ledger = ledger_for(credentials.default_data())
     # Share the draft key with release submissions. Existing draft receipts never
     # lead to a second outgoing post if the owner changes the route afterward.
-    draft_key = hashlib.sha256(json.dumps([base, run_id, account, channel]).encode()).hexdigest()
-    cached = _reserve(ledger, draft_key)
+    identity = (run_id, account, channel)
+    draft_key = _delivery_key(base, *identity)
+    aliases = {_delivery_key(prior, *identity) for prior in _legacy_bases(base)}
+    cached = _reserve(ledger, draft_key, aliases=aliases, identity=identity)
     if cached:
         return cached
     dispatched = False
     try:
-        connection = next((entry for entry in _list_connections(base, key) if entry["id"] == account), None)
-        if not connection or connection["platform"].lower() not in PROVIDERS[channel]:
-            raise PostmillError("The selected Postmill integration does not match the caption lane.")
+        connections = _list_connections(base, key)
+        # Check all intended integrations in the same read before any upload,
+        # even if a different channel is first in the local routes file.
+        for lane, target in (*other_routes, (channel, account)):
+            matches = [entry for entry in connections if entry["id"] == target]
+            if len(matches) != 1 or matches[0]["platform"].lower() not in PROVIDERS.get(lane, ()):
+                raise PostmillError("The selected Postmill integration does not match the caption lane.")
+            if lane == channel and target == account:
+                connection = matches[0]
         note = ""
         publish_now = False
         if publish:
@@ -432,20 +501,20 @@ def _send_episode(packet, *, account, channel, media, ledger, publish, before_su
     return receipt
 
 
-def export_draft(packet, *, account, channel, media=None, ledger=None, before_submit=None):
+def export_draft(packet, *, account, channel, media=None, ledger=None, before_submit=None, other_routes=()):
     """Create one draft using an explicit Postmill integration ID and caption lane."""
     return _send_episode(packet, account=account, channel=channel, media=media, ledger=ledger,
-                         publish=False, before_submit=before_submit)
+                         publish=False, before_submit=before_submit, other_routes=other_routes)
 
 
 def publish_release(packet, *, account, channel, media=None, ledger=None,
-                    authorized=False, before_submit=None):
+                    authorized=False, before_submit=None, other_routes=()):
     """Submit a released X video after explicit grant; fall back to a draft without label support."""
     if authorized is not True or not callable(before_submit):
         raise PostmillError("Automatic release delivery requires an explicit account grant and revalidation.")
     return _send_episode(
         packet, account=account, channel=channel, media=media, ledger=ledger,
-        publish=True, before_submit=before_submit,
+        publish=True, before_submit=before_submit, other_routes=other_routes,
     )
 
 

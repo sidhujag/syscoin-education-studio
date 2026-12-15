@@ -353,16 +353,16 @@ def pr_proof(url,number,head):
     return sha256(compact(dict(url=url,number=number,head=head)).encode()).hexdigest()
 
 
-def _recovered(db, failed, now):
+def verified_delivery(db, case_id, now, *, job_id=None, after=0, since=0):
     # Verify a historical success against that job's own receipt. A later
     # checkout registration or case revision can change the current head.
     rows = db.execute("""SELECT r.*,j.status,j.submit_pr,j.pr_url,j.repo
         FROM org_coding j JOIN org_engineering_receipts r ON r.id=j.receipt_id
-        WHERE j.case_id=? AND j.id>? AND j.status IN ('ready','opened','accepted')
+        WHERE j.case_id=? AND j.id>? AND (? IS NULL OR j.id=?) AND j.status IN ('ready','opened','accepted')
           AND r.case_id=j.case_id AND r.case_revision=j.revision AND r.lead_id=j.lead
           AND r.phase='tested' AND r.base=j.base AND r.head=j.head
           AND r.at BETWEEN ? AND j.updated_at AND j.updated_at<=?
-        ORDER BY j.id""", (failed["case_id"],failed["job_id"],failed["created_at"],now))
+        ORDER BY j.id""", (case_id,after,job_id,job_id,since,now))
     for row in rows:
         try:
             receipt = eng._receipt(row,eng._case(db,row["case_id"]),detail=True,latest=False)
@@ -382,9 +382,13 @@ def _recovered(db, failed, now):
                         or pr["record_sha256"]!=pr_proof(row["pr_url"],int(match[1]),row["head"])):
                     continue
             return True
-        except (ValueError, TypeError, AttributeError, RecursionError):
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
             continue
     return False
+
+
+def _recovered(db, failed, now):
+    return verified_delivery(db, failed["case_id"], now, after=failed["job_id"], since=failed["created_at"])
 
 
 def reconcile_failures(db, now, *, case_id=None):

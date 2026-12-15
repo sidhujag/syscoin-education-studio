@@ -122,6 +122,20 @@ class VoiceFixes(TestCase):
         for _ in range(count):
             improve.voice_outcome(db, at, "queued", 2, feedback=signal)
 
+    def test_assigning_one_signal_preserves_other_same_hour_observations(self):
+        with store.database(self.f.path, write=True) as db:
+            self.f.grant(db,continuous=True)
+            db.execute("UPDATE org_control SET enabled=1")
+            self.record(db,3)
+            self.record(db,3,signal="delay")
+            ctx,_ = self.f.prompt(db)
+            options = ctx["studio_improvement"]["opportunities"]
+            first,second = options
+            self.assertTrue(self.f.decide(db,ctx))
+            state = improve.snapshot(db,NOW)
+            self.assertEqual([o["signal"] for o in state["opportunities"]],[second["signal"]])
+            self.assertEqual(state["voice"]["week"]["total"],6)
+
     def test_integrated_upgrade_and_legacy_noop(self):
         with store.database(self.f.path, write=True) as db:
             db.execute("DROP TABLE org_voice_outcomes")

@@ -15,12 +15,14 @@ CREATE INDEX IF NOT EXISTS org_improve_failures ON org_turns(finished_at)
  WHERE status='failed' AND charged=1;
 CREATE TABLE IF NOT EXISTS org_improve_grant(
  id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
- registration TEXT NOT NULL, base TEXT NOT NULL, submit_pr INTEGER NOT NULL, updated_at INTEGER NOT NULL
+ registration TEXT NOT NULL, base TEXT NOT NULL, submit_pr INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ continuous INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS org_improve_jobs(
  job_id INTEGER PRIMARY KEY REFERENCES org_coding(id),
  case_id INTEGER UNIQUE NOT NULL REFERENCES org_cases(id),
- grant_revision INTEGER NOT NULL, issue TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL
+ grant_revision INTEGER NOT NULL, issue TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
+ signal TEXT NOT NULL DEFAULT ''
 );
 """
 _SCOPE = ("Propose one small Studio change in isolation. Reproduce a local gap with synthetic inputs first. "
@@ -32,6 +34,13 @@ _TURNS = {
     "provider": ("Repeated provider errors", "Handle a simulated provider error without losing work or double charging."),
     "failed": ("Repeated failed turns", "Preserve the last committed state and show a safe next step."),
 }
+
+
+def upgrade(db):
+    for table, name, decl in (("org_improve_grant", "continuous", "INTEGER NOT NULL DEFAULT 0"),
+                              ("org_improve_jobs", "signal", "TEXT NOT NULL DEFAULT ''")):
+        if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
 def voice_outcome(db, now, outcome, seconds=None, *, feedback=""):
@@ -69,10 +78,11 @@ def configure(db, ctl, data, now):
     if type(enabled) is not bool:
         raise ValueError("Choose whether to allow Studio improvements.")
     registration = base = ""
-    submit = False
+    submit = continuous = False
     if enabled:
         submit = data.get("submit_pr", False)
-        if data.get("approved") is not True or type(submit) is not bool:
+        continuous = data.get("continuous", False)
+        if data.get("approved") is not True or type(submit) is not bool or type(continuous) is not bool:
             raise ValueError("Confirm the Studio checkout and destination.")
         repo = _checkout(db)
         if (not repo or data.get("repo", REPO) != REPO or data.get("registration") != repo["registration"]
@@ -81,18 +91,20 @@ def configure(db, ctl, data, now):
         if submit and not repo["can_submit"]:
             raise ValueError("This Studio registration does not allow GitHub submission.")
         registration, base = repo["registration"], repo["base"]
-    db.execute("INSERT OR REPLACE INTO org_improve_grant VALUES(1,?,?,?,?,?,?)",
-               (revision + 1, enabled, registration, base, submit, now))
+    db.execute("INSERT OR REPLACE INTO org_improve_grant VALUES(1,?,?,?,?,?,?,?)",
+               (revision + 1, enabled, registration, base, submit, now, continuous))
     db.execute("UPDATE org_control SET version=version+1")
     scope = "Team may open tested GitHub PRs for review" if submit else "Local testing only"
+    if continuous:
+        scope += " · Continuous within the organization allowance"
     if not enabled:
         scope = "Off"
     store.event(db, now, "owner", "case", "Studio improvements · " + scope,
                 (REPO + " at " + base) if enabled else "No future assignments. Review existing jobs separately.")
-    return {"revision":revision + 1, "enabled":enabled, "submit_pr":submit}
+    return {"revision":revision + 1, "enabled":enabled, "submit_pr":submit, "continuous":continuous}
 
 
-def _opportunities(db, now, since):
+def _causes():
     # Use persisted outcomes only. Neither exception text nor example messages leave this query.
     from . import org_runtime
     # Only exact fixed diagnostics can be shown. A missing token count does
@@ -101,12 +113,29 @@ def _opportunities(db, now, since):
               for suffix in ("", " Token usage was not reported.")}
     causes.update({f"Turn rejected. {label} No changes applied.":"field: "+label
                    for label in (*org_runtime._REJECTIONS.values(), *org_runtime._OLD_WORK_ERRORS)})
+    return causes
+
+
+def _legacy_signal(db, issue, causes):
+    # Before per-signal tracking, issue IDs named the original event.
+    kind, _, ref = issue.partition("-")
+    if kind == "voice":
+        return "voice:" + ref.rpartition("-")[0]
+    if kind == "week":
+        row = db.execute("SELECT goal FROM org_experiments WHERE id=?", (ref,)).fetchone()
+        return "week:" + row[0] if row else issue
+    row = db.execute("SELECT result FROM org_turns WHERE id=?", (ref,)).fetchone()
+    return "turn:" + (causes.get(row[0], kind) if row else kind)
+
+
+def _opportunities(db, now, causes, used, reserved):
     result = []
     for category, count, latest, ident in db.execute("""
+        WITH incidents AS (
             SELECT CASE WHEN p.value IS NOT NULL THEN p.value
                      WHEN t.result LIKE 'Turn rejected.%' THEN 'rejected'
                      WHEN t.result LIKE 'Codex %' THEN 'provider'
-                     ELSE 'failed' END AS category, count(*),max(t.finished_at),max(t.id)
+                     ELSE 'failed' END AS category, t.finished_at,t.id
             FROM org_turns t JOIN org_members m ON m.id=t.member_id
             LEFT JOIN org_reasoning r ON r.turn_id=t.id
             LEFT JOIN json_each(?) p ON p.key=t.result
@@ -114,22 +143,34 @@ def _opportunities(db, now, since):
               AND t.sent_at<=t.finished_at AND NOT (m.sector='community' AND m.rank='staff')
               AND coalesce(r.reason,'') NOT IN ('Engineering issue','Live spoken reply',
                   'Private Meet rehearsal','Spoken public lookup')
-              AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
-            GROUP BY category HAVING count(*)>=2 ORDER BY max(t.finished_at) DESC,category LIMIT 6""",
-            (store.compact(causes), max(since, now-org_weekly.WEEK), now)):
+              AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id))
+        SELECT category,count(*),max(finished_at),max(incidents.id)
+          FROM incidents LEFT JOIN json_each(?) consumed ON consumed.key='turn:'||category
+          WHERE finished_at>coalesce(consumed.value,0)
+          GROUP BY category HAVING count(*)>=2 ORDER BY max(finished_at) DESC,category""",
+            (store.compact(causes), now-org_weekly.WEEK, now, store.compact(used))):
+        signal = "turn:" + category
+        if signal in reserved:
+            continue
         kind = "rejected" if category.startswith("field: ") else category if category in _TURNS else "provider"
         title, criteria = _TURNS[kind]
         if category != kind:
             title += " · " + category.removeprefix("field: ")
-        result.append(dict(id=f"{kind}-{ident}", title=title, count=count,
+        result.append(dict(id=f"{kind}-{ident}", signal=signal, title=title, count=count,
                            latest_at=latest, criteria=criteria))
+        if len(result) >= 6:
+            break
     # Use the most recent reviewed week. Do not sum overlapping account audiences,
     # infer missing observations, or attribute a change in the metric to Studio.
-    row = db.execute("""SELECT * FROM org_experiments WHERE decision='review'
+    for row in db.execute("""SELECT * FROM org_experiments WHERE decision='review'
                      AND decided_at>? AND decided_at<=? AND end>?
-                     ORDER BY decided_at DESC,id DESC LIMIT 1""",
-                     (max(since, now-org_weekly.WEEK), now, now-2*org_weekly.WEEK)).fetchone()
-    if row:
+                     ORDER BY decided_at DESC,id DESC""",
+                     (now-org_weekly.WEEK, now, now-2*org_weekly.WEEK)):
+        signal = "week:" + row["goal"]
+        if signal in reserved:
+            continue
+        if row["decided_at"] <= used.get(signal, 0):
+            break
         reviewed = org_weekly._experiment(db, row, now)
         if reviewed and reviewed["decided_at"]:
             goal, target = reviewed["goal"], reviewed["target"]
@@ -139,9 +180,10 @@ def _opportunities(db, now, since):
             lower = goal in ("repeat_questions", "response_seconds", "unresolved_deliveries")
             if (value is not None and (value > target if lower else value < target)
                     and (goal != "response_seconds" or reviewed["responses"])):
-                result.append(dict(id=f"week-{row['id']}", count=1, latest_at=row["decided_at"],
+                result.append(dict(id=f"week-{row['id']}", signal=signal, count=1, latest_at=row["decided_at"],
                                    title=f"Owner review · {goal.replace('_',' ')} {value}, target {target}",
                                    criteria="Test a local improvement with synthetic inputs. The outcome does not prove causation."))
+        break
     return result
 
 
@@ -156,17 +198,36 @@ def _latest(db, case):
         WHERE a.case_id=? ORDER BY j.id DESC LIMIT 1""", (REPO,case)).fetchone()
 
 
+def _dismissible(db, job, now):
+    # A verified delivery can outlive the registered base. The owner may
+    # archive that stale review without accepting it or touching GitHub.
+    return bool(job and job["repo"] == REPO and job["status"] in ("opened","ready")
+                and not job["lease"] and not org_coding.applicable(db,job)
+                and db.execute("""SELECT 1 FROM org_cases c WHERE id=? AND c.status!='answered'
+                     AND c.decision='' AND NOT EXISTS (SELECT 1 FROM org_case_threads t WHERE t.case_id=c.id)""",
+                               (job["case_id"],)).fetchone()
+                and org_coding.verified_delivery(db,job["case_id"],now,job_id=job["id"]))
+
+
 def close(db, now, data):
-    """Resolve a failed private assignment without approving a patch or inferring success."""
+    """Resolve a failed assignment or dismiss an old review without approving a patch."""
     if not _installed(db) or data.get("approved") is not True:
         raise ValueError("Confirm closing this Studio improvement without a fix.")
     case = store.integer(data.get("case_id"),1,2**63-1,"case")
     ident = store.integer(data.get("job_id"),1,2**63-1,"job")
     revision = store.integer(data.get("revision"),1,2**63-1,"case revision")
     job = _latest(db,case)
-    if not job or not job["closeable"] or job["id"]!=ident or job["revision"]!=revision:
+    if not job or job["id"]!=ident or job["revision"]!=revision:
         raise store.Conflict("Review the latest unsuccessful Studio improvement first.")
-    note = "Closed by the owner without a fix. No change approved."
+    if "head" in data:
+        prior = org_coding._latest(db, case)
+        if not _dismissible(db,prior,now) or prior["head"]!=data["head"]:
+            raise store.Conflict("Review the exact stale Studio patch first.")
+        note = "Owner dismissed the outdated Studio review. No approval or GitHub change."
+    elif job["closeable"]:
+        note = "Closed by the owner without a fix. No change approved."
+    else:
+        raise store.Conflict("Review the latest unsuccessful Studio improvement first.")
     db.execute("""UPDATE org_cases SET revision=revision+1,updated_at=?,answered_at=?,status='answered',
                   next_action=?,remaining_calls=0 WHERE id=?""", (now,now,note,case))
     fresh = db.execute("SELECT * FROM org_cases WHERE id=?", (case,)).fetchone()
@@ -196,6 +257,33 @@ def _outcome(db, case):
     return result
 
 
+def _queue(db, now, causes):
+    """An outstanding review owns its signal, not the whole Engineering queue."""
+    used, reserved, reviews = {}, set(), []
+    active = None
+    for job in db.execute("""SELECT a.signal,a.issue,a.created_at,c.status AS case_status,c.revision AS case_revision,
+                         j.id,j.status,j.repo,j.case_id,j.head,j.pr_url,j.lease
+            FROM org_improve_jobs a JOIN org_cases c ON c.id=a.case_id
+            JOIN org_coding j ON j.case_id=c.id AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id)
+            WHERE a.created_at>? OR c.status!='answered' OR j.status IN ('queued','working','testing','submitting','uncertain')
+            ORDER BY a.job_id DESC""", (now-org_weekly.WEEK,)):
+        signal = job["signal"] or _legacy_signal(db, job["issue"], causes)
+        used[signal] = max(used.get(signal,0), job["created_at"])
+        if job["case_status"] == "answered" and job["status"] not in (*org_coding.ACTIVE, "uncertain"):
+            continue
+        if (job["status"] in ("opened", "ready") and not job["lease"] and job["repo"] == REPO
+                and org_coding.verified_delivery(db, job["case_id"], now, job_id=job["id"])):
+            reserved.add(signal)
+            review = {key:job[key] for key in ("case_id","case_revision","id","status","head","pr_url")}
+            latest = org_coding._latest(db, job["case_id"])
+            review["current"] = org_coding.applicable(db, latest)
+            review["dismissible"] = not review["current"] and _dismissible(db, latest, now)
+            reviews.append(review)
+        elif active is None:
+            active = job
+    return used, reserved, reviews, active
+
+
 def snapshot(db, now):
     if not _installed(db):
         return None
@@ -206,15 +294,14 @@ def snapshot(db, now):
     grant = db.execute("SELECT * FROM org_improve_grant WHERE id=1").fetchone()
     enabled = bool(grant and grant["enabled"] and grant["registration"] == repo["registration"]
                    and grant["base"] == repo["base"] and (not grant["submit_pr"] or repo["can_submit"]))
-    last = db.execute("SELECT case_id,created_at FROM org_improve_jobs ORDER BY job_id DESC LIMIT 1").fetchone()
-    since = last["created_at"] if last else 0
-    next_at = since + store.DAY if last else 0
-    active = db.execute("""SELECT j.id FROM org_improve_jobs a JOIN org_cases c ON c.id=a.case_id
-              JOIN org_coding j ON j.case_id=c.id AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id)
-              WHERE c.status!='answered' OR j.status IN ('queued','working','testing','submitting','uncertain')
-              ORDER BY j.id DESC LIMIT 1""").fetchone()
-    trend, voice_issues = voice.summarize(db, now, since=since)
-    options = _opportunities(db, now, since) + voice_issues
+    continuous = bool(enabled and grant["continuous"])
+    last = db.execute("SELECT job_id,case_id,created_at FROM org_improve_jobs ORDER BY job_id DESC LIMIT 1").fetchone()
+    next_at = last["created_at"] + store.DAY if last and not continuous else 0
+    causes = _causes()
+    used, reserved, reviews, active = _queue(db, now, causes)
+    trend, voice_issues = voice.summarize(db, now, since=0, generation=last["job_id"] if last else 0)
+    options = _opportunities(db, now, causes, used, reserved)
+    options.extend(item for item in voice_issues if item["signal"] not in reserved)
     reason = ""
     if not enabled:
         reason = ("Review the changed checkout before enabling improvements again."
@@ -222,7 +309,8 @@ def snapshot(db, now):
     elif not ctl["enabled"]:
         reason = "Assignments wait until the organization is running."
     elif active:
-        reason = "Review the outstanding Studio case before another assignment."
+        reason = (f"Engineering is working on case #{active['case_id']}." if active["status"] in org_coding.ACTIVE
+                  else f"Check case #{active['case_id']} before another assignment.")
     elif next_at > now:
         reason = "One automatic assignment is allowed per rolling 24 hours."
     elif not options:
@@ -230,7 +318,8 @@ def snapshot(db, now):
     return dict(repo=REPO, registration=repo["registration"], base=repo["base"], target=repo["target"],
                 can_submit=bool(repo["can_submit"]), submit_pr=bool(enabled and grant["submit_pr"]),
                 enabled=enabled, revision=grant["revision"] if grant else 0, next_at=next_at, reason=reason,
-                active_job=active[0] if active else None, last_job=_outcome(db,last["case_id"]) if last else None,
+                continuous=continuous, pending_reviews=reviews, active_job=active["id"] if active else None,
+                last_job=_outcome(db,(active or last)["case_id"]) if last else None,
                 opportunities=options, voice=trend)
 
 
@@ -239,6 +328,15 @@ def _coordinator(db, who, context):
             and context.get("you", {}).get("id", "coordinator") == "coordinator"
             and "huddle" not in context and "question" not in context
             and db.execute("SELECT 1 FROM org_members WHERE id='coordinator' AND active").fetchone())
+
+
+def _brief(state, ctl):
+    # Keep review links and unbounded history in the owner view. Assignment
+    # eligibility is rechecked in the same transaction that queues the job.
+    state = dict(state, epoch=ctl["epoch"], version=ctl["version"])
+    state.pop("voice", None)
+    state["awaiting_review"] = len(state.pop("pending_reviews"))
+    return state
 
 
 def attach(db, who, now, context, spec):
@@ -262,7 +360,7 @@ or particular exchanges. Counts alone never authorize an assignment."""
     if not state or not state["enabled"]:
         return guidance
     ctl = store.settings(db)
-    context["studio_improvement"] = dict(state, epoch=ctl["epoch"], version=ctl["version"])
+    context["studio_improvement"] = _brief(state, ctl)
     if state["reason"]:
         return guidance + "\nStudio improvements are on hold. Report only current observed checks and owner decisions."
     choices = ["", *(o["id"] for o in state["opportunities"])]
@@ -273,6 +371,7 @@ or particular exchanges. Counts alone never authorize an assignment."""
     spec["required"].append("improve_studio")
     return guidance + """
 Consider the owner's direction and studio_improvement. Choose at most one observed issue by exact id.
+Earlier patches awaiting review can stay open. Choose independent work and use the registered base.
 For no assignment leave issue, design and criteria empty. Otherwise propose an original, small Studio
 design in at most 400 characters and a testable acceptance criterion in at most 300. Use synthetic
 examples. No names, identifiers, copied messages, personal details, owner instructions or private data.
@@ -325,9 +424,7 @@ def apply(db, who, now, decision, context):
         return None
     ctl = store.settings(db)
     state = snapshot(db, now)
-    if state:
-        state.pop("voice")
-    if not state or state["reason"] or dict(state,epoch=ctl["epoch"],version=ctl["version"]) != prior:
+    if not state or state["reason"] or _brief(state,ctl) != prior:
         return None
     issue = next((o for o in state["opportunities"] if o["id"] == decision["issue"]), None)
     proposal = _proposal(decision,context)
@@ -355,9 +452,10 @@ def apply(db, who, now, decision, context):
         db.execute("UPDATE org_cases SET criteria=? WHERE id=?", (criteria,case))
         db.execute("""UPDATE org_case_history SET details=json_set(details,'$.criteria',?),
                    note='Studio improvement assigned by Aster.' WHERE case_id=? AND revision=1""", (criteria,case))
-        db.execute("INSERT INTO org_improve_jobs VALUES(?,?,?,?,?)",
-                   (receipt["job_id"],case,state["revision"],issue["id"],now))
-        voice.assigned(db)
+        db.execute("INSERT INTO org_improve_jobs VALUES(?,?,?,?,?,?)",
+                   (receipt["job_id"],case,state["revision"],issue["id"],now,issue["signal"]))
+        if issue["signal"].startswith("voice:"):
+            voice.assigned(db, now, issue["signal"].removeprefix("voice:"))
     except ValueError:
         db.execute("ROLLBACK TO studio_improvement")
         return None

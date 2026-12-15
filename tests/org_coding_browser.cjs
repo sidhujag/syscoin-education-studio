@@ -788,7 +788,7 @@ test("Local-only registrations cannot opt into GitHub and disabling remains avai
 test("Studio fixes reject stale permission after a revision, repository or capability change",async t=>{
   const p=await app(t,{improvement});
   for (const settings of [{base:repo.base},{registration:"other"},{can_submit:false},{enabled:true},
-    {submit_pr:true},{target:"different"},{repo:"owner/other"},null,{revision:1}]) {
+    {submit_pr:true},{continuous:true},{target:"different"},{repo:"owner/other"},null,{revision:1}]) {
     await fixes(p).click();
     await field(p,"submit_pr").check();
     await permit(p);
@@ -798,6 +798,123 @@ test("Studio fixes reject stale permission after a revision, repository or capab
     await btn(p,"Cancel").click();
     if (!settings?.revision) await change(p,{improvement});
   }
+  assert.deepEqual(await values(p),[]);
+});
+
+test("Continuous local fixes require separate approval and an exact cadence receipt",async t=>{
+  const p=await app(t,{improvement:{...improvement,continuous:false,can_submit:false}},320);
+  await fixes(p).click();
+  const continuous=field(p,"continuous");
+  assert.equal(await continuous.isChecked(),false);
+  assert.equal(await field(p,"submit_pr").count(),0);
+  for (const state of [true,false,true]) {
+    await permit(p);
+    await continuous.setChecked(state);
+    assert.equal(await field(p,"approved").isChecked(),false);
+    await enable(p).click();
+  }
+  assert.deepEqual(await values(p),[]);
+  const text=await p.locator("dialog").innerText();
+  assert.match(text,/independent fix.*awaits review.*5 Codex calls.*shared allowance/);
+  assert.match(text,/recurring local fixes without the 24-hour limit/);
+  assert.doesNotMatch(text,/one issue per 24 hours/);
+  await fits(p);
+  await p.evaluate(()=>window.drop=true);
+  await permit(p);
+  await enable(p).click();
+  assert.ok(await continuous.isDisabled());
+  await btn(p,"Retry same request").click();
+  const request={...command,continuous:true};
+  assert.deepEqual(await values(p),[request,request]);
+  await change(p,{improvement:{...enabled,can_submit:false,continuous:false}});
+  assert.equal(await p.evaluate(()=>window.cleared),undefined);
+  assert.match(await p.locator("dialog .oc-alert").innerText(),/settings changed/);
+  assert.ok(await btn(p,"Retry same request").isDisabled());
+});
+
+test("Changing an active cadence preserves the GitHub choice and never needs a disable cycle",async t=>{
+  const current={...enabled,continuous:false,submit_pr:true,next_at:Math.floor(Date.now()/1000)+600};
+  const p=await app(t,{improvement:current});
+  await fixes(p).click();
+  assert.match(await p.locator("dialog").innerText(),/24-hour limit ends/);
+  const changeSettings=btn(p,"Change settings"), save=btn(p,"Save Studio settings");
+  await changeSettings.click();
+  assert.ok(await field(p,"submit_pr").isChecked());
+  await permit(p);
+  await save.click();
+  assert.deepEqual(await values(p),[]);
+  await field(p,"continuous").check();
+  assert.equal(await field(p,"approved").isChecked(),false);
+  await permit(p);
+  await save.click();
+  const next={...current,revision:2,continuous:true,next_at:0};
+  await change(p,{improvement:next});
+  assert.match(await fixes(p).innerText(),/GitHub review.*Continuous/);
+  await fixes(p).click();
+  assert.doesNotMatch(await p.locator("dialog").innerText(),/24-hour limit ends/);
+  await changeSettings.click();
+  assert.ok(await field(p,"continuous").isChecked());
+  await field(p,"continuous").uncheck();
+  await permit(p);
+  await save.click();
+  await change(p,{improvement:{...current,revision:3}});
+  assert.equal(await fixes(p).innerText(),"Studio fixes · GitHub review");
+  assert.deepEqual(await values(p),[{...command,revision:1,submit_pr:true,continuous:true},
+    {...command,revision:2,submit_pr:true}]);
+});
+
+const localFix={case_id:7,id:12,status:"ready",head:patch.head,pr_url:"",current:true};
+const openedFix={case_id:17,id:20,status:"opened",head:repo.base,
+  pr_url:"https://github.com/"+improvement.repo+"/pull/62",current:true};
+const fixRow=job=>({...row,id:job.case_id,title:"Fix "+job.id,coding:{...patch,...job,repo:improvement.repo}});
+const reviews=p=>p.locator("dialog details").filter({hasText:"Awaiting review"});
+test("Waiting reviews stay distinct from active work and link to the exact case on mobile",async t=>{
+  const jobs=[localFix,openedFix];
+  const state={...enabled,continuous:true,active_job:21,submit_pr:true,pending_reviews:jobs};
+  const p=await app(t,{improvement:state,cases:jobs.map(fixRow)},320);
+  await p.getByRole("searchbox").fill("Something else");
+  assert.match(await fixes(p).innerText(),/2 to review/);
+  await fixes(p).click();
+  const list=reviews(p);
+  await list.locator("summary").click();
+  assert.match(await p.locator("dialog").innerText(),/Active job #21/);
+  assert.match(await list.innerText(),/Job #12 · Local patch ready · dddddddddd/);
+  assert.match(await list.innerText(),/Job #20 · Pull request open · aaaaaaaaaa/);
+  const link=list.getByRole("link",{name:/GitHub PR #62/});
+  assert.equal(await link.getAttribute("href"),openedFix.pr_url);
+  assert.equal(await link.getAttribute("rel"),"noopener noreferrer");
+  await fits(p);
+  await change(p,{improvement:{...state,active_job:null,last_job:openedFix,pending_reviews:[openedFix]}});
+  assert.equal(await list.evaluate(node=>node.open),true);
+  assert.equal(await btn(p,"Case #7").count(),0);
+  assert.doesNotMatch(await p.locator("dialog").innerText(),/Active job|Job #12/);
+  await btn(p,"Case #17").click();
+  assert.equal(await p.locator("dialog").isVisible(),false);
+  assert.equal(await p.locator(".oc-card[open] .oc-coding").getAttribute("data-job-id"),"20");
+  assert.ok(await p.locator(".oc-card[open]>summary").evaluate(n=>n===document.activeElement));
+  assert.deepEqual(await values(p),[]);
+});
+
+test("Review links refresh even when fixes are off, without approving or switching a job",async t=>{
+  const incoming={...openedFix,current:false,pr_url:"https://github.com/owner/other/pull/62"};
+  const state={...improvement,pending_reviews:[incoming],continuous:false};
+  const p=await app(t,{improvement:state,cases:[fixRow({...openedFix,id:23})]});
+  await fixes(p).click();
+  await reviews(p).locator("summary").click();
+  assert.equal(await reviews(p).getByRole("link").count(),0);
+  assert.ok(await btn(p,"Case #17").isDisabled());
+  assert.match(await reviews(p).innerText(),/Out of date/);
+  await permit(p);
+  await change(p,{improvement:{...state,pending_reviews:[openedFix]},cases:[fixRow(openedFix)]});
+  assert.ok(await btn(p,"Case #17").isEnabled());
+  assert.equal(await reviews(p).getByRole("link").count(),1);
+  await change(p,{improvement:{...state,pending_reviews:[]}});
+  assert.equal(await reviews(p).count(),0);
+  assert.ok(await field(p,"approved").isChecked());
+  await change(p,{improvement:state});
+  await change(p,{improvement:{...state,registration:"other"}});
+  assert.equal(await reviews(p).count(),0);
+  assert.equal(await field(p,"approved").isChecked(),false);
   assert.deepEqual(await values(p),[]);
 });
 
@@ -876,6 +993,120 @@ const failedFix={id:12,case_id:7,case_revision:3,status:"failed",head:"",current
 const closable={...enabled,active_job:12,last_job:failedFix};
 const closeCommand={action:"close_improvement",case_id:7,job_id:12,revision:3,approved:true};
 const closeOption=p=>btn(p,"Close without a fix");
+const outdated={...openedFix,dismissible:true,current:false,case_revision:3};
+const retirement={action:"close_improvement",approved:true,case_id:17,job_id:20,revision:3,head:outdated.head};
+const queue={...enabled,active_job:21,last_job:{id:21,case_id:18,status:"working",current:true},
+  pending_reviews:[localFix,outdated]};
+const retireOption=p=>btn(p,"Retire review for case #17");
+const retire=p=>btn(p,"Retire review");
+async function openReviews(p) {
+  await fixes(p).click();
+  await reviews(p).locator("summary").click();
+}
+test("Retiring a stale PR is a separate explicit local decision for the exact reviewed head",async t=>{
+  const p=await app(t,{improvement:queue,cases:queue.pending_reviews.map(fixRow)},320);
+  await openReviews(p);
+  assert.equal(await btn(p,"Retire review for case #7").count(),0);
+  await retireOption(p).click();
+  const modal=p.locator("dialog");
+  assert.match(await modal.innerText(),/only retires.*Studio.*no approval.*no changes on GitHub/);
+  assert.match(await modal.innerText(),/Case #17 · Job #20/);
+  assert.ok((await modal.innerText()).includes(outdated.head));
+  await fits(p);
+  await retire(p).click();
+  await permit(p);
+  await field(p,"approved").press("Enter");
+  await retire(p).evaluate(n=>n.click());
+  await btn(p,"Cancel").click();
+  assert.deepEqual(await values(p),[]);
+  await openReviews(p);
+  await retireOption(p).click();
+  assert.equal(await field(p,"approved").isChecked(),false);
+  await permit(p);
+  await change(p,{improvement:{...queue,active_job:null,last_job:localFix}});
+  assert.ok(await field(p,"approved").isChecked());
+  await p.evaluate(()=>window.result={case_id:17,job_id:20,revision:4});
+  await retire(p).click();
+  assert.deepEqual(await values(p),[retirement]);
+  assert.match(await p.locator(".oc-notice").innerText(),/Studio review retired.*No approval.*GitHub is unchanged/);
+  assert.match(await fixes(p).innerText(),/1 to review/);
+  await openReviews(p);
+  assert.equal(await retireOption(p).count(),0);
+  assert.ok(await btn(p,"Case #7").isEnabled());
+});
+
+test("Current, unauthorized, malformed and mismatched reviews cannot be retired",async t=>{
+  const p=await app(t,{improvement:queue,cases:[fixRow(outdated)]});
+  await openReviews(p);
+  const refresh=job=>change(p,{improvement:{...queue,pending_reviews:[job]},cases:[fixRow(job)]});
+  for (const variant of [{current:true},{current:undefined},{dismissible:false},{dismissible:1},
+    {case_revision:0},{case_revision:"3"},{status:"working"},{head:""},{head:42},{head:"a".repeat(39)},
+    {head:"a".repeat(41)},{head:"x".repeat(40)},{head:"a".repeat(40)+"\n"}]) {
+    await refresh({...outdated,...variant});
+    assert.equal(await retireOption(p).count(),0,JSON.stringify(variant));
+  }
+  await refresh(outdated);
+  await change(p,{cases:[fixRow({...outdated,head:"e".repeat(40)})]});
+  assert.equal(await retireOption(p).count(),0);
+  assert.deepEqual(await values(p),[]);
+});
+
+test("Changing a stale review invalidates the owner confirmation even at the same grant revision",async t=>{
+  const p=await app(t,{improvement:queue,cases:[fixRow(outdated)]});
+  for (const variant of [{head:repo.base.slice(0,39)+"b"},{current:true},{dismissible:false},
+      {id:23},{case_revision:4},{status:"ready"},{pr_url:outdated.pr_url+"1"},null]) {
+    await openReviews(p);
+    await retireOption(p).click();
+    await permit(p);
+    const next={...outdated,...variant};
+    await change(p,{improvement:{...queue,pending_reviews:variant?[next]:[]},
+      cases:[{...fixRow(next),revision:next.case_revision}]});
+    assert.ok(await retire(p).isDisabled());
+    assert.equal(await field(p,"approved").isChecked(),false);
+    await btn(p,"Cancel").click();
+    await change(p,{improvement:queue,cases:[fixRow(outdated)]});
+  }
+  assert.deepEqual(await values(p),[]);
+});
+
+test("Retiring a local SHA-256 review recovers only the matching closure and request after a lost response",async t=>{
+  const job={...localFix,dismissible:true,current:false,case_revision:3,head:"f".repeat(64)};
+  const state={...improvement,pending_reviews:[job]};
+  const p=await app(t,{improvement:state,cases:[fixRow(job)]});
+  await openReviews(p);
+  await btn(p,"Retire review for case #7").click();
+  await p.evaluate(()=>window.drop=true);
+  await permit(p);
+  await retire(p).click();
+  await btn(p,"Retry same request").click();
+  const action={...closeCommand,head:job.head};
+  assert.deepEqual(await values(p),[action,action]);
+  const closed=(request_id,head)=>change(p,{improvement:{...state,pending_reviews:[]},
+    cases:[{...fixRow({...job,head}),revision:4,status:"answered",
+      history:[{operation:"close_improvement",request_id,revision:4,at:1800000000}]}]});
+  await closed("other",job.head);
+  await closed("exact-receipt","c".repeat(64));
+  assert.equal(await p.evaluate(()=>window.cleared),undefined);
+  await closed("exact-receipt",job.head);
+  assert.equal(await p.evaluate(()=>window.cleared),true);
+  assert.match(await p.locator(".oc-notice").innerText(),/Studio review retired/);
+});
+
+test("Disabling and changing settings with the stale review expanded never request retirement",async t=>{
+  const p=await app(t,{improvement:queue,cases:[fixRow(outdated)]});
+  await openReviews(p);
+  assert.ok(await retireOption(p).isVisible());
+  await btn(p,"Change settings").click();
+  await field(p,"continuous").check();
+  await permit(p);
+  await btn(p,"Save Studio settings").click();
+  await change(p,{improvement:{...queue,continuous:true,revision:2}});
+  await openReviews(p);
+  assert.ok(await retireOption(p).isVisible());
+  await btn(p,"Disable Studio fixes").click();
+  assert.deepEqual(await values(p),[{...command,revision:1,continuous:true},{...command,enabled:false,revision:2}]);
+});
+
 test("Closing a failed Studio case is a separate explicit owner decision with no job or PR",async t=>{
   const p=await app(t,{improvement:closable,coding_enabled:false},320);
   await fixes(p).click();

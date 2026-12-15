@@ -38,7 +38,11 @@ Marketing chooses the angle and channels and can recommend skipping an announcem
 
 Register the Studio checkout on `main` with `--target main`. In **Daily work → Studio fixes**, check the registered Studio commit and choose local testing or PR submission. The permission applies to this checkout and commit only. Switching it off prevents future assignments. Cancel an existing job separately on its case.
 
-Aster can propose a small change when the same kind of failure recurs or a reviewed weekly result misses its target. She writes a design and a testable criterion. Engineering receives the aggregate evidence and a request to reproduce the problem with synthetic data. Each assignment uses the regular organization allowance, up to five calls. The limit is one new automatic case per rolling day and one unresolved case at a time. A failed or cancelled job can be closed without a fix or clarified and retried.
+Aster can propose a small change when the same kind of failure recurs or a reviewed weekly result misses its target. She writes a design and a testable criterion. Engineering receives the aggregate evidence and a request to reproduce the problem with synthetic data. Each assignment uses the regular organization allowance, up to five calls.
+
+**Studio fixes** defaults to one new assignment per rolling 24 hours. To let Aster keep going, choose **Change settings**, allow continuous assignments and confirm the checkout and destination. Once Engineering has a tested patch or a confirmed PR, Aster can assign an independent issue on the registered base. Each open review keeps its original branch, tests and issue. More reports of that same problem stay grouped while its review is pending. You can review the patches in any order.
+
+An active build or uncertain submission still holds the queue. Clarify and retry a failed or cancelled job, or close it without a fix. After a checkout change, you can dismiss an outdated Studio review by its exact head. Dismissing leaves the PR on GitHub untouched and records no approval.
 
 Review the tests, diff and PR before accepting the tested head in Studio. Merging is a separate decision in GitHub. After merging, stop the organization and finish calls and queued work. From the clean registered checkout, verify the proposed reload with the real case number and full tested commit.
 

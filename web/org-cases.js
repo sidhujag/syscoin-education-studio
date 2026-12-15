@@ -19,7 +19,10 @@
     (job.current===false && !job.pr_url && ["ready","opened","accepted"].includes(job.status));
   const allowsPR=repo=>repo?.can_submit===true && !!repo.registration;
   const studioRepo="sidhujag/syscoin-education-studio";
+  const studioPR=new RegExp("^https://github[.]com/"+studioRepo+"/pull/([1-9][0-9]*)$","i");
   const fixMode=s=>!s.enabled?"Off":s.submit_pr?"GitHub review":"Local only";
+  const samePermission=(a,b)=>a.enabled===b.enabled && a.submit_pr===b.submit_pr &&
+    (a.continuous ?? false)===(b.continuous ?? false);
   const canPublish=(job,repo)=>job?.current===true && ["ready","uncertain"].includes(job.status) &&
     job.head && repo?.can_submit===true && repo.base===job.base && (!job.target || repo.target===job.target);
   const openForCode=c=>c.status!=="answered" && !c.decision && !c.needs_assignment;
@@ -28,7 +31,11 @@
   const canBrief=job=>job?.current===true && job.head && job.pr_url &&
     ["opened","accepted"].includes(job.status) && !job.marketing_project;
   const projectId=id=>Number.isSafeInteger(id) && id>0;
-  const canCloseFix=j=>j?.closeable===true && projectId(j.id) && projectId(j.case_id) && projectId(j.case_revision);
+  const fixIds=j=>projectId(j.id) && projectId(j.case_id) && projectId(j.case_revision);
+  const canCloseFix=j=>j?.closeable===true && !j.head && !j.pr_url && fixIds(j);
+  const canRetire=j=>j?.current===false && j.dismissible===true && fixIds(j) &&
+    ["ready","opened"].includes(j.status) && typeof j.head==="string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(j.head);
+  const reviewKey=j=>[j.case_id,j.id,j.case_revision,j.head].join(":");
   const marketingScope="Use this for release, adoption or design work. Skip routine fixes. "+
     "Marketing chooses the angle and channels. Aster reviews drafts and can accept them for private use if you delegate review. "+
     "Only you can approve publication. Drafting uses separate organization turns. No posts are published.";
@@ -75,6 +82,26 @@
   function localInput(seconds) {
     const d=new Date(seconds*1000);
     return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  }
+  function fixList(fields,label,render) {
+    const panel=el("details","oc-history"), summary=el("summary");
+    fields.append(panel);
+    let current;
+    return (items=[])=>{
+      const key=JSON.stringify(items);
+      if (current===key) return;
+      current=key;
+      panel.hidden=!items.length;
+      if (panel.hidden) { panel.open=false; panel.replaceChildren(); return; }
+      summary.textContent=label+" · "+items.length;
+      if (!panel.children.length) panel.append(summary);
+      while (panel.lastChild!==summary) panel.lastChild.remove();
+      for (const item of items) {
+        const row=el("div");
+        render(row,item);
+        panel.append(row);
+      }
+    };
   }
   function voiceSignals(fields) {
     const panel=el("details","oc-history oc-voice");
@@ -277,6 +304,15 @@
     let filter="open", limit=5, data, signature, editor, disposed=false;
     const filters=new Map(), versions=new WeakMap(), briefReceipts=new Map();
     const fixRevisions=new Map();
+    // A receipt can arrive before the next refresh of the review queue.
+    const retiredReviews=new Set();
+    const pendingReviews=s=>(s?.pending_reviews || []).filter(j=>!retiredReviews.has(reviewKey(j)));
+    const retireAllowed=j=>{
+      if (!canRetire(j)) return false;
+      const item=data.cases.find(row=>row.id===j.case_id);
+      return !item || (item.status!=="answered" && item.revision===j.case_revision &&
+        item.coding?.id===j.id && item.coding.head===j.head);
+    };
     let receipt, waitingSettings, closedFix;
     function matchesReceipt(c) {
       return c.id===receipt?.case_id && c.revision>=receipt.revision &&
@@ -284,15 +320,15 @@
           (!receipt.request_id || c.coding.request_id===receipt.request_id) &&
           (!receipt.project_id || c.coding.marketing_project===receipt.project_id)));
     }
-    const reveal=button("View case",()=>{
-      const item=data.cases.find(matchesReceipt);
+    function showCase(item) {
       if (!item) return;
       filter=groups.open(item)?"open":"answered";
       search.value="#"+item.id;
       draw();
       const panel=list.querySelector(".oc-card");
       if (panel) { panel.open=true; panel.querySelector("summary").focus(); }
-    },"jump");
+    }
+    const reveal=button("View case",()=>showCase(data.cases.find(matchesReceipt)),"jump");
     reveal.hidden=true;
     const list=el("div","oc-list"), notice=el("p","oc-notice");
     notice.role="status";
@@ -416,7 +452,9 @@
         const waiting=!!waitingSettings;
         fixes.disabled=waiting || !Number.isSafeInteger(settings.revision) || settings.revision<0 ||
           typeof settings.enabled!=="boolean" || (!settings.enabled && (!settings.registration || !settings.base));
-        fixes.textContent="Studio fixes · "+(waiting?"Checking…":fixMode(settings));
+        const pending=pendingReviews(settings).length;
+        fixes.textContent="Studio fixes · "+(waiting?"Checking…":fixMode(settings)+
+          (settings.enabled && settings.continuous?" · Continuous":"")+(pending?" · "+pending+" to review":""));
       }
       assign.hidden=!data.repositories?.length;
       assign.disabled=data.coding_enabled!==true;
@@ -478,14 +516,19 @@
       if (dialog.open) dialog.close();
       dialog.replaceChildren();
     }
-    function edit(op,c) {
+    function edit(op,c,{changeSettings=false,retire=null}={}) {
       if (disposed || editor) return;
       const improve=op==="improve_studio", closing=op==="close_improvement";
       const settings=(improve || closing) && {...data.improvement};
-      const last=settings.last_job;
-      const sameFix=next=>canCloseFix(next) && next.id===last.id && next.case_id===last.case_id &&
-        next.case_revision===last.case_revision && next.status===last.status && next.head===last.head;
-      const enabling=improve && !settings.enabled;
+      const last=retire || settings.last_job;
+      function sameFix(state) {
+        if (retire) return pendingReviews(state).some(j=>retireAllowed(j) && reviewKey(j)===reviewKey(retire) &&
+          j.status===retire.status && j.pr_url===retire.pr_url);
+        const next=state.last_job;
+        return canCloseFix(next) && next.id===last.id && next.case_id===last.case_id &&
+          next.case_revision===last.case_revision && next.status===last.status && next.head===last.head;
+      }
+      const enabling=improve && (!settings.enabled || changeSettings);
       const start=op==="code_issue", publish=op==="retry_pr", stop=op==="cancel_coding";
       const revise=op==="revise_code", reviewing=revise || op==="accept_code";
       const brief=op==="brief_code";
@@ -497,7 +540,7 @@
       reveal.hidden=true;
       receipt=null;
       const priorIds=op==="create"?new Set(data.cases.map(row=>row.id)):null;
-      const title=el("h2","",start && !c?"Assign issue":labels[op]);
+      const title=el("h2","",retire?"Retire Studio review":start && !c?"Assign issue":labels[op]);
       title.id="oc-title";
       const form=el("form","oc-form");
       form.onsubmit=e=>e.preventDefault();
@@ -508,7 +551,8 @@
       const controls=el("div","oc-actions");
       const cancel=button(stop?"Keep working":"Cancel",close);
       const save=button(({create:"Add case",link:"Link thread",draft:"Save draft",
-        improve_studio:enabling?"Enable Studio fixes":"Disable Studio fixes",close_improvement:"Close case",
+        improve_studio:changeSettings?"Save Studio settings":enabling?"Enable Studio fixes":"Disable Studio fixes",
+        close_improvement:retire?"Retire review":"Close case",
         code_issue:"Start coding",cancel_coding:"Cancel job",retry_pr:job?.status==="uncertain"?"Check and retry PR":"Open pull request",
         accept_code:"Mark complete",revise_code:"Save request",brief_code:"Create brief",
         verify:"Record verified reply",reopen:"Reopen case",resolve:"Record decision"})[op] || "Save",submit,"primary");
@@ -521,6 +565,12 @@
       function confirmed(result) {
         close();
         if (closing) {
+          if (retire) {
+            retiredReviews.add(reviewKey(retire));
+            draw();
+            notice.textContent="Case #"+last.case_id+" · Job #"+last.id+" · Studio review retired. No approval recorded. GitHub is unchanged.";
+            return;
+          }
           closedFix={id:last.id,case_id:last.case_id,case_revision:last.case_revision};
           notice.textContent="Case #"+last.case_id+" · Job #"+last.id+" closed without a fix.";
           return;
@@ -572,13 +622,15 @@
           const same=next && next.base===settings.base && next.registration===settings.registration &&
             next.repo===settings.repo && next.target===settings.target &&
             next.can_submit===settings.can_submit;
-          if (improve) updateOutcome(same?next:null);
+          const unchanged=same && next.revision===settings.revision && samePermission(next,settings);
+          if (improve) updateOutcome(!stale && unchanged?next:null);
           if (closing && requestId) {
             const row=data.cases.find(r=>r.id===last.case_id);
             const outcome=next?.last_job;
-            if ((outcome?.id===last.id && outcome.case_id===last.case_id &&
+            if ((!retire && outcome?.id===last.id && outcome.case_id===last.case_id &&
                  outcome.case_revision===last.case_revision+1 && outcome.owner_review==="closed") ||
-                (row?.coding?.id===last.id && row.history?.some(e=>e.request_id===requestId &&
+                (row?.coding?.id===last.id && (!retire || row.coding.head===last.head) &&
+                 row.history?.some(e=>e.request_id===requestId &&
                  e.operation==="close_improvement" && e.revision===last.case_revision+1))) {
               forget?.();
               confirmed();
@@ -586,13 +638,11 @@
             }
           }
           if (improve && !stale && submitted && same && next.revision===settings.revision+1 &&
-              next.enabled===submitted.enabled && next.submit_pr===submitted.submit_pr) {
+              samePermission(next,submitted)) {
             forget?.();
             close();
             notice.textContent="Studio fix settings updated.";
-          } else if (stale || !same || (closing && !sameFix(next.last_job)) ||
-                     next.revision!==settings.revision || next.enabled!==settings.enabled ||
-                     next.submit_pr!==settings.submit_pr) {
+          } else if (stale || !unchanged || (closing && !sameFix(next))) {
             stale ||= closing?"The Studio case or its settings changed.":"Studio settings changed.";
             save.disabled=fields.disabled=true;
             if (inputs.approved) inputs.approved.checked=false;
@@ -695,13 +745,24 @@
         node.checked=node.disabled=pending;
         return node;
       }
-      if (closing) {
+      if (retire) {
+        hint.textContent="This only retires the out-of-date review in Studio. It records no approval and makes no changes on GitHub.";
+        fields.append(el("strong","","Case #"+last.case_id+" · Job #"+last.id+" · "+jobStates[last.status]),
+          el("code","oc-base","Head "+last.head));
+        field("approved","I want to retire this Studio review.","checkbox");
+      } else if (closing) {
         hint.textContent="Close this Studio case locally without accepting a patch. This won’t rerun tests, open a pull request or change future assignments.";
         fields.append(el("strong","","Case #"+last.case_id+" · Job #"+last.id+" · "+(jobStates[last.status] || last.status)));
         field("approved","I reviewed this job and want to close the case without a fix.","checkbox");
       }
       if (improve) {
-        hint.textContent="Aster can assign Studio fixes while the organization is running. At most one issue per 24 hours and up to 5 Codex calls per issue. Engineering works in an isolated checkout. No merge or deployment.";
+        function cadence(continuous) {
+          hint.textContent="While the organization runs, Aster can assign "+(continuous?
+            "another independent fix as soon as a tested patch or pull request awaits review.":
+            "at most one issue per 24 hours.")+
+            " Each fix uses up to 5 Codex calls from the shared allowance in an isolated checkout. No merge or deployment.";
+        }
+        cadence(settings.enabled && settings.continuous);
         fields.append(el("strong","","Private · "+studioRepo),
           el("code","oc-base",(settings.target?settings.target+" · ":"")+"Base "+settings.base));
         const reason=el("p","oc-sub"), outcome=el("p");
@@ -711,17 +772,49 @@
           edit("close_improvement");
         });
         fields.append(reason,outcome,closeFix);
+        const reviewCase=job=>data.cases.find(item=>item.id===job.case_id && item.coding?.id===job.id &&
+          item.coding.head===job.head);
+        const showReviews=fixList(fields,"Awaiting review",(row,{job,title,showRetire})=>{
+          const jump=button("Case #"+job.case_id,()=>{
+            const item=reviewCase(job);
+            if (editor!==current || current.busy || stale || !item) return;
+            close();
+            showCase(item);
+          },"jump");
+          jump.disabled=title==null;
+          const links=el("div","oc-bar");
+          links.append(jump);
+          const pr=job.status==="opened" && studioPR.exec(job.pr_url);
+          if (pr) links.append(link(job.pr_url,"GitHub PR #"+pr[1]+" ↗"));
+          if (showRetire) links.append(button("Retire review for case #"+job.case_id,()=>{
+            if (editor!==current || current.busy || stale || !retireAllowed(job)) return;
+            close();
+            edit("close_improvement",null,{retire:job});
+          }));
+          const status=job.current?jobStates[job.status]:jobStates.stale;
+          const head=typeof job.head==="string" && job.head.slice(0,10);
+          row.append(el("strong","",title ?? "Case unavailable"),
+            el("p",job.current?"oc-sub":"oc-alert","Job #"+job.id+" · "+status+(head?" · "+head:"")),links);
+        });
         const showVoice=voiceSignals(fields);
+        const showIdeas=fixList(fields,"Possible fixes",(idea,item)=>{
+          idea.append(el("strong","",item.title+(item.count>1?" · "+item.count+" times":"")),
+            el("p","oc-sub",item.criteria));
+        });
         updateOutcome=state=>{
+          const reviews=pendingReviews(state);
+          showReviews(reviews.map(job=>({job,title:reviewCase(job)?.title,showRetire:retireAllowed(job)})));
           showVoice(state?.voice);
-          if (!state) return;
+          showIdeas(state?.opportunities);
+          if (!state) { reason.hidden=outcome.hidden=closeFix.hidden=true; return; }
           const job=state.last_job;
           // A successful closure receipt can beat the board refresh.
           const recorded=job && closedFix && closedFix.id===job.id && closedFix.case_id===job.case_id &&
             closedFix.case_revision===job.case_revision;
-          reason.hidden=!state.reason || !!recorded;
-          reason.textContent=state.reason || "";
-          outcome.hidden=!state.active_job && !job;
+          const wait=state.enabled && !state.continuous && state.next_at>Date.now()/1000;
+          reason.textContent=[!recorded && state.reason,wait && "Current 24-hour limit ends "+when(state.next_at)+"."].filter(Boolean).join(" ");
+          reason.hidden=!reason.textContent;
+          outcome.hidden=!state.active_job && (!job || reviews.some(row=>row.id===job.id) || retiredReviews.has(reviewKey(job)));
           const status=job && (recorded || job.owner_review==="closed"?history.close_improvement:
             job.current===false && !reviewed(job) && !canCloseFix(job)?jobStates.stale:jobStates[job.status] || job.status);
           outcome.textContent=state.active_job && state.active_job!==job?.id?"Active job #"+state.active_job:
@@ -729,33 +822,33 @@
           closeFix.hidden=recorded || !canCloseFix(job);
         };
         updateOutcome(settings);
-        if (settings.opportunities?.length) {
-          const ideas=el("details","oc-history");
-          ideas.append(el("summary","","Possible fixes · "+settings.opportunities.length));
-          for (const item of settings.opportunities) {
-            const idea=el("div");
-            idea.append(el("strong","",item.title+(item.count>1?" · "+item.count+" times":"")),
-              el("p","oc-sub",item.criteria));
-            ideas.append(idea);
-          }
-          fields.append(ideas);
-        }
         if (enabling) {
           fields.append(el("p","oc-sub","Studio sends the issue and selected source code to Codex. "+
             (allowsPR(settings)?"Patches stay local unless you allow GitHub pull requests.":"Patches stay local.")));
           const pr=allowsPR(settings) && field("submit_pr","Push branches and open GitHub pull requests for human review.","checkbox");
-          const local="I approve recurring local fixes within these limits.";
-          const approval=field("approved",local,"checkbox");
+          const continuous=field("continuous","Let Aster start the next independent fix while reviews wait. This removes the 24-hour limit.","checkbox");
+          continuous.required=false;
+          continuous.checked=changeSettings && settings.continuous===true;
+          const approval=field("approved","","checkbox");
+          function scope() {
+            approval.checked=false;
+            cadence(continuous.checked);
+            approval.nextElementSibling.textContent=(pr?.checked?"I approve recurring fixes and GitHub pull requests":
+              "I approve recurring local fixes")+(continuous.checked?" without the 24-hour limit.":" within these limits.");
+          }
           if (pr) {
             pr.required=false;
-            pr.onchange=()=>{
-              approval.checked=false;
-              approval.nextElementSibling.textContent=pr.checked?
-                "I approve recurring fixes and GitHub pull requests within these limits.":local;
-            };
+            pr.checked=changeSettings && settings.submit_pr;
+            pr.onchange=scope;
           }
+          continuous.onchange=scope;
+          scope();
         } else {
-          fields.append(el("p","","Disabling stops future assignments. Existing jobs can still finish."));
+          fields.append(button("Change settings",()=>{
+            if (editor!==current || current.busy || stale) return;
+            close();
+            edit(op,null,{changeSettings:true});
+          }),el("p","","Disabling stops future assignments. Existing jobs can still finish."));
         }
       }
       if (start) {
@@ -909,13 +1002,19 @@
         if (!form.reportValidity()) return;
         if (closing) {
           if (values.approved) return send({action:op,approved:true,case_id:last.case_id,
-            job_id:last.id,revision:last.case_revision});
+            job_id:last.id,revision:last.case_revision,...(retire?{head:retire.head}:{})});
           return;
         }
         if (improve) {
           if (enabling && (!values.approved || (values.submit_pr && !allowsPR(settings)))) return;
-          return send({action:op,revision:settings.revision,registration:settings.registration,base:settings.base,
-            enabled:enabling,approved:true,submit_pr:enabling && values.submit_pr===true});
+          const command={action:op,revision:settings.revision,registration:settings.registration,base:settings.base,
+            enabled:enabling,approved:true,submit_pr:enabling && values.submit_pr===true};
+          if (enabling && values.continuous) command.continuous=true;
+          if (changeSettings && samePermission(settings,command)) {
+            error.textContent="Change a setting before saving.";
+            return;
+          }
+          return send(command);
         }
         if (codingAction) {
           const command={action:op,...(c?{case_id:c.id,revision:c.revision}:{}),...values};
@@ -962,6 +1061,7 @@
             return;
           }
           if (closing && (result?.case_id!==last.case_id || result.job_id!==last.id ||
+              (retire && result.head!==undefined && result.head!==retire.head) ||
               result.revision!==last.case_revision+1)) {
             current.busy=cancel.disabled=false;
             error.textContent="Couldn’t confirm closure. Check the Studio case before retrying.";

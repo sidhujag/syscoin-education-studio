@@ -894,6 +894,11 @@ def _before_send(swarm, key, token):
 
 def _settle_usage(db, key, token, usage, unspent):
     """A late receipt may change the meter exactly once, even across a manual retry."""
+    if usage is None:
+        if not unspent:
+            # Keep the charge and its token until a receipt arrives.
+            return
+        usage = (0, 0)
     changed = db.execute("DELETE FROM outreach_pending_usage WHERE campaign_id=? AND token=?", (key, token))
     if not changed.rowcount:
         return
@@ -910,16 +915,18 @@ def process_one(swarm):
         return bool(job)
     row, token, channels, pieces = job
     args, budget = _assignment(row, channels, pieces)
-    error, wait, unspent, usage = "", 0, False, (0, 0)
+    error, wait, unspent, usage = "", 0, False, None
     shorten = row["shorten"]
     if not _begin_request(swarm, row["id"], token):
         return True
     try:
         raw, usage = swarm._request(*args, output_tokens=budget, timeout=120, effort="medium",
                                     before_send=lambda: _before_send(swarm, row["id"], token))
+        if raw is None or usage is None:
+            raise StepError("Incomplete model response.", usage=usage)
     except StepError as exc:
-        usage = exc.usage or usage
-        unspent = exc.unspent
+        usage = exc.usage
+        unspent = exc.unspent and usage in (None, (0, 0))
         if exc.retryable and not exc.fatal and (exc.wait or unspent):
             wait = max(5, min(86400, int(exc.wait or 20)))
         # An explicit retry still observes the original capacity window.
@@ -952,6 +959,8 @@ def process_one(swarm):
             shorten = 1
         except ValueError as exc:
             error = str(exc)
+    if usage is None and not unspent:
+        error = "The model request ended with unknown token usage. Check usage before retrying."
     with swarm._connection(write=True) as db:
         _settle_usage(db, row["id"], token, usage, unspent)
         current = db.execute("SELECT * FROM outreach_campaigns WHERE token=? AND id=?",

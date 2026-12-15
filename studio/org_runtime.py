@@ -304,6 +304,9 @@ def _claim(db, _studio_models, now, *, swarm=None):
     recipients = compact(_priority_recipients(db,now,private_only=bool(ctl["reserve"]))) if priority_only else None
     # Oldest unserved work gains priority. A constant exchange on one branch
     # cannot permanently consume the whole allowance. Owner messages take precedence.
+    from . import org_coding
+    coding = [r[0] for r in db.execute("""SELECT engineer_id FROM org_coding
+        WHERE status IN ('working','testing','submitting') AND deadline>?""",(now,))] if org_coding.installed(db) else []
     chosen = db.execute("""WITH pending AS (
               SELECT peer_id, max(CASE WHEN member_id='owner' AND kind IN ('message','review','decision','control','project')
                      THEN 1 ELSE 0 END) AS direct, min(created_at) AS oldest
@@ -315,6 +318,7 @@ def _claim(db, _studio_models, now, *, swarm=None):
         SELECT m.id,m.rank FROM org_members m JOIN org_minds b ON m.id=b.id
         LEFT JOIN pending p ON p.peer_id=m.id
         WHERE m.active AND (b.next_at<=? OR (m.rank!='staff' AND b.review_at BETWEEN 1 AND ?))
+          AND m.id NOT IN (SELECT value FROM json_each(?))
           AND NOT (? AND m.id='coordinator')
           AND NOT EXISTS(SELECT 1 FROM org_questions q WHERE q.status='pending' AND q.member_id=m.id)
           AND (? IS NULL OR m.id IN (SELECT value FROM json_each(?)))
@@ -326,7 +330,7 @@ def _claim(db, _studio_models, now, *, swarm=None):
                ELSE coalesce(b.last_at,m.created_at) END,
           CASE WHEN m.rank='coordinator' THEN 0 WHEN m.parent_id='coordinator' THEN 1
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
-               (now-900,now,now,joined,recipients,recipients,now)).fetchone()
+               (now-900,now,now,compact(coding),joined,recipients,recipients,now)).fetchone()
     if not chosen:
         if priority_only and not active:
             db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
@@ -719,6 +723,15 @@ def process_one(swarm, *, clock=time.time):
                               WHERE id=? AND status IN ('preparing','working') AND deadline<=?""",
                            (pending["turn_id"],now))
         return False
+    from . import org_coding
+    with database(path) as db:
+        coding = (org_coding.installed(db) and not org_room.pending(db)
+                  and db.execute("""SELECT 1 FROM org_coding WHERE status='queued'
+                       OR (status IN ('working','testing','submitting') AND deadline<=?) LIMIT 1""",(now,)).fetchone())
+    if coding:
+        from . import org_builder
+        if org_builder.process(swarm,clock):
+            return True
     with database(path,write=True) as db:
         claim = _claim(db,swarm.models,now,swarm=swarm)
     if not claim:

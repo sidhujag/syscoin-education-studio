@@ -1,0 +1,384 @@
+"""Owner-approved checkouts and revision-bound engineering assignments.
+
+Registration is local. The web client can select a pinned repository, never
+supply paths, commands, credentials, Git remotes or a proposed patch.
+"""
+import argparse
+from pathlib import Path
+import json
+import time
+import uuid
+
+from . import org_engineering as eng, org_store as store
+from .org_store import Conflict, compact
+
+
+MAX_CALLS = 5
+ACTIVE = ("queued", "working", "testing", "submitting")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS org_repositories(
+ name TEXT PRIMARY KEY, path TEXT NOT NULL, identity TEXT NOT NULL,
+ base TEXT NOT NULL, target TEXT NOT NULL, can_submit INTEGER NOT NULL, registration TEXT NOT NULL, runner TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS org_coding(
+ id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES org_cases(id),
+ revision INTEGER NOT NULL, lead TEXT NOT NULL, engineer_id TEXT NOT NULL REFERENCES org_members(id),
+ epoch INTEGER NOT NULL, repo TEXT NOT NULL, registration TEXT NOT NULL,
+ base TEXT NOT NULL, target TEXT NOT NULL, branch TEXT NOT NULL UNIQUE,
+ description TEXT NOT NULL, submit_pr INTEGER NOT NULL, request_id TEXT NOT NULL,
+ status TEXT NOT NULL, detail TEXT NOT NULL, updated_at INTEGER NOT NULL,
+ calls INTEGER NOT NULL DEFAULT 0, receipt_id INTEGER, head TEXT NOT NULL DEFAULT '',
+ summary TEXT NOT NULL DEFAULT '', drafts TEXT NOT NULL DEFAULT '[]', patch TEXT NOT NULL DEFAULT '',
+ pr_url TEXT NOT NULL DEFAULT '', lease TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL DEFAULT 0,
+ turn_id INTEGER REFERENCES org_turns(id), attempt INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS org_code_reviews(
+ job_id INTEGER PRIMARY KEY REFERENCES org_coding(id), head TEXT NOT NULL,
+ decision TEXT NOT NULL, note TEXT NOT NULL, at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS org_coding_cases ON org_coding(case_id,id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS org_coding_active ON org_coding(case_id)
+ WHERE status IN ('queued','working','testing','submitting');
+CREATE INDEX IF NOT EXISTS org_coding_queue ON org_coding(status,id);
+"""
+
+
+def installed(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_coding'").fetchone())
+
+
+def register(path, repo, name, *, target="main", allow_pr=False, native=None):
+    from . import org_pull
+    plan = ""
+    if native is not None:
+        from .org_native_ci import validate
+        plan = compact(validate(native))
+    repo = Path(repo).resolve(strict=True)
+    org_pull._check_repo(name)
+    if not org_pull._TARGET.fullmatch(target):
+        raise ValueError("Choose a Git branch to review against.")
+    identity = eng._repository(repo)
+    eng._git(repo, "check-ref-format", "--branch", target)
+    base = eng._head(repo)
+    if allow_pr:
+        org_pull.verify_origin(repo, name)
+        if len(base) != 40:
+            raise ValueError("GitHub PRs require SHA-1 Git repositories.")
+    with store.database(path,write=True) as db:
+        if not installed(db):
+            raise ValueError("Open the integrated Studio first.")
+        existing = db.execute("SELECT * FROM org_repositories WHERE name=?", (name,)).fetchone()
+        row = (name,str(repo),identity,base,target,int(allow_pr))
+        if not existing or tuple(existing)[:6] != row or existing["runner"]!=plan:
+            db.execute("INSERT OR REPLACE INTO org_repositories VALUES(?,?,?,?,?,?,?,?)",(*row,uuid.uuid4().hex,plan))
+            expire(db,int(time.time()))
+        return dict(name=name, base=base, target=target, can_submit=bool(allow_pr))
+
+
+def main():
+    from . import credentials
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--db",type=Path,default=credentials.default_data()/"studio.sqlite")
+    actions = cli.add_subparsers(dest="action", required=True)
+    add = actions.add_parser("register",help="Allow isolated coding on the checkout's committed HEAD")
+    add.add_argument("--repo",type=Path,required=True)
+    add.add_argument("--name",required=True,help="owner/repository")
+    add.add_argument("--target",default="main")
+    add.add_argument("--allow-pr",action="store_true",help="Allow the owner to request a GitHub PR on a specific issue")
+    add.add_argument("--native",type=Path,help="Owner-provided build and test plan for a pinned local toolchain image")
+    remove = actions.add_parser("remove",help="Revoke a checkout and invalidate pending assignments")
+    remove.add_argument("--name",required=True)
+    actions.add_parser("list")
+    opt = cli.parse_args()
+    if not opt.db.is_file():
+        cli.error("Select the existing integrated Studio database with --db.")
+    try:
+        if opt.action=="register":
+            native = json.loads(eng._read(opt.native),object_pairs_hook=eng._unique) if opt.native else None
+            if opt.native and not isinstance(native,dict):
+                raise ValueError("Choose a valid native plan.")
+            result = register(opt.db,opt.repo,opt.name,target=opt.target,allow_pr=opt.allow_pr,native=native)
+        else:
+            with store.database(opt.db,write=opt.action=="remove") as db:
+                if not installed(db):
+                    raise ValueError("Open the integrated Studio first.")
+                if opt.action=="remove":
+                    db.execute("DELETE FROM org_repositories WHERE name=?",(opt.name,))
+                    expire(db,int(time.time()))
+                result = repositories(db)
+        print(json.dumps(result))
+    except (OSError, ValueError) as exc:
+        cli.error(str(exc))
+
+
+def repositories(db):
+    return [dict(r,can_submit=bool(r["can_submit"])) for r in db.execute(
+        "SELECT name,base,target,can_submit,registration,CASE WHEN runner='' THEN 'python' ELSE 'native' END AS runner FROM org_repositories ORDER BY name")]
+
+
+def _latest(db, case_id):
+    return db.execute("SELECT * FROM org_coding WHERE case_id=? ORDER BY id DESC LIMIT 1",(case_id,)).fetchone()
+
+
+def applicable(db, job):
+    return bool(db.execute("""SELECT 1 FROM org_cases c
+        JOIN org_members m ON m.id=c.lead_id AND m.active
+        JOIN org_members e ON e.id=:engineer_id AND e.active AND e.sector='engineering'
+        JOIN org_repositories r ON r.name=:repo AND r.registration=:registration AND r.base=:base
+        WHERE c.id=:case_id AND c.revision=:revision AND c.lead_id=:lead AND (c.status!='answered' OR :status='accepted')
+        AND c.decision='' AND (NOT :submit_pr OR r.can_submit)
+        AND (SELECT max(id) FROM org_engineering_receipts WHERE case_id=c.id) IS :receipt_id""",
+        dict(job)).fetchone())
+
+
+def previous(db,job):
+    # A retry of a failed revision still needs the last reviewed proposal.
+    # Never carry source into a new checkout or a reassigned case.
+    prior = db.execute("""SELECT j.id,j.head,j.patch,j.drafts,r.note AS review_note
+           FROM org_coding j JOIN org_code_reviews r ON j.id=r.job_id AND r.head=j.head
+           WHERE j.case_id=? AND j.id<? AND j.status='revision_requested'
+             AND j.revision=? AND j.lead=? AND j.registration=? AND r.decision='revise'
+           ORDER BY j.id DESC LIMIT 1""",
+           (job["case_id"], job["id"], job["revision"], job["lead"], job["registration"])).fetchone()
+    if prior:
+        return dict(prior,drafts=json.loads(prior["drafts"]))
+
+
+def view(db, case_id, *, private=False):
+    if not installed(db):
+        return None
+    job = _latest(db,case_id)
+    if not job:
+        return None
+    out = {k:job[k] for k in ("id","case_id","revision","status","detail","repo","base","head","branch",
+                               "pr_url","calls","updated_at","target")}
+    out.update(current=applicable(db,job) and job["status"]!="stale",
+               engineer=store.member(db,job["engineer_id"],active=False)["name"])
+    if private:
+        directory = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
+        case_dir = directory / "coding" / job["branch"].split("/")[1] / str(job["attempt"])
+        repo = db.execute("SELECT runner FROM org_repositories WHERE registration=?",(job["registration"],)).fetchone()
+        review = db.execute("SELECT at,note FROM org_code_reviews WHERE job_id=?",(job["id"],)).fetchone()
+        if not job["head"]:
+            out["previous"] = previous(db,job)
+        out.update(reviewed_at=review["at"] if review else None,review_note=review["note"] if review else "",
+                   description=job["description"], artifacts=str(case_dir) if job["attempt"] else "",
+                   runner=("native" if repo[0] else "python") if repo else "",
+                   summary=job["summary"], patch=job["patch"], drafts=json.loads(job["drafts"]),
+                   submit_pr=bool(job["submit_pr"]), max_calls=MAX_CALLS,request_id=job["request_id"])
+    return out
+
+
+def unconfirmed(job):
+    # An approved push can lose its acknowledgement even if the *next*
+    # reconciliation request is cancelled before it runs.
+    return bool(job["submit_pr"] and job["head"] and not job["pr_url"])
+
+
+def expire(db, now):
+    if not installed(db):
+        return
+    ctl = store.settings(db)
+    for job in db.execute("SELECT * FROM org_coding WHERE status IN ('queued','working','testing','submitting')").fetchall():
+        valid = ctl["enabled"] and ctl["epoch"]==job["epoch"] and applicable(db,job)
+        if valid and (job["status"]=="queued" or job["deadline"]>now):
+            continue
+        if unconfirmed(job):
+            status, detail = "uncertain", "GitHub handoff interrupted. Verify this branch before retrying."
+        elif valid:
+            status, detail = "failed", "The engineer stopped responding. Review the attempt before starting again."
+        else:
+            status, detail = "stale", "Assignment, repository or organization changed. Review before restarting."
+        # An outstanding push may still have a reply in flight. A retry cannot
+        # claim its branch until that worker exits or its original lease lapses.
+        db.execute("UPDATE org_coding SET status=?,detail=?,updated_at=?,lease=? WHERE id=?",
+                   (status,detail,now,job["lease"] if status=="uncertain" else "",job["id"]))
+
+
+def _new_case(db, now, data, description, lead):
+    title = description.splitlines()[0][:120]
+    key = db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,due_at,
+        call_budget,remaining_calls,status,created_at,updated_at)
+        VALUES(1,?,?,?,?,?,?,?,'unanswered',?,?)""",
+        (lead,title,"Reproduce the reported issue and verify the change with a regression test.",
+         "Prepare a tested patch for owner review.",now+86400,MAX_CALLS,MAX_CALLS,now,now)).lastrowid
+    case = db.execute("SELECT * FROM org_cases WHERE id=?",(key,)).fetchone()
+    db.execute("""INSERT INTO org_case_history(case_id,revision,operation,note,evidence,at,lead_id,
+        status,request_id,details) VALUES(?,1,'create','Assigned an engineering issue.','',?,?,'unanswered',?,?)""",
+        (key,now,lead,data["request_id"],compact(dict(case))))
+    return case
+
+
+def _engineer(db, lead):
+    row = db.execute("""SELECT id FROM org_members WHERE active AND sector='engineering'
+        ORDER BY (id=? AND rank='staff') DESC,(id='engineering-tools') DESC,
+        (rank='staff') DESC, (id=?) DESC, id LIMIT 1""",(lead,lead)).fetchone()
+    if not row:
+        raise ValueError("Assign an active engineer first.")
+    return row[0]
+
+
+def _start(db, now, ctl, data, case, prior):
+    if data.get("approved") is not True or type(data.get("submit_pr")) is not bool:
+        raise ValueError("Confirm this coding assignment and its destination.")
+    name = store.clean(data.get("repo"),140,"repository")
+    repo = db.execute("SELECT * FROM org_repositories WHERE name=?",(name,)).fetchone()
+    if not repo or data.get("base")!=repo["base"]:
+        raise Conflict("The approved checkout changed. Select it again.")
+    if (data["submit_pr"] or repo["runner"] or "registration" in data) and data.get("registration")!=repo["registration"]:
+        raise Conflict("The GitHub destination changed. Review it again.")
+    if data["submit_pr"] and not repo["can_submit"]:
+        raise ValueError("GitHub submission is disabled for this checkout.")
+    description = store.clean(data.get("description",""),4000,"issue",optional=case is not None)
+    if case is None:
+        # Two tabs may produce different request IDs for the same owner intent.
+        existing = db.execute("""SELECT j.case_id FROM org_coding j JOIN org_cases c ON c.id=j.case_id
+             WHERE j.repo=? AND j.base=? AND j.description=? AND (c.status!='answered' OR j.pr_url!='')
+               AND j.status IN ('queued','working','testing','submitting','uncertain','ready','opened','accepted')
+               AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id) LIMIT 1""",
+             (name,repo["base"],description)).fetchone()
+        if existing:
+            raise Conflict(f"This issue is already assigned. Open case #{existing[0]} to review it.")
+        manager = db.execute("""SELECT id FROM org_members WHERE active AND sector='engineering'
+            AND parent_id='coordinator' AND rank='manager'""").fetchone()
+        case = _new_case(db,now,data,description,manager[0] if manager else _engineer(db,""))
+    if case["decision"] or case["status"]=="answered":
+        raise Conflict("Use an open case with no pending decision.")
+    store.member(db,case["lead_id"])
+    if prior and (prior["status"] in ACTIVE or prior["status"]=="uncertain" or prior["pr_url"] or
+                  prior["id"]!=data.get("previous_job_id") or
+                  (prior["status"] in ("ready","opened") and applicable(db,prior))):
+        raise Conflict("Review the current engineering assignment first.")
+    if not prior and data.get("previous_job_id",0)!=0:
+        raise Conflict("The prior job changed. Refresh this case.")
+    if prior and prior["status"]=="revision_requested":
+        review = db.execute("SELECT note FROM org_code_reviews WHERE job_id=?",(prior["id"],)).fetchone()
+        description = store.clean("\n".join([prior["description"],"Owner review: "+review["note"],description]),
+                                  12000,"combined instructions")
+    elif prior and not description:
+        description = prior["description"]
+    receipt = eng._latest(db,case["id"])
+    engineer = _engineer(db,case["lead_id"])
+    branch = f"codex/studio-{case['id']}-{uuid.uuid4().hex[:16]}"
+    job_id = db.execute("""INSERT INTO org_coding(case_id,revision,lead,engineer_id,epoch,repo,registration,
+         base,target,branch,description,submit_pr,request_id,status,detail,updated_at,receipt_id)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'queued','Waiting for Engineering.',?,?)""",
+         (case["id"],case["revision"],case["lead_id"],engineer,ctl["epoch"],name,repo["registration"],
+          repo["base"],repo["target"],branch,description,int(data["submit_pr"]),data["request_id"],now,
+          receipt["id"] if receipt else None)).lastrowid
+    store.event(db,now,"owner","case",f"Engineering assigned case #{case['id']}",peer=engineer)
+    return dict(case_id=case["id"],revision=case["revision"],job_id=job_id)
+
+
+def act(db, ctl, data, provider, now):
+    if not installed(db):
+        raise ValueError("Open the integrated Studio to assign engineers.")
+    expire(db,now)
+    action = data["action"]
+    if action not in ("cancel_coding","review_code") and (not ctl["enabled"] or provider!="codex"):
+        raise Conflict("Start the organization with Codex before assigning work.")
+    case = prior = None
+    if action!="code_issue" or "case_id" in data:
+        key = store.integer(data.get("case_id"),1,2**63-1,"case")
+        case = db.execute("SELECT * FROM org_cases WHERE id=?",(key,)).fetchone()
+        if not case or case["revision"]!=store.integer(data.get("revision"),1,2**63-1,"revision"):
+            raise Conflict("Review the latest case revision.")
+        prior = _latest(db,key)
+    if action=="code_issue":
+        return _start(db,now,ctl,data,case,prior)
+    if not prior or prior["id"]!=store.integer(data.get("job_id"),1,2**63-1,"job"):
+        raise Conflict("Review the latest job.")
+    if action=="review_code":
+        return _review(db,now,data,case,prior)
+    if action=="cancel_coding":
+        if prior["status"] not in ("queued","working","testing"):
+            raise Conflict("This job is no longer cancellable.")
+        if unconfirmed(prior):
+            db.execute("""UPDATE org_coding SET status='uncertain',detail='Retry cancelled. Check this branch on GitHub.',
+                updated_at=?,request_id=? WHERE id=?""",(now,data["request_id"],prior["id"]))
+        else:
+            db.execute("""UPDATE org_coding SET status='cancelled',lease='',detail='Cancelled by owner.',
+                updated_at=?,request_id=? WHERE id=?""",(now,data["request_id"],prior["id"]))
+    elif action=="retry_pr":
+        if (data.get("approved") is not True or prior["head"]!=data.get("head") or
+                prior["status"] not in ("ready","uncertain") or not applicable(db,prior)
+                or not db.execute("SELECT 1 FROM org_repositories WHERE name=? AND can_submit",
+                                  (prior["repo"],)).fetchone()):
+            raise Conflict("Confirm a current tested change on an approved GitHub repository.")
+        db.execute("""UPDATE org_coding SET status='queued',epoch=?,submit_pr=1,detail='Waiting to check GitHub.',
+            updated_at=?,request_id=? WHERE id=?""",(ctl["epoch"],now,data["request_id"],prior["id"]))
+    return dict(case_id=case["id"],revision=case["revision"],job_id=prior["id"])
+
+
+def reschedule(db,previous,case):
+    """Keep immutable evidence through due-date-only changes on finished cases."""
+    if not installed(db) or previous["due_at"]==case["due_at"] or any(
+            previous[k]!=case[k] for k in previous if k not in ("updated_at","revision","due_at")):
+        return
+    job = _latest(db,case["id"])
+    if (not job or job["revision"]!=previous["revision"] or job["status"] not in
+            ("ready","opened","revision_requested","uncertain")):
+        return
+    check = dict(job,revision=case["revision"])
+    if not applicable(db,check):
+        return
+    rid = db.execute("""INSERT INTO org_engineering_receipts
+          (case_id,case_revision,lead_id,at,repo_digest,base,head,patch_sha256,plan_sha256,phase,evidence)
+          SELECT case_id,?,lead_id,at,repo_digest,base,head,patch_sha256,plan_sha256,phase,evidence
+          FROM org_engineering_receipts WHERE id=?""",(case["revision"],job["receipt_id"])).lastrowid
+    db.execute("UPDATE org_coding SET revision=?,receipt_id=? WHERE id=?",(case["revision"],rid,job["id"]))
+
+
+def report(db,now,job,status,detail,*,owner=False):
+    """Keep the audit trail but deliver only the latest outcome of this job."""
+    title = f"Engineering case #{job['case_id']} · job #{job['id']} · "
+    db.execute("""UPDATE org_events SET unread=0 WHERE kind='case' AND unread=1
+                  AND member_id IN (?, 'owner') AND peer_id=? AND substr(title,1,?)=?""",
+               (job["engineer_id"],job["lead"],len(title),title))
+    store.event(db,now,"owner" if owner else job["engineer_id"],"case",
+                title+status,detail,peer=job["lead"],notify=True)
+
+
+def _review(db,now,data,case,job):
+    decision = data.get("decision")
+    accept = decision=="accept"
+    if (data.get("approved") is not True or data.get("head")!=job["head"]
+            or decision not in ("accept","revise") or job["status"] not in ("ready","opened")
+            or (not accept and job["status"]=="opened") or not applicable(db,job)
+            or db.execute("SELECT 1 FROM org_case_threads WHERE case_id=?",(case["id"],)).fetchone()):
+        raise Conflict("Review the current tested commit on a private case.")
+    note = store.clean(data.get("note",""),800,"review note",optional=accept)
+    receipt = eng._latest(db,case["id"])
+    proof = json.loads(receipt["evidence"])
+    checks = eng.summary(db,case["id"])
+    if (receipt["head"]!=job["head"] or receipt["phase"]!="tested" or not proof.get("automated")
+            or not all(checks[k]=="passed" for k in eng._LOCAL)):
+        raise Conflict("Review the latest engineering evidence.")
+    db.execute("INSERT INTO org_code_reviews VALUES (?,?,?,?,?)",(job["id"],job["head"],decision,note,now))
+    status = "accepted" if accept else "revision_requested"
+    detail = "Accepted locally by owner." if accept else "Owner requested changes. Assign the revision when ready."
+    revision = case["revision"]+1
+    db.execute("""UPDATE org_cases SET revision=?,updated_at=?,status=?,answered_at=?,remaining_calls=?,next_action=?
+                  WHERE id=?""",(revision,now,"answered" if accept else "reopened",now if accept else None,
+                                 0 if accept else MAX_CALLS,detail,case["id"]))
+    fresh = db.execute("SELECT * FROM org_cases WHERE id=?",(case["id"],)).fetchone()
+    db.execute("""INSERT INTO org_case_history(case_id,revision,operation,note,evidence,at,lead_id,status,request_id,details)
+                 VALUES(?,?,?,?,?,?,?,?,?,?)""",(case["id"],revision,status,note or detail,job["head"],now,
+                       fresh["lead_id"],fresh["status"],data["request_id"],compact(dict(fresh))))
+    proof["local_review"] = decision
+    rid = db.execute("""INSERT INTO org_engineering_receipts
+          (case_id,case_revision,lead_id,at,repo_digest,base,head,patch_sha256,plan_sha256,phase,evidence)
+          SELECT case_id,?,lead_id,?,repo_digest,base,head,patch_sha256,plan_sha256,phase,?
+          FROM org_engineering_receipts WHERE id=?""",(revision,now,compact(proof),receipt["id"])).lastrowid
+    db.execute("""UPDATE org_coding SET status=?,detail=?,revision=?,updated_at=?,receipt_id=?,request_id=?
+                 WHERE id=?""",(status,detail,revision,now,rid,data["request_id"],job["id"]))
+    report(db,now,job,status,detail+" "+job["head"],owner=True)
+    db.execute("UPDATE org_minds SET focus=? WHERE id=? AND focus LIKE ?",
+               (f"Case #{case['id']} · "+detail,job["engineer_id"],f"Case #{case['id']} · %"))
+    if job["lead"]!=job["engineer_id"]:
+        store.event(db,now,"owner","case",f"Case #{case['id']} · {detail}",note,peer=job["engineer_id"])
+    return dict(case_id=case["id"],revision=revision,job_id=job["id"])
+
+
+if __name__ == "__main__":
+    main()

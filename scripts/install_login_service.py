@@ -120,6 +120,7 @@ def _idle(data):
         ("tasks", "status='cancelled' AND cancelled_lease IS NOT NULL AND COALESCE(lease_until,updated_at+240)>:now",
          "cancelled investigation's usage receipt"),
         ("org_turns", "finished_at IS NULL AND sent_at IS NOT NULL AND deadline>:now", "organization usage receipt"),
+        ("org_coding", "lease!='' AND deadline>:now", "engineering workspace"),
         ("personas", "lease_until>:now", "desk check-in"),
         ("manager_turns", "status='responding' AND deadline>:now", "manager reply"),
         ("manager_commissions", "status='launching' AND deadline>:now", "commission launch"),

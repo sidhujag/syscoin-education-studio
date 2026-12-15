@@ -120,13 +120,15 @@ def init(path, now=None):
                          + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA)
         full = db.execute("SELECT 1 FROM sqlite_master WHERE name='runs' AND type='table'").fetchone()
         if full:
-            from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly
+            from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding
             db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA + org_cases.SCHEMA
-                             + org_engineering.SCHEMA + org_weekly.SCHEMA)
+                             + org_engineering.SCHEMA + org_weekly.SCHEMA + org_coding.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
         if "reserve" not in {r[1] for r in db.execute("PRAGMA table_info(org_control)")}:
             db.execute("ALTER TABLE org_control ADD COLUMN reserve INTEGER NOT NULL DEFAULT 0")
         if full:
+            if "runner" not in {r[1] for r in db.execute("PRAGMA table_info(org_repositories)")}:
+                db.execute("ALTER TABLE org_repositories ADD COLUMN runner TEXT NOT NULL DEFAULT ''")
             org_coordination.upgrade(db)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)

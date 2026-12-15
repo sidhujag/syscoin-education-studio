@@ -220,6 +220,8 @@ def read(swarm, page="", query=None, *, now=None):
                 history=query.get("history")=="1",reviews=query.get("reviews")=="1",project_id=_cursor(query,"project_id"))
             if org_coordination.integrated(db):
                 board["cases"] = org_cases.board(db,now)
+                if swarm.model_provider!="codex":
+                    board["cases"]["coding_enabled"] = False
             return board
         if page == "handoff":
             from . import org_coordination
@@ -311,8 +313,13 @@ def _modify(db, ctl, data, provider, now):
         return org_chat.change(db,now,data)
     if action=="group_message":
         return org_chat.post(db,now,data)
+    from . import org_coding
     if action in ("start","stop","configure"):
-        return _configure(db,ctl,action,data,provider,now)
+        result = _configure(db,ctl,action,data,provider,now)
+        org_coding.expire(db,now)
+        return result
+    if action in ("code_issue","cancel_coding","retry_pr","review_code"):
+        return org_coding.act(db,ctl,data,provider,now)
     if action in ("case_create","case_update","assign_experiment","review_experiment"):
         from . import org_coordination, org_cases, org_weekly
         if not org_coordination.integrated(db):
@@ -321,7 +328,9 @@ def _modify(db, ctl, data, provider, now):
             return org_weekly.assign(db,now,data)
         if action=="review_experiment":
             return org_weekly.review(db,now,data)
-        return org_cases.act(db,now,data)
+        result = org_cases.act(db,now,data)
+        org_coding.expire(db,now)
+        return result
     if action in ("brief","review_brief"):
         from . import org_coordination
         if action=="brief":
@@ -412,7 +421,7 @@ def act(swarm, data, *, now=None):
         # Cancellation names one immutable question. Another change to the staff
         # or plan must not prevent the owner stopping that exact pending call.
         if type(data.get("version")) is not int or (
-                ctl["version"] != data["version"] and data.get("action") != "cancel_ask"):
+                ctl["version"] != data["version"] and data.get("action") not in ("cancel_ask","cancel_coding")):
             raise Conflict("The organization changed. Review the latest state before trying again.")
         result = _modify(db,ctl,data,swarm.model_provider,now)
         response = {**result, "ok":True,"version":settings(db)["version"]}

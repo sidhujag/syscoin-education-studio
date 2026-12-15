@@ -5,10 +5,29 @@
     drafted:"Draft ready", uncertain:"Needs verification", answered:"Answered", reopened:"Reopened"};
   const labels={create:"New case", plan:"Edit plan", link:"Link thread", evidence:"Add evidence",
     decision:"Request decision", resolve:"Record decision", wait:"Wait for release", draft:"Draft reply",
-    uncertain:"Flag uncertainty", verify:"Verify public reply", reopen:"Reopen"};
+    uncertain:"Flag uncertainty", verify:"Verify public reply", reopen:"Reopen",
+    code_issue:"Code this issue", cancel_coding:"Cancel coding", retry_pr:"Open pull request",
+    accept_code:"Accept work",revise_code:"Request changes"};
+  const jobStates={queued:"Queued",working:"Coding",testing:"Testing",submitting:"Opening pull request",
+    ready:"Local patch ready",opened:"Pull request open",failed:"Coding failed",stale:"Out of date",
+    cancelled:"Cancelled",uncertain:"Check pull request",accepted:"Accepted locally",revision_requested:"Changes requested"};
+  const localSuite=runner=>runner==="native"?"Registered native suite":runner==="python"?"Python unittest discovery":"";
+  const cancellable=job=>["queued","working","testing"].includes(job?.status);
+  // An uncertain GitHub handoff still needs verification after a case change.
+  const canStart=job=>!job || ["cancelled","failed","stale","revision_requested"].includes(job.status) ||
+    (job.current===false && !job.pr_url && ["ready","opened","accepted"].includes(job.status));
+  const allowsPR=repo=>repo?.can_submit===true && !!repo.registration;
+  const canPublish=(job,repo)=>job?.current===true && ["ready","uncertain"].includes(job.status) &&
+    job.head && repo?.can_submit===true && repo.base===job.base && (!job.target || repo.target===job.target);
+  const openForCode=c=>c.status!=="answered" && !c.decision && !c.needs_assignment;
+  const canReview=(c,revise=false)=>openForCode(c) && !c.threads?.length && c.coding?.current===true &&
+    c.coding.head && (c.coding.status==="ready" || (!revise && c.coding.status==="opened"));
+  const completed=c=>c.status==="answered" && !c.threads?.length;
+  const reviewed=job=>["accepted","revision_requested"].includes(job.status);
   const history={create:"Case opened",plan:"Plan changed",link:"Thread linked",evidence:"Evidence added",
     decision:"Decision requested",resolve:"Decision recorded",wait:"Waiting for release",draft:"Draft saved",
-    uncertain:"Uncertainty flagged",verify:"Reply checked by owner",reopen:"Reopened"};
+    uncertain:"Uncertainty flagged",verify:"Reply checked by owner",reopen:"Reopened",
+    accepted:"Work accepted locally",revision_requested:"Changes requested"};
   function el(tag, cls, text) {
     const node=document.createElement(tag);
     if (cls) node.className=cls;
@@ -45,7 +64,7 @@
     const d=new Date(seconds*1000);
     return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
   }
-  function engineering(receipt) {
+  function engineering(receipt,job) {
     const panel=el("details","oc-engineering");
     const title=el("summary",receipt.current?"":"oc-alert","Engineering receipt #"+receipt.id+
       " · "+(receipt.current?receipt.phase:"Review required"));
@@ -72,12 +91,87 @@
       }
       panel.append(el("h4","",name),list);
     }
-    group("Local checks",{patch_review:"Patch review",reproduction:"Reproduction",build:"Build",repeat:"Repeat",
-      focused:"Focused tests",full:"Full suite"});
+    const suite=job?.current && job.head===receipt.head && localSuite(job.runner);
+    group("Local checks",{patch_review:"Human patch review",reproduction:"Reproduction",build:"Build",repeat:"Repeat",
+      focused:"Focused tests",full:suite || "Full suite"});
     group("Owner observations",{ci:"CI",draft_pr:"Pull request",review:"Review",merge:"Merge",
       release:"Release inclusion",deployment:"Deployment"});
     panel.append(el("p","oc-sub","The owner’s local tool refreshes this receipt. External observations keep their original dates."));
     return panel;
+  }
+
+  function previousReview(previous) {
+    const panel=el("details","oc-previous");
+    const body=el("div");
+    panel.append(el("summary","","Previous review · Job #"+previous.id+" · private"),body);
+    panel.ontoggle=()=>{
+      body.replaceChildren();
+      if (!panel.open) return;
+      body.append(el("code","","Previous commit "+previous.head),
+        el("h4","","Changes requested by owner"),el("p","",previous.review_note));
+      if (previous.patch) body.append(el("h4","","Previous patch"),el("pre","",previous.patch));
+      for (const draft of previous.drafts || [])
+        body.append(el("h4","","Previous draft · "+draft.channel),el("p","",draft.text));
+    };
+    return panel;
+  }
+
+  function coding(job) {
+    const box=el("section","oc-coding");
+    box.dataset.jobId=job.id;
+    const destination=job.submit_pr?"GitHub · "+job.repo+(job.target?" → "+job.target:""):"Local · "+job.repo;
+    box.append(el("strong","",destination+" · Job #"+job.id),
+      el("span","oc-sub",job.engineer+" · "+when(job.updated_at)));
+    const scope=localSuite(job.runner);
+    const pending=job.current && job.head && ["ready","opened","submitting","uncertain"].includes(job.status);
+    if (scope || pending) box.append(el("p","oc-sub",
+      [scope && "Local checks · "+scope,pending && "Human review pending"].filter(Boolean).join(" · ")));
+    if (!job.current && !reviewed(job)) box.append(el("p","oc-alert","This job is out of date. Review the case and repository before using its results."));
+    if (job.detail) box.append(el("p",["failed","uncertain"].includes(job.status)?"oc-alert":"oc-sub",job.detail));
+    if (job.summary) box.append(el("p","",job.summary));
+    if (job.reviewed_at) box.append(el("strong","","Owner review · "+when(job.reviewed_at)));
+    if (job.review_note) box.append(el("p","",job.review_note));
+    if (job.pr_url) box.append(link(job.pr_url,"View pull request on GitHub ↗"));
+    if (job.description) {
+      const issue=el("details","oc-issue");
+      const text=el("p");
+      issue.append(el("summary","","Original issue · private"),text);
+      issue.ontoggle=()=>{text.textContent=issue.open?job.description:"";};
+      box.append(issue);
+    }
+    const review=el("details","oc-patch");
+    review.append(el("summary","",job.patch?"Review patch":"Commit details"),
+      el("code","","Base "+job.base));
+    if (job.branch) review.append(el("code","",(job.status==="opened" || job.pr_url?"PR branch ":"Proposed PR branch ")+job.branch));
+    if (job.head) review.append(el("code","","Head "+job.head));
+    if (job.artifacts) {
+      const files=el("div","oc-files");
+      const status=el("span","oc-sub");
+      status.role="status";
+      const copy=button("Copy path",async()=>{
+        copy.disabled=true;
+        try {
+          await navigator.clipboard.writeText(job.artifacts);
+          status.textContent="Path copied.";
+        } catch {
+          status.textContent="Select the path above and copy it manually.";
+        } finally { copy.disabled=false; }
+      });
+      files.append(el("p","oc-sub","Private folder · detached checkout, change.patch and logs"),
+        el("code","",job.artifacts),copy,status);
+      review.append(files);
+    }
+    if (job.patch) review.append(el("pre","",job.patch));
+    box.append(review);
+    if (job.drafts?.length) {
+      const drafts=el("details","oc-copies");
+      drafts.append(el("summary","","Local drafts · "+job.drafts.length));
+      for (const draft of job.drafts)
+        drafts.append(el("h4","",draft.channel),el("p","",draft.text));
+      box.append(drafts);
+    }
+    if (!job.head && job.previous?.head && job.previous.id<job.id) box.append(previousReview(job.previous));
+    return box;
   }
 
   function mount(host, options) {
@@ -87,7 +181,16 @@
     root.setAttribute("aria-label","Daily work queue");
     const top=el("div","oc-bar");
     const add=button("New case",()=>edit("create"),"primary");
-    top.append(el("h2","","Daily work"),add);
+    const assign=button("Assign issue",()=>edit("code_issue"));
+    const shortcuts=el("div","oc-actions");
+    shortcuts.append(assign,add);
+    top.append(el("h2","","Daily work"),shortcuts);
+    const setup=el("details","oc-setup oc-sub");
+    setup.append(el("summary","","Set up a repository to code issues"),
+      el("p","","Run once from the Studio folder, then refresh."),
+      el("code","","python3 -m studio.org_coding register --repo /path/to/checkout --name owner/repo"),
+      el("p","","Each repository stays pinned to its current commit until you register it again. To allow GitHub pull requests, add --allow-pr --target main."));
+    const paused=el("p","oc-sub","Start the organization with Codex to assign coding work.");
     const tools=el("div","oc-tools");
     const search=el("input");
     search.type="search";
@@ -96,8 +199,13 @@
     let filter="open", limit=5, data, signature, editor, disposed=false;
     const filters=new Map(), versions=new WeakMap();
     let receipt;
+    function matchesReceipt(c) {
+      return c.id===receipt?.case_id && c.revision>=receipt.revision &&
+        (!receipt.job_id || (c.coding?.id===receipt.job_id &&
+          (!receipt.request_id || c.coding.request_id===receipt.request_id)));
+    }
     const reveal=button("View case",()=>{
-      const item=data.cases.find(c=>c.id===receipt?.case_id);
+      const item=data.cases.find(matchesReceipt);
       if (!item) return;
       filter=groups.open(item)?"open":"answered";
       search.value="#"+item.id;
@@ -124,7 +232,7 @@
     }
     search.oninput=()=>{limit=5; draw();};
     tools.append(search);
-    root.append(top,tools,notice,reveal,list,more,dialog);
+    root.append(top,setup,paused,tools,notice,reveal,list,more,dialog);
     if (options) host.append(root);
 
     function card(c, expanded) {
@@ -133,11 +241,17 @@
       panel.open=expanded;
       const head=el("summary");
       const info=el("div","oc-info");
-      info.append(el("strong","",c.title),el("span","oc-sub","#"+c.id+" · "+c.lead_name+
-        " · "+c.remaining_calls+" of "+c.call_budget+" calls left (est.)"));
+      const job=c.coding;
+      const usage=job?job.calls+" of "+(job.max_calls || 5)+" Codex calls":c.remaining_calls+" of "+c.call_budget+" calls left (est.)";
+      info.append(el("strong","",c.title),el("span","oc-sub","#"+c.id+" · "+c.lead_name+" · "+usage));
+      if (job) {
+        const stale=!job.current && !reviewed(job);
+        info.append(el("span",stale || ["uncertain","failed","revision_requested"].includes(job.status)?"oc-alert":"oc-state",
+          "Code · "+(stale && job.status!=="uncertain"?"Out of date":jobStates[job.status])));
+      }
       const due=el("div","oc-due");
-      due.append(el("span",c.status==="uncertain"?"oc-alert":"oc-state",states[c.status]),
-        el("span",c.overdue?"oc-alert":"oc-sub",c.status==="answered"?"Checked "+when(c.answered_at || c.updated_at):
+      due.append(el("span",c.status==="uncertain"?"oc-alert":"oc-state",completed(c)?"Completed":states[c.status]),
+        el("span",c.overdue?"oc-alert":"oc-sub",c.status==="answered"?(completed(c)?"":"Checked ")+when(c.answered_at || c.updated_at):
           (c.overdue?"Overdue · ":"Due ")+when(c.due_at)));
       head.append(info,due);
       if (c.decision) head.append(el("div","oc-decision","Your decision · "+c.decision));
@@ -153,7 +267,7 @@
       block("Acceptance criteria",c.criteria);
       if (c.evidence) block("Latest evidence",link(c.evidence));
       const threads=el("div","oc-threads");
-      for (const item of c.threads) {
+      for (const item of c.threads || []) {
         const row=el("div");
         row.append(el("span","oc-sub",states[item.status]+" · "),link(item.url));
         if (item.reply_url) row.append(" · ",link(item.reply_url,"Public reply ↗"));
@@ -165,20 +279,30 @@
         }
         threads.append(row);
       }
-      block("Public threads",threads);
+      if (threads.childElementCount) block("Public threads",threads);
       if (c.draft) {
         const copy=el("div");
         copy.append(el("p","",c.draft));
         if (c.citation) copy.append(link(c.citation));
         block("Local draft",copy,"oc-draft");
       }
-      if (c.engineering) body.append(engineering(c.engineering));
+      if (c.engineering) body.append(engineering(c.engineering,job));
+      if (job) body.append(coding(job));
       const actions=el("div","oc-actions");
       const operations=c.status==="answered"?["reopen","link"]:
         [c.decision?"resolve":"decision","plan","link","evidence","draft","wait","uncertain"];
-      if (c.status!=="answered" && !c.decision && c.draft) operations.unshift("verify");
+      if (c.status!=="answered" && !c.decision && c.draft && c.threads?.length) operations.unshift("verify");
+      if (cancellable(job)) operations.unshift("cancel_coding");
+      else if (openForCode(c) && data.repositories?.length) {
+        if (canStart(job)) operations.unshift("code_issue");
+        else if (canPublish(job,data.repositories.find(r=>r.name===job.repo))) operations.unshift("retry_pr");
+      }
+      if (canReview(c,true)) operations.unshift("revise_code");
+      if (canReview(c)) operations.unshift("accept_code");
       for (const op of operations) {
-        const b=button(labels[op],()=>edit(op,c),op==="resolve" || op==="verify"?"primary":"");
+        const label=op==="retry_pr" && job.status==="uncertain"?"Check and retry PR":labels[op];
+        const b=button(label,()=>edit(op,c),["resolve","verify","accept_code"].includes(op)?"primary":"");
+        if (op==="code_issue" || op==="retry_pr") b.disabled=data.coding_enabled!==true;
         b.dataset.operation=op;
         actions.append(b);
       }
@@ -190,7 +314,8 @@
         entry.append(el("strong","",history[event.operation] || event.operation),
           el("span","oc-sub"," · v"+event.revision+" · "+when(event.at)));
         if (event.note) entry.append(el("p","",event.note));
-        if (event.evidence) entry.append(link(event.evidence));
+        if (event.evidence) entry.append(["accepted","revision_requested"].includes(event.operation)?
+          el("code","","Head "+event.evidence):link(event.evidence));
         if (event.request_id) entry.append(el("small","oc-sub","Receipt "+event.request_id));
         records.append(entry);
       }
@@ -201,34 +326,43 @@
 
     function draw() {
       const all=data.cases;
-      reveal.hidden=!all.some(c=>c.id===receipt?.case_id && c.revision>=receipt.revision);
+      assign.hidden=!data.repositories?.length;
+      assign.disabled=data.coding_enabled!==true;
+      setup.hidden=!Array.isArray(data.repositories) || !!data.repositories.length;
+      paused.hidden=assign.hidden || !assign.disabled;
+      reveal.hidden=!all.some(matchesReceipt);
       const q=search.value.trim().toLowerCase();
       tools.hidden=!all.length&&!q;
       for (const [key,b] of filters) {
-        const title={open:"Open",decisions:"Your decision",overdue:"Overdue",answered:"Recently answered"}[key];
+        const title={open:"Open",decisions:"Your decision",overdue:"Overdue",
+          answered:all.some(completed)?"Recently completed":"Recently answered"}[key];
         b.textContent=title+" "+all.filter(groups[key]).length;
         b.setAttribute("aria-pressed",String(key===filter));
       }
       const rows=all.filter(groups[filter]).filter(c=>/^#[0-9]+$/.test(q)?q==="#"+c.id:!q ||
-        ["#"+c.id,c.title,c.lead_name,c.decision,c.next_action,states[c.status],...c.threads.flatMap(t=>[t.url,t.reply_url,...(t.sources || []).map(s=>s.url)])]
+        ["#"+c.id,c.title,c.lead_name,c.decision,c.next_action,states[c.status],c.coding?.repo,...(c.threads || []).flatMap(t=>[t.url,t.reply_url,...(t.sources || []).map(s=>s.url)])]
           .some(s=>s?.toLowerCase().includes(q)));
       rows.sort(filter==="answered"?(a,b)=>b.answered_at-a.answered_at:
         (a,b)=>Number(!!b.decision)-Number(!!a.decision)||a.due_at-b.due_at||a.id-b.id);
       const previous=new Map([...list.querySelectorAll(".oc-card")].map(p=>[+p.dataset.caseId,p]));
       const nodes=rows.slice(0,limit).map(c=>{
         const prior=previous.get(c.id);
-        const version=JSON.stringify(c);
+        const version=JSON.stringify([c,data.coding_enabled,data.repositories]);
         if (prior && versions.get(prior)===version) return prior;
         const node=card(c,prior?.open || false);
         versions.set(node,version);
-        for (const selector of [".oc-history",".oc-engineering"]) {
+        const sameJob=c.coding && prior?.querySelector(".oc-coding")?.dataset.jobId===String(c.coding.id);
+        const keep=[".oc-history",".oc-engineering"];
+        if (sameJob) keep.push(".oc-issue",".oc-patch",".oc-copies",".oc-previous");
+        for (const selector of keep) {
           const panel=node.querySelector(selector);
           if (panel) panel.open=prior?.querySelector(selector)?.open || false;
         }
         return node;
       });
       if (!nodes.length) nodes.push(el("p","oc-sub",!all.length?
-        "Add a public issue or question to assign a lead and plan a reply.":q?
+        (assign.hidden?"Add a public issue or question to assign a lead and plan a reply.":
+          "Assign an issue to Engineering or open a case for a public question."):q?
           "No matches in this view.":"No cases in this view."));
       const focused=document.activeElement?.closest(".oc-card");
       const kept=new Set(nodes);
@@ -249,11 +383,17 @@
     }
     function edit(op,c) {
       if (disposed || editor) return;
+      const start=op==="code_issue", publish=op==="retry_pr", stop=op==="cancel_coding";
+      const revise=op==="revise_code", reviewing=revise || op==="accept_code";
+      const codingAction=start || publish || stop || reviewing;
+      const repos=data.repositories || [], job=c?.coding;
+      const repoAtOpen=name=>repos.find(r=>r.name===name);
+      if ((start || publish) && data.coding_enabled!==true) return;
       notice.textContent="";
       reveal.hidden=true;
       receipt=null;
       const priorIds=op==="create"?new Set(data.cases.map(row=>row.id)):null;
-      const title=el("h2","",labels[op]);
+      const title=el("h2","",start && !c?"Assign issue":labels[op]);
       title.id="oc-title";
       const form=el("form","oc-form");
       form.onsubmit=e=>e.preventDefault();
@@ -262,8 +402,10 @@
       const error=el("p","oc-alert");
       error.role="alert";
       const controls=el("div","oc-actions");
-      const cancel=button("Cancel",close);
+      const cancel=button(stop?"Keep working":"Cancel",close);
       const save=button(({create:"Add case",link:"Link thread",draft:"Save draft",
+        code_issue:"Start coding",cancel_coding:"Cancel job",retry_pr:job?.status==="uncertain"?"Check and retry PR":"Open pull request",
+        accept_code:"Mark complete",revise_code:"Save request",
         verify:"Record verified reply",reopen:"Reopen case",resolve:"Record decision"})[op] || "Save",submit,"primary");
       const saveLabel=save.textContent;
       controls.append(cancel,save);
@@ -273,17 +415,49 @@
       dialog.replaceChildren(form);
       function confirmed(result) {
         close();
-        receipt=result;
+        receipt=codingAction?{...result,request_id:requestId}:result;
         const existed=priorIds && (priorIds.has(result.case_id) || result.revision>1);
-        notice.textContent="Case #"+result.case_id+" · revision "+result.revision+" confirmed."+
-          (existed?" This discussion already had a case. The existing plan was kept.":"");
-        reveal.hidden=!data.cases.some(row=>row.id===result.case_id && row.revision>=result.revision);
+        const message={code_issue:"Coding request confirmed.",cancel_coding:"Cancellation request recorded.",
+          retry_pr:"GitHub check requested.",accept_code:"Completed locally.",
+          revise_code:"Changes saved. Choose Code this issue to assign another run."};
+        notice.textContent="Case #"+result.case_id+" · "+(codingAction?
+          "Job #"+result.job_id+" · "+message[op]:
+          "revision "+result.revision+" confirmed."+(existed?" This discussion already had a case. The existing plan was kept.":""));
+        reveal.hidden=!data.cases.some(matchesReceipt);
+      }
+      function codingChange(latest) {
+        if (c && (latest?.revision!==c.revision || latest.coding?.id!==job?.id))
+          return "This case or coding job changed.";
+        if (stop) return cancellable(latest.coding)?"":"This job can no longer be cancelled.";
+        if (reviewing) return canReview(latest,revise) && latest.coding.head===job.head &&
+          latest.coding.status===job.status?"":"This patch changed.";
+        if (data.coding_enabled!==true) return "The organization stopped.";
+        if (c && (!openForCode(latest) || (start && !canStart(latest.coding)))) return "This case changed.";
+        const name=publish?job.repo:inputs.repo.value;
+        if (!name) return "";
+        const prior=repoAtOpen(name), repo=data.repositories?.find(r=>r.name===name);
+        if (!prior || !repo || prior.base!==repo.base || prior.target!==repo.target || prior.runner!==repo.runner ||
+            prior.can_submit!==repo.can_submit || prior.registration!==repo.registration)
+          return "The repository settings or base commit changed.";
+        if (publish && (!canPublish(latest.coding,repo) || latest.coding.repo!==job.repo || latest.coding.head!==job.head ||
+            latest.coding.status!==job.status)) return "The pull request or commit changed.";
+        return "";
       }
       let requestId, forget, retry;
       const current=editor={busy:false, check(){
         if (requestId) {
           for (const row of data.cases) {
             if (c && c.id!==row.id) continue;
+            if (codingAction) {
+              const saved=row.coding;
+              if (saved?.request_id!==requestId || saved.case_id!==row.id ||
+                  (start?saved.id===job?.id:saved.id!==job.id)) continue;
+              if (reviewing && (row.revision!==c.revision+1 || saved.head!==job.head ||
+                  saved.status!==(revise?"revision_requested":"accepted"))) continue;
+              forget?.();
+              confirmed({case_id:row.id,revision:row.revision,job_id:saved.id});
+              return;
+            }
             const event=row.history?.find(item=>item.request_id===requestId);
             if (event) {
               forget?.();
@@ -292,13 +466,23 @@
             }
           }
         }
-        if (retry || current.busy) return;
+        if (current.busy) return;
+        const latest=c && data?.cases.find(row=>row.id===c.id);
+        if (codingAction) {
+          const reason=codingChange(latest);
+          if (reason) {
+            save.disabled=true;
+            if (inputs.approved) inputs.approved.checked=false;
+            error.textContent=reason+" Copy any edits, then reopen to review.";
+          }
+          return;
+        }
+        if (retry) return;
         if (inputs.lead_id?.value && !data.leads.some(m=>m.id===inputs.lead_id.value)) {
           save.disabled=true;
           error.textContent="The selected lead is no longer active. Copy any edits, then reopen to choose an active lead.";
           return;
         }
-        const latest=c && data?.cases.find(row=>row.id===c.id);
         if (c && latest?.revision!==c.revision) {
           save.disabled=true;
           error.textContent="This case changed. Copy any edits, then reopen the current version.";
@@ -327,8 +511,9 @@
         }
         node.oninput=()=>{
           node.setCustomValidity("");
-          // Approval belongs to the exact public links and observed text on screen.
-          if (inputs.approved && ["url","reply_url","observed"].includes(name)) inputs.approved.checked=false;
+          // Approval belongs to the exact inputs the owner reviewed.
+          if (inputs.approved && ((codingAction && name!=="approved") ||
+              ["url","reply_url","observed"].includes(name))) inputs.approved.checked=false;
         };
         fields.append(wrap);
         inputs[name]=node;
@@ -340,6 +525,62 @@
         for (const [id,text] of choices) node.append(new Option(text,id));
         node.value=value || "";
         return node;
+      }
+      if (start) {
+        hint.textContent=(job?.status==="revision_requested"?"The original issue and requested changes are included. ":
+          c?"The case plan is included. ":"Engineering will own the new case. ")+
+          "Studio sends the issue and selected source code to Codex to prepare and test a patch.";
+        const repo=select("repo","Repository",repos.map(r=>[r.name,r.name]),repos.length===1?repos[0].name:"");
+        const base=el("code","oc-base");
+        const suite=el("p","oc-sub");
+        fields.append(base,suite);
+        const description=field("description",c?"Additional instructions (optional)":"Issue description","textarea","",4000);
+        description.required=!c;
+        description.placeholder=c?"Add any constraints or test expectations.":"What went wrong? What should happen instead?";
+        const pr=field("submit_pr","Push the branch and open a pull request on GitHub","checkbox");
+        pr.required=false;
+        const destination=el("p","oc-sub");
+        fields.append(destination);
+        const approval=field("approved","","checkbox");
+        function review() {
+          const target=repoAtOpen(repo.value);
+          destination.textContent=pr.checked?"GitHub · "+target.name+" → "+target.target+". Open for review only. No merge.":
+            target && !allowsPR(target)?"Local only. This repository has no GitHub submission configured.":
+            "Local only. Nothing will be pushed to GitHub.";
+          approval.nextElementSibling.textContent=pr.checked?"I approve up to 5 Codex calls and opening this pull request.":
+            "I approve up to 5 Codex calls for a local patch.";
+        }
+        repo.onchange=()=>{
+          const target=repoAtOpen(repo.value);
+          base.textContent=target?target.target+" · Base "+target.base:"";
+          suite.textContent=localSuite(target?.runner);
+          suite.hidden=!suite.textContent;
+          pr.checked=approval.checked=false;
+          pr.disabled=!allowsPR(target);
+          review();
+          current.check();
+        };
+        pr.onchange=review;
+        repo.onchange();
+      }
+      if (publish) {
+        const target=repoAtOpen(job.repo);
+        hint.textContent="Use the existing commit for job #"+job.id+". No more Codex calls. No merge.";
+        fields.append(el("strong","","GitHub · "+job.repo+" → "+target.target),
+          el("code","oc-base","Head "+job.head));
+        if (job.status==="uncertain") fields.append(el("p","oc-alert",
+          "The last submission was unconfirmed. Studio will check GitHub before retrying."));
+        field("approved","I approve pushing this branch and opening a pull request on GitHub.","checkbox");
+      }
+      if (stop) hint.textContent="Stop job #"+job.id+" in "+job.repo+"? Calls already made still count."+
+        (job.head && job.submit_pr?" Check GitHub separately. A previous submission may still have opened a pull request.":"");
+      if (reviewing) {
+        hint.textContent=revise?"Save your feedback now. A new run requires a separate coding assignment.":
+          "Complete this case locally. Nothing will be published or merged."+
+          (job.status==="ready" && canPublish(job,repoAtOpen(job.repo))?" If you want a GitHub pull request, open it before completing the case.":"");
+        fields.append(el("strong","",job.repo+" · Job #"+job.id),el("code","oc-base","Head "+job.head));
+        field("note",revise?"Requested changes":"Review note (optional)","textarea","",800).required=revise;
+        field("approved",revise?"I reviewed this patch and want these changes.":"I reviewed this patch and accept the work.","checkbox");
       }
       if (c?.draft && (op==="wait" || op==="link"))
         hint.textContent="This can clear the current draft. Copy anything you want to keep before continuing.";
@@ -393,6 +634,10 @@
       dialog.showModal();
       async function submit() {
         if (current!==editor || current.busy || save.disabled) return;
+        if (codingAction) {
+          current.check();
+          if (current!==editor || save.disabled) return;
+        }
         error.textContent="";
         if (retry) return send(retry);
         const values={};
@@ -407,7 +652,7 @@
             values[key]=c && node.value===localInput(c.due_at)?c.due_at:seconds;
           } else {
             values[key]=key==="observed"?node.value:node.value.trim();
-            if (!values[key]) node.setCustomValidity("Complete this field.");
+            if (node.required && !values[key]) node.setCustomValidity("Complete this field.");
           }
         }
         if (values.remaining_calls>values.call_budget)
@@ -418,6 +663,24 @@
           return;
         }
         if (!form.reportValidity()) return;
+        if (codingAction) {
+          const command={action:op,...(c?{case_id:c.id,revision:c.revision}:{}),...values};
+          if (start) {
+            const target=repoAtOpen(values.repo);
+            if (!target || (values.submit_pr && !allowsPR(target))) return;
+            command.base=target.base;
+            if (target.registration || values.submit_pr || target.runner==="native") command.registration=target.registration;
+            if (c) command.previous_job_id=job?.id || 0;
+          } else {
+            command.job_id=job.id;
+            if (publish || reviewing) command.head=job.head;
+            if (reviewing) {
+              command.action="review_code";
+              command.decision=revise?"revise":"accept";
+            }
+          }
+          return send(command);
+        }
         if (op==="plan") {
           for (const key of Object.keys(values)) if (values[key]===c[key]) delete values[key];
           if (!Object.keys(values).length) {
@@ -433,12 +696,21 @@
         current.busy=fields.disabled=save.disabled=cancel.disabled=true;
         try {
           const result=await act(action,{onRequestId(id,clear){ requestId=id; forget=clear; }});
-          if (editor===current) confirmed(result);
+          if (editor!==current) return;
+          if (codingAction && (!result?.job_id || !result.case_id || !result.revision ||
+              (c && (result.case_id!==c.id || result.revision!==c.revision+(reviewing?1:0))) ||
+              (start?result.job_id===job?.id:result.job_id!==job.id))) {
+            current.busy=cancel.disabled=false;
+            error.textContent="Couldn’t confirm the coding receipt. Check the case before retrying.";
+            return;
+          }
+          confirmed(result);
         } catch (e) {
           if (editor!==current) return;
           current.busy=save.disabled=cancel.disabled=false;
           retry=e.status || !requestId?null:action;
           fields.disabled=!!retry;
+          if (codingAction && !retry && inputs.approved) inputs.approved.checked=false;
           if (retry) save.textContent="Retry same request";
           else save.textContent=saveLabel;
           error.textContent=e.message || "Couldn’t confirm this change. Check the latest activity before retrying.";
@@ -464,7 +736,10 @@
         const next=JSON.stringify(value);
         if (next!==signature) { signature=next; draw(); }
       },
-      hide:close,
+      hide() {
+        close();
+        for (const panel of list.querySelectorAll(".oc-previous[open]")) panel.open=false;
+      },
       destroy() {
         disposed=true;
         close();

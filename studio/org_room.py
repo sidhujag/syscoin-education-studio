@@ -46,6 +46,8 @@ a change of mind. Bring your own perspective. Ask a genuine question when useful
 automatically. Use natural spoken language, at most 740 characters. No markdown or byline.
 Use your actual responsibilities, evidence and recent work. Say what still needs checking.
 Only claim work you can support. Distinguish a plan, a simulation and an observation.
+For a coding question use current coding_cases ahead of older conversation. Local checks
+and owner acceptance alone do not establish remote CI, merge, release or deployment.
 You are talking in the private Studio room. Use voice_access for current options and
 connection facts, ahead of past statements about what you can do. When a goal needs
 another step, work out the best route, who can do it and what would confirm success.
@@ -220,7 +222,7 @@ def _team(db, who):
 
 def assert_current(db, context, now=None, *, answer=""):
     """Revalidate the visible evidence in the send and completion transactions."""
-    from . import org_coordination, org_lineage
+    from . import org_cases, org_coordination, org_lineage
     projects = _projects(db,context) if "projects" in context else None
     projects = org_lineage.Inputs().projects(db,now if now is not None else context["at"],projects)
     hidden = {b["project_id"] for b in context.get("studio",{}).get("briefs",()) if b.get("issue")=="source"}
@@ -228,7 +230,10 @@ def assert_current(db, context, now=None, *, answer=""):
         if project["id"] in hidden:
             org_coordination.conceal(project)
     team = _team(db,context["you"]["id"]) if "team" in context else None
-    if (context.get("team") != team or context.get("projects") != projects or not org_direction.current(db,context)
+    coding = (org_cases.coding_cases(db, context["you"]["id"], context["messages"][0]["body"])
+              if "coding_cases" in context else None)
+    if (context.get("coding_cases") != coding or context.get("team") != team
+            or context.get("projects") != projects or not org_direction.current(db,context)
             or not org_coordination.current(db,now if now is not None else context.get("at"),context,
                                             standup=True,answer=answer)):
         from .org_runtime import Interrupted
@@ -266,11 +271,14 @@ def prepare(db, who, question, now, index, trace):
         context["you"] = {"id":key, "traits":person["traits"],
                           **{k:person[k] for k in ("personality","interests","outlook") if _neutral(person[k])}}
     else:
-        from . import org_coordination
+        from . import org_cases, org_coordination
         context["voice_access"] = voice_access(db,key,now)
         org_direction.attach(db,who,context)
         context["recent"] = org_coordination.recent(db, key, standup=True)
         context["projects"] = _projects(db, context)
+        coding = org_cases.coding_cases(db, key, question["question"])
+        if coding:
+            context["coding_cases"] = coding
         if who["rank"]!="staff":
             org_coordination.attach(db,who,now,context,standup=True)
             context.update(direction=settings(db)["goal"],charter=org_brain.CHARTER)

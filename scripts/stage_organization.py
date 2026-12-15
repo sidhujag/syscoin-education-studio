@@ -25,7 +25,8 @@ LEDGER = "postmill-drafts.sqlite3"
 TEAM = org_standalone.DATABASE
 INTEGRATED = {"org_briefs_workflow", "org_brief_links", "org_held_events", "org_brief_wakes",
               "org_cases", "org_case_threads", "org_case_sources", "org_case_history",
-              "org_engineering_receipts", "org_experiments", "org_experiment_readers"}
+              "org_engineering_receipts", "org_experiments", "org_experiment_readers",
+              "org_repositories", "org_coding", "org_code_reviews"}
 SIDECARS = ("-wal", "-shm", "-journal")
 
 # The last pre-Organization Studio schema. Some tables are created on first use.

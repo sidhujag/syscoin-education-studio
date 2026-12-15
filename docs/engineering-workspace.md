@@ -1,4 +1,70 @@
-# Engineering evidence for a Daily work case
+# Assign an issue to Engineering
+
+In the full [Studio desk](http://127.0.0.1:8765/organization/?view=studio), open **Aster → Daily work → Assign issue**. Select the repository and describe the observed behavior and the expected result. You can also open an existing case and choose **Code this issue** to include the saved case plan. Paste the actual report if the plan only contains a link. Studio does not fetch GitHub issues from a URL.
+
+The organization must be running with Codex. The owner chooses one of two outcomes.
+
+* **Local patch** keeps the tested commit, patch and logs in Studio. This is the default. If GitHub is enabled for the repository, **Open pull request** can submit this exact commit later without another model call.
+* **Push the branch and open a pull request** asks Studio to submit the tested change for review. The branch is new, the PR is open for review and merging remains a human decision. This can trigger normal GitHub checks on the repository.
+
+The assignment sends the issue, selected tracked source, and limited diagnostics to the configured Codex provider. Use repositories approved for that purpose. Screening for common credentials is best effort. Never put secrets in issue text, tracked files, test plans, or build images. Each job uses up to five calls, including lookups and one possible repair. The organization allowance and voice reserve apply. No API-key fallback is used.
+
+## Register a trusted checkout
+
+Run from the updated Studio source. Set the database explicitly when using a separate service installation. This example uses the default macOS service path.
+
+```sh
+DB="$HOME/Library/Application Support/Syscoin Education Studio/.studio/studio.sqlite"
+python3 -m studio.org_coding --db "$DB" register \
+  --repo /absolute/path/to/checkout --name owner/repository
+python3 -m studio.org_coding --db "$DB" list
+```
+
+This selects the current **committed HEAD**. Refresh the desk after registration. Rerun registration after updating the source branch or changing the runner. Registration itself never starts work. To revoke a checkout, use `python3 -m studio.org_coding --db "$DB" remove --name owner/repository`. Studio discards outdated assignments. A push already in flight can still reach GitHub.
+
+Add `--allow-pr --target main` to registration for a repository that should accept pull requests. Substitute the actual target branch. The trusted checkout's fetch and push origin must both match that GitHub repository. The service user needs Git and GitHub CLI signed in with permission to push a new branch and open a PR. The local base must match the remote target at submission. No force push, automatic merge, deployment, messaging, or social publishing is part of this workflow.
+
+## What the engineer does
+
+1. Studio exports the pinned commit into a separate Git repository. It ignores uncommitted edits. The engineer searches relevant source, requests more context when necessary, and returns literal edits plus new regression tests. Studio applies them to the isolated checkout and creates a single commit.
+2. The worker runs those new tests on the original base. An expected failure must be observed. The same tests must pass with the fix. It also checks the build, focused tests and the configured suite. A failed test can send the engineer back for one repair against the original source. Inspect the tests and the logs to judge coverage.
+3. The case shows the original issue, diff, evidence, usage and any requested local drafts. The proposed branch appears on GitHub only during PR submission. The artifacts directory contains the detached `checkout`, `change.patch`, `plan.json` and stage logs. Failed attempts may have partial evidence. Keep this directory private.
+4. For a local issue, **Request changes** records feedback. Assign the revision to start another attempt. On the same case revision and registered checkout, Engineering receives the reviewed commit ID, patch, drafts and feedback. Each attempt starts from the original base and repeats the checks. Expand **Previous review** to see the last tested change while a revision is pending or needs clarification.
+5. **Accept work** records review of that head and completes the private case. Open the PR first if desired. The lead receives the latest decision. A case linked to a public discussion still needs separate verification of the actual reply. Local acceptance never counts as a GitHub approval, merge or release.
+
+Cancel queued or active work on the case. Stop interrupts the organization. For an unconfirmed GitHub handoff, check the named branch and use **Check and retry PR**. Studio reconciles the existing branch and PR before any new write. A conflicting ref, closed PR or changed base requires review. An expired or interrupted worker never silently repeats a paid request.
+
+### Choose a test environment
+
+**Default Python checks** use the macOS sandbox and standard-library unittest. They allow imports from the tracked tree, read-only source, a temporary scratch directory and no network or process launches. A missing sandbox stops execution. Reproduction requires an assertion failure and matching test identities on the candidate. The full stage uses unittest discovery. This mode is suitable for offline standard-library projects.
+
+**Native builds** use an owner-provided plan with `--native /absolute/path/to/plan.json`. The local Docker engine must expose its Unix socket and have the image already installed. Use an immutable image ID, available with `docker image inspect --format '{{.Id}}' IMAGE`. The image must include its dependencies, /bin/sleep, /bin/tar and /usr/bin/sha256sum, and declare no volumes. The worker starts disposable non-root containers without networking or host mounts. Each revision has a fresh 2 GiB work area. Each Docker call has a 120-second limit and the whole native check has an eight-minute limit. Use targeted, repeatable builds that fit these limits.
+
+For a small C++ project with an existing check and one new executable regression, replace the placeholder with the local toolchain ID and adapt these paths to the project.
+
+```json
+{
+  "image": "sha256:REPLACE_WITH_64_HEX_DIGITS",
+  "test_pattern": "tests/test_*.cpp",
+  "guidance": "Create tests/test_answer.cpp against src/answer.cpp. On an incorrect result print answer mismatch and return 1.",
+  "build": [
+    ["g++","-std=c++17","src/answer.cpp","tests/test_answer.cpp","-o","regression"],
+    ["g++","-std=c++17","src/answer.cpp","tests/existing.cpp","-o","existing"]
+  ],
+  "targeted": ["./regression"],
+  "full": [["./regression"],["./existing"]],
+  "expected_failure": 1,
+  "failure_marker": "answer mismatch"
+}
+```
+
+Only test guidance and the path pattern enter the model prompt. The owner selects the commands. The base build must succeed before the targeted check fails with both the specified exit and marker. The head must build and pass the targeted and full commands. “Full” covers the registered commands. CI and release status remain separate.
+
+Both modes support ordinary tracked text and regular Git files. Checkouts with symlinks, submodules or transformed exports are refused. Limits include 50,000 files, a 512 MiB Git archive, up to 16 new tests and a 200,000-byte review patch. The model receives ranked excerpts, so large issues can need narrower assignments.
+
+## Manually verify a pre-existing change
+
+The separate owner CLI below is useful when a human already prepared a commit. Its commands run with the owner's privileges.
 
 Use this owner-only command from the full Studio directory. In **Organization → Daily work**, open a case and confirm the lead and acceptance criteria. The command saves a dated receipt on that case. Looking at the case never starts Git or runs a test.
 

@@ -72,6 +72,9 @@ def _receipt(row, case, *, detail=False, latest=True):
     data["observed_at"] = {}
     data["patch_review"] = "approved" if current and phase in ("checking", "tested") else "pending"
     evidence = json.loads(row["evidence"]) if (current or detail) and phase == "tested" else {}
+    if evidence.get("automated"):
+        data["patch_review"] = ({"accept":"approved","revise":"changes_requested"}.get(
+            evidence.get("local_review"),"pending") if current else "pending")
     verified = {}
     for kind in (*_LOCAL, *_FACTS):
         item = evidence.get(kind, {})

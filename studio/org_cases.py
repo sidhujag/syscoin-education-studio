@@ -256,6 +256,7 @@ def act(db, now, data):
         if store.integer(data.get("revision"),1,MAX_ID,"case revision")!=case["revision"]:
             raise store.Conflict("This case changed. Refresh before editing.")
         op = data.get("operation")
+        previous = case.copy()
         change = _change(db,now,data,case,op)
     else:
         raise ValueError("Choose create or update.")
@@ -270,6 +271,9 @@ def act(db, now, data):
                    status,request_id,details) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                    (case["id"],case["revision"],op,note,evidence,now,case["lead_id"],case["status"],
                     data.get("request_id",""),store.compact(case)))
+        if op=="plan":
+            from . import org_coding
+            org_coding.reschedule(db,previous,case)
         store.event(db,now,"owner","case",f"Case #{case['id']} · {op}",peer=case["lead_id"])
     return {"case_id":case["id"],"revision":case["revision"]}
 
@@ -280,6 +284,9 @@ def board(db, now):
     result = {"cases":[],"leads":[],"counts":counts}
     if not _installed(db):
         return result
+    from . import org_coding
+    if org_coding.installed(db):
+        result.update(repositories=org_coding.repositories(db),coding_enabled=bool(store.settings(db)["enabled"]))
     result["leads"] = [dict(r) for r in db.execute(
         f"SELECT id,name,role FROM org_members WHERE {LEADS} ORDER BY name,id")]
     for row in db.execute("""SELECT c.*, m.name AS lead_name, m.active FROM org_cases c
@@ -303,8 +310,67 @@ def board(db, now):
         case["history"] = [dict(r) for r in db.execute("""SELECT revision,operation,note,evidence,at,lead_id,status,request_id
             FROM org_case_history WHERE case_id=? ORDER BY revision DESC LIMIT 10""",(key,))]
         case["engineering"] = org_engineering.summary(db,key)
+        case["coding"] = org_coding.view(db,key,private=True)
         result["cases"].append(case)
     return result
+
+
+_CASE_NUMBER = re.compile(r"\b(?:case|caso)\b\s*(?:#|no\.?|number|n[uú]mero)?\s*([1-9][0-9]{0,18})\b", re.I)
+
+
+def coding_cases(db, actor, question):
+    """A minimal view for an explicit owner request in private Standup or a direct message."""
+    from . import org_coding, org_engineering
+    keys = list(dict.fromkeys(int(n) for n in _CASE_NUMBER.findall(question)))[:3]
+    if not keys or not org_coding.installed(db):
+        return []
+    items = []
+    for key in keys:
+        if key >= 2**63:
+            continue
+        # Select only the fields needed to verify this assignment. No checkout,
+        # patch, issue description, review notes, drafts or command output.
+        job = db.execute("""SELECT id,case_id,revision,lead,engineer_id,registration,repo,
+                base,submit_pr,status,receipt_id,head FROM org_coding
+                WHERE case_id=? ORDER BY id DESC LIMIT 1""", (key,)).fetchone()
+        if not job or actor not in ("coordinator", job["lead"], job["engineer_id"]):
+            continue
+        if not org_coding.applicable(db, job) or job["status"] == "stale":
+            items.append({"case_id":key, "current":False, "status":"stale"})
+            continue
+        status = job["status"]
+        if status not in (*org_coding.ACTIVE, "accepted", "ready", "opened", "revision_requested",
+                          "uncertain", "failed", "cancelled"):
+            continue
+        item = {"case_id":key, "job_id":job["id"], "current":True, "status":status}
+        items.append(item)
+        # A new job can inherit a prior receipt ID until its first check.
+        if not job["head"]:
+            continue
+        proof = org_engineering.summary(db, key)
+        if (not proof or not proof["current"] or proof["phase"] != "tested"
+                or proof["id"] != job["receipt_id"] or proof["base"] != job["base"]
+                or proof["head"] != job["head"]):
+            items[-1] = {"case_id":key, "current":False, "status":"stale"}
+            continue
+        review = db.execute("SELECT decision FROM org_code_reviews WHERE job_id=? AND head=?",
+                            (job["id"], job["head"])).fetchone()
+        decision = {"accepted":"accept", "revision_requested":"revise"}.get(status)
+        if ((review[0] if review else None) != decision or proof["patch_review"] !=
+                {"accept":"approved", "revise":"changes_requested", None:"pending"}[decision]):
+            items[-1] = {"case_id":key, "current":False, "status":"stale"}
+            continue
+        item.update(head=proof["head"], owner_review=proof["patch_review"],
+                    checks={step:proof[step] for step in org_engineering._LOCAL})
+    return items
+
+
+def _direct_cases(db, context):
+    # Only new one-to-one owner messages can request case evidence. Earlier
+    # conversations, group posts, staff mail and routine notifications cannot.
+    request = " ".join(m["body"] for m in context.get("messages", ())
+                       if m.get("sender") == "owner" and m.get("kind") == "message")
+    return coding_cases(db, context["you"]["id"], request) if request else []
 
 
 def attach(db, who, now, context):
@@ -326,9 +392,15 @@ def attach(db, who, now, context):
         FROM org_cases c JOIN org_members m ON m.id=c.lead_id
         WHERE c.status!='answered' AND (c.lead_id=? OR ?='coordinator')
         ORDER BY pending_decision DESC,c.due_at,c.id LIMIT ? OFFSET ?"""
+    coding = _direct_cases(db, context)
+    guidance = ""
+    if coding:
+        context["coding_cases"] = coding
+        guidance = ("\nUse current coding_cases for the private owner reply only. "
+                    "Local acceptance and tests do not confirm remote CI, merge, release or deployment.")
     cases = [dict(row) for row in db.execute(query,(now,actor,actor,6,0))]
     if not cases:
-        return ""
+        return guidance
     # Keep the four highest priorities on every turn. Rotate the remaining
     # slots so an unresolved decision can't indefinitely hide older requests.
     if len(cases)==6 and turns[0]:
@@ -342,18 +414,29 @@ def attach(db, who, now, context):
         offset = 4 + 2 * (work_turns % ((total-3)//2))
         if offset>4:
             cases[4:] = [dict(row) for row in db.execute(query,(now,actor,actor,2,offset))]
+    from . import org_coding
     for case in cases:
+        job = org_coding.view(db,case["id"])
+        if job:
+            case["coding"] = job
         case["engineering"] = org_engineering.summary(db,case["id"])
     context["daily_cases"] = cases
-    return ("\nUse the owner's daily_cases brief, criteria and next action to plan support work. "
+    return guidance + ("\nUse the owner's daily_cases brief, criteria and next action to plan support work. "
             "Report overdue cases, missing leads and evidence to your manager by case ID. "
             "Treat stale engineering checks as historical. Remaining calls are estimates. "
+            "A coding assignment uses a separate isolated engineering worker. Report only its current verified "
+            "receipt and confirmed PR URL. Local checks never establish merge, deployment or publication. "
             "Only the owner can verify a public reply.")
 
 
 def current(db, context):
     from . import org_engineering
+    from . import org_coding
+    if "coding_cases" in context and context["coding_cases"] != _direct_cases(db, context):
+        return False
     for item in context.get("daily_cases",()):
+        if item.get("coding")!=org_coding.view(db,item["id"]):
+            return False
         if item["engineering"]!=org_engineering.summary(db,item["id"]):
             return False
         if not db.execute("""SELECT 1 FROM org_cases c JOIN org_members m ON m.id=c.lead_id

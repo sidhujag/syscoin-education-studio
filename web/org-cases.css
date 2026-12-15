@@ -67,3 +67,19 @@
 .oc-engineering h4 { margin-top:16px; }
 .oc-engineering dl { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr)); margin-bottom:12px; }
 .oc-engineering dl>div { border-top:1px solid var(--line); padding-top:6px; }
+.oc-setup,.oc-paused { margin-bottom:14px; }
+.oc-setup code { margin:8px 0; }
+.oc-setup summary,.oc-coding summary { padding:8px 0; color:var(--mint); }
+.oc-coding { grid-column:1/-1; display:grid; gap:6px; grid-template-columns:minmax(0,1fr);
+  background:var(--ground); border-radius:10px; padding:14px; overflow-wrap:anywhere; }
+.oc-coding details { border-top:1px solid var(--line); font-size:14px; }
+.oc-setup code,.oc-coding code,.oc-base,.oc-coding pre { display:block; font:13px/1.55 var(--mono);
+  overflow-wrap:anywhere; white-space:pre-wrap; }
+.oc-base:empty { display:none; }
+.oc-coding pre { max-height:42dvh; overflow:auto; background:var(--panel); padding:12px; border-radius:8px; }
+.oc-files { margin-top:10px; }
+.oc-files code { user-select:all; }
+.oc-files button { margin:6px 10px 4px 0; }
+.oc-issue p { max-height:36dvh; overflow:auto; padding-bottom:10px; }
+.oc-copies h4 { margin-top:10px; }
+.oc-form textarea[name=description] { min-height:132px; }

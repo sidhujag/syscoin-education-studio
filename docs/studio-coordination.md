@@ -2,6 +2,10 @@
 
 Open **Organization → Aster** in the full Studio. Use **Daily work** for support, **Brief Aster** for a team assignment and **Weekly review** to check results. Standalone Standup cannot see Studio research. Opening an empty workspace creates a different team.
 
+## Give Engineering an issue
+
+Use **Daily work → Assign issue** with a [registered checkout](engineering-workspace.md). Enter the issue itself. The engineer inspects source, commits a change in isolation and tests the regression on both revisions. Review the patch locally or authorize a pull request. Use **Code this issue** from an existing support case to keep its tests and review in the same place.
+
 ## Follow a support case from intake to answer
 
 Suppose a reader reports that the quickstart fails. A fix on a newer commit may still leave them blocked on the latest release.

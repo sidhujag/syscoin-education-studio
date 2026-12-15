@@ -109,6 +109,24 @@ def state(db,now,provider):
     ctl = dict(settings(db))
     for key in ("enabled","staffing","testnet"):
         ctl[key] = bool(ctl[key])
+    if not ctl["enabled"] and ctl["failures"] >= 3:
+        # Older installations saved only a generic rejection. Show what the
+        # receipts actually establish, excluding intervening meeting replies.
+        failed = db.execute("""SELECT t.id,m.name,t.result FROM org_turns t
+            JOIN org_members m ON m.id=t.member_id
+            WHERE t.epoch=? AND t.status='failed' AND t.charged=1 AND t.finished_at<=?
+              AND t.result NOT IN (?, 'Meet response check')
+              AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
+            ORDER BY t.id DESC LIMIT 3""",(ctl["epoch"],ctl["stopped_at"],org_runtime.MEET_REHEARSAL)).fetchall()
+        if failed:
+            def summary(row):
+                reason = ("result rejected" if row["result"].startswith("Turn rejected.")
+                          else "provider error" if row["result"].startswith("Codex") else "failed")
+                return f"#{row['id']} {row['name']} ({reason})"
+            history = ", ".join(summary(row) for row in reversed(failed))
+            detail = ("Studio did not record the rejected field." if
+                      ctl["issue"]=="Turn rejected. No decisions were applied." else ctl["issue"])
+            ctl["issue"] = f"{history}. {detail} Queued work is saved."
     working = db.execute("""SELECT member_id,started_at,status FROM org_turns
                            WHERE status IN ('preparing','working') AND deadline>?""",(now,)).fetchone()
     waiting = db.execute("""SELECT count(*) FROM org_turns WHERE status='interrupted' AND finished_at IS NULL

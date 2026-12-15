@@ -127,6 +127,25 @@ def _fields(row, names):
     return {k:row[k] for k in names.split()}
 
 
+def revision_choices(db, actor, context, spec):
+    """An attachment is evidence. Only the author can extend its revision history."""
+    packet = context["my_work"]
+    items = [*packet.get("mine", ()), packet.get("inspect"), *packet.get("also_attached", ())]
+    visible = {item["id"] for item in items if item and "id" in item}
+    choices = [r[0] for r in db.execute("""SELECT w.id FROM org_work w
+        WHERE w.member_id=? AND w.id IN (SELECT value FROM json_each(?))
+          AND NOT EXISTS (SELECT 1 FROM org_work newer WHERE newer.root=w.root AND newer.version>w.version)
+        ORDER BY w.id DESC""", (actor, json.dumps(sorted(visible))))] if visible else []
+    spec["properties"]["deliverable"]["properties"]["revision_of"]["enum"] = [0, *choices]
+    packet["revisable_ids"] = choices
+    return """
+Use revision_of=0 for new work, for comments on another person's work or when returning no work.
+Only my_work.revisable_ids are your own current revisions. An item in inspect can belong to someone else.
+For a private message supply a short subject (1–100 characters) and body (1–900). Omit unused messages.
+Keep the report under 1000 characters, focus under 300 and memory under 900. Pick one concrete step.
+Prefer a short complete result. Leave optional changes empty unless needed."""
+
+
 def _personal(db, who, context, now, index, trace):
     context["agenda"] = org_agenda.describe(db,who["id"],now)
     context["you"]["traits"] = org_personality.active(db,who["id"])

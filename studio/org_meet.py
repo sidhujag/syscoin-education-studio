@@ -155,6 +155,23 @@ def decide(path, epoch, context, clock, *, rehearsal_end=None):
             org_runtime._receipt(db, key, int(clock()), usage, status, label, unspent)
 
 
+def _connection_check(text, via):
+    """Answer literal transport checks from the input we just received."""
+    question = re.sub(r"[,.?!]+", " ", text.casefold()).split()
+    if question[:1] == ["aster"]:
+        question.pop(0)
+    if question[-1:] == ["aster"]:
+        question.pop()
+    words = " ".join(question)
+    if words in ("can you hear me", "can you hear me now", "is my mic working"):
+        if via == "chat":
+            return "I see your message. Try speaking to check your mic."
+        return "Yes, your words are coming through in captions."
+    if via == "chat" and words in ("can you read this", "can you see my message", "can you see this message"):
+        return "Yes, I can read your chat message."
+    return ""
+
+
 class Conversation:
     def __init__(self, path, epoch, end, brief, *, clock=time.time, rehearsal=False):
         self.path, self.epoch, self.end = path, epoch, end
@@ -195,9 +212,11 @@ class Conversation:
         turns = [{"speaker": "Aster" if r["speaker_name"].casefold().startswith("aster venn") else "participant",
                   "via":r.get("via","caption"),
                   "text": _safe(r["transcription"]["transcript"], 700)} for r in rows[-4:]]
-        line = decide(self.path, self.epoch, {"brief": self.brief, "discussion": turns,
-                      "addressed": bool(direct), "previous_response": self.previous}, self.clock,
-                      rehearsal_end=self.end if self.rehearsal else None)
+        line = _connection_check(text, turns[-1]["via"]) if direct else ""
+        if not line:
+            line = decide(self.path, self.epoch, {"brief": self.brief, "discussion": turns,
+                          "addressed": bool(direct), "previous_response": self.previous}, self.clock,
+                          rehearsal_end=self.end if self.rehearsal else None)
         if line is _BUSY:
             # No call was attempted. Reconsider only while this is still the latest fresh question.
             return

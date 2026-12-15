@@ -340,6 +340,56 @@ class OrganizationRuntime(TestCase):
         self.assertTrue(self.tick(after=180))
         self.assertEqual(self.one("SELECT failures FROM org_control")[0], 0)
 
+    def test_handoffs_are_readable_but_only_current_own_work_can_be_revised(self):
+        with store.database(self.path, write=True) as db:
+            author = store.member(db,"protocol")
+            recipient = store.member(db,"engineering")
+            def item(person, previous=0):
+                spec = work.prepare(dict(BRIEF,fixture="",revision_of=previous),{})
+                return work.save(db,self.now,person,spec,[])
+            old = item(recipient)
+            current = item(recipient,old)
+            other = item(author)
+            store.event(db,self.now,"protocol","handoff","Read this","Review the design",
+                        peer="engineering",notify=True,work_id=other)
+            context, schema, _ = runtime.brain.prepare(db,recipient,self.swarm.catalog,self.now)
+            runtime.org_lineage.Inputs().prepare(db,self.now,context,[])
+            runtime.brain.revision_choices(db,"engineering",context,schema)
+            self.assertEqual(context["my_work"]["inspect"]["id"],other)
+            self.assertEqual(context["my_work"]["revisable_ids"], [current])
+            field = schema["properties"]["deliverable"]["properties"]["revision_of"]
+            for value in (0,current):
+                self.assertTrue(codex_runner._matches(value,field))
+            for value in (old,other):
+                self.assertFalse(codex_runner._matches(value,field))
+            context["my_work"]["mine"] = []
+            runtime.brain.revision_choices(db,"engineering",context,schema)
+            self.assertEqual(field["enum"],[0])
+            self.assertFalse(context["my_work"]["revisable_ids"])
+            with self.assertRaisesRegex(ValueError,"author"):
+                item(recipient,other)
+
+    def test_neutral_heading_does_not_copy_private_report_to_another_member(self):
+        self.ask("engineering")
+        self.assertTrue(self.tick(title="Private report",messages=[{**mail("protocol"),"subject":" "}]))
+        self.assertEqual(tuple(self.one("SELECT title,body FROM org_events WHERE kind='handoff'")),
+                         ("Team message",mail("protocol")["body"]))
+
+    def test_own_rejection_guides_next_attempt_without_leaking_draft(self):
+        self.ask("engineering")
+        with self.assertLogs(runtime.LOG,"WARNING"):
+            self.tick(messages=[{**mail("protocol"),"subject":"unpublished "*20}])
+        self.restart()
+        self.ask("engineering")
+        with store.database(self.path) as db:
+            self.assertEqual(runtime._repair_hint(db,"protocol",500),"")
+        self.assertTrue(self.tick(after=181))
+        instructions = self.request.call_args.args[4]
+        self.assertIn("Check the subject field",instructions)
+        self.assertNotIn("unpublished",instructions)
+        with store.database(self.path) as db:
+            self.assertEqual(runtime._repair_hint(db,"engineering",500),"")
+
     def test_three_charged_provider_failures_pause_even_after_restart(self):
         def invalid_output():
             raise StepError("Synthetic malformed result with private text.", usage=USAGE)
@@ -354,6 +404,19 @@ class OrganizationRuntime(TestCase):
         events = self.rows("SELECT body FROM org_events WHERE kind='interruption'")
         self.assertEqual(len(events), 3)
         self.assertNotIn("private text", str([r[0] for r in events]))
+        dashboard = organization.read(self.swarm,now=self.now)["config"]
+        self.assertFalse(dashboard["enabled"])
+        self.assertEqual(dashboard["issue"].count("provider error"),3)
+        self.assertNotIn("private text",dashboard["issue"])
+        self.assertIn("Queued work is saved",dashboard["issue"])
+
+    def test_provider_limit_is_distinct_from_invalid_work(self):
+        def limit():
+            raise StepError("Codex reached the draft's completion budget.")
+        self.tick(during=limit)
+        self.assertEqual(self.one("SELECT issue FROM org_control")[0],
+                         "Codex reached the turn's output limit. Token usage was not reported.")
+        self.assertEqual(self.usage()["awaiting"],1)
 
     def test_contending_workers_never_claim_the_same_or_a_second_turn(self):
         entered, resume = Event(), Event()

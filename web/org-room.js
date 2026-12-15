@@ -2,6 +2,14 @@
 
 (() => {
   const mounted = new WeakMap();
+  const meetLabels = new Map([
+    ["preparing","Aster is preparing to join Meet."],
+    ["connecting","Aster is connecting to Meet."],
+    ["joining","Aster is joining Meet."],
+    ["waiting for admission","Aster is waiting to be admitted to Meet."],
+    ["joined","Aster is in Meet."],
+    ["ended","Aster left Meet."]
+  ]);
   const sectors = ["engineering","marketing","community","developers"];
   const valid = id => Number.isSafeInteger(id) && id > 0;
   const fold = text => text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
@@ -60,6 +68,15 @@
     clear.hidden=true;
     const announced = status();
     const meetStatus=el("p","fine");
+    let meetTimer;
+    function showMeet(participant,expires=0) {
+      clearTimeout(meetTimer);
+      const label=meetLabels.get(participant);
+      const remaining=expires-Date.now();
+      if (!label || remaining<=0) return text(meetStatus,"");
+      text(meetStatus,label);
+      meetTimer=setTimeout(()=>text(meetStatus,""),remaining);
+    }
     const heading = el("div","heading",
       el("div","intro",el("h2",null,"Standup"),el("p","timing","Weekdays at 11 AM Pacific",schedule),meetStatus));
     const presentation=el("div","sharing",el("div","links",open,clear),
@@ -857,6 +874,7 @@
     async function read() {
       if (hidden || destroyed) return;
       const serial=++sequence;
+      const meetExpires=Date.now()+30000;
       if (!room) text(load,"Loading standup…");
       try {
         const result=await request("/organization/room");
@@ -870,9 +888,7 @@
         }
         const prior=pending();
         room=result;
-        const meet=room.meet;
-        text(meetStatus,meet?.participant && meet.participant!=="no current confirmation" ?
-          "Aster in Meet · "+meet.participant : "");
+        showMeet(room.meet?.participant,meetExpires);
         failed=false;
         reconcileSubmission();
         if (receipt && room.items.some(item=>item.id>=receipt.id)) receipt=null;
@@ -889,6 +905,7 @@
       } catch {
         if (destroyed || hidden || serial!==sequence) return;
         failed=true;
+        showMeet();
         expected=null;
         load.replaceChildren(room ? "Couldn’t refresh. The transcript may be out of date. " : "Couldn’t load standup. ",
           button("Retry",read));
@@ -936,6 +953,7 @@
       if (hidden) return;
       hidden=true;
       sequence++;
+      showMeet();
       quiet();
       togglePicker(false);
     }

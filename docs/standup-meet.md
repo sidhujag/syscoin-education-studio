@@ -45,7 +45,7 @@ python -m studio.org_meet --database /path/to/existing-studio.db \
 
 Enter the meeting code at the hidden prompt. Verify it against the host’s calendar. Confirm admission and check the audio in a private rehearsal before relying on it in a daily meeting.
 
-Aster waits for a pause. A direct question or a possible blocker can prompt a Codex turn. Each check counts toward the normal Studio allowance, including a choice to stay quiet. The model can receive the shared briefing, the four most recent caption snippets without speaker names, and Aster's last response. Spoken names can still occur inside captions. Studio records usage and turn status. It does not copy the meeting transcript into chats.
+Aster waits for a pause. She can confirm a basic microphone or chat check locally. A typed message alone cannot confirm speech. Other direct questions and possible blockers can prompt a Codex turn. Each model call counts toward the normal Studio allowance, including a choice to stay quiet. The model can receive the shared briefing, the four most recent discussion snippets without speaker names, and Aster's last response. Spoken names can still occur inside captions. Studio records usage and turn status. It does not copy the meeting transcript into chats.
 
 Delayed captions can miss an interruption. If newer speech is visible before playback, the adapter discards the line. An uncertain audio submission is never retried automatically. An occupied worker, exhausted allowance or late result can leave a question unanswered.
 

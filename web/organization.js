@@ -245,7 +245,7 @@
     $("running").textContent = message;
     $("issue").hidden = !config.issue && data.provider==="codex";
     $("issue").textContent = data.provider!=="codex" ? "This Studio is set to the API provider. Select Codex to run the organization." :
-      (!ready && config.failures>=3 ? "Stopped after three interrupted turns. " : "") + config.issue;
+      (!ready && config.failures>=3 ? "Stopped after three failed turns. " : "") + config.issue;
     $("capacity").textContent = "Codex · "+usage.calls+(config.budget?" of "+config.budget:"")+" calls in 24 hours · "+
       (usage.input_tokens+usage.output_tokens).toLocaleString()+" recorded tokens";
     $("badge").textContent=metrics.decisions; $("badge").hidden=!metrics.decisions;

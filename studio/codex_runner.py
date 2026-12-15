@@ -277,7 +277,7 @@ def _guard_ready(binary):
         return False
 
 
-def _failure_code(line):
+def _failure_code(line, *, diagnostic=False):
     """Return an exact CLI error code, None for setup, or an empty string for ambiguous output."""
     if re.fullmatch(rb"[a-z_]{1,64}", line):
         return line.decode("ascii")
@@ -289,14 +289,19 @@ def _failure_code(line):
         return ""
     if event.get("type") in ("thread.started", "turn.started") and set(event) <= {"type", "thread_id", "turn_id"}:
         return None
+    if diagnostic and event.get("type") in ("item.started", "item.completed", "item.updated"):
+        item = event.get("item")
+        if isinstance(item, dict) and item.get("type") == "error":
+            event = item
     # A model item, partial response, usage report or unknown event rules out automatic retry.
     fields = {"type", "code", "message", "param"}
-    if event.get("type") not in (None, "error", "turn.failed") or set(event) - fields - {"error"}:
+    if (event.get("type") not in (None, "error", "turn.failed")
+            or (not diagnostic and set(event) - fields - {"error"})):
         return ""
     if not any(name in event for name in ("type", "code", "error")):
         return ""
     error = event.get("error", event)
-    if not isinstance(error, dict) or set(error) - fields:
+    if not isinstance(error, dict) or (not diagnostic and set(error) - fields):
         return ""
     code = error.get("code") or error.get("type")
     if code in (None, "error", "turn.failed"):
@@ -304,9 +309,51 @@ def _failure_code(line):
     return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,64}", code) else ""
 
 
+def _usage(report):
+    if isinstance(report, dict):
+        values = (report.get("input_tokens"), report.get("output_tokens"))
+        if all(type(n) is int and 0 <= n < 2**63 for n in values):
+            return values
+
+
+def _terminal_usage(output):
+    """Recover one unambiguous CLI receipt even if parsing stopped at an earlier error."""
+    usage = None
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (not isinstance(event, dict) or event.get("type") not in ("turn.completed", "turn.failed")
+                or "usage" not in event):
+            continue
+        if usage is not None:
+            return None
+        usage = _usage(event["usage"])
+        if usage is None:
+            return None
+    return usage
+
+
+def _diagnostic(output, stderr):
+    # Extra metadata is acceptable only for selecting a fixed description.
+    # Never use this more permissive parse to authorize retries or set backoff.
+    codes = {_failure_code(line.strip(), diagnostic=True)
+             for stream in (output, stderr) for line in stream.splitlines() if line.strip()}
+    if codes & {"rollout_budget_exceeded", "token_budget_exceeded", "max_output_tokens", "max_output_tokens_exceeded"}:
+        return "Codex reached the draft's completion budget."
+    if "context_length_exceeded" in codes:
+        return "The draft exceeded the Codex context window."
+    if codes & {"invalid_json_schema", "invalid_response_format"}:
+        return "Codex rejected the structured draft format."
+    if codes & {"model_not_found", "unsupported_model"}:
+        return "The selected Codex model is unavailable."
+
+
 def _failure(output, stderr, windows):
     codes = {_failure_code(line.strip()) for stream in (output, stderr) for line in stream.splitlines() if line.strip()}
     codes.discard(None)
+    usage = _terminal_usage(output)
     # Unstructured diagnostics can delay further calls, but never authorize replay.
     text = stderr.lower()
     if codes & {"usage_limit_reached", "insufficient_quota", "billing_hard_limit_reached"} or any(
@@ -314,23 +361,15 @@ def _failure(output, stderr, windows):
         reason = "Codex reported a subscription usage limit."
         now = time.time()
         _backoff(reason, min((w["resets_at"] for w in windows), default=now + 60) - now)
-        return StepError(reason)
+        return StepError(reason, usage=usage)
     if "rate_limit_exceeded" in codes or any(marker in text for marker in (b"rate limit", b"rate_limit", b"too many requests")):
         reason = "Codex reported a temporary rate limit."
         _backoff(reason, 60)
         if codes == {"rate_limit_exceeded"}:
             # Charge the attempt so Swarm's normal attempt and run limits bound the retry.
             return StepError(reason, retryable=True, wait=60)
-        return StepError(reason)
-    if codes & {"rollout_budget_exceeded", "token_budget_exceeded", "max_output_tokens", "max_output_tokens_exceeded"}:
-        return StepError("Codex reached the draft's completion budget.")
-    if "context_length_exceeded" in codes:
-        return StepError("The draft exceeded the Codex context window.")
-    if codes & {"invalid_json_schema", "invalid_response_format"}:
-        return StepError("Codex rejected the structured draft format.")
-    if codes & {"model_not_found", "unsupported_model"}:
-        return StepError("The selected Codex model is unavailable.")
-    return StepError("The Codex CLI could not finish the structured draft.")
+        return StepError(reason, usage=usage)
+    return StepError(_diagnostic(output, stderr) or "The Codex CLI could not finish the structured draft.", usage=usage)
 
 
 def _read_result(output, windows=(), stderr=b""):
@@ -340,31 +379,33 @@ def _read_result(output, windows=(), stderr=b""):
         try:
             event = json.loads(line)
             event_type = event["type"]
-        except (ValueError, TypeError, KeyError):
-            raise StepError("The Codex CLI returned an invalid event stream.") from None
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise StepError("The Codex CLI returned an invalid event stream.", usage=_terminal_usage(output)) from None
         if event_type in ("item.started", "item.completed", "item.updated"):
             item = event.get("item") or {}
+            if not isinstance(item, dict):
+                raise StepError("The Codex CLI returned an invalid event stream.", usage=_terminal_usage(output))
             if item.get("type") == "error" and str(item.get("message", "")).startswith((
                     "Code Mode is unavailable because code-mode host is disabled.", "Under-development features enabled:")):
                 continue
             if item.get("type") not in ("agent_message", "reasoning", "plan_update", "todo_list"):
-                raise StepError("The Codex draft attempted an action outside its structured task.")
+                issue = _diagnostic(output, stderr) if item.get("type") == "error" else None
+                raise StepError(issue or "The Codex draft attempted an action outside its structured task.",
+                                usage=_terminal_usage(output))
             if event_type == "item.completed" and item["type"] == "agent_message":
                 final = item.get("text")
         elif event_type == "turn.completed":
-            report = event.get("usage") or {}
-            values = (report.get("input_tokens"), report.get("output_tokens"))
-            if any(type(n) is not int or n < 0 for n in values):
+            usage = _usage(event.get("usage"))
+            if usage is None:
                 raise StepError("The Codex CLI did not provide valid token usage.")
-            usage = values
         elif event_type in ("turn.failed", "error"):
             raise _failure(output, stderr, windows)
     try:
         result = json.loads(final)
-    except (TypeError, ValueError):
-        raise StepError("The Codex CLI did not return the requested JSON object.", usage=usage) from None
+    except (TypeError, ValueError, RecursionError):
+        raise StepError("The Codex CLI did not return the requested JSON object.", usage=_terminal_usage(output)) from None
     if type(result) is not dict or usage is None:
-        raise StepError("The Codex CLI returned an incomplete structured draft.", usage=usage)
+        raise StepError("The Codex CLI returned an incomplete structured draft.", usage=_terminal_usage(output))
     return result, usage
 
 

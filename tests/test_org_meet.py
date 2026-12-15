@@ -91,6 +91,31 @@ class Meeting(TestCase):
             self.assertFalse(meet.provider_ready())
             sleep.assert_called_once()
 
+    def test_literal_connection_checks_use_actual_input_and_no_model_or_charge(self):
+        self.rehearsal()
+        self.add("Aster, can you hear me?", age=1)
+        self.rows[-1]["via"] = "chat"
+        self.tick()
+        self.assertIn("message", self.render.call_args.args[0])
+        self.f.now += 3
+        self.add("Can you hear me now, Aster?", age=1)
+        self.tick()
+        self.assertIn("captions", self.render.call_args.args[0])
+        self.assertEqual(len(self.audio), 2)
+        self.f.request.assert_not_called()
+        self.assertEqual(self.f.usage()["calls"],0)
+        self.f.now += 3
+        self.add("Aster, can you hear me and explain the last result?", age=1)
+        self.tick()
+        self.f.request.assert_called_once()
+
+    def test_connection_check_cannot_talk_after_stop_or_claim_voice_from_chat(self):
+        self.add("Aster, is my mic working?", age=1)
+        self.render.side_effect = lambda _: self.f.update("UPDATE org_control SET epoch=epoch+1") or b"mp3"
+        self.tick()
+        self.assertFalse(self.audio)
+        self.f.request.assert_not_called()
+
     def rehearsal(self):
         self.f.update("UPDATE org_control SET enabled=0")
         self.room = meet.Conversation(self.f.path, self.epoch, self.f.now+1800, "",

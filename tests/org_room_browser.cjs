@@ -127,7 +127,7 @@ async function fixture(t,{width=1180,viewport=1240,enabled=true,selected="coordi
         }
         if (route!=="/organization/room") throw Error("Unexpected local route");
         const result=structuredClone({items:f.items,enabled:f.enabled,can_ask:f.canAsk,reason:f.reason,can_listen:f.canListen,
-          next_at:Date.UTC(2026,11,16,19)/1000});
+          meet:f.meet,next_at:Date.UTC(2026,11,16,19)/1000});
         if (f.delayRead) {f.delayRead=false;await new Promise(resolve=>f.releaseRead=resolve);}
         if (f.failRead) throw Error("Unavailable");
         return result;
@@ -248,6 +248,54 @@ for (const [width,viewport] of [[1180,1240],[300,320],[366,390],[710,1040]]) {
     await app.fits();
   });
 }
+
+test("Only confirmed admission shows Aster in Meet, and a failed refresh clears it",async t=>{
+  const app=await fixture(t);
+  const status=app.page.locator(".or-intro .or-fine");
+  assert.equal(await status.textContent(),"");
+  for (const [participant,label] of [
+    ["preparing","Aster is preparing to join Meet."],
+    ["connecting","Aster is connecting to Meet."],
+    ["joining","Aster is joining Meet."],
+    ["waiting for admission","Aster is waiting to be admitted to Meet."],
+    ["joined","Aster is in Meet."],
+    ["ended","Aster left Meet."],
+    ["no current confirmation",""],
+    ["unknown",""]
+  ]) {
+    await app.set({meet:{participant}});
+    await app.update();
+    assert.equal(await status.textContent(),label,participant);
+  }
+  await app.set({meet:{participant:"joined"}});
+  await app.update();
+  assert.equal(await status.textContent(),"Aster is in Meet.");
+  await app.set({failRead:true});
+  await app.update();
+  assert.equal(await status.textContent(),"");
+});
+
+test("Meet presence expires after 30 seconds even when a delayed read eventually returns",async t=>{
+  const app=await fixture(t);
+  const {page}=app;
+  const status=page.locator(".or-intro .or-fine");
+  await page.clock.install();
+  await app.set({meet:{participant:"joined"}});
+  await app.update();
+  await page.clock.fastForward(20000);
+  await app.update();
+  await page.clock.fastForward(15000);
+  assert.equal(await status.textContent(),"Aster is in Meet.");
+  await page.evaluate(()=>{
+    const f=window.fixture;
+    f.delayRead=true;
+    f.inFlight=f.update();
+  });
+  await page.clock.fastForward(31000);
+  assert.equal(await status.textContent(),"");
+  await page.evaluate(async()=>{window.fixture.releaseRead();await window.fixture.inFlight;});
+  assert.equal(await status.textContent(),"");
+});
 
 test("One pending question across the team, retaining edits through automatic refresh",async t=>{
   const app=await fixture(t,{selected:"writer"});

@@ -14,6 +14,56 @@ LEASE = 360
 REVIEW = 2*DAY
 MEET_REHEARSAL = "Private Meet rehearsal"
 
+# Fixed messages only. Provider failures and exceptions may contain private input.
+_PROVIDER_CAUSES = {
+    "Codex reached the draft's completion budget.": "Codex reached the turn's output limit.",
+    "Codex exceeded the requested completion budget.": "Codex exceeded the turn's output limit.",
+    "Codex reported a temporary rate limit.": "Codex reported a rate limit.",
+    "Codex reported a subscription usage limit.": "Codex reported a subscription limit.",
+    "The draft exceeded the Codex context window.": "The turn exceeded the context window.",
+    "Codex rejected the structured draft format.": "Codex rejected the requested reply format.",
+    "The selected Codex model is unavailable.": "The selected model is unavailable.",
+    "The Codex CLI did not provide valid token usage.": "Codex returned invalid usage counts.",
+    "The Codex CLI did not return the requested JSON object.": "Codex returned an incomplete reply.",
+    "Codex returned a draft that did not match the requested schema.": "The reply did not match the requested format.",
+    "Codex timed out. Usage for that attempt is unknown.": "Codex timed out before the reply arrived.",
+}
+_REJECTIONS = {
+    "Only an author can revise their work.": "Start new work instead of revising a colleague's attachment.",
+    "Use the latest revision.": "This work has a newer revision.",
+    "Keep a funding plan separate from other work.": "Use a separate revision history for a funding plan.",
+    "Use a neutral personal reminder.": "The reminder must be neutral.",
+    "Choose a current reminder on your own agenda.": "Choose a current personal reminder.",
+    "That occurrence has already changed. Check the current agenda.": "The reminder changed before the reply arrived.",
+    "Keep simulated reactions private and hypothetical.": "A simulated reaction claimed real-world experience.",
+    "Keep credentials and keys out of the organization.": "The reply contained material that cannot be stored.",
+    "A program or chart needs source code.": "A program or chart needs source code.",
+    "The turn did not match the member's role.": "The reply did not match the member's role.",
+}
+for _label, _limit in (("subject",125), ("message",1200), ("title",125), ("report",2000),
+        ("next objective",400), ("personal lesson",1250), ("outlook",800), ("reason for change",280),
+        ("trait",160), ("reason",500), ("question",300), ("change of view",400), ("reminder",200),
+        ("work title",125), ("work description",4500), ("program",9000), ("memory",2500)):
+    _REJECTIONS[f"Use up to {_limit} characters for {_label}."] = (
+        f"Check the {_label} field (maximum {_limit} characters).")
+    _REJECTIONS[f"Use plain text for {_label}."] = f"Use plain text for the {_label} field."
+
+
+def _repair_hint(db, actor, key):
+    """A failed turn can guide the next scheduled attempt. Never replay saved prose."""
+    row = db.execute("""SELECT t.status,t.result FROM org_turns t
+        WHERE t.member_id=? AND t.id<? AND t.status IN ('completed','failed')
+          AND t.result NOT IN (?, 'Meet response check', 'Standup reply')
+          AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
+        ORDER BY t.id DESC LIMIT 1""", (actor,key,MEET_REHEARSAL)).fetchone()
+    if not row or row["status"] != "failed":
+        return ""
+    hint = next((cause for cause in _REJECTIONS.values()
+                 if row["result"] == f"Turn rejected. {cause} No changes applied."), "")
+    return ("\nYour previous result was not applied. " + hint +
+            " Return one short complete answer. Prefer a simple text outlook, a numeric revisit time, "
+            "and only essential messages. If a full deliverable will not fit, report a precise next step.")
+
 
 class Interrupted(Exception):
     pass
@@ -339,7 +389,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             continue
         received = [m["id"] for m in context["messages"] if m.get("sender")==recipient
                     and m.get("body") and not m.get("held_event") and m.get("kind")=="handoff"]
-        event(db,now,actor,"handoff",clean(mail["subject"],125,"subject"),text,
+        # Supply a neutral heading without copying a private report into another conversation.
+        subject = clean(mail["subject"],125,"subject",optional=True) or "Team message"
+        event(db,now,actor,"handoff",subject,text,
               peer=recipient,notify=True,work_id=work_id,
               reply_to=received[0] if len(received)==1 else None)
     if manager and not held and result["management"]["action"]:
@@ -407,6 +459,7 @@ def process_one(swarm, *, clock=time.time):
         return False
     key, actor, model = claim
     usage = None
+    phase = "preparing the turn"
     try:
         with database(path) as db:
             who = member(db,actor)
@@ -422,8 +475,13 @@ def process_one(swarm, *, clock=time.time):
             else:
                 context, schema, instructions = brain.prepare(db,who,swarm.catalog,now,
                                 index=index,trace=trace)
+                instructions += _repair_hint(db,actor,key)
             inputs = org_lineage.Inputs()
             inputs.prepare(db,now,context,trace)
+            if not question:
+                # Only list work still visible after all source and role checks.
+                instructions += brain.revision_choices(db,actor,context,schema)
+        phase = "checking the reply format"
         result, usage = codex_runner.request("organization_reply" if question else "organization_turn",
             model,context,schema,instructions,
             output_tokens=550 if question else 3400, timeout=90 if question else 230, effort=effort,
@@ -432,6 +490,7 @@ def process_one(swarm, *, clock=time.time):
         if not codex_runner._matches(result,schema):
             raise ValueError("The turn did not match the member's role.")
         if question:
+            phase = "checking the standup reply"
             with database(path,write=True) as db:
                 ended = int(clock())
                 _live(db,key,ended)
@@ -441,12 +500,15 @@ def process_one(swarm, *, clock=time.time):
             return True
         with database(path) as db:
             _live(db,key,int(clock()))
+        phase = "checking a reading"
         observation = work.observe(swarm,who,result["read"],result["reference"],int(clock()))
         if observation:
             observation["observed_at"] = int(clock())
         with database(path) as db:
             _live(db,key,int(clock()))
+        phase = "checking the deliverable"
         spec = work.prepare(result["deliverable"],observation)
+        phase = "checking the member's proposed changes"
         with database(path,write=True) as db:
             ended = int(clock())
             with inputs.recording(db,ended,actor=who["id"]):
@@ -455,13 +517,17 @@ def process_one(swarm, *, clock=time.time):
         with database(path,write=True) as db:
             _receipt(db,key,int(clock()),usage,"interrupted")
     except StepError as exc:
+        cause = _PROVIDER_CAUSES.get(str(exc), "Codex could not finish the Astra turn. See the provider status.")
+        if not exc.unspent and exc.usage is None:
+            cause += " Token usage was not reported."
         _fail(path,key,int(clock()),"Waiting for Codex or its allowance to use GPT-6.3 Astra." if exc.unspent
-              else "Codex could not finish the Astra turn. See the provider status.",
+              else cause,
               wait=exc.wait or 60,usage=exc.usage,unspent=exc.unspent and not exc.usage)
     except (ValueError,TypeError,KeyError,RecursionError) as exc:
         # Never copy model or inbox text into logs or status.
-        LOG.warning("Invalid organization result (%s)",type(exc).__name__)
-        _fail(path,key,int(clock()),"Turn rejected. No decisions were applied.",usage=usage)
+        reason = _REJECTIONS.get(str(exc), f"Validation failed while {phase}.")
+        LOG.warning("Turn %d rejected (%s). %s",key,type(exc).__name__,reason)
+        _fail(path,key,int(clock()),f"Turn rejected. {reason} No changes applied.",usage=usage)
     except Exception:
         _fail(path,key,int(clock()),"Worker interrupted. The turn is available to retry.",usage=usage)
         raise

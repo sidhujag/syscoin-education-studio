@@ -305,11 +305,48 @@ class CliOutputTests(unittest.TestCase):
             self.assertNotIn("private", str(failure.exception))
             self.assertFalse(failure.exception.retryable or failure.exception.unspent)
 
+    def test_failure_metadata_is_diagnostic_only(self):
+        for code, category in (("max_output_tokens_exceeded", "completion budget"),
+                               ("invalid_response_format", "structured draft format"),
+                               ("context_length_exceeded", "context window"),
+                               ("rate_limit_exceeded", "could not finish")):
+            error = {"type": "turn.failed", "turn_id": "private",
+                     "error": {"code": code, "details": {"message": "private"}},
+                     "usage": {"input_tokens": 17, "output_tokens": 8}}
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(StepError, category) as failure:
+                    runner._read_result(json.dumps(error).encode())
+                self.assertEqual(failure.exception.usage, (17, 8))
+                self.assertFalse(failure.exception.retryable or failure.exception.unspent)
+                self.assertNotIn("private", str(failure.exception))
+        item = b'{"type":"item.completed","item":{"type":"error","id":"private","code":"token_budget_exceeded"}}'
+        with self.assertRaisesRegex(StepError, "completion budget"):
+            runner._read_result(item)
+
+    def test_failure_uses_one_valid_terminal_receipt_from_stdout_only(self):
+        receipt = b'{"type":"turn.completed","usage":{"input_tokens":17,"output_tokens":8}}'
+        error = b'{"type":"error","message":"private"}'
+        for row in (receipt, receipt + b"\n" + receipt, receipt.replace(b"17", b"true"),
+                    receipt.replace(b"8", b"-1"), receipt.replace(b"17", b"9223372036854775808"),
+                    receipt.replace(b"turn.completed", b"item.completed")):
+            expected = (17, 8) if row == receipt else None
+            with self.subTest(row=row):
+                with self.assertRaises(StepError) as failure:
+                    runner._read_result(error + b"\n" + row, stderr=receipt)
+                self.assertEqual(failure.exception.usage, expected)
+        for bad in (b"bad", b'{"type":"item.completed","item":"bad"}'):
+            with self.assertRaisesRegex(StepError, "invalid event stream") as failure:
+                runner._read_result(bad + b"\n" + receipt)
+            self.assertEqual(failure.exception.usage, (17, 8))
+
     def test_only_fixed_cli_output_is_returned_and_time_is_bounded(self):
         with tempfile.TemporaryDirectory() as cwd:
             script = 'import os,sys;sys.stdin.buffer.read();os.write(1,' + repr(events({"message": "ok"})) + ')'
             result = runner._run([sys.executable, "-c", script], b"task", cwd, {}, 2, [])
             self.assertEqual(result, ({"message": "ok"}, (17, 8)))
+            with self.assertRaises(StepError) as failure:
+                runner._run([sys.executable, "-c", script + ";sys.exit(1)"], b"task", cwd, {}, 2, [])
+            self.assertEqual(failure.exception.usage, (17, 8))
             with patch.object(runner, "MAX_RESPONSE_BYTES", 10), self.assertRaisesRegex(StepError, "size limit"):
                 runner._run([sys.executable, "-c", script], b"task", cwd, {}, 2, [])
             with patch.object(runner, "_backoff") as backoff, self.assertRaisesRegex(StepError, "timed out"):

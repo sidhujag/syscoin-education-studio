@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/org-stories.css">
   <link rel="stylesheet" href="/org-projects.css">
   <link rel="stylesheet" href="/org-room.css">
+  <link rel="stylesheet" href="/org-meet.css" data-full-studio>
   <link rel="stylesheet" href="/org-listen.css">
   <script defer src="/attention.js"></script>
   <script defer src="/org-tree.js"></script>
@@ -28,8 +29,13 @@
   <script defer src="/org-work.js"></script>
   <script defer src="/org-listen.js"></script>
   <script defer src="/org-huddle.js"></script>
+  <script defer src="/org-meet.js" data-full-studio></script>
   <script defer src="/org-room.js"></script>
   <link rel="stylesheet" href="/org-studio.css" data-full-studio>
+  <link rel="stylesheet" href="/org-cases.css" data-full-studio>
+  <link rel="stylesheet" href="/org-weekly.css" data-full-studio>
+  <script defer src="/org-cases.js" data-full-studio></script>
+  <script defer src="/org-weekly.js" data-full-studio></script>
   <script defer src="/org-studio.js" data-full-studio></script>
   <script defer src="/organization.js"></script>
 </head>
@@ -199,7 +205,9 @@
         <p>Members share this Mac’s Codex allowance. Matching notes, assigned messages and work are sent to Codex. Keep credentials and sensitive data out.</p>
         <label for="budget">Optional turn limit per rolling 24 hours</label>
         <input id="budget" type="number" min="0" step="1" max="10000" placeholder="Use available allowance">
-        <p>Leave empty for automatic use. Other Studio work has priority. No paid API fallback.</p>
+        <label for="reserve">Calls to keep for your messages and standup</label>
+        <input id="reserve" type="number" min="0" step="1" max="10000" placeholder="None reserved">
+        <p>Set a daily limit and a reserve to spread background work through the day. Leave both empty to use available Codex capacity. Up to three members can work alongside a voice reply.</p>
       </details>
       <p id="terms">Runs while Studio is online, including after restart, until you stop it. Changes stay in Studio for review.</p>
       <p id="plan-status" role="alert" hidden></p>

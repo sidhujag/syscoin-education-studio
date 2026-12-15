@@ -203,6 +203,21 @@ test("Ending during an answer silences playback and late audio completion cannot
   assert.equal(s.plays.length,1);
 });
 
+test("Withdrawal during a private call immediately clears audio and ends listening",async t=>{
+  const p=await fixture(t,{instant:true});
+  await start(p);
+  await p.evaluate(()=>f.say());
+  await p.waitForFunction(()=>!!f.audio?.onended);
+  await p.evaluate(async()=>{
+    const late=f.audio.onended;
+    Object.assign(f.items[0],{status:"withheld",answer:""});
+    await f.update();
+    late();
+  });
+  assert.deepEqual(await p.evaluate(()=>[f.audio.paused,f.audio.src,f.tracks[0].readyState]),[true,"","ended"]);
+  assert.equal((await snapshot(p)).writes.length,1);
+});
+
 for (const reject of ["unrelated request","replayed receipt","withheld answer"]) {
   test("Spoken words match but no playback for "+reject,async t=>{
     const p=await fixture(t,{reject});

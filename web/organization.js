@@ -42,7 +42,7 @@
     selected = "coordinator"; sending = false; logLast = logFirst = 0;
     $("settings").close(); $("plan").reset();
     $("inside").hidden = $("lock-owner").hidden = true;
-    for (const key of ["goal","find","budget"]) $(key).value="";
+    for (const key of ["goal","find","budget","reserve"]) $(key).value="";
     for (const key of ["log","questions","matches","metrics","badge","headline","takeaway","charter","purpose",
                        "point-count","mail-count","mail-progress","mail-existing","mail-policy","channel-totals","channel-note",
                        "outreach-guide","platforms","fieldwork","service-scope","service-totals","service-state",
@@ -78,6 +78,10 @@
       const next = await request("/organization");
       if (locked || serial !== seq) return;
       data = next; members = new Map(data.members.map(person=>[person.id,person]));
+      if ($("notice").dataset.offline) {
+        delete $("notice").dataset.offline;
+        notice("");
+      }
       if (!members.has(selected)) {
         selected = "coordinator";
         const locationNow = new URL(location.href);
@@ -102,16 +106,13 @@
           panel.scrollIntoView({block:"start"});
         }
       }
-      if ($("notice").dataset.offline) {
-        delete $("notice").dataset.offline;
-        notice("");
-      }
     } catch (error) {
       if (serial !== seq || locked) return;
       $("notice").dataset.offline="true";
       notice("Couldn’t refresh Studio. The last view may be stale. Retrying…");
       $("running").textContent = "Connection interrupted";
       $("running").classList.remove("on");
+      if (data && view==="team") rooms.tree.update(data.members,selected,data.now,{enabled:false});
       $("run").disabled = !data?.config.enabled;
     } finally {
       if (serial===seq) schedule();
@@ -227,22 +228,32 @@
       button.id="run"; $("run").replaceWith(button);
     }
     $("run").onclick = ready ? stop : ()=>plan(true);
-    $("run").disabled = sending;
-    $("running").classList.toggle("on",ready);
+    const stale=Boolean($("notice").dataset.offline);
+    $("run").disabled = sending || (stale && !ready);
+    $("running").classList.toggle("on",ready && !stale);
     let message = "Stopped. Your teams keep their work and memories.";
+    const turns=data.active_turns || (active ? [active] : []);
+    const voice=turns.find(t=>t.lane==="voice");
+    const jobs=turns.filter(t=>t.lane!=="voice");
+    const name=turn=>members.get(turn.member_id)?.name || "A team member";
     if (ready) {
-      if (active) {
-        const name = members.get(active.member_id)?.name || "A team member";
-        message = name + (active.status==="working" ? " is working" : " is preparing a turn");
-      } else if (data.next_at > data.now+10) message = "Running · next check "+time(data.next_at);
+      if (jobs.length>1) {
+        const running=jobs.filter(t=>t.status==="working").length;
+        message=[running && running+" working",jobs.length-running && (jobs.length-running)+" preparing"].filter(Boolean).join(" · ");
+      } else if (jobs.length) {
+        message = name(jobs[0]) + (jobs[0].status==="working" ? " is working" : " is preparing a turn");
+      } else if (voice) message="Running";
+      else if (data.next_at > data.now+10) message = "Running · next check "+time(data.next_at);
       else message = "Running · choosing the next member";
     } else if (view==="room") {
       message = "Background work is stopped. You can still talk privately or open a team room.";
     } else if (view==="studio") {
       message = "Organization stopped. Studio desks keep their own schedules.";
     } else if (!config.started_at) message = "Ready when you are. Start to give your coordinator the first turn.";
+    if (voice) message=(ready ? message : "Background work stopped")+" · "+name(voice)+
+      (voice.status==="working" ? " is answering in standup" : " is preparing a standup reply");
     if (data.finishing) message += " Waiting for a previous call to finish. Its decisions won’t be applied.";
-    $("running").textContent = message;
+    $("running").textContent = stale ? "Connection interrupted" : message;
     $("issue").hidden = !config.issue && data.provider==="codex";
     $("issue").textContent = data.provider!=="codex" ? "This Studio is set to the API provider. Select Codex to run the organization." :
       (!ready && config.failures>=3 ? "Stopped after three failed turns. " : "") + config.issue;
@@ -255,7 +266,9 @@
   function team() {
     if (!$("matches").hidden) search();
     const args = [data.members,selected,data.now];
-    rooms.tree.update(...args); rooms.info.update(...args);
+    rooms.tree.update(...args,$("notice").dataset.offline ? {enabled:false} :
+      {enabled:data.config.enabled,active_turns:data.active_turns});
+    rooms.info.update(...args);
     rooms.projects?.update(...args);
     $("show-detail").textContent = "View "+members.get(selected).name+" ↓";
     const parents = [];
@@ -564,7 +577,7 @@
     if (!data || $("settings").open) return;
     const {config} = data;
     planVersion=config.version;
-    for (const name of ["goal","budget","staffing","testnet"]) {
+    for (const name of ["goal","budget","reserve","staffing","testnet"]) {
       const el=$(name);
       if (el.type==="checkbox") el.checked=config[name]; else el.value=config[name]||"";
       el.disabled=config.enabled;
@@ -583,11 +596,13 @@
   }
   async function configure(action) {
     if (!$("settings").open || !data || data.config.enabled || (action==="start" && $("go").hidden)) return;
-    if (!$("budget").validity.valid) $("budget").closest("details").open=true;
+    $("reserve").max=String(Math.max(0,Number($("budget").value)));
+    if (!$("budget").validity.valid || !$("reserve").validity.valid) $("budget").closest("details").open=true;
     if (!$("plan").reportValidity()) return;
     try {
       await act({action,version:planVersion,goal:$("goal").value.trim(),
-        budget:Number($("budget").value),staffing:$("staffing").checked,testnet:$("testnet").checked});
+        budget:Number($("budget").value),reserve:Number($("reserve").value),
+        staffing:$("staffing").checked,testnet:$("testnet").checked});
       $("settings").close();
       if (action==="configure") notice("Direction saved. The organization remains stopped.",true);
     } catch (error) {

@@ -54,10 +54,17 @@ async function fixture(t, {width = 1180, viewport = width, selected = ""} = {}) 
         const {scope, q, member_id} = params;
         const term = q === "monedero" ? "wallet" : q.toLowerCase();
         const member = state.members.find(m=>m.id===member_id);
+        if (params.standup==="1") {
+          const rows=state.rows.filter(n=>n.member_id==="coordinator" && scopeOf(n)==="personal" &&
+            n.author==="Owner" && n.kind==="lesson" && n.source==="Approved for standup");
+          const approved_ids=state.approvedIds || rows.slice(0,5).map(n=>n.id);
+          rows.sort((a,b)=>Number(approved_ids.includes(b.id))-Number(approved_ids.includes(a.id)));
+          return {items:rows.slice(0,60),approved_ids,more:rows.length>60};
+        }
         const items = state.rows.filter(n => scope==="all" || (scopeOf(n)===scope &&
           (scope==="personal" ? n.member_id===member_id : scope==="team" ? n.group_id===member_id :
             scope==="sector" ? n.sector===member?.sector : true)))
-          .filter(n=>(n.title+" "+n.body).toLowerCase().includes(term)).slice(0,60)
+          .filter(n=>(n.title+" "+n.body+" "+n.source).toLowerCase().includes(term)).slice(0,60)
           .map(n=>({...n, reason:q ? state.reason || "Matched "+term+" (concept)." : "Newest first."}));
         const search = state.search;
         if (state.pauseRead) { state.pauseRead=false; await new Promise(resolve=>{state.releaseRead=resolve;}); }
@@ -105,6 +112,154 @@ const note = (page,id) => page.locator('[data-note-id="'+id+'"]');
 const cards = page => page.locator(".sm-card");
 const writes = page => page.evaluate(()=>window.fixture.writes);
 const waitText = (page,text) => page.getByText(text,{exact:false}).first().waitFor();
+
+async function asterFixture(t, width=300) {
+  const app = await fixture(t,{width,viewport:width+20});
+  await app.page.evaluate(() => {
+    const f = window.fixture;
+    f.members.push({id:"coordinator",name:"Aster Venn",rank:"coordinator",role:"Studio coordinator",sector:"studio"});
+    f.view.update(f.members,"",f.clock);
+    return f.view.focusMember("coordinator");
+  });
+  return app;
+}
+
+for (const width of [300,1180]) test("approve a personal Aster lesson and review its exact ID at "+width+"px",async t=>{
+  const app=await asterFixture(t,width),{page}=app,form=editor(page);
+  const approve=form.getByRole("checkbox",{name:"Approve for standup",exact:true});
+  await button(page,"Add note").click();
+  assert.equal(await approve.count(),0);
+  await form.getByLabel("Kind").selectOption("lesson");
+  assert.equal(await approve.isChecked(),false);
+  await form.getByLabel("Title").fill("Internal reminder");
+  await form.getByLabel("What to remember").fill("Describe one concrete next step.");
+  await form.getByLabel("Source").fill("Draft source");
+  await approve.check();
+  assert.ok(await form.getByLabel("Source").isHidden());
+  assert.ok(await form.getByText(/Saving will replace your source/).isVisible());
+  assert.match(await form.innerText(),/opt in.*Meet.*body.*5.*1,400 characters total.*No links/);
+  await approve.press("Enter");
+  assert.deepEqual(await writes(page),[]);
+  await app.fits(); await app.shot("approve-"+width);
+  await button(form,"Save note").click();
+  await waitText(page,"Note saved for Aster Venn");
+  assert.deepEqual(await writes(page),[{action:"remember",scope:"personal",member_id:"coordinator",kind:"lesson",
+    title:"Internal reminder",body:"Describe one concrete next step.",source:"Approved for standup"}]);
+  assert.equal(await app.guarded(),false);
+  await page.evaluate(()=>{
+    const f=window.fixture, approved=f.rows[0];
+    f.rows.push({...approved,id:21,author:"Fern Glass"}, {...approved,id:22,kind:"core"},
+      {...approved,id:23,member_id:"wallet"}, {...approved,id:24,shared:true}, {...approved,id:25,author:null},
+      {...approved,id:26,source:"Approved for standup yesterday"});
+  });
+  await filters(page).getByLabel("Scope").selectOption("all");
+  assert.equal(await page.locator(".sm-approved").count(),1);
+  assert.equal(await note(page,11).locator(".sm-approved").innerText(),"Approved for standup · #11");
+  await button(page,"Find standup lessons").click();
+  assert.deepEqual((await app.state("reads")).at(-1),{scope:"personal",member_id:"coordinator",q:"Approved for standup",standup:"1"});
+  assert.equal(await page.locator(".sm-approved").count(),1);
+  await app.fits();
+  await button(page,"Add note").click();
+  await form.getByLabel("Kind").selectOption("lesson");
+  assert.equal(await approve.isChecked(),false);
+  assert.equal(await form.getByLabel("Source").inputValue(),"");
+  await button(form,"Close").click();
+  await button(note(page,11),"Withdraw").click();
+  await button(note(page,11),"Withdraw note").click();
+  assert.deepEqual((await writes(page)).at(-1),{action:"withdraw",note_id:11});
+  assert.equal(await page.locator(".sm-approved").count(),0);
+});
+
+test("Find standup lessons pins the current Meet selection across refresh and leaves text search independent",async t=>{
+  const app=await asterFixture(t),{page}=app;
+  await page.evaluate(()=>{
+    const f=window.fixture;
+    const lesson={scope:"personal",member_id:"coordinator",sector:"studio",kind:"lesson",author:"Owner",
+      created_at:f.clock,source:"Approved for standup",title:"Meeting lesson",body:"Example."};
+    f.rows=[...Array.from({length:65},(_,i)=>({...lesson,id:200+i,kind:"note",title:"Approved for standup"})),
+      ...Array.from({length:65},(_,i)=>({...lesson,id:100-i,body:"x".repeat(1000)})),{...lesson,id:12}];
+    f.approvedIds=[100,12];
+  });
+  await button(page,"Find standup lessons").click();
+  assert.equal(await cards(page).count(),60);
+  assert.equal(await page.locator(".sm-approved").count(),60);
+  assert.deepEqual(await cards(page).evaluateAll(list=>list.slice(0,2).map(n=>n.dataset.noteId)),["100","12"]);
+  assert.match(await note(page,12).innerText(),/Included if you enable notes/);
+  assert.match(await note(page,99).innerText(),/Outside the current Meet limit/);
+  await app.fits();
+  await button(page,"Refresh").click();
+  assert.equal((await app.state("reads")).at(-1).standup,"1");
+  const search=filters(page).getByRole("searchbox");
+  await search.fill("Approved for standup");
+  await search.press("Enter");
+  assert.equal((await app.state("reads")).at(-1).standup,undefined);
+  assert.equal(await page.locator(".sm-approved").count(),0);
+  assert.ok(await note(page,200).isVisible());
+  await button(page,"Find standup lessons").click();
+  await filters(page).getByLabel("Scope").selectOption("all");
+  assert.equal((await app.state("reads")).at(-1).standup,undefined);
+});
+
+test("standup approval is bound to this lesson and cannot follow a changed recipient or stale draft",async t=>{
+  const app=await asterFixture(t),{page}=app,form=editor(page);
+  const approve=form.getByRole("checkbox"), source=form.getByLabel("Source"), body=form.getByLabel("What to remember");
+  await button(page,"Add note").click();
+  await form.getByLabel("Kind").selectOption("lesson");
+  await form.getByLabel("Title").fill("A lesson");
+  await body.fill("Keep the draft.");
+  await source.fill("Feedback");
+  for (const [label,other,original] of [["Kind","core","lesson"],["Member","wallet","coordinator"],
+    ["Share with","team","personal"]]) {
+    await approve.check();
+    await form.getByLabel(label,{exact:true}).selectOption(other);
+    assert.equal(await approve.count(),0);
+    assert.ok(await source.isVisible());
+    assert.equal(await source.inputValue(),"Feedback");
+    await form.getByLabel(label,{exact:true}).selectOption(original);
+    assert.equal(await approve.isChecked(),false);
+  }
+  await source.fill(" Approved for standup ");
+  await button(form,"Save note").click();
+  await waitText(page,"Use the standup checkbox");
+  await source.fill("Feedback");
+  await approve.check();
+  // A restored form selection without a change event must not use the earlier approval.
+  await form.getByLabel("Member",{exact:true}).evaluate(node=>{
+    node.value="wallet";
+    node.form.requestSubmit();
+  });
+  await waitText(page,"Check the audience and approval");
+  assert.equal(await approve.count(),0);
+  assert.deepEqual(await writes(page),[]);
+  await form.getByLabel("Member",{exact:true}).selectOption("coordinator");
+  assert.equal(await approve.isChecked(),false);
+  await approve.check();
+  for (const rejected of ["Visit https://example.invalid", "x".repeat(1401)]) {
+    await body.fill(rejected);
+    await button(form,"Save note").click();
+    await waitText(page,"Use up to 1,400 characters");
+    assert.equal(await body.inputValue(),rejected);
+  }
+  await body.fill("A personal lesson.");
+  await button(form,"Close").click();
+  await page.evaluate(()=>window.fixture.view.focusMember("wallet"));
+  await button(page,"Resume draft").click();
+  assert.equal(await form.getByLabel("Member",{exact:true}).inputValue(),"coordinator");
+  assert.ok(await approve.isChecked());
+  await page.evaluate(()=>{
+    const f=window.fixture;
+    f.members=f.members.filter(m=>m.id!=="coordinator");
+    f.view.update(f.members,"wallet",f.clock+1);
+  });
+  assert.equal(await approve.count(),0);
+  assert.ok(await button(form,"Save note").isDisabled());
+  await form.evaluate(node=>node.requestSubmit());
+  assert.deepEqual(await writes(page),[]);
+  await form.getByLabel("Member",{exact:true}).selectOption("wallet");
+  await button(form,"Save note").click();
+  assert.deepEqual(await writes(page),[{action:"remember",scope:"personal",member_id:"wallet",kind:"lesson",
+    title:"A lesson",body:"A personal lesson.",source:"Feedback"}]);
+});
 
 for (const [width,viewport] of [[1180,1240],[300,320]]) test("on-device search reports coverage separately from matches at "+width+"px",async t=>{
   const app=await fixture(t,{width,viewport}),{page}=app, search=filters(page).getByRole("searchbox");

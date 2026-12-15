@@ -115,6 +115,81 @@ class ManagerAsterTests(TestCase):
             for table in ("runs","manager_commissions","outreach_campaigns"):
                 self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0],0)
 
+    def test_meeting_actions_are_private_navigation_and_never_attendance(self):
+        for prompt in (
+            "Aster, please join the Google Meet at 11.", "Aster, run the daily standup for our team.",
+            "Ask the team to join the 11am standup.", "Tell Aster to join the 11am standup.",
+            "Aster, schedule a private call with Mika.", "Open Aster’s Standup.",
+            "Have the coordinator host our morning stand-up.", "Could you have Aster Venn lead our standup?",
+            "Hey Aster, please join https://meet.google.com/abc-defg-hij.", "Did Aster join our call?",
+            "Can Aster rejoin our Meet?", "Aster, are you in the Google Meet?",
+            "Aster, leave the meeting.", "Show me our private Standup.",
+            "Can you invite Aster to our daily standup?", "Send Aster the Google Meet invitation.",
+            "Aster, https://meet.google.com/abc-defg-hij", "Aster, hop on the Google Meet now.",
+        ):
+            for investigate in (False,True):
+                with self.subTest(prompt=prompt,investigate=investigate):
+                    reply = self.handoff(prompt,investigate)["reply"]
+                    self.assertEqual(reply["links"],[{"kind":"organization","id":"room","label":"Open Standup"}])
+                    self.assertIn("consent",reply["text"])
+                    self.assertIn("I haven’t",reply["text"])
+                    self.assertNotIn("abc-defg-hij",json.dumps(reply))
+                    self.assertNotIn("Aster is in",reply["text"])
+        self.assertEqual(manager._owner_history(self.path),[])
+
+    def test_department_is_the_addressee_even_when_the_task_mentions_a_private_standup(self):
+        briefs = (
+            "Ask Engineering to review our latest bridge code.",
+            "Ask the engineering team to review our latest bridge code.",
+            "Aster, have Engineering own the developer quickstart and Marketing prepare a launch.",
+            "Have Engineering fix the SDK example from our private standup.",
+            "Have marketing turn our private build notes into a draft.",
+            "Tell the marketing team to make a Reddit post about our Syscoin fix.",
+            "Have Aster take over day-to-day engineering and marketing.",
+            "Ask our engineers to reproduce the Syscoin build failure.",
+            "Tell Marketing to cover tomorrow's release of Syscoin.",
+            "Send my private workshop notes to Marketing.",
+            "Have Engineering test this change and Marketing explain it.",
+            "Ask Engineering and Marketing to coordinate on the Syscoin release.",
+            "Aster, delegate our private Syscoin build issue to Engineering.",
+            "Ask Mika to check a private draft", "Have our marketing team polish a meeting recap.",
+            "Let’s have our engineers document the call from our private stand-up.",
+            "Give the engineering team our private workshop notes.",
+            "Send the marketing team our private call transcript.",
+            "Ask Aster to turn our standup into a post.",
+        )
+        contacts = ("Assign the quickstart regression to the engineering lead.",
+                    "Have the developers test the new Syscoin quickstart.")
+        for prompt in (*briefs,*contacts):
+            for investigate in (False,True):
+                with self.subTest(prompt=prompt,investigate=investigate):
+                    reply = self.handoff(prompt,investigate)["reply"]
+                    link, = reply["links"]
+                    self.assertEqual(link["kind"],"organization")
+                    self.assertEqual(link["id"],"studio" if prompt in briefs else "")
+                    self.assertIn("Brief Aster" if prompt in briefs else "Queue message",reply["text"])
+                    self.assertNotIn("private build",reply["text"])
+        self.assertEqual(manager._owner_history(self.path),[])
+        with self.swarm._connection() as db:
+            for table in ("runs","manager_commissions","outreach_campaigns"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0],0)
+
+    def test_room_terms_preserve_the_activity_report_and_public_topics(self):
+        for prompt in ("Daily standup", "Show me the daily stand-up", "What happened today?"):
+            reply = manager.respond(self.swarm,prompt,uuid4().hex)["reply"]
+            self.assertIn("past 24 hours",reply["text"])
+        for prompt in ("Write an article about running a standup", "Investigate Google Meet alternatives",
+                       "Ask Core Watch to explain Syscoin’s engineering changes",
+                       "Ask the research coordinator to prepare a report on our private standup",
+                       "Have Core Watch research private call examples in the SDK",
+                       "Check syscoin/syscoin#609 for changes to Google Meet",
+                       "Show my preview about Google Meet", "Show my inbox items about a private standup",
+                       "Show the latest engineering research feed", "Get the marketing draft for X",
+                       "Aster, is syscoin/syscoin#609 changing our RPC call?",
+                       "Aster, what is the status of the bridge RPC call?",
+                       "Add an inbox note: Ask Aster to join the private standup"):
+            self.assertIsNone(manager._organization_reply(manager._admin_command(prompt)),prompt)
+
     def test_only_exact_checked_sources_survive_and_holds_withdraw_history(self):
         checked = self.answer()
         result = self.handoff(f"Brief Aster using checked investigation {checked.upper()}",True)

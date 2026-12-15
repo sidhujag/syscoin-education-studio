@@ -76,6 +76,14 @@
     }
     function current(turn) {
       if (active!==turn) return false;
+      if (turn.playing) {
+        const source=call.item(turn.playing.id);
+        if (!source || source.status!=="answered" || source.passed ||
+            ["request_id","member_id","huddle_id","floor_id","question","answer"].some(key=>source[key]!==turn.playing[key])) {
+          settle(turn,"Call ended. That reply is no longer available.");
+          return false;
+        }
+      }
       if (ready()) return true;
       stop();
       return false;
@@ -145,7 +153,7 @@
     function update() {
       if (dead) return;
       if (active) {
-        if (!ready()) stop();
+        current(active);
       } else {
         for (const b of content.querySelectorAll("button"))
           b.disabled=!canListen() || (b.classList.contains("ol-call") && !call.ready());
@@ -376,15 +384,18 @@
         timeout(125000,message);
         state.textContent="Waiting for "+call.name+"…";
         content.prepend(el("p","note",body));
-        const play=(id,name)=>new Promise((resolve,reject)=>{
+        const play=(item,name)=>new Promise((resolve,reject)=>{
+          turn.playing=item;
           if (!current(turn)) return reject();
           timeout(90000,"Playback stopped. Check the transcript.");
           const audio=turn.audio;
           state.textContent=name+" is replying";
           const done=success=>{
+            if (turn.playing!==item) return;
             audio.onended=audio.onerror=null;
             controller.signal.removeEventListener("abort",cancel);
             if (!success || !current(turn)) return reject();
+            turn.playing=null;
             timeout(125000,message);
             state.textContent="Waiting for "+call.name+"…";
             resolve();
@@ -393,11 +404,11 @@
           controller.signal.addEventListener("abort",cancel,{once:true});
           audio.onerror=cancel;
           audio.onended=()=>done(true);
-          audio.src="/api/private/organization/voice?item="+id;
+          audio.src="/api/private/organization/voice?item="+item.id;
           audio.play()?.catch(cancel);
         });
-        const id=await call.reply(body,controller.signal,play);
-        if (id) await play(id,call.name);
+        const item=await call.reply(body,controller.signal,play);
+        if (item) await play(item,call.name);
         if (!current(turn)) return;
         turn.count++;
         if (turn.count>=8) return settle(turn,call.group ? "Call ended after 8 rounds." : "Call ended after 8 replies.");

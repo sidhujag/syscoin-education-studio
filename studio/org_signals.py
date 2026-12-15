@@ -10,7 +10,7 @@ from . import attention, editorial, media, operations, org_observations, org_sta
 
 # No dashboard or scheduler entry points here. Some of those bootstrap tables,
 # queue reviews or update a desk's memory as part of assembling their response.
-_STUDIO = ("personas", "runs", "research_activity", "operations_samples")
+_STUDIO = ("personas", "runs", "research_activity", "operations_samples", "org_cases", "audience_weeks")
 _PUBLIC_STATUS = {
     "Network monitoring is off": "off",
     "Waiting for the first network check": "pending",
@@ -224,8 +224,13 @@ def snapshot(db, now, *, audience="owner"):
     demo = {"desks": desks.pop("demo") if desks else None, "jobs": jobs.pop("demo") if jobs else None}
     result = {"desks": desks, "jobs": jobs}
     if audience != "engineering":
+        from . import org_weekly
         result["outreach"] = _read(_outreach, db)
         result["media"] = _read(_media, db)
+        flagged = (result["media"] or {}).get("delivery_attention")
+        weekly = _read(org_weekly.snapshot, db, now, flagged)
+        if weekly is not None:
+            result["weekly"] = weekly
     if audience != "marketing":
         result["research"] = _read(_research, db, now)
         result["testnet"] = _read(_testnet, db, path, now) or {

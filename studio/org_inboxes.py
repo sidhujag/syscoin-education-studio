@@ -92,6 +92,17 @@ def _read(path, row):
     return data["items"]
 
 
+def reconnecting(db, actor, channel, now):
+    row = db.execute("SELECT attempt FROM org_connections WHERE member_id=? AND channel=?",
+                     (actor,channel)).fetchone()
+    if not row:
+        return False
+    # Preserve the existing single-column receipt. An unversioned token from
+    # an older process has no lease and a fresh verified check supersedes it.
+    deadline, sep, _ = row["attempt"].partition(":")
+    return bool(sep and deadline.isdecimal() and int(deadline)>now)
+
+
 def connect(path, actor, provider, account, handle, key_ref, *, clock=time.time):
     """Local command only. Confirm both ID and address remotely, including on a retry."""
     channel = "email" if provider in _PROVIDERS else provider
@@ -99,7 +110,8 @@ def connect(path, actor, provider, account, handle, key_ref, *, clock=time.time)
         raise ValueError("Choose an inbox provider.")
     # Reserve this attempt before the network round trip. A slower, earlier
     # verification must not supersede the owner's most recent choice.
-    attempt = secrets.token_hex(16)
+    deadline = int(clock()) + 180
+    attempt = f"{deadline}:{secrets.token_hex(16)}"
     with database(path,write=True) as db:
         member(db,actor)
         old = db.execute("SELECT * FROM org_accounts WHERE member_id=? AND channel=?",
@@ -112,8 +124,23 @@ def connect(path, actor, provider, account, handle, key_ref, *, clock=time.time)
                    (actor,channel,attempt))
     row = dict(member_id=actor,channel=channel,provider=provider,account_id=account,
                handle=handle,key_ref=key_ref,cursor=old["cursor"] if old else 0)
-    items = _read(path,row)
-    now = int(clock())
+    try:
+        items = _read(path,row)
+        now = int(clock())
+        if now >= deadline:
+            raise Conflict("Account verification expired. Try again.")
+        _finish_connection(path,row,attempt,items,now,old)
+    except BaseException:
+        # Failed reads and rolled-back commits must release only their own
+        # reservation, even when a newer attempt is already in flight.
+        with database(path,write=True) as db:
+            db.execute("DELETE FROM org_connections WHERE member_id=? AND channel=? AND attempt=?",
+                       (actor,channel,attempt))
+        raise
+
+
+def _finish_connection(path,row,attempt,items,now,old):
+    actor,channel = row["member_id"],row["channel"]
     with database(path,write=True) as db:
         member(db,actor)
         if not db.execute("DELETE FROM org_connections WHERE member_id=? AND channel=? AND attempt=?",
@@ -121,7 +148,7 @@ def connect(path, actor, provider, account, handle, key_ref, *, clock=time.time)
             raise Conflict("A newer account verification superseded this one.")
         if db.execute("""SELECT 1 FROM org_accounts WHERE member_id!=? AND
                        ((provider=? AND account_id=?) OR (channel=? AND handle=?))""",
-                      (actor,provider,account,channel,handle)).fetchone():
+                      (actor,row["provider"],row["account_id"],channel,row["handle"])).fetchone():
             raise Conflict("This account is already assigned to another member.")
         db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
                       VALUES(:member_id,:channel,:provider,:account_id,:handle,:key_ref)
@@ -282,6 +309,8 @@ def refresh(path, *, actor=None, clock=time.time):
                 db.execute("SAVEPOINT notifications")
                 try:
                     _save(db,row,items,end)
+                    if manual and not reconnecting(db,actor,channel,end):
+                        db.execute("DELETE FROM org_connections WHERE member_id=? AND channel=?", (actor,channel))
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                     db.execute("ROLLBACK TO notifications")
                     items = None

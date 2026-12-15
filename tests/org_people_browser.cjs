@@ -84,6 +84,51 @@ function suggestions(id="mentor",reason="Enjoys teaching patient troubleshooting
   return {items:[{id,reason}],search:{mode:"hybrid",used:true,indexed:6,total:6}};
 }
 
+test("The team header counts parallel work and distinguishes a standup while stopped",async t=>{
+  const {p,data,refresh}=await app(t,390);
+  data.config.enabled=true;
+  data.active_turns=data.members.slice(0,4).map((m,i)=>{
+    m.working=true;
+    return {member_id:m.id,status:"working",lane:i ? "work" : "voice"};
+  });
+  data.active=data.active_turns[0];
+  await refresh();
+  const label=()=>p.locator("#running").innerText();
+  assert.equal(await label(),"3 working · Aster Vale is answering in standup");
+  assert.equal(await p.locator(".st-now button").count(),4);
+  data.active_turns.at(-1).status="preparing";
+  data.members[3].working=false;
+  await refresh();
+  assert.equal(await label(),"2 working · 1 preparing · Aster Vale is answering in standup");
+  assert.equal(await p.locator(".st-now button").count(),3);
+  data.config.enabled=false;
+  data.active_turns.splice(1);
+  await refresh();
+  assert.equal(await label(),"Background work stopped · Aster Vale is answering in standup");
+  assert.equal(await p.locator(".st-now button").count(),1);
+  data.active_turns=[];
+  await refresh();
+  assert.equal(await p.locator(".st-live,.st-now button").count(),0);
+});
+
+test("A failed refresh clears live highlights even when navigating to a cached profile",async t=>{
+  const {p,data,refresh}=await app(t);
+  data.config.enabled=true;
+  data.active_turns=[{member_id:"lin",status:"working",lane:"work"}];
+  data.members[1].working=true;
+  await refresh();
+  assert.ok(await p.locator(".st-live").count()>0);
+  await p.route("**/api/private/organization",r=>r.fulfill({status:503,json:{error:"Offline"}}),{times:1});
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await p.getByText("Connection interrupted",{exact:true}).waitFor();
+  assert.equal(await p.locator(".st-live,.st-flow").count(),0);
+  await p.locator('.st-pick[data-member="lin"]').click();
+  assert.equal(await p.locator("#running").innerText(),"Connection interrupted");
+  assert.equal(await p.locator(".st-live,.st-flow").count(),0);
+  await refresh();
+  assert.ok(await p.locator(".st-live").count()>0);
+});
+
 test("Enter requires a unique full name, preserving literal spelling and accent priority",async t=>{
   const {p,find,selected,queries}=await app(t);
   for (const text of ["Ari","Ari L","RPC engineer","Unknown","Zoè Mercer","Ada O"]) {

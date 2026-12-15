@@ -2856,7 +2856,8 @@ def _aster_reply(text, path, request_id, addressed):
     aster = r"aster(?: venn)?\b"
     leads = r"(?:mika(?: soren)?|romi(?: tejada)?)\b"
     person = rf"(?:{aster}|{leads})"
-    department = r"(?:the )?(?:engineering(?: (?:and|&) marketing)?|marketing(?: (?:and|&) engineering)?)(?: team)?\b"
+    department = (r"(?:(?:the|my|our|your) )?(?:engineers|engineering(?: (?:and|&) marketing)?|"
+                  r"marketing(?: (?:and|&) engineering)?)(?: team)?\b")
     team = rf"(?:{person}|{department})"
     # Interpret the requested object, not a mention inside an article, draft or topic.
     # Both "write Aster a brief" and "write a private brief for Aster" name the desk.
@@ -2873,14 +2874,17 @@ def _aster_reply(text, path, request_id, addressed):
         return {"text":"In Aster’s overview, choose Open for active briefs or History for closed ones. "
                        "Expand a brief to see its owner, progress and work for review. I haven’t changed anything.",
                 "links":[{"kind":"organization","id":"studio","label":"Review Aster’s briefs"}]}
-    transfer = r"(?:give|send|pass|share|forward|hand(?: off)?|route|bring|take|assign|attach)"
+    transfer = r"(?:give|send|pass|share|forward|hand(?: off)?|route|bring|take|assign|attach|delegate)"
     contact = (brief or re.match(r"(?:brief|ask|tell|have|message|contact|ping|instruct|assign|give|send|"
                                 r"speak to|talk to) " + person, text)
                or re.match(r"brief " + department + r"(?:$| (?:on|about|using|with|regarding)\b)",text)
-               or re.match(r"(?:ask|tell|have|give|send|instruct|assign) " + department +
-                           r" (?:to|coordinate|review|check|prepare|draft|write|(?:an?|the) (?:private )?brief)\b",text)
-               or re.match(transfer + r" (?!me\b).+? (?:to|with|for) " + person, text)
-               or addressed and re.match(rf"(?:{make}|brief|coordinate|ask|tell|have|share|send|assign|investigate|research)\b",text))
+               # The team is the addressee. The task can start with any verb.
+               or re.match(r"(?:ask|tell|have|instruct|task|direct) " + department + r" ",text)
+               or re.match(r"get " + department + r" to ",text)
+               or re.match(r"(?:give|send|assign|pass|forward) " + department +
+                           r" (?:to|an?|the|my|our|your|private|this|that|these|those)\b",text)
+               or re.match(transfer + r" (?!me\b).+? (?:to|with|for) " + team, text)
+               or addressed and re.match(rf"(?:{make}|brief|coordinate|ask|tell|have|share|send|assign|delegate|investigate|research)\b",text))
     # Public operations and PR questions still use their dedicated local answers.
     if addressed and not contact and (change_review.mentions(text) or operations._topics(text)):
         return None
@@ -2898,7 +2902,7 @@ def _aster_reply(text, path, request_id, addressed):
     if contact:
         link["label"] = "Brief Aster"
         explicit = RECORD_ID.search(text)
-        research = re.search(r"\b(?:research|investigation|findings?|results?|evidence|answer|this|that|it)\b", text)
+        research = re.search(r"\b(?:research|investigation|findings?|results?|evidence|answer)\b", text)
         # Never substitute the last answer for a malformed ID or an unrelated brief.
         prior = r"(?:this|that|it|(?:this|that|the (?:checked|reviewed)) (?:research|investigation|result|answer))"
         reference = (re.fullmatch(rf"{transfer} {prior} (?:to|with|for) {person}", text)
@@ -2915,8 +2919,8 @@ def _aster_reply(text, path, request_id, addressed):
             intro = "Review the selected investigation in Aster’s private view."
         elif explicit:
             intro = "I couldn’t verify that investigation. Choose a checked result in Aster’s private view."
-        elif research:
-            intro = "Choose a checked investigation in Aster’s private view."
+        elif research or reference:
+            intro = "Choose Brief Aster in the private overview and attach a checked investigation if needed."
         else:
             intro = "In Aster’s private overview, choose Brief Aster."
         message = (intro + " Enter the outcome and choose Engineering, Marketing or both. "
@@ -2974,31 +2978,62 @@ def _operator_reply(text):
                 "links":[{"kind":"organization","id":"studio","label":"Open Aster’s overview"}]}
 
 
+def _standup_request(text, addressed):
+    """Recognize room actions, leaving a daily activity report and meeting-related topics alone."""
+    if not addressed and STANDUP.fullmatch(text):
+        return False
+    target = r"(?:aster(?: venn)?|(?:(?:the|my|our) )?(?:studio )?(?:coordinator|team))"
+    directed = re.match(r"(?:ask|tell|have|get|invite|send|instruct|let|can|could|will|did|has|is) " + target + r"\b",text)
+    task = re.sub(r"^(?: to)? (?:please )?", "", text[directed.end():]) if directed else text
+    room = re.search(r"\b(?:stand[ -]?up|google meet|meet\.google\.com)\b",task)
+    if re.match(r"(?:https?://)?meet\.google\.com/",task):
+        return True
+    if addressed or directed:
+        if re.match(r"(?:re)?join\b",task):
+            return True
+        # A technical question about an RPC or contract call is a separate intent.
+        room = room or re.search(r"\b(?:meeting|(?:our|the|a|this|my|team|private|video|conference) (?:meet|call)|"
+                                 r"(?:meet|call) with)\b",task)
+    if not room or re.search(r"\b(?:inbox|preview|article|draft|post|lesson|tutorial|presentation|campaign|"
+                             r"investigation|desk|brief|about|covering|regarding)\b",task[:room.start()]):
+        return False
+    if addressed or directed:
+        if directed and (text.startswith("invite ") or
+                         text.startswith("send ") and re.search(r"\b(?:invite|invitation|link|code)\b",task)):
+            return True
+        if re.match(r"(?:are|can|did|has|have you|is|in|on|already|joined|joining|attend|attending|"
+                    r"where|when|who|how|what|will|am|schedule|book|arrange|set up|meet|call|leave|"
+                    r"ready|prepare|get|hop on|check|invite|connect|disconnect)\b",task):
+            return True
+    if re.match(r"(?:open|show|go to|take me to|(?:re)?join|run|host|lead|facilitate|begin|start|end|stop|"
+                r"schedule|attend|set up|leave|connect|invite)\b",task):
+        return True
+    return addressed and bool(re.match(r"(?:daily )?(?:stand[ -]?up|google meet|meet\.google\.com)\b",task))
+
+
 def _organization_reply(command, path=None, request_id=None):
     """Guide explicit Organization requests without opening the private workspace."""
     text = " ".join(command.casefold().replace("’", "'").split()).strip(" .?!")
     if not re.search(r"\b(?:org|organi[sz]ation(?:al)?|coordinator|manager|lead|direct reports?|aster|mika|romi|"
-                     r"studio|engineering|marketing|operator(?:s|_feed|_health)?|monitors?|monitoring|private|"
+                     r"studio|engineering|engineers|developers|marketing|stand[ -]?up|meet|operator(?:s|_feed|_health)?|monitors?|monitoring|private|"
                      r"sequencer|feeds?|reports?)\b",text):
         return None
-    addressed = re.match(r"^(?:hey )?aster(?: venn)?[\s,:—-]+", text)
+    addressed = re.match(r"^(?:(?:hey|hi)[, ]+)?@?aster(?: venn)?[\s,:—-]+", text)
     if addressed:
         text = _admin_command(text[addressed.end():])
     if (NOTE_ADD.match(command) or INBOX_ADD.fullmatch(command)
             or re.match(r"^(?:edit|update|change|revise|rewrite) (?:the |my |our )?(?:\w+ )?"
                         r"(?:draft|post|article|video|preview|presentation|deck|caption)\b",text)):
         return None
-    if guidance := _operator_reply(text):
-        return guidance
-    if (re.fullmatch(r"(?:open|show(?: me)?|go to|take me to) (?:the |my |our )?"
-                     r"(?:aster(?: venn)?|organi[sz]ation)(?:'s)? stand[ -]?up",text)
-            or addressed and re.search(r"\bstand[ -]?up\b",text)
-            and re.match(r"(?:open|show|go to|take me to|get|prepare|join|start)\b",text)):
-        return {"text":"Open Organization and choose Standup. Select a speaker to review the transcript "
-                       "or ask a question. I haven’t started a meeting or sent a question.",
-                "links":[{"kind":"organization","id":"","label":"Open Organization"}]}
     text = re.sub(r"^(?:(?:how|where) (?:do|can|should) (?:i|we)|can (?:i|we)|help me|i want to|i'd like to|let's) ",
                   "",text,count=1)
+    if _standup_request(text,addressed):
+        return {"text":"Open Standup to speak privately with Aster. For a call, choose Google Meet to check "
+                       "the current status. Confirm everyone’s consent before choosing Join Meet. "
+                       "I haven’t scheduled a call, requested admission or sent an invitation.",
+                "links":[{"kind":"organization","id":"room","label":"Open Standup"}]}
+    if guidance := _operator_reply(text):
+        return guidance
     owner = r"(?:(?:my|our|the|this) )?"
     org = owner + r"(?:(?:private|internal|digital|studio|autonomous|ai) )?(?:org|organi[sz]ation(?:al chart)?)\b"
     role = owner + (r"(?:(?:(?:studio|organi[sz]ation|org) )?coordinator|"
@@ -3011,8 +3046,10 @@ def _organization_reply(command, path=None, request_id=None):
         text = f"turn {switch[2]} {switch[1]}"
     control = re.match(r"(start|stop|launch|pause|resume|restart|run|enable|disable|turn on|turn off|shut down) "
                        r"(?:up |running )?" + org + r"(?! of\b)", text)
-    contact = re.match(r"(?:ask|tell|have|instruct|message|contact|ping|talk to|speak to|give|send|"
-                       r"send (?:a |my )?(?:private )?message to) " + role, text)
+    contact = (re.match(r"(?:ask|tell|have|instruct|message|contact|ping|talk to|speak to|give|send|"
+                        r"send (?:a |my )?(?:private )?message to) " + role, text)
+               or re.match(r"(?:assign|delegate|send|pass|give) .+? to " + role,text)
+               or re.match(r"(?:ask|tell|have|instruct|task|direct) " + owner + r"developers\b",text))
     settings = (re.match(r"(?:change|update|set|adjust|configure|allow|enable|disable|edit|can|does|how)\b",text)
                 and re.search(r"\b(?:my|our|the) (?:org|organi[sz]ation)\b",text)
                 and re.search(r"\b(?:budget|turn limit|staffing|hire|permissions?|goal|direction|priorit(?:y|ies)|"

@@ -63,7 +63,7 @@ async function fixture(t,config={}) {
         f.audio=this;
         this.onplaying?.();
       }
-      pause(){}
+      pause(){this.paused=true;}
       load(){}
       removeAttribute(){this.src="";}
     };
@@ -76,7 +76,7 @@ async function fixture(t,config={}) {
       {id:"engineering",parent_id:"coordinator",rank:"manager",sector:"engineering",name:"Mika Soren",role:"Engineering manager"},
       {id:"marketing",parent_id:"coordinator",rank:"manager",sector:"marketing",name:"Romi Lee",role:"Marketing manager"}
     ];
-    const items=[{id:10,member_id:"coordinator",status:"answered",at,question:"Private question",answer:"Private reply"}];
+    const items=f.items=[{id:10,member_id:"coordinator",status:"answered",at,question:"Private question",answer:"Private reply"}];
     let next=40;
     f.open=()=>({id:++next,messages:[],members:[]});
     f.huddle=null;
@@ -134,7 +134,9 @@ async function fixture(t,config={}) {
           if(!passed) h.messages.push({id:h.messages.length+1,item_id:id,floor_id,member_id,body:answer,at});
         } else throw Error("Unexpected action "+action);
       }
-      await f.update();
+      if(action==="open_huddle" && config.cold) {
+        await new Promise(resolve=>{f.release=resolve;});
+      } else await f.update();
       return result;
     };
     const view=StudioRoom.mount(document.querySelector("#room"),{request,act,select(){},onSpeaker:id=>f.selected=id});
@@ -156,11 +158,44 @@ async function start(p) {
   await p.waitForFunction(()=>f.tracks.some(t=>t.readyState==="live") && f.port?.onmessage);
 }
 
+test("One click stops the private mic and opens a room even when the roster read lags the write",async t=>{
+  const p=await fixture(t,{cold:true});
+  await button(p,"Call Aster").click();
+  await p.locator(".ol-listen input[type=checkbox]").check();
+  await button(p,"Start voice call").click();
+  await p.waitForFunction(()=>f.port?.onmessage);
+  await button(p,"Open team room").click();
+  await p.waitForFunction(()=>!!f.release);
+  assert.equal(await p.evaluate(()=>f.tracks[0].readyState),"ended");
+  await p.evaluate(()=>{f.say();f.release();});
+  await button(p,"Invite to voice").waitFor();
+  assert.deepEqual((await writes(p)).map(w=>w.action),["open_huddle"]);
+  assert.equal(await p.evaluate(()=>f.clips),0);
+});
+
+test("Withdrawing a spoken reply stops playback and a late completion cannot advance to the next speaker",async t=>{
+  const p=await fixture(t,{join:true,seats:[{id:"coordinator",mode:"voice"},{id:"engineering",mode:"voice"}]});
+  await start(p);
+  await p.evaluate(()=>f.say());
+  await p.waitForFunction(()=>!!f.audio?.onended);
+  await p.evaluate(async()=>{
+    const late=f.audio.onended;
+    Object.assign(f.items[0],{status:"withheld",answer:""});
+    f.huddle.messages.at(-1).body="On hold";
+    await f.update();
+    late();
+  });
+  await call(p).waitFor();
+  assert.deepEqual(await p.evaluate(()=>[f.audio.paused,f.audio.src,f.tracks[0].readyState,f.plays.length]),[true,"","ended",1]);
+  assert.deepEqual((await writes(p)).filter(w=>w.action==="ask").map(w=>w.member_id),["coordinator"]);
+});
+
 test("Private text and a team draft each stay with their own conversation",async t=>{
   const p=await fixture(t,{width:390});
   await draft(p).fill("Private draft");
   await p.getByText("Private reply",{exact:true}).waitFor();
   await button(p,"Open team room").click();
+  await p.getByText("Only you are here",{exact:true}).waitFor();
   await button(p,"Invite to voice").click();
   await call(p).waitFor();
   assert.equal(await draft(p).inputValue(),"");
@@ -181,6 +216,7 @@ test("Invitation, membership changes and a room comment do not ask a model",asyn
   await button(p,"Open team room").click();
   await button(p,"Invite to chat").click();
   await button(p,"Switch to voice").waitFor();
+  assert.match(await p.locator(".or-huddle").innerText(),/Switch a member to voice/);
   assert.equal(await call(p).isVisible(),false);
   await draft(p).fill("An update without a question");
   await button(p,"Post to room").click();
@@ -221,6 +257,28 @@ test("A text question gives each member a turn on one floor and stays silent",as
   assert.ok(log.slice(1).every(w=>w.body==="How is the release?"));
   assert.ok(log.slice(2).every(w=>w.floor_id===2));
   assert.deepEqual(await p.evaluate(()=>f.plays),[]);
+  await draft(p).fill("Does anyone have a blocker?");
+  await button(p,"Ask room").click();
+  await p.getByText("Shared reply 14",{exact:true}).first().waitFor();
+  const speakers=(await writes(p)).filter(w=>w.action==="ask").map(w=>w.member_id);
+  assert.deepEqual(speakers.slice(2),speakers.slice(0,2).reverse());
+});
+
+test("The mic controls replace the composer during a call and restore its unsent draft",async t=>{
+  const p=await fixture(t,{join:true,width:390});
+  await button(p,"Join team room").click();
+  await draft(p).fill("Review before sending");
+  await call(p).click();
+  await p.locator(".ol-listen input[type=checkbox]").check();
+  await button(p,"Start voice call").click();
+  const end=button(p,"End call");
+  await end.waitFor();
+  assert.equal(await draft(p).count(),0);
+  assert.equal(await button(p,"Ask room").isVisible(),false);
+  assert.ok(await end.evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight));
+  await end.click();
+  assert.equal(await draft(p).inputValue(),"Review before sending");
+  assert.deepEqual(await writes(p),[]);
 });
 
 test("Voice turns are scoped to the correct member and room",async t=>{

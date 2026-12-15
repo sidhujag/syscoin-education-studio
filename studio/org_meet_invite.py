@@ -6,7 +6,7 @@ import select
 import sys
 import time
 
-from . import codex_runner, org_inboxes, org_meet, org_runtime, org_store
+from . import codex_runner, org_inboxes, org_mail, org_meet, org_runtime, org_store
 
 
 ACTOR = "coordinator"
@@ -27,8 +27,8 @@ def _identity(db):
                         WHERE member_id=? AND channel='email'""", (ACTOR,)).fetchone()
     if not row or row["provider"] not in org_inboxes._PROVIDERS:
         raise Closed("Connect the coordinator’s email first.")
-    if row["deadline"] > time.time() or db.execute("""SELECT 1 FROM org_connections
-            WHERE member_id=? AND channel='email'""", (ACTOR,)).fetchone():
+    now = time.time()
+    if row["deadline"] > now or org_inboxes.reconnecting(db, ACTOR, "email", now):
         raise Closed("The coordinator’s email is being checked or reconnected. Try again later.")
     return (ctl["epoch"], row["provider"], row["account_id"], row["handle"], row["key_ref"])
 
@@ -60,6 +60,10 @@ def _candidate(path, identity, baseline, armed):
             return None
         if len(rows) != 1:
             raise Closed("Multiple invitations arrived. Select the intended meeting manually.")
+        # A full provider batch can leave another invitation beyond the cursor.
+        if db.execute("""SELECT count(*) FROM org_notifications WHERE member_id=?
+                         AND channel='email' AND id>?""", (ACTOR, baseline)).fetchone()[0] >= org_mail._LIMIT:
+            raise Closed("Too much new mail to verify a single invitation. Check the inbox manually.")
         row = rows[0]
         if (not org_inboxes._MEET.fullmatch(row["url"])
                 or not row["at"] <= row["received_at"] <= time.time()
@@ -115,8 +119,11 @@ def wait_for_host(path, wait, api, render, *, shared_chat=False):
     delay = time.monotonic() - prompt
     if delay >= 90:
         raise Closed("Host confirmation expired.")
-    if delay >= POLL:
-        _check(path, identity)
+    # The operator's Y is scoped to the exact still-current invitation. A
+    # second invitation can arrive even during a short confirmation prompt.
+    if _candidate(path, identity, baseline, armed) != item:
+        raise Closed("Invitation changed during confirmation.")
+    _check(path, identity)
     if _candidate(path, identity, baseline, armed) != item:
         raise Closed("Invitation changed during confirmation.")
     remaining()

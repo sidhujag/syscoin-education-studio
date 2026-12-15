@@ -101,7 +101,7 @@ def _plain(text):
     return spoken if len(spoken) <= 800 else line
 
 
-def _load(directory):
+def _load(directory, *, meet=False):
     if not all(verified(directory / name) for name in DIGESTS):
         raise VoiceUnavailable("Install the verified Kokoro model and voice pack.")
     import onnxruntime as ort
@@ -109,7 +109,8 @@ def _load(directory):
     from kokoro_onnx import Kokoro
 
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = min(4, os.cpu_count() or 1)
+    # Meet waits for the complete waveform before participants hear a reply.
+    opts.intra_op_num_threads = min(8 if meet else 4, os.cpu_count() or 1)
     opts.inter_op_num_threads = 1
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     opts.enable_cpu_mem_arena = False
@@ -178,7 +179,7 @@ def _synthesize(model, style, text):
 
 def _serve():
     """One private pipe, one line at a time. Never put speech in argv or logs."""
-    model = _load(location())
+    model = _load(location(), meet=sys.argv[1:] == ["--meet"])
     for packet in sys.stdin.buffer:
         pcm = _synthesize(model, *json.loads(packet))
         sys.stdout.buffer.write(len(pcm).to_bytes(4, "big"))
@@ -187,12 +188,15 @@ def _serve():
         del packet, pcm
 
 
-def _start(directory):
+def _start(directory, *, meet=False):
     env = {k: os.environ[k] for k in ("HOME", "LANG", "TMPDIR") if k in os.environ}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", STUDIO_VOICE_DIR=str(directory),
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1",
                LOG_LEVEL="CRITICAL", ORT_DISABLE_TELEMETRY="1")
-    return subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve())],
+    args = [sys.executable, "-I", "-B", str(Path(__file__).resolve())]
+    if meet:
+        args.append("--meet")
+    return subprocess.Popen(args,
                             cwd="/", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
 
@@ -222,15 +226,15 @@ def _request(worker, style, text):
     return buffer.getvalue()
 
 
-_worker = _folder = _expiry = _last = None
+_worker = _worker_config = _expiry = _last = None
 
 
 def _stop():
-    global _worker, _folder, _expiry, _last
+    global _worker, _worker_config, _expiry, _last
     worker = _worker
     if _expiry:
         _expiry.cancel()
-    _worker = _folder = _expiry = _last = None
+    _worker = _worker_config = _expiry = _last = None
     if worker:
         try:
             worker.stdin.close()
@@ -250,19 +254,19 @@ def _expire():
             _stop()
 
 
-def speak(member_id: str, text: str) -> bytes:
+def speak(member_id: str, text: str, *, meet: bool = False) -> bytes:
     """Render an approved line as mono WAV. Never queue a second request."""
-    global _worker, _folder, _expiry, _last
+    global _worker, _worker_config, _expiry, _last
     style, line = _style(member_id), _plain(text)
     key = (member_id, sha256(text.encode("utf-8")).digest())
     if not _SLOT.acquire(blocking=False):
         raise VoiceUnavailable("Another voice is rendering. Try again shortly.")
     try:
         directory = location().resolve()
-        if _worker is None or _folder != directory or _worker.poll() is not None:
+        if _worker is None or _worker_config != (directory, meet) or _worker.poll() is not None:
             _stop()
-            _worker = _start(directory)
-            _folder = directory
+            _worker = _start(directory, meet=meet)
+            _worker_config = (directory, meet)
         if _expiry:
             _expiry.cancel()
         if not _last or _last[0] != key:

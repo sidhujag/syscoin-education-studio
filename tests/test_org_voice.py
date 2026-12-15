@@ -71,6 +71,26 @@ class KokoroSpeech(TestCase):
         kokoro.Kokoro.from_session.assert_called_once_with(ort.InferenceSession.return_value,
                                                           "/fixture/voices-v1.0.bin")
 
+    def test_meet_thread_cap_is_limited_by_available_cpus(self):
+        ort = Mock()
+        with patch.dict(sys.modules, {"onnxruntime": ort, "kokoro_onnx": Mock()}), \
+                patch.object(voice, "verified", return_value=True):
+            for cores, expected in ((18, 8), (6, 6), (None, 1)):
+                with self.subTest(cores=cores), patch.object(os, "cpu_count", return_value=cores):
+                    voice._load(Path("/fixture"), meet=True)
+                    self.assertEqual(ort.SessionOptions.return_value.intra_op_num_threads, expected)
+
+    def test_meet_worker_is_reused_only_for_meet_and_studio_reverts_to_default(self):
+        line = "Can you hear me?"
+        for meet, launches in ((False, 1), (True, 2), (True, 2), (False, 3)):
+            voice.speak("coordinator", line, meet=meet)
+            self.assertEqual(self.launch.call_count, launches)
+            argv = self.launch.call_args.args[0][3:]
+            with patch.object(sys, "argv", argv), patch.object(sys, "stdin", Mock(buffer=BytesIO())), \
+                    patch.object(voice, "_load") as load:
+                voice._serve()
+            load.assert_called_once_with(voice.location(), meet=meet)
+
     def test_distinct_leads_and_stable_staff_blends(self):
         ids = ("coordinator", "engineering", "marketing", "community", "developers")
         choices = [voice.profile(key) for key in ids]

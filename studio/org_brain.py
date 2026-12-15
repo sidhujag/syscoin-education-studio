@@ -141,7 +141,8 @@ def revision_choices(db, actor, context, spec):
     return """
 Use revision_of=0 for new work, for comments on another person's work or when returning no work.
 Only my_work.revisable_ids are your own current revisions. An item in inspect can belong to someone else.
-For a private message supply a short subject (1–100 characters) and body (1–900). Omit unused messages.
+Use at most three message actions total. Return messages=[] if you have none.
+For a private message supply a short subject (1–100 characters) and body (1–900).
 Keep the report under 1000 characters, focus under 300 and memory under 900. Pick one concrete step.
 Prefer a short complete result. Leave optional changes empty unless needed."""
 
@@ -233,6 +234,8 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
     chat = _group_replies(db,who,context,spec)
     context["projects"] = projects
     guidance = org_coordination.attach(db,who,now,context) if manager else ""
+    from . import org_cases
+    guidance += org_cases.attach(db, who, now, context)
     text = {"type":"string"}
     spec["properties"]["project"] = _object(action=_choice("","update","create") if manager else _choice("","update"),
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)

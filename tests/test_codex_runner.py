@@ -49,8 +49,8 @@ class CodexTests(unittest.TestCase):
         self.addCleanup(runner._cached.clear)
         self.addCleanup(setattr, runner, "_cooldown_until", 0)
 
-    def request(self, **kwargs):
-        return runner.request("researcher", kwargs.pop("model", "codex-default"), {"evidence": "private-field"},
+    def request(self, name="researcher", **kwargs):
+        return runner.request(name, kwargs.pop("model", "codex-default"), {"evidence": "private-field"},
                               SCHEMA, "Explain the materials.", output_tokens=1600, timeout=20, **kwargs)
 
     def test_stills_exist_only_inside_this_temporary_job(self):
@@ -252,6 +252,93 @@ class CodexTests(unittest.TestCase):
         self.launch.assert_called_once()
         self.assertEqual(self.auth.call_count, 2)
         self.assertEqual(self.quota.call_count, 2)
+
+    def test_three_members_and_one_voice_can_run_together(self):
+        entered, release = threading.Barrier(2), threading.Event()
+        authorized = []
+
+        def wait_for_release(*args):
+            entered.wait(3)
+            self.assertTrue(release.wait(5))
+            return {"message": "done"}, (17, 8)
+
+        self.launch.side_effect = wait_for_release
+        names = ["organization_turn"] * 3 + ["standup_conversation"]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = []
+            try:
+                for name in names:
+                    jobs.append(pool.submit(self.request, name, before_send=lambda n=name: authorized.append(n)))
+                    entered.wait(3)
+                state = runner.status()
+                self.assertEqual((state["active"], state["maximum_parallel"]), (4, 4))
+                self.assertFalse(runner.available() or runner.available(voice=True))
+                for name in ("organization_turn", "standup_conversation", "organization_reply", "researcher"):
+                    with self.assertRaisesRegex(StepError, "in progress") as busy:
+                        self.request(name, before_send=lambda: authorized.append("blocked"))
+                    self.assertTrue(busy.exception.unspent)
+            finally:
+                release.set()
+            for job in jobs:
+                self.assertEqual(job.result()[1], (17, 8))
+        self.assertEqual(authorized, names)
+        self.assertEqual((self.launch.call_count, self.auth.call_count, self.quota.call_count), (4, 4, 4))
+        self.assertEqual(runner.status()["active"], 0)
+
+    def test_file_slots_preserve_ordinary_task_and_voice_isolation(self):
+        def allowed():
+            pass
+
+        with runner._slot:
+            self.assertTrue(runner.available(voice=True))
+            for name in ("researcher", "organization_turn", "standup_conversation", "organization_reply"):
+                with self.assertRaisesRegex(StepError, "in progress"):
+                    self.request(name)
+            with self.assertRaisesRegex(StepError, "in progress"):
+                self.request("researcher", before_send=allowed)
+            self.request("organization_reply", before_send=allowed)
+        handles = []
+        try:
+            handles.append(runner._file_slot(runner._voice_slot))
+            for name in ("organization_reply", "standup_conversation"):
+                with self.assertRaisesRegex(StepError, "in progress"):
+                    self.request(name, before_send=allowed)
+            for slot in runner._organization_slots:
+                self.request("organization_turn", before_send=allowed)
+                handles.append(runner._file_slot(slot))
+            with self.assertRaisesRegex(StepError, "in progress"):
+                self.request("organization_turn", before_send=allowed)
+        finally:
+            for handle in handles:
+                os.close(handle)
+        self.assertEqual(self.launch.call_count, 4)
+        self.assertEqual(runner.status()["active"], 0)
+
+    def test_cross_slot_backoff_during_preflight_prevents_authorization(self):
+        def limited(*args):
+            runner._backoff("Codex reported a temporary rate limit.", 60)
+            return True
+
+        self.guard.side_effect = limited
+        for name in ("standup_conversation", "organization_turn", "researcher"):
+            with self.assertRaisesRegex(StepError, "temporary rate limit") as failure:
+                self.request(name, before_send=lambda: self.fail("No authorization expected"))
+            self.assertTrue(failure.exception.unspent)
+        self.quota.assert_called_once()
+        self.launch.assert_not_called()
+
+    def test_concurrent_probe_cannot_replace_a_failed_allowance_check(self):
+        probe = runner._probe
+        self.quota.side_effect = [[{**self.week, "used_percent": 95}], [self.week]]
+
+        def interleaved(*args):
+            first = probe(*args)
+            probe(*args)
+            return first
+
+        with patch.object(runner, "_probe", side_effect=interleaved), self.assertRaisesRegex(StepError, "reserve"):
+            self.request("standup_conversation", before_send=lambda: self.fail("No authorization expected"))
+        self.launch.assert_not_called()
 
     def test_io_error_after_launch_cannot_claim_an_unspent_attempt(self):
         self.launch.side_effect = OSError("private diagnostic")

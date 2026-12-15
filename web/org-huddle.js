@@ -3,9 +3,9 @@
 (() => {
   // Roster changes end consent. Only a new, deliberate Ask room or an
   // approved microphone turn can give an invited member the floor.
-  function mount({el,text,button,portrait,heading,pane,act,request,read,choose,get,switchMode}) {
+  function mount({el,text,button,portrait,heading,pane,act,request,read,choose,get,switchMode,stopPrivate}) {
     let id=0, roster="", history="", selection="", operation=false, input=null;
-    let voice=false, round=null, turn=0;
+    let voice=false, canCall=false, round=null, turn=0;
     const huddle=()=>get().room?.huddle;
     const live=()=>Boolean(id && get().available && !get().failed && huddle()?.id===id);
     const name=key=>get().members.get(key)?.name || "Former member";
@@ -14,8 +14,13 @@
     const entry=button("Open team room",()=>change("open_huddle"),"start");
     const leave=button("Private",()=>enter(0));
     const close=button("Close room",()=>change("close_huddle"));
+    leave.title="Return to a private conversation and keep the team room open";
+    close.title="End this standup for everyone";
     heading.append(el("div","links",entry,leave,close));
     const people=el("div","seats"), invitation=el("div","line"), feed=el("div","messages");
+    people.setAttribute("role","group");
+    people.setAttribute("aria-label","In the room");
+    const empty=el("p","fine");
     feed.setAttribute("role","log");
     feed.setAttribute("aria-label","Team conversation");
     feed.tabIndex=0;
@@ -34,8 +39,8 @@
     const cancel=button("End round",()=>{ stop(); text(notice,"Round stopped. A submitted turn may still finish."); update(); });
     const cancelQuestion=button("Cancel question",()=>change("cancel_ask"));
     const price=el("p","fine"), audio=el("div","input");
-    const panel=el("section","huddle",people,invitation,feed,field,
-      el("div","line",price,el("div","links",cancelQuestion,cancel,announce,ask)),audio);
+    const actions=el("div","line",price,el("div","links",cancelQuestion,cancel,announce,ask));
+    const panel=el("section","huddle",people,invitation,feed,audio,field,actions);
     pane.prepend(notice,panel);
     const drafts=new Map();
     function stop() {
@@ -43,14 +48,16 @@
       round=null;
       input?.destroy();
       input=null;
+      canCall=false;
       voice=false;
     }
     function enter(next) {
       stop();
-      if (id && field.value) drafts.set(id,field.value);
-      else drafts.delete(id);
+      // An explicitly closed room has no way to reopen a discarded draft.
+      if (id && field.value && huddle()?.id===id) drafts.set(id,field.value);
       id=next;
       field.value=drafts.get(id)||"";
+      drafts.delete(id);
       roster=selection=history="";
       text(notice,"");
       switchMode(!!id);
@@ -61,6 +68,7 @@
       if (action==="open_huddle" && huddle()) return enter(huddle().id);
       if (action==="close_huddle" && field.value && !confirm("Close the room and discard the unsent room draft?")) return;
       operation=true;
+      if (action==="open_huddle") stopPrivate();
       text(notice,"");
       controls();
       try {
@@ -68,8 +76,12 @@
           {action,...(id ? {huddle_id:id} : {}),...extra};
         const result=await act(payload);
         if (result?.error || result?.ok===false) throw Error(result.error);
-        if (action==="open_huddle" && result.huddle_id && get().available && huddle()?.id===result.huddle_id)
-          enter(result.huddle_id);
+        if (action==="open_huddle" && result.huddle_id && get().available) {
+          // The organization refresh starts a separate room read. Only enter
+          // the room created by this click, even if that read is still pending.
+          if (huddle()?.id!==result.huddle_id) await read();
+          if (get().available && !get().failed && huddle()?.id===result.huddle_id) enter(result.huddle_id);
+        }
       } catch (error) { text(notice,error.message||"Check the room and try again."); }
       finally { operation=false; update(); }
     }
@@ -84,6 +96,9 @@
       panel.hidden=leave.hidden=close.hidden=!id;
       leave.disabled=operation;
       if (!id) return;
+      // Keep the live mic state and End call in view on short screens.
+      // Preserve an unsent typed draft until the owner returns to chat.
+      field.hidden=actions.hidden=voice;
       close.disabled=blocked || !live() || !!state.pending;
       for (const btn of invitation.querySelectorAll("button")) btn.disabled=blocked || !live() || !!state.pending;
       announce.disabled=blocked || !live() || !field.value.trim() || !!state.pending;
@@ -91,8 +106,25 @@
       cancel.hidden=!round || voice;
       cancelQuestion.hidden=state.pending?.huddle_id!==id || !!round || voice;
       cancelQuestion.disabled=blocked;
-      text(price,seats.length ? "Posting is free. Ask room uses up to "+seats.length+
-        " Codex turn"+(seats.length===1?"":"s")+", including passes." : "Choose someone to invite. Posting is free.");
+      let help="Invite a member, then choose another name to add more people.";
+      if (seats.length) {
+        if (voice) help="After you pause, everyone gets a turn to answer or pass.";
+        else if (!state.room?.can_listen) help="Ask room for text replies. Voice input is unavailable on this Studio.";
+        else if (!seats.some(p=>p.mode==="voice")) help="Switch a member to voice to start a group call.";
+        else if (canCall) help="Voice members speak during calls. Chat members reply in text.";
+        else help="Ask room for text replies. Check microphone access to use voice.";
+      }
+      text(empty,help);
+      if (state.pending && !round) {
+        text(price,state.pending.huddle_id===id ? "Waiting for "+name(state.pending.member_id)+"…" :
+          "A private question is pending. Return to Private to check it.");
+      } else if (!state.room?.can_ask && !round && state.room?.reason) {
+        text(price,state.room.reason);
+      } else {
+        text(price,seats.length ? "Post a note for free. Ask room gives everyone a turn, up to "+
+          seats.length+" Codex call"+(seats.length===1?"":"s")+" including passes." :
+          "You can post a note without requesting a reply.");
+      }
     }
     async function discuss(body,signal,play) {
       const roomId=id, list=huddle().members.slice(), members=roster;
@@ -105,9 +137,10 @@
       // actual replies so far, and can leave the floor to a better answer.
       const offset=turn++ % list.length;
       let responses=0;
-      for (const seat of [...list.slice(offset),...list.slice(0,offset)]) {
+      const order=[...list.slice(offset),...list.slice(0,offset)];
+      for (const [index,seat] of order.entries()) {
         if (!fresh() || get().pending || !get().room.can_ask) throw Error("Round paused. Check the latest reply.");
-        text(notice,"Waiting for "+name(seat.id)+"…");
+        text(notice,"Waiting for "+name(seat.id)+" · "+(index+1)+" of "+order.length);
         let ticket;
         const receipt=await act({action:"ask",huddle_id:id,member_id:seat.id,body,floor_id:post.message_id},
           {signal,onRequestId:value=>{ticket=value;}});
@@ -124,7 +157,7 @@
             responses++;
             if (play && seat.mode==="voice") {
               text(notice,"");
-              await play(item.id,name(seat.id));
+              await play(item,name(seat.id));
             }
             break;
           }
@@ -132,7 +165,8 @@
           if (fresh()) await read();
         }
       }
-      if (fresh()) text(notice,responses ? "" : "Everyone passed this round.");
+      if (fresh()) text(notice,responses===order.length ? "" : responses ?
+        responses+" replied · "+(order.length-responses)+" passed" : "Everyone passed this round.");
     }
     async function send(asQuestion) {
       const body=field.value.trim();
@@ -155,16 +189,18 @@
       }
     }
     function update() {
+      for (const key of drafts.keys()) if (key!==huddle()?.id && !get().failed) drafts.delete(key);
       if (id && !get().failed && huddle()?.id!==id) { enter(0); text(notice,"This team room has closed."); return; }
       if (!live()) { stop(); controls(); return; }
       const {members,messages}=huddle(), current=get().current;
       const signature=JSON.stringify(members.map(m=>[m.id,m.mode,name(m.id)]));
       if (signature!==roster) {
-        if (voice || round) text(notice,"The group changed. Start a fresh round when ready.");
+        const interrupted=voice || round;
         stop();
+        if (interrupted) text(notice,"The group changed. Start a fresh round when ready.");
         roster=signature;
         selection="";
-        people.replaceChildren(el("span","fine","You"));
+        people.replaceChildren(el("span","fine",members.length ? "In the room · You" : "Only you are here"));
         for (const person of members) {
           const seat=button("",()=>choose(person.id),"seat");
           seat.append(portrait(person.id,30),el("span",null,name(person.id),el("small","role",person.mode)));
@@ -187,7 +223,7 @@
         history=latest;
         feed.replaceChildren(...messages.map(m=>el("div","message",
           el("strong",null,m.member_id==="owner" ? "You" : name(m.member_id)),el("p",null,m.body))));
-        if (!messages.length) feed.append(el("p","fine","Post a note or ask everyone. Each member can answer or pass."));
+        if (!messages.length) feed.append(empty);
         if (bottom) feed.scrollTop=feed.scrollHeight;
       }
       const supported=get().room.can_listen && members.some(m=>m.mode==="voice") && window.StudioListen;
@@ -196,10 +232,12 @@
         const ready=()=>live() && !get().pending && get().room.can_ask && !round && !operation && !get().busy;
         input=window.StudioListen.mount(audio,{
           request,canListen:()=>live() && !round && !operation,
-          call:{group:members.length,name:"the team",ready,reply:discuss},
+          call:{group:members.length,name:"the team",ready,reply:discuss,
+            item:key=>get().room?.items.find(i=>i.id===key)},
           begin(){if (!ready()) return false; voice=true; controls(); return true;},
           end(){voice=false; text(notice,""); controls();}
         });
+        canCall=!!audio.querySelector(".ol-call");
       }
       input?.update();
       controls();

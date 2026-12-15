@@ -77,6 +77,14 @@ h1 { font-size: clamp(44px, 5.1vw, 68px); line-height: 1; letter-spacing: -.055e
 .pickers select, .field input, .field textarea { margin-top: 6px; }
 #campaign-label { max-width: 430px; }
 .pickers button { flex-shrink: 0; min-height: 44px; }
+.edition-note { margin: 14px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.edition-note summary { color: var(--mint); font-weight: 550; padding-block: 3px; }
+.edition-note p { max-width: 80ch; margin: 10px 0; white-space: pre-wrap; }
+.edition-note .muted { font-size: 14px; }
+#reminders a { display: block; padding-block: 10px; border-top: 1px solid var(--line); }
+#reminders span { display: inline-block; margin-right: 12px; }
+#edition-label { display: block; color: var(--muted); margin-bottom: 18px; }
+#edition { margin-top: 6px; }
 #compose { display: grid; grid-template-columns: minmax(0, 1fr) minmax(305px, .48fr); align-items: start; gap: clamp(24px, 4vw, 54px); margin-top: 28px; }
 legend { margin-bottom: 16px; }
 .author-heading { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 13px; margin-bottom: 6px; }

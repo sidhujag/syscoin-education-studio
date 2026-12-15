@@ -94,6 +94,12 @@ class OrganizationRuntime(TestCase):
     def process(self):
         return runtime.process_one(self.swarm, clock=lambda: self.now)
 
+    def owner_action(self, action, **values):
+        version = self.one("SELECT version FROM org_control")[0]
+        request_id = str(self.one("SELECT count(*) FROM org_receipts")[0] + 1)
+        return organization.act(self.swarm, dict(action=action, version=version,
+                                request_id=request_id, **values), now=self.now)
+
     def tick(self, *, after=0, before=None, during=None, **answer):
         self.now += after
         self.before, self.during, self.answer = before, during, answer
@@ -369,11 +375,93 @@ class OrganizationRuntime(TestCase):
             with self.assertRaisesRegex(ValueError,"author"):
                 item(recipient,other)
 
+    def test_repeated_start_supersedes_only_the_older_control_messages(self):
+        self.update("UPDATE org_minds SET next_at=?", NOW+store.DAY)
+        for step in range(7):
+            self.owner_action("stop")
+            self.owner_action("start", goal=f"Priority {step}")
+        self.ask("coordinator", "Keep this separate request.")
+        self.restart()
+        self.assertTrue(self.tick())
+        self.assertEqual([m["body"] for m in self.sent[-1]["messages"]],
+                         ["Priority 6", "Keep this separate request."])
+        self.assertEqual(self.one("SELECT count(*) FROM org_events WHERE kind='control' AND peer_id='coordinator'")[0], 7)
+        self.assertFalse(self.tick(after=6))
+        self.assertEqual(self.usage()["calls"], 1)
+
+    def test_unseen_owner_group_messages_keep_only_the_manager_due(self):
+        self.update("UPDATE org_minds SET next_at=?", NOW+store.DAY)
+        group = self.owner_action("create_group", title="Review", members=["engineering","auxpow"])["group_id"]
+        def post(n):
+            return self.owner_action("group_message",group_id=group,revision=1,body=f"Question {n}")["event_id"]
+        ids = [post(n) for n in range(7)]
+        self.assertTrue(self.tick(revisit_minutes=10080))
+        self.restart()
+        self.assertTrue(self.tick(after=5,revisit_minutes=10080,during=lambda:ids.append(post(7))))
+        self.restart()
+        self.assertTrue(self.tick(after=5,revisit_minutes=10080))
+        self.assertFalse(self.tick(after=5))
+        self.assertEqual([p["id"] for turn in self.sent for p in turn["group_chats"][0]["posts"]], ids)
+        self.assertEqual([turn["you"]["id"] for turn in self.sent], ["engineering"]*3)
+
+    def test_group_reply_stops_when_a_member_outside_reporting_line_retires(self):
+        group = self.owner_action("create_group", title="Workshop", members=["engineering","auxpow"])["group_id"]
+        self.owner_action("group_message", group_id=group, revision=1, body="Should we revise this?")
+        self.ask("engineering")
+        self.assertTrue(self.tick(during=lambda:self.owner_action(
+            "retire", member_id="auxpow", replace=True, body="Change of role."),
+            messages=[dict(action="group_message",group_id=group,body="Response to the earlier group")]))
+        self.assertEqual(tuple(self.one("SELECT status,charged FROM org_turns")), ("interrupted",1))
+        self.assertEqual(self.one("SELECT count(*) FROM org_events WHERE kind='group'")[0], 1)
+        self.assertEqual(self.one("SELECT revision FROM org_chat_groups")[0], 2)
+
+    def test_ordinary_manager_rechecks_direct_report_email_before_send_and_before_commit(self):
+        def connected(actor):
+            self.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
+                           VALUES(?,'email','botsinbox',?,?,'fixture')""", actor,actor,actor+"@example.invalid")
+        question = self.ask("engineering")
+        self.assertTrue(self.tick(before=lambda:connected("protocol"),signal="owner"))
+        self.assertEqual(self.usage()["calls"], 0)
+        self.assertTrue(self.tick(during=lambda:connected("engineering-team"),signal="owner"))
+        self.assertEqual(self.usage()["calls"], 1)
+        self.assertFalse(self.rows("SELECT 1 FROM org_events WHERE attention"))
+        self.assertEqual(self.one("SELECT unread FROM org_events WHERE id=?",question)[0], 1)
+        self.assertTrue(self.tick())
+        self.assertEqual(self.sent[-1]["email_followup"], {})
+        self.assertEqual(self.one("SELECT unread FROM org_events WHERE id=?",question)[0], 0)
+
     def test_neutral_heading_does_not_copy_private_report_to_another_member(self):
         self.ask("engineering")
         self.assertTrue(self.tick(title="Private report",messages=[{**mail("protocol"),"subject":" "}]))
         self.assertEqual(tuple(self.one("SELECT title,body FROM org_events WHERE kind='handoff'")),
                          ("Team message",mail("protocol")["body"]))
+
+    def test_empty_private_message_slots_cannot_pause_ordinary_work(self):
+        for i, actor in enumerate(("engineering", "protocol", "engineering-team")):
+            self.ask(actor)
+            self.restart()
+            parent = self.one("SELECT parent_id FROM org_members WHERE id=?", actor)[0]
+            self.assertTrue(self.tick(after=180 if i else 0, deliverable=BRIEF,
+                                      messages=[dict(to=parent, subject=" ", body="\n")]))
+            self.assertEqual(self.sent[-1]["you"]["id"], actor)
+        self.assertEqual(tuple(self.one("SELECT enabled,failures FROM org_control")), (1, 0))
+        self.assertEqual(self.one("SELECT count(*) FROM org_work")[0], 3)
+        self.assertEqual(self.usage()["calls"], 3)
+        self.assertFalse(self.rows("SELECT id FROM org_events WHERE kind='handoff' OR unread"))
+
+    def test_message_cap_counts_real_actions_and_reports_overflow(self):
+        self.ask("engineering")
+        self.assertTrue(self.tick(messages=[dict(to="", subject="", body=""), mail("protocol"),
+                                            mail("engineering-team"), mail("marketing"),
+                                            mail("developers", "Private fourth request")]))
+        self.assertEqual([r[0] for r in self.rows(
+            "SELECT peer_id FROM org_events WHERE kind='handoff' ORDER BY id")],
+            ["protocol", "engineering-team", "marketing"])
+        held = self.one("SELECT member_id,body FROM org_events WHERE kind='returned'")
+        self.assertEqual(held["member_id"], "engineering")
+        self.assertIn("three", held["body"])
+        self.assertNotIn("Private fourth request", held["body"])
+        self.assertEqual(self.usage()["calls"], 1)
 
     def test_own_rejection_guides_next_attempt_without_leaking_draft(self):
         self.ask("engineering")
@@ -383,12 +471,29 @@ class OrganizationRuntime(TestCase):
         self.ask("engineering")
         with store.database(self.path) as db:
             self.assertEqual(runtime._repair_hint(db,"protocol",500),"")
-        self.assertTrue(self.tick(after=181))
+        self.assertTrue(self.tick(after=181,title="Standup reply"))
         instructions = self.request.call_args.args[4]
         self.assertIn("Check the subject field",instructions)
         self.assertNotIn("unpublished",instructions)
         with store.database(self.path) as db:
             self.assertEqual(runtime._repair_hint(db,"engineering",500),"")
+
+    def test_provider_contention_does_not_invent_or_replace_repair_instructions(self):
+        def busy():
+            raise StepError("A Codex task is in progress.", wait=10, unspent=True)
+
+        self.ask("engineering")
+        self.tick(before=busy)
+        with self.assertLogs(runtime.LOG, "WARNING"):
+            self.tick(after=10, messages=[{**mail("protocol"), "subject":"unpublished "*20}])
+        self.assertNotIn("Your previous result was not applied", self.request.call_args.args[4])
+        self.tick(after=900, before=busy)
+        self.restart()
+        self.assertTrue(self.tick(after=10))
+        self.assertIn("Check the subject field", self.request.call_args.args[4])
+        self.assertNotIn("unpublished", self.request.call_args.args[4])
+        self.assertEqual(self.usage()["calls"], 2)
+        self.assertEqual(tuple(self.one("SELECT failures,enabled FROM org_control")), (0,1))
 
     def test_three_charged_provider_failures_pause_even_after_restart(self):
         def invalid_output():

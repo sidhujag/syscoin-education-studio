@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS org_control(
  goal TEXT NOT NULL, budget INTEGER NOT NULL DEFAULT 0,
  staffing INTEGER NOT NULL DEFAULT 1, testnet INTEGER NOT NULL DEFAULT 0,
  next_at INTEGER NOT NULL DEFAULT 0, started_at INTEGER, stopped_at INTEGER,
- issue TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0
+ issue TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0,
+ reserve INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS org_minds(
  id TEXT PRIMARY KEY REFERENCES org_members(id), focus TEXT NOT NULL DEFAULT '',
@@ -39,8 +40,12 @@ CREATE TABLE IF NOT EXISTS org_turns(
 );
 CREATE INDEX IF NOT EXISTS org_recent_turns ON org_turns(finished_at,member_id) WHERE status='completed';
 CREATE INDEX IF NOT EXISTS org_usage ON org_turns(sent_at) WHERE charged=1;
-CREATE UNIQUE INDEX IF NOT EXISTS org_single_turn ON org_turns((1))
+CREATE UNIQUE INDEX IF NOT EXISTS org_active_member ON org_turns(member_id)
  WHERE status IN ('preparing','working');
+CREATE UNIQUE INDEX IF NOT EXISTS org_active_slot ON org_turns(
+ CASE WHEN result IN ('Org worker 1','Org worker 2','Org worker 3','Org voice') THEN result ELSE '' END
+) WHERE status IN ('preparing','working');
+DROP INDEX IF EXISTS org_single_turn;
 CREATE TABLE IF NOT EXISTS org_events(
  id INTEGER PRIMARY KEY, member_id TEXT NOT NULL, peer_id TEXT,
  kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
@@ -115,9 +120,12 @@ def init(path, now=None):
                          + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA)
         full = db.execute("SELECT 1 FROM sqlite_master WHERE name='runs' AND type='table'").fetchone()
         if full:
-            from . import org_coordination, org_lineage
-            db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA)
+            from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly
+            db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA + org_cases.SCHEMA
+                             + org_engineering.SCHEMA + org_weekly.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
+        if "reserve" not in {r[1] for r in db.execute("PRAGMA table_info(org_control)")}:
+            db.execute("ALTER TABLE org_control ADD COLUMN reserve INTEGER NOT NULL DEFAULT 0")
         if full:
             org_coordination.upgrade(db)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
@@ -173,6 +181,10 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
         from . import org_lineage
         org_lineage.inherit(db,"event",reply_to,key)
     if notify:
+        if kind in ("project","handoff"):
+            from . import org_coordination, org_lineage
+            if org_coordination.integrated(db):
+                org_lineage.remember_wake(db,peer,now)
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?", (now, peer))
     return key
 
@@ -251,6 +263,10 @@ def retire(db, now, target, reason, replace, *, owner=False):
     from . import org_room
     org_room.cancel(db, now, actor=key)
     replacement = roster.retire(db, key, reason, now, replace=replace)
+    # Leaving the active roster changes the audience even though the old
+    # membership row remains available for conversation history.
+    db.execute("""UPDATE org_chat_groups SET revision=revision+1 WHERE id IN
+                  (SELECT group_id FROM org_chat_members WHERE member_id=?)""", (key,))
     interrupt(db, now, key)
     if replacement:
         db.execute("INSERT INTO org_minds(id) VALUES(?)", (replacement,))

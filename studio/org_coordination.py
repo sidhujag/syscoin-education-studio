@@ -149,6 +149,7 @@ def board(db, now, *, before=None, history=False, reviews=False, project_id=None
 
 def handoff(db, now, project_id, revision):
     """Export one exact owner decision and its read-only evidence for local use."""
+    from . import org_work
     row = brief(db,project_id)
     accepted = _acceptance(db,row)
     if not accepted or accepted["id"]!=revision:
@@ -168,9 +169,10 @@ def handoff(db, now, project_id, revision):
     for team in teams:
         info = work[team]
         # No raw prompts, code, private program input, notes, or account details.
-        part = db.execute("SELECT body,output,story FROM org_work WHERE id=?", (info["id"],)).fetchone()
+        part = db.execute("SELECT body,output,story,sources FROM org_work WHERE id=?", (info["id"],)).fetchone()
         result["work"][team] = {k:info[k] for k in ("id","name","title","version","created_at","kind")}
         result["work"][team].update(body=part["body"],output=part["output"],
+                                   sources=org_work.sources({"sources":json.loads(part["sources"])}),
                                    story=json.loads(part["story"]) if part["story"] else None)
     # A team may have consulted another expert working from a different
     # investigation. Carry the source pins, never the other brief or its copy.
@@ -253,9 +255,6 @@ def owner_review(db, now, data):
     project = dict(db.execute("SELECT * FROM org_projects WHERE id=?", (key,)).fetchone())
     if now < project["updated_at"]:
         raise store.Conflict("Check the local clock and refresh the brief.")
-    if project["assignment_id"]:
-        db.execute("UPDATE org_events SET unread=0 WHERE id=?", (project["assignment_id"],))
-        project["assignment_id"] = None
     if decision == "accept":
         if row["phase"] != "owner" or row["status"] != "done" or _evidence(db,now,row)[2]:
             raise store.Conflict("Aster must review the current work before you can accept it.")
@@ -277,7 +276,8 @@ def owner_review(db, now, data):
     else:
         raise ValueError("Choose how to handle this brief.")
     from . import org_lineage
-    org_lineage.supersede(db,key)
+    org_lineage.supersede(db,key,now,project["assignment_id"])
+    project["assignment_id"] = None
     projects._record(db,project,now,None,"update",body)
     db.execute("UPDATE org_briefs_workflow SET phase=?,recheck_at=NULL WHERE project_id=?", (phase,key))
     if phase=="plan":
@@ -348,6 +348,10 @@ def _next(track, phase):
     return None
 
 
+class CalculationFailure(ValueError):
+    """The assigned engineer ran a calculation but has no result to submit."""
+
+
 def advance(db, who, now, decision, work_id, row, context):
     """Apply a valid one-step handoff inside the existing project savepoint."""
     key, phase = row["project_id"], row["phase"]
@@ -391,7 +395,9 @@ def advance(db, who, now, decision, work_id, row, context):
                 or row["status"] != "active"):
             raise ValueError("Wait for the coordinator to assign this stage to you.")
         if work_id:
-            work = db.execute("SELECT ok,kind FROM org_work WHERE id=? AND member_id=?", (work_id,actor)).fetchone()
+            work = db.execute("SELECT ok,kind,output FROM org_work WHERE id=? AND member_id=?", (work_id,actor)).fetchone()
+            if phase=="engineering" and work and work["ok"]==0 and work["kind"] in ("program","chart"):
+                raise CalculationFailure("Calculation failed. "+work["output"])
             if work and work["kind"]=="funding":
                 raise ValueError("Keep funding plans separate from a commissioned draft or technical result.")
             if not work or work["ok"] == 0 or (phase=="marketing" and work["kind"] in ("program","chart")):

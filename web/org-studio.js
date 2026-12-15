@@ -46,6 +46,7 @@
     let disposed=false, visible=false, epoch=0, loading=false, modal=0;
     let checkDialog, state, peers, previous, cursors=[], history=false, reviews=false, initial=true;
     const fingerprints=new WeakMap();
+    const downloads=new Map();
     const header=el("div","ad-top");
     const empty=el("p","muted"), cards=el("div","ad-list"), pages=el("div","ad-pages");
     const feedback=message("ad-notice"), error=message("ad-error");
@@ -58,7 +59,9 @@
     const dialog=el("dialog","ad-dialog");
     dialog.setAttribute("aria-labelledby","ad-modal-title");
     dialog.addEventListener("close",()=>{ if (!dialog.open) { checkDialog=null; modal++; dialog.replaceChildren(); } });
-    host.replaceChildren(header,error,el("div","ad-columns",main,side),dialog);
+    const caseHost=el("div","ad-cases"), weekly=window.StudioWeekly?.mount({act,request});
+    host.replaceChildren(header,error,caseHost,...(weekly?[weekly.root]:[]),el("div","ad-columns",main,side),dialog);
+    const cases=window.StudioCases?.mount(caseHost,{request,act,select,openWork,navigate,message:openMessage});
 
     function face(id, size) {
       const who=peers.get(id);
@@ -80,6 +83,7 @@
       const headline=el("div","",el("p","eyebrow","Coordinator"),identity);
       const summary=el("div","ad-summary",el("h2","",actionLine(s,counts.owner)),
         el("p","muted",counts.owner ? "Check the evidence and see what the team has prepared." :
+          s.media?.delivery_attention ? "Check the affected channel in Postmill before retrying." :
           "Give Aster an outcome. Choose a technical finding, a draft or both."));
       if (reviews) summary.append(button("Show all open briefs",()=>browse(false),"jump"));
       else if (counts.owner && (history || counts.owner>1 || !data.items.some(x=>x.phase==="owner")))
@@ -114,9 +118,8 @@
       comms.append(el("p","",s.outreach ?
         count(s.outreach.review,"draft set")+" in review · "+s.outreach.active+" in progress" : "Draft queue unavailable"));
       if (s.outreach?.failed) comms.append(el("p","ad-warn",count(s.outreach.failed,"set")+" needs attention"));
-      if (s.media?.delivery_attention) comms.append(el("p","ad-warn",count(s.media.delivery_attention,"delivery","deliveries")+" to verify before retrying"));
       if (s.holds?.outreach) comms.append(el("p","ad-warn",count(s.holds.outreach,"set")+" on hold"));
-      comms.append(link("Review drafts","/outreach/"));
+      comms.append(link(s.outreach?.review ? "Review drafts" : "Open Outreach","/outreach/"));
       inbox.append(el("p","",s.inbox ? s.inbox.open+" open · "+s.inbox.unread+" unread" : "Inbox unavailable"));
       if (s.inbox?.activity) inbox.append(el("p","muted",count(s.inbox.activity,"review command")+" in activity"));
       inbox.append(link("Open inbox","/attention/"));
@@ -133,6 +136,11 @@
       jobs.append(el("p","muted","Live desks run on their own schedules. Organization controls only affect the team."),
           link("Open Manager","/manager/"));
       const inner=[eng,comms,inbox,jobs];
+      if (s.media?.delivery_attention) {
+        const warning=count(s.media.delivery_attention,"delivery","deliveries")+" to verify";
+        inner.unshift(el("div","ad-signal",el("h3","","Postmill"),el("p","ad-warn",warning),
+          el("p","","Check the channel’s drafts and published posts in Postmill before retrying. Outreach only shows local drafts.")));
+      }
       for (const panel of inner) {
         for (const section of panel.matches("details")?[panel]:panel.querySelectorAll("details")) {
           section.open=!!side.querySelector("."+section.className)?.open;
@@ -150,16 +158,37 @@
       view.append(el("span","", "View →"));
       return view;
     }
+    // Reuse a pending request across polls that redraw the same accepted evidence.
+    function cancelDownloads(all=false) {
+      for (const [id,job] of downloads) {
+        if (!all && job.save.isConnected) continue;
+        downloads.delete(id);
+        job.controller.abort();
+        job.save.disabled=false;
+        job.result.textContent="";
+        if (!all) feedback.textContent="Handoff #"+id+" changed or left this page. Check its evidence before saving again.";
+      }
+    }
     function saveHandoff(item, actions) {
+      const id=item.project_id, pending=downloads.get(id);
+      const evidence=JSON.stringify([item.revision,item.source?.id,item.source?.version,
+        ...["engineering","marketing"].map(team=>item.work[team]?.id)]);
+      if (pending && pending.evidence===evidence) {
+        actions.append(pending.save,pending.result);
+        return;
+      }
       const result=message("muted");
       const save=button("Save handoff",async()=>{
-        if (save.disabled || disposed || !visible) return;
+        if (save.disabled || disposed || !visible || !save.isConnected || downloads.has(id)) return;
         save.disabled=true;
-        const view=epoch;
-        const here=()=>view===epoch && !disposed && visible && save.isConnected;
+        result.textContent="Checking the accepted revision…";
+        const controller=new AbortController();
+        const job={save,result,controller,evidence};
+        downloads.set(id,job);
+        const here=()=>downloads.get(id)===job && !disposed && visible && save.isConnected;
         const params=new URLSearchParams({project_id:item.project_id,revision:item.revision});
         try {
-          const data=await request("/organization/handoff?"+params);
+          const data=await request("/organization/handoff?"+params,undefined,{signal:controller.signal});
           if (!here()) return;
           if (data.project_id!==item.project_id || data.revision!==item.revision ||
               !data.review || !data.work || !data.scope) throw Error();
@@ -174,8 +203,13 @@
           } finally { setTimeout(()=>URL.revokeObjectURL(url),1000); }
         } catch {
           if (here()) result.textContent="Couldn’t save this revision. Refresh and check its evidence.";
-        } finally { save.disabled=false; }
-      },"primary");
+        } finally {
+          if (downloads.get(id)===job) {
+            downloads.delete(id);
+            save.disabled=false;
+          }
+        }
+      },actions.childElementCount?"":"primary");
       actions.append(save,result);
     }
     function card(item) {
@@ -200,7 +234,9 @@
       }
       if (phase!=="archived") body.append(rail);
       body.append(el("p","ad-copy",item.body));
-      if (item.source) body.append(link("Source · "+item.source.title,"/?run="+encodeURIComponent(item.source.id)));
+      const sourceId=item.source?.id;
+      const checked=typeof sourceId==="string" && /^[a-f0-9]{32}$/.test(sourceId);
+      if (checked) body.append(link("Source · "+item.source.title,"/?run="+sourceId));
       const closed=["accepted","archived"].includes(phase);
       if (item.issue==="source") body.append(el("p","ad-warn",closed ?
         "The investigation changed or is unavailable. This is a historical record." :
@@ -217,7 +253,11 @@
         if (view) body.append(view);
       }
       const actions=el("div","ad-actions");
-      if (phase==="accepted" && !item.issue) saveHandoff(item,actions);
+      if (phase==="accepted" && !item.issue) {
+        if (checked && ["marketing","joint"].includes(item.track) && item.work.marketing?.current)
+          actions.append(button("Draft from accepted revision",()=>edition(item),"primary"));
+        saveHandoff(item,actions);
+      }
       if (!closed) {
         if (phase==="owner" && !item.issue) actions.append(button("Review outcome",()=>review(item,"accept"),"primary"));
         if (item.issue!=="source") actions.append(button("Request changes",()=>review(item,"return")));
@@ -225,9 +265,9 @@
       }
       actions.append(button("History",()=>timeline(item),"jump"));
       body.append(actions);
-      if (phase==="accepted" && !item.issue && item.source) {
-        body.append(el("p","muted",link("Open source in Outreach","/outreach/?run="+encodeURIComponent(item.source.id)),
-          " to draft from the checked investigation. The handoff stays private. New drafts use model calls."));
+      if (phase==="accepted" && !item.issue && checked) {
+        body.append(el("p","muted",link("Open source in Outreach","/outreach/?run="+sourceId+"&set=new"),
+          " to use just the checked investigation. The handoff stays private. Generating drafts uses model calls."));
       }
       const panel=el("details","ad-card",summary,body);
       panel.dataset.brief=key;
@@ -235,6 +275,7 @@
     }
 
     function browse(archive, stack=[], onlyReviews=false) {
+      if (history!==archive || reviews!==onlyReviews || cursors.at(-1)!==stack.at(-1)) cancelDownloads(true);
       history=archive;
       reviews=onlyReviews;
       cursors=stack;
@@ -254,6 +295,8 @@
         if (disposed||seq!==epoch) return;
         error.textContent="";
         checkDialog?.(data);
+        cases?.update(data);
+        weekly?.update(data);
         active.setAttribute("aria-pressed",!history&&!reviews);
         previousWork.setAttribute("aria-pressed",history);
         const open=Object.entries(data.counts).reduce((a,[k,v])=>["accepted","archived"].includes(k)?a:a+v,0);
@@ -285,6 +328,7 @@
             if (cards.children[index]!==panel) cards.insertBefore(panel,cards.children[index]||null);
             index++;
           }
+          cancelDownloads();
           empty.hidden=!!index;
           empty.textContent=reviews ? "No more owner reviews on this page." : history ? "Closed and accepted briefs will appear here."
             : "No open briefs. Give Aster an outcome, or start with an investigation the Studio has checked.";
@@ -311,7 +355,7 @@
       }
     }
 
-    function sheet(title, item=null) {
+    function sheet(title, item=null, preview=false) {
       let verify=0;
       const ticket=++modal;
       const close=button("Close",()=>dialog.close(),"jump");
@@ -338,7 +382,10 @@
         if (item && data && !changedItem) {
           const attempt=++verify;
           const fresh=data.items.find(i=>i.project_id===item.project_id);
-          if (fresh) changedItem=fresh.revision!==item.revision || fresh.issue!==item.issue;
+          if (fresh) changedItem=fresh.revision!==item.revision || fresh.issue!==item.issue ||
+            (preview && (fresh.phase!=="accepted" || !fresh.work.marketing?.current ||
+             fresh.work.marketing.id!==item.work.marketing.id || fresh.work.marketing.version!==item.work.marketing.version ||
+             fresh.source?.id!==item.source.id || fresh.source.version!==item.source.version));
           else {
             // Incoming briefs can move this card off the current page. Only
             // the exact revision, never the page position, invalidates it.
@@ -352,13 +399,14 @@
             });
           }
         }
-        const changedPlan=state.config.version!==version;
+        const changedPlan=!preview && state.config.version!==version;
         if (changedItem || changedPlan) {
           guard.hidden=false;
           confirm.hidden=changedItem;
           changed.textContent=changedItem ? "This brief has changed. Close it and review the latest handoff." :
             "Organization settings changed. "+allowance()+" Review these settings before saving.";
           note.hidden=true;
+          if (preview) { body.replaceChildren(); actions.replaceChildren(); hint.textContent=""; }
           if (save) save.disabled=true;
         } else if (!guard.hidden) {
           guard.hidden=true;
@@ -408,7 +456,92 @@
         actions.append(save);
         return save;
       }
-      return {body,hint,actions,submit,current,note,enabled};
+      return {body,hint,actions,submit,current,note,enabled,valid:()=>current() && guard.hidden};
+    }
+
+    function edition(item) {
+      const {body,hint,actions,valid}=sheet("Draft from accepted revision",item,true);
+      const path="/organization/edition";
+      const target={project_id:item.project_id,revision:item.revision};
+      let busy=false;
+      function show(result) {
+        const {work,edition_id:id,approved_at:at,author,version}=result;
+        if (result.project_id!==item.project_id || result.revision!==item.revision ||
+            result.run_id!==item.source.id || work?.version!==item.work.marketing.version ||
+            !version || (id!=="" && !/^[0-9a-f]{32}$/.test(id))) throw Error();
+        // Private context stays outside the preview. Only render fields included in the public edition.
+        const preview=el("div","ad-proof ad-edition",el("p","eyebrow","Public material · "+work.kind),
+          el("strong","",work.title),el("p","ad-copy",work.body));
+        for (const [i,frame] of (work.story?.frames||[]).entries())
+          preview.append(el("p","muted","Frame "+(i+1)+" · "+frame.scene),el("p","ad-copy",frame.caption));
+        for (const source of work.sources||[])
+          preview.append(el("p","ad-copy",source.title,el("br",""),source.url));
+        body.replaceChildren(el("p","muted","Private credit · "+author+" · v"+work.version+" · Review #"+item.revision),
+          link("Checked research · "+result.run_id,"/?run="+result.run_id),preview);
+        hint.textContent="";
+        actions.replaceChildren();
+        const action=id?"withdraw":"approve";
+        const change=timing=>load({action,...target,version,...timing,request_id:crypto.randomUUID()});
+        if (id) {
+          body.append(el("p","ad-notice","Approved for Outreach · "+when(at)),
+            el("p","muted","Edition "+id+". Generating drafts uses model calls. Each draft still needs approval."));
+          if (result.publish_after) body.append(el("p","muted","Review reminder · "+new Date(result.publish_after*1000).toLocaleString()));
+          const open=link("Open edition in Outreach","/outreach/?run="+result.run_id+"&set=new&edition="+id);
+          const withdraw=button("Withdraw approval",()=>{
+            actions.replaceChildren(button("Keep approval",()=>show(result),"jump"),
+              button("Confirm withdrawal",()=>change()));
+            hint.textContent="This will put drafts from this edition on hold. Copies already exported stay outside Studio.";
+          },"jump");
+          actions.append(withdraw,open);
+        } else {
+          const consent=el("input","");
+          consent.type="checkbox";
+          consent.autocomplete="off";
+          const reminder=el("input","");
+          reminder.type="datetime-local";
+          const approve=button("Approve for Outreach",()=>{
+            if (!consent.checked || !reminder.reportValidity()) return;
+            const at=reminder.value ? new Date(reminder.value).getTime()/1000 : 0;
+            if (reminder.value && (!Number.isInteger(at) || at<=0 || at>4102444800)) {
+              hint.textContent="Choose a valid review time before 2100.";
+              return;
+            }
+            change({publish_after:at});
+          },"primary");
+          approve.disabled=true;
+          consent.onchange=()=>{approve.disabled=!consent.checked;};
+          body.append(el("p","muted","Only the material above and the checked research will be available in Outreach. Approval uses no model calls and posts nothing."),
+            label("Review reminder · optional, local time",reminder),
+            el("label","ad-consent",consent,"I reviewed this material and cleared it for public use."));
+          actions.append(approve);
+        }
+      }
+      async function load(command) {
+        if (busy || !valid()) return;
+        busy=true;
+        actions.replaceChildren();
+        hint.textContent=command?"Saving your decision…":"Checking the accepted revision…";
+        const controller=new AbortController();
+        const timeout=setTimeout(()=>controller.abort(),15000);
+        try {
+          const result=await request(command?path:path+"?"+new URLSearchParams(target),command,{signal:controller.signal});
+          if (!valid()) return;
+          show(result);
+          if (command?.action==="withdraw" && !result.edition_id) hint.textContent="Approval withdrawn.";
+        } catch (e) {
+          if (!valid()) return;
+          body.replaceChildren();
+          const retry=command && (!e.status || e.status>=500);
+          hint.textContent=retry ? "Couldn’t confirm your decision. Retry the same request or reopen this review." :
+            e.status===409 ? "This revision changed. Check the current preview before continuing." :
+            e.status ? e.message : "Couldn’t verify this revision. Check the preview again.";
+          actions.replaceChildren(button(retry?"Retry decision":"Reload preview",()=>load(retry?command:undefined)));
+        } finally {
+          clearTimeout(timeout);
+          busy=false;
+        }
+      }
+      load();
     }
 
     function composer(wanted=null) {
@@ -588,10 +721,16 @@
       },
       hide() {
         if (!visible) return;
+        cases?.hide();
+        weekly?.hide();
+        cancelDownloads(true);
         visible=false; epoch++; loading=false;
         if (dialog.open) dialog.close();
       },
       destroy() {
+        cases?.destroy();
+        weekly?.destroy();
+        cancelDownloads(true);
         disposed=true; epoch++; modal++;
         if (dialog.open) dialog.close();
         dialog.replaceChildren();

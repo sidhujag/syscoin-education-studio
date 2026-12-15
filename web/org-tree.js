@@ -17,6 +17,7 @@
     clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
     team: "M9 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0ZM2 20v-2a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v2M12 9v11",
     activity: "M2 12h5l3-8 4 16 3-8h5",
+    voice: "M4 10v4M8 6v12M12 3v18M16 8v8M20 10v4",
     alert: "M12 2 2 20h20L12 2ZM12 9v4m0 3v.3",
     queue: "M4 6h16M4 12h12M4 18h8",
   };
@@ -61,38 +62,48 @@
       const b = el.getBoundingClientRect();
       const l = (b.left - base.left)/scale, t = (b.top - base.top)/scale;
       return {l, t, x:l + b.width/scale/2, y:t + b.height/scale/2, r:l+b.width/scale, b:t+b.height/scale,
-        live:el.classList.contains("st-live")};
+        sector:el.dataset.sector, heat:Number(el.dataset.heat || 0)};
     };
-    const line = (d, sector = "studio", live = false) =>
-      svg.append(vector("path", {d, "data-sector": sector, class:live ? "st-live" : ""}));
+    const line = (d, sector = "studio", heat = 0, trunk = false) => {
+      svg.append(vector("path", {d, "data-sector":sector, "data-heat":heat, class:heat===3 && !trunk ? "st-live" : ""}));
+      if (heat===3) svg.append(vector("path",{d, class:"st-flow", "data-sector":sector}));
+    };
+    // A shared rail is lit only as far as the last contributing branch.
+    function rail(start, points, bend, sector) {
+      line(start + " V" + (points.at(-1).y-bend),sector);
+      for (let heat=1; heat<=3; heat++) {
+        const last=points.findLast(point=>point.heat===heat);
+        if (last) line(start+" V"+(last.y-bend),sector,heat,true);
+      }
+    }
     const hub = box(stage.querySelector(".st-hub"));
     const branches = [...stage.querySelectorAll(".st-branch")];
     const heads = branches.map(branch => box(branch.firstElementChild));
     if (parentVisible) line("M" + hub.x + " 0 V" + hub.t);
     if (heads.length && mode === "fan") {
       const split = (hub.b + heads[0].t) / 2;
-      line("M" + hub.x + " " + hub.b + " V" + split);
+      line("M" + hub.x + " " + hub.b + " V" + split,"studio",Math.max(...heads.map(h=>h.heat)),true);
       // Paint the active route last where paths share the horizontal rail.
-      for (const h of [...heads].sort((a,b) => Number(a.live) - Number(b.live))) {
+      for (const h of [...heads].sort((a,b) => a.heat-b.heat)) {
         const turn = Math.sign(h.x - hub.x) * Math.min(10, Math.abs(h.x - hub.x));
-        line("M" + hub.x + " " + split + " H" + (h.x-turn) + " Q" + h.x + " " + split + " " + h.x + " " + (split+10) + " V" + h.t, "studio", h.live);
+        line("M" + hub.x + " " + split + " H" + (h.x-turn) + " Q" + h.x + " " + split + " " + h.x + " " + (split+10) + " V" + h.t, h.sector, h.heat);
       }
     } else if (heads.length) {
       const x = mode === "pairs" ? hub.x : heads[0].l - 14;
       let trunk = "M" + hub.x + " " + hub.b;
       if (x !== hub.x) trunk += " v4 q0 9 -9 9 H" + (x+9) + " q-9 0 -9 9";
-      line(trunk + " V" + (heads.at(-1).y-8));
+      rail(trunk,heads,8);
       for (const h of heads) {
         const right = h.x > x;
-        line("M" + x + " " + (h.y-8) + " q0 8 " + (right ? 8 : -8) + " 8 H" + (right ? h.l : h.r), "studio", h.live);
+        line("M" + x + " " + (h.y-8) + " q0 8 " + (right ? 8 : -8) + " 8 H" + (right ? h.l : h.r),h.sector,h.heat);
       }
     }
     branches.forEach((branch, i) => {
       const children = [...branch.querySelectorAll(".st-leaves > *")].map(box);
       if (!children.length) return;
       const x = heads[i].l + 11, sector = branch.dataset.sector;
-      line("M" + x + " " + heads[i].b + " V" + (children.at(-1).y-7), sector);
-      for (const c of children) line("M" + x + " " + (c.y-7) + " q0 7 7 7 H" + c.l, sector, c.live);
+      rail("M" + x + " " + heads[i].b,children,7,sector);
+      for (const c of children) line("M" + x + " " + (c.y-7) + " q0 7 7 7 H" + c.l, sector,c.heat);
     });
     stage.prepend(svg);
   }
@@ -101,10 +112,14 @@
     const root = node("section", "tree"), tools = node("div", "tools");
     const lens = node("div", "lens"), foot = node("div", "foot");
     root.setAttribute("aria-label", "Studio reporting structure");
-    root.append(tools, lens, foot);
+    const liveBar = node("div","now");
+    liveBar.setAttribute("role","group");
+    liveBar.setAttribute("aria-label","Working now across Studio");
+    root.append(liveBar,tools,lens,foot);
     host.replaceChildren(root);
     const keys = new Map(), overrides = new Map(), members = new Map(), reports = new Map(), teams = new Map();
     let coordinator, selected, focus, now, zoom = 100, width = 0, mode, lastView, dead = false;
+    const workers=[], voice=new Set();
     const children = member => reports.get(member.id) || [];
     const isOpen = member => overrides.get(member.id) ?? mode === "fan";
 
@@ -132,6 +147,13 @@
       const latest = teams.get(m.id)?.latest;
       return latest && (!elapsed(m.last_at, now) || latest.last_at > m.last_at) ? latest : null;
     }
+    // Recent work is a static trace. Only a current working turn animates.
+    function heat(m) {
+      if (m.working || teams.get(m.id)?.count) return 3;
+      const stamp=teamTime(m)?.last_at || m.last_at;
+      if (!elapsed(stamp,now)) return 0;
+      return now-stamp<900 ? 2 : now-stamp<3600 ? 1 : 0;
+    }
 
     function action(key, cls, title, run) {
       const b = node("button", cls);
@@ -154,6 +176,7 @@
     function memberNode(member, kind) {
       const count = children(member).length, sector = member.sector;
       const card = node("div", "card");
+      card.dataset.heat=heat(member);
       card.classList.add("st-" + kind);
       card.dataset.sector = sector;
       const top = member.parent_id === coordinator.id && member.sector !== "studio";
@@ -164,7 +187,7 @@
       const latest = teamTime(member);
       const teamAgo = elapsed(latest?.last_at, now);
       const status = [];
-      if (member.working) status.push("Working");
+      if (member.working) status.push(voice.has(member.id) ? "Answering in standup" : "Working");
       if (ago) status.push("Last work " + spoken(ago));
       if (member.working || team?.count) card.classList.add("st-live");
       if (team?.count) {
@@ -204,8 +227,9 @@
       const meta = node("span", "meta");
       if (member.working) {
         const work = node("span", "work");
-        work.append(node("span", "dot"));
-        if (kind !== "leaf") work.append("Working");
+        const speaking=voice.has(member.id);
+        work.append(speaking ? icon("voice") : node("span", "dot"));
+        if (kind !== "leaf") work.append(speaking ? "Standup" : "Working");
         meta.append(work);
       }
       if (teamAgo || ago) {
@@ -224,7 +248,7 @@
       if (team?.count) {
         live = node("span", "team-work");
         live.append(icon("activity"), team.count > 1 ? team.count + " working" : kind === "hub" ? "Working" : "Team working");
-        if (kind === "hub") live.append(node("span", "worker", team.worker.name));
+        if (kind === "hub" && workers.length===1 && !voice.size) live.append(node("span", "worker", team.worker.name));
         if (kind === "head" && mode === "fan") meta.append(live);
       }
       button.append(copy);
@@ -247,6 +271,17 @@
     }
 
     function toolbar(parent, expandable) {
+      liveBar.replaceChildren();
+      if (workers.length>1 || voice.size) {
+        for (const person of workers) {
+          const speaking=voice.has(person.id);
+          const label=person.name+(speaking ? " · Answering in standup" : " · Working");
+          const jump=action("working/"+person.id,"jump",label,select(person));
+          jump.dataset.sector=person.sector;
+          jump.append(icon(speaking ? "voice" : "activity"),node("span","link",person.name));
+          liveBar.append(jump);
+        }
+      }
       const left = node("div", "start"), zooms = node("div", "zooms");
       const parentVisible = width >= 540;
       if (parent) {
@@ -283,12 +318,13 @@
     function viewKey(parent, heads) {
       const info = m => {
         const team = teams.get(m.id), latest = teamTime(m);
-        return [m.id, m.name, m.role, m.region, m.sector, children(m).length,
+        return [m.id, m.name, m.role, m.region, m.sector, children(m).length,heat(m),
           m.rank, m.working, m.pending, m.attention, elapsed(m.last_at, now),
           team?.count, team?.worker?.id, team?.worker?.name, latest?.id, latest?.name,
           elapsed(latest?.last_at, now)];
       };
       return JSON.stringify([width, zoom, parent?.id, parent?.name, selected.id, info(focus),
+        workers.map(m=>[m.id,m.name,m.sector,voice.has(m.id)]),
         heads.map(m => [info(m), isOpen(m) && children(m).slice(0,4).map(info)])]);
     }
 
@@ -331,7 +367,9 @@
           for (const child of kids.slice(0, 4)) leaves.append(memberNode(child, "leaf"));
           if (kids.length > 4) {
             const more = action("more/" + m.id, "more", "View all " + kids.length + " reports to " + m.name, select(m));
-            if (kids.slice(4).some(child => child.working || teams.get(child.id)?.count)) more.classList.add("st-live");
+            const hidden=kids.slice(4).reduce((max,child)=>Math.max(max,heat(child)),0);
+            more.dataset.heat=hidden;
+            if (hidden===3) more.classList.add("st-live");
             more.append("All " + kids.length + " reports", icon("right"));
             leaves.append(more);
           }
@@ -405,19 +443,27 @@
     const observer = new ResizeObserver(() => { if (width !== root.clientWidth) render(true); });
     observer.observe(root);
     return {
-      update(list, selectedId, stamp) {
+      update(list, selectedId, stamp, state={}) {
         if (dead) return;
         members.clear(); reports.clear(); teams.clear();
-        for (const m of list) {
+        workers.length=0;
+        voice.clear();
+        const replies=new Set((state.active_turns || []).filter(t=>t.lane==="voice" && t.status==="working").map(t=>t.member_id));
+        for (const row of list) {
+          const m=row.working && state.enabled===false && !replies.has(row.id) ? {...row,working:false} : row;
+          if (m.working) {
+            workers.push(m);
+            if (replies.has(m.id)) voice.add(m.id);
+          }
           members.set(m.id, m);
           if (!reports.has(m.parent_id)) reports.set(m.parent_id, []);
           reports.get(m.parent_id).push(m);
         }
         for (const id of overrides.keys()) if (!members.has(id)) overrides.delete(id);
-        coordinator = list.find(m => m.rank === "coordinator");
+        coordinator = members.get(list.find(m => m.rank === "coordinator")?.id);
         if (!coordinator) {
           lastView = selected = focus = null;
-          keys.clear(); tools.replaceChildren(); foot.replaceChildren();
+          keys.clear(); liveBar.replaceChildren(); tools.replaceChildren(); foot.replaceChildren();
           lens.replaceChildren(node("div", "empty", "No active coordinator."));
           return;
         }
@@ -433,6 +479,7 @@
         observer.disconnect();
         root.removeEventListener("keydown", keyboard);
         keys.clear(); members.clear(); reports.clear(); overrides.clear(); teams.clear();
+        workers.length=0; voice.clear(); liveBar.replaceChildren();
         lastView = selected = focus = coordinator = null;
         tools.replaceChildren(); lens.replaceChildren(); foot.replaceChildren();
         root.remove();

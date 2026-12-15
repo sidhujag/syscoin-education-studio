@@ -29,7 +29,7 @@ class Invitation(TestCase):
                                 address+".token", clock=lambda:self.f.now)
         org_inboxes.connect(self.path,"coordinator","x","social","social","social.token",clock=lambda:self.f.now)
         self.read.reset_mock()
-        self.read.side_effect = [[], [invitation(self.f.now+8)]]
+        self.read.side_effect = [[], [invitation(self.f.now+8)], [invitation(self.f.now+8)]]
         refresh = org_inboxes.refresh
         self.enterContext(patch.object(org_inboxes, "refresh",
             side_effect=lambda path, actor:refresh(path, actor=actor, clock=lambda:self.f.now)))
@@ -57,7 +57,7 @@ class Invitation(TestCase):
         self.assertEqual(room.end, self.f.now+600)
         self.assertEqual((api,code,render), (self.api,"abc-defg-hij",self.render))
         self.assertEqual([(c.args[1]["member_id"],c.args[1]["channel"]) for c in self.read.call_args_list],
-                         [("coordinator","email"),("coordinator","email")])
+                         [("coordinator","email")]*3)
         self.assertEqual(self.f.one("SELECT enabled FROM org_control")[0], 0)
         self.assertEqual(self.f.usage()["calls"], 0)
         self.assertFalse(self.f.rows("SELECT * FROM org_notifications WHERE seen_at IS NOT NULL"))
@@ -116,6 +116,21 @@ class Invitation(TestCase):
         self.confirm.side_effect = lambda seconds:self.advance(68) or True
         with self.assertRaisesRegex(invite.Closed, "Multiple"):
             self.wait()
+        self.attend.assert_not_called()
+
+    def test_second_invitation_during_short_confirmation_stops_join(self):
+        self.read.side_effect = [[], [invitation(self.f.now+8)], [invitation(self.f.now+65, "second")]]
+        self.confirm.side_effect = lambda seconds:self.advance(8) or True
+        with self.assertRaisesRegex(invite.Closed, "Multiple"):
+            self.wait()
+        self.attend.assert_not_called()
+
+    def test_full_mail_batch_may_hide_a_second_invitation(self):
+        items = [invitation(self.f.now+1)] + [item(str(i),self.f.now+2) for i in range(24)]
+        self.read.side_effect = [[], items]
+        with self.assertRaisesRegex(invite.Closed, "Too much"):
+            self.wait()
+        self.confirm.assert_not_called()
         self.attend.assert_not_called()
 
     def test_changed_invitation_or_session_after_prompt_cannot_join(self):

@@ -1,0 +1,356 @@
+// Isolated Chromium fixture. All room updates and connector replies are synthetic.
+const {test,before,after}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+
+let browser;
+before(async()=>{browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH});});
+after(async()=>browser?.close());
+
+const idle={configured:true,active:false,state:"idle",detail:"",session:"",approved_ids:[7,19],
+  invitation:"",suggested:false,rejoin_until:0,
+  ready:true,checked_at:1798000000,now:1798000000,revision:"9",epoch:4,enabled:false};
+const live={...idle,active:true,state:"joined",session:"first-call",revision:"10"};
+const code="abc-defg-hij";
+
+async function fixture(t,{width=1080,state=idle}={}) {
+  const context=await browser.newContext({viewport:{width,height:780},isMobile:width<600,serviceWorkers:"block"});
+  const errors=[];
+  context.on("weberror",event=>errors.push(event.error().message));
+  t.after(async()=>{await context.close();assert.deepEqual(errors,[]);});
+  const origin="http://localhost:39531";
+  const files=["/organization.css","/org-room.css","/org-meet.css","/org-meet.js"];
+  await context.route("**/*",route=>{
+    const url=new URL(route.request().url());
+    if (url.href===origin+"/organization/") return route.fulfill({contentType:"text/html",body:
+      '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
+      '<link rel="stylesheet" href="/organization.css"><link rel="stylesheet" href="/org-room.css">'+
+      '<link rel="stylesheet" href="/org-meet.css"><script src="/org-meet.js"></script>'+
+      '<main class="or-room" style="margin:12px"></main>'});
+    if (url.origin===origin && files.includes(url.pathname)) {
+      return route.fulfill({path:path.join(__dirname,"../web",url.pathname)});
+    }
+    errors.push("Unexpected request "+url.href);
+    return route.abort();
+  });
+  const page=await context.newPage();
+  page.setDefaultTimeout(3500);
+  await page.goto(origin+"/organization/");
+  await page.evaluate(state=>{
+    const f=window.fixture={requests:[],reply:state};
+    f.control=StudioMeet.mount({request:async(route,data)=>{
+      f.requests.push([route,structuredClone(data)]);
+      const result=structuredClone(f.reply);
+      if (f.delay) {
+        f.delay=false;
+        await new Promise(resolve=>{f.release=resolve;});
+      }
+      if (f.drop) throw Error("Lost response");
+      return result;
+    }});
+    document.querySelector("main").append(f.control.root);
+    f.control.update(state);
+  },state);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const checkbox=name=>page.getByRole("checkbox",{name});
+  const toggle=button("Google Meet");
+  return {
+    page,toggle,join:button("Join Meet"),check:button("Check setup"),leave:button("Leave"),
+    invite:button("Use recent invitation"),revoke:button("Revoke rejoin"),rejoin:checkbox(/let Aster choose to rejoin/i),
+    input:page.getByRole("textbox",{name:/meeting link or code/i}),
+    consent:checkbox(/everyone/i),chat:checkbox(/shared chat/i),notes:checkbox(/approved notes/i),
+    update:value=>page.evaluate(s=>fixture.control.update(s),value),
+    set:values=>page.evaluate(v=>{Object.assign(fixture,v);},values),
+    requests:()=>page.evaluate(()=>fixture.requests),
+    async fits() {
+      assert.ok(await page.evaluate(()=>{
+        const main=document.querySelector("main");
+        return main.scrollWidth<=main.clientWidth && document.documentElement.scrollWidth<=innerWidth;
+      }));
+    }
+  };
+}
+
+test("Offline check sends only its action and never joins",async t=>{
+  const app=await fixture(t,{state:{...idle,ready:false,checked_at:0}});
+  assert.equal(await app.toggle.getAttribute("aria-expanded"),"false");
+  await app.toggle.click();
+  assert.ok(await app.join.isDisabled());
+  await app.set({reply:{...idle,revision:"10"}});
+  await app.check.click();
+  assert.deepEqual(await app.requests(),[["/organization/meet",{action:"check"}]]);
+  assert.ok(await app.join.isDisabled());
+});
+
+test("A stopped organization can join by deliberate click with exactly the approved options",async t=>{
+  const app=await fixture(t);
+  const url="https://meet.google.com/"+code;
+  await app.toggle.click();
+  await app.input.fill(url);
+  assert.equal(await app.chat.isChecked(),false);
+  assert.equal(await app.notes.isChecked(),false);
+  assert.equal(await app.rejoin.isChecked(),false);
+  await app.chat.check();
+  await app.notes.check();
+  assert.ok(await app.join.isDisabled());
+  await app.consent.check();
+  assert.ok(await app.join.isEnabled());
+  for (const field of [app.input,app.chat,app.notes,app.rejoin,app.consent]) await field.press("Enter");
+  assert.deepEqual(await app.requests(),[]);
+  await app.set({reply:live});
+  await app.join.click();
+  const requests=await app.requests();
+  const id=requests[0][1].request_id;
+  assert.match(id,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
+  assert.deepEqual(requests,[["/organization/meet",{action:"join",code:url,consent:true,shared_chat:true,
+    allow_rejoin:false,include_notes:true,approved_ids:[7,19],request_id:id,revision:"9",epoch:4,enabled:false}]]);
+  assert.ok(await app.leave.isVisible());
+});
+
+test("A recent invitation fills the meeting only when chosen and needs fresh consent",async t=>{
+  const app=await fixture(t,{state:{...idle,invitation:code}});
+  await app.toggle.click();
+  assert.equal(await app.input.inputValue(),"");
+  await app.input.fill("xyz-wxyz-xyz");
+  await app.rejoin.check();
+  await app.consent.check();
+  await app.invite.click();
+  assert.equal(await app.input.inputValue(),code);
+  assert.equal(await app.rejoin.isChecked(),false);
+  assert.equal(await app.consent.isChecked(),false);
+  assert.ok(await app.join.isDisabled());
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("Aster’s suggestions open Meet once per new suggestion and never submit a request",async t=>{
+  const app=await fixture(t,{width:320});
+  const suggested={...idle,suggested:true,invitation:code,ready:false,checked_at:0};
+  await app.update(suggested);
+  assert.equal(await app.toggle.getAttribute("aria-expanded"),"true");
+  assert.ok(await app.page.getByRole("status").filter({hasText:/Aster.*Check setup/i}).isVisible());
+  await app.fits();
+  await app.toggle.click();
+  await app.update({...suggested,now:idle.now+1});
+  assert.equal(await app.toggle.getAttribute("aria-expanded"),"false");
+  await app.update({...idle,now:idle.now+2});
+  await app.update({...idle,suggested:true,invitation:code,now:idle.now+3});
+  assert.equal(await app.toggle.getAttribute("aria-expanded"),"true");
+  assert.ok(await app.page.getByRole("status").filter({hasText:/Aster.*Join Meet/i}).isVisible());
+  assert.equal(await app.input.inputValue(),"");
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("Rejoining requires explicit opt-in and renewed consent for that call",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.rejoin.check();
+  assert.equal(await app.consent.isChecked(),false);
+  assert.ok(await app.join.isDisabled());
+  assert.deepEqual(await app.requests(),[]);
+  await app.consent.check();
+  await app.set({reply:live});
+  await app.join.click();
+  const requests=await app.requests();
+  assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
+    allow_rejoin:true,include_notes:false,approved_ids:[],request_id:requests[0][1].request_id,
+    revision:"9",epoch:4,enabled:false}]]);
+});
+
+test("Only an unexpired inactive permission can be revoked, using its current revision",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.update({...idle,rejoin_until:idle.now});
+  assert.equal(await app.revoke.isVisible(),false);
+  await app.update({...idle,state:"ended",revision:"10",rejoin_until:idle.now+300});
+  assert.ok(await app.revoke.isVisible());
+  assert.equal(await app.leave.isVisible(),false);
+  await app.set({reply:{...idle,revision:"11"}});
+  await app.revoke.click();
+  assert.deepEqual(await app.requests(),[["/organization/meet",{action:"forget",revision:"10"}]]);
+  assert.equal(await app.revoke.isVisible(),false);
+});
+
+test("Rejoin permission expires even if polling stops and the editor stays open",async t=>{
+  const app=await fixture(t);
+  await app.page.clock.install();
+  await app.update({...live,rejoin_until:idle.now+10});
+  assert.ok(await app.leave.isVisible());
+  assert.equal(await app.revoke.isVisible(),false);
+  const ended={...idle,state:"ended",revision:"11",rejoin_until:idle.now+10};
+  await app.update(ended);
+  assert.ok(await app.revoke.isVisible());
+  await app.page.clock.fastForward(11000);
+  assert.equal(await app.revoke.isVisible(),false);
+  await app.toggle.click();
+  await app.input.fill(code);
+  await app.update(ended);
+  assert.equal(await app.revoke.isVisible(),false);
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("Consent is bound to the meeting, shared chat and exact set of approved notes",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.input.fill("xyz-wxyz-xyz");
+  assert.equal(await app.consent.isChecked(),false);
+  await app.consent.check();
+  await app.chat.check();
+  assert.equal(await app.consent.isChecked(),false);
+  await app.notes.check();
+  await app.consent.check();
+  await app.update({...idle,approved_ids:[7,20]});
+  assert.equal(await app.consent.isChecked(),false);
+  assert.ok(await app.join.isDisabled());
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("A lost Join response recovers through polls without another submission",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.set({drop:true});
+  await app.join.click();
+  await app.update(live);
+  await app.update(live);
+  assert.ok(await app.leave.isEnabled());
+  const requests=await app.requests();
+  assert.equal(requests.length,1);
+  assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
+    allow_rejoin:false,include_notes:false,approved_ids:[],request_id:requests[0][1].request_id,revision:"9",epoch:4,enabled:false}]]);
+});
+
+test("A live poll restores Leave even before the Join reply arrives",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.set({delay:true,reply:live});
+  await app.join.click();
+  await app.update(live);
+  await app.set({reply:{...idle,state:"ended",revision:"11"}});
+  await app.leave.click();
+  await app.page.evaluate(()=>fixture.release());
+  assert.equal(await app.leave.isVisible(),false);
+  assert.deepEqual((await app.requests()).map(([,payload])=>payload.action),["join","leave"]);
+});
+
+test("Holding Space on Leave cannot end a replacement call",async t=>{
+  const app=await fixture(t,{state:{...live,revision:"9007199254740992"}});
+  await app.leave.focus();
+  await app.page.keyboard.down("Space");
+  await app.update({...live,revision:"9007199254740993",session:"second-call"});
+  await app.page.keyboard.up("Space");
+  assert.deepEqual(await app.requests(),[]);
+  await app.update({...live,revision:"9007199254740992"});
+  await app.set({reply:{...idle,state:"ended",revision:"9007199254740994"}});
+  await app.leave.click();
+  assert.deepEqual(await app.requests(),[["/organization/meet",{action:"leave",session:"second-call"}]]);
+});
+
+test("No connector hides the control, and a failed read clears presence without losing Leave",async t=>{
+  const app=await fixture(t,{state:live});
+  const present=app.page.getByText("Aster is in Meet.",{exact:true});
+  assert.ok(await present.isVisible());
+  await app.update(null);
+  assert.equal(await present.isVisible(),false);
+  assert.ok(await app.leave.isEnabled());
+  await app.update(undefined);
+  assert.equal(await app.toggle.isVisible(),false);
+  assert.equal(await app.leave.isVisible(),false);
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("Collapsed Leave targets the active session despite a stale poll and delayed response",async t=>{
+  const app=await fixture(t);
+  await app.update(live);
+  await app.update(idle);
+  assert.equal(await app.toggle.getAttribute("aria-expanded"),"false");
+  await app.set({delay:true,reply:{...idle,state:"ended",revision:"11"}});
+  await app.leave.click();
+  await app.update({...live,session:"second-call",revision:"12"});
+  await app.page.evaluate(()=>fixture.release());
+  await app.set({reply:{...idle,state:"ended",revision:"13"}});
+  await app.leave.click();
+  assert.deepEqual(await app.requests(),[
+    ["/organization/meet",{action:"leave",session:"first-call"}],
+    ["/organization/meet",{action:"leave",session:"second-call"}]
+  ]);
+  assert.equal(await app.leave.isVisible(),false);
+});
+
+test("Hiding the room clears the link and consent, and destroy prevents later updates",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.page.evaluate(()=>fixture.control.hide());
+  await app.update(idle);
+  if (await app.toggle.getAttribute("aria-expanded")==="false") await app.toggle.click();
+  assert.equal(await app.input.inputValue(),"");
+  assert.equal(await app.consent.isChecked(),false);
+  assert.ok(await app.join.isDisabled());
+  await app.page.evaluate(()=>fixture.control.destroy());
+  await app.update(live);
+  assert.equal(await app.leave.isVisible(),false);
+  assert.deepEqual(await app.requests(),[]);
+});
+
+test("Meet controls fit a 320px phone expanded, collapsed and during a call",async t=>{
+  const app=await fixture(t,{width:320});
+  await app.fits();
+  await app.toggle.click();
+  await app.input.fill("https://meet.google.com/"+code);
+  await app.fits();
+  await app.toggle.click();
+  await app.update(live);
+  assert.ok(await app.leave.isVisible());
+  await app.fits();
+});
+
+test("Standup keeps team controls, separate participant reports and Meet sessions distinct",async t=>{
+  const app=await fixture(t);
+  const {page}=app;
+  for (const script of ["org-portraits.js","org-room.js","org-huddle.js"]) {
+    await page.addScriptTag({path:path.join(__dirname,"../web",script)});
+  }
+  await page.evaluate(async idle=>{
+    const f=window.fixture;
+    f.control.destroy();
+    f.room={enabled:false,items:[],meet:{participant:"joined"}};
+    f.control=StudioRoom.mount(document.querySelector("main"),{
+      request:async route=>{
+        if (route!=="/organization/room" || f.fail) throw Error("Room unavailable");
+        return structuredClone(f.room);
+      }
+    });
+    f.refresh=()=>f.control.update({members:[{id:"coordinator",name:"Aster Venn",rank:"coordinator",
+      role:"Coordinator",sector:"studio"}],config:{enabled:false}},"coordinator");
+    await f.refresh();
+  });
+  assert.equal(await app.toggle.isVisible(),false);
+  assert.equal(await page.getByText("Aster is in Meet.",{exact:true}).count(),1);
+  await page.evaluate(s=>{fixture.room.connector=s;return fixture.refresh();},idle);
+  assert.ok(await app.toggle.isVisible());
+  assert.equal(await page.getByText("Aster is in Meet.",{exact:true}).count(),1);
+  for (const width of [1080,320]) {
+    await page.setViewportSize({width,height:780});
+    await app.toggle.click();
+    assert.ok(await page.getByRole("button",{name:"Open team room"}).isVisible());
+    await app.fits();
+    await app.toggle.click();
+  }
+  await page.evaluate(s=>{fixture.room.connector=s;return fixture.refresh();},{...live,state:"waiting"});
+  assert.equal(await page.getByText("Aster is in Meet.",{exact:true}).count(),0);
+  assert.ok(await app.leave.isVisible());
+  await page.evaluate(()=>{fixture.fail=true;return fixture.refresh();});
+  assert.ok(await page.getByText("Meet status unavailable.",{exact:true}).isVisible());
+  assert.ok(await app.leave.isEnabled());
+  await page.evaluate(()=>fixture.control.hide());
+  assert.equal(await app.toggle.isVisible(),false);
+});

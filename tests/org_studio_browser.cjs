@@ -85,8 +85,8 @@ async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable
         }
         if(key==="work") return reply({items:[...Object.values(card().work).filter(item=>item.id===Number(u.searchParams.get("history")))]});
         if(key==="projects") return reply({items:[{updates:[{name:"Aster Venn",kind:"update",created_at:now,body:"Reviewed the second version."}]}]});
-        const file=u.pathname==="/organization/"?"organization.html":u.pathname.slice(1);
-        if (/^(?:(?:organization|org-[a-z-]+|attention)\.(?:css|html|js)|syscoin-mark\.svg)$/.test(file))
+        const file=u.pathname==="/organization/"?"organization.html":u.pathname==="/outreach/"?"outreach.html":u.pathname.slice(1);
+        if (/^(?:(?:organization|org-[a-z-]+|attention|outreach|media-art)\.(?:css|html|js)|syscoin-mark\.svg)$/.test(file))
           return route.fulfill({path:path.resolve(__dirname,"../web",file)});
       }
     }
@@ -201,7 +201,7 @@ test("accepted briefs can be saved locally and a later hold blocks another copy"
   const save=btn(p,"Save handoff");
   await p.getByText("Accepted locally",{exact:true}).waitFor();
   if(!await save.isVisible()) await p.locator(".ad-card summary").click();
-  assert.equal(await outreach.getAttribute("href"),"/outreach/?run="+source.id);
+  assert.equal(await outreach.getAttribute("href"),"/outreach/?run="+source.id+"&set=new");
   await widthOK(p);
   const next=p.waitForEvent("download");
   await save.click();
@@ -217,6 +217,217 @@ test("accepted briefs can be saved locally and a later hold blocks another copy"
   await p.getByText(/Couldn’t save this revision/).waitFor();
   await widthOK(p);
   assert.equal(later.length,0);
+  assert.deepEqual(writes,[]);
+});
+
+async function acceptedBrief(t,width=390) {
+  const app=await pageFor(t,{width,height:700}),{p,board}=app;
+  board.items[0].phase="accepted";
+  board.counts={accepted:1};
+  await p.locator(".ad-toggle button").last().click();
+  await p.getByText("Accepted locally",{exact:true}).waitFor();
+  const save=btn(p,"Save handoff");
+  if (!await save.isVisible()) await p.locator(".ad-card summary").click();
+  return {...app,save,item:board.items[0]};
+}
+async function refreshHistory(p) {
+  const next=p.waitForResponse(r=>r.url().includes("/organization/studio?history=1"));
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await (await next).finished();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+}
+
+function releasePreview() {
+  return {project_id:7,revision:17,run_id:source.id,version:"receipt-1",author:"Romi Tejada",
+    edition_id:"",approved_at:0,publish_after:0,
+    work:{title:"How miners check a header",kind:"storyboard",version:1,
+      body:"Two networks can check the same work.",story:{frames:[{scene:"Block header",caption:"Check the target."}]},
+      sources:[{title:"Header validation",url:"https://syscoin.org/headers"}]}};
+}
+
+for (const width of [320,1280]) test("edition approval previews only public fields and recovers a lost receipt at "+width+"px",async t=>{
+  const {p,item,writes}=await acceptedBrief(t,width);
+  const preview=releasePreview(), approved="d".repeat(32), receipts=[], reads=[];
+  const start=btn(p,"Draft from accepted revision"), approve=btn(p,"Approve for Outreach");
+  const dialog=p.locator(".ad-dialog"), link=dialog.getByRole("link",{name:"Open edition in Outreach"});
+  await p.route(origin+"/api/private/organization/edition**",route=>{
+    const req=route.request(), url=new URL(req.url());
+    if (req.method()==="GET") {
+      reads.push(url.search);
+      return route.fulfill({json:{...preview,private_feedback:"Never put this in the preview."}});
+    }
+    const command=req.postDataJSON();
+    receipts.push(command);
+    if (command.action==="approve") {
+      Object.assign(preview,{edition_id:approved,approved_at:now,publish_after:command.publish_after,version:"receipt-2"});
+      if (receipts.length===1) return route.abort();
+    } else Object.assign(preview,{edition_id:"",approved_at:0,publish_after:0,version:"receipt-3"});
+    return route.fulfill({json:preview});
+  });
+  await start.click();
+  await approve.waitFor();
+  assert.deepEqual(reads,["?project_id=7&revision=17"]);
+  const text=await dialog.innerText(), publicText=await dialog.locator(".ad-edition").innerText();
+  assert.match(text,/Romi Tejada · v1/);
+  for (const title of [preview.work.title,preview.work.body,"Block header","Check the target.","https://syscoin.org/headers"])
+    assert.ok(publicText.includes(title));
+  assert.ok(!publicText.includes(preview.author));
+  for (const hidden of [item.body,item.update_text,item.work.engineering.title,"Never put this in the preview."])
+    assert.ok(!text.includes(hidden));
+  assert.ok(await approve.isDisabled());
+  assert.equal(await link.count(),0);
+  const check=dialog.getByRole("checkbox"), date="2031-03-15T12:45";
+  await dialog.locator("input[type=datetime-local]").fill(date);
+  await check.check();
+  await check.press("Enter");
+  assert.deepEqual(receipts,[]);
+  await widthOK(p);
+  await approve.click();
+  await btn(p,"Retry decision").click();
+  await link.waitFor();
+  assert.deepEqual(receipts[0],receipts[1]);
+  assert.match(receipts[0].request_id,/^[0-9a-f-]{36}$/);
+  assert.deepEqual(receipts[0],{action:"approve",project_id:7,revision:17,version:"receipt-1",request_id:receipts[0].request_id,
+    publish_after:await p.evaluate(value=>new Date(value).getTime()/1000,date)});
+  assert.equal(await link.getAttribute("href"),"/outreach/?run="+source.id+"&set=new&edition="+approved);
+  assert.match(await dialog.innerText(),/Review reminder/);
+  await widthOK(p);
+  await btn(p,"Withdraw approval").click();
+  assert.equal(receipts.length,2);
+  await btn(p,"Confirm withdrawal").click();
+  await approve.waitFor();
+  assert.equal(await link.count(),0);
+  assert.ok(await approve.isDisabled());
+  assert.ok(!await check.isChecked());
+  assert.notEqual(receipts[2].request_id,receipts[1].request_id);
+  assert.deepEqual(receipts[2],{action:"withdraw",project_id:7,revision:17,version:"receipt-2",request_id:receipts[2].request_id});
+  assert.deepEqual(writes,[]);
+});
+
+test("edition clearance cannot survive a revised brief, changed approval token or different research",async t=>{
+  const {p,item,writes}=await acceptedBrief(t);
+  const preview=releasePreview(), posts=[];
+  await p.route(origin+"/api/private/organization/edition**",route=>{
+    if(route.request().method()==="GET") return route.fulfill({json:preview});
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({status:409,json:{error:"This approval has changed."}});
+  });
+  const dialog=p.locator(".ad-dialog");
+  await btn(p,"Draft from accepted revision").click();
+  await dialog.getByRole("checkbox").check();
+  await btn(p,"Approve for Outreach").click();
+  await btn(p,"Reload preview").waitFor();
+  assert.equal(posts[0].publish_after,0);
+  assert.equal(await dialog.getByRole("checkbox").count(),0);
+  preview.run_id="2".repeat(32);
+  await btn(p,"Reload preview").click();
+  await dialog.getByText(/Couldn’t verify/).waitFor();
+  assert.equal(await dialog.locator(".ad-edition").count(),0);
+  preview.run_id=source.id;
+  preview.version="receipt-2";
+  await btn(p,"Reload preview").click();
+  assert.ok(await btn(p,"Approve for Outreach").isDisabled());
+  await dialog.getByRole("checkbox").check();
+  item.work.marketing.id++;
+  await refreshHistory(p);
+  await dialog.getByText(/This brief has changed/).waitFor();
+  assert.equal(await dialog.locator(".ad-edition, input, .ad-actions button").count(),0);
+  assert.equal(posts.length,1);
+  assert.deepEqual(writes,[]);
+});
+
+test("approved private work opens a fresh Outreach set even with another approved set on this run",async t=>{
+  const {p,item,writes}=await acceptedBrief(t,320);
+  const reads=[], old="c".repeat(32);
+  await p.route(origin+"/api/outreach?*",route=>{
+    const req=route.request();
+    reads.push([req.method(),new URL(req.url()).search]);
+    return route.fulfill({json:{
+      runs:[{id:source.id,topic:source.title,eligible:true}],model_available:true,model_configured:true,
+      channels:[{id:"x",label:"X",max_chars:220}],
+      campaigns:[{id:old,run_id:source.id,created_at:now-350,status:"approved",channels:["x"],sources:[],evidence:[],
+        pieces:[{channel:"x",revision:1,status:"approved",text:"An unrelated approved campaign",title:"",body:"Prior",slides:[],evidence_ids:[]}]}]
+    }});
+  });
+  const link=p.getByRole("link",{name:"Open source in Outreach"});
+  assert.equal(await link.getAttribute("href"),"/outreach/?run="+source.id+"&set=new");
+  await link.click();
+  await p.locator("#compose").waitFor();
+  assert.equal(await p.inputValue("#run"),source.id);
+  assert.equal(await p.inputValue("#campaign"),"new");
+  assert.equal(await p.locator("#brief-title").innerText(),source.title);
+  assert.equal(await p.locator("#workspace").isVisible(),false);
+  assert.ok(!(await p.locator("body").innerText()).includes(item.work.marketing.body));
+  assert.deepEqual(reads,[["GET","?run="+source.id]]);
+  assert.deepEqual(writes,[]);
+});
+
+test("Postmill delivery warnings are separate from local drafts, and a source-free handoff stays local",async t=>{
+  const {p,item,board,writes}=await acceptedBrief(t,320);
+  item.source=null;
+  board.signals.media={delivery_attention:1};
+  board.signals.outreach.review=0;
+  await refreshHistory(p);
+  const warning=p.locator(".ad-signal").filter({hasText:"delivery to verify"});
+  assert.match(await warning.innerText(),/drafts and published posts in Postmill before retrying/);
+  assert.equal(await warning.locator("a,button").count(),0);
+  assert.equal(await p.locator(".ad-card a").count(),0);
+  assert.match(await p.locator(".ad-summary").innerText(),/Postmill/);
+  assert.equal(await p.getByRole("link",{name:"Review drafts"}).count(),0);
+  await widthOK(p);
+  board.signals.media.delivery_attention=0;
+  board.signals.outreach.review=1;
+  await refreshHistory(p);
+  assert.equal(await warning.count(),0);
+  assert.equal(await p.getByRole("link",{name:"Review drafts"}).getAttribute("href"),"/outreach/");
+  assert.deepEqual(writes,[]);
+});
+
+for (const change of ["foreground","metadata","hold","revision","evidence","navigate","lock"])
+test("a pending local handoff follows the accepted revision across "+change,async t=>{
+  const {p,item,save,writes}=await acceptedBrief(t);
+  const downloads=[];
+  p.on("download",file=>downloads.push(file));
+  const packet={project_id:item.project_id,revision:item.revision,scope:"Local",review:{},work:item.work};
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  let complete;
+  const completed=new Promise(resolve=>{complete=resolve;});
+  await p.route(origin+"/api/private/organization/handoff?*",async route=>{
+    await held;
+    try { await route.fulfill({json:packet}); } finally { complete(); }
+  });
+  const started=p.waitForRequest(r=>r.url().includes("/handoff?"));
+  await save.click();
+  await started;
+  assert.ok(await save.isDisabled());
+  if (change==="lock") {
+    await btn(p,"Lock").click();
+    await p.locator("#gate").waitFor();
+  } else if (change==="navigate") {
+    await p.locator('[data-view="decisions"]').click();
+    await p.locator('[data-view="studio"]').click();
+  } else {
+    if (change==="hold") item.issue="source";
+    if (change==="revision") item.revision++;
+    if (change==="evidence") item.source={...source,id:"e".repeat(32)};
+    if (change==="metadata") item.lead_name="Another lead";
+    await refreshHistory(p);
+  }
+  const valid=change==="foreground"||change==="metadata";
+  if (valid) assert.ok(await save.isDisabled());
+  const done=valid?p.waitForEvent("download"):null;
+  release();
+  await completed;
+  if (valid) {
+    assert.equal((await done).suggestedFilename(),"studio-brief-7-review-17.json");
+    await p.getByText(/Local JSON copy requested/).waitFor();
+    assert.ok(await save.isEnabled());
+  } else if (["hold","revision","evidence"].includes(change)) {
+    await p.getByText(/Handoff #7 changed/).waitFor();
+  }
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(downloads.length,valid?1:0);
   assert.deepEqual(writes,[]);
 });
 

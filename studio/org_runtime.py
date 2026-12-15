@@ -4,7 +4,7 @@ import json
 import logging
 import time
 
-from . import org_agenda, org_chat, org_coordination, org_lineage, org_personality, org_recall, org_room
+from . import org_agenda, org_chat, org_coordination, org_direction, org_lineage, org_personality, org_recall, org_room
 from . import codex_runner, org_growth, org_brain as brain, org_roster as roster, org_work as work
 from .org_store import DAY, clean, compact, database, event, hire, member, remember, retire, settings
 from .swarm import StepError
@@ -13,6 +13,12 @@ LOG = logging.getLogger(__name__)
 LEASE = 360
 REVIEW = 2*DAY
 MEET_REHEARSAL = "Private Meet rehearsal"
+# Only active turns carry a slot in result. A terminal receipt replaces it.
+# Keep these names in sync with org_active_slot in org_store.
+WORKER_SLOTS = ("Org worker 1", "Org worker 2", "Org worker 3")
+VOICE_SLOT = "Org voice"
+_RESERVED = "Keeping the remaining calls for voice and private owner messages."
+_SPACING = "Spacing out background turns across the rolling 24-hour window."
 
 # Fixed messages only. Provider failures and exceptions may contain private input.
 _PROVIDER_CAUSES = {
@@ -51,11 +57,12 @@ for _label, _limit in (("subject",125), ("message",1200), ("title",125), ("repor
 
 def _repair_hint(db, actor, key):
     """A failed turn can guide the next scheduled attempt. Never replay saved prose."""
+    # A busy provider produces no reply and cannot supersede a prior rejection.
     row = db.execute("""SELECT t.status,t.result FROM org_turns t
-        WHERE t.member_id=? AND t.id<? AND t.status IN ('completed','failed')
-          AND t.result NOT IN (?, 'Meet response check', 'Standup reply')
+        WHERE t.member_id=? AND t.id<? AND (t.status='completed' OR (t.status='failed' AND t.charged=1))
+          AND NOT EXISTS (SELECT 1 FROM org_reasoning r WHERE r.turn_id=t.id AND r.reason='Live spoken reply')
           AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
-        ORDER BY t.id DESC LIMIT 1""", (actor,key,MEET_REHEARSAL)).fetchone()
+        ORDER BY t.id DESC LIMIT 1""", (actor,key)).fetchone()
     if not row or row["status"] != "failed":
         return ""
     hint = next((cause for cause in _REJECTIONS.values()
@@ -78,16 +85,84 @@ def allowance(db, now):
     return dict(row)
 
 
-def _eligible(db, ctl, now):
+def _paced(ctl, used):
+    return ctl["budget"] and used["recent"] >= max(6,(ctl["budget"]+11)//12)
+
+
+def _reserve_hold(db, ctl, now, used):
+    """Keep rolling headroom and pace the rest in roughly hourly batches."""
+    capacity = ctl["budget"] - ctl["reserve"]
+    if capacity <= 0:
+        return now+DAY, _RESERVED
+    # E.g. 72 ordinary slots allow three at a time each hour. A smaller
+    # allowance of 12 permits one every two hours. Count voice usage too.
+    batch = (capacity+23)//24
+    period = (batch*DAY+capacity-1)//capacity
+    def resume(count, window):
+        if used["calls"] < count:
+            return now
+        # Extra direct calls may have crossed the threshold. Wait until
+        # enough, not just the oldest, leave the rolling window.
+        row = db.execute("""SELECT sent_at FROM org_turns WHERE charged=1 AND sent_at>?
+                            ORDER BY sent_at DESC LIMIT 1 OFFSET ?""",(now-window,count-1)).fetchone()
+        return row[0]+window if row else now
+    daily = resume(capacity,DAY)
+    hourly = resume(batch,period)
+    return max(daily,hourly), _RESERVED if daily>now else _SPACING
+
+
+def _private_recipients(db, now):
+    # A reader can receive only an ID for a filtered invitation. Counting
+    # that placeholder as urgent would reserve and abort on every poll.
+    from . import org_readers
+    rows = db.execute("""SELECT * FROM (
+            SELECT e.id,e.peer_id,e.body,e.title,m.sector='community' AND m.rank='staff' AS reader,
+                   row_number() OVER(PARTITION BY e.peer_id ORDER BY e.id) AS position
+            FROM org_events e JOIN org_minds b ON e.peer_id=b.id JOIN org_members m ON m.id=b.id
+            WHERE e.member_id='owner' AND e.unread=1 AND e.kind IN ('message','decision')
+              AND b.next_at<=? AND m.active) WHERE position<=6""",(now,))
+    requests = {r["id"]:r["peer_id"] for r in rows if not r["reader"] or (
+        org_readers._neutral(r["body"]) and (not r["title"] or org_readers._neutral(r["title"])))}
+    if requests and org_coordination.integrated(db):
+        for key in org_lineage.Inputs().filter(db,now,"event",requests):
+            del requests[key]
+    return sorted(set(requests.values()))
+
+
+def _ready(db, ctl, now):
+    if not ctl["enabled"]:
+        return False
+    if ctl["next_at"]<=now:
+        return True
+    # Only a private owner request can interrupt the optional spacing
+    # hold. A provider error, Stop or an exhausted budget still wins.
+    return (ctl["reserve"] and not ctl["failures"] and ctl["issue"] in (_RESERVED,_SPACING)
+            and bool(_private_recipients(db,now)))
+
+
+def _private_request(db, actor, context):
+    # A message that arrived during preparation is not in this packet.
+    # Reader contexts may hide sender identity, so check IDs in the ledger.
+    ids = [m["id"] for m in context.get("messages",()) if m.get("body") and not m.get("held_event")]
+    return ids and db.execute("""SELECT 1 FROM org_events WHERE peer_id=? AND member_id='owner'
+                             AND unread=1 AND kind IN ('message','decision')
+                             AND id IN (SELECT value FROM json_each(?)) LIMIT 1""",
+                             (actor,compact(ids))).fetchone()
+
+
+def _eligible(db, ctl, now, *, joined=False):
     used = allowance(db, now)
     if ctl["budget"] and used["calls"] >= ctl["budget"]:
         return used["first"]+DAY, "Daily limit reached. Turns resume as calls leave the rolling 24-hour window."
-    burst = max(6,(ctl["budget"]+11)//12)
-    if ctl["budget"] and used["recent"] >= burst and not db.execute(
+    if ctl["budget"] and ctl["reserve"]:
+        return _reserve_hold(db,ctl,now,used)
+    if _paced(ctl,used) and not db.execute(
             """SELECT 1 FROM org_events e JOIN org_minds b ON e.peer_id=b.id
                JOIN org_members m ON m.id=b.id WHERE e.unread=1 AND e.member_id='owner'
                AND m.active AND e.kind IN ('control','message','review','decision','project')
-               AND b.next_at<=? LIMIT 1""", (now,)).fetchone():
+               AND b.next_at<=? AND NOT (? AND m.id='coordinator')
+               AND NOT EXISTS(SELECT 1 FROM org_turns t WHERE t.member_id=m.id
+                              AND t.status IN ('preparing','working')) LIMIT 1""", (now,joined)).fetchone():
         return used["earliest"]+3600, "Spacing out turns to keep capacity for later."
     return ctl["next_at"], ctl["issue"]
 
@@ -103,37 +178,96 @@ def _expire_turns(db, now):
                   WHERE status IN ('preparing','working') AND deadline<=?""", (now,))
 
 
-def _claim(db, _studio_models, now):
+def _parallelism(swarm):
+    limit = getattr(swarm,"org_parallelism",1)
+    if type(limit) is not int or getattr(swarm,"organization_only",False):
+        return 1
+    return min(len(WORKER_SLOTS),max(1,limit))
+
+
+def _shutdown(swarm):
+    stop = getattr(swarm,"org_shutdown",None)
+    return stop is not None and stop.is_set() is True
+
+
+def _joined(db, now, session):
+    if session is None:
+        return False
+    from .org_meet_console import Session
+    return (isinstance(session,Session) and session.owner.active is session
+            and session.owner.stage == "joined" and not _shutdown(session.owner.swarm)
+            and _parallelism(session.owner.swarm)>1 and session.current(db,now))
+
+
+def _active_slots(db):
+    return {row["result"]:row["member_id"] for row in db.execute(
+        "SELECT member_id,result FROM org_turns WHERE status IN ('preparing','working')")}
+
+
+def _reserve_meet(db, ctl, now, approved):
+    # Legacy CLI and stopped rehearsals retain exclusive access. Only an
+    # admitted participant in this Studio can share with ordinary workers.
+    controlled = _joined(db,now,approved)
+    if not controlled and _interactive_work(db):
+        return
+    parallel = controlled and ctl["enabled"]
+    active = _active_slots(db)
+    if active and (not parallel or "coordinator" in active.values()
+                   or any(slot not in WORKER_SLOTS for slot in active)):
+        return
+    return _reserve(db,ctl,"coordinator",now,slot=VOICE_SLOT if parallel else "")
+
+
+def _claim(db, _studio_models, now, *, swarm=None):
+    if _shutdown(swarm):
+        return
     _expire_turns(db, now)
     ctl = settings(db)
-    if db.execute("SELECT 1 FROM org_turns WHERE status IN ('preparing','working')").fetchone():
+    limit = _parallelism(swarm)
+    active = _active_slots(db)
+    if active and (limit == 1 or any(s not in (*WORKER_SLOTS,VOICE_SLOT) for s in active)):
         return
     question = org_room.pending(db)
-    if question:
+    if question and question["turn_id"] is None:
         if question["at"]+org_room.MAX_QUEUE <= now:
             org_room.cancel(db,now,issue="Question expired before a member was free.")
             return
         if ctl["budget"] and allowance(db,now)["calls"] >= ctl["budget"]:
             org_room.cancel(db,now,issue="The rolling 24-hour limit was reached.")
             return
-        if _interactive_work(db):
+        if VOICE_SLOT in active or question["member_id"] in active.values() or (limit==1 and _interactive_work(db)):
             return
-        claim = _reserve(db,ctl,question["member_id"],now)
+        claim = _reserve(db,ctl,question["member_id"],now,slot=VOICE_SLOT if limit>1 else "")
         db.execute("UPDATE org_questions SET turn_id=? WHERE id=?", (claim[0],question["id"]))
         return claim
-    if not ctl["enabled"] or ctl["next_at"]>now:
+    if not _ready(db,ctl,now):
         return
-    # A long background turn can outlast every caption in a live conversation.
-    # Let the participant take its next turn until it leaves or its heartbeat lapses.
-    if db.execute("""SELECT 1 FROM org_voice_presence WHERE source='participant'
+    slot = next((s for s in WORKER_SLOTS[:limit] if s not in active),None)
+    if not slot:
+        return
+    # A new Start replaces the previous direction. Preserve the audit trail,
+    # but don't spend a turn on superseded instructions in a six-item packet.
+    db.execute("""UPDATE org_events SET unread=0
+                  WHERE peer_id='coordinator' AND member_id='owner' AND kind='control' AND unread=1
+                  AND id < (SELECT max(id) FROM org_events WHERE peer_id='coordinator'
+                            AND member_id='owner' AND kind='control' AND unread=1)""")
+    # Hold Aster for the live participant even between captions. A legacy
+    # participant without a controlled voice lane still owns the whole pool.
+    joined = _joined(db,now,getattr(getattr(swarm,"meet",None),"active",None))
+    if not joined and db.execute("""SELECT 1 FROM org_voice_presence WHERE source='participant'
                      AND epoch=? AND state='joined' AND at>? AND at<=?""",
                   (ctl["epoch"], now-30, now)).fetchone():
         return
-    next_at, reason = _eligible(db,ctl,now)
-    if next_at>now:
-        db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
+    next_at, reason = _eligible(db,ctl,now,joined=joined)
+    private_only = next_at>now and reason in (_RESERVED,_SPACING)
+    if next_at>now and not private_only:
+        # An active worker may return an unspent slot or still have an
+        # unread owner request when it finishes. Check again on release.
+        if not active:
+            db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
         return
     org_coordination.resume_ready(db, now)
+    recipients = compact(_private_recipients(db,now)) if private_only else None
     # Oldest unserved work gains priority. A constant exchange on one branch
     # cannot permanently consume the whole allowance. Owner messages take precedence.
     chosen = db.execute("""WITH pending AS (
@@ -147,28 +281,34 @@ def _claim(db, _studio_models, now):
         SELECT m.id,m.rank FROM org_members m JOIN org_minds b ON m.id=b.id
         LEFT JOIN pending p ON p.peer_id=m.id
         WHERE m.active AND (b.next_at<=? OR (m.rank!='staff' AND b.review_at BETWEEN 1 AND ?))
+          AND NOT (? AND m.id='coordinator')
+          AND (? IS NULL OR m.id IN (SELECT value FROM json_each(?)))
+          AND NOT EXISTS(SELECT 1 FROM org_turns t WHERE t.member_id=m.id AND t.status IN ('preparing','working'))
         ORDER BY coalesce(p.direct,0) DESC,
           CASE WHEN m.id IN (SELECT member_id FROM recent) THEN 1 ELSE 0 END,
           CASE WHEN p.oldest IS NOT NULL THEN p.oldest-7200
                WHEN b.review_at BETWEEN 1 AND ? THEN b.review_at-3600
                ELSE coalesce(b.last_at,m.created_at) END,
           CASE WHEN m.rank='coordinator' THEN 0 WHEN m.parent_id='coordinator' THEN 1
-               WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""", (now-900,now,now,now)).fetchone()
+               WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
+               (now-900,now,now,joined,recipients,recipients,now)).fetchone()
     if not chosen:
+        if private_only and not active and not ctl["failures"]:
+            db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
         return
     # Give normal Studio work priority over this background pool.
     if _interactive_work(db):
         db.execute("UPDATE org_control SET next_at=?,issue='Waiting for an existing Studio run.'", (now+30,))
         return
-    return _reserve(db,ctl,chosen["id"],now)
+    return _reserve(db,ctl,chosen["id"],now,slot=slot if limit>1 else "")
 
 
-def _reserve(db,ctl,actor,now):
+def _reserve(db,ctl,actor,now,*,slot=""):
     # Organization roles share Astra regardless of model overrides for other Studio desks.
     model = org_growth.MODEL
     effort, reason = org_growth.choose(db,member(db,actor))
-    key = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-        VALUES(?,?,?,?,?,'preparing')""", (actor,ctl["epoch"],now,now+LEASE,model)).lastrowid
+    key = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
+        VALUES(?,?,?,?,?,'preparing',?)""", (actor,ctl["epoch"],now,now+LEASE,model,slot)).lastrowid
     db.execute("INSERT INTO org_reasoning VALUES(?,?,?)", (key,effort,reason))
     return key, actor, model
 
@@ -188,18 +328,46 @@ def _live(db, key, now, status="working", *, rehearsal=False):
     return row["member_id"]
 
 
-def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None, rehearsal=False):
+def _check_context(db, now, context):
+    from . import org_cases
+    if (not org_cases.current(db,context) or not org_coordination.current(db,now,context) or not org_chat.current(db,context)
+            or not org_direction.current(db,context)):
+        raise Interrupted()
+
+
+def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None, rehearsal=False, swarm=None):
     with database(path,write=True) as db:
-        _live(db,key,now,"preparing",rehearsal=rehearsal)
+        if _shutdown(swarm):
+            raise Interrupted()
+        actor = _live(db,key,now,"preparing",rehearsal=rehearsal)
         if inputs and not inputs.current(db,now):
             raise Interrupted()
         if question_context is not None:
             org_room.assert_current(db,question_context,now)
-        if brief_context is not None and (not org_coordination.current(db,now,brief_context)
-                                          or not org_chat.current(db,brief_context)):
-            raise Interrupted()
+        if brief_context is not None:
+            _check_context(db,now,brief_context)
         ctl = settings(db)
-        if _interactive_work(db) or (ctl["budget"] and allowance(db,now)["calls"] >= ctl["budget"]):
+        used = allowance(db,now) if ctl["budget"] else None
+        pending = org_room.pending(db)
+        voice = ((question_context is not None and _parallelism(swarm)>1)
+                 or (question_context is None and brief_context is None and _joined(db,now,inputs)))
+        if (not voice and _interactive_work(db)) or (used and used["calls"] >= ctl["budget"]):
+            raise Interrupted()
+        if brief_context is not None and ctl["failures"] and ctl["next_at"]>now:
+            raise Interrupted()
+        if question_context is None and pending:
+            # Prioritize an explicit question over a competing voice reply
+            # and keep its last available call until it reaches the provider.
+            if brief_context is None or pending["member_id"] == actor or (used and used["calls"]+1 >= ctl["budget"]
+                    and not db.execute("SELECT 1 FROM org_turns WHERE id=? AND charged=1",
+                                       (pending["turn_id"],)).fetchone()):
+                raise Interrupted()
+        if brief_context is not None and used and ctl["reserve"]:
+            if _reserve_hold(db,ctl,now,used)[0]>now and not _private_request(db,actor,brief_context):
+                raise Interrupted()
+        elif brief_context is not None and _paced(ctl,used) and not db.execute(
+                """SELECT 1 FROM org_events WHERE peer_id=? AND unread=1 AND member_id='owner'
+                   AND kind IN ('control','message','review','decision','project')""",(actor,)).fetchone():
             raise Interrupted()
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
 
@@ -222,14 +390,17 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False):
         # A spoken reply is one explicit request. Never auto-retry it or delay
         # another member. Both kinds of turn must still release unused slots.
         question = db.execute("SELECT 1 FROM org_questions WHERE turn_id=?", (key,)).fetchone()
-        if not question and turn["status"] in ("working","preparing") and turn["deadline"]>now:
+        ctl = settings(db)
+        if (not question and ctl["enabled"] and ctl["epoch"] == turn["epoch"]
+                and turn["status"] in ("working","preparing") and turn["deadline"]>now):
             if unspent:
                 # No call made. A busy provider is not an employee failure.
-                db.execute("UPDATE org_control SET next_at=?,issue=?", (now+max(10,wait),message))
+                db.execute("""UPDATE org_control SET next_at=max(next_at,?),
+                    issue=CASE WHEN failures>0 THEN issue ELSE ? END""", (now+max(10,wait),message))
             else:
                 event(db,now,turn["member_id"],"interruption","Turn needs another look",message)
                 db.execute("UPDATE org_minds SET next_at=?,review_at=0 WHERE id=?", (now+900,turn["member_id"]))
-                db.execute("""UPDATE org_control SET next_at=?,issue=?,failures=failures+1,
+                db.execute("""UPDATE org_control SET next_at=max(next_at,?),issue=?,failures=failures+1,
                     enabled=CASE WHEN failures>=2 THEN 0 ELSE enabled END,
                     version=version+(failures>=2),stopped_at=CASE WHEN failures>=2 THEN ? ELSE stopped_at END""",
                     (now+max(30,wait),message,now))
@@ -237,7 +408,7 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False):
         if unspent and turn["charged"]:
             ctl = settings(db)
             # An earlier generation can release a reservation after a new Start.
-            if ctl["enabled"] and ctl["issue"].startswith(("Daily limit reached","Spacing out turns")):
+            if ctl["enabled"] and ctl["issue"].startswith(("Daily limit reached","Spacing out turns",_SPACING,_RESERVED)):
                 db.execute("UPDATE org_control SET next_at=0,issue=''")
 
 
@@ -293,8 +464,7 @@ def _decision(db, now, who, proposal, context):
 
 def _finish(db, key, now, context, result, usage, observation, spec, trace=(), invited_through=0):
     actor = _live(db,key,now)
-    if not org_coordination.current(db,now,context) or not org_chat.current(db,context):
-        raise Interrupted()
+    _check_context(db,now,context)
     who = member(db,actor)
     manager = who["rank"] != "staff"
     ctl = settings(db)
@@ -323,6 +493,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         db.execute("SAVEPOINT brief_submission")
     work_id = work.save(db,now,who,spec,links,result["read"] if computed else "")
     held = ""
+    failed_calculation = False
     project_id = None
     if result.get("project",{}).get("action"):
         from . import org_projects
@@ -331,6 +502,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             project_id = org_projects.apply(db,who,now,result["project"],work_id,context=context)
         except ValueError as error:
             db.execute("ROLLBACK TO project")
+            failed_calculation = isinstance(error,org_coordination.CalculationFailure)
             held = f"Project change not applied. {error}"
             event(db,now,actor,"returned","Project change held",str(error))
         finally:
@@ -339,7 +511,14 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         if held:
             db.execute("ROLLBACK TO brief_submission")
             work_id = None
-            event(db,now,actor,"returned","Studio submission held",held)
+            scratch = None
+            if failed_calculation:
+                # A failed revision must not replace the last usable work.
+                # Keep the private expression for this engineer to repair.
+                scratch = work.save(db,now,who,dict(spec,revision_of=0),links,result["read"])
+                db.execute("INSERT INTO org_brief_links VALUES(?,?,?)",
+                           ("calculation:"+str(scoped["revision"]),scratch,scoped["project_id"]))
+            event(db,now,actor,"returned","Studio submission held",held,work_id=scratch)
         db.execute("RELEASE brief_submission")
     if not held:
         org_growth.capture(db,who,now,context,work_id,project_id,result["read"],observation)
@@ -352,13 +531,23 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     reflection = None
     if memory and not held:
         reflection = remember(db,now,actor,"personal",who,"note",title,memory,"Personal reflection")
-    org_recall.record(db,actor,key,context,now,trace,reflection)
+    org_recall.record(db,actor,key,context,now,trace,reflection,project_id=project_id)
     if manager and not held and result["team_lesson"].strip():
         remember(db,now,actor,"team",who,"lesson",title,result["team_lesson"],"Team review")
     recipients = {entry["id"] for entry in context["contacts"]}
     if not manager:
         recipients.intersection_update([who["parent_id"]])
-    for mail in ([] if held else result["messages"][:3]):
+    # An unused private slot can still contain a schema-required contact ID.
+    # It has no content to deliver and must not displace a real message.
+    actions = 0
+    for mail in (() if held else result["messages"]):
+        if not mail.get("action") and not mail["subject"].strip() and not mail["body"].strip():
+            continue
+        if actions >= 3:
+            event(db,now,actor,"returned","Message limit reached",
+                  "Only the first three message actions were processed. Send any remaining requests on a later turn.")
+            break
+        actions += 1
         if mail.get("action"):
             db.execute("SAVEPOINT group_chat")
             try:
@@ -422,24 +611,35 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                           AND (member_id!='owner' OR id<=?)""",
                        (actor,invited_through))
             next_at = 253402300799
+    # Group cursors cover only posts actually supplied. Preserve a manager's
+    # owner wake across both a full page and a post arriving during inference.
     if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1", (actor,)).fetchone()
+            or (manager and db.execute("""SELECT 1 FROM org_chat_members c JOIN org_chat_log l
+                    ON l.thread='group:'||c.group_id AND l.event_id>c.seen
+                    JOIN org_events e ON e.id=l.event_id
+                    WHERE c.member_id=? AND e.member_id='owner' LIMIT 1""", (actor,)).fetchone())
             or (not reader and org_inboxes.pending_invite(db,actor,now))):
         next_at = now
     review_at = now+REVIEW if manager and who["review_at"]<=now else who["review_at"]
     db.execute("""UPDATE org_minds SET last_at=?,focus=?,outlook=?,next_at=?,review_at=?,turns=turns+1,tool=?
         WHERE id=?""",(now,focus,outlook or who["outlook"],next_at,review_at,
                       compact(observation) if observation else who["tool"],actor))
-    db.execute("UPDATE org_control SET next_at=?,issue='',failures=0", (now+5,))
+    # A sibling may have set a backoff or reached a limit while this turn
+    # was in flight. Only a turn started after that hold can clear it.
+    db.execute("""UPDATE org_control SET next_at=?,issue='',failures=0
+                  WHERE next_at <= (SELECT started_at FROM org_turns WHERE id=?)""", (now+5,key))
     _receipt(db,key,now,usage,"completed",title)
 
 
 def process_one(swarm, *, clock=time.time):
     """One real model turn, with no fallback to an API key or a pretend worker."""
+    if _shutdown(swarm):
+        return False
     path = swarm.db_path
     now = int(clock())
     with database(path) as db:
         ctl = settings(db)
-        if (swarm.model_provider != "codex" or not ctl["enabled"] or ctl["next_at"]>now) and not org_room.pending(db):
+        if (swarm.model_provider != "codex" or not _ready(db,ctl,now)) and not org_room.pending(db):
             return False
     if swarm.model_provider != "codex":
         # A provider change must not strand a previous question or let it
@@ -454,7 +654,7 @@ def process_one(swarm, *, clock=time.time):
                            (pending["turn_id"],now))
         return False
     with database(path,write=True) as db:
-        claim = _claim(db,swarm.models,now)
+        claim = _claim(db,swarm.models,now,swarm=swarm)
     if not claim:
         return False
     key, actor, model = claim
@@ -481,12 +681,18 @@ def process_one(swarm, *, clock=time.time):
             if not question:
                 # Only list work still visible after all source and role checks.
                 instructions += brain.revision_choices(db,actor,context,schema)
+        meet = getattr(swarm, "meet", None)
+        selection = None
+        if question and meet and actor == "coordinator" and "huddle" not in context:
+            schema, instructions, selection = meet.tools(context,schema,instructions)
         phase = "checking the reply format"
         result, usage = codex_runner.request("organization_reply" if question else "organization_turn",
             model,context,schema,instructions,
             output_tokens=550 if question else 3400, timeout=90 if question else 230, effort=effort,
             before_send=lambda:_sending(path,key,int(clock()),context if question else None,
-                                         brief_context=None if question else context,inputs=inputs))
+                                         brief_context=None if question else context,inputs=inputs,swarm=swarm))
+        if _shutdown(swarm):
+            raise Interrupted()
         if not codex_runner._matches(result,schema):
             raise ValueError("The turn did not match the member's role.")
         if question:
@@ -497,6 +703,8 @@ def process_one(swarm, *, clock=time.time):
                 with inputs.recording(db,ended,question=question["id"]):
                     org_room.finish(db,key,ended,context,result,trace)
                 _receipt(db,key,ended,usage,"completed","Standup reply")
+            if selection:
+                meet.perform(result.get("meet_action"),selection)
             return True
         with database(path) as db:
             _live(db,key,int(clock()))
@@ -511,6 +719,8 @@ def process_one(swarm, *, clock=time.time):
         phase = "checking the member's proposed changes"
         with database(path,write=True) as db:
             ended = int(clock())
+            if _shutdown(swarm):
+                raise Interrupted()
             with inputs.recording(db,ended,actor=who["id"]):
                 _finish(db,key,ended,context,result,usage,observation,spec,trace,invited_through)
     except Interrupted:

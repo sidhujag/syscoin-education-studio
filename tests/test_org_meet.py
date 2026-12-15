@@ -83,12 +83,14 @@ class Meeting(TestCase):
         self.assertEqual(len(self.audio), 1)
 
     def test_provider_preflight_waits_for_check_only(self):
-        with patch.object(meet.codex_runner, "available", return_value=False), \
+        with patch.object(meet.codex_runner, "available", return_value=False) as available, \
              patch.object(meet.codex_runner, "status", side_effect=[
                  {"auth":"checking"}, {"auth":"chatgpt","available":True},
-                 {"auth":"unavailable","available":False}]), patch.object(meet.time, "sleep") as sleep:
+                 {"auth":"unavailable","available":False}]) as status, patch.object(meet.time, "sleep") as sleep:
             self.assertTrue(meet.provider_ready())
             self.assertFalse(meet.provider_ready())
+            available.assert_called_with(voice=True)
+            status.assert_called_with(voice=True)
             sleep.assert_called_once()
 
     def test_literal_connection_checks_use_actual_input_and_no_model_or_charge(self):

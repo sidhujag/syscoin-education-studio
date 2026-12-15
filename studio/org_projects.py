@@ -60,6 +60,14 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
             notification = store.event(db, now, actor or "studio", "project", title,
                                        f"Project #{key} ({status})\n{body}", peer=lead,
                                        notify=True, work_id=work_id or project["work_id"])
+            # A roster change may create this notification outside a model
+            # turn. Carry the source restrictions on the original child task.
+            from . import org_coordination
+            if org_coordination.integrated(db) and not org_coordination.brief(db,key):
+                db.execute("""INSERT OR IGNORE INTO org_brief_links
+                              SELECT 'event',?,l.project_id FROM org_brief_links l
+                              JOIN org_project_updates u ON u.id=l.ref
+                              WHERE l.family='update' AND u.project_id=?""",(notification,key))
     elif notification and work_id:
         # Unopened invitations point to the current evidence. Preserve receipts
         # for work that was already delivered, and all explicit handoffs.
@@ -82,6 +90,12 @@ def apply(db, who, now, decision, work_id=None, *, context=None):
         row = org_coordination.brief(db, decision.get("id"))
         if row:
             return org_coordination.advance(db, who, now, decision, work_id, row, context)
+        if context is not None and org_coordination.integrated(db):
+            key = store.integer(decision.get("id"),1,2**63-1,"project ID")
+            if not any(p["id"]==key for p in context.get("projects",())) and db.execute("""
+                   SELECT 1 FROM org_project_updates u JOIN org_brief_links l
+                   ON l.family='update' AND l.ref=u.id WHERE u.project_id=? LIMIT 1""",(key,)).fetchone():
+                raise ValueError("Review the available project before updating this assignment.")
     return _apply(db, who, now, decision, work_id)
 
 

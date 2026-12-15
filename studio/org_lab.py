@@ -281,6 +281,8 @@ def _child():
         reply = _error(str(error))
     except SyntaxError as error:
         reply = _error(f"Invalid analysis syntax on line {error.lineno or 1}.")
+    except ZeroDivisionError:
+        reply = _error("Division by zero. Check for a zero denominator in the arithmetic.")
     except (ArithmeticError, IndexError, KeyError, TypeError, ValueError):
         reply = _error("Check input fields, numeric types, indexes and arithmetic.")
     except (RecursionError, MemoryError):

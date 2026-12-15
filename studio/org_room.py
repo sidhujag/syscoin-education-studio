@@ -74,7 +74,7 @@ def voice_access(db, member, now):
         AND calendar=1 AND at BETWEEN ? AND ? LIMIT 1""", (member, now-30*86400, now)).fetchone()
     routes["meet"] = {
         "role":"Aster Venn joins as a separate participant, follows captions and speaks with her Studio voice.",
-        "route":"The owner starts a supervised connector with a confirmed meeting code and participant consent.",
+        "route":"Check the current call and available actions in Aster’s private Standup. Use the Google Meet panel there for a new call.",
         "available_mode":"weekday 11 AM Vancouver standup" if ctl["enabled"] else "private rehearsal while stopped",
         "recent_invitation_seen":bool(invitation),
         "local_check":check["state"] if check and now-check["at"]<300 else "unverified",
@@ -204,8 +204,9 @@ def _team(db, who):
 
 def assert_current(db, context, now=None, *, answer=""):
     """Revalidate the visible evidence in the send and completion transactions."""
-    from . import org_coordination
+    from . import org_coordination, org_lineage
     projects = _projects(db,context) if "projects" in context else None
+    projects = org_lineage.Inputs().projects(db,now if now is not None else context["at"],projects)
     hidden = {b["project_id"] for b in context.get("studio",{}).get("briefs",()) if b.get("issue")=="source"}
     for project in projects or ():
         if project["id"] in hidden:

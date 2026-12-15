@@ -1,6 +1,7 @@
 """Bounded structured education drafts through the installed ChatGPT-authenticated CLI."""
 
 import fcntl
+from contextlib import contextmanager
 import json
 import os
 import queue
@@ -23,6 +24,11 @@ _RESERVE = 5
 _WEEK = 10080
 _CHECKING = "Checking the local Codex allowance."
 _slot = threading.Lock()
+_voice_slot = threading.Lock()
+# Use the dedicated slots first so ordinary Studio work can still start.
+_organization_slots = (threading.Lock(), threading.Lock(), _slot)
+_slot_files = {_slot: "slot", _voice_slot: "voice-slot",
+               _organization_slots[0]: "org-1", _organization_slots[1]: "org-2"}
 _state_lock = threading.RLock()
 _probe_lock = threading.Lock()
 _cached = {}
@@ -70,20 +76,51 @@ def _env():
     return env
 
 
-def _file_slot():
+def _file_slot(slot=_slot):
     uid = os.getuid()
     base = Path(tempfile.gettempdir()) / f"syscoin-studio-codex-{uid}"
     base.mkdir(mode=0o700, exist_ok=True)
     owner = base.lstat()
     if owner.st_uid != uid or not stat.S_ISDIR(owner.st_mode) or owner.st_mode & 0o077:
         raise OSError("Invalid private Codex reservation directory")
-    handle = os.open(base / "slot", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    path = base / _slot_files[slot]
+    handle = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BaseException:
         os.close(handle)
         raise
     return handle
+
+
+@contextmanager
+def _reservation(name, before_send):
+    # Only organization turns with a runtime authorization check may use
+    # dedicated slots. Meet and private Standup never borrow a work slot.
+    slots = (_slot,)
+    if callable(before_send):
+        if name in ("standup_conversation", "organization_reply"):
+            slots = (_voice_slot,)
+        elif name == "organization_turn":
+            slots = _organization_slots
+    for slot in slots:
+        if not slot.acquire(blocking=False):
+            continue
+        try:
+            try:
+                handle = _file_slot(slot)
+            except BlockingIOError:
+                continue
+            except OSError:
+                raise StepError("The local Codex reservation is unavailable.", retryable=True, wait=30, unspent=True) from None
+            try:
+                yield
+            finally:
+                os.close(handle)
+            return
+        finally:
+            slot.release()
+    raise StepError("A Codex task is in progress.", retryable=True, wait=8, unspent=True)
 
 
 def _auth(binary, env):
@@ -135,15 +172,16 @@ def _backoff(reason, seconds):
             _cooldown_until, _cooldown_reason = until, reason
 
 
-def _probe(key, binary, env, background=False):
+def _probe(key, binary, env, background_slot=None):
     # CLI processes can take seconds. Never hold the dashboard state lock while waiting.
     with _probe_lock:
-        if background and _slot.locked():
+        if background_slot is not None and background_slot.locked():
             return
         signed = key[-1] and _auth(binary, env)
         windows = _windows(binary, env) if signed else []
         with _state_lock:
             _cached.update(key=key, until=time.monotonic() + 30, signed=signed, windows=windows)
+        return signed, windows
 
 
 def _current(key):
@@ -152,28 +190,33 @@ def _current(key):
             and all(w["resets_at"] > now for w in _cached["windows"]))
 
 
-def _summary(fresh=False):
+def _summary(fresh=False, *, slot=_slot):
     binary, env = _binary(), _env()
     key = (binary, env.get("HOME"), env.get("CODEX_HOME"), enabled())
     if fresh:
-        # A cached dashboard answer never authorizes model use.
-        _probe(key, binary, env)
+        # Another slot can replace the dashboard snapshot between probing and
+        # checking the gate. Only this request's own reading may authorize it.
+        signed, windows = _probe(key, binary, env)
     else:
         started = None
         with _state_lock:
             probe = _cached.get("probe")
-            if not _current(key) and not _slot.locked() and not (probe and probe.is_alive()):
-                started = threading.Thread(target=_probe, args=(key, binary, env, True), daemon=True)
+            if not _current(key) and not slot.locked() and not (probe and probe.is_alive()):
+                started = threading.Thread(target=_probe, args=(key, binary, env, slot), daemon=True)
                 _cached["probe"] = started
                 started.start()
         if started:
             # Allow a fast local check to finish on cold start. Concurrent readers never wait.
             started.join(0.04)
     with _state_lock:
-        same = _cached.get("key") == key
-        signed = same and _cached["signed"]
-        windows = _cached["windows"] if same else []
-        if not _current(key):
+        if fresh:
+            valid = all(w["resets_at"] > time.time() for w in windows)
+        else:
+            same = _cached.get("key") == key
+            signed = same and _cached["signed"]
+            windows = _cached["windows"] if same else []
+            valid = _current(key)
+        if not valid:
             current = [w for w in windows if w["resets_at"] > time.time()]
             return binary, env, signed, current, _CHECKING, 2
         reason, wait = _gate(windows) if signed else ("Sign in to the local Codex CLI using ChatGPT.", 30)
@@ -183,12 +226,14 @@ def _summary(fresh=False):
         return binary, env, signed, windows, reason, wait
 
 
-def status():
-    _, _, signed, windows, reason, _ = _summary()
-    busy = _slot.locked()
+def status(*, voice=False):
+    # Availability refers to the requested slot. All use the same account and limits.
+    slot = _voice_slot if voice else _slot
+    _, _, signed, windows, reason, _ = _summary(slot=slot)
+    busy = slot.locked()
     auth = "checking" if reason == _CHECKING else "chatgpt" if signed else "unavailable"
     return {"provider": "codex", "configured": signed, "available": signed and not reason and not busy,
-            "auth": auth, "maximum_parallel": 1, "active": int(busy),
+            "auth": auth, "maximum_parallel": len(_slot_files), "active": sum(s.locked() for s in _slot_files),
             "reserve_percent": _RESERVE, "windows": [dict(w) for w in windows],
             "reason": reason or ("A Codex task is in progress." if busy else "")}
 
@@ -197,8 +242,8 @@ def configured():
     return status()["configured"]
 
 
-def available():
-    return status()["available"]
+def available(*, voice=False):
+    return status(voice=voice)["available"]
 
 
 def _config(cwd, control, budget, effort):
@@ -499,6 +544,13 @@ def _matches(value, schema):
     return True
 
 
+def _check_cooldown():
+    with _state_lock:
+        wait = _cooldown_until - time.time()
+        if wait > 0:
+            raise StepError(_cooldown_reason, retryable=True, wait=max(1, int(wait)), unspent=True)
+
+
 def request(name, model, context, schema, instructions, *, output_tokens, timeout, effort=None, images=(), before_send=None):
     if not enabled():
         raise StepError("The Codex subscription provider is not selected.", fatal=True, unspent=True)
@@ -513,19 +565,8 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
     declaration = json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(prompt) + len(declaration) > MAX_REQUEST_BYTES:
         raise StepError("Codex request exceeded the local size limit.", unspent=True)
-    if not _slot.acquire(blocking=False):
-        raise StepError("A Codex task is in progress.", retryable=True, wait=8, unspent=True)
-    file_slot = None
-    try:
-        try:
-            file_slot = _file_slot()
-        except BlockingIOError:
-            raise StepError("A Codex task is in progress.", retryable=True, wait=8, unspent=True) from None
-        except OSError:
-            raise StepError("The local Codex reservation is unavailable.", retryable=True, wait=30, unspent=True) from None
-        with _state_lock:
-            if _cooldown_until > time.time():
-                raise StepError(_cooldown_reason, retryable=True, wait=max(1, int(_cooldown_until-time.time())), unspent=True)
+    with _reservation(name, before_send):
+        _check_cooldown()
         binary, env, signed, windows, reason, wait = _summary(fresh=True)
         if not signed:
             raise StepError(reason, retryable=True, wait=max(1, int(wait)), unspent=True)
@@ -554,6 +595,8 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
                 still.write_bytes(jpeg)
                 args.extend(["--image", str(still)])
             args.append("-")
+            # Another slot may have encountered a rate limit during preflight.
+            _check_cooldown()
             if before_send is not None:
                 before_send()
             try:
@@ -565,7 +608,3 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
                 return result, usage
             except OSError:
                 raise StepError("Codex stopped unexpectedly. Usage for that attempt is unknown.") from None
-    finally:
-        if file_slot is not None:
-            os.close(file_slot)
-        _slot.release()

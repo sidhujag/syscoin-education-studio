@@ -275,6 +275,21 @@ test("Only confirmed admission shows Aster in Meet, and a failed refresh clears 
   assert.equal(await status.textContent(),"");
 });
 
+test("Standalone setup evidence and missing voice input do not imply attendance",async t=>{
+  const app=await fixture(t);
+  const meet={participant:"no current confirmation",local_check:"voice and local participant API verified",
+    recent_invitation_seen:true};
+  await app.set({canListen:false,meet});
+  await app.update();
+  const status=app.page.locator(".or-intro .or-fine");
+  assert.match(await status.textContent(),/Local Meet check passed.*Calendar invite received.*unconfirmed/);
+  assert.match(await app.page.locator("#room").innerText(),/Voice input is unavailable.*Type your question/);
+  await app.set({meet:{...meet,participant:"joined"}});
+  await app.update();
+  assert.equal(await status.textContent(),"Aster is in Meet.");
+  assert.deepEqual(await app.state("writes"),[]);
+});
+
 test("Meet presence expires after 30 seconds even when a delayed read eventually returns",async t=>{
   const app=await fixture(t);
   const {page}=app;

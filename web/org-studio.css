@@ -40,6 +40,13 @@
 .ad-artifact .muted { display:block; font-size:13px; font-weight:400; margin-top:3px; }
 .ad-artifact>span+span { flex:none; color:var(--mint); }
 .ad-actions { margin-top:15px; gap:14px; }
+.ad-cases:not(:empty) { margin-bottom:24px; }
+.ad-edition { padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+.ad-edition .eyebrow { margin-bottom:8px; }
+.ad-edition>*:last-child { margin-bottom:0; }
+.ad-consent { display:flex; align-items:start; gap:10px; margin-top:16px; cursor:pointer; }
+.ad-consent input { flex:none; margin:2px 0 0; width:18px; height:18px; accent-color:var(--mint); }
+.ad-dialog .ad-modal-body, .ad-dialog .ad-actions { overflow-wrap:anywhere; }
 .ad-side { padding:0 0 0 clamp(20px,3vw,44px); border-left:1px solid var(--line); font-size:14px; }
 .ad-side h3 { font-size:18px; letter-spacing:-.02em; }
 .ad-signal { padding:18px 0; border-bottom:1px solid var(--line); }

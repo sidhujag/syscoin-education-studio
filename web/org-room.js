@@ -69,9 +69,15 @@
     const announced = status();
     const meetStatus=el("p","fine");
     let meetTimer;
-    function showMeet(participant,expires=0) {
+    function showMeet(participant,expires=0,setup) {
       clearTimeout(meetTimer);
-      const label=meetLabels.get(participant);
+      // Standalone Studio has no setup panel. A local check or a calendar
+      // invitation can help the owner prepare, but neither confirms admission.
+      const details=[];
+      if (setup?.local_check==="voice and local participant API verified") details.push("Local Meet check passed.");
+      if (setup?.recent_invitation_seen===true) details.push("Calendar invite received.");
+      const label=meetLabels.get(participant) ||
+        (details.length ? details.join(" ")+" Aster’s attendance is unconfirmed." : "");
       const remaining=expires-Date.now();
       if (!label || remaining<=0) return text(meetStatus,"");
       text(meetStatus,label);
@@ -273,6 +279,7 @@
           request,canListen,
           call:{
             name:named(currentMember()).split(" ")[0],
+            item:id=>room?.items.find(i=>i.id===id),
             ready:()=>canListen() && enabled() && !pending() && !cancelling && !presenting,
             reply:async (body,signal)=>{
               const live=()=>!signal.aborted && canListen() && scope.active && !presenting;
@@ -289,7 +296,7 @@
                 const item=room.items.find(i=>i.id===result.item_id);
                 if (item) {
                   if (item.request_id!==requestId || item.member_id!==scope.id || item.question!==body) throw Error();
-                  if (item.status==="answered" && item.answer?.trim()) return item.id;
+                  if (item.status==="answered" && item.answer?.trim()) return item;
                   if (item.status!=="pending") throw Error();
                 }
                 await new Promise(resolve=>setTimeout(resolve,700));
@@ -379,9 +386,10 @@
       ask.disabled=!member || !enabled() || busy || Boolean(cancelling) || Boolean(item) || !question.value.trim() ||
         tooLong || Boolean(recording) || Boolean(local?.active) || !consent.hidden;
       text(ask,busy ? "Asking…" : "Ask");
-      text(hint,room?.can_ask===true && stopped() ?
+      const allowance=room?.can_ask===true && stopped() ?
         "One Astra reply uses your Codex allowance. The rest of the team stays stopped." :
-        "Replies use your Codex allowance on the next Astra turn.");
+        "Replies use your Codex allowance on the next Astra turn.";
+      text(hint,room?.can_listen===false ? "Voice input is unavailable. Type your question here. "+allowance : allowance);
       dictate.hidden=!room || !speech || room.can_listen!==undefined;
       dictate.disabled=!member || busy || Boolean(local?.active);
       text(dictate,recording ? "Stop listening" : "Dictate");
@@ -854,14 +862,18 @@
     }
 
     const privacy=el("p","private","Private Studio room · Talk to one AI team member here. Google Meet is separate.");
+    const connector=window.StudioMeet?.mount({request});
+    if (connector) heading.append(connector.root);
     const privatePane=el("div","private-pane",composer,transcriptPanel);
     const pane=el("div","pane",load,privatePane);
     const teamRoom=window.StudioHuddle?.mount({el,text,button,portrait,heading,pane,request,act,read,choose,
+      stopPrivate:quietPrivate,
       get:()=>({room,current,members,failed,available:available(),pending:pending(),busy:busy||Boolean(cancelling)}),
       switchMode(group){
         quietPrivate();
         clearStage();
         privatePane.hidden=group;
+        text(picker.querySelector(".or-prompt"),group ? "Invite or manage members" : "Choose a speaker");
         text(privacy,group ? "Team room · Everyone invited can see new messages and choose whether to reply." :
           "Private Studio room · Talk to one AI team member here. Google Meet is separate.");
         if (!group) syncListener();
@@ -888,7 +900,9 @@
         }
         const prior=pending();
         room=result;
-        showMeet(room.meet?.participant,meetExpires);
+        connector?.update(room.connector);
+        showMeet(connector && room.connector?.active ? "" : room.meet?.participant,meetExpires,
+          connector && room.connector ? null : room.meet);
         failed=false;
         reconcileSubmission();
         if (receipt && room.items.some(item=>item.id>=receipt.id)) receipt=null;
@@ -905,6 +919,7 @@
       } catch {
         if (destroyed || hidden || serial!==sequence) return;
         failed=true;
+        connector?.update(null);
         showMeet();
         expected=null;
         load.replaceChildren(room ? "Couldn’t refresh. The transcript may be out of date. " : "Couldn’t load standup. ",
@@ -953,6 +968,7 @@
       if (hidden) return;
       hidden=true;
       sequence++;
+      connector?.hide();
       showMeet();
       quiet();
       togglePicker(false);
@@ -962,6 +978,7 @@
       destroyed=true;
       submission?.controller.abort();
       hide();
+      connector?.destroy();
       clearStage();
       document.removeEventListener("visibilitychange",visibility);
       window.removeEventListener("pagehide",quiet);

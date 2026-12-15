@@ -42,7 +42,9 @@ Aster can propose a small change when the same kind of failure recurs or a revie
 
 **Studio fixes** defaults to one new assignment per rolling 24 hours. To let Aster keep going, choose **Change settings**, allow continuous assignments and confirm the checkout and destination. Once Engineering has a tested patch or a confirmed PR, Aster can assign an independent issue on the registered base. Each open review keeps its original branch, tests and issue. More reports of that same problem stay grouped while its review is pending. You can review the patches in any order.
 
-An active build or uncertain submission still holds the queue. Clarify and retry a failed or cancelled job, or close it without a fix. After a checkout change, you can dismiss an outdated Studio review by its exact head. Dismissing leaves the PR on GitHub untouched and records no approval.
+Enabling continuous assignments or finishing a patch gives Aster a chance to consider the next eligible issue at the next available work slot. Normal scheduling, call reserves and spending limits still apply. If she declines, she returns to her regular schedule.
+
+An active build or uncertain submission still holds the queue. Clarify and retry a failed or cancelled job, or close it without a fix. After a checkout change, you can dismiss an outdated Studio review by its exact head. Dismissing leaves the PR on GitHub untouched and records no approval. Earlier acceptances stay attached to the reviewed commit.
 
 Review the tests, diff and PR before accepting the tested head in Studio. Merging is a separate decision in GitHub. After merging, stop the organization and finish calls and queued work. From the clean registered checkout, verify the proposed reload with the real case number and full tested commit.
 

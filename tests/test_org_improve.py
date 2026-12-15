@@ -390,9 +390,44 @@ class StudioImprovements(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_cases").fetchone())
             self.assertTrue(self.decide(db,ctx))
 
-    def coordinator_turn(self, interrupt=None):
+    def test_new_continuous_grant_offers_one_normal_turn_before_next_routine_check(self):
+        self.coordinator_turn(early=True)
+        with store.database(self.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_coding").fetchone())
+            self.assertEqual(db.execute("SELECT reconsider FROM org_improve_grant").fetchone()[0],0)
+            self.assertGreater(db.execute("SELECT next_at FROM org_minds WHERE id='coordinator'").fetchone()[0],NOW+30)
+        with patch.object(codex_runner,"request") as provider:
+            self.assertFalse(org_runtime.process_one(self.swarm,clock=lambda:NOW+30))
+            provider.assert_not_called()
+
+    def test_delivery_reopens_one_offer_but_removing_permission_cancels_it(self):
+        with store.database(self.path,write=True) as db:
+            self._enable_pr(db)
+            self.assertFalse(improve.due(db,NOW))
+            self._open_pr(db,1)
+            jobs.report(db,NOW,jobs._latest(db,1),"opened","Proposed change")
+            self.assertTrue(improve.due(db,NOW))
+            ctx,_ = self.prompt(db)
+            self.grant(db,enabled=False)
+            self.assertFalse(improve.offered(db,NOW,ctx,early=True))
+            self.assertFalse(improve.due(db,NOW))
+
+    def test_acceptance_remains_historical_after_checkout_moves(self):
+        with store.database(self.path,write=True) as db:
+            self._enable_pr(db)
+            head = self._open_pr(db,1)
+            jobs.act(db,store.settings(db),dict(action="review_code",decision="accept",case_id=1,
+                     revision=1,job_id=1,head=head,approved=True,request_id="review",note=""),"codex",NOW+1)
+            db.execute("UPDATE org_repositories SET registration='updated',base=?",("e"*40,))
+            outcome = improve.snapshot(db,NOW+2)["last_job"]
+            self.assertEqual((outcome["status"],outcome["owner_review"],outcome["head"]),("accepted","approved",head))
+            self.assertFalse(outcome["current"] or outcome["checks"])
+            db.execute("UPDATE org_code_reviews SET head=?",("f"*40,))
+            self.assertEqual(improve.snapshot(db,NOW+2)["last_job"]["status"],"stale")
+
+    def coordinator_turn(self, interrupt=None, *, early=False):
         state = organization.read(self.swarm,"studio",now=NOW)["cases"]["improvement"]
-        request = dict(action="improve_studio",approved=True,enabled=True,version=1,request_id="test-fixes",
+        request = dict(action="improve_studio",approved=True,enabled=True,version=1,request_id="test-fixes",continuous=early,
                        revision=state["revision"],registration=state["registration"],base=state["base"])
         saved = organization.act(self.swarm,request,now=NOW)
         self.assertEqual(saved,organization.act(self.swarm,request,now=NOW+1))
@@ -403,7 +438,10 @@ class StudioImprovements(TestCase):
                               next_at=?""",(NOW-1,))
             self.failure(db,NOW-901)
             self.failure(db,NOW-1801)
-            store.event(db,NOW,"owner","message","Example","NOT-FOR-SHARING",peer="coordinator",notify=True)
+            if early:
+                db.execute("UPDATE org_minds SET next_at=?,review_at=?",(NOW+7200,NOW+14400))
+            else:
+                store.event(db,NOW,"owner","message","Example","NOT-FOR-SHARING",peer="coordinator",notify=True)
 
         def model(name, model, context, schema, instructions, **options):
             self.assertEqual((name,context["you"]["id"]),("organization_turn","coordinator"))
@@ -415,6 +453,8 @@ class StudioImprovements(TestCase):
                     deliverable=dict(kind="",title="",body="",code="",fixture="",revision_of=0),
                     team_lesson="",management=dict(action="",member_id="",rank="",role="",region="",reason=""),
                     improve_studio=dict(issue=issue,design=DESIGN,criteria=CRITERIA))
+            if early:
+                result["improve_studio"] = dict(issue="",design="",criteria="")
             self.assertTrue(codex_runner._matches(result,schema))
             options["before_send"]()
             if interrupt:

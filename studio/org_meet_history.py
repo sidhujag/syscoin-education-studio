@@ -169,7 +169,12 @@ def search(api, now, question, index=None):
         return []
 
     terms = set(org_knowledge._terms(question))
-    about_call = terms.intersection({"meet", "meeting", "chat", "call", "posted", "post"})
+    # A posted reference can consist entirely of a number. Captions about
+    # the post often repeat every word of the question without the answer.
+    words_in_question = set(org_knowledge._words(question))
+    written = words_in_question.intersection({"chat", "posted", "post", "typed", "pasted", "wrote", "mensajes", "escribi"})
+    about_call = written or terms.intersection({"meet", "meeting", "call"})
+    reference = words_in_question.intersection({"code", "reference", "number", "ticket", "codigo", "referencia", "numero"})
     strengths = {}
     if index:
         try:
@@ -189,10 +194,16 @@ def search(api, now, question, index=None):
         if item["sender"] != "Participant":
             words.update(org_knowledge._terms(item["sender"]))
         score = min(3, len(terms & words)) * .35 + strengths.get(i, 0)
+        if written and reference and item["via"] == "shared_chat" and re.search(r"\d", item["text"]):
+            score += .5
         if score >= .32:
             ranked.append((score, item["at"], i))
         elif about_call and item["via"] == "shared_chat":
-            # A short reference may have no words in common with the question.
-            # Fill remaining slots with recent posts only after matching speech or chat.
             ranked.append((0, item["at"], i))
-    return [moments[i] for _, _, i in sorted(ranked, reverse=True)[:5]]
+    order = [i for _, _, i in sorted(ranked, reverse=True)]
+    if written:
+        # Preserve matching speech too, e.g. a reader asks about a reference
+        # they remember discussing in chat but which was actually spoken.
+        preferred = [i for i in order if moments[i]["via"] == "shared_chat"][:3]
+        order = preferred + [i for i in order if i not in preferred]
+    return [moments[i] for i in order[:5]]

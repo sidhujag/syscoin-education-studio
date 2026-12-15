@@ -129,6 +129,24 @@ class History(TestCase):
                                              "text": sentence, "via": "captions"})
                 self.assertLessEqual(len(matches), 5)
 
+    def test_spoken_discussion_cannot_bury_a_short_post_in_a_chat_question(self):
+        self.chat = [message("867530")] + [
+            message("Hello", START + 11 + i) for i in range(6)]
+        self.speech = [caption("Which code did I post in the Meet chat? The saffron plan.", START + 30 + i)
+                       for i in range(12)]
+        encoder = Mock()
+        encoder.query.side_effect = OSError("unavailable")
+        for query in ("Which code did I post in the Meet chat?", "What number did I type in chat?"):
+            picks = history.search(self.get, NOW, query, encoder)
+            self.assertEqual(picks[0]["text"], "867530")
+            self.assertEqual(picks[0]["via"], "shared_chat")
+            self.assertTrue(any(p["via"]=="captions" for p in picks))
+            self.assertEqual(len(picks),5)
+        self.assertEqual(history.search(self.get, NOW, "Who discussed saffron on the call?")[0]["via"],"captions")
+        self.bots = [bot(key=SESSION, metadata={"studio_shared_chat":"no"})]
+        self.assertFalse(any(p["via"]=="shared_chat" for p in
+                             history.search(self.get, NOW, "Which code did I post in the Meet chat?")))
+
     def test_generic_call_question_can_still_recover_a_number_without_word_overlap(self):
         self.chat = [message("867530")]
         item, = history.search(self.get, NOW, "What did we post in our meeting?")

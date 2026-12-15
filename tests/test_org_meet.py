@@ -201,11 +201,10 @@ class Meeting(TestCase):
         config = calls[0][1]
         self.assertEqual(config["deduplication_key"], "studio-aster-rehearsal")
         self.assertEqual(config["bot_name"], "Aster Venn")
-        self.assertIn("AI coordinator", self.render.call_args_list[0].args[0])
         self.assertEqual(config["recording_settings"], {"format":"none"})
         self.assertEqual(config["automatic_leave_settings"]["max_uptime_seconds"], 600)
         self.assertEqual(config["automatic_leave_settings"]["waiting_room_timeout_seconds"], 120)
-        self.assertEqual([c.args[0] for c in self.render.call_args_list], [meet.GREETING + " Can you hear me?", self.line])
+        self.assertEqual([c.args[0] for c in self.render.call_args_list], ["Hi, can you hear me?", self.line])
         self.assertEqual([c[0] for c in calls].count("/bot_test/output_audio"), 2)
         self.f.request.assert_called_once()
         self.assertEqual(tuple(self.f.one("SELECT enabled,epoch FROM org_control")), (0, self.epoch))
@@ -440,8 +439,7 @@ class Meeting(TestCase):
         meet.attend(self.room,api,"abc-defg-hij",self.render,sleep=self.advance_poll)
         calls = [c.args for c in api.call_args_list]
         self.assertEqual(calls[0][1]["bot_name"],"Aster Venn")
-        self.assertEqual([c.args[0] for c in self.render.call_args_list], [meet.GREETING, self.line])
-        self.assertIn("AI coordinator", meet.GREETING)
+        self.assertEqual([c.args[0] for c in self.render.call_args_list], ["Hi, everyone.", self.line])
         self.assertEqual(calls[0][1]["recording_settings"],{"format":"none"})
         self.assertEqual(calls[4],("/bot_test/output_audio",{"type":"audio/mp3","data":"bXAz"}))
         self.assertEqual(calls[8], calls[4])

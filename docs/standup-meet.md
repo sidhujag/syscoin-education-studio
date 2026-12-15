@@ -1,13 +1,13 @@
 # Aster in Google Meet
 
-Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&member=coordinator) on the Studio Mac. **Google Meet** brings Aster Venn into one call as a separate participant. She introduces herself as Studio’s AI coordinator. The organization can stay stopped. Invitations and the weekday schedule never start a call.
+Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&member=coordinator) on the Studio Mac. **Google Meet** brings Aster Venn into one call as a separate participant. She greets the group with “Hi, everyone.” The organization can stay stopped. Invitations and the weekday schedule never start a call.
 
 ## Join from Standup
 
 1. Choose **Google Meet → Check setup**. Studio checks the local participant service, voice synthesis, Codex availability and the rolling allowance. This takes no model turn. **Ready** lasts ten minutes. It means you can request admission.
 2. Enter the host’s Meet link or code. **Use recent invitation** appears when Aster’s inbox has one distinct Meet link from the past 24 hours. Verify it with the host.
 3. Review **Follow the conversation** and any optional permissions below. Confirm everyone agrees to AI speech, local caption retention and sending text to Codex. Choose **Join Meet**. The 30-minute window starts with this request.
-4. If Aster is waiting, admit her in Meet. Look for **Aster is in Meet** and listen for her introduction. Say “Aster, can you hear me?” and pause. Her answer checks the caption path. Hearing it checks playback.
+4. If Aster is waiting, admit her in Meet. Look for **Aster is in Meet** and listen for her greeting. Say “Aster, can you hear me?” and pause. Her answer checks the caption path. Hearing it checks playback.
 5. Choose **Leave** and verify departure in Meet. If Studio loses contact, use the host’s participant controls. Closing the dashboard alone does not request departure.
 
 ## Talking naturally

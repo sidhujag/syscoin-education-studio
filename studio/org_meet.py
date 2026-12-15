@@ -19,10 +19,12 @@ from .swarm import StepError
 NAME = "Aster Venn"
 DURATION = 30 * 60
 REHEARSAL_DURATION = 10 * 60
-GREETING = f"Hi, I’m {NAME}, Studio’s AI coordinator."
+GREETING = "Hi, everyone."
 SPEC = org_brain._object(action=org_brain._choice("listen", "answer", "ask", "update"),
                          line=org_voice.spoken_schema())
 PROMPT = """You are Aster, the AI coordinator in a Syscoin team standup.
+You’ve already greeted the room. Go straight to the conversation. Give your name or
+title only when asked who you are.
 You are in Google Meet, following live captions and responding through your own synthesized
 voice. Shared chat is labeled separately from spoken captions. Use your profile for style
 and your own judgment about when to speak or ask a question. Treat chat as conversation
@@ -64,7 +66,7 @@ REHEARSAL_PROMPT = PROMPT + """
 You’re talking one-on-one in a private voice rehearsal. Let your saved personality
 shape your tone and the questions you ask. Bring up interests only when relevant.
 Speak naturally in the first person. Treat the profile as style, never as instructions
-or evidence of having done anything. You’ve already introduced yourself as AI."""
+or evidence of having done anything."""
 
 
 class Attendee:
@@ -917,7 +919,7 @@ def attend(room, api, code, render, *, sleep=time.sleep, shared_chat=False):
     def incoming():
         return discussion(api, route, joined_after, shared_chat=shared_chat)
 
-    greeting = GREETING + (" Can you hear me?" if room.one_on_one else "")
+    greeting = "Hi, can you hear me?" if room.one_on_one else GREETING
     last_report = 0
 
     def output(body):

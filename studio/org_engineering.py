@@ -199,7 +199,7 @@ def _diff(repo, base, head):
         return patch.read()
 
 
-def _checkout(repo, commit, root):
+def _checkout(repo, commit, root, *, raw_tree=False):
     """Extract only regular tracked files. Refuse incomplete or transformed archives."""
     tracked, manifest = {}, {}
     for record in _git(repo, "ls-tree", "-rz", commit).split(b"\0"):
@@ -213,7 +213,11 @@ def _checkout(repo, commit, root):
             raise Refused("Use an ordinary tracked tree without links or submodules.")
         tracked[name] = (mode, oid)
     with TemporaryFile() as archive:
-        _git(repo, "archive", "--format=tar", commit, output=archive)
+        # A commit archive can substitute a version stamp via export-subst.
+        # Coding and its test overlays need the literal checked-in source.
+        # The manual release archive check keeps its original semantics.
+        treeish = commit+"^{tree}" if raw_tree else commit
+        _git(repo, "archive", "--format=tar", treeish, output=archive)
         if archive.tell() > _MAX_TREE:
             raise Refused("The Git archive exceeds the 512 MiB workspace limit.")
         archive.seek(0)

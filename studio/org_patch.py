@@ -73,7 +73,7 @@ def _snapshot(work, objects, base):
     (work/".git"/"shallow").write_text(base+"\n", encoding="ascii")
     _git(work, "update-ref", "--no-deref", "HEAD", base)
     _git(work, "read-tree", base)
-    engineering._checkout(work, base, work)
+    engineering._checkout(work, base, work, raw_tree=True)
     # Distinguish this workspace from an owner's checkout, and reject any
     # later local configuration changes before running further Git commands.
     meta = work/".git"

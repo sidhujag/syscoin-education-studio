@@ -38,6 +38,21 @@ class PatchTests(TestCase):
         self.git(self.repo,"commit","-qm","Local fixture")
         return eng._head(self.repo)
 
+    def test_checkout_preserves_literal_source_with_export_subst(self):
+        (self.repo/".gitattributes").write_text("version.cpp export-subst\n")
+        stamp = '// $Format:%n#define GIT_COMMIT_ID "%H"$\n'
+        (self.repo/"version.cpp").write_text(stamp)
+        commit = self.save()
+        change.checkout(self.repo,commit,self.work)
+        self.assertEqual((self.work/"version.cpp").read_text(),stamp)
+        self.assertEqual(self.git(self.work,"status","--porcelain"),b"")
+
+    def test_coding_still_refuses_incomplete_tree(self):
+        (self.repo/".gitattributes").write_text("sample.py export-ignore\n")
+        commit = self.save()
+        with self.assertRaises(eng.Refused):
+            change.checkout(self.repo,commit,self.work)
+
     def test_pinned_independent_tree_without_workspace_or_configuration(self):
         self.first.write_text("owner changes\n")
         self.git(self.repo,"add","sample.py")

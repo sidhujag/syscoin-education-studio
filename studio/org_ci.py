@@ -285,11 +285,11 @@ def run(work: Path, base: str, head: str, tests: list[str], commands: list[list[
                 source = folder / "src"
                 source.mkdir()
                 (folder / "tmp").mkdir()
-                manifest = engineering._checkout(work, commit, source)
+                manifest = engineering._checkout(work, commit, source, raw_tree=True)
                 if reproduction:
                     overlay = folder / "overlay"
                     overlay.mkdir()
-                    added = engineering._checkout(work, head, overlay)
+                    added = engineering._checkout(work, head, overlay, raw_tree=True)
                     for name in tests:
                         path = source / name
                         if path.exists() or overlay / name not in added:

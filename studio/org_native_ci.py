@@ -287,9 +287,9 @@ def run(work, base, head, tests, plan, artifacts, guard):
         src, candidate = root / "base", root / "head"
         src.mkdir()
         candidate.mkdir()
-        old = eng._checkout(work, base, src)
+        old = eng._checkout(work, base, src, raw_tree=True)
         guard()
-        new = eng._checkout(work, head, candidate)
+        new = eng._checkout(work, head, candidate, raw_tree=True)
         _overlay(src, candidate, old, new, tests, plan["test_pattern"])
         guard()
         try:

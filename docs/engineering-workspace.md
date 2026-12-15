@@ -60,7 +60,7 @@ For a small C++ project with an existing check and one new executable regression
 
 Only test guidance and the path pattern enter the model prompt. The owner selects the commands. The base build must succeed before the targeted check fails with both the specified exit and marker. The head must build and pass the targeted and full commands. “Full” covers the registered commands. CI and release status remain separate.
 
-Both modes support ordinary tracked text and regular Git files. Checkouts with symlinks, submodules or transformed exports are refused. Limits include 50,000 files, a 512 MiB Git archive, up to 16 new tests and a 200,000-byte review patch. The model receives ranked excerpts, so large issues can need narrower assignments.
+Both modes export the Git tree so version placeholders marked `export-subst` retain their checked-in bytes. Studio checks every file against its Git blob. It refuses symlinks, submodules, missing files and byte changes. Limits include 50,000 files, a 512 MiB Git archive, up to 16 new tests and a 200,000-byte review patch. The model receives ranked excerpts, so large issues can need narrower assignments.
 
 ## Manually verify a pre-existing change
 

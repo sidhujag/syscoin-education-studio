@@ -500,3 +500,36 @@ test("mobile allowance stays visible during recovery and follows provider change
   assert.equal(await page.inputValue("#prompt"),"Draft this for X and Instagram");
   assert.equal(app.posts.length,1);
 });
+
+test("Manager keeps a high-level answer, optional readings and local profile links", async t=>{
+  const app=await fixture(t,{width:390}),{page,data}=app;
+  const report=turn("network-10","Is zkSYS idle?",
+    "The zkSYS testnet RPC is responding at block 12,003. I can’t confirm if the sequencer is idle.\n\n"+
+    "Last check at 2026-12-15 03:00 UTC.\nBlock production unconfirmed.");
+  report.reply.links=[{kind:"pulse",id:"",scope:"operations"}];
+  const setup=turn("setup-11","Can I add a recurring contributor?","Choose a name and the channels.");
+  setup.reply.links=[{kind:"profiles",id:"",contributor_id:"new"},{kind:"audience",id:""},
+    {kind:"profiles",id:"",contributor_id:"missing"},
+    {kind:"columns",id:"",contributor_id:"a".repeat(32)},
+    {kind:"contributors",view:"ideas",id:"a".repeat(32)},
+    {kind:"contributors",view:"channels",contributor_id:"b".repeat(32)},
+    {kind:"contributors",view:"ideas",id:"c".repeat(32),contributor_id:"d".repeat(32)},
+    {kind:"contributors",view:"accounts",id:"a".repeat(32)}];
+  data.conversation.push(report.owner,report.reply,setup.owner,setup.reply);
+  await app.start();
+  const fold=page.locator("#thread details.readings");
+  assert.match(await page.innerText("#thread"),/I can’t confirm/);
+  assert.match(await fold.innerText(),/03:00 UTC/);
+  assert.equal(await fold.locator("p").isVisible(),false);
+  await fold.locator("summary").click();
+  await app.refresh();
+  assert.match(await fold.innerText(),/Block production unconfirmed/);
+  assert.equal(await page.locator('#thread a[href="/profiles/?contributor=new"]').count(),1);
+  assert.equal(await page.locator('#thread a[href^="/columns/?contributor="]').count(),1);
+  assert.deepEqual(await page.locator('#thread a[href^="/contributors/"]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute("href"))),[
+    "/contributors/?contributor="+"a".repeat(32)+"&view=ideas",
+    "/contributors/?contributor="+"b".repeat(32)+"&view=channels"
+  ]);
+  assert.equal(await page.locator('#thread a[href^="/profiles/"]').count(),1);
+  assert.equal(await page.locator('#thread a[href="/audience/"]').count(),1);
+});

@@ -597,6 +597,81 @@ def _topics(text):
     return selected
 
 
+def _bridge_brief(checks):
+    """Only summarize matching, complete readings. Keep exceptions fully visible."""
+    names = {"bridge_routes": "from Sepolia to Tanenbaum", "bridge_reverse": "from Tanenbaum to Sepolia"}
+    routes = [key for key in names if key in checks]
+    if not routes or not checks.keys() <= BRIDGE_CHECKS | {"bridge", "validators"}:
+        return ""
+    if len({checks[key]["observed_at"] for key in routes}) > 1:
+        return ""  # Don't combine different checks into a single two-way result.
+    # Match only the complete, internally consistent output of _routes. A
+    # warning can also mean the finalized flag differs from the latest one.
+    flags = []
+    for key in routes:
+        row = checks[key]
+        if row["head"] is None or not row["observed_at"] or row["status"] not in ("healthy", "warning"):
+            return ""
+        flag = "paused" if row["status"] == "warning" else "unpaused"
+        # _public appends the request duration to the outbound reading.
+        detail = re.sub(r" · \d+ ms from this host$", "", row["detail"])
+        if detail != f"USDC {flag} · tSYS {flag} · latest block {row['head']:,} · finalized reading agrees":
+            return ""
+        flags.append(flag)
+    if len(set(flags)) > 1:
+        return ""
+    direction = "in both directions" if len(routes) == 2 else names[routes[0]]
+    sentences = [f"USDC and tSYS are {flags[0]} {direction} on the testnet bridge."]
+    if flags[0] == "paused":
+        sentences.append("The latest and finalized readings agree.")
+    reports, missing = [], []
+    for key, subject in (("bridge", "the bridge is"), ("validators", "the validators are")):
+        row = checks.get(key)
+        if row and row["status"] in ("healthy", "warning") and row["observed_at"]:
+            condition = row["detail"].removeprefix("Operator reports ").removesuffix(".")
+            reports.append(f"{subject} {condition}")
+        elif key == "validators":
+            missing.append("Validator health is unknown.")
+        else:
+            missing.append("There’s no current bridge operator report.")
+    if reports:
+        sentences.append("The operator reports " + " and ".join(reports) + ".")
+    sentences.extend(missing)
+    sentences.append("I can’t verify individual transfers.")
+    return " ".join(sentences)
+
+
+def _sequencer_brief(checks, *, asking_idle=False):
+    if set(checks) != {"zksys_rpc", "zksys_head", "sequencer"}:
+        return ""
+    rpc, head, operator = (checks[key] for key in ("zksys_rpc", "zksys_head", "sequencer"))
+    if (rpc["status"] != "healthy" or "finality unknown" in rpc["detail"]
+            or head["status"] not in ("waiting", "healthy") or head["head"] is None
+            or head["head"] != rpc["head"] or not head["observed_at"] or head["observed_at"] != rpc["observed_at"]
+            or head["status"] == "waiting" and head["delta"]):
+        return ""
+    activity = "advanced to" if head["status"] == "healthy" else "RPC responded at"
+    observed = f"testnet {activity} block {head['head']:,}."
+    if operator["status"] in ("healthy", "warning") and operator["observed_at"]:
+        condition = operator["detail"].removeprefix("Operator reports ")
+        lead = f"The operator reports the zkSYS Genesis sequencer is {condition} The {observed}"
+        if operator["status"] == "warning" or operator["detail"] == IDLE_REPORT:
+            return lead
+        if asking_idle:
+            return lead + " The report doesn’t say whether it’s idle."
+        if head["status"] == "waiting":
+            return lead + " Genesis produces blocks on demand. No new block was confirmed."
+        return lead
+    reason = ("The operator report expired." if operator["status"] == "stale"
+              else "There’s no current operator report.")
+    lead = f"The zkSYS Genesis {observed} {reason}"
+    if head["status"] == "waiting":
+        return lead + " Genesis produces blocks on demand. I can’t tell whether the sequencer is idle or stalled."
+    if asking_idle:
+        return lead + " I can’t confirm whether the sequencer is idle."
+    return lead + " Sequencer health is unknown."
+
+
 def answer(db_path, text):
     selected = _topics(text)
     if not selected:
@@ -618,7 +693,11 @@ def answer(db_path, text):
     rows = [item for item in snapshot["checks"] if item["id"] in selected]
     if all(signal_status(row["id"], row) == "stale" for row in rows):
         return scope + f"Last check at {stamp}. These readings are stale. Current health is unknown."
-    lines = [scope + f"Last check at {stamp}."]
+    checks = {row["id"]: row for row in rows}
+    brief = _bridge_brief(checks) or _sequencer_brief(checks, asking_idle=bool(IDLE_INTENT.search(text)))
+    # A separate lead paragraph lets both clients fold the underlying readings.
+    lead = scope + (brief + "\n\n" if brief else "")
+    lines = [lead + f"Last check at {stamp}."]
     visible = rows
     if len(rows) > 5:
         groups = []

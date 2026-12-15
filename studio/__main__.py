@@ -22,6 +22,31 @@ LOG = logging.getLogger("studio")
 RUN_ROUTE = re.compile(r"/(?:api/)?runs/([0-9a-f]{32})/(packet|episode/|story/)")
 
 
+def _contributor_response(handler, *, private=False, data=None):
+    from . import contributor_desk
+    try:
+        if data is None:
+            query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+            if set(query) != {"contributor"} or len(query["contributor"]) != 1:
+                raise ValueError("Choose one contributor.")
+            result = contributor_desk.state(handler.app.swarm, query["contributor"][0], private=private)
+        else:
+            if not private and data.get("action") != "channel":
+                return handler.json(403, {"error": "Open Ideas with owner access."})
+            result = contributor_desk.update(handler.app.swarm, data, private=private)
+    except channel_profiles.Conflict as error:
+        return handler.json(409, {"error": str(error)})
+    except ValueError as error:
+        return handler.json(400, {"error": str(error)[:240]})
+    if private and not handler.is_owner():
+        token, _ = handler.browser_cookies(local_session.OWNER_SCOPE)
+        expiry = handler.app.owner_sessions.expiry(token, handler.local_origin())
+        if not expiry:
+            return handler.json(403, {"error": "Unlock owner access to continue."})
+        result["expires_at"] = expiry
+    return handler.json(200, result)
+
+
 class Studio:
     def __init__(self, data, workers):
         self.data = data
@@ -296,6 +321,8 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/private/"):
             if not self.can_access_private(path):
                 return self.json(403, {"error":"Open the private inbox with the local owner command."})
+            if path == "/api/private/contributor-desk":
+                return _contributor_response(self, private=True)
             if path == "/api/private/manager":
                 return self.json(200, manager.state(self.app.swarm.db_path, catalog=self.app.swarm.research_sources()))
             if path == "/api/private/manager/inbox":
@@ -338,6 +365,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(404,{"error":"Unknown private route."})
         if path=="/attention/":
             return self.file(ROOT/"web","attention.html")
+        if path == "/contributors/":
+            return self.file(ROOT / "web", "contributors.html")
+        if path in ("/contributors.css", "/contributors.js"):
+            return self.file(ROOT / "web", path[1:])
+        if path == "/api/contributor-desk":
+            return _contributor_response(self)
+        if path == "/columns/":
+            return self.file(ROOT / "web", "columns.html")
+        if path in ("/columns.css", "/columns.js"):
+            return self.file(ROOT / "web", path[1:])
+        if path == "/audience/":
+            return self.file(ROOT / "web", "audience.html")
+        if path in ("/audience.css", "/audience.js"):
+            return self.file(ROOT / "web", path[1:])
+        if path == "/api/audience":
+            from . import audience
+            return self.json(200, audience.state(self.app.swarm))
         if path == "/profiles/":
             return self.file(ROOT / "web", "profiles.html")
         if path in ("/profiles.css", "/profiles.js"):
@@ -581,6 +625,8 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/private/"):
                 if not self.can_access_private(path):
                     return self.json(403,{"error":"Owner credential required."})
+                if path == "/api/private/contributor-desk":
+                    return _contributor_response(self, private=True, data=data)
                 if path == "/api/private/manager/message":
                     investigate = data.get("investigate", False)
                     if type(investigate) is not bool:
@@ -622,13 +668,19 @@ class Handler(BaseHTTPRequestHandler):
                         return self.json(202,{"status":"checking_source_references"})
                     return self.json(200,triage.review(self.app.swarm,data["id"]))
                 return self.json(404,{"error":"Unknown private route."})
-            if path == "/api/profiles":
+            if path == "/api/contributor-desk":
+                return _contributor_response(self, data=data)
+            if path in ("/api/profiles", "/api/contributors"):
+                save = channel_profiles.save if path == "/api/profiles" else channel_profiles.save_contributor
                 try:
-                    return self.json(200, channel_profiles.save(self.app.swarm, data))
+                    return self.json(200, save(self.app.swarm, data))
                 except channel_profiles.Conflict as exc:
                     return self.json(409, {"error": str(exc)})
             if path == "/api/outreach":
-                return self.json(201, outreach.submit(self.app.swarm, data))
+                try:
+                    return self.json(201, outreach.submit(self.app.swarm, data))
+                except channel_profiles.Conflict as exc:
+                    return self.json(409, {"error": str(exc)})
             if path == "/api/outreach/update":
                 return self.json(200, outreach.update(self.app.swarm, data))
             if path == "/api/ask":

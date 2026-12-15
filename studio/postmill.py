@@ -160,13 +160,13 @@ def _finite(value):
     return type(value) in {int, float} and abs(value) <= 1e18 and math.isfinite(value)
 
 
-def analytics(*, days=14):
+def analytics(*, days=14, completed=False):
     """Return only a bounded aggregate from Postmill's persisted analytics."""
     if type(days) is not int or not 1 <= days <= 30:
         raise PostmillError("Choose an analytics window of 1 to 30 days.")
     base, key = _credentials()
     now = datetime.now(timezone.utc)
-    end = now.date()
+    end = now.date() - timedelta(days=1) if completed else now.date()
     start = end - timedelta(days=days - 1)
     params = urlencode({"from": start.isoformat(), "to": end.isoformat(), "compare": "true"})
     response = _request(base + "/public/v1/analytics/overview?" + params, key=key)
@@ -182,11 +182,12 @@ def analytics(*, days=14):
                 "id": item["integrationId"],
                 "name": _string(item.get("name")),
                 "platform": _string(item.get("identifier"), 80),
-                "kpis": _metric_list(item.get("kpis"))[:12],
+                "kpis": _metric_list(item.get("kpis"))[:32 if completed else 12],
             })
     return {
         "provider": "postmill", "from": start.isoformat(), "to": end.isoformat(),
         "checked_at": now.isoformat(), "kpis": _metric_list(response["kpis"]), "channels": channels,
+        **({"service_key": hashlib.sha256(base.encode()).hexdigest()} if completed else {}),
     }
 
 

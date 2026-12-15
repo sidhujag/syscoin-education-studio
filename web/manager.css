@@ -88,6 +88,8 @@ nav a:hover { color: var(--ink); }
 .owner .byline { color: var(--ink); }
 .byline time,.review-label,.queue-label { color: var(--muted); font-size: .76rem; }
 .body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.56; }
+.readings { color: var(--muted); margin-top: .4rem; font-size: .9rem; }
+.readings summary { padding-block: .6rem; }
 .links,.review-actions { margin-top: .55rem; flex-wrap: wrap; gap: .4rem .85rem; font-size: .84rem; }
 .working { display: flex; gap: .5rem; align-items: center; color: var(--mint); }
 .dots { display: inline-flex; gap: 3px; }

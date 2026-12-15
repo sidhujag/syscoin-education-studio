@@ -10,7 +10,7 @@ import re
 import sqlite3
 import time
 import subprocess
-from . import local_tools
+from . import audience, local_tools
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -166,6 +166,24 @@ def learning_state(db_path):
         }
 
 
+def _audience_accounts(data, persona_id):
+    # Reading audience data must never require a delivery route. Existing
+    # desks can keep their previous scopes until the owner supplies this file.
+    from .media import _routes, _destination
+    from .postmill import _valid_id
+    file = data / "audience-routes.json"
+    try:
+        file.lstat()
+    except FileNotFoundError:
+        routes = _routes(data / "draft-routes.json", persona_id)
+        accounts = {key: _destination(value)[0] for key, value in routes.items()}
+    else:
+        accounts = _routes(file, persona_id)
+    if any(key not in audience.PLATFORMS or not _valid_id(value) for key, value in accounts.items()):
+        return set()
+    return set(accounts.items())
+
+
 def _audience_feedback(db, db_path, persona_id):
     row = db.execute("""SELECT n.topic,n.body,s.starts_on,s.ends_on,s.channels FROM learning_notes n
         LEFT JOIN audience_snapshots s ON s.note_id=n.id
@@ -179,11 +197,9 @@ def _audience_feedback(db, db_path, persona_id):
     else:
         if not row["channels"]:
             return []
-        from .media import _routes, _destination
         try:
-            routes = _routes(Path(db_path).parent / "draft-routes.json", persona_id)
-            owned = {(channel, _destination(route)[0]) for channel, route in routes.items()}
-        except (OSError, ValueError):
+            owned = _audience_accounts(Path(db_path).parent, persona_id)
+        except (OSError, ValueError, RecursionError):
             return []
         channels = [c for c in json.loads(row["channels"]) if (c["platform"], c["id"]) in owned]
         if not channels:
@@ -227,18 +243,12 @@ def planning_context(db_path, mode, topic, *, persona_id=None):
 
 
 def _metric_text(items):
-    # Keep numeric observations and machine metric names. Account display
-    # names, free-form labels and discussion text do not belong in planning.
+    # Prioritize named readership measures before applying the planning
+    # budget, regardless of the order in the provider's response.
     metrics = []
-    for item in items:
-        key = item["metric"]
-        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,47}", key):
-            continue
-        label = key.replace("_", " ").capitalize()
-        previous = f" (previous {item['previousTotal']})" if "previousTotal" in item else ""
-        metrics.append(f"{label}: {item['total']}{previous}.")
-        if len(metrics) == 5:
-            break
+    for key, item in items.items():
+        previous = f" (previous {item['previous']})" if "previous" in item else ""
+        metrics.append(f"{audience.METRICS[key]}: {item['total']}{previous}.")
     return metrics
 
 
@@ -246,6 +256,8 @@ def _audience_report(start, end, channels, overall=()):
     # Give each account its first observation before adding detail. Keep
     # whole values, even when several profiles share a channel.
     header = f"Postmill from {start} to {end}."
+    if not channels and not overall:
+        return header + " No supported counts were reported."
     groups = [("All channels", overall)] if overall else []
     counts = Counter(c["platform"] for c in channels)
     positions = Counter()
@@ -258,7 +270,7 @@ def _audience_report(start, end, channels, overall=()):
         groups.append((label, channel["metrics"]))
     lines = [""] * len(groups)
     remaining = 600 - len(header)
-    for i in range(5):
+    for i in range(max((len(values) for _, values in groups), default=0)):
         for j, (label, metrics) in enumerate(groups):
             if i < len(metrics):
                 text = (" " if lines[j] else f" {label} · ") + metrics[i]
@@ -269,7 +281,7 @@ def _audience_report(start, end, channels, overall=()):
 
 
 def sync_audience(path, *, automatic=False):
-    from .postmill import analytics, configured, PROVIDERS
+    from .postmill import analytics, configured
     if automatic:
         if not configured():
             return False
@@ -281,22 +293,19 @@ def sync_audience(path, *, automatic=False):
             if row and now-row[0]<86400:
                 return False
             db.execute("INSERT OR REPLACE INTO audience_refresh VALUES(1,?)",(now,))
-    summary = analytics()
+    summary = analytics(days=7, completed=True)
     start, end = summary["from"], summary["to"]
-    channels = []
-    for item in summary.get("channels", []):
-        name = item["platform"].lower()
-        platform = next((key for key, aliases in PROVIDERS.items() if name in aliases), name)
-        metrics = _metric_text(item["kpis"])
-        if metrics and re.fullmatch(r"[a-z][a-z0-9_-]{0,40}", platform):
-            channels.append({"platform": platform, "id": item["id"], "metrics": metrics})
+    observations = list(audience.provider_channels(summary))
+    channels = [{"platform": platform, "id": ident, "metrics": _metric_text(metrics)}
+                for platform, ident, metrics in observations if metrics]
     channels.sort(key=lambda c: (c["platform"],c["id"]))
-    body = _audience_report(start, end, channels, _metric_text(summary.get("kpis", [])))
+    body = _audience_report(start, end, channels, _metric_text(audience.provider_metrics(summary.get("kpis", []))))
     encoded = json.dumps(channels, sort_keys=True)
     # A refreshed reporting period replaces its own observation. Keep the
     # account mapping local, separate from the public Learning page.
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        audience.record_postmill(db, summary, observations)
         old = db.execute("""SELECT s.note_id,s.channels,n.body FROM audience_snapshots s
             JOIN learning_notes n ON n.id=s.note_id WHERE starts_on=? AND ends_on=?""",(start,end)).fetchone()
         if old is None:

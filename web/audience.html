@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Weekly readership · Syscoin Studio</title>
+  <link rel="icon" href="/syscoin-mark.svg">
+  <link rel="stylesheet" href="/outreach.css">
+  <link rel="stylesheet" href="/audience.css">
+  <script defer src="/audience.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to readership</a>
+  <header class="mast">
+    <div class="shell">
+      <a class="brand" href="/"><img src="/syscoin-mark.svg" alt="" width="32" height="32">Syscoin <strong>Studio</strong></a>
+      <nav aria-label="Studio">
+        <a href="/">Dashboard</a>
+        <a href="/profiles/">Channel voices</a>
+        <a href="/outreach/">Outreach</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <div class="intro">
+      <div>
+        <h1>Weekly readership<span>.</span></h1>
+        <p>Each account shows its latest complete week in UTC. Account numbers are specific to each platform and source.</p>
+      </div>
+      <button id="reload" class="subtle" type="button" disabled aria-label="Refresh saved reports">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+        <span>Refresh</span>
+      </button>
+    </div>
+    <noscript>Enable JavaScript to load saved audience reports.</noscript>
+    <p id="loading" role="status" hidden>Loading saved reports…</p>
+    <p id="error" class="warning" role="alert" hidden></p>
+    <div id="results" hidden>
+      <section id="empty" aria-labelledby="empty-title" hidden>
+        <h2 id="empty-title">No weekly reports yet</h2>
+        <p>Studio has no saved account data for a complete week. A connected Postmill account can supply reports, or you can import your own.</p>
+      </section>
+      <div id="reports"></div>
+      <p id="scope"></p>
+    </div>
+    <details id="import">
+      <summary>Import a weekly report</summary>
+      <div class="instructions">
+        <div>
+          <h3>Prepare <code>week.json</code></h3>
+          <p>Set <code>from</code> and <code>to</code> to the first and last of seven completed UTC days in <code>YYYY-MM-DD</code> format.</p>
+          <p>Give each item in the <code>channels</code> array a <code>platform</code>, a stable <code>account</code> number from 1 to 99 on that platform, and a <code>metrics</code> object. Leave out names and handles.</p>
+          <p>For each metric, such as <code>unique_readers</code> or <code>views</code>, supply a nonnegative integer <code>total</code>. Include <code>previous</code> only for the preceding seven days. Omit unknown counts.</p>
+        </div>
+        <div>
+          <h3>Import locally</h3>
+          <p>Run this command from the Studio checkout. Replace <code>week.json</code> with your file path.</p>
+          <pre><code>python3 -m studio.audience import week.json</code></pre>
+          <p>To select another Studio data directory, append <code>--data /path/to/studio-data</code>. Refresh this page after importing.</p>
+          <details class="keys">
+            <summary>Supported platforms and metrics</summary>
+            <p>Use one entry per platform and account, up to 100 entries and 128 KiB per file.</p>
+            <p>For <code>platform</code> use <code>x</code>, <code>reddit</code>, <code>instagram</code>, <code>discord</code>, <code>telegram</code>, <code>bluesky</code>, <code>threads</code>, <code>linkedin</code>, <code>youtube</code>, <code>tiktok</code>, <code>mastodon</code>, <code>facebook</code>, <code>newsletter</code> or <code>website</code>.</p>
+            <p>Use the keys your source reports, choosing from <code>unique_readers</code>, <code>new_readers</code>, <code>returning_readers</code>, <code>readers</code>, <code>followers</code>, <code>new_followers</code>, <code>subscribers</code>, <code>new_subscribers</code>, <code>reach</code>, <code>views</code>, <code>impressions</code>, <code>replies</code>, <code>reposts</code>, <code>likes</code>, <code>comments</code>, <code>clicks</code>, <code>shares</code>, <code>engagements</code> or <code>saves</code>.</p>
+          </details>
+        </div>
+      </div>
+    </details>
+  </main>
+</body>
+</html>

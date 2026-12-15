@@ -10,7 +10,7 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import attention, capabilities, change_review, community, editorial, interjections, investigation
+from . import attention, capabilities, change_review, channel_profiles, community, editorial, interjections, investigation
 from . import operations, postmill, research_feed, triage
 from .capabilities import connect
 from .manager_dispatch import PRIVATE_MATERIAL, PRIVATE_PATH, commission_brief
@@ -90,7 +90,7 @@ CHECK_OPENING = re.compile(r"^(?:check|review|show|explain|look into|look up|fin
                            r"what|when|how|why|which|where|are|is|has|did|was|were|any|status|progress)\b",re.I)
 OUTREACH = re.compile(r"\b(?:outreach|promotion(?:al)? (?:material|copy|content)|community (?:material|posts?|replies|reply|drafts?)|"
                       r"social (?:media )?(?:posts?|content|copy|captions?)|tweets?|"
-                      r"(?:write|create|draft|prepare) (?:a |some |\d+ )?posts?|"
+                      r"(?:write|compose|create|draft|prepare) (?:a |some |\d+ )?(?:short |brief |quick )?posts?|"
                       r"(?:posts?|captions?|threads?|replies|copy|content) (?:on|for|to) (?:x|twitter|instagram|reddit|discord|linkedin|telegram)|"
                       r"(?:x|twitter|instagram|reddit|discord|linkedin|telegram) (?:posts?|threads?|reply|replies|captions?|copy|content|carousels?)|"
                       r"developer review brief|media briefing|partnership conversation|"
@@ -101,6 +101,12 @@ CHANNEL_CONTEXT = re.compile(r"\b(?:x|twitter|instagram|reddit|telegram|discord|
 CHANNEL_SETTING = re.compile(r"\b(?:accounts?|settings?|profiles?|bios?|avatars?|logos?|handles?|identit(?:y|ies)|"
                              r"voice|tone|personas?|display name|credentials?|connect(?:ed|ing)?|disconnect|"
                              r"sign[ -]?up|register|log[ -]?in|configure|set up|what can you do with)\b|^link\b",re.I)
+SIGNUP = re.compile(r"\b(?:sign(?:ing|ed)?[ -]?ups?|sign(?:ing|ed)?\s+.{1,60}?\s+up|register(?:ed|ing)?|"
+                    r"registration|set(?:ting)?[ -]?up|onboard(?:ing)?)\b",re.I)
+ACCOUNT_WORK = re.compile(r"\b(?:accounts?|handles?|user[ -]?names?|log[ -]?ins?|connect(?:ed|ing)?|"
+                          r"disconnect|link(?:ed|ing)?|enroll|platforms?|channels?|contributor desk)\b",re.I)
+CONTRIBUTOR_MAIL = re.compile(r"\b(?:ideas?|inbox|mailbox|correspondence|e-?mails?|mail|letters?|messages?|"
+                              r"(?:public|reader|contributor) notes?)\b",re.I)
 PROFILE_REQUEST = re.compile(r"\b(?:(?:local|brand|editorial|channel) (?:voices?|profiles?|settings?)|profile (?:bio|avatar)|"
                              r"(?:social|supported) channels?|(?:connect|link|configure|show) (?:my |the |a )?channels?|"
                              r"(?:register|sign up for|connect|creat(?:e|ed)|open|set up|write) "
@@ -113,8 +119,33 @@ SOCIAL_ACTION = re.compile(r"\b(?:mass[- ]?post(?:s|ing)?|auto[- ]?post(?:s|ing)
                            r"(?:grow|build|increase|expand) (?:my |our |the |an )?(?:audience|following|reach)|"
                            r"(?:contact|message|pay|hire|reach out to) (?:the |a |an |our )?(?:influencers?|"
                            r"creators?|publishers?|journalists?|partners?|promoters?|moderators?|developers?))\b",re.I)
-DRAFT_COMMAND = re.compile(r"(?:please +)?draft +(?P<target>this|that|it|(?:(?:run|campaign) +)?[a-f0-9]{32})"
-                           r" +for +(?P<channels>[a-z ,&]+?)[.!]?",re.I|re.ASCII)
+AUDIENCE_METRICS = re.compile(r"\b(?:readership|reader (?:growth|retention|metrics|analytics|count)|"
+                              r"(?:returning|repeat|unique|weekly|how many|more|fewer|growth in|number of) "
+                              r"(?:new )?(?:readers|visitors|subscribers|followers)|"
+                              r"(?:audience|follower|subscriber) (?:growth|metrics|analytics|report)|"
+                              r"(?:readers|followers|subscribers) (?:did|do|grew|have|are|gained|lost))\b",re.I)
+CONTRIBUTOR = re.compile(r"\b(?:contributors?|pen[ -]?names?|bylines?|(?:social|editorial|recurring) "
+                         r"(?:writers?|authors?|columnists?|personas?)|(?:second|another|additional)\b.{0,32}\bprofiles?)\b",re.I)
+PRIVATE_REPLY = re.compile(r"\b(?:private (?:draft|repl(?:y|ies)|response|message)|(?:reply|respond|answer) privately|"
+                           r"(?:reply|respond) without (?:sending|posting|publishing)|"
+                           r"(?:repl(?:y|ies)|response|message)\b.{0,140}\b(?:keep it here|do not send|don['’]t send))\b",re.I)
+READER_NOTE = re.compile(r"\b(?:reader\b.{0,50}\b(?:conversations?|comments?|ask(?:ed|s|ing)?|notes?|replies|"
+                         r"questions?|messages?)|(?:saved|public|personal)\b.{0,50}\bconversation|"
+                         r"(?:remember|save|recall|edit|correct)\b.{0,70}\b"
+                         r"(?:conversation|reader|comment))\b",re.I)
+MISLEADING_VOICE = re.compile(r"\b(?:impersonate|sockpuppets?|fake accounts?|covert promotion|"
+                              r"(?:independent|unaffiliated) (?:\w+ ){0,3}(?:fans?|supporters?)|"
+                              r"(?:invent(?:ed|ing)?|make up|fabricate)\b.{0,50}\b(?:backstory|biography|personal history|human history)|"
+                              r"(?:hide|conceal|omit|remove|disguise|don['’]t disclose)\b.{0,55}\b(?:ties|credit|affiliation|"
+                              r"sponsorship|disclosure|connection to syscoin)|(?:pretend|pose) (?:to be|as)\b.{0,40}\b(?:fan|human|user))\b",re.I)
+EVERYDAY_TOPIC = re.compile(r"\b(?:gardens?|gardening|houseplants?|cooking|recipes?|hobbies|playlists?|music|songs?|"
+                            r"photography|geography|(?:subway|transit|rail|bus) maps?|book clubs?|commuting)\b",re.I)
+PROJECT_TOPIC = re.compile(r"\b(?:syscoin|zksys|nevm|pali|auxpow|chainlocks?|tanenbaum|bitcoin|ethereum|wallets?|"
+                           r"blockchains?|tokens?|proofs?|rollups?|cryptography|transactions?|bridges?)\b",re.I)
+WRITER_NAME = r"[\w][\w.'’& -]{0,63}?"
+DRAFT_COMMAND = re.compile(rf"(?:please +)?(?:have +(?P<writer>{WRITER_NAME}) +)?"
+                           r"draft +(?P<target>this|that|it|(?:(?:run|campaign) +)?[a-f0-9]{32})"
+                           rf"(?: +as +(?P<byline>{WRITER_NAME}))? +for +(?P<channels>[a-z ,&]+?)[.!]?",re.I)
 DRAFT_MENTION = re.compile(r"\bdraft\s+(?:this|that|it|these|those|(?:(?:run|campaign)\s+)?[a-f0-9]{32})\b"
                            r"|\bdraft\b.*(?:\?|\b(?:once|if|unless|until|when|don['’]?t|do not|not yet)\b"
                            r"|\b(?:for|on|via|to)\s+(?:x|twitter|instagram|discord|telegram|reddit|linkedin)\b)",re.I|re.S)
@@ -1141,7 +1172,8 @@ def _owner_history(path):
                 continue
             (owner,answer),_ = _turn_messages(db,row,hidden)
             if owner["text"]=="[Withheld campaign request]" or any(
-                    link["kind"] in ("inbox","private-review","pulse") for link in answer["links"]):
+                    link["kind"] in ("inbox","private-review","pulse","profiles","audience","columns","contributors")
+                    for link in answer["links"]):
                 continue
             history.append((owner,answer))
     return history
@@ -2281,20 +2313,26 @@ def _discussed_investigation(path, details, text):
     return None
 
 
-def _confirmed_run(db, request_id):
-    """A pronoun can refer only to the immediately preceding, unchanged result."""
+def _preceding_link(db, request_id):
+    """Only a single completed selection immediately before this turn can be inherited."""
     turns = db.execute("""SELECT request_id,prompt,status,links,created_at,updated_at FROM manager_turns
                           ORDER BY rowid DESC LIMIT 2""").fetchall()
     if len(turns)!=2 or turns[0]["request_id"]!=request_id:
         return None
     current, prior = turns
     links = json.loads(prior["links"])
-    if (prior["status"]!="done" or prior["updated_at"]>current["created_at"] or len(links)!=1
-            or len(set(RECORD_ID.findall(prior["prompt"].lower())))>1
-            or links[0]["kind"]!="run" or links[0]["label"] not in ("View answer","View campaign")):
+    if (prior["status"]=="done" and prior["updated_at"]<=current["created_at"] and len(links)==1
+            and len(set(RECORD_ID.findall(prior["prompt"].lower())))<=1):
+        return links[0], prior["updated_at"]
+
+
+def _confirmed_run(db, request_id):
+    """A pronoun can refer only to the immediately preceding, unchanged result."""
+    link, updated_at = _preceding_link(db,request_id) or ({},None)
+    if link.get("kind")!="run" or link["label"] not in ("View answer","View campaign"):
         return None
     run = db.execute("SELECT id FROM runs WHERE id=? AND updated_at<=?",
-                     (links[0]["id"],prior["updated_at"])).fetchone()
+                     (link["id"],updated_at)).fetchone()
     return run["id"] if run else None
 
 
@@ -2304,12 +2342,235 @@ def _named_channels(text):
     return [key for key in outreach.CHANNELS if re.search(r"\b"+re.escape(key)+r"\b",names)]
 
 
-def _channel_advice(command):
+def _profile_help(text, note="", *, contributor_id=None):
+    link = {"kind":"profiles","id":"","label":"Channel profiles"}
+    if contributor_id:
+        link["contributor_id"] = contributor_id
+    if len(channels := _named_channels(text))==1 and not OTHER_CHANNEL.search(text):
+        link["channel"] = channels[0]
+    action = ("Check the pen name and selected channels in Channel profiles. " if contributor_id and contributor_id!="new"
+              else "Open Channel profiles to add a disclosed pen name, choose its channels and set its voice. "
+                   "This keeps the channel’s own profile intact. ")
+    return {"text":note+action+"I haven’t changed settings, registered an account or scheduled any posts.",
+            "links":[link]}
+
+
+def _named_contributors(db, name):
+    identity = channel_profiles._name(name)
+    return [p for p in channel_profiles.contributors(db) if channel_profiles._name(p["name"])==identity]
+
+
+# Require a complete byline between command words. Word boundaries alone would
+# select "Ren Park" for "Ren Park Jr", "Sam Ren Park" or "Ren Park-Lee".
+NAME_START = re.compile(r"(?:^|^and |\b(?:as|for|by|from|to|of|with|named|called|contributor|"
+                        r"open|show|me|check|view|edit|recall|read|resume|create|sign|up|register|connect|"
+                        r"disconnect|link|enroll|onboard|ask|tell|have|make|did|does|is|has|can|would|could|should) )$")
+NAME_END = re.compile(r"(?:$|[?!:]|[.](?: |$)|,? (?:on|for|to|about|up|with|without|in|and (?:hide|conceal|remove)|"
+                      r"how|please|can|could|would|write|compose|draft|prepare|reply|respond|answer|"
+                      r"based on|inspired by|drawing on|responding to|"
+                      r"ask(?:ing)?|post|shar(?:e|ing)|using|sound|explaining|describing|covering|discussing|showing|"
+                      r"accounts?|handles?|sign[ -]?up|ideas?|inbox|voice|profile|columns?)\b)")
+# An apostrophe can belong to the byline. Treat it as a possessive only when
+# the following noun names something we can look up for that contributor.
+NAME_POSSESSIVE = re.compile(
+    r"(?:['’]s|(?<=s)['’]) (?:(?:x|reddit|instagram|twitter|discord|telegram|social|editorial|local|last|latest) )*"
+    r"(?:sign[ -]?up|registration|setup|accounts?|handles?|logins?|profiles?|channels?|platforms?|"
+    r"voice|tone|cadence|schedule|ideas?|inbox|letters?|messages?|mail|correspondence|pen[ -]?name|"
+    r"saved|reader|public|conversation|columns?|posts?|replies|reply|contributor desk)\b(?![-'’])")
+
+
+def _mentioned_contributors(roster, text):
+    query = channel_profiles._name(text)
+    def mentioned(person):
+        name = re.escape(channel_profiles._name(person["name"]))
+        return any(NAME_START.search(query[:m.start()]) and
+                   (NAME_END.match(query,m.end()) or NAME_POSSESSIVE.match(query,m.end()))
+                   for m in re.finditer(name,query))
+    return [p for p in roster if mentioned(p)]
+
+
+# Only complete, nameless continuations can retain a checklist selection.
+CHECKLIST_FOLLOW = re.compile(
+    r"(?:(?:x|twitter|reddit|instagram|discord|telegram) (?:is )?done[.,]? )?"
+    r"(?:(?:(?:finish|resume) )?(?:setting up|set up|sign up|create) "
+    r"(?:the (?:others|rest|remaining accounts?)|their accounts?)|"
+    r"(?:which|what) accounts are left(?: to set up)?)[.!?]?",re.I)
+CHECKLIST_ABOUT = re.compile(r"(?:and|what about|how about) (.+?)[.!?]?",re.I)
+
+
+def _contributor_desk(path, command, request_id):
+    """Account setup and correspondence happen in the owner's local contributor workspace."""
+    text = re.sub(r"https?://\S+","",command,flags=re.I)
+    signup = SIGNUP.search(text)
+    account = ACCOUNT_WORK.search(text)
+    reader = READER_NOTE.search(text)
+    mail = reader or CONTRIBUTOR_MAIL.search(text)
+    platform = CHANNEL_CONTEXT.search(text) or OTHER_CHANNEL.search(text)
+    create = platform and re.match(r"^(?:create|add) (?!an? |the |my |our ).{1,50} on\b",text,re.I)
+    follow = CHECKLIST_FOLLOW.fullmatch(text)
+    about = CHECKLIST_ABOUT.fullmatch(text)
+    if not (signup or account or mail or create or follow or about) or PRIVATE_REPLY.search(text) or MISLEADING_VOICE.search(text):
+        return None
+    if re.search(r"\b(?:my|owner) inbox\b",text,re.I) or DRAFT_COMMAND.fullmatch(text):
+        return None
+    if not (mail or signup) and re.search(r"\b(?:drafts?|posts?|caption|video|preview)\b",text,re.I):
+        return None
+    with closing(connect(path)) as db:
+        if follow or about:
+            prior,_ = _preceding_link(db,request_id) or ({},None)
+            if prior.get("kind")!="contributors" or prior.get("view")!="channels":
+                if about:
+                    return None
+                prior = {}
+        roster = channel_profiles.contributors(db)
+    if about and not (CHANNEL_CONTEXT.fullmatch(about[1]) or OTHER_CHANNEL.fullmatch(about[1])):
+        matches = [p for p in roster if channel_profiles._name(p["name"])==channel_profiles._name(about[1])]
+    elif follow or about:
+        matches = [p for p in roster if p["id"]==prior.get("id") and p["version"]==prior.get("contributor_version")]
+    else:
+        matches = _mentioned_contributors(roster,text)
+    person = matches[0] if len(matches)==1 else None
+    if not matches:
+        if change_review.mentions(text) or re.match(r"^(?:/?investigate|research|solve)\b",text,re.I):
+            return None
+        explicit = re.search(r"\b(?:idea inbox|ideas for|pen[ -]?name|correspondence|contributor(?:['’]s)? (?:inbox|desk)|"
+                             r"reader (?:mail|letters?)|messages? addressed to|signup checklist|existing contributor|"
+                             r"(?:local|remaining) accounts?|accounts for|logins|handles?)\b",text,re.I)
+        first_names = {channel_profiles._name(p["name"]).split()[0] for p in roster}
+        partial = first_names.intersection(TERMS.findall(channel_profiles._name(text)))
+        setup = signup and (platform or account or re.search(r"\b(?:sign|register|the rest|the others)",text,re.I))
+        if not (explicit or partial or reader or create or follow or about or setup):
+            return None
+    if mail and not signup:
+        view = "ideas"
+        action = "open Ideas to check saved reader notes or add one. I haven’t changed any notes or sent anything."
+    else:
+        view = "channels"
+        action = "open Channels to review the local checklist and record public handles. I haven’t registered or connected any accounts."
+    link = {"kind":"contributors","id":"","view":view,"label":"Open Contributor desk"}
+    if person:
+        link.update(id=person["id"],contributor_id=person["id"],contributor_version=person["version"])
+        note = f"In {person['name']}’s Contributor desk, "+action
+    else:
+        note = "Which contributor? Give me one full saved pen name. In the Contributor desk, "+action
+    return {"text":note,"links":[link]}
+
+
+COLUMN_START = re.compile(
+    rf"^(?:(?:(?:have|ask|tell|as)\b.{{1,80}}?|{WRITER_NAME},)\s+)?"
+    rf"(?:(?:(?:how|where) (?:(?:do|can|would|should|could) {WRITER_NAME}|to)|"
+    r"(?:can|could|would|should|may) (?:i|we|you)) )?"
+    r"(?:please )?(?:help me (?:to )?)?"
+    r"(?:write|compose|draft|generate|create|prepare|make|reply|respond|answer|keep|turn|save(?= .{0,60}for later))\b",re.I)
+COLUMN_FORM = re.compile(r"\b(?:posts?|tweets?|threads?|captions?|replies|reply|responses?|comments?|columns?|stories|"
+                         r"answer (?:to|about|someone|a (?:reader|question|comment))|respond to)\b",re.I)
+COLUMN_FORMAT = re.compile(r"\b(?:in|as|for) (?:a|an|my|our) (?:short |brief |public |private |personal )?"
+                           r"(?:reply|response|post)\b",re.I)
+SYSTEM_CONTEXT = re.compile(r"\b(?:rpcs?|json|api|https?|requests?|nodes?|servers?|endpoints?|webhooks?|"
+                            r"errors?|timeouts?|status codes?|payloads?|schema|docs?|documentation|"
+                            r"ci|tests?|builds?|workflows?|logs?|commits?|pull requests?)\b",re.I)
+SYSTEM_TARGET = re.compile(r" (?:handlers?|headers?|payloads?|schema|format|"
+                           r"(?:from|to|for) (?:(?:an?|our|my|the|syscoin) )*"
+                           r"(?:rpc|json|api|https?|requests?|node|server|endpoint|client|webhook))\b",re.I)
+
+
+def _column_request(command, form):
+    """Distinguish a requested piece of writing from a system response under study."""
+    start = COLUMN_START.match(command)
+    style = COLUMN_FORMAT.search(command)
+    if not (start or style):
+        return False
+    if (INVESTIGATE.match(command) or re.match(r"^research\b",command,re.I)
+            or DIRECTIVE.match(command) and re.search(r"\b(?:investigate|research|solve)\b",command,re.I)):
+        return False
+    if SYSTEM_CONTEXT.search(command) or change_review.mentions(command):
+        # In "write a reply about CI" the reply is the object. In "write a CI
+        # test for a missing reply" it's part of the technical subject.
+        if start and form:
+            return not (SYSTEM_CONTEXT.search(command[:form.start()]) or SYSTEM_TARGET.match(command,form.end()))
+        if not style or SYSTEM_TARGET.match(command,style.end()):
+            return False
+        return bool(re.search(r"\b(?:reply|post|my|our|private|personal)\b",style[0],re.I)
+                    or re.search(r"\b(?:readers?|byline|pen[ -]?name|response as|comments?)\b",command,re.I))
+    return True
+
+
+def _column_advice(path, command):
+    """Keep everyday writing and reader conversations out of research and automated delivery."""
+    if DRAFT_COMMAND.fullmatch(command):
+        return None
+    private = PRIVATE_REPLY.search(command)
+    column = re.search(r"\b(?:conversation columns?|editorial interests?|(?:open|show|view) (?:the )?columns?)\b",command,re.I)
+    share = re.search(r"\b(?:share|repost|retweet)\b.{0,100}\bwithout (?:adding )?commentary\b",command,re.I)
+    disclosure = MISLEADING_VOICE.search(command)
+    form = COLUMN_FORM.search(command)
+    writing = _column_request(command,form)
+    technical = PROJECT_TOPIC.search(command) or change_review.mentions(command)
+    everyday = EVERYDAY_TOPIC.search(command) and not (
+        technical or SYSTEM_CONTEXT.search(command) or READER_NOTE.search(command) or SIGNUP.search(command))
+    if not (private or column or share or disclosure or everyday or writing and (form or re.search(r"\b(?:write|compose)\b",command,re.I))):
+        return None
+    with closing(connect(path)) as db:
+        matches = _mentioned_contributors(channel_profiles.contributors(db),command)
+    personal = re.search(r"\b(?:as|standalone|personal|regular|column|reader|conversation|comment|"
+                         r"reply|response|keep it here|for later)\b|,\s+write\b",command,re.I)
+    basic = not (technical or CHANNEL_CONTEXT.search(command) or OTHER_CHANNEL.search(command))
+    if not (private or column or share or disclosure or everyday or writing and (matches or form and (personal or basic))):
+        return None
+    link = {"kind":"columns","id":"","label":"Open Columns"}
+    if len(matches)==1:
+        link["contributor_id"] = matches[0]["id"]
+    if disclosure:
+        note = "Use a disclosed project byline and real observations. I can’t invent a personal history or present a project voice as independent."
+    elif share:
+        note = "I can’t share posts on your behalf. You can review the byline and project credit in Columns."
+    elif private:
+        note = "You can write a private reply in Columns and keep it there for review."
+    else:
+        note = "Open Columns to write this piece in your own words. Check factual claims and keep the project credit."
+    named = re.search(r"\b(?:as(?! (?:an?|my|our|the)\b)|have|ask|columns? for)\b|,\s+write\b",command,re.I)
+    if len(matches)!=1 and (matches or named):
+        note = "Which contributor? Give me one full saved pen name. "+note
+    return {"text":note+" Nothing was queued or sent.","links":[link]}
+
+
+def _contributor_advice(path, text, details, platform, schedule):
+    contributor = CONTRIBUTOR.search(text)
+    setup = re.match(r"^(?:create|add|set up)\b",text,re.I)
+    if contributor and setup:
+        return _profile_help(text,contributor_id="new")
+    if change_review.mentions(text) or re.match(r"^(?:/?investigate|research|solve)\b",text,re.I):
+        return None
+    voice = re.search(r"\b(?:profiles?|voice|tone|cadence)\b",text,re.I)
+    if not (contributor or voice or schedule):
+        return None
+    if not contributor and (_admin_desks(text,details["desks"]) or re.search(r"\b(?:desks?|learning)\b",text,re.I)):
+        return None
+    with closing(connect(path)) as db:
+        roster = channel_profiles.contributors(db)
+    matches = _mentioned_contributors(roster,text)
+    if len(matches)==1:
+        person = matches[0]
+        note = f"{person['name']} is a disclosed pen name. Open Channel profiles to see or change the saved voice and channels. "
+        if schedule:
+            note += "A recurring series doesn’t schedule posts. Ask for each draft when its source is ready. "
+        return {"text":note+"No settings changed.",
+                "links":[{"kind":"profiles","id":"","contributor_id":person["id"],"label":"Channel profiles"}]}
+    if contributor or voice and not platform:
+        names = ", ".join(p["name"] for p in roster[:10])
+        note = f"Saved contributors include {names}. " if names and contributor else ""
+        return _profile_help(text,note)
+
+
+def _channel_advice(path, command, details):
     """A social account or publishing schedule cannot be configured as a research desk."""
     text = re.sub(r"https?://\S+","",command,flags=re.I)
     platform = CHANNEL_CONTEXT.search(text) or OTHER_CHANNEL.search(text)
     settings = (platform and CHANNEL_SETTING.search(text)) or PROFILE_REQUEST.search(text)
-    schedule = re.search(r"\b(?:schedul\w*|calendar|cadence|every|hourly|daily|weekly)\b",text,re.I)
+    schedule = re.search(r"\b(?:schedul\w*|calendar|cadence|every|hourly|daily|weekly|how often)\b",text,re.I)
+    if not CREATIVE_DELIVERABLE.search(text) and not REVISION_INTENT.match(text):
+        if advisor := _contributor_advice(path,text,details,platform,schedule):
+            return advisor
     posting = re.search(r"\b(?:posts?|posting|publish(?:ing)?|tweets?|send)\b",text,re.I)
     channel_admin = platform and ADMIN_START.match(text) and (schedule or DESK_CONTROL.match(text))
     social_work = platform and re.search(r"\b(?:followers?|audience growth|advertis\w*|sponsor\w*|messages?|bots?|"
@@ -2321,7 +2582,7 @@ def _channel_advice(command):
         return None
     if settings:
         link = {"kind":"profiles","id":"","label":"Channel profiles"}
-        answer = "Open Channel profiles to set a disclosed local name and editorial voice for each supported channel. "
+        answer = "Open Channel profiles to set a channel voice or add a disclosed pen name and choose its channels. "
     else:
         link = {"kind":"outreach","id":"","label":"Open outreach desk"}
         answer = "Outreach can prepare local drafts from reviewed work for you to check. "
@@ -2333,11 +2594,63 @@ def _channel_advice(command):
             "links":[link]}
 
 
-def _draft_set_reply(db, path, set_id, requested=()):
+def _draft_writer(row):
+    """Only the byline frozen at drafting time can identify this set."""
+    styles = json.loads(row["packet"]).get("channel_styles",{})
+    writers = set()
+    for key in json.loads(row["channels"]):
+        style = styles.get(key,{})
+        ident = style.get("contributor_id")
+        if ident and not (isinstance(style.get("name"),str) and style["name"]):
+            return None
+        writers.add((ident,style["name"]) if ident else ("",""))
+    return next(iter(writers)) if len(writers)==1 else None
+
+
+def _requested_writer(command):
+    """Preserve explicit unknown names too. A missing author must never select the feed."""
+    query = channel_profiles._name(command).strip(" ?.!")
+    query = re.sub(r"\b(?:what|where|how|when|why|who|which)['’]s\b","",query).strip()
+    query = re.sub(r"^(?:(?:show me|tell me|show|inspect|open|view|review|check|edit|update|revise|rewrite|"
+                   r"change|reword|correct|look at|what|where|how|when|explain|if|whether|is|are|has|was|were|did|"
+                   r"the status of|status of|progress on|happened to) +)+","",query)
+    noun = r"\b(?:drafts?|posts?|tweets?|captions?|carousels?)\b"
+    if possessive := re.match(r"(.+)['’]s +(?:\w+ +){0,5}"+noun,query):
+        return possessive[1].strip()
+    if writer := re.search(noun+r" (.+?) (?:wrote|drafted|prepared)\b",query):
+        return writer[1]
+    if writer := re.match(r"(.+?) (?:write|finish|complete|prepare)d? (?:the |a )?(?:\w+ ){0,3}"+noun,query):
+        return writer[1]
+    if suffix := re.search(noun+r" (?:written |(?:for|on) (?:x|twitter|instagram|reddit|discord|telegram) )?"
+                           r"(?:by|from|as|under|for)\s+(?:(?:contributor|the name)\s+)?(.+?)"
+                           r"(?=\s+(?:for|on|in|to|with|ready|approved|queued|set|run)\b|$)",query):
+        author = re.sub(r"['’]s name$","",suffix[1].strip())
+        if not (_named_channels(author) or RECORD_ID.search(author) or re.match(r"(?:run|campaign|set)\b",author)):
+            return author
+    # Also accept “Open the Relay Reddit draft” without assuming an unknown name is a feed.
+    if prefix := re.match(r"(?:(?:my|our|the|this|that) +)?(.+?) +(x|twitter|reddit|instagram|discord|telegram) +"+noun,query):
+        if prefix[1] not in ("my","our","the","this","that","latest","current","last","new","approved","queued","cancelled"):
+            if not _named_channels(prefix[1]):
+                return prefix[1]
+    return None
+
+
+def _writer_matches(writer, author):
+    if not writer:
+        return False
+    if not author:
+        return True
+    return channel_profiles._name(writer[1])==author if writer[0] else author in ("feed","channel","default","institutional")
+
+
+def _draft_set_reply(db, path, set_id, requested=(), *, expected_writer=None, author=None):
     from . import outreach
     row = db.execute("SELECT run_id,version,channels,status,pieces,packet FROM outreach_campaigns WHERE id=?",(set_id,)).fetchone()
     if not row or not outreach._fresh(db,path,row):
         return {"text":"That draft set is unavailable or waiting on source review.","links":[]}
+    writer = _draft_writer(row)
+    if not _writer_matches(writer,author) or expected_writer is not None and writer[0]!=expected_writer:
+        return {"text":"That set doesn’t match the requested contributor. Check the byline in Outreach.","links":[]}
     channels = json.loads(row["channels"])
     if not set(requested).issubset(channels):
         return {"text":"That set doesn’t include every requested channel. Which draft set do you mean?","links":[]}
@@ -2356,8 +2669,11 @@ def _draft_set_reply(db, path, set_id, requested=()):
         labels = ", ".join(outreach.CHANNELS[key][0] for key in channels)
         text = f"The local draft set for {labels} {stages[row['status']]}."
     if not requested and row["status"] in ("review","queued","drafting","checking"):
-        text += " Review the wording and AI disclosure in Outreach."
+        text += " Check the wording and project credit in Outreach."
     link = {"kind":"outreach","id":row["run_id"],"run_id":row["run_id"],"set_id":set_id,"label":"View draft set"}
+    if writer[0]:
+        text = f"{writer[1]}’s " + text.removeprefix("The ")
+        link["label"] = f"View {writer[1]}’s draft set"
     if len(requested or channels)==1:
         link["channel"] = (requested or channels)[0]
     return {"text":text+" Nothing was sent.","links":[link]}
@@ -2367,9 +2683,11 @@ def _draft_status(path, command, details):
     """Read the named channels, never substituting the most recent unrelated draft."""
     from . import outreach
     command = re.sub(r"https?://\S+","",command,flags=re.I)
+    # “Post” in a technical modifier such as post-quantum isn’t a social post.
+    command = re.sub(r"\bpost(?=[‑‒–—-]\w|\s+(?:quantum|merge|upgrade|fork|release|halving)\b)","",command,flags=re.I)
     follow = PROGRESS.fullmatch(command) or ETA.fullmatch(command)
     if not follow and not (CHECK_OPENING.match(command) or re.match(
-            r"^(?:open|read|view|inspect|list|summari[sz]e|find|display|look at|have\b.*\bbeen|do|does|can I|my|our)\b",command,re.I)
+            r"^(?:open|read|view|inspect|list|summari[sz]e|find|display|look at|have\b.*\bbeen|do|does|can I|who|my|our)\b",command,re.I)
             or re.search(r"\b(?:status|progress|ready|approved|cancelled|queued)[?.!]*$",command,re.I)):
         return None
     latest = next((item for item in _recent_exchanges(details) if not ACKNOWLEDGEMENT.fullmatch(item[0]["text"])),None)
@@ -2384,11 +2702,12 @@ def _draft_status(path, command, details):
                      r"media briefing|partnership conversation|(?:the )?one (?:for|on))\b",command,re.I):
         return None
     requested = _named_channels(command)
+    author = _requested_writer(command)
     if unsupported := OTHER_CHANNEL.search(command):
         return {"text":f"{unsupported[0]} isn’t available in Outreach. Which supported channel should I check?"}
     if not requested and re.search(r"\b(?:video|episode|presentation|creative|slideshow|preview)\b",command,re.I):
         return None
-    if not requested and not re.search(r"\b(?:outreach|draft sets?|(?:my|our|the|this|that) drafts?)\b",command,re.I):
+    if not author and not requested and not re.search(r"\b(?:outreach|draft sets?|(?:my|our|the|this|that) drafts?)\b",command,re.I):
         if re.search(r"\b(?:my|our|the)\s+\w+\s+drafts?\b",command,re.I):
             return {"text":"Which channel or draft set should I check?"}
         return None
@@ -2397,21 +2716,24 @@ def _draft_status(path, command, details):
     with closing(connect(path)) as db:
         if ident and (re.search(r"\b(?:draft|outreach) set\b",command,re.I) or
                       db.execute("SELECT 1 FROM outreach_campaigns WHERE id=?",(ident,)).fetchone()):
-            return _draft_set_reply(db,path,ident,requested)
-        if not ident and previous and ((not requested and not re.search(r"\b(?:drafts|sets)\b",command,re.I))
+            return _draft_set_reply(db,path,ident,requested,author=author)
+        if author and len(_named_contributors(db,author))>1:
+            return {"text":"Several saved contributors share that pen name. Send the draft set ID to identify the right one."}
+        if not author and not ident and previous and ((not requested and not re.search(r"\b(?:drafts|sets)\b",command,re.I))
                                        or re.search(r"\b(?:this|that) set\b",command,re.I)):
             return _draft_set_reply(db,path,previous,requested)
-        rows = db.execute("""SELECT id,run_id,version FROM outreach_campaigns c WHERE (? IS NULL OR run_id=?)
+        rows = db.execute("""SELECT id,run_id,version,channels,packet,pieces FROM outreach_campaigns c WHERE (? IS NULL OR run_id=?)
                              AND NOT EXISTS (SELECT value FROM json_each(?) EXCEPT SELECT value FROM json_each(c.channels))
                              ORDER BY created_at DESC,rowid DESC""",(ident,ident,json.dumps(requested)))
-        candidates = (row["id"] for row in rows if outreach._fresh(db,path,row))
+        candidates = (row["id"] for row in rows if outreach._fresh(db,path,row)
+                      and (not author or _writer_matches(_draft_writer(row),author)))
         chosen = next(candidates,None)
         if not chosen:
-            return {"text":"I couldn’t find a visible draft set matching that request. Send the draft set ID."}
+            return {"text":"I couldn’t find a visible draft set matching that request. Check the byline or send the draft set ID."}
         if next(candidates,None):
-            return {"text":"More than one draft set matches. Send one set ID so I can check the right one.",
+            return {"text":"More than one draft set matches. Name the contributor or send one draft set ID.",
                     "links":[{"kind":"outreach","id":"","label":"Open outreach desk"}]}
-        return _draft_set_reply(db,path,chosen,requested)
+        return _draft_set_reply(db,path,chosen,requested,author=author)
 
 
 def _draft_outreach(swarm, command, request_id, token):
@@ -2421,9 +2743,26 @@ def _draft_outreach(swarm, command, request_id, token):
     names.update({key:key for key in outreach.CHANNELS})
     channels = [names.get(part) for part in re.split(r" *, *(?:and +)?| +and +| *& *",command["channels"].lower())]
     explicit = RECORD_ID.search(command["target"])
+    author = command["writer"] or command["byline"]
+    contributor = {}
     with closing(connect(swarm.db_path)) as db:
         ident = explicit[0].lower() if explicit else _confirmed_run(db,request_id)
+        if author:
+            candidates = _named_contributors(db,author)
+            if len(candidates)>1:
+                return _profile_help(command[0],"Several contributors share that name. Give them distinct names before drafting. ")
+            if len(candidates)!=1 or command["writer"] and command["byline"]:
+                return _profile_help(command[0],"I need one saved contributor with that exact pen name. No drafts were queued. ")
+            profile = candidates[0]
+            if not set(channels).issubset(profile["channels"]):
+                return _profile_help(command[0],"That contributor doesn’t cover all the requested channels. No drafts were queued. ",
+                                     contributor_id=profile["id"])
+            contributor = {"contributor_id":profile["id"],"contributor_version":profile["version"]}
     if not ident or not outreach.eligible(swarm.db_path,ident):
+        if author:
+            return {"text":"I need one eligible result for that byline. Show me a reviewed answer first or include its full "
+                           "run ID in the draft command. Nothing was queued.",
+                    "links":[{"kind":"outreach","id":"","label":"Open outreach desk"}]}
         return None
     link = {"kind":"outreach","id":ident,"run_id":ident,"label":"Open outreach desk"}
     if None in channels or len(channels)!=len(set(channels)):
@@ -2434,7 +2773,7 @@ def _draft_outreach(swarm, command, request_id, token):
     def record(db, set_id):
         if not explicit and _confirmed_run(db,request_id)!=ident:
             raise ValueError("The result or conversation changed. Show me the result again before drafting.")
-        receipt = _draft_set_reply(db,swarm.db_path,set_id)
+        receipt = _draft_set_reply(db,swarm.db_path,set_id,expected_writer=contributor.get("contributor_id",""))
         if not receipt["links"]:
             raise ValueError(receipt["text"])
         now = time.time()
@@ -2445,7 +2784,7 @@ def _draft_outreach(swarm, command, request_id, token):
             raise ValueError("The manager request expired. Please check the conversation before retrying.")
 
     try:
-        outreach.submit(swarm,{"run_id":ident,"channels":channels},on_submit=record)
+        outreach.submit(swarm,{"run_id":ident,"channels":channels,**contributor},on_submit=record)
     except ValueError as error:
         return {"text":f"No drafts were queued. {error}","links":[link]}
     return {"text":""}  # _complete_turn returns the committed reply.
@@ -2476,13 +2815,22 @@ def _outreach_reply(path, text, details):
 
 def _change_request(swarm, text, details, investigate):
     """An explicit investigation checks a public PR. Routine engineering questions stay local."""
-    explicit = investigate or INVESTIGATE.fullmatch(POLITE.sub("",text,count=1))
+    command = POLITE.sub("",text,count=1)
+    explicit = investigate or INVESTIGATE.fullmatch(command)
     if change_review.mentions(text):
         if not explicit and (target := _assignment_target(DIRECTIVE.fullmatch(text),details)):
             explicit = INVESTIGATE.fullmatch(POLITE.sub("",target[1],count=1))
         if explicit:
             assignment = _investigation_assignment(swarm.db_path,text,details,investigate=True)
             return {"text":"","assignments":[assignment]}
+    elif not explicit:
+        if re.match(r"^research\b",command,re.I) and SYSTEM_CONTEXT.search(command) and re.search(
+                r"\b(?:repl(?:y|ies)|responses?)\b",command,re.I):
+            return None
+        if re.match(r"^(?:write|create|implement|add|generate|build) (?:an? |the |some )?"
+                    r"(?:(?:regression|integration|unit|ci|rpc|api|json-rpc) )*(?:tests?|response handlers?)\b",command,re.I):
+            return {"text":"I can explain a public change or investigate documented behavior. "
+                           "I can’t implement or run code here. Nothing was queued."}
     if not explicit and (reply := change_review.manager_reply(swarm,text)):
         return {"text":reply,"links":[{"kind":"pulse","id":"","label":"View studio activity","scope":"research"}]}
 
@@ -2516,13 +2864,32 @@ def respond(swarm, text, request_id, *, investigate=False):
     if ACKNOWLEDGEMENT.fullmatch(text):
         return complete(text="You’re welcome." if "thank" in text.lower() else "Got it.")
     command = _admin_command(text)
+    if NOTE_ADD.match(command):
+        heading = re.split(r"[:—]",command,maxsplit=1)[0]
+        if not _admin_desks(heading,details["desks"]) and not INBOX_ADD.fullmatch(command):
+            if desk := _contributor_desk(path,heading,request_id):
+                return complete(**desk)
     if not (INBOX_ADD.fullmatch(command) or NOTE_ADD.match(command) or REVISION_FORM.fullmatch(text)):
-        if advice := _channel_advice(command):
+        # A subject such as "setting up a telescope" or "a reader question"
+        # does not turn an explicit writing request into account or inbox work.
+        if column := _column_advice(path,command):
+            return complete(**column)
+        if desk := _contributor_desk(path,command,request_id):
+            return complete(**desk)
+        if AUDIENCE_METRICS.search(command):
+            from . import audience
+            answer = audience.answer(swarm,text)
+            if re.search(r"\b(?:schedule|create|start|recurring|every)\b",command,re.I):
+                answer += " I haven’t scheduled a recurring report."
+            return complete(text=answer,links=[{"kind":"audience","id":"","label":"View audience"}])
+        if advice := _channel_advice(path,command,details):
             return complete(**advice)
         if re.match(r"^(?:edit|update|revise|rewrite|change|reword|correct)\b",command,re.I) and (
-                OUTREACH.search(command) or CHANNEL_CONTEXT.search(command) and re.search(r"\bdrafts?\b",command,re.I)):
+                OUTREACH.search(command) or re.search(r"\b(?:drafts?|posts?|captions?)\b",command,re.I)
+                and (CHANNEL_CONTEXT.search(command) or _requested_writer(command))):
             # A PR in suggested copy is part of an edit, not a request to inspect code.
-            draft = _draft_status(path,"Show "+command,details) or _outreach_reply(path,text,details)
+            subject = re.split(r"\s+to\s+(?:say|mention|include|add|drop|remove|explain|show)\b",command,maxsplit=1,flags=re.I)[0]
+            draft = _draft_status(path,"Show "+subject,details) or _outreach_reply(path,text,details)
             if any(link.get("set_id") for link in draft.get("links",[])):
                 draft["text"] += " Open it in Outreach to edit the wording when it’s ready for review. I haven’t changed it."
             return complete(**draft)
@@ -2546,6 +2913,10 @@ def respond(swarm, text, request_id, *, investigate=False):
         if not investigate and (draft := DRAFT_COMMAND.fullmatch(text)):
             if response := _draft_outreach(swarm,draft,request_id,token):
                 return complete(**response)
+        if re.search(r"\bdraft\b.*\bas\b|\bhave\b.+\bdraft (?:this|that|it)\b",text,re.I):
+            return complete(text="For a named draft, show me one reviewed result and say “Draft this as Relay for Reddit” "
+                                 "using a saved pen name and its channels. Nothing was queued.",
+                            links=[{"kind":"profiles","id":"","label":"Channel profiles"}])
         return complete(**_outreach_reply(path,text,details))
     if ((INVESTIGATE.match(command) or ACTION.match(command) or DIRECTIVE.match(command)) and
             re.search(r"(?:\b(?:and|then)\s+|[,;]\s*)(?:pause|resume|disable|enable)\s+",command,re.I) and
@@ -2644,7 +3015,8 @@ def respond(swarm, text, request_id, *, investigate=False):
             return complete(text=discussion["detail"],**references)
     if not directive and not RECORD_ID.search(text) and not network_capacity:
         observation = operations.answer(path,text)
-        if update := observation or research_feed.answer(swarm,text):
+        feed_question = re.sub(r"\bpost[‑‒–—]quantum\b","post-quantum",text,flags=re.I)
+        if update := observation or research_feed.answer(swarm,feed_question):
             return complete(text=update,links=[{"kind":"pulse","id":"","label":"View studio activity",
                                                 "scope":"operations" if observation else "research"}])
     try:

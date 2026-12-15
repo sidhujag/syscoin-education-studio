@@ -154,13 +154,49 @@ Choose **Prepare outreach** on an answered live investigation or a released epis
 
 A present-tense network claim is tied to a fresh public reading. If the observation expires or a newer reading contradicts it, the set is withheld. For a lasting report, describe what was observed at a specific block or time. Recheck the network before sharing any operational update.
 
-### Keep each channel distinct
+### Write under a recurring byline
 
-Open [Channel voices](http://127.0.0.1:8765/profiles/) to set a disclosed editorial name, audience and writing direction. The profile includes a bio for an account you control. A new set remembers the direction it started with. The writer sees only the direction for its channel and the originating desk’s writing style. The fact checker receives the copy and evidence without those preferences.
+The X project feed starts as **Syscoin Change Notes**. Each channel has its own defaults. Open [Channel voices](http://127.0.0.1:8765/profiles/) to change a feed or [add a contributor](http://127.0.0.1:8765/profiles/?contributor=new) alongside it.
 
-With learning enabled, the writer can use patterns from up to eight recent, eligible approvals for that desk, channel and editorial name. These patterns describe length, opening questions and example use. They contain no prior claims, personal replies or notebook entries. Editing a piece removes its influence until you approve the new revision. Changing audience or tone preserves history. Switching the name selects a separate history. Turn off learning to ignore earlier cues and stop new samples. The profile page summarizes eligible examples across desks for that name.
+1. Pick an optional pen name or write your own. Pip Sillinger asks what a flat chart means. Jules Vega tests an objection. Mika Chen makes visual puzzles. Ren Patel hosts a group challenge. You can also use a nickname or leave the feed unsigned.
+2. Choose channels, audience and writing direction. Add a series or a short introduction if useful. The optional $SYS label appears only in the bio. Saving creates a local byline. It never registers a handle or schedules a post.
+3. Choose a byline in Outreach. After one eligible answer, try “Have Jules Vega draft this for Reddit” in Manager if you saved Jules Vega for Reddit. Named and feed editions of one answer can coexist. Repeating a request reopens its set under the original byline, even after a rename.
+4. The editor checks the words and evidence without the writer’s byline, tone notes or previous verdict. Studio shows AI use in the review screen. New exports carry a short Syscoin Studio credit and the sources. Existing drafts keep their saved text until edited.
 
-The outreach desk creates no accounts, logs into no social profiles, sends no messages and pays no one. Its approval unlocks local exports only. The separate Postmill integration below handles eligible episode media for previously authorized accounts.
+Open the [Contributor desk](http://127.0.0.1:8765/contributors/) from a saved byline. Each channel can use its own bio and writing direction. An empty field uses the contributor default. A handle is a local suggestion, and marking a channel ready records your own setup check. Neither connects an account. Changing the public name, handle or effective bio clears the check. Two contributors cannot claim the same checked handle on one channel. The **Ideas** tab uses owner access and holds a private list for that author. Ideas, account handles and setup status stay out of writer and reviewer prompts. The writer receives the channel’s saved writing direction. **Browse episodes** opens the gallery in another tab with recent reviewed releases and the original Studio films.
+
+For everyday writing, [Community columns](http://127.0.0.1:8765/columns/) lets you preview and copy your own note. It stays in the tab and uses no model calls. To give a reader material for their own independent take, choose **Copy sources** on a checked research answer. That copies public titles and links without suggested wording or private notes.
+
+**Learn from approved drafts** is optional. The writer gets patterns from at most eight recent eligible approvals for the same contributor, channel and originating desk. Examples include length, opening questions and number of cards. The profile summarizes patterns across its desks. Named contributors keep their history when renamed. A channel feed keeps separate histories by editorial name. Held material and pending edits do not contribute. With learning disabled, the writer ignores earlier cues and new approvals add no samples.
+
+Studio creates local editorial profiles. It does not open social accounts, send messages or make payments. Approval unlocks local exports. The separate Postmill integration below handles eligible episode media for previously authorized accounts.
+
+### Check readership
+
+[Audience](http://127.0.0.1:8765/audience/) shows each account’s latest seven completed UTC dates with data. Ask Manager “How many returning readers did we have on Reddit?” Changes compare the same account and source with the preceding seven days. Reader counts require a provider or owner report that actually measures readers. A change in follower count measures net growth. Views can include repeat visits. An account total cannot tell us which contributor brought a reader back.
+
+A connected Postmill import can supply these figures. You can also import counts from an account you control. Here is an example file for `python3 -m studio.audience import week.json` in this checkout.
+
+```json
+{
+  "from": "2026-11-30",
+  "to": "2026-12-06",
+  "channels": [
+    {
+      "platform": "reddit",
+      "account": 1,
+      "metrics": {
+        "unique_readers": {"total": 125, "previous": 100},
+        "views": {"total": 420}
+      }
+    }
+  ]
+}
+```
+
+Use a stable account number from 1 to 99 on each platform. Omit unmeasured counts. Importing the same source, account and week updates that observation. Studio validates the structure and labels owner imports. It cannot verify where the figures came from.
+
+To use Postmill account metrics in an individual desk’s planning without granting delivery access, put an owner-controlled `audience-routes.json` in the Studio data directory. For example, `{"core-watch":{"x":"YOUR_X_INTEGRATION","reddit":"YOUR_REDDIT_INTEGRATION"}}` scopes Core Watch to those channels. If this file is absent, existing desks use their draft routing for analytics. Supplying an empty object disables this fallback. Delivery never reads this file.
 
 ## Video and distribution
 

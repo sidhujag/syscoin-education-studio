@@ -43,14 +43,58 @@ function state() {
   };
 }
 
+test("the gallery distinguishes repeated titles from the same and different desks", async t => {
+  const data = state(), run = data.runs[2];
+  data.runs.push({...run, id:"6".repeat(32)}, {...run, id:"7".repeat(32), persona:{name:"Tanenbaum Lab"}});
+  const {page} = await fixture(t, {width:320, data});
+  await page.locator("#gallery summary").click();
+  const labels = await page.locator("#studio-episodes .meta").allInnerTexts();
+  assert.equal(new Set(labels).size, 3);
+  assert.equal(labels.filter(text => text.includes("Core Watch")).length, 2);
+  assert.ok(labels.some(text => text.includes("Tanenbaum Lab")));
+  await fits(page);
+});
+
+test("the gallery follows reviewed swarm releases and withdraws held films on refresh", async t => {
+  const data = state(), ready = data.runs[2];
+  ready.media = {status:"ready"};
+  data.runs.push(...[
+    {mode:"demo"}, {outreach_eligible:false}, {editorial:{decision:"withheld"}},
+    {status:"running"}, {presentation_format:"investigation"},
+  ].map((extra, i) => ({...ready, ...extra, id:String(i).repeat(32)})));
+  const app = await fixture(t, {width: 360, data}), {page} = app;
+  await page.locator("#gallery summary").click();
+  const gallery = page.locator("#studio-episodes");
+  assert.equal(await gallery.locator("article").count(), 1);
+  assert.equal(await gallery.getByText("Watch video ↗").getAttribute("href"), "/runs/" + lesson + "/video.mp4");
+  assert.equal(await gallery.getByText("Review & sources").getAttribute("href"), "/?run=" + lesson);
+  await fits(page);
+  ready.media.status = "rendering";
+  await app.refresh();
+  assert.equal(await gallery.locator("article").count(), 1);
+  assert.equal(await gallery.getByText("Watch video ↗").count(), 0);
+  ready.editorial = {decision:"withheld"};
+  await app.refresh();
+  assert.equal(await gallery.isVisible(), false);
+  assert.equal(await gallery.locator("a").count(), 0);
+  assert.equal(await page.locator("#gallery a[href='/episodes/one-hash/']").isVisible(), true);
+});
+
 async function fixture(t, { width = 1360, run = "", data = state(), touch = width < 600 } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 880 }, isMobile: touch, hasTouch: touch });
   page.setDefaultTimeout(5000);
+  await page.addInitScript(() => {
+    window.copies = [];
+    Object.defineProperty(navigator, "clipboard", { value: { async writeText(value) {
+      if (window.denyCopy) throw new Error("No clipboard in this context");
+      window.copies.push(value);
+    } } });
+  });
   const errors = [];
   t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
   page.on("pageerror", error => errors.push(error.message));
   const files = { "/": "index.html", "/syscoin-mark.svg": "syscoin-mark.svg", "/dashboard.js": "dashboard.js", "/dashboard.css": "dashboard.css" };
-  const app = { page, data, status: 200, posts: [], failOnce: false, asks: [],
+  const app = { page, data, status: 200, posts: [], failOnce: false, asks: [], reads: [],
     async ask() { return { json: { answer: null, source: null } }; },
     async refresh() {
       const res = page.waitForResponse(response => new URL(response.url()).pathname === "/api/state");
@@ -67,7 +111,13 @@ async function fixture(t, { width = 1360, run = "", data = state(), touch = widt
     if (url.origin !== base) { errors.push(url.origin); return route.abort(); }
     const file = files[url.pathname];
     if (file) return route.fulfill({ path: path.join(__dirname, "../web", file) });
-    if (url.pathname === "/api/state") return route.fulfill({ status: app.status, json: data });
+    if (url.pathname === "/api/state" && req.method() === "GET") {
+      app.reads.push(url.searchParams.get("run"));
+      return route.fulfill({ status: app.status, json: data });
+    }
+    if (url.pathname === "/columns/" && req.method() === "GET") {
+      return route.fulfill({ contentType: "text/html", body: "<h1>Local writer’s workspace</h1>" });
+    }
     if (url.pathname === "/api/ask" && req.method() === "POST") {
       app.asks.push(req.postDataJSON());
       const reply = await app.ask();
@@ -89,6 +139,138 @@ async function fixture(t, { width = 1360, run = "", data = state(), touch = widt
 async function fits(page) {
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth), "no horizontal overflow");
 }
+
+test("copy only the reviewed public bibliography and open a blank column workspace", async t => {
+  for (const width of [1360, 320]) {
+    const data = state(), result = data.runs[0].result;
+    result.sources.push(
+      {id:"private-id", title:"Retrieval guide", url:"https://EXAMPLE.org:443/guide#L12", status:"Internal note"},
+      {id:"other-id", title:"Unused source", url:"https://example.org/unused"}
+    );
+    result.steps[0].evidence_ids.push("E2", "E3");
+    result.evidence.push({id:"E2", source_id:"private-id", quote:"Internal quote"},
+      {id:"E3", source_id:"da", finding:"Another fact"}, {id:"E4", source_id:"other-id"});
+    const app = await fixture(t, { width, data, run:id });
+    const { page } = app;
+    const copy = page.getByRole("button", { name:"Copy sources" });
+    assert.match(await page.locator("#source-hint").innerText(), /write in your own words/);
+    assert.ok(await page.locator("#run-state").evaluate(el => el.offsetHeight <= parseFloat(getComputedStyle(el).lineHeight)));
+    if (width === 320) assert.ok((await copy.boundingBox()).height >= 44);
+    await fits(page);
+    const before = app.reads.length;
+    if (width === 320) await copy.tap();
+    else await copy.click();
+    await page.locator("#copy-message").filter({hasText:"Sources copied"}).waitFor();
+    assert.ok(app.reads.length > before);
+    assert.equal(app.reads.at(-1), id);
+    assert.deepEqual(await page.evaluate(() => window.copies), [
+      "Sources from Syscoin Studio\n\nData availability\nhttps://example.org/da\n\nRetrieval guide\nhttps://example.org/guide#L12",
+    ]);
+    await fits(page);
+    await page.locator(".more summary").click();
+    const write = page.getByRole("link", {name:"Write a column"});
+    assert.equal(await write.getAttribute("href"), "/columns/");
+    await write.click();
+    await page.waitForURL(base + "/columns/");
+    assert.equal(app.posts.length, 0);
+  }
+});
+
+test("source notes stay off unreviewed, unresolved, demo and invalid source packets", async t => {
+  const app = await fixture(t, {run:id});
+  const { page, data } = app;
+  const original = data.runs[0];
+  const copy = page.locator("#copy-sources");
+  assert.equal(await copy.count(), 1);
+  for (const edit of [
+    run => { run.mode = "demo"; },
+    run => { run.status = "unresolved"; },
+    run => { run.outreach_eligible = false; },
+    run => { run.result.reviewed = false; },
+    run => { run.result.outcome = "open"; },
+    run => { run.result.reviews[0].verdict = "revise"; },
+    run => { run.result.steps[0].evidence_ids.push("missing"); },
+    run => { run.result.evidence.push({ ...run.result.evidence[0] }); },
+    run => { run.result.sources[0].title = run.topic; },
+    run => { run.result.sources[0].title = "Message @someone"; },
+    run => { run.result.sources[0].title = "Notes\nExtra line"; },
+    ...["http://example.org/da", "https://example.org/item?tracking=1", "https://user@example.org/da",
+        "https://127.0.0.1/da", "https://studio.local/da", "https://localhost/da", "file:///not-public",
+        "https://example.org:9443/da", "https://example.org/da%0A", "/?run=" + id]
+      .map(url => run => { run.result.sources[0].url = url; }),
+  ]) {
+    data.runs[0] = structuredClone(original);
+    edit(data.runs[0]);
+    await app.refresh();
+    assert.equal(await copy.count(), 0);
+    assert.ok(await page.locator("#offline").isHidden());
+  }
+  assert.deepEqual(await page.evaluate(() => window.copies), []);
+  assert.equal(app.posts.length, 0);
+});
+
+test("a fresh eligibility, review or citation change stops a pending copy", async t => {
+  const app = await fixture(t, {run:id});
+  const { page, data } = app;
+  const original = structuredClone(data.runs[0]);
+  for (const edit of [
+    run => { run.outreach_eligible = false; },
+    run => { run.updated_at++; },
+    run => { run.result.reviews[0].note = "A different decision"; },
+    run => { run.result.sources[0].url = "https://example.org/other"; },
+    () => { data.runs.shift(); },
+  ]) {
+    data.runs[0] = structuredClone(original);
+    await app.refresh();
+    await page.evaluate(() => { document.querySelector("#copy-message").textContent = ""; });
+    edit(data.runs[0]);
+    await page.click("#copy-sources");
+    await page.locator("#copy-message").filter({hasText:"Nothing was copied"}).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copies), []);
+  }
+  assert.equal(await page.locator("#answer").textContent(), "");
+  assert.equal(app.posts.length, 0);
+});
+
+test("leaving an investigation during verification cancels the clipboard request", async t => {
+  const app = await fixture(t, {run:id});
+  const { page } = app;
+  const url = base + "/api/state?run=" + id;
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route(url, async route => {
+    await hold;
+    return route.fulfill({json:app.data});
+  }, {times:1});
+  try {
+    await Promise.all([page.waitForRequest(url), page.click("#copy-sources")]);
+    assert.equal(await page.getAttribute("#copy-sources", "aria-busy"), "true");
+    await page.locator(".back-bar [data-home]").first().click();
+    await page.locator("#topic").waitFor();
+  } finally {
+    release();
+  }
+  await app.refresh();
+  assert.deepEqual(await page.evaluate(() => window.copies), []);
+  assert.equal(app.posts.length, 0);
+});
+
+test("offline and denied clipboard access never claim a successful source copy", async t => {
+  const app = await fixture(t, {run:id});
+  const copy = app.page.locator("#copy-sources");
+  app.status = 503;
+  await copy.click();
+  await app.page.locator("#copy-message").filter({hasText:"verify"}).waitFor();
+  assert.ok(await copy.isDisabled());
+  app.status = 200;
+  await app.refresh();
+  assert.ok(await copy.isEnabled());
+  await app.page.evaluate(() => { window.denyCopy = true; });
+  await copy.click();
+  await app.page.locator("#copy-message").filter({hasText:"Clipboard unavailable"}).waitFor();
+  assert.deepEqual(await app.page.evaluate(() => window.copies), []);
+  assert.equal(app.posts.length, 0);
+});
 
 test("overview, current work, monitoring and source receipts on desktop and mobile", async t => {
   for (const width of [1360, 768, 390, 320]) {
@@ -490,4 +672,28 @@ test("a pending Codex probe keeps local questions available without asking for a
   await page.locator("#submit-run").click();
   await page.locator("#run-detail").waitFor();
   assert.equal(app.posts.length, 1);
+});
+
+test("Show the network finding first and keep its timestamp and underlying readings together", async t => {
+  for (const width of [320, 1260]) {
+    const app = await fixture(t, { width });
+    const { page } = app;
+    const answer = "USDC and tSYS are paused in both directions on the testnet bridge. Validator health is unknown.\n\n" +
+      "Last check at 2026-12-15 01:02 UTC.\nTanenbaum to Sepolia pause flags (warning) — USDC paused · tSYS paused";
+    app.ask = async () => ({ json: { answer, source: "operations" } });
+    await page.fill("#topic", "Is the zkSYS bridge OK?");
+    await page.click("#submit-run");
+    await page.waitForSelector("#instant-answer summary");
+    const details = page.locator("#instant-answer details");
+    assert.match(await page.innerText("#instant-answer"), /paused in both directions.+Validator health is unknown/);
+    assert.match(await page.innerText("#instant-answer summary"), /2026-12-15 01:02 UTC/);
+    assert.equal(await details.locator("p").isVisible(), false);
+    await page.click("#instant-answer summary");
+    await app.refresh();
+    assert.match(await details.innerText(), /Tanenbaum to Sepolia/);
+    await fits(page);
+    assert.equal(app.posts.length, 0);
+    await page.click("#dismiss");
+    assert.equal(await details.count(), 0);
+  }
 });

@@ -5,6 +5,12 @@
   const params = new URLSearchParams(location.search);
   let runId = params.get("run"), setId = params.get("set"), channel = params.get("channel") || null;
   let chosen = [...new Set(params.getAll("channel").filter(Boolean))], pressedOrder;
+  const validId = id => typeof id === "string" && /^[0-9a-f]{32}$/.test(id);
+  const requested = params.getAll("contributor");
+  // Only an omitted contributor selects the default feed. A malformed link must not place a feed order.
+  let authorId = !requested.length ? "" : requested.length === 1 && validId(requested[0]) ? requested[0] : "invalid";
+  let acceptedAuthor;
+  if (authorId && !setId) setId = "new";
   let data, online = false, saving = false, editing = null, disposeArt;
   let timer, pending, messageTimer;
   const active = ["queued", "drafting", "checking"];
@@ -81,8 +87,26 @@
   }
   const pieceFor = id => campaign()?.pieces?.find(piece => piece.channel === id);
   const spec = id => data.channels.find(item => item.id === id);
+  const contributors = () => (data.contributors || []).filter(item => validId(item.id) && item.name &&
+    Number.isSafeInteger(item.version) && item.version > 0 && Array.isArray(item.channels) && item.channels.length);
+  const contributor = () => contributors().find(item => item.id === authorId);
+  const authorKey = item => item && JSON.stringify([item.id, item.version, item.name, item.series, item.channels]);
+  const authorReady = () => !authorId || Boolean(acceptedAuthor && acceptedAuthor === authorKey(contributor()));
+  const authorName = item => item?.name ? [item.name, item.series].filter(Boolean).join(" · ") : "No saved byline";
+  const savedName = (set, id) => authorName(set.bylines?.[id]);
+  const savedKey = (set, id) => JSON.stringify([set.contributor_id || "", set.contributor_version, set.bylines?.[id]]);
+  function setLabel(set) {
+    if (set.status === "blocked") return "";
+    const names = [...new Set(set.channels.map(id => savedName(set, id)))];
+    return (set.contributor_id ? "Contributor" : "Feed") + " · " + (names.join(" / ") || "No saved byline");
+  }
+  function savedByline(set, id) {
+    const line = node("p", set.contributor_id ? "Contributor · " : "Channel voice · ", "byline");
+    line.append(node("strong", savedName(set, id)));
+    return line;
+  }
   const providerChanged = set => Boolean(set.provider && data.model_provider && set.provider !== data.model_provider);
-  const canExport = piece => !editing && online && run()?.eligible && piece?.status === "approved" &&
+  const canExport = piece => !editing && !$("workspace").hidden && online && run()?.eligible && piece?.status === "approved" &&
     ["checking", "failed", ...reviewable].includes(campaign()?.status) && Boolean(piece.text);
   function pieceStage(status) {
     if (campaign().status === "failed" && status === "checking") return "Check incomplete";
@@ -139,15 +163,61 @@
     return provider === "codex" ? "your Codex plan" :
       provider === "api" ? "OpenAI API credits" : "your live model";
   }
+  const channelSettings = node("a", "Channel settings");
+  channelSettings.id = "contributor-channels";
+  $("contributor-link").before(channelSettings);
+  function renderAuthors() {
+    const authors = contributors(), current = contributor();
+    if (acceptedAuthor === undefined) acceptedAuthor = authorKey(current) || null;
+    update("contributor", [authors, authorId], select => {
+      select.add(new Option("Default channel voices", ""));
+      for (const author of authors) select.add(new Option(authorName(author), author.id));
+      if (authorId && !current) select.add(new Option("Unavailable contributor", authorId));
+      select.value = authorId;
+    });
+    const link = $("contributor-link");
+    link.href = "/profiles/?contributor=" + (current?.id || "new");
+    link.textContent = current ? "Edit contributor" : "Add contributor";
+    channelSettings.hidden = !current;
+    if (current) channelSettings.href = "/contributors/?contributor=" + current.id + "&view=channels";
+    else channelSettings.removeAttribute("href");
+    const ready = authorReady();
+    $("accept-author").hidden = !current || ready;
+    const note = $("author-note");
+    note.hidden = !authorId;
+    note.className = ready ? "muted" : "warning";
+    note.textContent = !authorId ? "" : !current ? "This contributor is unavailable. Choose an author to continue." :
+      !ready ? "This contributor changed. Review the updated profile before continuing." :
+      "Writes for " + current.channels.map(id => spec(id)?.label || id).join(", ") + ".";
+    if (ready && current && chosen.some(id => !current.channels.includes(id))) {
+      chosen = [];
+      channel = null;
+      say("Choose channels available to this contributor.", true);
+    }
+    return current;
+  }
   function updateBrief() {
-    const channels = selection(), count = channels.length;
-    // Only visible, non-cancelled sets from this exact run can be reopened.
+    const channels = selection(), count = channels.length, author = contributor();
+    if (!authorReady() || (author && channels.some(id => !author.channels.includes(id)))) {
+      $("selection").textContent = "Check the author";
+      $("create").dataset.reopen = "";
+      $("create").textContent = "Prepare drafts";
+      $("create").disabled = true;
+      $("cost").hidden = $("model").hidden = true;
+      $("cost").textContent = $("model").textContent = "";
+      return;
+    }
+    // An existing set belongs to its original author, even if that profile has changed.
     const existing = count && sets().find(set => !["blocked", "cancelled"].includes(set.status) &&
-      set.channels.length === count && set.channels.every(id => channels.includes(id)));
+      (set.contributor_id || "") === authorId && set.channels.length === count &&
+      set.channels.every(id => channels.includes(id)));
     $("create").dataset.reopen = existing?.id || "";
     $("selection").textContent = count === 0 ? "Choose one or more" :
-      count + (count === 1 ? " channel selected" : " channels selected");
+      count === 1 ? spec(channels[0]).label + " selected" : count + " channels selected";
+    if (author && !existing) $("selection").append(node("small", "By " + author.name));
     if (existing) {
+      const byline = !existing.contributor_id && count > 1 ? "Channel voices" : setLabel(existing);
+      $("selection").append(node("small", byline));
       $("cost").hidden = false;
       $("cost").textContent = "This draft set already exists. Opening it uses no new model calls.";
       $("model").hidden = true;
@@ -171,16 +241,18 @@
   }
   function compose() {
     $("brief-title").textContent = run().topic;
+    const author = renderAuthors(), ready = authorReady();
     const focused = $("channels").contains(document.activeElement) && document.activeElement;
-    update("channels", [runId, data.channels], host => {
+    update("channels", [runId, data.channels, authorId, authorKey(author), ready], host => {
       for (const item of data.channels) {
         const label = node("label", "", "option");
         const copy = node("span");
         copy.append(node("strong", item.label), node("small", shortBriefs[item.id] || item.description));
-        if (item.profile) copy.append(node("small", "Voice · " + item.profile));
+        if (!authorId && item.profile) copy.append(node("small", "Voice · " + item.profile));
         const check = node("input");
         check.type = "checkbox";
         check.value = item.id;
+        check.disabled = !ready || Boolean(author && !author.channels.includes(item.id));
         check.checked = chosen.includes(item.id);
         label.append(icon(item.id), copy, check);
         host.append(label);
@@ -200,11 +272,12 @@
       }
       host.value = run()?.id || "";
     });
-    update("campaign", [choices.map(c => [c.id, c.status]), setId], host => {
+    update("campaign", [choices.map(c => [c.id, c.status, c.channels, setLabel(c)]), setId], host => {
       for (const item of choices) {
         const when = date.format(new Date(item.created_at * 1000));
         const label = item.channels.map(id => spec(id)?.label || id).join(", ");
-        host.add(new Option(when + " · " + stages[item.status] + (label ? " · " + label : ""), item.id));
+        const title = [setLabel(item), label, stages[item.status], when].filter(Boolean).join(" · ");
+        host.add(new Option(title, item.id));
       }
       if (!campaign()) host.add(new Option(hasSetId() ? "Set unavailable" : "New draft set", setId || "new"));
       host.value = setId || "new";
@@ -216,6 +289,7 @@
     if (runId) query.set("run", runId);
     document.querySelectorAll(".dashboard").forEach(link => { link.href = query.size ? "/?" + query : "/"; });
     if (setId) query.set("set", setId);
+    if (authorId) query.set("contributor", authorId);
     if (channel) query.set("channel", channel);
     if (setId === "new") {
       for (const id of chosen) if (id !== channel) query.append("channel", id);
@@ -224,6 +298,8 @@
   }
   function chooseSet(id, target = null) {
     if (editing || saving) return;
+    if (id !== "new") authorId = sets().find(item => item.id === id)?.contributor_id || "";
+    acceptedAuthor = undefined;
     setId = id;
     channel = target;
     chosen = target ? [target] : [];
@@ -236,7 +312,7 @@
       // Resolve a direct set link before applying the desk's default review priority.
       runId = data.campaigns.find(item => item.id === setId)?.run_id;
     } else if (!runId) {
-      const focus = suggestedSet(data.campaigns);
+      const focus = authorId ? null : suggestedSet(data.campaigns);
       runId = focus?.run_id || data.runs.find(item => item.eligible)?.id;
       if (!setId) setId = focus?.id;
     }
@@ -248,6 +324,8 @@
     const missingSet = hasSetId() && !set;
     const empty = !missingSet && !runId && !data.runs.length;
     const held = !missingSet && !empty && (!run()?.eligible || set?.status === "blocked");
+    if (!authorId && set?.contributor_id && !held) authorId = set.contributor_id;
+    const wrongAuthor = set && authorId && authorId !== set.contributor_id;
     // A held set has no channels. Preserve the requested channel until its data returns.
     if (set && !held && !channel) {
       const actionable = set.status === "failed" ? ["review", "approved"] : ["revise", "review"];
@@ -255,8 +333,11 @@
     }
     const unavailable = set ? channel && (!spec(channel) || !set.channels.includes(channel)) :
       setId === "new" && chosen.some(id => !spec(id));
-    const missing = missingSet || (!held && !empty && unavailable);
-    if (missing) {
+    const missing = missingSet || (!held && !empty && (unavailable || wrongAuthor));
+    if (missing && wrongAuthor) {
+      $("missing").querySelector("h2").textContent = "Contributor unavailable for this set";
+      $("missing").querySelector("p").textContent = "This draft belongs to another author. Choose the correct set or start a new one.";
+    } else if (missing) {
       const label = spec(channel)?.label || "Requested channel";
       $("missing").querySelector("h2").textContent = unavailable ? label + " draft unavailable" : "Draft set unavailable";
       $("missing").querySelector("p").textContent = unavailable ?
@@ -271,7 +352,7 @@
     $("hold").hidden = !held;
     $("compose").hidden = empty || held || missing || Boolean(set);
     $("workspace").hidden = empty || held || missing || !set;
-    $("attribution").textContent = data.attribution || "Syscoin education · AI-assisted";
+    $("attribution").textContent = data.attribution || "Syscoin Studio";
     protectEdits(set);
     if ($("workspace").hidden) {
       if (!editing) clearDraft();
@@ -323,7 +404,8 @@
     }
     if (editing) {
       // Never apply an open editor to a newer version a second reviewer may have changed.
-      const changed = editing.piece.revision !== piece.revision || editing.piece.status !== piece.status;
+      const changed = editing.piece.revision !== piece.revision || editing.piece.status !== piece.status ||
+        editing.byline !== savedKey(set, channel);
       $("save").disabled = changed || !editable || !online;
       $("stale").hidden = !$("save").disabled;
       $("stale").textContent = changed ? "This draft changed elsewhere. Discard your edits to load the latest version." :
@@ -332,7 +414,7 @@
         failed ? "Your edits are kept in this tab. Saving is paused because a check failed." :
         "You can save these edits once the current checks finish.";
     } else {
-      update("detail", [set.id, channel, piece, set.status, changedProvider, hideDrafts, set.evidence, set.sources, data.attribution, online], host => {
+      update("detail", [set.id, channel, piece, savedKey(set, channel), set.status, changedProvider, hideDrafts, set.evidence, set.sources, data.attribution, online], host => {
         clearArt();
         if (hideDrafts) return;
         if (!piece) {
@@ -393,6 +475,7 @@
     }
     copy.append(node("p", piece.text, "preview"));
     const actions = node("div", "", "actions");
+    actions.append(savedByline(campaign(), channel));
     if (piece.status === "approved") {
       for (const [label, format] of [["Copy text", "copy"], ["Download .txt", "file"]]) {
         const action = button(label, format === "copy" ? "primary" : "secondary", () => exportText(piece, format));
@@ -422,7 +505,7 @@
       art.hidden = false;
       if (window.StudioMediaArt?.mount) {
         disposeArt = window.StudioMediaArt.mount(art, piece, {
-          campaign: set, attribution: data.attribution, canExport: canExport(piece),
+          campaign: set, byline: set.bylines?.instagram, attribution: data.attribution, canExport: canExport(piece),
           verifyExport: () => verifyExport(set.id, piece),
         });
       } else {
@@ -501,13 +584,13 @@
     return wrap;
   }
   function edit(piece) {
-    editing = { runId, setId, piece };
+    editing = { runId, setId, piece, byline: savedKey(campaign(), channel) };
     clearArt();
     $("detail").querySelector(".badge").textContent = "Editing";
     const form = node("form", "", "review-body"), copy = node("div", "", "copy");
     if (channel !== "x") copy.append(field("Title", "title", piece.title, 100));
     copy.append(field(channel === "instagram" ? "Caption" : "Draft", "body", piece.body, spec(channel).max_chars, 7));
-    copy.append(node("p", "Studio adds affiliation, AI disclosure and source links automatically.", "muted"));
+    copy.append(node("p", "Studio adds the project credit and source links automatically.", "muted"));
     piece.slides.forEach((slide, i) => {
       const block = node("div", "", "slide");
       block.append(node("h3", "Slide " + (i + 1)),
@@ -532,7 +615,7 @@
     const save = node("button", "Save and recheck", "primary");
     save.type = "submit";
     save.id = "save";
-    actions.append(save, button("Discard edits", "secondary", discardEdits));
+    actions.append(savedByline(campaign(), channel), save, button("Discard edits", "secondary", discardEdits));
     const conflict = node("p", "", "warning");
     conflict.id = "stale";
     conflict.hidden = true;
@@ -694,7 +777,8 @@
   $("run").onchange = event => {
     if (editing || saving) return;
     runId = event.target.value;
-    setId = channel = null;
+    setId = authorId ? "new" : null;
+    channel = null;
     chosen = [];
     signatures.delete("channels");
     clearDraft();
@@ -705,6 +789,15 @@
   };
   $("campaign").onchange = event => chooseSet(event.target.value);
   $("new").onclick = () => chooseSet("new", !$("missing").hidden && spec(channel) ? channel : null);
+  function selectAuthor() {
+    if (saving || editing || $("compose").hidden) return;
+    authorId = $("contributor").selectedIndex < 0 ? "invalid" : $("contributor").value;
+    acceptedAuthor = authorKey(contributor()) || null;
+    signatures.delete("channels");
+    render();
+  }
+  $("contributor").onchange = selectAuthor;
+  $("accept-author").onclick = selectAuthor;
   $("channels").onchange = () => {
     setId = "new";
     chosen = selection();
@@ -714,25 +807,37 @@
   };
   // A poll can change Open to Prepare while a key or pointer is still held down.
   function orderSignature() {
-    return JSON.stringify([runId, $("create").dataset.reopen, data.model_provider, data.model_available,
+    return JSON.stringify([runId, authorId, authorKey(contributor()), $("create").dataset.reopen, data.model_provider, data.model_available,
       selection().map(id => [id, spec(id)?.profile])]);
   }
   $("create").onpointerdown = () => { pressedOrder = orderSignature(); };
   $("create").onkeydown = event => {
     if (!event.repeat && (event.key === " " || event.key === "Enter")) pressedOrder = orderSignature();
   };
-  $("compose").onsubmit = event => {
+  $("compose").onsubmit = async event => {
     event.preventDefault();
     const pressed = pressedOrder;
     pressedOrder = null;
-    if ($("create").disabled || editing || saving || $("compose").hidden) return;
-    if (pressed && pressed !== orderSignature()) {
-      say("Draft options changed. Review the updated cost before continuing.", true);
+    if ($("create").disabled || editing || saving || $("compose").hidden || $("compose").inert) return;
+    if ((pressed && pressed !== orderSignature()) || $("contributor").selectedIndex < 0 ||
+        $("contributor").value !== authorId || !authorReady()) {
+      say("Draft options changed. Review the author and cost before continuing.", true);
       return;
     }
     const existing = $("create").dataset.reopen;
-    if (existing) chooseSet(existing, channel);
-    else mutate("create", { run_id: runId, channels: selection() });
+    if (existing) return chooseSet(existing, channel);
+    const payload = { run_id: runId, channels: selection() };
+    if (!authorId) return mutate("create", payload);
+    // Recheck the exact contributor and version before commissioning work.
+    const before = orderSignature();
+    $("compose").inert = true;
+    try {
+      if (!await refresh() || $("compose").hidden || $("create").disabled || !authorReady() ||
+          before !== orderSignature()) return say("Draft options changed. Check the author and channels before continuing.", true);
+      const author = contributor();
+      if (!author || !payload.channels.every(id => author.channels.includes(id))) return;
+      await mutate("create", { ...payload, contributor_id: author.id, contributor_version: author.version });
+    } finally { $("compose").inert = false; }
   };
   $("refresh").onclick = refresh;
   document.addEventListener("visibilitychange", () => {

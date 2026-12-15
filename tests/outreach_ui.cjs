@@ -474,3 +474,133 @@ test("a pressed free action cannot turn into a paid order during a keyboard or p
   await page.getByText("Captured fresh order").waitFor();
   assert.deepEqual(posts, [{ run_id: other, channels: ["x"] }]);
 });
+
+function authorFixture() {
+  const current = { id: "1".repeat(32), name: "Mira North", series: "New notebook", version: 3, channels: ["x", "reddit"] };
+  const second = { id: "2".repeat(32), name: "Sol Reed", series: "Field letters", version: 2, channels: ["x"] };
+  const feed = campaign("3".repeat(32), other, "review");
+  feed.bylines = { x: { name: "Market notes", series: "", version: 1, contributor_id: "" } };
+  const named = campaign("4".repeat(32), other, "review");
+  Object.assign(named, { contributor_id: current.id, contributor_version: 1,
+    bylines: { x: { name: "Mira Lake", series: "Original notebook", version: 1, contributor_id: current.id } } });
+  const { config } = channelFixture();
+  Object.assign(config, { campaigns: [feed, named], contributors: [current, second] });
+  return { config, current, second, feed, named };
+}
+
+test("the same run and channels reopen only the chosen author's set with its saved byline", async t => {
+  const { config, current, feed, named } = authorFixture();
+  const { page } = await desk(t, "?run=" + other + "&set=new&channel=x", 320, config);
+  assert.equal(await page.inputValue("#contributor"), "");
+  assert.equal(await page.getAttribute("#contributor-link", "href"), "/profiles/?contributor=new");
+  assert.equal(await page.getAttribute("#create", "data-reopen"), feed.id);
+  assert.match(await page.innerText("#selection"), /Market notes/);
+  await page.selectOption("#contributor", current.id);
+  assert.equal(await page.getAttribute("#create", "data-reopen"), named.id);
+  assert.equal(await page.innerText("#create"), "Open draft set");
+  assert.match(await page.innerText("#selection"), /Mira Lake.*Original notebook/);
+  await page.click("#create");
+  const byline = page.locator("#detail .actions .byline");
+  assert.match(await byline.innerText(), /Mira Lake.*Original notebook/);
+  assert.match(await page.locator("#campaign option:checked").textContent(), /Mira Lake.*Original notebook/);
+  assert.match(await page.locator('#campaign option[value="' + feed.id + '"]').textContent(), /Market notes/);
+  assert.ok(await page.getByRole("button", { name: "Approve draft" }).isEnabled());
+  await page.getByRole("button", { name: "Edit draft" }).click();
+  await page.fill("textarea[name=body]", "Edited copy with the original author.");
+  current.name = "Changed again";
+  current.version++;
+  await refreshDesk(page);
+  assert.match(await byline.innerText(), /Mira Lake.*Original notebook/);
+  assert.equal(await page.inputValue("textarea[name=body]"), "Edited copy with the original author.");
+  assert.ok(await page.isEnabled("#save"));
+  await page.getByRole("button", { name: "Discard edits" }).click();
+  await page.selectOption("#campaign", feed.id);
+  assert.match(await byline.innerText(), /Channel voice.*Market notes/);
+  delete feed.bylines;
+  await refreshDesk(page);
+  assert.match(await byline.innerText(), /No saved byline/);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test("a contributor link restricts channels and only named requests include an exact author version", async t => {
+  const { config, second } = authorFixture();
+  const { page } = await desk(t, "?contributor=" + second.id, 320, config);
+  const posts = [];
+  await page.route(origin + "/api/outreach", route => {
+    const payload = route.request().postDataJSON();
+    posts.push(payload);
+    if (!payload.contributor_id) return route.fulfill({ status: 409, json: { error: "Received feed request" } });
+    const created = campaign("5".repeat(32), other, "review");
+    Object.assign(created, { contributor_id: second.id, contributor_version: second.version,
+      bylines: { x: { contributor_id: second.id, name: second.name, series: second.series, version: second.version } } });
+    config.campaigns.push(created);
+    return route.fulfill({ json: { id: created.id } });
+  });
+  assert.equal(await page.inputValue("#contributor"), second.id);
+  assert.equal(await page.getAttribute("#contributor-link", "href"), "/profiles/?contributor=" + second.id);
+  assert.ok(await page.isDisabled('#channels input[value="reddit"]'));
+  await page.check('#channels input[value="x"]');
+  await page.reload();
+  await page.locator("#compose").waitFor();
+  assert.equal(await page.inputValue("#contributor"), second.id);
+  assert.ok(await page.isChecked('#channels input[value="x"]'));
+  assert.match(await page.innerText("#cost"), /2 planned model calls/);
+  assert.match(await page.innerText("#selection"), /Sol Reed/);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.click("#create");
+  await page.locator("#detail .byline").waitFor();
+  assert.deepEqual(posts, [{ run_id: other, channels: ["x"], contributor_id: second.id, contributor_version: 2 }]);
+  assert.match(await page.innerText("#detail .byline"), /Sol Reed.*Field letters/);
+  await page.click("#new");
+  assert.equal(await page.inputValue("#contributor"), second.id);
+  await page.selectOption("#contributor", "");
+  await page.check('#channels input[value="reddit"]');
+  await page.click("#create");
+  await page.getByText("Received feed request").waitFor();
+  assert.deepEqual(posts[1], { run_id: other, channels: ["reddit"] });
+});
+
+test("a missing or changed author never becomes a new order for a different voice", async t => {
+  const { config, second, feed } = authorFixture();
+  const { page } = await desk(t, "?run=" + other + "&contributor=" + second.id + "&channel=x", 390, config);
+  assert.ok(await page.isEnabled("#create"));
+  second.version++;
+  second.series = "New edition";
+  // The author changed after the last poll. Save must refresh without placing the old order.
+  await page.click("#create");
+  await page.locator("#accept-author").waitFor();
+  assert.ok(await page.isDisabled("#create"));
+  assert.match(await page.innerText("#author-note"), /changed/);
+  await page.click("#accept-author");
+  assert.ok(await page.isEnabled("#create"));
+  config.contributors.pop();
+  await refreshDesk(page);
+  assert.ok(await page.isDisabled("#create"));
+  assert.equal(await page.inputValue("#contributor"), second.id);
+  assert.match(await page.innerText("#author-note"), /unavailable/);
+  await page.locator("#compose").evaluate(form => form.requestSubmit());
+  await page.goto(origin + "/outreach/?run=" + other + "&contributor=invalid&channel=x");
+  await page.locator("#compose").waitFor();
+  assert.ok(await page.isDisabled("#create"));
+  assert.match(await page.innerText("#author-note"), /unavailable/);
+  await page.goto(origin + "/outreach/?run=" + other + "&set=" + feed.id + "&contributor=" + second.id);
+  await page.locator("#missing").waitFor();
+  assert.ok(await page.isHidden("#workspace"));
+  assert.equal(await page.locator(".preview").count(), 0);
+});
+
+test("switching authors while pressing Open cannot authorize a new paid draft", async t => {
+  const { config, second } = authorFixture();
+  const { page } = await desk(t, "?run=" + other + "&set=new&channel=x", 1280, config);
+  assert.equal(await page.innerText("#create"), "Open draft set");
+  await page.focus("#create");
+  await page.keyboard.down("Space");
+  await page.locator("#contributor").evaluate((select, id) => {
+    select.value = id;
+    select.dispatchEvent(new Event("change"));
+  }, second.id);
+  assert.equal(await page.innerText("#create"), "Prepare draft");
+  await page.keyboard.up("Space");
+  await page.locator("#message.warning").waitFor();
+  assert.match(await page.innerText("#message"), /changed/);
+});

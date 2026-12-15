@@ -336,12 +336,29 @@
   function chatLink(ref,desks,reviewed){
     if(ref?.kind==="desk")return deskLink(ref.id,ref.label,desks);
     if(ref?.kind==="run")return runLink(ref.id,ref.label||"Campaign receipt");
+    if(ref?.kind==="contributors"){
+      const id=ref.contributor_id||ref.id||"";
+      if(id&&(typeof id!=="string"||!/^[a-f0-9]{32}$/.test(id)))return null;
+      if(ref.contributor_id&&ref.id&&ref.contributor_id!==ref.id)return null;
+      if(!["channels","ideas"].includes(ref.view))return null;
+      const path="/contributors/?"+(id?"contributor="+id+"&":"")+"view="+ref.view;
+      return link(path,ref.label||"Contributor desk");
+    }
+    if(ref?.kind==="columns"&&!ref.id){
+      if(ref.contributor_id!=null&&(typeof ref.contributor_id!=="string"||!/^[a-f0-9]{32}$/.test(ref.contributor_id)))return null;
+      return link("/columns/"+(ref.contributor_id?"?contributor="+ref.contributor_id:""),ref.label||"Write a column");
+    }
+    if(ref?.kind==="audience"&&!ref.id)return link("/audience/",ref.label||"Audience");
     if(ref?.kind==="pulse"&&!ref.id)return link("/#pulse",ref.label||"View studio activity");
     if(ref?.kind==="outreach"||ref?.kind==="profiles"){
       if(ref.channel!=null&&!["x","instagram","telegram","discord","reddit","developer","media","partnership"].includes(ref.channel))return null;
       const channel=ref.channel?"?channel="+ref.channel:"";
       if(ref.kind==="profiles"){
         if(ref.id||ref.run_id||ref.set_id!=null)return null;
+        if(ref.contributor_id!=null){
+          if(typeof ref.contributor_id!=="string"||!/^(?:new|[a-f0-9]{32})$/.test(ref.contributor_id))return null;
+          return link("/profiles/?contributor="+ref.contributor_id,ref.label||"Contributor");
+        }
         return link("/profiles/"+channel,ref.label||"Channel profiles");
       }
       if((ref.run_id&&ref.run_id!==ref.id)||(ref.set_id!=null&&!ref.id))return null;
@@ -401,7 +418,13 @@
     else {
       const revision=entry.role==="owner"&&/^Revise preview \[[A-Za-z0-9_.:-]{1,128}\]:\s*/i.exec(entry.text||"");
       if(revision)header.append(make("span","Review feedback","review-label"));
-      item.append(make("p",revision?entry.text.slice(revision[0].length):entry.text||"","body"));
+      const observation=entry.role==="manager"&&rows(entry.links).some(ref=>ref?.kind==="pulse"&&ref.scope==="operations")
+        &&/^(.+)\n\nLast check at ([^\n]+)\.\n([\s\S]+)$/.exec(entry.text||"");
+      if(observation){
+        const [,brief,stamp,readings]=observation,fold=make("details",null,"readings");
+        fold.append(make("summary","Readings · "+stamp),make("p",readings,"body"));
+        item.append(make("p",brief,"body"),fold);
+      }else item.append(make("p",revision?entry.text.slice(revision[0].length):entry.text||"","body"));
     }
     const references=rows(entry.links).map(ref=>chatLink(ref,desks,reviewed)).filter(Boolean);
     if(entry.role==="manager")for(const receipt of visible){

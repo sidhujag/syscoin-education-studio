@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Contributor desk · Syscoin Studio</title>
+  <link rel="icon" href="/syscoin-mark.svg">
+  <link rel="stylesheet" href="/outreach.css">
+  <link rel="stylesheet" href="/contributors.css">
+  <script defer src="/contributors.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to contributor desk</a>
+  <header class="mast">
+    <div class="shell">
+      <a class="brand" href="/"><img src="/syscoin-mark.svg" alt="" width="32" height="32">Syscoin <strong>Studio</strong></a>
+      <nav aria-label="Studio">
+        <a href="/profiles/">Profiles</a>
+        <a href="/outreach/">Outreach</a>
+        <a href="/columns/">Columns</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <div class="intro">
+      <div>
+        <h1>Contributor desk<span>.</span></h1>
+        <p>Plan channel setup and keep editorial ideas together for one pen name.</p>
+      </div>
+      <div class="selector">
+        <label for="contributor">Contributor</label>
+        <select id="contributor" disabled><option value="">Choose a pen name…</option></select>
+        <button id="reload" class="subtle" type="button" title="Refresh desk" aria-label="Refresh desk">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+        </button>
+      </div>
+    </div>
+    <div id="switcher" hidden>
+      <nav aria-label="Contributor workspace">
+        <a id="view-channels">Channels<span id="unsaved"></span></a>
+        <a id="view-ideas">Ideas</a>
+      </nav>
+      <a id="profile">Edit profile →</a>
+    </div>
+    <p id="loading" class="notice" role="status">Loading contributors…</p>
+    <noscript>Enable JavaScript to open the contributor desk.</noscript>
+    <section class="notice" id="empty" hidden>
+      <h2 id="empty-title"></h2>
+      <p id="empty-help"></p>
+      <a class="primary link-button" href="/profiles/?contributor=new">Add a contributor</a>
+    </section>
+    <section class="notice" id="problem" hidden>
+      <h2 id="problem-title"></h2>
+      <p id="reason" role="alert"></p>
+      <div class="buttons">
+        <a id="unlock" href="/attention/" class="primary link-button" target="_blank" rel="noopener noreferrer" hidden>Unlock owner access</a>
+        <button id="retry" type="button" class="secondary">Retry</button>
+      </div>
+    </section>
+    <p id="feedback" role="status"></p>
+    <div id="retired" hidden></div>
+    <section id="channels-view" aria-labelledby="view-channels" hidden>
+      <aside class="rail" aria-label="Channels for this contributor">
+        <div class="rail-title"><h2>Channels</h2><small id="progress"></small></div>
+        <div id="channel-list" role="group" aria-label="Choose a channel"></div>
+        <select id="channel" aria-label="Choose a channel"></select>
+      </aside>
+      <form id="setup" class="card" autocomplete="off" novalidate>
+        <div class="form-title">
+          <h2 id="channel-heading"></h2>
+          <span class="tag" id="setup-state"></span>
+        </div>
+        <p class="hint" id="setup-help">Local plan only. The owner handles the account outside Studio.</p>
+        <fieldset id="setup-fields">
+          <label for="handle">Suggested handle <span>optional</span></label>
+          <input type="text" name="handle" id="handle" spellcheck="false" autocapitalize="off" aria-describedby="handle-help">
+          <p class="hint" id="handle-help">Up to 48 letters, digits, underscores, dots or hyphens. Leave out the @.</p>
+          <label for="intro">Channel intro <span id="intro-count"></span></label>
+          <textarea id="intro" name="intro" rows="2" aria-describedby="intro-help"></textarea>
+          <p class="hint" id="intro-help">Leave blank to use the profile intro. The project credit stays in the bio.</p>
+          <label for="voice">Note to the writer <span id="voice-count"></span></label>
+          <textarea id="voice" name="voice" rows="3" placeholder="What should the writer change for this audience?" aria-describedby="voice-help"></textarea>
+          <p class="hint" id="voice-help">Use public writing guidance. Never enter passwords, codes or personal details.</p>
+          <label class="check" for="ready">
+            <input id="ready" type="checkbox" name="status" aria-describedby="ready-help">
+            <span id="ready-label">I checked the public profile</span>
+          </label>
+          <p class="hint" id="ready-help" role="status">Studio never connects to your account.</p>
+        </fieldset>
+        <div id="conflict" hidden>
+          <h3>Review changes before saving</h3>
+          <p id="conflict-reason"></p>
+          <dl id="latest"></dl>
+          <div class="buttons">
+            <button type="button" class="secondary" id="keep">Keep my edits</button>
+            <button type="button" class="subtle" id="accept">Use saved plan</button>
+          </div>
+        </div>
+        <p id="setup-error" class="warning" role="alert"></p>
+        <div class="buttons save-bar">
+          <button type="submit" class="primary" id="save" disabled>Save channel</button>
+          <button type="button" class="subtle" id="discard" hidden>Discard edits</button>
+          <span id="save-status" role="status"></span>
+        </div>
+      </form>
+      <aside class="guide" aria-label="Owner setup">
+        <section class="bio-card card">
+          <div class="overline" id="bio-label">Public bio</div>
+          <p id="bio"></p>
+          <button id="copy" type="button" class="secondary">Copy bio</button>
+          <p class="hint" id="copy-status" role="status"></p>
+        </section>
+        <h2>Owner setup</h2>
+        <ol>
+          <li>Choose an original pen name and keep the Studio credit. Avoid personal identity claims.</li>
+          <li id="owner-step">Set the handle and credited bio yourself on the platform.</li>
+          <li>Mark the plan ready after checking it. Review each draft before sharing.</li>
+        </ol>
+        <nav class="guide-actions" aria-label="Drafting tools">
+          <a id="outreach">Prepare drafts →</a>
+          <a href="/#gallery" target="_blank" rel="noopener noreferrer">Browse episodes</a>
+        </nav>
+      </aside>
+    </section>
+    <section id="ideas-view" aria-labelledby="view-ideas" hidden>
+      <div class="idea-tools">
+        <form id="compose-idea" class="card" autocomplete="off">
+          <p class="overline">Private · Owner access</p>
+          <h2 id="idea-heading"></h2>
+          <p class="hint" id="note-help">Keep questions and edits here in Studio. Leave out links and personal details. Notes stay private.</p>
+          <label for="body">Editorial note <span id="body-count"></span></label>
+          <textarea rows="6" name="body" id="body" placeholder="What should the next column explore?" aria-describedby="note-help expiry" required></textarea>
+          <p id="note-error" class="warning" role="alert"></p>
+          <div class="buttons">
+            <button id="add-note" type="submit" class="primary" disabled>Save note</button>
+            <a id="columns">Write a column →</a>
+          </div>
+          <p id="expiry" class="hint"></p>
+        </form>
+      </div>
+      <section class="journal" aria-labelledby="journal-heading">
+        <div class="rail-title"><h2 id="journal-heading">Open ideas</h2><small id="open-count"></small></div>
+        <p id="no-ideas" class="hint">No open ideas yet. Save the first question or suggestion for this contributor.</p>
+        <div id="open"></div>
+        <details id="done-group" hidden>
+          <summary id="done-heading">Recently done</summary>
+          <div id="done"></div>
+        </details>
+      </section>
+    </section>
+    <footer>
+      <span id="credit"></span>
+      <nav aria-label="Related tools"><a href="/profiles/?contributor=new">New pen name</a><a href="/">Dashboard →</a></nav>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
@@ -51,6 +52,17 @@ class OperationsTests(TestCase):
 
     def write_report(self, **values):
         self.report.write_text(json.dumps({"observed_at": NOW, "chain_id": 57057, **values}))
+
+    def reply(self, question, timestamp=NOW):
+        with patch.object(ops.time, "time", return_value=timestamp):
+            return ops.answer(self.path, question)
+
+    def headline(self, question, timestamp=NOW):
+        # Match the disclosure contract shared by the dashboard and manager.
+        answer = self.reply(question, timestamp)
+        match = re.fullmatch(r"(.+)\n\nLast check at (\d{4}-\d\d-\d\d \d\d:\d\d UTC)\.\n([\s\S]+)", answer)
+        self.assertIsNotNone(match, answer)
+        return match[1]
 
     def test_disabled_and_answers_never_use_network_or_reveal_previous_readings(self):
         with patch.object(ops, "_request") as request:
@@ -144,10 +156,63 @@ class OperationsTests(TestCase):
             for prompt in ("Are the Gateway and zkSYS sequencers healthy?",
                            "Are the Genesis and Gateway sequencers up?"):
                 answer = ops.answer(self.path, prompt)
-                self.assertIn("Gateway health is unknown", answer)
-                self.assertIn("Genesis", answer)
+                headline = self.headline(prompt)
+                self.assertIn("Gateway health is unknown", headline)
+                self.assertIn("Genesis", headline)
                 self.assertIn("Operator reports healthy", answer)
-            self.assertIn("limited to", ops.answer(self.path, "Are both sequencers healthy?"))
+            self.assertIn("limited to", self.headline("Are both sequencers healthy?"))
+
+    def test_sequencer_headline_never_infers_idle_from_health_or_an_old_block(self):
+        question = "Is zkSYS waiting for a transaction?"
+        self.genesis[1]["result"]["timestamp"] = hex(NOW - 86400)
+        self.poll()
+        unknown = self.headline(question)
+        self.assertIn("block 100", unknown)
+        self.assertIn("on demand", unknown)
+        self.assertIn("idle or stalled", unknown)
+        for n, condition in enumerate(("healthy", "idle", "down"), 1):
+            at = NOW + 60 * n
+            self.write_report(sequencer=condition, observed_at=at)
+            self.poll(at)
+            lead = self.headline(question, at)
+            self.assertIn("operator reports", lead)
+            self.assertIn(condition, lead)
+            if condition == "idle":
+                self.assertIn("waiting for transactions", lead)
+            else:
+                self.assertNotIn("waiting for transactions", lead)
+                if condition == "healthy":
+                    self.assertIn("doesn’t say whether", lead)
+
+    def test_sequencer_headline_handles_expiry_progress_and_conflicting_public_checks(self):
+        question = "Is the zkSYS sequencer idle?"
+        self.write_report(sequencer="idle", observed_at=NOW - ops.REPORT_TTL)
+        self.poll()
+        self.assertIn("waiting for transactions", self.headline(question))
+        expired = self.headline(question, NOW+1)
+        self.assertIn("expired", expired)
+        self.assertNotIn("waiting for transactions", expired)
+        self.genesis[1]["result"]["number"] = hex(101)
+        self.poll(NOW+60)
+        lead = self.headline(question, NOW+60)
+        self.assertIn("advanced to block 101", lead)
+        self.assertIn("can’t confirm", lead)
+        self.genesis[1]["result"]["number"] = hex(100)
+        self.poll(NOW+120)
+        regression = self.reply(question, NOW+120)
+        self.assertNotIn("\n\nLast check at ", regression)
+        self.assertIn("warning", regression)
+        self.genesis[2]["result"] = True
+        self.poll(NOW+180)
+        self.assertNotIn("\n\nLast check at ", self.reply(question, NOW+180))
+        self.genesis[2]["result"] = False
+        self.genesis[1]["result"] = {"number": "0x65", "timestamp": hex(NOW - 86400)}
+        self.poll(NOW+240)
+        # A node catching up on old blocks does not establish current production.
+        self.assertNotIn("\n\nLast check at ", self.reply(question, NOW+240))
+        self.genesis[3]["result"] = None
+        self.poll(NOW+300)
+        self.assertNotIn("\n\nLast check at ", self.reply(question, NOW+300))
 
     def test_simple_sync_and_mainnet_rpc_followups_are_scoped_status_reads(self):
         self.poll()
@@ -250,11 +315,55 @@ class OperationsTests(TestCase):
             self.assertIn("finalized reading agrees", rows[key]["detail"])
         self.assertEqual(rows["bridge_reverse"]["source"], "ethereum-sepolia-rpc.publicnode.com")
         self.assertEqual(rows["validators"]["status"], "unavailable")
+        headline = self.headline("Is the bridge paused?")
+        self.assertIn("USDC and tSYS are paused in both directions", headline)
+        self.assertIn("testnet", headline)
+        self.assertIn("Validator health is unknown", headline)
+        self.assertIn("transfer", headline)
+        for route, direction in (("inbound", "from Sepolia to Tanenbaum"), ("outbound", "from Tanenbaum to Sepolia")):
+            lead = self.headline(f"Is the {route} bridge paused?")
+            self.assertIn("paused " + direction, lead)
+            self.assertNotIn("both directions", lead)
         with patch.object(ops.time, "time", return_value=NOW):
             reply = ops.answer(self.path, "Are the reverse routes to Sepolia paused?")
             self.assertIn("USDC paused", ops.answer(self.path, "Is USDC paused both ways?"))
         self.assertIn("Tanenbaum to Sepolia", reply)
         self.assertIn("cannot confirm delivery or validator health", reply)
+
+    def test_unpaused_route_summary_includes_operator_warnings_and_expiration(self):
+        self.write_report(bridge="degraded", validators="down", observed_at=NOW - ops.REPORT_TTL)
+        self.poll()
+        question = "Is the bridge healthy?"
+        lead = self.headline(question)
+        self.assertIn("unpaused in both directions", lead)
+        self.assertIn("transfer", lead)
+        self.assertIn("bridge is degraded", lead)
+        self.assertIn("validators are down", lead)
+        expired = self.headline(question, NOW+1)
+        self.assertIn("no current bridge operator report", expired)
+        self.assertIn("Validator health is unknown", expired)
+        self.assertNotIn("validators are down", expired)
+        stale = self.reply(question, NOW + ops.STALE_AFTER + 1)
+        self.assertIn("readings are stale", stale)
+        self.assertNotIn("unpaused", stale)
+        self.assertNotIn("\n\nLast check at ", stale)
+
+    def test_mixed_or_incomplete_pause_settings_keep_the_readings_visible(self):
+        reverse = self.responses[ops.SEPOLIA[1]]
+        for n, (bits, expected) in enumerate((
+                ((1, 1, 1, 1), "USDC paused"),  # directions differ
+                ((1, 0, 1, 0), "tSYS unpaused"),  # assets differ
+                ((0, 0, 1, 1), "finalized reading shows USDC paused"),
+                ((None, 0, 0, 0), "USDC unknown"))):
+            at = NOW + 60 * n
+            for index, bit in zip((2, 3, 5, 6), bits):
+                reverse[index]["result"] = "0x" if bit is None else f"0x{bit:064x}"
+            self.poll(at)
+            reply = self.reply("Is the bridge paused?", at)
+            self.assertIn(expected, reply)
+            self.assertNotIn("\n\nLast check at ", reply)
+            # Outbound uncertainty must not obscure complete inbound evidence.
+            self.assertIn("unpaused from Sepolia to Tanenbaum", self.headline("Is the inbound bridge OK?", at))
 
     def test_missing_or_disagreeing_finalized_flags_never_look_healthy(self):
         reverse = self.responses[ops.SEPOLIA[1]]
@@ -269,6 +378,7 @@ class OperationsTests(TestCase):
         row = self.checks(NOW + 60)["bridge_reverse"]
         self.assertEqual(row["status"], "waiting")
         self.assertIn("finalized state unavailable", row["detail"])
+        self.assertNotIn("\n\nLast check at ", self.reply("Is the outbound bridge OK?", NOW+60))
         reverse[4]["result"] = {"number": "0x62", "timestamp": hex(NOW - 7200)}
         self.poll(NOW + 120)
         self.assertEqual(self.checks(NOW + 120)["bridge_reverse"]["status"], "waiting")
@@ -309,6 +419,7 @@ class OperationsTests(TestCase):
         self.assertIn("Tanenbaum to Sepolia", reply)
         self.assertNotIn("Sepolia to Tanenbaum", reply)
         self.assertNotIn("USDC unpaused", reply)
+        self.assertNotIn("\n\nLast check at ", reply)
         reverse[1]["result"] = {"number": "0x63", "timestamp": hex(NOW + 60)}
         self.poll(NOW + 60)
         regressed = self.checks(NOW + 60)["bridge_reverse"]

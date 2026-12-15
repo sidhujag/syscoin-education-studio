@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Community columns · Syscoin Studio</title>
+  <link rel="icon" href="/syscoin-mark.svg">
+  <link rel="stylesheet" href="/outreach.css">
+  <link rel="stylesheet" href="/columns.css">
+  <script defer src="/columns.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to writing desk</a>
+  <header class="mast">
+    <div class="shell">
+      <a class="brand" href="/"><img src="/syscoin-mark.svg" alt="" width="32" height="32">Syscoin <strong>Studio</strong></a>
+      <nav aria-label="Studio">
+        <a href="/profiles/">Profiles</a>
+        <a href="/outreach/">Outreach</a>
+        <a href="/manager/">Manager</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <div class="intro">
+      <div>
+        <h1>Community columns<span>.</span></h1>
+        <p>Write your own note or question locally. This page uses no AI and never posts or sends DMs.</p>
+      </div>
+    </div>
+    <noscript>Enable JavaScript for the local writing desk.</noscript>
+    <div id="workspace">
+      <section class="writer" aria-label="Write a column">
+        <div class="line">
+          <label for="contributor">Byline</label>
+          <a id="add" href="/profiles/?contributor=new" target="_blank" rel="noopener noreferrer">Add contributor <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="picker">
+          <select id="contributor" aria-describedby="profile-status" autocomplete="off" disabled>
+            <option>Loading contributors…</option>
+          </select>
+          <button type="button" id="reload" class="secondary" title="Refresh contributors" aria-label="Refresh contributors" disabled>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+          </button>
+        </div>
+        <p id="profile-status" class="warning" role="status"></p>
+        <button type="button" class="secondary" id="accept" hidden>Use updated byline</button>
+        <div id="profile" hidden>
+          <p id="series"></p>
+          <p id="intro"></p>
+        </div>
+        <div class="line note-label">
+          <label for="note">Your note</label>
+          <span id="count">0 words</span>
+        </div>
+        <textarea id="note" rows="9" placeholder="What’s on your mind?" aria-describedby="local" autocomplete="off" spellcheck="false" disabled></textarea>
+        <div class="line note-tools">
+          <p id="local">Your draft stays in this tab. Copy it before leaving.</p>
+          <button type="button" class="subtle" id="clear" disabled>Clear</button>
+        </div>
+      </section>
+      <div class="reading">
+        <section id="preview" aria-labelledby="preview-heading">
+          <div class="line preview-head">
+            <h2 class="overline" id="preview-heading">Preview</h2>
+            <svg class="ornament" viewBox="0 0 92 24" aria-hidden="true">
+              <path d="M1 12Q12 30 23 12T46 12T69 12T91 12M1 12Q12 -6 23 12T46 12T69 12T91 12"/>
+              <circle cx="46" cy="3" r="2.5"/>
+            </svg>
+          </div>
+          <div class="page">
+            <p id="empty">Your words will appear here.</p>
+            <p id="preview-note" dir="auto"></p>
+            <p id="credit" hidden></p>
+          </div>
+          <button type="button" class="primary" id="copy" disabled>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>
+            <span>Copy with credit</span>
+          </button>
+          <p id="status" role="status"></p>
+          <button type="button" id="review" class="secondary" hidden>Review byline ↑</button>
+          <textarea id="manual" readonly rows="4" aria-label="Credited text for manual copying" autocomplete="off" hidden></textarea>
+        </section>
+        <aside class="prompt" aria-labelledby="prompt-label">
+          <div class="line">
+            <h2 id="prompt-label" class="overline">Writing prompt</h2>
+            <button class="subtle" type="button" id="next" aria-label="Next writing prompt">Next <span aria-hidden="true">→</span></button>
+          </div>
+          <p id="idea" aria-live="polite"></p>
+        </aside>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

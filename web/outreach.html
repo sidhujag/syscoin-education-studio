@@ -68,10 +68,19 @@
         <a class="dashboard" href="/">Review the run →</a>
       </section>
       <form id="compose" hidden>
-        <fieldset>
-          <legend>Choose channels</legend>
-          <div id="channels"></div>
-        </fieldset>
+        <div class="destinations">
+          <div class="author-heading">
+            <label for="contributor">Author</label>
+            <a id="contributor-link" href="/profiles/?contributor=new">Add contributor</a>
+          </div>
+          <select id="contributor" aria-describedby="author-note"></select>
+          <p id="author-note" class="muted" role="status" hidden></p>
+          <button id="accept-author" type="button" class="secondary" hidden>Use updated contributor</button>
+          <fieldset>
+            <legend>Choose channels</legend>
+            <div id="channels"></div>
+          </fieldset>
+        </div>
         <aside class="brief">
           <svg class="signal" viewBox="0 0 350 116" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
             <defs>
@@ -104,7 +113,7 @@
             <p id="selection" role="status"></p>
             <p id="cost" class="muted" hidden></p>
             <p id="model" class="warning" hidden></p>
-            <button id="create" type="submit" class="primary" aria-describedby="cost model" disabled>Prepare drafts</button>
+            <button id="create" type="submit" class="primary" aria-describedby="selection cost model" disabled>Prepare drafts</button>
           </div>
         </aside>
       </form>
@@ -117,7 +126,7 @@
         <section id="art" tabindex="-1" aria-label="Carousel preview" hidden></section>
       </div>
       <footer>
-        <span id="attribution">Syscoin Education Studio · AI-assisted</span>
+        <span id="attribution">Syscoin Studio</span>
         <a class="dashboard" href="/">Back to research →</a>
       </footer>
     </div>

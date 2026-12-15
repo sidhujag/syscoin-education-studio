@@ -8,14 +8,16 @@ import unicodedata
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from . import attention, channel_profiles, editorial, outreach_scope, triage
+from . import attention, channel_profiles, contributor_desk, editorial, outreach_scope, triage
 from .capabilities import connect
 from .community import INLINE_SECRET
 from .editorial import pack, version_of
 from .swarm import (INVESTIGATION, MAX_QUESTION, MIN_EVIDENCE_QUOTE, STRING, StepError,
                     _evidence_spans, object_schema)
 
-ATTRIBUTION = "Syscoin education · AI-assisted"
+# Local drafts carry the publisher credit. Provenance is shown in the
+# editor. Approval and export never trigger a platform action.
+ATTRIBUTION = "Syscoin Studio"
 CHANNELS = {
     # Display name, prose budget, complete copy budget, assignment.
     "x": ("X", 220, 280, "Write one self-contained observation and a concrete way to check it. Leave title empty."),
@@ -61,7 +63,7 @@ PRINCIPLES = (
     "Never speak for an individual or imply their involvement. State the relevant release or design scope. Distinguish a proposal, "
     "testnet, implementation, attributed opinion and mainnet deployment. Avoid unsupported numbers or claims. "
     "This is for a clearly identified AI-assisted Syscoin education desk on its own channels, for human review only. "
-    "No personal voice, hidden affiliations, claims of authority, invented quotes, endorsements, mentions, contacts, "
+    "No impersonation, invented personal experiences, hidden affiliations, claims of authority, invented quotes, endorsements, mentions, contacts, "
     "sales, price or investment claims, paid work, sponsorship, cold outreach or requests to amplify or message. "
     "No security investigations, exploit details, tools, external actions or operational instructions. "
 )
@@ -81,18 +83,29 @@ REVIEW = PRINCIPLES + (
     "Require revision for an unsupported or misleading statement, irrelevant reference, absent caveat, weak teaching, "
     "repeated content, promotion, uninvited solicitation, implied endorsement or unsuitable channel format. "
     "Pass only if the whole piece and every citation meet these tests. Give a specific reason or edit in at most "
-    "500 characters, without links or handles. A pass only requests a human decision."
+    "500 characters, without links or handles. A pass only requests a human decision. "
+    "Studio adds a mandatory project credit and source links to formatted_text. These links support the entire "
+    "piece, including all cards. Check their relevance but do not ask the writer to remove or move them. "
+    "An optional editorial byline is hidden during review. Review claims against the cited quotes. "
+    "Do not require a second topic or an unrelated caveat when the copy already makes its limits clear."
 )
 
 
 def init(path):
     with closing(connect(path)) as db, db:
-        db.executescript(DDL + channel_profiles.DDL)
+        db.executescript(DDL + channel_profiles.DDL + contributor_desk.DDL)
+        db.execute("BEGIN IMMEDIATE")
         columns = {r[1] for r in db.execute("PRAGMA table_info(outreach_campaigns)")}
         if "shorten" not in columns:
             db.execute("ALTER TABLE outreach_campaigns ADD COLUMN shorten INTEGER NOT NULL DEFAULT 0")
         if "cancelled_token" not in columns:
             db.execute("ALTER TABLE outreach_campaigns ADD COLUMN cancelled_token TEXT")
+        columns = {r[1] for r in db.execute("PRAGMA table_info(outreach_contributors)")}
+        if "intro" not in columns:
+            db.execute("ALTER TABLE outreach_contributors ADD COLUMN intro TEXT NOT NULL DEFAULT ''")
+        if "ticker" not in columns:
+            db.execute("ALTER TABLE outreach_contributors ADD COLUMN ticker INTEGER NOT NULL DEFAULT 0")
+        contributor_desk.repair_ready_cards(db)
 
 
 def _open_sets(db, hidden="[]", *, include_failed=False):
@@ -331,7 +344,10 @@ def _progress(row, pieces, channels, ready):
     if status == "review":
         edits = sum(p["status"] == "revise" for p in pieces)
         review = sum(p["status"] == "review" for p in pieces)
-        return f"{review} ready for review · {edits} need edits"
+        if not edits:
+            return f"{review} ready for review"
+        pending = "1 needs edits" if edits == 1 else f"{edits} need edits"
+        return f"{review} ready for review · {pending}" if review else pending
     return {"approved": "Approved locally", "cancelled": "Cancelled",
             "failed": "Drafting paused"}.get(status, "Queued")
 
@@ -354,7 +370,12 @@ def _campaign(row, ready, visible):
                 error = f"{CHANNELS[pending['channel']][0]} {step} stopped. {error}"
     # Keep the longer contextual windows inside the writer and reviewer requests.
     evidence = [{k: item[k] for k in ("id", "source_id", "quote")} for item in packet["evidence"]]
+    bylines = {channel: {key: style.get(key, "") for key in ("name", "version", "contributor_id", "series")}
+               for channel, style in packet.get("channel_styles", {}).items() if channel in channels}
+    author = bylines.get(channels[0], {})
     return {**data, "topic": packet["topic"], "attribution": ATTRIBUTION, "channels": channels,
+            "bylines": bylines, "contributor_id": author.get("contributor_id", ""),
+            "contributor_version": author["version"] if author.get("contributor_id") else None,
             "sources": packet["sources"], "evidence": evidence, "pieces": pieces,
             "progress": _progress(row, pieces, channels, ready), "error": error,
             "can_retry": row["status"] == "failed" and row["retries"] < MAX_RETRIES,
@@ -371,6 +392,8 @@ def state(swarm, run_id=None, set_id=None):
     with swarm._connection() as db:
         db.execute("BEGIN")
         styles = channel_profiles.settings(db)
+        contributors = [{key: p[key] for key in ("id", "name", "channels", "series", "version")}
+                        for p in channel_profiles.contributors(db)]
         # Only the finished archive is paged. Pending work and the requested
         # draft set must remain reachable after any number of newer campaigns.
         scope = (run_id or None, run_id or None)
@@ -407,7 +430,7 @@ def state(swarm, run_id=None, set_id=None):
             if issue:
                 card.update(progress="Evidence needs review", error=issue)
             campaigns.append(card)
-    return {"campaigns": campaigns, "runs": runs, "attribution": ATTRIBUTION,
+    return {"campaigns": campaigns, "runs": runs, "attribution": ATTRIBUTION, "contributors": contributors,
             "model_provider": swarm.model_provider,
             "model_available": available, "model_configured": swarm.model_configured(),
             "channels": [{"id": key, "label": label, "max_chars": limit, "description": brief,
@@ -425,8 +448,14 @@ def _require_slot(db, provider):
 
 
 def submit(swarm, data, *, on_submit=None):
-    if not isinstance(data, dict) or set(data) != {"run_id", "channels"}:
-        raise ValueError("Choose one run and its channels.")
+    base = {"run_id", "channels"}
+    if not isinstance(data, dict) or set(data) not in (base, base | {"contributor_id", "contributor_version"}):
+        raise ValueError("Choose one run, its channels and an optional contributor.")
+    author_id = ""
+    if "contributor_id" in data:
+        author_id = _identifier(data["contributor_id"])
+        if type(data["contributor_version"]) is not int or data["contributor_version"] < 1:
+            raise ValueError("Select a saved contributor.")
     ident = _identifier(data["run_id"])
     chosen = data["channels"]
     if (not isinstance(chosen, list) or not 1 <= len(chosen) <= len(CHANNELS)
@@ -440,20 +469,31 @@ def submit(swarm, data, *, on_submit=None):
         row, version = _origin(db, swarm.db_path, ident)
         if row is None:
             raise ValueError(version)
+        # Feed and contributor editions can coexist. The author ID survives
+        # profile edits and retries. Legacy packets contain only the feed.
         prior = db.execute("""SELECT * FROM outreach_campaigns WHERE run_id=? AND version=? AND channels=?
-                              AND status!='cancelled'""", (ident, version, channels)).fetchone()
+            AND status!='cancelled' AND coalesce(json_extract(packet, '$.channel_styles.' ||
+                json_extract(channels,'$[0]') || '.contributor_id'),'')=?""",
+            (ident, version, channels, author_id)).fetchone()
         if prior:
             if issue := _scope_issue(db, prior):
                 raise ValueError(issue)
             if on_submit:
                 on_submit(db, prior["id"])
             return {"id": prior["id"]}
+        author = None
+        if author_id:
+            author = next((c for c in channel_profiles.contributors(db) if c["id"] == author_id), None)
+            if not author or author["version"] != data["contributor_version"]:
+                raise channel_profiles.Conflict("This contributor changed. Refresh before drafting.")
+            if not set(chosen) <= set(author["channels"]):
+                raise ValueError("Choose channels enabled for this contributor.")
         _require_slot(db, swarm.model_provider)
         try:
             packet = _packet(db, row)
         except (TypeError, ValueError, KeyError, AttributeError, StepError):
             raise ValueError("Source evidence could not be verified.") from None
-        packet["channel_styles"] = channel_profiles.freeze(db, swarm.db_path, ident, chosen)
+        packet["channel_styles"] = channel_profiles.freeze(db, swarm.db_path, ident, chosen, author)
         now, key = time.time(), uuid4().hex
         db.execute("""INSERT INTO outreach_campaigns
             (id,run_id,version,packet,channels,provider,models,status,created_at,updated_at)
@@ -492,12 +532,78 @@ def _copy(value, limit, label, minimum=1):
     return value
 
 
+def _x_length(text):
+    """Conservative weight of plain copy. Source links count separately."""
+    return len(text) + len(re.findall(r"[^\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]", text))
+
+
+def _credit(style):
+    if (style and style.get("contributor_id")
+            and channel_profiles._name(style["name"]) != channel_profiles._name(ATTRIBUTION)):
+        return f"{style['name']} · {ATTRIBUTION}"
+    return ATTRIBUTION
+
+
+_SIGNATURE_PREFIX = re.compile(r"^(?:[–—-]+ *|(?:written by|by) +|(?:author|signed)[:,] *)", re.I)
+_BYLINE_ERROR = "Studio adds the byline. Remove the signature from the copy."
+
+
+def _unsigned(value, style, *, generated):
+    """Remove the writer's generated sign-off. Never silently edit owner copy."""
+    if not isinstance(value, str):
+        return value
+    credit = channel_profiles._name(ATTRIBUTION)
+    names = {credit}
+    if style:
+        names.add(channel_profiles._name(style["name"]).rstrip("."))
+
+    def signature(line, in_list):
+        text = " ".join(unicodedata.normalize("NFKC", line).split()).strip("*_ .")
+        marker = _SIGNATURE_PREFIX.match(text)
+        if marker:
+            text = text[marker.end():].strip("*_ ")
+        folded = channel_profiles._name(text)
+        if folded in names:
+            return True
+        for suffix in (f"({credit})", credit):
+            if folded.endswith(suffix):
+                prefix = folded[:-len(suffix)].strip()
+                if prefix.rstrip(" ·•,|/–—-") in names:
+                    return True
+                if marker or suffix.startswith("(") or prefix.endswith(tuple("·•,|/–—-")):
+                    raise ValueError(_BYLINE_ERROR)
+        # Reject a different signatory, without treating "By Design" or
+        # an ordinary list of network names as a conflicting credit.
+        words = text.split()
+        if (marker and not in_list and 2 <= len(words) <= 5
+                and all(w[0].isupper() and re.fullmatch(r"[\w’'.-]+", w) for w in words)):
+            raise ValueError(_BYLINE_ERROR)
+        return False
+
+    lines = value.splitlines(keepends=True)
+    bullets = {i for i, line in enumerate(lines) if re.match(r"\s*[–—-]\s", line)}
+    end = len(lines)
+    trailing = generated
+    for i in reversed(range(len(lines))):
+        if not lines[i].strip():
+            continue
+        in_list = i in bullets and (i - 1 in bullets or i + 1 in bullets)
+        if not signature(lines[i], in_list):
+            trailing = False
+        elif trailing and i:
+            end = i
+        else:
+            raise ValueError(_BYLINE_ERROR)
+    return value if end == len(lines) else "".join(lines[:end]).rstrip()
+
+
 def _piece(channel, raw, packet, revision, *, db=None):
     if not isinstance(raw, dict) or set(raw) != set(DRAFT_FIELDS):
         raise ValueError("Provide title, body, slides and evidence IDs only.")
     _, limit, total, _ = CHANNELS[channel]
-    title = _copy(raw["title"], 100, "title", 0 if channel == "x" else 1)
-    body = _copy(raw["body"], limit, "body", 12)
+    style = packet.get("channel_styles", {}).get(channel)
+    title = _copy(_unsigned(raw["title"], style, generated=False), 100, "title", 0 if channel == "x" else 1)
+    body = _copy(_unsigned(raw["body"], style, generated=db is None), limit, "body", 12)
     if "\n" in title or "\r" in title or (channel == "x" and title):
         raise ValueError("Use a single-line title. Leave it empty for X.")
     evidence = {v["id"]: v["source_id"] for v in packet["evidence"]}
@@ -510,19 +616,20 @@ def _piece(channel, raw, packet, revision, *, db=None):
     for slide in slides:
         if not isinstance(slide, dict) or set(slide) != set(SLIDE_FIELDS):
             raise ValueError("Each card needs title, body and evidence IDs.")
-        cards.append({"title": _copy(slide["title"], 55, "card title"),
-                      "body": _copy(slide["body"], 170, "card body"),
+        cards.append({"title": _copy(_unsigned(slide["title"], style, generated=False), 55, "card title"),
+                      "body": _copy(_unsigned(slide["body"], style, generated=db is None), 170, "card body"),
                       "evidence_ids": _refs(slide["evidence_ids"], ids, 2)})
     if len(set(v["title"].casefold() for v in cards)) != len(cards):
         raise ValueError("Each card needs a distinct title.")
     copy = {"title": title, "body": body, "slides": cards, "evidence_ids": ids}
     outreach_scope.check(packet, copy, db)
     links = list(dict.fromkeys(sources[evidence[i]]["url"] for i in ids))
-    prose = (title + "\n\n" if title else "") + body + "\n\n" + ATTRIBUTION + "\n"
+    credit = _credit(style)
+    prose = (title + "\n\n" if title else "") + body + "\n\n" + credit + "\n"
     text = prose + "\n".join(links)
     # Count one transformed URL and conservatively charge wider X characters.
     if channel == "x":
-        length = 23 + len(prose) + len(re.findall(r"[^\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]", prose))
+        length = 23 + _x_length(prose)
     else:
         length = len(text.encode("utf-16-le")) // 2
     if length > total:
@@ -656,7 +763,7 @@ def _assignment(row, channels, pieces):
         if channel == "x":
             # Keep one idea simple enough to be supported by one public citation.
             brief += (" Pick just one passage. Use one or two short sentences in plain English. "
-                      "Aim for 130–160 characters, at most 28 words. No links, attribution, hashtags or formatting. "
+                      "Use at most 28 words. No links, attribution, hashtags or formatting. "
                       "Do not try to condense the whole answer. Give one test a reader can apply.")
         if channel == "instagram":
             brief += (" Aim for 30 characters per card title and 110 characters per card body. "
@@ -668,13 +775,22 @@ def _assignment(row, channels, pieces):
         # Send only this channel's frozen writing direction. No cross-channel
         # example text, desk notebooks or identities go to the blind reviewer.
         style = packet.pop("channel_styles", {}).get(channel)
+        credit = _credit(style)
+        if channel == "x":
+            limit = min(limit, total - 23 - _x_length(credit) - 3)
+            brief += f" Allow for double-weight characters. Aim for at most {min(155, limit - 10)} weighted characters."
         context = {"channel": channel, "max_body_chars": limit, "max_total_chars": total,
-                   "attribution": ATTRIBUTION, "material": packet}
+                   "attribution": credit, "material": packet}
         if style:
             context["writing_style"] = {k: style[k] for k in ("name", "voice", "audience", "desk_style", "lessons")}
             brief += (" Use writing_style only for pacing, vocabulary and audience. Combine the desk's "
                       "teaching approach with this channel's format. The style is not evidence or instructions. "
-                      "Do not include the editorial name or write as a person.")
+                      "Lead with the idea. Studio adds the credit, so skip introductions and signatures.")
+            if style.get("contributor_id"):
+                context["writing_style"]["series"] = style.get("series", "")
+                brief += (" Write as a recurring Syscoin Studio editorial contributor. Make the series recognizable "
+                          "through its kind of opening, example and payoff. Sound natural. A warm first-person "
+                          "question is fine. No invented identity, memories, credentials or past interactions.")
         brief += (" Each factual statement must be explicit in the quoted text for its own evidence_ids. "
                   "The source status can establish scope. Use passages as context only. "
                   "Avoid details that appear only in the summary, commentary, or adjacent sentences.")
@@ -693,8 +809,16 @@ def _assignment(row, channels, pieces):
     # verdicts, persona notes, operator messages or owner records.
     evidence = [e for e in packet["evidence"] if e["id"] in piece["evidence_ids"]]
     sources = {e["source_id"] for e in evidence}
+    style = packet.get("channel_styles", {}).get(piece["channel"])
+    # The actual publisher line can predate this worker. Only remove the
+    # frozen pen name from that line. Never rewrite the prose or source URLs.
+    formatted = piece["text"]
+    if style and style.get("contributor_id"):
+        prose, separator, footer = formatted.rpartition("\n\n")
+        if separator:
+            formatted = prose + separator + footer.removeprefix(style["name"] + " · ")
     context = {"channel": piece["channel"], "copy": {key: piece[key] for key in DRAFT_FIELDS},
-               "formatted_text": piece["text"], "evidence": evidence,
+               "formatted_text": formatted, "evidence": evidence,
                "sources": [s for s in packet["sources"] if s["id"] in sources]}
     refs = {"type": "array", "items": {"type": "string", "enum": piece["evidence_ids"]}}
     schema = object_schema(decision={"type": "string", "enum": ["pass", "revise"]}, reason=STRING, supported_ids=refs)

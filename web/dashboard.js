@@ -153,6 +153,74 @@ function outreachLink(run) {
   return link("/outreach/?run=" + encodeURIComponent(run.id), "Prepare outreach →", "outreach-link");
 }
 
+function publicReference(source, run) {
+  const { title, url } = source;
+  if (typeof title !== "string" || !title.trim() || title.length > 220 ||
+      title.trim() === source.id || title.trim() === run.topic ||
+      /(?:https?:|file:|\/Users\/|\/home\/|\.studio\/|[<>])/i.test(title) ||
+      typeof url !== "string" || url.length > 650 || !/^https:\/\//i.test(url) || /[\s\\<>?]/.test(url)) return null;
+  try {
+    const link = new URL(url);
+    const host = link.hostname.replace(/\.$/, "");
+    const publicText = title + " " + decodeURIComponent(url);
+    if (link.username || link.password || link.port || link.search || host === location.hostname ||
+        !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/.test(host) ||
+        /\.(?:localhost|local|internal|localdomain|lan|home|test|invalid|arpa|onion)$/.test(host) ||
+        /[@\\\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(publicText) || publicText.includes(run.id)) return null;
+    return { title: title.trim(), url: link.href };
+  } catch {
+    return null;
+  }
+}
+
+function sourceNotes(run) {
+  if (!run || !isInvestigation(run) || !eligible(run) || run.editorial?.decision === "withheld") return "";
+  const result = run.result;
+  if (result.reviewed !== true || (result.outcome !== undefined && result.outcome !== "supported") ||
+      result.reviews?.some(review => review.verdict !== "approve")) return "";
+  // Only approved citations from this answer belong here. The workspace library,
+  // question, draft, quoted extracts, internal IDs and run URL stay in Studio.
+  const cited = new Set((result.steps || []).flatMap(step => step.evidence_ids || []));
+  const sources = new Map((result.sources || []).map(source => [source.id, source]));
+  const references = new Map(), resolved = new Set();
+  if (!cited.size || !sources.size || sources.size !== result.sources.length) return "";
+  for (const evidence of result.evidence || []) {
+    if (!cited.has(evidence.id)) continue;
+    if (resolved.has(evidence.id)) return "";
+    const source = sources.get(evidence.source_id);
+    const reference = source && publicReference(source, run);
+    if (!reference) return "";
+    references.set(reference.url, reference.title);
+    resolved.add(evidence.id);
+  }
+  if (resolved.size !== cited.size) return "";
+  return ["Sources from Syscoin Studio", ...[...references].map(([url, name]) => name + "\n" + url)].join("\n\n");
+}
+
+async function copySources(button, id, notes) {
+  if (!online || button.disabled || activeRunId !== id) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  try {
+    // A hold can be placed after the evidence was opened. Force a fresh
+    // selected-run read, and leave the clipboard alone on any change.
+    const refreshed = await refresh(true);
+    if (activeRunId !== id) return;
+    if (!refreshed || !online) return copyMessage("Couldn’t verify these sources. Try again when connected.");
+    const current = snapshot.runs.find(row => row.id === id);
+    if (!button.isConnected || sourceNotes(current) !== notes) {
+      return copyMessage("The review or sources changed. Nothing was copied.");
+    }
+    await navigator.clipboard.writeText(notes);
+    copyMessage("Sources copied with credit to Syscoin Studio.");
+  } catch {
+    copyMessage("Clipboard unavailable. Use the links in Evidence.");
+  } finally {
+    button.removeAttribute("aria-busy");
+    button.disabled = !online;
+  }
+}
+
 function providerName(provider) {
   return provider === "codex" ? "Codex plan" : "OpenAI API";
 }
@@ -231,6 +299,35 @@ function renderSummary() {
   setText("outreach-title", review ? plural(review, "outreach set") : "Outreach sets");
   setText("outreach-count", review ? "Review" : review === 0 ? "None to review" : "");
   get("outreach-count").classList.toggle("quiet", !review);
+}
+
+function renderGallery() {
+  const recent = snapshot.runs.filter(run => /^[a-f0-9]{32}$/.test(run.id)
+    && !isInvestigation(run) && eligible(run))
+    .sort((a, b) => date(b.updated_at) - date(a.updated_at)).slice(0, 6)
+    .map(run => ({ id: run.id, title: title(run), video: run.media?.status === "ready",
+      desk: run.persona?.name || "Studio", date: when(run.created_at) }));
+  block("studio-episodes", recent, host => {
+    host.hidden = !recent.length;
+    host.replaceChildren();
+    if (!recent.length) return;
+    const grid = element("div", "source-list");
+    for (const episode of recent) {
+      const card = element("article");
+      const path = "/runs/" + episode.id;
+      const edition = recent.filter(item => item.desk === episode.desk && item.title === episode.title
+        && item.date === episode.date);
+      const label = list([episode.desk, episode.date,
+        edition.length > 1 && "Cut " + (edition.length - edition.indexOf(episode))]);
+      card.append(element("p", "meta", label), link(path + "/episode/", episode.title + " ↗"));
+      const actions = element("div", "actions");
+      if (episode.video) actions.append(link(path + "/video.mp4", "Watch video ↗"));
+      actions.append(runLink(episode.id, "Review & sources"));
+      card.append(actions);
+      grid.append(card);
+    }
+    host.append(element("h3", "overline", "Recent releases"), grid);
+  });
 }
 
 function renderHealth() {
@@ -481,7 +578,8 @@ function renderWork() {
 
 function renderAnswer(run) {
   const result = isInvestigation(run) && ["answered", "unresolved"].includes(run.status) && run.result;
-  block("answer", [run.id, result, run.status], host => {
+  const notes = result && sourceNotes(run);
+  block("answer", [run.id, result, run.status, notes && [notes, run.updated_at, run.topic]], host => {
     host.replaceChildren();
     if (!result) return;
     const body = element("section", "finding");
@@ -529,7 +627,20 @@ function renderAnswer(run) {
     const evidence = (result.evidence || []).filter(record => cited.has(record.id));
     const sources = new Map((result.sources || []).map(source => [source.id, source]));
     const side = element("aside", "receipts");
-    side.append(element("h2", "", "Evidence"));
+    const title = element("h2", "", "Evidence");
+    if (notes) {
+      const top = element("div", "section-heading source-heading");
+      const copy = element("button", "link-button", "Copy sources");
+      copy.type = "button";
+      copy.id = copy.dataset.key = "copy-sources";
+      copy.disabled = !online;
+      const hint = element("p", "meta source-hint", "Copy public titles and links with credit to Syscoin Studio. Verify the sources and write in your own words.");
+      hint.id = "source-hint";
+      copy.setAttribute("aria-describedby", hint.id);
+      copy.onclick = () => copySources(copy, run.id, notes);
+      top.append(title, copy);
+      side.append(top, hint);
+    } else side.append(title);
     if (!evidence.length) side.append(element("p", "meta", "No source evidence cited."));
     const receipts = new Map();
     for (const [i, record] of evidence.entries()) {
@@ -664,18 +775,22 @@ function copyButton(label, value) {
 }
 
 let copyTimeout;
+function copyMessage(text) {
+  clearTimeout(copyTimeout);
+  setText("copy-message", text);
+  copyTimeout = setTimeout(() => setText("copy-message", ""), 3200);
+}
+
 async function copyText(value, button) {
   if (!value) return;
   try {
     await navigator.clipboard.writeText(value);
     button.textContent = "Copied";
-    setText("copy-message", "Copied to clipboard.");
+    copyMessage("Copied to clipboard.");
     setTimeout(() => { button.textContent = "Copy"; }, 1400);
   } catch {
-    setText("copy-message", "Clipboard unavailable. Select the text to copy it.");
+    copyMessage("Clipboard unavailable. Select the text to copy it.");
   }
-  clearTimeout(copyTimeout);
-  copyTimeout = setTimeout(() => setText("copy-message", ""), 3200);
 }
 
 function renderTasks(tasks, run) {
@@ -831,6 +946,7 @@ function render() {
   renderNetwork(snapshot.operations);
   renderFeed(snapshot.research_feed);
   renderHealth();
+  renderGallery();
   renderWork();
   if (activeRunId) renderSelected();
 }
@@ -864,6 +980,8 @@ function visit(id, { focus = false, question = false, push = true } = {}) {
 
 function connection(connected) {
   online = connected;
+  const copy = get("copy-sources");
+  if (copy) copy.disabled = !connected || copy.hasAttribute("aria-busy");
   get("connection").dataset.state = connected ? "ready" : "offline";
   setText("connection-text", connected ? "Live" : "Offline");
   get("offline").hidden = connected;
@@ -907,6 +1025,7 @@ async function refresh(force = false) {
     lastRefresh = new Date();
     connection(true);
     render();
+    return true;
   } catch {
     if (pendingRead === controller) connection(false);
   } finally {
@@ -937,7 +1056,16 @@ function showInstant(topic, answer, source) {
   const research = source === "research";
   const label = research ? "Project update" : "Network update";
   setText("instant-when", source ? label + " · Answered " + clock.format(new Date()) : "No research started");
-  get("instant-answer").replaceChildren(linkedText(answer, "quick-copy"));
+  const host = get("instant-answer");
+  const observation = source === "operations" && /^(.+)\n\nLast check at ([^\n]+)\.\n([\s\S]+)$/.exec(answer);
+  if (observation) {
+    const [, brief, stamp, readings] = observation;
+    const fold = disclosure("instant-readings", "Readings · " + stamp);
+    fold.append(element("p", "quick-copy", readings));
+    host.replaceChildren(element("p", "quick-copy", brief), fold);
+  } else {
+    host.replaceChildren(linkedText(answer, "quick-copy"));
+  }
   get("instant-answer").classList.toggle("warning", !source);
   get("instant-source").dataset.monitor = source ? (research ? "development" : "network") : "";
   setText("instant-source", source ? (research ? "View project updates →" : "View network checks →") : "View monitoring →");

@@ -5,7 +5,7 @@
   const sans = '"Helvetica Neue", Arial, sans-serif';
   const mono = 'Menlo, Consolas, monospace';
   const ink = "#061f59", blue = "#165aff", ice = "#ccefff", white = "#ffffff";
-  const disclosure = "Syscoin education · AI-assisted";
+  const disclosure = "Syscoin Studio";
   const twoDigits = number => String(number).padStart(2, "0");
 
   function type(ctx, size, weight = 500, family = sans, tracking = 0) {
@@ -309,7 +309,39 @@
     ctx.restore();
   }
 
-  function render(slide, subject, i, count, logos, attribution) {
+  // Only the final credit in the saved caption can sign a slide. A current profile or
+  // an unsigned feed's editorial name must never add a signature to an older export.
+  function savedCredit(piece, campaign, byline, attribution) {
+    const blocks = (piece.text || "").trimEnd().split(/\r?\n\r?\n/);
+    const line = blocks.length > 1 ? blocks.at(-1).split(/\r?\n/, 1)[0] : "";
+    const author = (byline?.contributor_id ?? campaign.contributor_id) && byline?.name;
+    const prefix = author && author + " · ";
+    if (prefix && line.startsWith(prefix) && line.length > prefix.length) {
+      return { text: line, author, project: line.slice(prefix.length) };
+    }
+    const project = line === "Syscoin education · AI-assisted" || line === disclosure
+      ? line : attribution || campaign.attribution || disclosure;
+    return { text: project, project };
+  }
+
+  // Keep the full credit legible on a 4:5 card. Wide pen names get a separate line,
+  // reserving space above the footer for both source labels and the illustration.
+  function creditLayout(ctx, credit) {
+    if (!credit.author) return [];
+    function fit(text, start, minimum) {
+      for (let size = start; size >= minimum; size--) {
+        type(ctx, size, 600, sans, -.01);
+        if (ctx.measureText(text).width <= column) return size;
+      }
+      return 0;
+    }
+    const size = fit(credit.text, 35, 28);
+    if (size) return [{ text: credit.text, size }];
+    return [{ text: credit.author, size: fit(credit.author, 34, 22) || 22 },
+      { text: credit.project, size: fit(credit.project, 28, 22) || 22 }];
+  }
+
+  function render(slide, subject, i, count, logos, credit) {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
@@ -323,34 +355,40 @@
     background.addColorStop(1, dark ? "#041747" : "#d2e3ff");
     ctx.fillStyle = background; ctx.fillRect(0,0,width,height);
 
-    // The byline is baked into every slide, including standalone downloads.
+    const footer = creditLayout(ctx, credit);
+    const extra = footer.length ? 64 + (footer.length - 1) * 42 : 0;
     ctx.fillStyle = white;
     ctx.beginPath(); ctx.arc(margin+29,76,35,0,Math.PI*2); ctx.fill();
     ctx.drawImage(logos.sys,margin-8,39,74,74);
     if (logos.zk) ctx.drawImage(logos.zk,768,34,84,84);
-    type(ctx, 31, 600, sans, -.01);
     ctx.fillStyle = foreground;
-    ctx.fillText(attribution,151,87,logos.zk ? 598 : 695);
+    if (!footer.length) {
+      type(ctx, 31, 600, sans, -.01);
+      ctx.fillText(credit.project,151,87,logos.zk ? 598 : 695);
+    }
     ctx.textAlign = "right";
     type(ctx, 31, 500, mono);
     ctx.fillText(twoDigits(i+1)+" / "+twoDigits(count),width-margin,87);
     ctx.textAlign = "left";
-    const segment = (column+10) / count;
+    const left = footer.length ? 164 : margin;
+    const right = footer.length ? (logos.zk ? 740 : 850) : width - margin;
+    const segment = (right - left + 10) / count;
     for (let n = 0; n < count; n++) {
       ctx.fillStyle = n === i ? primary : foreground + "40";
-      ctx.fillRect(margin+segment*n,134,segment-10,5);
+      ctx.fillRect(left+segment*n,footer.length ? 74 : 134,segment-10,5);
     }
 
     const heading = paragraph(ctx,slide.title,true);
     const body = paragraph(ctx,slide.body,false);
-    const bodyTop = 1173 - body.height;
-    heading.draw(182,foreground);
-    illustrate(ctx,subject,195+heading.height,bodyTop-17,dark,!!logos.zk);
+    const headingTop = footer.length ? 146 : 182;
+    const bodyTop = 1173 - extra - body.height;
+    heading.draw(headingTop,foreground);
+    illustrate(ctx,subject,headingTop+13+heading.height,bodyTop-17,dark,!!logos.zk);
     body.draw(bodyTop,foreground);
 
     ctx.fillStyle = foreground + "55";
-    ctx.fillRect(margin,1200,column,2);
-    const y = slide.sources.length === 1 ? 1270 : 1252;
+    ctx.fillRect(margin,1200-extra,column,2);
+    const y = (slide.sources.length === 1 ? 1270 : 1252) - extra;
     type(ctx,25,600,mono,.03);
     ctx.fillStyle = subtle;
     ctx.fillText(slide.sources.length === 1 ? "SOURCE" : "SOURCES",margin,y);
@@ -359,6 +397,11 @@
       type(ctx,29,500,sans,-.01);
       if (ctx.measureText(title).width > column-145) type(ctx,26,500,sans,-.01);
       ctx.fillText(sourceLabel(ctx,title,column-145),margin+145,y+38*n);
+    });
+    footer.forEach(({ text, size }, index) => {
+      type(ctx, size, 600, sans, -.01);
+      ctx.fillStyle = index ? subtle : foreground;
+      ctx.fillText(text, margin, 1284 - 42 * (footer.length - 1 - index), column);
     });
     return canvas;
   }
@@ -445,7 +488,7 @@
     });
   }
 
-  function mount(container, piece, {campaign, canExport, verifyExport, attribution}) {
+  function mount(container, piece, {campaign, canExport, verifyExport, attribution, byline}) {
     const root = node("section","media-art");
     root.setAttribute("aria-label","Instagram carousel");
     const status = node("p","ma-status","Preparing the carousel…");
@@ -463,8 +506,8 @@
       const [sys, zk] = await Promise.all([mark("/syscoin-mark.svg"),usesZk.some(Boolean) ? mark("/zksys-mark.svg") : null]);
       if (!active()) return;
       const subjects = slideArt(slides);
-      const byline = attribution || campaign.attribution || disclosure;
-      const pages = slides.map((s,i) => render(s,subjects[i],i,slides.length,{sys,zk: usesZk[i] && zk},byline));
+      const credit = savedCredit(piece, campaign, byline || campaign.bylines?.instagram, attribution);
+      const pages = slides.map((s,i) => render(s,subjects[i],i,slides.length,{sys,zk: usesZk[i] && zk},credit));
       const layout = node("div","ma-layout");
       const preview = node("div","ma-preview");
       const panel = node("div","ma-panel");
@@ -492,7 +535,7 @@
         const slide = slides[current];
         preview.replaceChildren(pages[current]);
         pages[current].setAttribute("role","img");
-        pages[current].setAttribute("aria-label",slide.title+" — "+slide.body+" — "+byline);
+        pages[current].setAttribute("aria-label",slide.title+" — "+slide.body+" — "+credit.text);
         number.textContent = "Slide "+(current+1)+" of "+pages.length;
         Array.from(thumbs.children).forEach((thumb,i) => {
           thumb.setAttribute("aria-pressed",String(i === current));

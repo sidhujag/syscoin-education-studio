@@ -27,28 +27,37 @@
     <div class="intro">
       <div>
         <h1>Channel voices<span>.</span></h1>
-        <p>Set the name, audience and tone for future drafts. Existing sets keep their original profiles.</p>
+        <p>Choose a project feed or a recurring pen name. Writers review and edit AI drafts. Changes apply to future drafts.</p>
       </div>
-      <button id="reload" type="button" class="subtle" aria-label="Refresh profiles" title="Refresh profiles" disabled>
-        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
-        <span>Refresh</span>
-      </button>
+      <div class="profile-tools">
+        <button id="add-contributor" type="button" class="secondary" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>
+          <span>Add contributor</span>
+        </button>
+        <button id="reload" type="button" class="subtle" aria-label="Refresh profiles" title="Refresh profiles" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+        </button>
+      </div>
     </div>
     <p id="error" class="warning" role="alert" hidden></p>
     <div id="loading" class="notice" role="status">Loading channel profiles…</div>
     <noscript>Enable JavaScript to edit channel profiles.</noscript>
     <div id="workspace" hidden>
-      <aside id="chooser" aria-label="Channels">
+      <aside id="chooser" aria-label="Project feeds and contributors">
         <div class="choose-head">
-          <h2>Channels</h2>
+          <h2 id="roster-title">Project feeds</h2>
+          <h2 id="mobile-title">Profiles</h2>
+          <a id="jump-bio" href="#preview" hidden>Bio and drafts ↓</a>
           <button id="unsaved" type="button" class="subtle" hidden></button>
         </div>
-        <select id="channel" aria-label="Channel"></select>
-        <div id="choices"></div>
+        <select id="channel" aria-label="Choose a project feed or contributor"></select>
+        <div id="contributors" role="group" aria-label="Contributors"></div>
+        <h2 id="feed-title" hidden>Project feeds</h2>
+        <div id="choices" role="group" aria-label="Project feeds"></div>
       </aside>
       <section id="unknown" class="notice" hidden>
-        <h2>Channel unavailable</h2>
-        <p>Choose a listed channel to view or edit its profile.</p>
+        <h2>Profile unavailable</h2>
+        <p>Choose a listed project feed or contributor to edit.</p>
       </section>
       <form id="editor" autocomplete="off" aria-labelledby="heading" novalidate>
         <div class="profile-head">
@@ -56,12 +65,35 @@
           <span id="state" class="badge"></span>
         </div>
         <fieldset id="fields">
-          <label for="name">Editorial name <span class="counter" id="name-count" aria-hidden="true"></span></label>
+          <div id="starter-section" hidden>
+            <label for="starter">Starting point</label>
+            <select id="starter" aria-describedby="starter-help"></select>
+            <p class="hint" id="starter-help">Customize an example or start blank. A contributor is available only after you save.</p>
+          </div>
+          <label for="name"><span id="name-label">Editorial name</span><span class="counter" id="name-count" aria-hidden="true"></span></label>
           <input required type="text" id="name" name="name" minlength="2" aria-describedby="name-help">
           <p class="hint" id="name-help">Use a publication name. Keep links, handles and private details out of the profile.</p>
+          <div id="byline-fields" hidden>
+            <label for="series">Series title (optional) <span class="counter" id="series-count" aria-hidden="true"></span></label>
+            <input type="text" id="series" name="series">
+            <fieldset id="destinations" aria-describedby="channel-help">
+              <legend>Channels</legend>
+              <p class="hint" id="channel-help">Choose where this byline can appear. Select at least one.</p>
+              <div id="channel-options"></div>
+            </fieldset>
+          </div>
           <label for="audience">Audience <span class="counter" id="audience-count" aria-hidden="true"></span></label>
-          <input required type="text" id="audience" name="audience" minlength="3" aria-describedby="audience-help">
+          <textarea required rows="2" id="audience" name="audience" minlength="3" aria-describedby="audience-help"></textarea>
           <p class="hint" id="audience-help">Who are you writing for? This appears in the public bio.</p>
+          <div id="intro-field" hidden>
+            <label for="intro">Public intro (optional) <span class="counter" id="intro-count" aria-hidden="true"></span></label>
+            <textarea rows="2" id="intro" name="intro" aria-describedby="intro-help" placeholder="I explain how to read a block explorer."></textarea>
+            <p class="hint" id="intro-help">Say what you explain. Avoid invented biographies or claims about who you are. Leave blank to use your audience.</p>
+            <label for="ticker" id="ticker-label">
+              <input type="checkbox" id="ticker" name="ticker">
+              <span>Include $SYS in the bio</span>
+            </label>
+          </div>
           <label for="voice">Writing direction <span class="counter" id="voice-count" aria-hidden="true"></span></label>
           <textarea required id="voice" name="voice" minlength="10" rows="4" placeholder="Describe the tone, the examples to use and what to leave out."></textarea>
           <label class="learning" for="learn">
@@ -89,7 +121,7 @@
           <span id="status" role="status"></span>
         </div>
       </form>
-      <aside id="preview" aria-label="Profile preview and learning">
+      <aside id="preview" aria-label="Profile preview and learning" tabindex="-1">
         <section class="bio-card" aria-labelledby="bio-heading">
           <div id="cover" aria-hidden="true"></div>
           <div class="bio-text">
@@ -100,6 +132,9 @@
               Copy bio
             </button>
             <p class="hint" id="copy-status" role="status"></p>
+            <a id="prepare" class="primary" hidden>Prepare drafts <span aria-hidden="true">→</span></a>
+            <a id="write-column" class="secondary" hidden>Write a column <span aria-hidden="true">→</span></a>
+            <p class="hint" id="draft-status" hidden>Drafts stay in Studio for your review. Nothing is published automatically.</p>
           </div>
         </section>
         <section id="insights" aria-labelledby="insights-heading">
@@ -110,7 +145,10 @@
         </section>
       </aside>
     </div>
-    <footer><span id="credit">Syscoin education · AI-assisted</span><a href="/outreach/">Back to outreach →</a></footer>
+    <footer>
+      <span id="credit"></span>
+      <nav aria-label="Related tools"><a href="/audience/">Audience</a><a href="/outreach/">Back to outreach →</a></nav>
+    </footer>
   </main>
 </body>
 </html>

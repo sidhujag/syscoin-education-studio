@@ -1,8 +1,11 @@
 """Exercise work description limits through offline organization turns."""
 from unittest import TestCase
 
-from studio import organization, org_runtime as runtime
+from studio import organization, org_improve, org_runtime as runtime, org_store
 from tests import test_org_runtime as scripted
+
+
+CAUSE = "The work description exceeds 4500 characters."
 
 
 class WorkDescriptionLimit(TestCase):
@@ -22,7 +25,8 @@ class WorkDescriptionLimit(TestCase):
         state = organization.read(f.swarm, now=f.now)
         self.assertEqual(state["activity"][0]["kind"], "interruption")
         notice = state["activity"][0]["body"]
-        self.assertEqual(notice, turn["result"])
+        self.assertEqual(turn["result"], f"Turn rejected. {CAUSE} No changes applied.")
+        self.assertIn(CAUSE, notice)
         self.assertNotIn(body.strip()[:40], notice)
         self.assertNotIn(body.strip()[:40], "\n".join(logged.output))
         self.assertEqual(state["config"]["failures"], 1)
@@ -39,7 +43,12 @@ class WorkDescriptionLimit(TestCase):
         self.assertIn("Remove 1 character.", notice)
 
         f = self.f
+        f.restart()
         self.assertTrue(f.tick(after=900, deliverable=dict(scripted.BRIEF, body=body[:-1])))
+        instructions = f.request.call_args.args[4]
+        self.assertIn(CAUSE, instructions)
+        self.assertIn("Check both deliverable.title and deliverable.body", instructions)
+        self.assertNotIn("Received 4501", instructions)
         self.assertEqual(f.one("SELECT body FROM org_work")[0], body[:-1])
         self.assertEqual(f.one("SELECT count(*) FROM org_turns WHERE status='completed'")[0], 1)
         self.assertEqual(f.usage()["calls"], 2)
@@ -50,3 +59,29 @@ class WorkDescriptionLimit(TestCase):
         notice = self.reject(body)
         self.assertIn("4502", notice)
         self.assertIn("Remove 2 characters.", notice)
+
+    def test_different_lengths_share_the_exact_field_cause(self):
+        f = self.f
+        with self.assertLogs(runtime.LOG, "WARNING"):
+            for after, length in ((0, 4501), (900, 12000)):
+                self.assertTrue(f.tick(after=after, deliverable=dict(scripted.BRIEF, body="x" * length)))
+        with org_store.database(f.path) as db:
+            issues = org_improve._opportunities(db, f.now, org_improve._causes(), {}, set())
+        issue, = issues
+        self.assertEqual((issue["signal"], issue["count"]), ("turn:field: " + CAUSE, 2))
+        self.assertNotIn("Received", issue["title"])
+
+    def test_appended_prose_never_selects_a_field_cause(self):
+        f = self.f
+        with self.assertLogs(runtime.LOG, "WARNING"):
+            self.assertTrue(f.tick(deliverable=dict(scripted.BRIEF, body="x" * 4501)))
+        for detail in ("private note", "Received 4501 characters. Remove 42 characters.",
+                       "Received 4501 characters. Remove 1 character."):
+            forged = f"Turn rejected. {CAUSE} {detail} No changes applied."
+            f.update("UPDATE org_turns SET result=?", forged)
+            self.assertNotIn(forged, org_improve._causes())
+            with org_store.database(f.path) as db:
+                hint = runtime._repair_hint(db, "engineering", 500)
+            self.assertNotIn(CAUSE, hint)
+            self.assertNotIn(detail, hint)
+            self.assertNotIn("Check both deliverable.title and deliverable.body", hint)

@@ -513,7 +513,8 @@ def _provider_delay(db, turn, now, wait):
     return max(wait, delay)
 
 
-def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False, provider=False):
+def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False, provider=False,
+          activity=None):
     with database(path,write=True) as db:
         turn = db.execute("SELECT * FROM org_turns WHERE id=?", (key,)).fetchone()
         if turn["finished_at"] is not None:
@@ -533,7 +534,7 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, membe
                 retry = max(hold, now + _provider_delay(db,turn,now,wait))
                 db.execute("UPDATE org_control SET next_at=?,issue=?", (retry,issue))
             else:
-                interruption = event(db,now,turn["member_id"],"interruption","Turn needs another look",message)
+                interruption = event(db,now,turn["member_id"],"interruption","Turn needs another look",activity or message)
                 db.execute("INSERT INTO org_counted_failures(event_id,turn_id) VALUES(?,?)", (interruption,key))
                 db.execute("UPDATE org_minds SET next_at=?,review_at=0 WHERE id=?", (now+900,turn["member_id"]))
                 if turn["member_id"]=="coordinator":
@@ -998,13 +999,16 @@ def process_one(swarm, *, clock=time.time):
         # Never copy model or inbox text into logs or status.
         from .org_store import TextLengthError
         reason = _REJECTIONS.get(str(exc), f"Validation failed while {phase}.")
+        # Retry guidance and improvement signals match the fixed receipt exactly.
+        # Only Activity and the log include the measured length.
+        receipt = f"Turn rejected. {reason} No changes applied."
         if (phase=="checking the deliverable" and isinstance(exc,TextLengthError)
                 and exc.label=="work description" and exc.length>exc.limit):
             excess = exc.length-exc.limit
             unit = "character" if excess==1 else "characters"
             reason += f" Received {exc.length} characters. Remove {excess} {unit}."
         LOG.warning("Turn %d rejected (%s). %s",key,type(exc).__name__,reason)
-        _fail(path,key,int(clock()),f"Turn rejected. {reason} No changes applied.",usage=usage,
+        _fail(path,key,int(clock()),receipt,usage=usage,activity=f"Turn rejected. {reason} No changes applied.",
               member_only=phase=="checking the deliverable" and str(exc) in _WORK_FORMAT)
     except Exception:
         _fail(path,key,int(clock()),"Worker interrupted. The turn is available to retry.",usage=usage)

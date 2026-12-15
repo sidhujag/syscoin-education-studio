@@ -60,6 +60,7 @@ OUTREACH = (
 FIELDWORK = (
     "An API-driven VPN is recommended for modelling localized environments in a way that scales with users. "
     "Rent servers as needed to isolate environments.",
+    "Connections to services like social media and communication apps should ideally go through the same VPN.",
 )
 
 SERVICE_SCOPE = "Studio reads email and public notifications through the host computer."

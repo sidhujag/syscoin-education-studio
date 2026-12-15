@@ -81,6 +81,7 @@ class Direction(TestCase):
                 self.assertEqual(guide["fieldwork"],(
                     "An API-driven VPN is recommended for modelling localized environments in a way that scales "
                     "with users. Rent servers as needed to isolate environments.",
+                    "Connections to services like social media and communication apps should ideally go through the same VPN.",
                 ))
                 self.assertNotIn("VPN",guide["service_scope"])
                 if key in ("coordinator","community","marketing"):

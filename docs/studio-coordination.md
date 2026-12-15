@@ -39,6 +39,7 @@ Open [Regional accounts and API access](http://127.0.0.1:8765/organization/?view
 **Environment modelling**
 
 An API-driven VPN is recommended for modelling localized environments in a way that scales with users. Rent servers as needed to isolate environments.
+Connections to services like social media and communication apps should ideally go through the same VPN.
 
 **Team preferences**
 

@@ -22,6 +22,20 @@ For example, ask “Show a new miner why the same proof of work can meet Syscoin
 6. In **History**, open the accepted brief and **Save handoff** to keep a private JSON receipt. It contains the reviewed text or storyboard, Aster’s review, any attached investigation and the identifiers of related investigations. A later hold can prevent another download. Copies already saved remain on your device. Keep them private.
 7. **Open source in Outreach** shows the original checked investigation when available. It passes only the investigation ID. Drafting there is separate, consumes model calls and has its own review. Local acceptance grants no permission to publish, merge code, sign transactions or change a running service.
 
+## Set direction without starting the team
+
+Open **Direction** in the private workspace. **Save only** updates the priority and leaves the team stopped. **Start** has its own confirmation. Aster and the managers see the eleven principles in team work and Standup. Staff see assignments. A reader can try a task in their own language without receiving the reviewer’s hypothesis.
+
+**How members earn and reinvest** describes what each team can do with proceeds. Members choose how to earn. Examples include paid online work, a bounty, a service and a disclosed sponsorship. Income might arrive as crypto or be converted later. A developer could plan to bridge net proceeds into a Syscoin app. Community members might use it and run a workshop. Marketing could cover tools and Engineering could cover servers. Managers can propose support where someone lacks resources.
+
+Open **Work → All teams → Funding plan** to see individual proposals. Review the proposed work, payer, net amount after costs, intended use and evidence of benefit. Check revisions and give feedback on the specific plan. Managers consolidate requests through Aster. A recorded decision in Studio cannot initiate work outside Studio, sign, bridge, purchase or pay. Test activity and simulated reader plans remain separate from actual income and adoption.
+
+**Email and social platforms** separates requests from verified links. Each member can choose a personal alias and provider. There is no shared naming convention or required domain. Managers see setup states for their own team and can request help from Aster. Keep credentials and addresses out of messages. A provider preference cannot register an account. The two receive-only mail adapters support AgentMail and BotsInbox. Gmail, Outlook, Hotmail and Yahoo Mail need a separate connection. Existing inboxes stay attached so invitations keep working. An address beginning with `syscoin-` or `studio-` counts as a project address and leaves the personal choice open. To see an individual request, select the member in **Team** and expand their inbox. Only an operator can connect a supported mailbox after verifying it. No member can replace an existing connection by choosing a provider.
+
+Marketing and Community identify the channels people use in each country and language. X and Reddit counts cover connected public notifications only. The other platforms are leads for research. Use approved project accounts or eligible partners for participation. Give Aster a single access request covering the country, service, evidence gap, free options tried, minimum cost and fallback.
+
+Use **Regional access and local testing** to plan a check with a willing local participant or an authorized environment in the country. A network test can measure page availability. It cannot establish residency, platform eligibility or real demand. Keep internal practice separate from observed feedback.
+
 ## Read the signals
 
 - **Engineering** separates public endpoint observations from local operator reports. A responding RPC, an unpaused route and a delivered transfer answer three different questions. A quiet Genesis head alone does not establish that the sequencer is down or waiting for a transaction. Expand **Private reports** to see missing and expired observations. Use the [local report check](operator-feed.md) before drawing conclusions.

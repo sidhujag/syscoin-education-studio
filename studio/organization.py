@@ -9,7 +9,7 @@ import json
 import re
 import time
 
-from . import org_brain as brain, org_growth, org_knowledge as knowledge, org_runtime, org_work, org_readers, org_projects, org_room
+from . import org_direction, org_brain as brain, org_growth, org_knowledge as knowledge, org_runtime, org_work, org_readers, org_projects, org_room
 from .org_store import (DAY, Conflict, clean, compact, database, event, hire, init, integer,
                         interrupt, member, remember, retire, settings)
 
@@ -123,7 +123,8 @@ def state(db,now,provider):
             "next_at":max(ctl["next_at"],wake or now) if ctl["enabled"] else None,
             "coordinator":coordinator[0] if coordinator else None,"readers":org_readers.summary(db),
             "decisions":_events(db,"e.attention=1 AND e.resolved_at IS NULL"),
-            "activity":_events(db,"1",count=20),"charter":brain.CHARTER,"purpose":brain.PURPOSE}
+            "activity":_events(db,"1",count=20),"charter":brain.CHARTER,"purpose":brain.PURPOSE,
+            "markets":org_direction.overview(db),"funding":org_direction.FUNDING}
 
 
 def read(swarm, page="", query=None, *, now=None):
@@ -175,7 +176,7 @@ def read(swarm, page="", query=None, *, now=None):
             return org_projects.board(db,_id(query.get("manager_id")), before=_cursor(query,"before"),
                                       project_id=_cursor(query,"project_id"),status=query.get("status",""))
         if page == "work":
-            return org_work.gallery(db,sector=query.get("sector","engineering"),
+            return org_work.gallery(db,sector=query.get("sector","engineering"),kind=query.get("kind",""),
                                     history=_cursor(query,"history"),before=_cursor(query,"before"))
         if page == "events":
             where, params = ["1"], []

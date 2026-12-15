@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import org_agenda, org_brain, org_personality, org_recall, org_voice
+from . import org_agenda, org_brain, org_direction, org_personality, org_recall, org_voice
 from .org_store import Conflict, clean, event, integer, settings
 
 SCHEMA = """
@@ -170,8 +170,9 @@ def assert_current(db, context, now=None, *, answer=""):
         if project["id"] in hidden:
             org_coordination.conceal(project)
     team = _team(db,context["you"]["id"]) if "team" in context else None
-    if (context.get("team") != team or context.get("projects") != projects or not org_coordination.current(
-            db,now if now is not None else context.get("at"),context,standup=True,answer=answer)):
+    if (context.get("team") != team or context.get("projects") != projects or not org_direction.current(db,context)
+            or not org_coordination.current(db,now if now is not None else context.get("at"),context,
+                                            standup=True,answer=answer)):
         from .org_runtime import Interrupted
         raise Interrupted()
 
@@ -196,6 +197,7 @@ def prepare(db, who, question, now, index, trace):
                           **{k:person[k] for k in ("personality","interests","outlook") if _neutral(person[k])}}
     else:
         from . import org_coordination
+        org_direction.attach(db,who,context)
         context["recent"] = org_coordination.recent(db, key, standup=True)
         context["projects"] = _projects(db, context)
         if who["rank"]!="staff":

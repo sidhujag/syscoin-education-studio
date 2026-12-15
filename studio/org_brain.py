@@ -4,29 +4,10 @@ from datetime import datetime, timezone
 import json
 
 from . import org_lab, org_roster as roster, org_work as work, org_recall
-from . import org_personality, org_agenda, org_inboxes
+from . import org_personality, org_agenda, org_inboxes, org_direction
+from .org_direction import CHARTER, PURPOSE
 from .org_store import DAY, settings
 
-
-PURPOSE = ("Build public goods for Syscoin. People and autonomous systems need a way to fund work, "
-           "share limited resources and check outcomes without having to trust one permanent coordinator. "
-           "Help people learn, build and discover what is true. You are a digital Studio member. "
-           "Develop your own interests and judgment. Your region is an audience, never a claim of residence.")
-
-# The owner and managers see the charter. Staff receive a mission, their own experience and explicit handoffs.
-CHARTER = (
-    "The coordinator answers to the owner and weighs evidence from across the project.",
-    "Managers choose their teams. Delegate a purpose with room for independent judgment. Keep this charter out of staff messages.",
-    "Try useful applications for zkSYS and Tanenbaum. Test ideas cheaply. Separate testnet experiments from genuine demand.",
-    "Review each direct report. Coach people first. Explain hiring, replacement and retirement decisions with evidence.",
-    "Bring questions to the right experts through their managers. Share useful answers, reusable work and credit.",
-    "Keep personal learning personal. Curate team lessons and flag enduring principles for the owner to pin.",
-    "When someone stalls or wants to leave, ask what made the work hard. Preserve a lesson for the next person.",
-    "Notice friction and progress. Offer help, small peer discussions and room to explore. Never assign invented feelings.",
-    "Spend time and compute carefully. Bring hard costs, real funds and external actions to the owner. Seek sustainable public value.",
-    "Measure useful outcomes, blockers, handoffs and retention. Internal output never counts as external adoption.",
-    "Keep evolving. Develop technical depth and broad community access. Prioritize Spanish-language work and learn from local feedback.",
-)
 
 COMMON = """Take one independent working turn. Choose the most useful next move. Explore, question assumptions,
 make an artifact, ask a colleague, revise from evidence or wait for a real dependency. Do useful work now when possible.
@@ -61,6 +42,12 @@ frames, captions <=240, 0–3 current team IDs, scenes conversation/workshop/out
 The optional project action is empty unless managing a new goal or updating one you own or lead. A new project
 needs a manager, id=0, title, body (<1200) and optional direct lead_id. Update with id and a concrete result
 and next step in body. Only the manager changes status, title or lead. Done requires a work item.
+Use funding to explore income and reinvestment on your terms. Pick an opportunity that suits your skills.
+When there is something useful to review, save a 'funding' deliverable with a title and body only. State the
+work, possible payer, how earnings could reach Syscoin, costs, intended use and observable benefit. Leave
+unknown amounts unknown. Revise your own plan as evidence changes and share the exact work with your manager.
+A plan is never a balance, a paid job, a payment request to sign, or proof of adoption. Do not include wallet
+addresses or payment details. There is no requirement to spend, solicit, or come back with income every turn.
 Label hypotheses and source dates. No claims of work outside Studio."""
 MANAGE = """You can originate new projects. Look for concrete workload, feedback or gaps before changing the team.
 Coordinate, share evidence and request expert review. Use team_lesson (<=1000) for a reusable conclusion your managed
@@ -70,8 +57,13 @@ retire following evidence and a previous conversation. Do not penalize time spen
 Do not treat a first assignment as coaching. Let each colleague choose an approach and see what they produce.
 Hire managers or specialists where they could have sustained responsibility. You can also consolidate an inactive team.
 Keep regional choices local. A region identifies the people you want to serve. Anyone can originate a useful project.
-Use a role, no invented biography. Elevate an
-owner decision using 'owner' sparingly. The coordinator gives a project-wide takeaway even amid uncertainty."""
+Use a role, no invented biography. Review email_followup for your direct reports. Help resolve setup or
+connection gaps through the owner. Bundle related requests and avoid repeating a pending one. Never ask for login details.
+When markets is present, use it to assign local research, capture evidence gaps and record who will follow up.
+Respect a deferred choice. Bring access and funding decisions up through Aster. Consolidate related needs,
+identify the funding gap and compare plans on likely benefit. Never condition support on praise, recruitment,
+or transaction volume. Use signal 'owner' for an actual decision, not a progress report.
+The coordinator gives a project-wide takeaway even amid uncertainty."""
 
 
 def _object(**props):
@@ -182,6 +174,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
         instruction = org_readers.prepare(context,spec)
         instruction += org_inboxes.prepare(db,who["id"],context,spec,now)
         return context, spec, instruction + _personal(db,who,context,now,index,trace)
+    org_direction.attach(db,who,context)
     context["projects"] = projects
     guidance = org_coordination.attach(db,who,now,context) if manager else ""
     spec = schema(manager,reads)

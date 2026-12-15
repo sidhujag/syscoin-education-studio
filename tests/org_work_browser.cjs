@@ -104,7 +104,8 @@ async function view(t, width = 1200, items = fixtures, archive = false) {
             if (exact && !before) rows.unshift(exact);
           } else {
             rows = all.filter((x, i) => (sector === "all" || x.sector === sector)
-              && all.findIndex(y => y.root === x.root) === i);
+              && all.findIndex(y => y.root === x.root) === i
+              && (!query.has("kind") || x.kind === query.get("kind")));
           }
           if (before) rows = rows.filter(x => x.id < before);
           return {items: rows.slice(0, 30), next_before: rows.length > 30 ? rows[29].id : null};
@@ -733,4 +734,27 @@ test("empty teams, paging, delayed replies, offline, invalid history and teardow
   assert.equal(await page.locator("textarea").count(), 0);
   await page.evaluate(() => { work.open(106); work.destroy(); fixture.resume(); });
   assert.equal(await page.locator(".org-work").count(), 0);
+});
+
+for (const width of [320,1200]) test("older funding plan is reviewable without a payment action at "+width,async t=>{
+  const plan=item(2,"funding",0,"A paid workshop","Estimated costs only.",{root:2});
+  const other=Array.from({length:42},(_,i)=>archiveItem(100+i));
+  const page=await view(t,width,[plan,...other],true);
+  assert.equal(await page.locator("[data-work='2']").count(),0);
+  await page.getByLabel("Work type").selectOption("funding");
+  const open=page.getByRole("button",{name:"Inspect A paid workshop"});
+  await open.waitFor();
+  assert.equal(await page.evaluate(()=>fixture.requests.at(-1)),"/organization/work?sector=engineering&kind=funding");
+  await fits(page);
+  await open.click();
+  await page.getByText("Estimated costs only.",{exact:true}).filter({visible:true}).waitFor();
+  assert.match(await page.locator(".ow-article").innerText(),/grants no spending authority/);
+  assert.equal(await page.getByRole("button",{name:/^Pay|^Send funds|^Run|^Approve|^Download/}).count(),0);
+  await fits(page);
+  await page.getByRole("button",{name:"Back to work"}).click();
+  await page.getByText("Clear filters").click();
+  await page.locator(".ow-card").first().waitFor();
+  assert.equal(await page.evaluate(()=>fixture.requests.at(-1)),"/organization/work?sector=engineering");
+  assert.equal(await page.locator("[data-work='2']").count(),0);
+  assert.deepEqual(await page.evaluate(()=>fixture.actions),[]);
 });

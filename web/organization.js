@@ -42,6 +42,8 @@
     $("inside").hidden = $("lock-owner").hidden = true;
     for (const key of ["goal","find","budget"]) $(key).value="";
     for (const key of ["log","questions","matches","metrics","badge","headline","takeaway","charter","purpose",
+                       "point-count","mail-count","mail-progress","mail-existing","mail-policy","channel-totals","channel-note",
+                       "outreach-guide","platforms","fieldwork","earning","uses","review-funding",
                        "running","issue","line","crumbs","responses","capacity","plan-status","show-detail"]) $(key).replaceChildren();
     closeSearch(true);
     notice("");
@@ -78,6 +80,14 @@
         notice("That member is no longer on the active team. Showing the coordinator.",true);
       }
       draw();
+      // Coverage can change independently of the owner's unsaved priority.
+      if ($("settings").open && data.markets) coverage(data.markets.coverage);
+      const url = new URL(location.href);
+      if (url.searchParams.get("direction")==="1") {
+        url.searchParams.delete("direction");
+        history.replaceState(null,"",url);
+        plan(false);
+      }
       if ($("notice").dataset.offline) {
         delete $("notice").dataset.offline;
         notice("");
@@ -457,8 +467,58 @@
       $("older").hidden=!logLast;
     } catch (error) { if (!locked) notice("Couldn’t refresh the activity log. Please retry."); }
   }
+  function coverage({email,marketing}) {
+    $("mail-count").textContent=email.linked+" of "+email.total+" inboxes linked";
+    const counts=[
+      [email.choosing,"yet to choose a personal provider"],[email.proposed,"awaiting connection"],
+      [email.needs_manager,"asking for help"],[email.unassigned,"awaiting assignment"],
+      [email.deferred,"deferred"],[email.attention,"linked with an issue"]
+    ];
+    const gaps=counts.filter(([n])=>n>0).map(([n,label])=>n+" "+label);
+    const work=email.linked-email.personal;
+    $("mail-existing").hidden=!work;
+    $("mail-existing").textContent=work ? work+(work===1?" project address stays":" project addresses stay")+
+      " connected for existing invitations. Personal choices are tracked separately." : "";
+    $("mail-progress").textContent=gaps.join(" · ") || (email.total?"Every active member has a linked inbox.":"No active members.");
+    $("channel-totals").replaceChildren(...[["email","Email"],["x","X"],["reddit","Reddit"]].map(([id,label])=>{
+      const group=node("div");
+      group.append(node("dt",label),node("dd",marketing[id]+" of "+marketing.total));
+      return group;
+    }));
+    $("channel-note").textContent=(marketing.attention?marketing.attention+(marketing.attention===1?" linked account needs attention. ":" linked accounts need attention. "):"")+
+      "X and Reddit links read public notifications. Publishing requires separate approval.";
+  }
+  function guidance() {
+    $("purpose").textContent=data.purpose;
+    $("point-count").textContent=data.charter.length+" principles";
+    $("charter").replaceChildren(...data.charter.map(line=>{
+      const dot=line.indexOf(". ");
+      const li=node("li");
+      if (dot<0) li.textContent=line;
+      else li.append(node("strong",line.slice(0,dot+1)),document.createTextNode(line.slice(dot+1)));
+      return li;
+    }));
+    const funding=data.funding;
+    $("funding").hidden=!funding;
+    if (funding) {
+      $("earning").replaceChildren(...funding.earning.map(line=>node("p",line)));
+      const roles={...funding.uses,managers:funding.managers};
+      $("uses").replaceChildren(...Object.entries(roles).flatMap(([role,use])=>[
+        node("dt",role[0].toUpperCase()+role.slice(1)),node("dd",use)
+      ]));
+      $("review-funding").textContent=funding.review;
+    }
+    const guide=data.markets;
+    $("markets").hidden=$("channels").hidden=!guide;
+    if (!guide) return;
+    coverage(guide.coverage);
+    $("mail-policy").textContent=guide.email_policy;
+    $("outreach-guide").replaceChildren(...guide.outreach.map(line=>node("p",line)));
+    $("fieldwork").replaceChildren(...guide.fieldwork.map(line=>node("p",line)));
+    $("platforms").replaceChildren(...guide.platforms.flatMap(([heading,services])=>[node("dt",heading),node("dd",services)]));
+  }
   function plan(starting) {
-    if (!data) return;
+    if (!data || $("settings").open) return;
     const {config} = data;
     planVersion=config.version;
     for (const name of ["goal","budget","staffing","testnet"]) {
@@ -466,15 +526,21 @@
       if (el.type==="checkbox") el.checked=config[name]; else el.value=config[name]||"";
       el.disabled=config.enabled;
     }
-    $("purpose").textContent=data.purpose;
-    $("charter").replaceChildren(...data.charter.map(line=>node("li",line)));
+    for (const section of $("plan").querySelectorAll("details")) section.open=false;
+    guidance();
+    $("go").hidden=!starting;
+    $("save").classList.toggle("primary",!starting);
     $("dialog-title").textContent=starting?"Start organization":"Direction";
     $("plan-status").hidden=true;$("confirm-row").hidden=config.enabled;
     $("terms").textContent=config.enabled?"Stop the organization before changing these settings. You can give new instructions through a member’s Message button.":
-      "Runs while Studio is online, including after restart, until you stop it. Work stays in Studio for review.";
+      starting ? "Runs while Studio is online, including after restart, until you stop it. Work stays in Studio for review." :
+      "Saving leaves the organization stopped. Use Start separately when you’re ready.";
     $("settings").showModal();
+    $("settings").scrollTop=0;
   }
   async function configure(action) {
+    if (!$("settings").open || !data || data.config.enabled || (action==="start" && $("go").hidden)) return;
+    if (!$("budget").validity.valid) $("budget").closest("details").open=true;
     if (!$("plan").reportValidity()) return;
     try {
       await act({action,version:planVersion,goal:$("goal").value.trim(),
@@ -490,7 +556,9 @@
     try { await act({action:"stop"}); }
     catch (error) { if (!locked) notice("Stop could not be confirmed. "+error.message); }
   }
-  $("plan").onsubmit=e=>{e.preventDefault();configure("start");};
+  // Only the explicit Start confirmation can authorize a running organization.
+  $("plan").onsubmit=e=>e.preventDefault();
+  $("go").onclick=()=>configure("start");
   $("save").onclick=()=>configure("configure");
   $("close").onclick=()=>$("settings").close();
   $("direction").onclick=()=>plan(false);

@@ -10,8 +10,9 @@ from .capabilities import connect
 from .community import CONTROLS, INLINE_SECRET
 
 
-DEFAULT_GOAL = ("Build public goods that let independent people and agents learn, coordinate and create "
-                "on Syscoin. Find a real obstacle, test a useful idea and share something others can verify.")
+DEFAULT_GOAL = ("Aster, help members earn through work they choose and put those earnings to use on Syscoin. "
+                "Build apps people return to, keep services reliable and reach local communities by email and on "
+                "social platforms in their own languages. Show who benefited and why.")
 DAY = 86400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_control(

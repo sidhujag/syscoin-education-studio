@@ -49,6 +49,16 @@ class Coordination(TestCase):
         self.assertEqual(run.sent[-1]["you"]["id"], actor)
         return run.sent[-1]
 
+    def test_a_funding_plan_cannot_advance_a_commissioned_result(self):
+        self.create()
+        self.turn("coordinator",lead="engineering",status="active")
+        self.turn("engineering",deliverable=dict(kind="funding",title="Server costs",body="Estimate hosting."))
+        self.assertEqual(self.item()["phase"],"engineering")
+        self.assertIsNone(self.item()["work"]["engineering"])
+        self.assertFalse(self.r.rows("SELECT * FROM org_work"))
+        self.assertTrue(self.r.rows("SELECT 1 FROM org_events WHERE kind='returned' AND body LIKE '%funding%'"))
+
+
     def test_existing_source_to_two_teams_and_exact_owner_review(self):
         source = self.source()
         self.assertEqual(self.create(**source),1)

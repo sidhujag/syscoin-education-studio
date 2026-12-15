@@ -26,13 +26,23 @@ function card() {
     work:{engineering:work(1,"engineering","Mika Soren","How Core checks the work"),
           marketing:work(2,"marketing","Romi Tejada","A short explanation for miners")},source};
 }
-async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable=false,drop=false}={}) {
+async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable=false,drop=false,direction=false}={}) {
   const p=await browser.newPage({viewport:{width,height},isMobile:width<=500,hasTouch:width<=500,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const members=[member("coordinator","Aster Venn","Studio coordinator"),member("marketing","Romi Tejada","Marketing lead"),
                  member("engineering","Mika Soren","Engineering manager")];
   const data={now,members,metrics:{decisions:0},charter:[],provider:"codex",config:{version:1,enabled:false},
     decisions:[],activity:[],usage:{calls:0,input_tokens:0,output_tokens:0}};
+  if (direction) Object.assign(data,{
+    funding:{earning:["Earn through work you choose."],review:"Review the costs.",managers:"Help contributors.",
+      uses:{engineering:"Servers.",developers:"Apps.",community:"Local guides.",marketing:"Tools."}},
+    purpose:"Build public goods.",charter:Array.from({length:11},(_,i)=>"Point "+(i+1)+". A real outcome."),
+    config:{...data.config,staffing:true,testnet:false,budget:6,goal:"Help newcomers test a wallet."},
+    markets:{platforms:[["Local communities","微信 WeChat · Bilibili"]],email_policy:"Choose an individual inbox.",
+      outreach:["Check local use."],fieldwork:["Record evidence."],
+      coverage:{email:{total:42,linked:5,personal:0,choosing:40,needs_manager:1,proposed:1,attention:0,unassigned:0},
+                marketing:{total:10,email:1,x:0,reddit:0,attention:0}}}
+  });
   const board={at:now,heads:{engineering:"engineering",marketing:"marketing"},counts:empty?{}:{owner:1},
     items:empty?[]:[card()],signals:{
       outreach:{active:0,review:1},research:{fresh:20,total:20},jobs:{running:0,queued:0},inbox:{open:11,unread:8,activity:153},
@@ -207,4 +217,61 @@ test("accepted briefs can be saved locally and a later hold blocks another copy"
   await widthOK(p);
   assert.equal(later.length,0);
   assert.deepEqual(writes,[]);
+});
+
+for (const width of [320,390,1280]) test("Direction is private and saves without starting at "+width+"px",async t=>{
+  const {p,writes,data}=await pageFor(t,{width,height:width===320?520:844,query:"&direction=1",direction:true});
+  const modal=p.locator("#settings");
+  await modal.waitFor();
+  assert.equal(new URL(p.url()).searchParams.has("direction"),false);
+  assert.equal(await p.locator("#go").isVisible(),false);
+  assert.equal(await p.locator("#charter li").count(),11);
+  assert.match(await p.locator("#mail-count").innerText(),/5 of 42/);
+  await p.locator("#funding summary").click();
+  assert.deepEqual(await p.locator("#uses dt").allTextContents(),["Engineering","Developers","Community","Marketing","Managers"]);
+  assert.match(await p.locator("#funding").innerText(),/Studio cannot move money/);
+  await p.locator("#funding summary").click();
+  await p.locator("#channels summary").click();
+  assert.match(await p.locator("#platforms").innerText(),/微信 WeChat/);
+  assert.deepEqual(await p.locator("#channel-totals dd").allTextContents(),["1 of 10","0 of 10","0 of 10"]);
+  assert.match(await p.locator("#mail-progress").innerText(),/1 asking for help/);
+  assert.equal(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  await p.locator("#goal").fill("Check the local onboarding guide.");
+  assert.match(await p.locator("#mail-existing").innerText(),/5 project addresses stay connected/);
+  data.markets.coverage.email.linked++;
+  data.markets.coverage.email.personal++;
+  data.markets.coverage.email.choosing--;
+  data.markets.coverage.marketing.attention=1;
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await p.locator("#mail-count").filter({hasText:"6 of 42"}).waitFor();
+  assert.match(await p.locator("#channel-note").textContent(),/1 linked account needs attention/);
+  assert.equal(await p.locator("#goal").inputValue(),"Check the local onboarding guide.");
+  await p.locator("#staffing").press("Enter");
+  await p.locator("#plan details").last().locator("summary").click();
+  await p.locator("#budget").fill("12");
+  await p.locator("#budget").press("Enter");
+  assert.deepEqual(writes,[]);
+  await p.locator("#save").click();
+  await modal.waitFor({state:"hidden"});
+  assert.deepEqual(writes.map(x=>[x.action,x.goal,x.budget]),[["configure","Check the local onboarding guide.",12]]);
+  await p.locator("#lock-owner").click();
+  await p.locator("#inside").waitFor({state:"hidden"});
+  for (const id of ["purpose","charter","earning","uses","review-funding","mail-count","mail-existing","mail-policy","channel-totals","platforms","fieldwork"])
+    assert.equal(await p.locator("#"+id).textContent(),"");
+  assert.equal(await p.locator("#goal").inputValue(),"");
+});
+
+test("Start requires an explicit confirmation and respects the original budget",async t=>{
+  const {p,writes}=await pageFor(t,{direction:true});
+  await p.locator("#direction").click();
+  assert.equal(await p.locator("#go").isVisible(),false);
+  await p.locator("#close").click();
+  await p.locator("#run").click();
+  await p.locator("#testnet").press("Enter");
+  await p.locator("#plan details").last().locator("summary").click();
+  await p.locator("#budget").press("Enter");
+  assert.deepEqual(writes,[]);
+  await p.locator("#go").click();
+  await p.locator("#settings").waitFor({state:"hidden"});
+  assert.deepEqual(writes.map(x=>[x.action,x.budget,x.testnet]),[["start",6,false]]);
 });

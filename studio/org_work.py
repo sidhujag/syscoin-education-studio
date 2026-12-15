@@ -21,7 +21,7 @@ READS = {
     "tanenbaum": "Read-only Tanenbaum testnet height and SHA-256 check.",
 }
 TESTNET = {"zksys", "tanenbaum"}
-KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard")
+KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard", "funding")
 MAX_WORK_BYTES = 32768
 
 
@@ -116,6 +116,8 @@ def prepare(spec, observation):
               "revision_of":integer(spec["revision_of"],0,2**63-1,"previous work ID"),
               "source_code":clean(spec["code"],9000,"program",optional=True),
               "input_data":"", "ok":None, "chart":None, "output":""}
+    if kind == "funding" and (result["source_code"] or spec.get("fixture","").strip()):
+        raise ValueError("Use plain text for a funding plan.")
     if kind == "storyboard":
         result["story"] = _story(spec["fixture"])
     if kind in ("program", "chart"):
@@ -149,6 +151,8 @@ def save(db, now, who, spec, links, reader=""):
                            (spec["revision_of"],who["id"])).fetchone()
         if not prior:
             raise ValueError("Only an author can revise their work.")
+        if (prior["kind"]=="funding") != (spec["kind"]=="funding"):
+            raise ValueError("Keep a funding plan separate from other work.")
         version, root = prior["version"]+1, prior["root"]
         if db.execute("SELECT 1 FROM org_work WHERE root=? AND version>=?", (root,version)).fetchone():
             raise ValueError("Use the latest revision.")
@@ -167,10 +171,12 @@ def save(db, now, who, spec, links, reader=""):
     return key
 
 
-def gallery(db, *, sector="engineering", history=None, before=None):
+def gallery(db, *, sector="engineering", kind="", history=None, before=None):
     """Page by work ID. An old linked revision gets one reserved slot on the first page."""
     args = []
     order = "w.id DESC"
+    if kind and (kind not in KINDS or history is not None):
+        raise ValueError("Choose a work type for the gallery or a revision for history.")
     if history is not None:
         args.append(integer(history, 1, 2**63-1, "work ID"))
         where = "w.root=(SELECT root FROM org_work WHERE id=?)"
@@ -188,6 +194,9 @@ def gallery(db, *, sector="engineering", history=None, before=None):
         if sector != "all":
             where += " AND m.sector=?"
             args.append(sector)
+        if kind:
+            where += " AND w.kind=?"
+            args.append(kind)
     if before is not None:
         where += " AND w.id<?"
         args.append(integer(before, 1, 2**63-1, "work cursor"))

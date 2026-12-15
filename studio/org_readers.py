@@ -32,6 +32,9 @@ since your previous view, <=400). Use empty strings for question or changed if n
 Give a short title and report. Use outlook for your evolving perspective, memory for an optional private
 lesson and focus for what you might explore next. Set your next revisit or leave.
 Optionally choose read for the next turn and reference for a library ID only. Private work is optional.
+Independently of feedback, you may sketch a hypothetical 'funding' idea in plain text. Choose an example of
+work you would enjoy, what it could earn, and whether you would use any of it in an app or help others learn.
+You can decline. There is no reward for a reaction, a purchase, a referral or a favorable opinion.
 For program or chart use analysis_language, with read as data or a synthetic JSON fixture. A chart returns
 {type:'line' or 'bars',labels:[strings],values:[numbers],unit:string}. Never claim output before seeing it.
 Use revision_of for your own prior work ID. Use empty strings, zero and [] for unused fields."""
@@ -49,7 +52,7 @@ _READINGS = {
     "settlement": "Dated public references on application settlement.",
 }
 _LIBRARY = set(documents.PAGES) | {"auxpow-target", "auxpow-validation", "bitcoin-mining", "bitcoin-payment"}
-_WORK = ("design", "proposal", "program", "chart")
+_WORK = ("design", "proposal", "program", "chart", "funding")
 _VISIBLE_WORK = (*_WORK, "storyboard")
 
 # Remove organizational framing even when it is embedded in an otherwise
@@ -95,14 +98,15 @@ def _claimed_experience(value):
 
 
 def _neutral(value):
-    from .org_brain import CHARTER, PURPOSE
+    from .org_direction import CHARTER, PURPOSE, FIELDWORK, OUTREACH, EARNING, USES, SUPPORT, REVIEW
     from .org_store import DEFAULT_GOAL
 
     text = " ".join(value.split()).casefold() if isinstance(value, str) else ""
     if not text or _DIRECTION.search(text) or _claimed_experience(text):
         return False
     # Also suppress charter passages forwarded verbatim without a role label.
-    return not any(sentence.casefold() in text for part in (*CHARTER, PURPOSE, DEFAULT_GOAL)
+    restricted = (*CHARTER, *FIELDWORK, *OUTREACH, *EARNING, *USES.values(), SUPPORT, REVIEW, PURPOSE, DEFAULT_GOAL)
+    return not any(sentence.casefold() in text for part in restricted
                    for sentence in part.split(". ") if len(sentence) >= 25)
 
 
@@ -186,7 +190,7 @@ def _prototypes(work, actor, attached, invitations):
     item = work.get("inspect") or {}
     own = item.get("member_id") == actor
     shared = any((item.get("id"), source) in attached for source in (item.get("member_id"), "owner", "project"))
-    if item.get("kind") in _VISIBLE_WORK and (own or shared):
+    if item.get("kind") in _VISIBLE_WORK and (own or (shared and item["kind"]!="funding")):
         fields = ["id", "title", "kind", "body", "output", "ok", "version"]
         if own:
             fields.append("code")

@@ -51,9 +51,11 @@ _PROVIDERS = {"botsinbox":org_botsinbox, "agentmail":org_mail}
 _CHANNELS = ("email","x","reddit")
 _KEY = re.compile(r"[a-z0-9_-]{1,120}\.token")
 _MEET = re.compile(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}")
-_SETUP = ("Choose how to get your own work email for invitations. You can use an existing "
-          "authorized address or propose an eligible provider. Include any cost or approval "
-          "you need. You can also defer. Keep secrets and sign-in links out of your reply.")
+EMAIL_POLICY = ("Choose a personal inbox and your own alias without a Syscoin or Studio prefix. "
+                "Use an eligible existing account or choose a provider such as Gmail, Outlook (Hotmail) "
+                "or Yahoo Mail. Different domains are fine. Ask your manager for help if needed. "
+                "Share only the provider choice. Keep addresses and sign-in details private.")
+_MANAGER_HELP = "Manager help requested."
 
 
 def vault(path):
@@ -130,14 +132,14 @@ def connect(path, actor, provider, account, handle, key_ref, *, clock=time.time)
 
 
 def enroll(db, now, actor):
-    if db.execute("SELECT 1 FROM org_accounts WHERE member_id=? AND channel='email'", (actor,)).fetchone():
-        return False
     person = member(db,actor)
+    if _email_state(db,actor)["state"] != "unassigned":
+        return False
     created = db.execute("INSERT OR IGNORE INTO org_enrollment(member_id,issued_at) VALUES(?,?)",
                          (actor,now)).rowcount
     if created:
         # Standing assignment, not a separate paid turn. A reader can leave without being woken.
-        event(db,now,person["parent_id"] or "owner","onboarding","Choose a work inbox · "+person["name"],_SETUP,peer=actor)
+        event(db,now,person["parent_id"] or "owner","onboarding","Choose a personal inbox · "+person["name"],EMAIL_POLICY,peer=actor)
     return bool(created)
 
 
@@ -145,8 +147,8 @@ def onboard(path, now=None):
     now = int(time.time() if now is None else now)
     with database(path,write=True) as db:
         db.execute("INSERT OR IGNORE INTO org_enrollment_policy VALUES(1)")
-        members = db.execute("SELECT id FROM org_members WHERE active").fetchall()
-        return sum(enroll(db,now,r["id"]) for r in members)
+        pending = [r["id"] for r in _email_states(db) if r["state"]=="unassigned"]
+        return sum(enroll(db,now,actor) for actor in pending)
 
 
 def pending_invite(db, actor, now):
@@ -301,6 +303,60 @@ def check(path, actor):
         return {"inbox":view(db,actor,int(time.time()))}
 
 
+def _email_states(db, *, manager=None, actor=None):
+    # A prior project address can continue to receive invitations while its
+    # owner chooses a personal provider. Only expose the classification.
+    where, params = "", [_MANAGER_HELP]
+    if manager is not None:
+        where += " AND m.parent_id=?"
+        params.append(manager)
+    if actor is not None:
+        where += " AND m.id=?"
+        params.append(actor)
+    return db.execute("""SELECT m.id,m.sector,a.member_id IS NOT NULL AS linked,
+        coalesce(a.issue!='',0) AS attention,
+        CASE WHEN a.member_id IS NOT NULL AND lower(a.handle) NOT LIKE 'syscoin-%'
+             AND lower(a.handle) NOT LIKE 'studio-%' THEN 'personal'
+             WHEN e.member_id IS NULL THEN 'unassigned'
+             WHEN e.decided_at IS NULL THEN 'choosing'
+             WHEN e.plan=? THEN 'needs_manager'
+             WHEN trim(e.plan)='' OR lower(e.plan) LIKE 'defer%' THEN 'deferred'
+             ELSE 'proposed' END AS state
+        FROM org_members m LEFT JOIN org_accounts a ON a.member_id=m.id AND a.channel='email'
+        LEFT JOIN org_enrollment e ON e.member_id=m.id WHERE m.active""" + where, params)
+
+
+def _email_state(db, actor):
+    return _email_states(db,actor=actor).fetchone()
+
+
+def followup(db, manager):
+    """On the manager's next ordinary turn, surface only their own unresolved reports."""
+    return {r["id"]:"attention" if r["attention"] else r["state"]
+            for r in _email_states(db,manager=manager) if r["attention"] or r["state"]!="personal"}
+
+
+def coverage(db):
+    """Account links are separate from platform membership, readership and posting rights."""
+    mail = dict(total=0, linked=0, personal=0, attention=0, choosing=0, proposed=0, deferred=0, needs_manager=0, unassigned=0)
+    marketing = dict(total=0, email=0, x=0, reddit=0, attention=0)
+    for row in _email_states(db):
+        mail["total"] += 1
+        mail[row["state"]] += 1
+        mail["linked"] += row["linked"]
+        mail["attention"] += row["attention"]
+        if row["sector"]=="marketing":
+            marketing["total"] += 1
+            marketing["email"] += row["linked"]
+            marketing["attention"] += row["attention"]
+    for row in db.execute("""SELECT a.channel,count(*) AS linked,count(*) FILTER(WHERE a.issue!='') AS issues
+            FROM org_accounts a JOIN org_members m ON a.member_id=m.id
+            WHERE m.active AND m.sector='marketing' AND a.channel IN ('x','reddit') GROUP BY a.channel"""):
+        marketing[row["channel"]] = row["linked"]
+        marketing["attention"] += row["issues"]
+    return {"email":mail, "marketing":marketing}
+
+
 def view(db, actor, now):
     linked = {r["channel"]:r for r in db.execute("SELECT * FROM org_accounts WHERE member_id=?", (actor,))}
     task = db.execute("SELECT * FROM org_enrollment WHERE member_id=?", (actor,)).fetchone()
@@ -314,8 +370,18 @@ def view(db, actor, now):
         elif row:
             state = "attention" if row["issue"] else "connected"
             detail = row["issue"] or ("Incoming mail only." if channel=="email" else "Public notifications only.")
-        elif channel=="email" and task:
-            state, detail = "waiting", task["plan"] or "Choosing an inbox on their next turn."
+        if active and channel=="email" and task:
+            progress = _email_state(db,actor)["state"]
+            if progress != "personal":
+                if not row:
+                    state = "waiting"
+                if progress == "proposed":
+                    choice = "Requested personal provider · " + task["plan"]
+                elif progress == "choosing":
+                    choice = "Choosing a personal provider on their next turn."
+                else:
+                    choice = task["plan"] or "Choice deferred."
+                detail = (detail+" " if detail else "") + choice
         accounts.append(dict(channel=channel,state=state,detail=detail,handle=row["handle"] if row else "",
                              checked_at=row["checked_at"] if row else None))
     rows = db.execute("""SELECT id,channel,at,sender,title,body AS text,url,redacted,calendar,seen_at FROM
@@ -332,14 +398,14 @@ def prepare(db, actor, context, schema, now):
     """Separate untrusted messages and private account details from all inference."""
     accounts = [dict(r) for r in db.execute("""SELECT channel,checked_at,issue!='' AS unavailable
                                             FROM org_accounts WHERE member_id=?""",(actor,))]
-    task = db.execute("""SELECT 1 FROM org_enrollment WHERE member_id=? AND decided_at IS NULL""",
-                      (actor,)).fetchone()
+    task = _email_state(db,actor)
     instruction = ""
-    if task and not any(a["channel"]=="email" for a in accounts):
+    if task and task["state"]=="choosing":
         schema["properties"]["email_plan"] = {"type":"string"}
         schema["required"].append("email_plan")
-        context["email_setup"] = _SETUP
-        instruction = ("\nIn email_plan, give your own choice in up to 240 characters. "
+        context["email_setup"] = (("Keep your work inbox for existing invitations. " if task["linked"] else "")
+                                  + EMAIL_POLICY)
+        instruction = ("\nIn email_plan, give only a provider name (up to 80 characters) or write manager for help. "
                        "It is a request only. Nothing is registered, paid or connected by a reply.")
     if accounts:
         items = db.execute("""SELECT id,channel,at,calendar FROM org_notifications
@@ -360,8 +426,18 @@ def acknowledge(db, actor, now, context, result):
         db.execute("""UPDATE org_notifications SET seen_at=? WHERE member_id=? AND id=?
                       AND channel=? AND at=? AND calendar=? AND seen_at IS NULL""",
                    (now,actor,item["id"],item["channel"],item["at"],item["kind"]=="calendar invitation"))
-    if "email_setup" in context and result.get("email_plan","").strip():
-        plan = clean(result["email_plan"],240,"email plan")
-        db.execute("""UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=?
-                      AND NOT EXISTS(SELECT 1 FROM org_accounts WHERE member_id=? AND channel='email')""",
-                   (plan,now,actor,actor))
+    if "email_setup" in context:
+        task = _email_state(db,actor)
+        had_link = any(a["channel"]=="email" for a in context.get("inbox",{}).get("accounts",()))
+        if not task or task["state"]!="choosing" or bool(task["linked"])!=had_link:
+            return
+        # Setup must never strand an unrelated assignment. Invalid responses
+        # become a request for help, without storing the supplied text.
+        try:
+            choice = clean(result.get("email_plan"),80,"email provider")
+        except ValueError:
+            choice = ""
+        if not choice or choice.casefold()=="manager" or "@" in choice or "://" in choice:
+            choice = _MANAGER_HELP
+        db.execute("""UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=? AND decided_at IS NULL""",
+                   (choice,now,actor))

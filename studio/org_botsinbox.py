@@ -46,13 +46,16 @@ def identity(credential, inbox_id):
 
 
 def provision(credential, member_id, name, client_id, *, local_part=None):
-    """Use an exact chosen local part or a deterministic workspace/member default.
+    """Create only an explicitly chosen alias. A previous default is recoverable on retry.
 
     Studio accepts 3–32 lowercase ASCII letters, digits or single internal
     hyphens. A conflict never authorizes a replacement address or a second POST.
     """
     mail._member(member_id, name, client_id)
-    if local_part is None:
+    recovering = local_part is None
+    if recovering:
+        # Older callers could omit the alias. Look up an existing receipt after
+        # an interruption, but never create a synthesized address on a miss.
         stem = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
         stem = re.sub("[^a-z0-9]+", "-", stem).strip("-")[:12].rstrip("-") or "member"
         tag = sha256(f"{client_id}\0{member_id}".encode()).hexdigest()[:12]
@@ -65,6 +68,8 @@ def provision(credential, member_id, name, client_id, *, local_part=None):
     for ident, active in accounts.items():
         if active == address:
             return {"account_id": ident, "handle": address}
+    if recovering:
+        raise MailError("Choose an individual mailbox alias before creating an inbox.")
     if address in addresses:
         raise MailError("The selected BotsInbox address is unavailable.")
     created = mail._request(HOST, credential, "/v0/inboxes", body={"local_part": local_part})

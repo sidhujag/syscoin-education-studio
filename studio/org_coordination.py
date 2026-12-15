@@ -392,6 +392,8 @@ def advance(db, who, now, decision, work_id, row, context):
             raise ValueError("Wait for the coordinator to assign this stage to you.")
         if work_id:
             work = db.execute("SELECT ok,kind FROM org_work WHERE id=? AND member_id=?", (work_id,actor)).fetchone()
+            if work and work["kind"]=="funding":
+                raise ValueError("Keep funding plans separate from a commissioned draft or technical result.")
             if not work or work["ok"] == 0 or (phase=="marketing" and work["kind"] in ("program","chart")):
                 raise ValueError("Submit a usable draft or a successful result for review.")
             next_phase = "check_"+phase

@@ -146,16 +146,47 @@
         <h2 id="dialog-title">Direction</h2>
         <button type="button" id="close">Close</button>
       </div>
-      <label for="goal">What should the coordinator prioritize?</label>
-      <textarea id="goal" name="goal" required maxlength="1200" rows="4"></textarea>
-      <p class="muted">Managers see this direction. They choose projects and pass concrete assignments to their teams.</p>
-      <label class="choice"><input type="checkbox" id="staffing"><span>Allow managers to hire, reorganize and replace digital members. Review every change in Activity.</span></label>
-      <label class="choice"><input type="checkbox" id="testnet"><span>Allow read-only checks on zkSYS Genesis and Tanenbaum. No signing or transfers.</span></label>
-      <details class="inset">
-        <summary>Shared purpose and manager charter</summary>
+      <label class="priority" for="goal">What should Aster prioritize?</label>
+      <textarea id="goal" name="goal" required maxlength="1200" rows="5"></textarea>
+      <p class="muted">Managers see this priority and the charter. Staff receive assignments. Readers get a neutral question.</p>
+      <details class="inset" id="principles">
+        <summary>Manager charter <span id="point-count"></span></summary>
         <p id="purpose"></p>
         <ol id="charter"></ol>
       </details>
+      <details class="inset" id="funding">
+        <summary>How members earn and reinvest</summary>
+        <div id="earning"></div>
+        <h3>What the money could support</h3>
+        <dl id="uses"></dl>
+        <p id="review-funding" class="muted"></p>
+        <p class="muted">Plans appear under Work → All teams → Funding plan. Studio cannot move money.</p>
+      </details>
+      <details class="inset" id="channels">
+        <summary>Email and social platforms <span id="mail-count"></span></summary>
+        <h3>Individual inboxes</h3>
+        <p id="mail-progress"></p>
+        <p id="mail-existing" class="muted" hidden></p>
+        <h3>What members are asked to do</h3>
+        <p id="mail-policy"></p>
+        <p class="muted">Studio can read mail from AgentMail and BotsInbox. Other providers can be requested but have no direct connection here.</p>
+        <h3>Marketing connections</h3>
+        <dl id="channel-totals"></dl>
+        <p class="muted" id="channel-note"></p>
+        <div id="outreach-guide"></div>
+        <h3>Where to look first</h3>
+        <p class="muted">Check local use before choosing a platform. These examples are separate from the connections above.</p>
+        <dl id="platforms"></dl>
+      </details>
+      <details class="inset" id="markets">
+        <summary>Regional access and local testing</summary>
+        <div id="fieldwork"></div>
+        <h3>Example for a reader in Lagos</h3>
+        <p>“Find where you’d try zkSYS on your phone. What would you do first? Where would you stop?”</p>
+        <p class="muted">The reviewer records the country, language, test conditions and evidence. Keep the expected answer out of the task.</p>
+      </details>
+      <label class="choice"><input type="checkbox" id="staffing"><span>Allow managers to hire, reorganize and replace digital members. Review changes in Activity.</span></label>
+      <label class="choice"><input type="checkbox" id="testnet"><span>Allow read-only checks on zkSYS Genesis and Tanenbaum. No signing or transfers.</span></label>
       <details class="inset">
         <summary>Compute and privacy</summary>
         <p>Members share this Mac’s Codex allowance. Matching notes, assigned messages and work are sent to Codex. Keep credentials and sensitive data out.</p>
@@ -167,7 +198,7 @@
       <p id="plan-status" role="alert" hidden></p>
       <div class="actions" id="confirm-row">
         <button type="button" id="save">Save only</button>
-        <button class="primary" id="go" type="submit">Start organization</button>
+        <button class="primary" id="go" type="button" hidden>Start organization</button>
       </div>
     </form>
   </dialog>

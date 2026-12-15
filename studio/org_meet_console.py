@@ -41,6 +41,7 @@ class Permission:
     code: str = field(repr=False)
     shared_chat: bool
     notes: org_meet_memory.Snapshot = field(repr=False)
+    follow_discussion: bool = False
 
     def valid(self, db, now):
         ctl = org_store.settings(db)
@@ -78,6 +79,16 @@ class Session:
 
     def voice(self, event):
         hint = _VOICE_HINTS.get(event)
+        if event == "listening" and self.grant.follow_discussion:
+            hint = "Aster is following the discussion and chose to listen."
+        self._hint(hint)
+
+    def voice_queued(self, reply, delivery):
+        # Only local elapsed times. No claim about when the speaker stopped
+        # or whether another participant heard the audio.
+        self._hint(f"Audio queued in {reply + delivery:.1f}s · Reply {reply:.1f}s · Voice and handoff {delivery:.1f}s")
+
+    def _hint(self, hint):
         with self.owner.lock:
             if (hint and self.owner.active is self and self.owner.stage == "joined"
                     and not self.cancel.is_set() and self.voice_hint != hint):
@@ -201,6 +212,7 @@ class Controller:
                 if self.stage == "idle" and self.checked and not ready:
                     detail = "Run Check setup again before requesting admission."
                 return dict(configured=configured, active=bool(self.active), state=self.stage,
+                            follow_discussion=bool(self.active and self.active.grant.follow_discussion),
                             voice_hint=self.active.voice_hint if self.active and self.stage=="joined" else "",
                             detail=_LIMIT if remaining==0 and not self.active else detail,
                             remaining=remaining, session=self.active.session if self.active else "",
@@ -263,7 +275,7 @@ class Controller:
         code = _CODE.fullmatch(str(data.get("code", "")).strip().lower())
         if not code or data.get("consent") is not True:
             raise ValueError("Check the Meet code and confirm everyone agrees.")
-        if any(type(data.get(k, False)) is not bool for k in ("shared_chat","include_notes","allow_rejoin")):
+        if any(type(data.get(k, False)) is not bool for k in ("shared_chat","include_notes","allow_rejoin","follow_discussion")):
             raise ValueError("Review the Meet options.")
         with org_store.database(self.path) as db, self.lock:
             if request in self.requests:
@@ -282,7 +294,7 @@ class Controller:
             if data.get("approved_ids", []) != list(notes.ids) or (data.get("include_notes") and not notes.ids):
                 raise Conflict("The approved lessons changed. Review the selection again.")
             grant = Permission(ctl["epoch"],bool(ctl["enabled"]),now+org_meet.DURATION,
-                               code[1],data.get("shared_chat",False),notes)
+                               code[1],data.get("shared_chat",False),notes,data.get("follow_discussion",False))
             self._start(grant, data.get("allow_rejoin",False))
             self.requests[request] = digest
 
@@ -309,7 +321,8 @@ class Controller:
             api = self._api()
             self._clear(api)
             room = org_meet.Conversation(self.path,grant.epoch,grant.until,"",clock=self.clock,
-                                        rehearsal=not grant.enabled,approved=current)
+                                        rehearsal=not grant.enabled,approved=current,
+                                        follow_discussion=grant.follow_discussion)
             with org_store.database(self.path) as db:
                 if _remaining(db,int(self.clock()))==0:
                     raise SetupError(_LIMIT)

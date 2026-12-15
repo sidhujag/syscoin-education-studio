@@ -54,7 +54,9 @@
     code.autocapitalize="none";
     code.placeholder="meet.google.com/abc-defg-hij";
     const invitation=button("Use recent invitation","invite");
-    const chat=checkbox(), notes=checkbox(), rejoin=checkbox(), consent=checkbox();
+    const follow=checkbox(), chat=checkbox(), notes=checkbox(), rejoin=checkbox(), consent=checkbox();
+    follow.checked=true;
+    const followHint=el("p","hint","Aster can speak up when useful without anyone saying her name. Each model decision uses a Studio turn, even if she stays quiet.");
     const noteLabel=el("span","count");
     const join=button("Join Meet","join");
     const nextStep=el("p","hint");
@@ -64,8 +66,10 @@
         el("div","row",check,readiness),
         el("label","field","Meeting link or code",code),
         invitation,
+        el("label","option",follow,"Follow the conversation"),
+        followHint,
         el("label","option",chat,"Read shared chat"),
-        el("p","hint","Start a message to everyone with “Aster”. She replies aloud. You can follow up once within 45 seconds if yours is the next message."),
+        el("p","hint","Only messages sent to everyone. Start with “Aster” for a spoken reply. You can follow up once within 45 seconds if yours is the next message."),
         el("label","option",notes,noteLabel),
         el("p","hint","In Memory, choose Find standup lessons to review Aster’s notes. For a new personal lesson, select Aster Venn and check Approve for standup.")
       ),
@@ -79,6 +83,8 @@
     const panel=el("div","panel",suggestion,voice,detail,setup);
     panel.id="meet-"+crypto.randomUUID();
     toggle.setAttribute("aria-controls",panel.id);
+    followHint.id=panel.id+"-follow";
+    follow.setAttribute("aria-describedby",followHint.id);
     nextStep.id=panel.id+"-next";
     join.setAttribute("aria-describedby",nextStep.id);
     const notice=el("p","notice");
@@ -99,11 +105,13 @@
       const ready=fresh && state.configured && state.ready && state.remaining!==0;
       const busy=Boolean(pending);
       const count=state.approved_ids.length;
+      const mode=active && state.state!=="leaving" && typeof state.follow_discussion==="boolean" ?
+        (state.follow_discussion ? " Following the conversation." : " “Follow the conversation” is off.") : "";
       text(status,!fresh ? "Meet status unavailable." :
         pending?.action==="join" ? "Requesting admission…" :
         pending?.action==="leave" ? "Requesting departure…" :
         state.remaining===0 && !active ? "No Studio turns left" :
-        labels.get(state.state) || (ready ? "Ready" : "Setup required"));
+        (labels.get(state.state) || (ready ? "Ready" : "Setup required"))+mode);
       status.classList.toggle("om-live",fresh && active && state.state==="joined");
       text(voice,fresh && active && state.state==="joined" && pending?.action!=="leave" ?
         state.voice_hint || "" : "");
@@ -133,7 +141,7 @@
         "Check voice, Meet and Codex allowance. No model call.");
       text(noteLabel,"Include approved notes ("+count+")");
       check.disabled=active || busy || !fresh;
-      code.disabled=chat.disabled=rejoin.disabled=active || busy || !fresh;
+      code.disabled=follow.disabled=chat.disabled=rejoin.disabled=active || busy || !fresh;
       invitation.hidden=!fresh || !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(state.invitation);
       invitation.disabled=code.disabled || invitation.hidden;
       notes.disabled=code.disabled || !count;
@@ -232,7 +240,7 @@
       code.oninput();
       code.focus();
     };
-    chat.onchange=notes.onchange=rejoin.onchange=()=>{
+    follow.onchange=chat.onchange=notes.onchange=rejoin.onchange=()=>{
       consent.checked=false;
       render();
     };
@@ -246,7 +254,7 @@
     join.onclick=event=>{
       if (!event.isTrusted || panel.hidden || join.disabled || !consent.checked || !code.value.trim()) return;
       send({action:"join",code:code.value.trim(),consent:true,shared_chat:chat.checked,
-        allow_rejoin:rejoin.checked,
+        follow_discussion:follow.checked,allow_rejoin:rejoin.checked,
         include_notes:notes.checked,approved_ids:notes.checked ? state.approved_ids.slice() : [],
         request_id:crypto.randomUUID(),revision:state.revision,epoch:state.epoch,enabled:state.enabled});
     };

@@ -253,6 +253,72 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.auth.call_count, 2)
         self.assertEqual(self.quota.call_count, 2)
 
+    def test_fresh_meet_and_private_voice_can_pass_a_stalled_worker_probe(self):
+        entered, release = threading.Event(), threading.Event()
+        sent = []
+
+        def auth(*_):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(5))
+            return True
+
+        self.auth.side_effect = auth
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            worker = pool.submit(self.request, "organization_turn", before_send=lambda: sent.append("worker"))
+            try:
+                self.assertTrue(entered.wait(1))
+                for name in ("standup_conversation", "organization_reply"):
+                    voice = pool.submit(self.request, name, before_send=lambda n=name: sent.append(n))
+                    self.assertEqual(voice.result(timeout=2)[1], (17, 8))
+                self.assertEqual(sent, ["standup_conversation", "organization_reply"])
+                self.assertNotIn("windows", runner._cached)
+            finally:
+                release.set()
+            self.assertEqual(worker.result(timeout=2)[1], (17, 8))
+        self.assertEqual(sent[-1], "worker")
+        self.assertEqual(self.auth.call_count, 3)
+        self.assertEqual(self.quota.call_count, 3)
+        self.assertEqual(runner.status()["windows"], [self.week])
+
+    def test_voice_reserve_during_worker_preflight_blocks_both_before_authorization(self):
+        # A valid dashboard reading does not authorize the voice request.
+        self.assertTrue(runner.available())
+        entered, release = threading.Event(), threading.Event()
+
+        def quota(*_):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(5))
+                return [self.week]
+            return [{**self.week, "used_percent": 95}]
+
+        self.quota.side_effect = quota
+        def reject():
+            self.fail("No authorization expected")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            worker = pool.submit(self.request, "organization_turn", before_send=reject)
+            try:
+                self.assertTrue(entered.wait(1))
+                voice = pool.submit(self.request, "standup_conversation", before_send=reject)
+                with self.assertRaisesRegex(StepError, "reserve") as blocked:
+                    voice.result(timeout=2)
+                self.assertTrue(blocked.exception.unspent)
+            finally:
+                release.set()
+            with self.assertRaisesRegex(StepError, "reserve") as sibling:
+                worker.result(timeout=2)
+            self.assertTrue(sibling.exception.unspent)
+        self.launch.assert_not_called()
+
+    def test_voice_without_login_never_probes_quota_or_authorizes(self):
+        self.auth.return_value = False
+        with self.assertRaisesRegex(StepError, "Sign in") as error:
+            self.request("organization_reply", before_send=lambda: self.fail("No authorization expected"))
+        self.assertTrue(error.exception.unspent)
+        self.quota.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_three_members_and_one_voice_can_run_together(self):
         entered, release = threading.Barrier(2), threading.Event()
         authorized = []

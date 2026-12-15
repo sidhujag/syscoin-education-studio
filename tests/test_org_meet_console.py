@@ -91,6 +91,27 @@ class MeetConsole(TestCase):
         self.assertEqual(self.f.usage()["calls"], 0)
         self.assertFalse(self.f.rows("SELECT 1 FROM org_receipts WHERE request_id=?", request["request_id"]))
 
+    def test_follow_discussion_is_scoped_to_this_grant_with_local_timing_only(self):
+        def joined(room, api, *args, **kwargs):
+            room.approved.progress("joined")
+            room.approved.voice_queued(3.25, .75)
+            self.entered.set()
+            self.release.wait(5)
+        self.attend.side_effect = joined
+        with self.assertRaises(ValueError):
+            self.ctl.action(self.request(follow_discussion="true"))
+        self.ctl.action(self.request(follow_discussion=True,allow_rejoin=True))
+        self.assertTrue(self.entered.wait(5))
+        self.assertTrue(self.attend.call_args.args[0].follow_discussion)
+        self.assertTrue(self.ctl.rejoin.follow_discussion)
+        state = self.ctl.state()
+        self.assertTrue(state["follow_discussion"])
+        self.assertIn("Audio queued in 4.0s",state["voice_hint"])
+        self.assertFalse(self.attend.call_args.kwargs["shared_chat"])
+        ended = self.finish()
+        self.assertFalse(ended["follow_discussion"])
+        self.assertEqual(ended["voice_hint"], "")
+
     def test_last_call_used_between_preflight_and_join(self):
         self.f.update("UPDATE org_control SET budget=1")
         data = self.request()

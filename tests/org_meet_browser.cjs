@@ -58,7 +58,7 @@ async function fixture(t,{width=1080,state=idle}={}) {
   return {
     page,toggle,join:button("Join Meet"),check:button("Check setup"),leave:button("Leave"),
     invite:button("Use recent invitation"),revoke:button("Revoke rejoin"),rejoin:checkbox(/let Aster choose to rejoin/i),
-    input:page.getByRole("textbox",{name:/meeting link or code/i}),
+    input:page.getByRole("textbox",{name:/meeting link or code/i}),follow:checkbox("Follow the conversation"),
     consent:checkbox(/everyone/i),chat:checkbox(/shared chat/i),notes:checkbox(/approved notes/i),
     update:value=>page.evaluate(s=>fixture.control.update(s),value),
     set:values=>page.evaluate(v=>{Object.assign(fixture,v);},values),
@@ -127,19 +127,26 @@ test("Verified setup explains what still blocks Join and updates after consent r
 
 test("Only a fresh joined session shows the voice status alongside Meet details",async t=>{
   const voice_hint="Aster is preparing a spoken reply.";
-  const joined={...live,voice_hint,detail:"Choose Leave to end the call."};
+  const joined={...live,voice_hint,follow_discussion:true,detail:"Choose Leave to end the call."};
   const app=await fixture(t,{state:joined,width:320});
   const hint=app.page.getByText(voice_hint,{exact:true});
+  const status=app.page.locator(".om-status");
+  assert.match(await status.innerText(),/Following the conversation/);
   await app.toggle.click();
   assert.ok(await hint.isVisible());
   assert.ok(await app.page.getByText(joined.detail,{exact:true}).isVisible());
   await app.fits();
   await app.update(null);
   assert.equal(await hint.count(),0);
+  assert.doesNotMatch(await status.innerText(),/conversation/);
   await app.update(joined);
+  assert.ok(await hint.isVisible());
+  await app.update({...joined,follow_discussion:false,revision:"11",session:"second-call"});
+  assert.match(await status.innerText(),/“Follow the conversation” is off/);
   assert.ok(await hint.isVisible());
   await app.update({...joined,state:"leaving",revision:"11"});
   assert.equal(await hint.count(),0);
+  assert.doesNotMatch(await status.innerText(),/conversation/);
   await app.update({...idle,voice_hint,state:"ended",revision:"12"});
   await app.update(joined);
   assert.equal(await hint.count(),0);
@@ -151,6 +158,7 @@ test("A stopped organization can join by deliberate click with exactly the appro
   const url="https://meet.google.com/"+code;
   await app.toggle.click();
   await app.input.fill(url);
+  assert.ok(await app.follow.isChecked());
   assert.equal(await app.chat.isChecked(),false);
   assert.equal(await app.notes.isChecked(),false);
   assert.equal(await app.rejoin.isChecked(),false);
@@ -159,7 +167,7 @@ test("A stopped organization can join by deliberate click with exactly the appro
   assert.ok(await app.join.isDisabled());
   await app.consent.check();
   assert.ok(await app.join.isEnabled());
-  for (const field of [app.input,app.chat,app.notes,app.rejoin,app.consent]) await field.press("Enter");
+  for (const field of [app.input,app.follow,app.chat,app.notes,app.rejoin,app.consent]) await field.press("Enter");
   assert.deepEqual(await app.requests(),[]);
   await app.set({reply:live});
   await app.join.click();
@@ -167,8 +175,60 @@ test("A stopped organization can join by deliberate click with exactly the appro
   const id=requests[0][1].request_id;
   assert.match(id,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
   assert.deepEqual(requests,[["/organization/meet",{action:"join",code:url,consent:true,shared_chat:true,
-    allow_rejoin:false,include_notes:true,approved_ids:[7,19],request_id:id,revision:"9",epoch:4,enabled:false}]]);
+    follow_discussion:true,allow_rejoin:false,include_notes:true,approved_ids:[7,19],request_id:id,revision:"9",epoch:4,enabled:false}]]);
   assert.ok(await app.leave.isVisible());
+});
+
+test("Changing conversation mode requires fresh consent and leaves shared chat independent",async t=>{
+  const app=await fixture(t,{width:320});
+  await app.toggle.click();
+  const hint=app.page.locator("#"+await app.follow.getAttribute("aria-describedby"));
+  assert.match(await hint.innerText(),/without anyone saying her name/);
+  assert.match(await hint.innerText(),/Studio turn, even if she stays quiet/);
+  assert.ok(await app.page.getByText(/Only messages sent to everyone/).isVisible());
+  await app.input.fill(code);
+  await app.chat.check();
+  for (const checked of [false,true,false]) {
+    await app.consent.check();
+    await app.follow.setChecked(checked);
+    assert.equal(await app.consent.isChecked(),false);
+    assert.ok(await app.join.isDisabled());
+    assert.ok(await app.chat.isChecked());
+  }
+  assert.deepEqual(await app.requests(),[]);
+  await app.consent.check();
+  await app.set({reply:{...live,follow_discussion:false}});
+  await app.join.click();
+  const requests=await app.requests();
+  assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:true,
+    follow_discussion:false,allow_rejoin:false,include_notes:false,approved_ids:[],request_id:requests[0][1].request_id,
+    revision:"9",epoch:4,enabled:false}]]);
+  await app.fits();
+});
+
+test("A conversation opt-out survives interrupted polls and a failed Join without keeping consent",async t=>{
+  const app=await fixture(t);
+  await app.toggle.click();
+  await app.follow.uncheck();
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.update(null);
+  assert.ok(await app.follow.isDisabled());
+  await app.update({...idle,revision:"10"});
+  assert.equal(await app.follow.isChecked(),false);
+  assert.equal(await app.consent.isChecked(),false);
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.set({drop:true});
+  await app.join.click();
+  await app.update({...idle,revision:"11"});
+  assert.equal(await app.follow.isChecked(),false);
+  assert.equal(await app.consent.isChecked(),false);
+  assert.ok(await app.join.isDisabled());
+  const requests=await app.requests();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0][1].follow_discussion,false);
+  assert.equal(requests[0][1].shared_chat,false);
 });
 
 test("A recent invitation fills the meeting only when chosen and needs fresh consent",async t=>{
@@ -218,7 +278,7 @@ test("Rejoining requires explicit opt-in and renewed consent for that call",asyn
   await app.join.click();
   const requests=await app.requests();
   assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
-    allow_rejoin:true,include_notes:false,approved_ids:[],request_id:requests[0][1].request_id,
+    follow_discussion:true,allow_rejoin:true,include_notes:false,approved_ids:[],request_id:requests[0][1].request_id,
     revision:"9",epoch:4,enabled:false}]]);
 });
 
@@ -285,7 +345,7 @@ test("A lost Join response recovers through polls without another submission",as
   const requests=await app.requests();
   assert.equal(requests.length,1);
   assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
-    allow_rejoin:false,include_notes:false,approved_ids:[],request_id:requests[0][1].request_id,revision:"9",epoch:4,enabled:false}]]);
+    follow_discussion:true,allow_rejoin:false,include_notes:false,approved_ids:[],request_id:requests[0][1].request_id,revision:"9",epoch:4,enabled:false}]]);
 });
 
 test("A live poll restores Leave even before the Join reply arrives",async t=>{

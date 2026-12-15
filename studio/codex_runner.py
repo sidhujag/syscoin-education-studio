@@ -114,7 +114,7 @@ def _reservation(name, before_send):
             except OSError:
                 raise StepError("The local Codex reservation is unavailable.", retryable=True, wait=30, unspent=True) from None
             try:
-                yield
+                yield slot
             finally:
                 os.close(handle)
             return
@@ -172,13 +172,21 @@ def _backoff(reason, seconds):
             _cooldown_until, _cooldown_reason = until, reason
 
 
-def _probe(key, binary, env, background_slot=None):
+def _probe(key, binary, env, background_slot=None, reserved_slot=None):
+    def read():
+        signed = key[-1] and _auth(binary, env)
+        return signed, _windows(binary, env) if signed else []
+
+    # A reserved voice turn already owns its thread and file locks. Read its
+    # own fresh limits without waiting behind workers or replacing their UI
+    # snapshot. Background status checks still use the shared probe lock.
+    if reserved_slot is _voice_slot:
+        return read()
     # CLI processes can take seconds. Never hold the dashboard state lock while waiting.
     with _probe_lock:
         if background_slot is not None and background_slot.locked():
             return
-        signed = key[-1] and _auth(binary, env)
-        windows = _windows(binary, env) if signed else []
+        signed, windows = read()
         with _state_lock:
             _cached.update(key=key, until=time.monotonic() + 30, signed=signed, windows=windows)
         return signed, windows
@@ -196,7 +204,7 @@ def _summary(fresh=False, *, slot=_slot):
     if fresh:
         # Another slot can replace the dashboard snapshot between probing and
         # checking the gate. Only this request's own reading may authorize it.
-        signed, windows = _probe(key, binary, env)
+        signed, windows = _probe(key, binary, env, None, slot)
     else:
         started = None
         with _state_lock:
@@ -565,9 +573,9 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
     declaration = json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(prompt) + len(declaration) > MAX_REQUEST_BYTES:
         raise StepError("Codex request exceeded the local size limit.", unspent=True)
-    with _reservation(name, before_send):
+    with _reservation(name, before_send) as slot:
         _check_cooldown()
-        binary, env, signed, windows, reason, wait = _summary(fresh=True)
+        binary, env, signed, windows, reason, wait = _summary(fresh=True, slot=slot)
         if not signed:
             raise StepError(reason, retryable=True, wait=max(1, int(wait)), unspent=True)
         if reason:

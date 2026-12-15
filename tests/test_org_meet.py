@@ -361,6 +361,12 @@ class Meeting(TestCase):
         self.assertEqual(self.f.request.call_count,4)
         self.render.assert_not_called()
 
+    def test_meet_reply_cannot_speak_contact_information(self):
+        self.line = "Try the phone number 202-555-0123."
+        self.tick()
+        self.f.request.assert_called_once()
+        self.render.assert_not_called()
+
     def test_no_replay_when_delivery_unknown(self):
         output = Mock(side_effect=TimeoutError)
         with self.assertRaises(TimeoutError):

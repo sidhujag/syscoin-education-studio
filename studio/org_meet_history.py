@@ -113,8 +113,27 @@ def _safe(text):
     return bool(org_meet_memory.safe_body(check))
 
 
+_ASTER = re.compile(r"^\s*[aá]ster(?:\s+venn\b|\s*(?:$|\())", re.I)
+
+
+def _self_row(row, chat):
+    """Check the connector's attribution before any reader strips speaker metadata."""
+    role = "sender" if chat else "speaker"
+    name = row.get(role + "_name")
+    if isinstance(name, str) and _ASTER.match(name):
+        return True
+    for prefix in ("", role + "_", "participant_"):
+        if row.get(prefix + "is_bot") is True or row.get(prefix + "is_self") is True:
+            return True
+    for key in (role, "participant"):
+        person = row.get(key)
+        if isinstance(person, dict) and (person.get("is_bot") is True or person.get("is_self") is True):
+            return True
+    return False
+
+
 def _entry(row, chat, start, end):
-    if not isinstance(row, dict):
+    if not isinstance(row, dict) or _self_row(row, chat):
         return None
     at = row.get("timestamp_ms")
     if type(at) is not int or not start <= at < end:
@@ -157,8 +176,19 @@ def _recent(api, now, *, active_session="", active_chat=False, current_only=Fals
     return live + heapq.nlargest(count - len(live), eligible)
 
 
+def _speaker_key(row, chat):
+    """Compare speakers only inside one call and medium. Never return a participant ID to the model."""
+    role = "sender" if chat else "speaker"
+    uid = row.get(role + "_uuid")
+    if isinstance(uid, str) and uid.strip():
+        return ("id", uid)
+    name = row.get(role + "_name")
+    if isinstance(name, str) and name.strip() and name.strip().casefold() != "participant" and _safe(name):
+        return ("name", name.strip().casefold())
+
+
 def _entries(api, meeting, via, *, newest=False):
-    """Whole, screened entries from one bounded response. Never follow pagination URLs."""
+    """Screen whole entries and mark adjacent same-speaker lines in one bounded response."""
     start, end, ident, consent = meeting
     chat = via == "shared_chat"
     if chat and not consent:
@@ -166,10 +196,13 @@ def _entries(api, meeting, via, *, newest=False):
     endpoint = "chat_messages" if chat else "transcript"
     rows = _get(api, f"/{ident}/{endpoint}")
     valid = (r for r in rows if isinstance(r, dict) and type(r.get("timestamp_ms")) is int)
+    previous = None
     for row in sorted(valid, key=lambda r: r["timestamp_ms"], reverse=newest):
         entry = _entry(row, chat, start, end)
+        actor = _speaker_key(row, chat) if entry else None
         if entry:
-            yield entry
+            yield entry, actor is not None and actor == previous
+        previous = actor
 
 
 def _size(entry):
@@ -188,7 +221,7 @@ def recall(api, now):
         for field in ("shared_chat", "captions"):
             if remaining < 40:
                 break
-            for entry in _entries(api, meeting, field, newest=True):
+            for entry, _ in _entries(api, meeting, field, newest=True):
                 size = _size(entry)
                 if size <= remaining:
                     item[field].append(entry)
@@ -208,7 +241,6 @@ _DISCUSSION = set("""discuss discussed discussion talk talked talking say said
 # Generic recall phrasing shouldn't outrank the speaker or subject the owner named.
 _CONTEXT = _CALL | _RECAP | _DISCUSSION | set("""did about during last latest earlier recent just were
     yesterday today happened remember ultima ultimo pasada pasado anterior hoy ayer nuestra nuestro""".split())
-_QUESTION = re.compile(r"^(?:who|what|when|where|why|how|which|quién|qué|cuándo|dónde|cómo)\b", re.I)
 
 
 _CURRENT = re.compile(
@@ -239,30 +271,69 @@ _CORRECTION = re.compile(r"\b(?:correction|corrected|instead|actually|replace|ne
                          r"corrijo|corrección|en realidad|en su lugar|ahora usa)\b", re.I)
 _SPELLED = re.compile(r"\b(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|"
                       r"cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b[ ,.-]*){3,}", re.I)
+_ASKING = re.compile(
+    r"^(?:(?:hey|hi|so|wait|okay|ok|hola|oye|entonces|aster(?: venn)?|astra|astor) )*"
+    r"(?:what|who|which|when|where|why|how|is|are|was|were|has|have|had|did|do|does|"
+    r"can|could|would|will|should|may|que|cual|quien|como|cuando|donde|recuerdas|sabes|dijiste)\b"
+    r"|\b(?:right|correct|verdad|cierto)\s*$")
+_DOUBTFUL = re.compile(
+    r"\b(?:guess\w*|maybe|perhaps|probably|possibly|might|could be|would be|i think|i believe|"
+    r"i wonder|unsure|uncertain|not|never|isn t|wasn t|aren t|weren t|don t|didn t|"
+    r"wrong|incorrect|mistaken|invalid|creo que|pienso que|quiza\w*|tal vez|supongo|"
+    r"posiblemente|no (?:es|era|fue|estoy|se|creo|dije|son|eran|seria|\d+)|"
+    r"nunca|incorrect[oa]|equivocad[oa])\b")
+
+
+def _question(text):
+    # Captions often lack punctuation.
+    return "?" in text or "¿" in text or bool(_ASKING.search(" ".join(org_knowledge._words(text))))
+
+
+def _unconfirmed(text):
+    return _question(text) or bool(_DOUBTFUL.search(" ".join(org_knowledge._words(text))))
 
 
 def reference_value(text):
     """A statement, short answer or correction beats a later echo of the question."""
     text = text.strip()
-    if "?" in text or "¿" in text or _QUESTION.match(text):
-        return False
     spoken = _SPELLED.search(text)
-    return bool((spoken or _NUMBER.search(text)) and
+    return bool((spoken or _NUMBER.search(text)) and not _unconfirmed(text) and
                 (_BARE.fullmatch(text) or (spoken and spoken.group() == text) or _CORRECTION.search(text)
                  or _REFERENCE.intersection(org_knowledge._words(text))))
 
 
 def _pair(rows, i):
     """Keep a nearby question and answer together inside one call and medium."""
-    def question(row):
-        text = row["text"].strip()
-        return "?" in text or "¿" in text or bool(_QUESTION.match(text))
-
-    asking = question(rows[i])
+    asking = _question(rows[i]["text"])
     j = i + 1 if asking else i - 1
     if (0 <= j < len(rows) and abs(rows[i]["at"] - rows[j]["at"]) <= 25
-            and question(rows[j]) != asking):
+            and _question(rows[j]["text"]) != asking):
         return rows[j]
+
+
+def _subject(text):
+    """A short restatement can repeat the noun and omit its qualifier."""
+    words = org_knowledge._words(text)
+    for noun,verb in zip(words,words[1:]):
+        if verb in {"is","was","es","era"} and len(noun)>2:
+            return noun
+
+
+def _corrections(rows, same_speaker, i):
+    """A short correction can replace a matching fact without repeating the topic."""
+    if _question(rows[i]["text"]):
+        if not _pair(rows, i):
+            return []
+        i += 1  # The answer's speaker can then amend their own answer.
+    updates = []
+    for j in range(i + 1, len(rows)):
+        text = rows[j]["text"]
+        if (not same_speaker[j] or rows[j]["at"] - rows[j-1]["at"] > 60
+                or rows[j]["at"] - rows[i]["at"] > 300 or len(text) > 240
+                or not _CORRECTION.search(text) or _unconfirmed(text)):
+            break
+        updates = [rows[j], *updates[:1]]
+    return updates
 
 
 def _spread(rows, count):
@@ -288,8 +359,11 @@ def _bounded(entries):
     return result
 
 
-def search(api, now, question, index=None, *, active_session="", active_chat=False, days=1, count=2):
+def search(api, now, question, index=None, *, active_session="", active_chat=False, days=1, count=2,
+           reference_topics=()):
     """Rank approved excerpts for this owner question without indexing or storing them."""
+    from . import org_aster_context
+
     terms = set(org_knowledge._terms(question)) - _CONTEXT
     normalized = " ".join(org_knowledge._words(question))
     words = set(normalized.split())
@@ -309,7 +383,8 @@ def search(api, now, question, index=None, *, active_session="", active_chat=Fal
     if not terms and not recap:
         return []
 
-    focus = terms - _REFERENCE - _SPOKEN - _WRITTEN - {
+    topic_terms = org_aster_context.reference_topics if reference_topics else org_knowledge._terms
+    focus = reference_topics or terms - _REFERENCE - _SPOKEN - _WRITTEN - {
         "aster", "studio", "again", "give", "gave", "use", "used", "time", "just", "new", "previous",
         "out", "loud", "other", "app", "current", "vez", "dimos", "ultima", "pasada", "usamos"}
     def relevance(row, previous):
@@ -321,11 +396,13 @@ def search(api, now, question, index=None, *, active_session="", active_chat=Fal
         # arbitrary date, duration or count in a sentence as an answer.
         if not reference or not reference_value(row["text"]):
             return 0, score
+        if reference_topics:
+            content = topic_terms(row["text"])
         # A terse answer or correction borrows its subject from the adjacent
         # question or statement. A new named subject starts a separate thread.
         if (previous and 0 <= row["at"] - previous["at"] <= 60 and
                 not _REFERENCE.intersection(org_knowledge._words(row["text"]))):
-            content.update(org_knowledge._terms(previous["text"]))
+            content.update(topic_terms(previous["text"]))
         return 1 + len(content & focus), score
 
     candidates = []
@@ -341,19 +418,53 @@ def search(api, now, question, index=None, *, active_session="", active_chat=Fal
                 continue
             # The adapter caps each response at 2 MB. Rank the whole screened
             # page before trimming, so a busy chat cannot evict early speech.
-            rows = [dict(row, via=via, meeting_at=meeting[0] // 1000)
-                    for row in _entries(api, meeting, via)]
+            rows, same_speaker = [], []
+            for entry, same in _entries(api, meeting, via):
+                rows.append(dict(entry, via=via, meeting_at=meeting[0] // 1000))
+                same_speaker.append(same)
+            if reference:
+                # Exclude disputed values from the semantic, pairing and chat
+                # fallbacks too. Keep numberless questions beside their answers.
+                rows = [r for r in rows if not ((_NUMBER.search(r["text"]) or _SPELLED.search(r["text"]))
+                                                and _unconfirmed(r["text"]))]
             if recap:
                 overview.extend(rows)
                 continue
-            scores = [relevance(row, rows[i-1] if i else None) for i, row in enumerate(rows)]
-            best = heapq.nlargest(5, (i for i, score in enumerate(scores) if any(score)),
-                                  key=lambda i: (scores[i][0], i) if scores[i][0] else (0, scores[i][1], i))
+            scores, subjects = [], {}
+            for i,row in enumerate(rows):
+                if not same_speaker[i]:
+                    subjects.clear()
+                value,score = relevance(row, rows[i-1] if i else None)
+                text = row["text"]
+                noun = _subject(text)
+                if noun and not _question(text):
+                    prior = subjects.get(noun)
+                    if (prior and 0 <= row["at"]-prior[0] <= 300 and _CORRECTION.search(text)
+                            and len(set(topic_terms(text)) - set(topic_terms(prior[1]))) <= 2):
+                        value,score = max(value,prior[2]),max(score,prior[3])
+                    subjects[noun] = (row["at"],text,value,score)
+                scores.append((value,score))
+            # Rank before trimming. Repeated, unanswered questions must not
+            # crowd out an earlier statement or a complete exchange.
+            def priority(i):
+                value, score = scores[i]
+                if value:
+                    return value, i
+                text = rows[i]["text"]
+                statement = not _question(text)
+                return 0, statement or bool(_pair(rows,i)), score, statement, i
+            best = heapq.nlargest(5, (i for i, score in enumerate(scores) if any(score)), key=priority)
             # At most six per source per call for the optional local encoder.
             # Spread the remaining slots over the call for paraphrased questions.
             samples = _spread([i for i in range(len(rows)) if i not in best], 6-len(best))
             for i in best + samples:
-                candidates.append((rows[i], scores[i], _pair(rows, i)))
+                # A group request for a named subject must not substitute an
+                # unrelated reference, even from a newer call. A terse answer
+                # can still have inherited its subject from an adjacent line.
+                if reference_topics and reference and scores[i][0] < 2:
+                    continue
+                updates = [] if reference else _corrections(rows, same_speaker, i)
+                candidates.append((rows[i], scores[i], _pair(rows, i), updates))
         if overview:
             # A general recap needs a sample of the latest call, even when
             # none of its participants said "discussion" or "reunión".
@@ -382,7 +493,11 @@ def search(api, now, question, index=None, *, active_session="", active_chat=Fal
             pass
 
     ranked = []
-    for i, (item, (value, score), _) in enumerate(candidates):
+    # An unanswered question can itself be requested (e.g. who discussed a
+    # topic), but it cannot establish a fact or decision.
+    report = words & {"ask", "asked", "question", "pregunta", "pregunto", "pregunte"} or (
+        words & {"who", "quien"} and words & (_DISCUSSION | _SPOKEN | _WRITTEN))
+    for i, (item, (value, score), pair, _) in enumerate(candidates):
         score += strengths.get(i, 0)
         chat = item["via"] == "shared_chat"
         if value:
@@ -391,16 +506,25 @@ def search(api, now, question, index=None, *, active_session="", active_chat=Fal
             preferred = (written and chat) or (spoken and not chat)
             ranked.append((2 if preferred else 1, value, item["at"], score, i))
         elif score >= .32:
-            ranked.append((0, score, item["at"], i))
-        elif about_call and chat:
-            ranked.append((0, 0, item["at"], i))
+            echo = not pair and _question(item["text"])
+            if not echo or report or reference:
+                ranked.append((-1 if echo else 0, score, not _question(item["text"]), item["at"], i))
+        elif about_call and chat and (pair or not _question(item["text"])):
+            ranked.append((-2, 0, item["at"], i))
     order = [rank[-1] for rank in sorted(ranked, reverse=True)]
     if written:
         # Preserve matching speech too, e.g. a reader asks about a reference
         # they remember discussing in chat but which was actually spoken.
         preferred = [i for i in order if candidates[i][0]["via"] == "shared_chat"][:3]
         order = preferred + [i for i in order if i not in preferred]
-    picked = [candidates[i][0] for i in order]
-    if order:
-        picked.insert(1, candidates[order[0]][2])
+    picked = []
+    for position, i in enumerate(order):
+        item, _, pair, updates = candidates[i]
+        # Reserve space for the final correction and the matching subject
+        # before other hits or intermediate versions can consume the budget.
+        picked.extend(updates[:1])
+        picked.append(item)
+        if not position or updates:
+            picked.append(pair)
+        picked.extend(updates[1:])
     return _bounded(picked)

@@ -236,6 +236,8 @@ def prepare(db, who, context, index, now, trace):
     query = _prompt(db,now,context,thread[1])
     vector = index.query(query) if index and query else None
     context["memory"] = _notes(db,who,context,query,vector,now,trace,thread)
+    from . import org_episodes
+    org_episodes.prepare(db,context,now,index,vector)
     _personality(db,who,context,query,vector,trace)
     contacts = context["contacts"]
     if query and vector and not context.get("simulation") and contacts:

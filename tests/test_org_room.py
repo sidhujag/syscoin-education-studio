@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from studio import organization, org_room, org_runtime, org_store as store
+from studio import organization, org_knowledge, org_room, org_runtime, org_store as store
 from tests import test_org_runtime as scripted
 
 
@@ -211,6 +211,30 @@ class StandupTests(TestCase):
         usage = f.usage()
         self.assertEqual((usage["calls"], usage["input_tokens"], usage["output_tokens"]), (1, *scripted.USAGE))
         self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE kind='standup'"))
+
+    def test_replaced_note_cancels_stale_reply_and_only_counts_a_started_call(self):
+        f = self.f
+        note = self.act("remember", member_id=ACTOR, scope="personal", kind="note",
+                        title="Workshop label", body="The workshop label is amber.", source="Owner")["note_id"]
+        for phase, color, calls in (("before", "blue", 0), ("during", "green", 1)):
+            with self.subTest(phase=phase):
+                previous = note
+                def replace():
+                    nonlocal note
+                    with store.database(f.path, write=True) as db:
+                        note = org_knowledge.supersede(db, previous, title="Workshop label",
+                            body=f"The workshop label is {color}.", source="Owner", now=f.now)
+                item = self.ask(text="What color is the workshop label?")
+                self.assertTrue(f.tick(after=5, **{phase:replace}))
+                row = f.one("SELECT status,answer FROM org_questions WHERE id=?", item)
+                self.assertEqual(tuple(row), ("cancelled", ""))
+                self.assertEqual((len(f.sent), f.usage()["calls"]), (calls, calls))
+                self.assertFalse(f.rows("SELECT 1 FROM org_recalled WHERE family='note' AND ref=?", previous))
+        f.restart()
+        item = self.ask(text="What color is the workshop label?")
+        self.assertTrue(f.tick(after=5, answer="Green."))
+        self.assertIn("green", str(f.sent[-1]["memory"]))
+        self.assertEqual(self.stage(item)["answer"], "Green.")
 
     def test_retirement_during_answer_cancels_only_the_old_members_question(self):
         f = self.f

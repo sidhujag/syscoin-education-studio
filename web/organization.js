@@ -71,7 +71,7 @@
     if (!locked && !document.hidden) pollTimer = setTimeout(refresh, view==="room" ? 1800 :
       view==="chat" ? 3500 : data?.config.enabled ? 5000 : 15000);
   }
-  async function refresh() {
+  async function refresh(foreground=false) {
     if (locked) return;
     const serial = ++seq;
     try {
@@ -89,7 +89,7 @@
         history.replaceState(null, "", locationNow);
         notice("That member is no longer on the active team. Showing the coordinator.",true);
       }
-      draw();
+      draw({foreground});
       // Coverage can change independently of the owner's unsaved priority.
       if ($("settings").open && data.markets) coverage(data.markets.coverage);
       const url = new URL(location.href);
@@ -190,7 +190,7 @@
       if (push) history.pushState(null,"",url);
       else history.replaceState(null,"",url);
     }
-    if (data) draw(true);
+    if (data) draw({switched:true});
   }
   function select(id, show=true) {
     if (!members.has(id)) { notice("This person is no longer active.",true); return; }
@@ -276,7 +276,7 @@
       parents.unshift(press(p.name,()=>select(p.id,false),"jump"));
     $("crumbs").replaceChildren(...parents);
   }
-  function draw(switched=false) {
+  function draw({switched=false,foreground=false}={}) {
     summary();
     for (const tab of tabs) tab.setAttribute("aria-pressed",tab.dataset.view===view);
     for (const panel of document.querySelectorAll("[data-section]")) panel.hidden=panel.dataset.section!==view;
@@ -289,7 +289,8 @@
     if (view==="studio") rooms.studio?.update(data);
     else rooms.studio?.hide();
     if (view==="team") team();
-    else if (view==="memory" || view==="work") rooms[view].update(data.members,selected,data.now);
+    else if (view==="memory") rooms.memory.update(data.members,selected,data.now,switched || foreground);
+    else if (view==="work") rooms.work.update(data.members,selected,data.now);
     else if (view==="activity") {
       const stats = {active:"Contributors",work:"Work items",handoffs:"Handoffs",checkins:"Check-ins",hires:"Hires",exits:"Departures"};
       $("metrics").replaceChildren(...Object.keys(stats).map(k=>{
@@ -621,7 +622,7 @@
   $("close").onclick=()=>$("settings").close();
   $("direction").onclick=()=>plan(false);
   $("home").onclick=()=>select("coordinator",false);
-  $("refresh").onclick=async()=>{await refresh(); if (view==="activity") loadLog();};
+  $("refresh").onclick=async()=>{await refresh(true); if (view==="activity") loadLog();};
   find.oninput=()=>{
     if (discovery) discovery=find.value.trim() ? {} : null;
     search(true);
@@ -664,6 +665,6 @@
     if (!members.has(selected)) selected="coordinator";
     navigate(tabs.some(t=>t.dataset.view===p.get("view"))?p.get("view"):"team",false);
   });
-  document.addEventListener("visibilitychange",()=>{if (!document.hidden) refresh();});
+  document.addEventListener("visibilitychange",()=>{if (!document.hidden) refresh(true);});
   client.activate();
 })();

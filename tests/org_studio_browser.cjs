@@ -26,7 +26,7 @@ function card() {
     work:{engineering:work(1,"engineering","Mika Soren","How Core checks the work"),
           marketing:work(2,"marketing","Romi Tejada","A short explanation for miners")},source};
 }
-async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable=false,drop=false,direction=false}={}) {
+async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable=false,drop=false,direction=false,manualDesk=false}={}) {
   const p=await browser.newPage({viewport:{width,height},isMobile:width<=500,hasTouch:width<=500,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const members=[member("coordinator","Aster Venn","Studio coordinator"),member("marketing","Romi Tejada","Marketing lead"),
@@ -58,6 +58,10 @@ async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable
     const req=route.request(),u=new URL(req.url()),key=u.pathname.split("/").at(-1);
     const reply=json=>route.fulfill({json});
     if(u.origin===origin) {
+      // The standalone desk test mounts its own root. The dashboard poller
+      // must not update the shell after that test has removed the shell DOM.
+      if(manualDesk && u.pathname==="/organization.js")
+        return route.fulfill({contentType:"application/javascript",body:""});
       if(req.method()==="POST") {
         if(key==="logout"){ authorized=false; return reply({ok:true}); }
         if(key==="organization") {
@@ -94,7 +98,7 @@ async function pageFor(t,{width=1280,height=922,query="",empty=false,unavailable
     return route.abort();
   });
   await p.goto(origin+"/organization/?view=studio"+query);
-  await p.locator(".ad-side .ad-operator").waitFor();
+  if(!manualDesk) await p.locator(".ad-side .ad-operator").waitFor();
   return {p,writes,board,data};
 }
 async function widthOK(p) {
@@ -108,7 +112,7 @@ async function capture(p,name) {
 }
 
 test("the daily queue and weekly review use the same private desk snapshot as briefs",async t=>{
-  const {p,board,data}=await pageFor(t,{width:320,height:640});
+  const {p,board,data}=await pageFor(t,{width:320,height:640,manualDesk:true});
   // Exercise the real modules together, including in isolated builds whose shell omits optional panels.
   for (const name of ["org-cases","org-weekly"]) {
     const global=name==="org-cases"?"StudioCases":"StudioWeekly";
@@ -239,6 +243,39 @@ test("brief instructions stay intact while data refreshes",async t=>{
   assert.equal(writes.length,1);
   assert.equal(writes[0].track,"engineering");
   assert.equal(writes[0].body,"Give me the latest verified readings.");
+});
+
+test("Memory reloads Meet notes on return, Refresh and foreground without losing an unsaved note",async t=>{
+  const {p,writes}=await pageFor(t,{width:390});
+  const items=[],reads=[];
+  await p.route("**/api/private/organization/notes?*",route=>{
+    const query=Object.fromEntries(new URL(route.request().url()).searchParams);
+    reads.push(query);
+    return route.fulfill({json:{items,approved_ids:query.standup ? items.map(n=>n.id) : []}});
+  });
+  const library=p.locator("#library");
+  await btn(p,"Memory").click();
+  await library.getByText(/No notes in this scope/).waitFor();
+  await btn(library,"Add note").click();
+  const draft=library.getByLabel("What to remember");
+  await draft.fill("Review the examples later.");
+  await p.locator('[data-view="studio"]').click();
+  items.push({id:51,member_id:"coordinator",sector:"studio",kind:"note",title:"Meeting takeaway",
+    body:"Use examples with eight decimals.",author:"Aster Venn",source:"Meet takeaway",created_at:now});
+  await btn(p,"Memory").click();
+  await library.getByText("Meeting takeaway").waitFor();
+  items[0]={...items[0],id:52,kind:"lesson",title:"Formatting",author:"Owner",source:"Approved for standup"};
+  await p.locator("#refresh").click();
+  await library.getByText("Formatting").waitFor();
+  await btn(library,"Find standup lessons").click();
+  await library.getByText(/1 selected for Meet/).waitFor();
+  items.length=0;
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await library.getByText(/0 selected for Meet/).waitFor();
+  assert.equal(await library.locator(".sm-card").count(),0);
+  assert.deepEqual(reads.at(-1),{scope:"personal",member_id:"coordinator",q:"Approved for standup",standup:"1"});
+  assert.equal(await draft.inputValue(),"Review the examples later.");
+  assert.deepEqual(writes,[]);
 });
 
 test("accepted briefs can be saved locally and a later hold blocks another copy",async t=>{

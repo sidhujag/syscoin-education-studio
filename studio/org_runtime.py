@@ -384,7 +384,7 @@ def _check_context(db, now, context, revisions):
 
 
 def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None, rehearsal=False,
-             swarm=None, revisions=None):
+             swarm=None, revisions=None, public_lookup=False):
     with database(path,write=True) as db:
         if callable(now):
             now = int(now())
@@ -418,6 +418,8 @@ def _sending(path, key, now, question_context=None, *, brief_context=None, input
             paced = _reserve_hold(db,ctl,now,used)[0]>now if private_only else _paced(ctl,used)
             if paced and not _owner_request(db,actor,brief_context,private_only=private_only):
                 raise Interrupted()
+        if public_lookup:
+            db.execute("UPDATE org_reasoning SET effort='low',reason='Spoken public lookup' WHERE turn_id=?", (key,))
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
 
 
@@ -742,21 +744,33 @@ def process_one(swarm, *, clock=time.time):
                 instructions += _repair_hint(db,actor,key)
             inputs = org_lineage.Inputs()
             inputs.prepare(db,now,context,trace)
+            if question:
+                # The filtered trace includes recalled notes whose IDs stay out of the prompt.
+                inputs.note_ids = [ref for family,ref,*_ in trace if family=="note"]
             revisions = None if question else _project_revisions(db,context)
             if not question:
                 # Only list work still visible after all source and role checks.
                 instructions += brain.revision_choices(db,actor,context,schema)
         meet = getattr(swarm, "meet", None)
         selection = None
-        if question and meet and actor == "coordinator" and "huddle" not in context:
+        from . import org_public
+        public = (org_public.question(question["question"]) if question and "huddle" not in context
+                  and not context.get("simulation") else "")
+        if not public and question and meet and actor == "coordinator" and "huddle" not in context:
             schema, instructions, selection = meet.tools(context,schema,instructions)
         phase = "checking the reply format"
-        result, usage = codex_runner.request("organization_reply" if question else "organization_turn",
-            model,context,schema,instructions,
-            output_tokens=550 if question else 3400, timeout=90 if question else 230, effort=effort,
-            before_send=lambda:_sending(path,key,clock,context if question else None,
-                                         brief_context=None if question else context,inputs=inputs,
-                                         swarm=swarm,revisions=revisions))
+        def before_send():
+            _sending(path,key,clock,context if question else None,
+                     brief_context=None if question else context,inputs=inputs,swarm=swarm,revisions=revisions,
+                     public_lookup=bool(public))
+        if public:
+            spoken, usage = org_public.answer(public,model,before_send,timeout=35)
+            result = {"answer":spoken if actor=="coordinator" else spoken["text"]}
+        else:
+            result, usage = codex_runner.request("organization_reply" if question else "organization_turn",
+                model,context,schema,instructions,
+                output_tokens=550 if question else 3400, timeout=90 if question else 230, effort=effort,
+                before_send=before_send)
         if _shutdown(swarm):
             raise Interrupted()
         if not codex_runner._matches(result,schema):

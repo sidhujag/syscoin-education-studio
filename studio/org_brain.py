@@ -159,7 +159,9 @@ def _personal(db, who, context, now, index, trace):
     context["agenda"] = org_agenda.describe(db,who["id"],now)
     context["you"]["traits"] = org_personality.active(db,who["id"])
     org_recall.prepare(db,who,context,index,now,trace if trace is not None else [])
-    return "\n" + org_personality.INSTRUCTIONS + "\n" + org_agenda.INSTRUCTIONS
+    from .org_episodes import GUIDANCE
+    return ("\n" + org_personality.INSTRUCTIONS + "\n" + org_agenda.INSTRUCTIONS
+            + (GUIDANCE if context.get("earlier_studio") else ""))
 
 
 def _contacts(db, who):

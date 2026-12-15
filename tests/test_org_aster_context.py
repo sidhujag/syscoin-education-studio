@@ -49,8 +49,9 @@ class PersonalHistory(TestCase):
         self.dm("Our shipping ticket number is 555.",NOW-4)
         self.dm("Was the demo number 8125?",NOW-2)
         self.question("I think the demo number is 9917.",NOW-1)
-        for query in ("Which demo number did I give you in private Standup?",
-                      "¿Recuerdas el número de la demostración?", "What was my demo code?"):
+        self.assertEqual(self.get("Which demo number did I give you in private Standup?"),
+                         [dict(at=NOW-30,via="private Standup",text=previous)])
+        for query in ("¿Recuerdas el número de la demostración?", "What was my demo code?"):
             with self.subTest(query=query):
                 self.assertEqual(self.get(query),[dict(at=NOW-20,via="Studio",text=latest)])
         self.question("The demo number is 9090.",NOW-1)

@@ -129,8 +129,18 @@ class Inputs:
         self.used = set()
         self.scope = None
         self.batches = set()
+        self.episodes = None
+        self.note_ids = ()
 
     def current(self, db, now):
+        for ident in self.note_ids:
+            if not db.execute("""SELECT 1 FROM org_notes WHERE id=? AND withdrawn_at IS NULL
+                              AND superseded_by IS NULL""",(ident,)).fetchone():
+                return False
+        if self.episodes:
+            from . import org_episodes
+            if not org_episodes.current(db, *self.episodes, now):
+                return False
         return all(_state(db,now,p) == prior for p,prior in self.seen.items())
 
     def filter(self, db, now, family, ids):
@@ -179,6 +189,7 @@ class Inputs:
 
     def prepare(self, db, now, context, trace):
         from . import org_coordination
+        self.episodes = context.pop("_episode_rows",None)
         if not org_coordination.integrated(db):
             return
         messages = context["messages"]

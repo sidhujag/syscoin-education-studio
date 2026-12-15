@@ -39,8 +39,11 @@ CREATE TRIGGER IF NOT EXISTS org_end_question AFTER UPDATE OF status ON org_turn
 """ + org_huddle.SCHEMA
 MAX_QUEUE = 300
 INSTRUCTIONS = """Give a brief spoken answer in your own voice as the named digital Studio team member.
-Speak to the person who asked. Start with the answer. Aim for one to three short sentences,
-at most 600 characters. No markdown, stage directions, byline or speaker prefix.
+Talk directly to the person who asked. Give a quick answer to a quick question. If they
+are exploring an idea, build on their point, explain your reasoning and give a concrete
+example or implication. Use the earlier exchange to understand a follow-up, including
+a change of mind. Bring your own perspective. Ask a genuine question when useful, not
+automatically. Use natural spoken language, at most 740 characters. No markdown or byline.
 Use your actual responsibilities, evidence and recent work. Say what still needs checking.
 Only claim work you can support. Distinguish a plan, a simulation and an observation.
 You are talking in the private Studio room. Use voice_access for current options and
@@ -62,9 +65,10 @@ ASTER_SPEC = org_brain._object(answer=org_voice.spoken_schema())
 
 
 def reply_format(member):
+    from .org_episodes import GUIDANCE
     if member == "coordinator":
-        return ASTER_SPEC, INSTRUCTIONS + org_voice.BILINGUAL
-    return SPEC, INSTRUCTIONS
+        return ASTER_SPEC, INSTRUCTIONS + org_voice.BILINGUAL + GUIDANCE
+    return SPEC, INSTRUCTIONS + GUIDANCE
 
 
 def voice_access(db, member, now):
@@ -235,7 +239,9 @@ def prepare(db, who, question, now, index, trace):
     """Use the member's own memory without acknowledging any unrelated assignments."""
     binding = org_huddle.binding(db,question["id"]) if "id" in question.keys() else None
     if binding:
+        from . import org_episodes
         context = org_huddle.prepare(db,who,question,binding,now)
+        org_episodes.prepare(db,context,now,index,None)
         if not context.get("simulation"):
             routes = context["voice_access"] = voice_access(db,who["id"],now)
             if who["id"]=="coordinator":
@@ -253,9 +259,6 @@ def prepare(db, who, question, now, index, trace):
                       (SELECT 1 FROM org_huddle_questions h WHERE h.item_id=q.id)
                       ORDER BY id DESC LIMIT 3""", (key,))],
     }
-    if key == "coordinator":
-        from .org_aster_context import personal_history
-        context["earlier_studio"] = personal_history(db, question["question"], now)
     if reader:
         from .org_readers import _neutral
         context["simulation"] = True

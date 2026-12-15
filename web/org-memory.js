@@ -580,13 +580,17 @@
       const target = writing.read();
       return JSON.stringify(readers(target.scope, target.key).map(p => p.id).sort());
     }
-    function update(next, selectedId, now) {
+    function update(next, selectedId, now, reload = false) {
       if (closed) return;
       clock = Number(now) || Date.now() / 1000;
       const active = next.map(({id, parent_id, sector, rank, name, role, region}) =>
         ({id, parent_id, sector, rank, name, role, region}));
       const key = JSON.stringify(active);
-      if (!initial && key === rosterKey) return;
+      if (!initial && key === rosterKey) {
+        // A Meet takeaway or withdrawal can change the notes without changing the roster.
+        if (reload) return load();
+        return;
+      }
       rosterKey = key;
       const previous = !initial && dirty() ? signature() : null;
       members = new Map(active.map(person => [person.id, person]));

@@ -60,6 +60,7 @@ async function fixture(t,{width=1080,state=idle}={}) {
     invite:button("Use recent invitation"),revoke:button("Revoke rejoin"),rejoin:checkbox(/let Aster choose to rejoin/i),
     input:page.getByRole("textbox",{name:/meeting link or code/i}),follow:checkbox("Follow the conversation"),
     consent:checkbox(/everyone/i),chat:checkbox(/shared chat/i),notes:checkbox(/approved notes/i),
+    search:checkbox("Allow public web searches"),
     update:value=>page.evaluate(s=>fixture.control.update(s),value),
     set:values=>page.evaluate(v=>{Object.assign(fixture,v);},values),
     requests:()=>page.evaluate(()=>fixture.requests),
@@ -153,6 +154,39 @@ test("Only a fresh joined session shows the voice status alongside Meet details"
   assert.deepEqual(await app.requests(),[]);
 });
 
+test("Meet shows the active call’s memory permission, including older calls without it",async t=>{
+  const app=await fixture(t,{state:live,width:320});
+  const status=app.page.locator(".om-status");
+  const help=app.page.getByText(/To let Aster recall Studio messages/);
+  assert.equal(await app.toggle.getAttribute("aria-expanded"),"false");
+  assert.match(await status.innerText(),/Studio memory off/);
+  assert.ok(await help.isHidden());
+  await app.fits();
+  await app.toggle.click();
+  assert.match(await help.innerText(),/Leave, reload Studio and rejoin with everyone’s consent/);
+  const off={...live,supports_room_recall:true,use_memory:false,follow_discussion:true,revision:"11"};
+  await app.update(off);
+  assert.match(await status.innerText(),/Following the conversation.*Studio memory off/);
+  assert.ok(await help.isVisible());
+  assert.ok(await app.leave.isEnabled());
+  await app.fits();
+  await app.update(null);
+  assert.doesNotMatch(await status.innerText(),/Studio memory/);
+  assert.ok(await help.isHidden());
+  const on={...off,session:"next",revision:"12",use_memory:true};
+  await app.update(on);
+  await app.update(off);
+  assert.match(await status.innerText(),/Studio memory on/);
+  assert.ok(await help.isHidden());
+  await app.fits();
+  await app.update({...on,state:"leaving",revision:"13"});
+  assert.doesNotMatch(await status.innerText(),/Studio memory/);
+  await app.update({...idle,state:"ended",revision:"14"});
+  assert.doesNotMatch(await status.innerText(),/Studio memory/);
+  assert.equal(await app.consent.isChecked(),false);
+  assert.deepEqual(await app.requests(),[]);
+});
+
 test("Queue timing replaces the receipt only in its current session",async t=>{
   const voice_hint="The connector accepted Aster’s last spoken reply.";
   const voice_timing="Audio queued in 4.0s · Reply 3.2s · Voice and handoff 0.8s";
@@ -208,8 +242,9 @@ test("Shared memory is authorized by the existing consent only when the notice i
   assert.ok(await app.join.isDisabled());
   await app.fits();
   await agreement.check();
-  await app.set({reply:{...live,supports_room_recall:true,follow_discussion:true}});
+  await app.set({reply:{...live,supports_room_recall:true,use_memory:true,follow_discussion:true}});
   await app.join.click();
+  assert.match(await app.page.locator(".om-status").innerText(),/Studio memory on/);
   const requests=await app.requests();
   assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
     follow_discussion:true,use_memory:true,allow_rejoin:false,include_notes:false,approved_ids:[],
@@ -241,6 +276,79 @@ test("A change in memory support requires fresh consent even at the same revisio
   const requests=await app.requests();
   assert.equal(requests.length,1);
   assert.equal(Object.hasOwn(requests[0][1],"use_memory"),false);
+});
+
+test("Web search needs explicit permission and fresh consent, including on a phone",async t=>{
+  const ready={...idle,supports_room_recall:true,supports_public_lookup:true};
+  const app=await fixture(t,{state:ready,width:320});
+  await app.toggle.click();
+  assert.equal(await app.search.isChecked(),false);
+  const hint=app.page.locator("#"+await app.search.getAttribute("aria-describedby"));
+  assert.match(await hint.innerText(),/only the public question.*Private history stays out/);
+  await app.input.fill(code);
+  const consent=app.page.locator(".om-consent");
+  for (const checked of [true,false,true]) {
+    await app.consent.check();
+    await app.search.setChecked(checked);
+    assert.equal(await app.consent.isChecked(),false);
+    assert.ok(await app.join.isDisabled());
+    assert.equal((await consent.innerText()).includes("public web searches"),checked);
+  }
+  await app.fits();
+  assert.deepEqual(await app.requests(),[]);
+  await app.consent.check();
+  await app.update({...ready,now:ready.now+1});
+  const joined={...live,supports_room_recall:true,use_memory:true,supports_public_lookup:true,allow_search:true};
+  await app.set({reply:joined});
+  await app.join.click();
+  const requests=await app.requests();
+  assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
+    follow_discussion:true,use_memory:true,allow_search:true,allow_rejoin:false,include_notes:false,approved_ids:[],
+    request_id:requests[0][1].request_id,revision:"9",epoch:4,enabled:false}]]);
+  const status=app.page.locator(".om-status");
+  assert.match(await status.innerText(),/Studio memory on.*Web search on/);
+  await app.toggle.click();
+  assert.ok(await status.isVisible());
+  await app.fits();
+  await app.update(null);
+  assert.doesNotMatch(await status.innerText(),/Web search/);
+  await app.update({...joined,session:"other",revision:"11",allow_search:false});
+  assert.doesNotMatch(await status.innerText(),/Web search/);
+});
+
+test("Web search permission never carries over to a new setup or returns with support",async t=>{
+  const app=await fixture(t);
+  const ready={...idle,supports_public_lookup:true};
+  await app.toggle.click();
+  assert.ok(await app.search.isHidden());
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.update(ready);
+  assert.ok(await app.join.isDisabled());
+  assert.equal(await app.search.isChecked(),false);
+  await app.search.check();
+  await app.consent.check();
+  await app.update({...idle,supports_public_lookup:"true"});
+  assert.ok(await app.search.isHidden());
+  assert.ok(await app.page.getByText(/Private history stays out/).isHidden());
+  assert.ok(await app.join.isDisabled());
+  await app.update(ready);
+  assert.equal(await app.search.isChecked(),false);
+  await app.search.check();
+  await app.input.fill("xyz-wxyz-xyz");
+  assert.equal(await app.search.isChecked(),false);
+  await app.search.check();
+  await app.toggle.click();
+  await app.toggle.click();
+  assert.equal(await app.search.isChecked(),false);
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.set({reply:{...live,supports_public_lookup:true}});
+  await app.join.click();
+  const requests=await app.requests();
+  assert.equal(requests.length,1);
+  assert.equal(Object.hasOwn(requests[0][1],"allow_search"),false);
+  assert.doesNotMatch(await app.page.locator(".om-status").innerText(),/Web search/);
 });
 
 test("Changing conversation mode requires fresh consent and leaves shared chat independent",async t=>{

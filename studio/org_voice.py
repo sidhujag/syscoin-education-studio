@@ -136,7 +136,8 @@ def language_for(text, language=None):
              "puedo", "puedes", "necesitamos", "subtítulos", "listo", "perfecto", "hecho"))
             or len(words.intersection(("el", "la", "lo", "las", "los", "de", "una", "que", "es",
                                        "ya", "por", "para", "en", "se", "hay", "está", "con",
-                                       "hemos", "vamos", "tenemos", "bien", "cómo", "qué"))) >= 2):
+                                       "hemos", "vamos", "tenemos", "bien", "cómo", "qué",
+                                       "revisa", "cambia", "comprueba", "únicamente"))) >= 2):
         return "es-419"
     return "en-US"
 
@@ -148,7 +149,18 @@ def _plain(text, *, spanish=False):
     # technical notation such as 2² into a different number, 22.
     line = text.translate(str.maketrans("［］＜＞﹤﹥", "[]<><>"))
     line = "".join(" " if unicodedata.category(c).startswith("C") else c for c in line)
-    line = re.sub(r"\[\[.*?\]\]|</?[A-Za-z][\w:-]*(?:\s+[\w:-]+\s*=[^<>]*)?\s*/?>", " ", line, flags=re.S)
+    line = re.sub(r"\[\[.*?\]\]", " ", line, flags=re.S)
+    # A type argument like optional<CAmount> resembles a speech tag. Read
+    # nested type names too, but leave paired tags for the markup filter.
+    def type_arguments(match):
+        args = match[1]
+        if args.count("<") != args.count(">") or f"</{args}>" in line:
+            return match[0]
+        return match[0].replace("<", " de " if spanish else " of ").replace(">", "")
+
+    line = re.sub(r"(?<=\w)<([A-Za-z_][\w:]*(?:(?:<|,\s*)[\w:]+|>)*)>(?!\w)", type_arguments, line)
+    line = re.sub(r"</?[A-Za-z][\w:-]*(?:\s+[\w:-]+\s*=[^<>]*)?\s*/?>", " ", line)
+    line = re.sub(r"->|=>|→|⇒", " flecha " if spanish else " arrow ", line)
     if spanish:
         line = line.replace("<=", " menor o igual que ").replace(">=", " mayor o igual que ")
         line = line.replace("<", " menor que ").replace(">", " mayor que ")

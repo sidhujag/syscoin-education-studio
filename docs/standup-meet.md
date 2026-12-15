@@ -1,6 +1,6 @@
 # Aster in Google Meet
 
-Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&member=coordinator) on the Studio Mac. **Google Meet** brings Aster Venn into one call as a separate participant. She greets the group with “Hi, everyone.” The organization can stay stopped. Invitations and the weekday schedule never start a call.
+Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&member=coordinator) on the Studio Mac. **Google Meet** brings Aster Venn into one call as a separate participant. She greets the group with “Hey team.” The organization can stay stopped. Invitations and the weekday schedule never start a call.
 
 ## Join from Standup
 
@@ -15,6 +15,8 @@ Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&
 **Follow the conversation** is on by default for new Studio calls. Ask “What did we decide about the demo?” or “¿Quién va a presentar?” without saying Aster’s name. At a pause she can answer, ask a question, or give someone else the floor. Say “Aster” to make a direct request. Turn this option off before joining for fewer automatic checks. The choice applies to this call and authorized rejoins.
 
 Each model decision uses one Studio turn, even when Aster stays quiet. Short bursts of conversation are considered together. Aster can use up to 12 recent lines and eight earlier excerpts from the same call, selected for relevance and space. Only **Read shared chat** adds public messages. Earlier excerpts provide context and cannot trigger speech by themselves.
+
+For public facts, ask a self-contained question such as “What’s the weather in Vancouver?” Private Standup can look it up with Codex. For Meet, select **Allow public web searches** before joining. This applies to one meeting and its authorized rejoins. The search receives the question alone. Keep personal information out of the question. If Studio cannot confirm a completed search, it has no verified live answer.
 
 ## English and Spanish
 
@@ -40,7 +42,9 @@ To check audio, send “Aster, can you read this?” to everyone and pause. This
 
 ### How Aster remembers
 
-Aster uses her personal memory in Studio during Meet. She can keep a short takeaway when she hears a useful decision, correction or fact, even when she stays quiet. You can find those notes under **Memory** for **Aster Venn** with the source **Meet takeaway**. They survive a restart. Aster can also draw on relevant facts you told her in private Standup or a direct message. She decides what fits the audience. The Studio screens for sensitive details, but keep secrets out of meetings.
+Each member can recall relevant exchanges they took part in across messages, group chats and Studio voice rooms. Switching views does not create a second identity. Membership and delivery determine which exchanges each person can recall. A reply stays associated with the question that prompted it. A member’s own answer is distinct from what someone else told them.
+
+When **Studio memory on** appears, Aster also uses her personal memory during Meet. She can keep a short takeaway when she hears a useful decision, correction or fact, even when she stays quiet. You can find those notes under **Memory** for **Aster Venn** with the source **Meet takeaway**. They survive a restart. Aster can also draw on relevant facts you told her in private Standup or a direct message. She decides what fits the audience. The Studio screens for sensitive details, but keep secrets out of meetings.
 
 Ask “What did I say on this call?” in private Standup while Meet is still open. To ask about a typed message, say “What did I post in Meet chat?” The source matters when the answers differ. For a recap in a later meeting, try “What did we decide last time?” Aster can look across Meet links.
 

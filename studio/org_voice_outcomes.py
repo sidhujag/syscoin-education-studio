@@ -61,10 +61,16 @@ def record(db, now, outcome, seconds=None, *, feedback=""):
                samples=samples+1,pending=pending+1""", (hour, _revision(), outcome, _elapsed(seconds), feedback))
 
 
-def assigned(db):
-    """Only a committed assignment consumes the fresh evidence. Trend counts stay intact."""
-    if installed(db):
-        db.execute("UPDATE org_voice_outcomes SET pending=0 WHERE pending>0")
+def assigned(db, now, key):
+    """Consume only the observations behind this fix. Keep unrelated signals and all trends."""
+    end = int(now) // _HOUR
+    build = _revision()
+    rows = db.execute("""SELECT hour,revision,outcome,elapsed,feedback FROM org_voice_outcomes
+                         WHERE hour>? AND hour<=? AND revision=? AND pending>0""",
+                      (end - _WEEK, end, build)).fetchall()
+    db.executemany("""UPDATE org_voice_outcomes SET pending=0
+                      WHERE hour=? AND revision=? AND outcome=? AND elapsed=? AND feedback=?""",
+                   (tuple(row) for row in rows if _signal(*tuple(row)[2:]) == key))
 
 
 def _window():
@@ -99,7 +105,19 @@ _SIGNALS = {
 }
 
 
-def summarize(db, now, *, since=None):
+def _signal(outcome, elapsed, feedback):
+    # One terminal input is evidence for at most one fix.
+    if outcome in _FAILURES:
+        return outcome
+    if feedback in _HINTS:
+        return feedback
+    if outcome in ("queued", "clarified") and elapsed in ("under_30s", "over_30s"):
+        return "slow"
+    if outcome == "direct_listen":
+        return outcome
+
+
+def summarize(db, now, *, since=None, generation=None):
     """Read 168 UTC hour buckets. A window includes the current partial hour."""
     if not installed(db):
         return None, []
@@ -133,15 +151,8 @@ def summarize(db, now, *, since=None):
         handoff = outcome in ("queued", "clarified")
         if handoff and elapsed != "unknown":
             timed += pending
-        if outcome in _FAILURES:
-            key = outcome
-        elif feedback in _HINTS:
-            key = feedback
-        elif handoff and elapsed in ("under_30s", "over_30s"):
-            key = "slow"
-        elif outcome == "direct_listen":
-            key = outcome
-        else:
+        key = _signal(outcome, elapsed, feedback)
+        if not key:
             continue
         count, earliest, _ = candidates.get(key, (0, hour, hour))
         candidates[key] = count + pending, earliest, hour
@@ -160,6 +171,7 @@ def summarize(db, now, *, since=None):
         if key == "direct_listen" and (count < 4 or (earliest == latest and count < 6)):
             continue
         title, criteria = _SIGNALS[key]
-        issues.append(dict(id=f"voice-{key}-{since}", title=title, criteria=criteria,
+        suffix = since if generation is None else generation
+        issues.append(dict(id=f"voice-{key}-{suffix}", signal="voice:"+key, title=title, criteria=criteria,
                            count=count, latest_at=latest * _HOUR))
     return windows, sorted(issues, key=lambda issue: (-issue["latest_at"], issue["id"]))

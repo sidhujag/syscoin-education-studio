@@ -73,7 +73,9 @@ BUSY = {
     "operations_poll": "token IS NOT NULL OR lease_until>0",
     "outreach_campaigns": """status IN ('queued','drafting','checking')
         OR token IS NOT NULL OR cancelled_token IS NOT NULL""",
-    "outreach_pending_usage": "1",
+    # Zero marks a finished request whose token count was never reported.
+    # Preserve its ledger entry. Even expired worker leases still block staging.
+    "outreach_pending_usage": "deadline!=0",
     "owner_attention": """status IN ('pending','processing') OR code_state IN ('pending','processing')
         OR token IS NOT NULL OR code_token IS NOT NULL""",
     "private_triage": "status IN ('queued','reviewing') OR nonce IS NOT NULL",

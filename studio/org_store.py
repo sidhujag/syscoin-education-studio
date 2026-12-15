@@ -136,6 +136,7 @@ def init(path, now=None):
                 db.execute("ALTER TABLE org_repositories ADD COLUMN runner TEXT NOT NULL DEFAULT ''")
             org_coordination.upgrade(db)
             org_coding.upgrade(db)
+            org_improve.upgrade(db)
             org_coding.reconcile_failures(db,now)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)

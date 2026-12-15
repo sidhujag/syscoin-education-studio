@@ -1525,16 +1525,27 @@ class Swarm:
             raise StepError("OpenAI connection or read failed.",retryable=True) from None
         if len(body) > MAX_RESPONSE_BYTES:
             raise StepError("OpenAI response exceeded the local size limit.")
-        counts = (0, 0)
+        # Outreach settles a reservation only with a complete receipt. Read it
+        # before inspecting the output, since even a refusal may have used tokens.
+        outreach = name in ("outreach_draft", "outreach_check")
+        counts = None if outreach else (0, 0)
         try:
             response = json.loads(body)
-            if any(piece.get("type")=="refusal" for item in response.get("output",[]) if item.get("type")=="message" for piece in item.get("content",[])):
-                raise StepError("Provider declined this request.",fatal=True)
             usage = response.get("usage") or {}
-            counts = (
-                max(0, int(usage.get("input_tokens", 0))),
-                max(0, int(usage.get("output_tokens", 0))),
-            )
+            if outreach and isinstance(usage, dict):
+                pair = (usage.get("input_tokens"), usage.get("output_tokens"))
+                if all(type(n) is int and 0 <= n < 2**63 for n in pair):
+                    counts = pair
+            if any(piece.get("type") == "refusal" for item in response.get("output", [])
+                   if item.get("type") == "message" for piece in item.get("content", [])):
+                raise StepError("Provider declined this request.", fatal=True, usage=counts if outreach else None)
+            if counts is None:
+                raise StepError("OpenAI did not provide valid token usage.")
+            if not outreach:
+                counts = (
+                    max(0, int(usage.get("input_tokens", 0))),
+                    max(0, int(usage.get("output_tokens", 0))),
+                )
             output = "".join(
                 piece["text"]
                 for item in response.get("output", [])

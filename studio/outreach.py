@@ -52,8 +52,11 @@ CREATE TABLE IF NOT EXISTS outreach_campaigns(
 CREATE INDEX IF NOT EXISTS outreach_run ON outreach_campaigns(run_id,created_at);
 CREATE INDEX IF NOT EXISTS outreach_queue ON outreach_campaigns(status,available_at);
 CREATE TABLE IF NOT EXISTS outreach_pending_usage(
+ -- A zero deadline records a finished call with no receipt. Only a positive
+ -- deadline denotes an outstanding worker, including after cancellation.
  campaign_id TEXT NOT NULL, token TEXT PRIMARY KEY, deadline REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS outreach_usage_unknown ON outreach_pending_usage(campaign_id) WHERE deadline=0;
 """
 SLIDE_FIELDS = ("title", "body", "evidence_ids")
 DRAFT_FIELDS = (*SLIDE_FIELDS, "slides")
@@ -359,6 +362,9 @@ def _progress(row, pieces, channels, ready):
             "failed": "Drafting paused"}.get(status, "Queued")
 
 
+_UNKNOWN_USAGE = "The model request ended with unknown token usage. Check usage before retrying."
+
+
 def _campaign(row, ready, visible):
     data = {key: row[key] for key in ("id", "run_id", "created_at", "updated_at", "status")}
     if not visible:
@@ -367,6 +373,8 @@ def _campaign(row, ready, visible):
                 "pieces": [], "error": "", "can_retry": False}
     packet, pieces, channels = (json.loads(row[key]) for key in ("packet", "pieces", "channels"))
     error = row["error"]
+    if error == _UNKNOWN_USAGE and not row["unknown_usage"]:
+        error = "Usage reconciled. The interrupted step still needs an explicit retry."
     if row["status"] == "failed" and error:
         if len(pieces) < len(channels):
             error = f"{CHANNELS[channels[len(pieces)]][0]} draft stopped. {error}"
@@ -408,7 +416,9 @@ def state(swarm, run_id=None, set_id=None):
         rows = db.execute("""WITH recent AS (
             SELECT id FROM outreach_campaigns WHERE (? IS NULL OR run_id=?)
                 AND status IN ('approved','cancelled') ORDER BY created_at DESC,rowid DESC LIMIT 20)
-            SELECT * FROM outreach_campaigns WHERE (? IS NULL OR run_id=?) AND
+            SELECT *, (SELECT count(*) FROM outreach_pending_usage
+                WHERE campaign_id=outreach_campaigns.id AND deadline=0) AS unknown_usage
+            FROM outreach_campaigns WHERE (? IS NULL OR run_id=?) AND
                 (id=? OR status NOT IN ('approved','cancelled') OR id IN (SELECT id FROM recent))
             ORDER BY created_at DESC,rowid DESC""", (*scope, *scope, set_id)).fetchall()
         pending = {}
@@ -435,6 +445,8 @@ def state(swarm, run_id=None, set_id=None):
             valid = versions.get(row["run_id"]) == row["version"]
             issue = _scope_issue(db, row) if valid else ""
             card = _campaign(row, available and row["provider"] == swarm.model_provider, valid and not issue)
+            if valid and not issue:
+                card["unknown_usage"] = row["unknown_usage"]
             if issue:
                 card.update(progress="Evidence needs review", error=issue)
             campaigns.append(card)
@@ -894,13 +906,23 @@ def _before_send(swarm, key, token):
 
 def _settle_usage(db, key, token, usage, unspent):
     """A late receipt may change the meter exactly once, even across a manual retry."""
+    if usage is None:
+        if not unspent:
+            # Keep the counted call and exact token available for a late receipt.
+            # The worker has exited. It must no longer prevent a safe restart.
+            db.execute("UPDATE outreach_pending_usage SET deadline=0 WHERE campaign_id=? AND token=?",
+                       (key, token))
+            db.execute("UPDATE outreach_campaigns SET cancelled_token=NULL WHERE id=? AND cancelled_token=?",
+                       (key, token))
+            return
+        usage = (0, 0)
     changed = db.execute("DELETE FROM outreach_pending_usage WHERE campaign_id=? AND token=?", (key, token))
     if not changed.rowcount:
         return
     incoming, outgoing = (max(0, int(value)) for value in usage)
     db.execute("""UPDATE outreach_campaigns SET calls=calls-?, input_tokens=input_tokens+?,
                   output_tokens=output_tokens+?, cancelled_token=nullif(cancelled_token,?) WHERE id=?""",
-               (int(unspent), incoming, outgoing, token, key))
+               (int(unspent and not (incoming or outgoing)), incoming, outgoing, token, key))
 
 
 def process_one(swarm):
@@ -910,16 +932,18 @@ def process_one(swarm):
         return bool(job)
     row, token, channels, pieces = job
     args, budget = _assignment(row, channels, pieces)
-    error, wait, unspent, usage = "", 0, False, (0, 0)
+    error, wait, unspent, usage = "", 0, False, None
     shorten = row["shorten"]
     if not _begin_request(swarm, row["id"], token):
         return True
     try:
         raw, usage = swarm._request(*args, output_tokens=budget, timeout=120, effort="medium",
                                     before_send=lambda: _before_send(swarm, row["id"], token))
+        if raw is None or usage is None:
+            raise StepError("Incomplete model response.", usage=usage)
     except StepError as exc:
-        usage = exc.usage or usage
-        unspent = exc.unspent
+        usage = exc.usage
+        unspent = exc.unspent and usage in (None, (0, 0))
         if exc.retryable and not exc.fatal and (exc.wait or unspent):
             wait = max(5, min(86400, int(exc.wait or 20)))
         # An explicit retry still observes the original capacity window.
@@ -952,6 +976,8 @@ def process_one(swarm):
             shorten = 1
         except ValueError as exc:
             error = str(exc)
+    if usage is None and not unspent:
+        error = _UNKNOWN_USAGE
     with swarm._connection(write=True) as db:
         _settle_usage(db, row["id"], token, usage, unspent)
         current = db.execute("SELECT * FROM outreach_campaigns WHERE token=? AND id=?",

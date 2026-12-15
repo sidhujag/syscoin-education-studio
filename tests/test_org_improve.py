@@ -226,6 +226,103 @@ class StudioImprovements(TestCase):
             self.assertIsNone(self.decide(db,ctx,NOW+store.DAY))
             self.assertEqual(db.execute("SELECT count(*) FROM org_coding").fetchone()[0],1)
 
+    def _open_pr(self, db, case, *, valid=True):
+        job = jobs._latest(db,case)
+        base, head = job["base"], f"{case+100:040x}"
+        number = case+10
+        url = f"https://github.com/{improve.REPO}/pull/{number}"
+        proof = jobs.pr_proof(url,number,head if valid else "0"*40)
+        evidence = {k:dict(status="passed",commit=base if k=="reproduction" else head,
+                    log_sha256="a"*64,expected=int(k=="reproduction"),exit=int(k=="reproduction"))
+                    for k in eng._LOCAL}
+        evidence.update(automated=True,draft_pr=dict(status="open",at=NOW,record_sha256=proof,evidence_sha256=proof))
+        receipt = db.execute("""INSERT INTO org_engineering_receipts VALUES
+            (NULL,?,1,'engineering',?,'fixture',?,?,?,?,'tested',?)""",
+            (case,NOW,base,head,"b"*64,"c"*64,json.dumps(evidence))).lastrowid
+        db.execute("""UPDATE org_coding SET status='opened', head=?, receipt_id=?, pr_url=?,
+                      patch='NOT-FOR-SHARING' WHERE id=?""",(head,receipt,url,job["id"]))
+        return head
+
+    def _enable_pr(self,db,continuous=True):
+        self.enable(db)
+        db.execute("UPDATE org_repositories SET can_submit=1")
+        self.grant(db,submit_pr=True,continuous=continuous)
+        for _ in range(3):
+            improve.voice_outcome(db,NOW,"lookup_failed")
+        ctx,_ = self.prompt(db)
+        self.assertTrue(self.decide(db,ctx))
+        self.assertNotIn("improve_studio",self.prompt(db)[1]["properties"])
+
+    def test_pending_pr_leaves_distinct_work_available_across_restart_and_replay(self):
+        with store.database(self.path,write=True) as db:
+            self._enable_pr(db)
+            head = self._open_pr(db,1)
+            self.failure(db,NOW+1)
+            self.failure(db,NOW+2)
+        self.restart()
+        with store.database(self.path,write=True) as db:
+            state = improve.snapshot(db,NOW+3)
+            self.assertTrue(state["continuous"])
+            self.assertEqual(state["next_at"],0)
+            self.assertIsNone(state["active_job"])
+            self.assertEqual([r["head"] for r in state["pending_reviews"]],[head])
+            self.assertEqual([o["signal"] for o in state["opportunities"]],["voice:lookup_failed"])
+            ctx,spec = self.prompt(db,NOW+3)
+            self.assertNotIn("NOT-FOR-SHARING",json.dumps(ctx))
+            self.assertNotIn("pending_reviews",ctx["studio_improvement"])
+            self.assertIn("improve_studio",spec["properties"])
+            self.assertEqual(self.decide(db,ctx,NOW+3)["case_id"],2)
+            self.assertIsNone(self.decide(db,ctx,NOW+3))
+            self.assertEqual(jobs._latest(db,1)["status"],"opened")
+            self.assertNotEqual(jobs._latest(db,1)["branch"],jobs._latest(db,2)["branch"])
+            jobs.act(db,store.settings(db),dict(action="review_code",decision="accept",case_id=1,
+                     revision=1,job_id=1,head=head,approved=True,request_id="review",note=""),"codex",NOW+4)
+            self.assertEqual(jobs._latest(db,2)["status"],"queued")
+            self.assertEqual(improve.snapshot(db,NOW+4)["pending_reviews"],[])
+
+    def test_bad_pr_proof_still_holds_continuous_assignment(self):
+        with store.database(self.path,write=True) as db:
+            self._enable_pr(db)
+            self._open_pr(db,1,valid=False)
+            state = improve.snapshot(db,NOW+store.DAY)
+            self.assertEqual(state["active_job"],1)
+            self.assertFalse(state["pending_reviews"])
+            self.assertNotIn("improve_studio",self.prompt(db,NOW+store.DAY)[1]["properties"])
+
+    def test_daily_default_and_explicit_continuous_permission(self):
+        with store.database(self.path,write=True) as db:
+            self._enable_pr(db,False)
+            self._open_pr(db,1)
+            self.assertNotIn("improve_studio",self.prompt(db,NOW+store.DAY-1)[1]["properties"])
+            self.assertIn("improve_studio",self.prompt(db,NOW+store.DAY)[1]["properties"])
+            for invalid in (1,None,"yes"):
+                with self.assertRaises(ValueError):
+                    self.grant(db,continuous=invalid)
+            self.grant(db,continuous=True)
+            ctx,_ = self.prompt(db)
+            self.grant(db)
+            self.assertIsNone(self.decide(db,ctx))
+            self.assertFalse(improve.snapshot(db,NOW)["continuous"])
+
+    def test_dismiss_stale_pr_requires_exact_owner_action_and_preserves_proof(self):
+        with store.database(self.path,write=True) as db:
+            self._enable_pr(db)
+            head = self._open_pr(db,1)
+            command = dict(approved=True,head=head,case_id=1,job_id=1,revision=1,request_id="dismiss")
+            with self.assertRaises(store.Conflict):
+                improve.close(db,NOW,command)
+            db.execute("UPDATE org_repositories SET registration='new', base=?",("d"*40,))
+            review, = improve.snapshot(db,NOW)["pending_reviews"]
+            self.assertTrue(review["dismissible"])
+            self.assertFalse(review["current"])
+            for edit in (dict(head="0"*40),dict(revision=2),dict(job_id=2)):
+                with self.assertRaises(store.Conflict):
+                    improve.close(db,NOW,dict(command,**edit))
+            improve.close(db,NOW,command)
+            self.assertEqual(improve.snapshot(db,NOW)["pending_reviews"],[])
+            self.assertEqual(jobs._latest(db,1)["pr_url"],review["pr_url"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_code_reviews").fetchone())
+
     def test_reviewed_head_and_owner_decision_daily_cap_and_fresh_batch(self):
         with store.database(self.path,write=True) as db:
             self.enable(db)

@@ -142,6 +142,13 @@ class OfflineMerge(TestCase):
             self.assertCountEqual(run_sql(self.org, query), run_sql(self.target, query), name)
         self.assertEqual(run_sql(self.target, "SELECT rowid FROM org_members WHERE id='protocol'"), [(300,)])
 
+    def test_finished_call_with_unknown_usage_is_preserved_without_holding_staging(self):
+        run_sql(self.main, "INSERT INTO outreach_pending_usage VALUES('example','completed',0)")
+        self.stage()
+        with closing(sqlite3.connect(self.dest / staging.MAIN)) as db:
+            self.assertEqual(db.execute("SELECT * FROM outreach_pending_usage").fetchall(),
+                             [("example","completed",0)])
+
     def test_existing_projects_do_not_become_coordination_work(self):
         self.populate()
         with org_store.database(self.org) as db:

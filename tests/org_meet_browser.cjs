@@ -60,7 +60,7 @@ async function fixture(t,{width=1080,state=idle}={}) {
     invite:button("Use recent invitation"),revoke:button("Revoke rejoin"),rejoin:checkbox(/let Aster choose to rejoin/i),
     input:page.getByRole("textbox",{name:/meeting link or code/i}),follow:checkbox("Follow the conversation"),
     consent:checkbox(/everyone/i),chat:checkbox(/shared chat/i),notes:checkbox(/approved notes/i),
-    search:checkbox("Allow public web searches"),
+    search:checkbox("Allow public web searches"),guests:checkbox("Allow Studio guest speakers"),
     update:value=>page.evaluate(s=>fixture.control.update(s),value),
     set:values=>page.evaluate(v=>{Object.assign(fixture,v);},values),
     requests:()=>page.evaluate(()=>fixture.requests),
@@ -349,6 +349,87 @@ test("Web search permission never carries over to a new setup or returns with su
   assert.equal(requests.length,1);
   assert.equal(Object.hasOwn(requests[0][1],"allow_search"),false);
   assert.doesNotMatch(await app.page.locator(".om-status").innerText(),/Web search/);
+});
+
+test("Guest speakers require an explicit session choice and fresh consent on a phone",async t=>{
+  const ready={...idle,supports_room_recall:true,supports_public_lookup:true,supports_guests:true};
+  const app=await fixture(t,{state:ready,width:320});
+  await app.toggle.click();
+  assert.ok(await app.guests.isDisabled());
+  await app.input.fill(code);
+  assert.equal(await app.guests.isChecked(),false);
+  const hint=app.page.locator("#"+await app.guests.getAttribute("aria-describedby"));
+  assert.match(await hint.innerText(),/Any participant.*named Studio members.*distinct AI voices.*single Meet tile.*rejoins/);
+  await app.rejoin.check();
+  for (const checked of [true,false,true]) {
+    await app.consent.check();
+    await app.guests.setChecked(checked);
+    assert.equal(await app.consent.isChecked(),false);
+    assert.ok(await app.join.isDisabled());
+    assert.equal((await app.page.locator(".om-consent").innerText()).includes("Studio guest voices"),checked);
+  }
+  await app.consent.check();
+  await app.guests.press("Enter");
+  await app.update({...ready,now:idle.now+1});
+  assert.deepEqual(await app.requests(),[]);
+  await app.fits();
+  const joined={...ready,...live,use_memory:true,allow_guests:true};
+  await app.set({reply:joined});
+  await app.join.click();
+  const requests=await app.requests();
+  assert.deepEqual(requests,[["/organization/meet",{action:"join",code,consent:true,shared_chat:false,
+    follow_discussion:true,use_memory:true,allow_guests:true,allow_rejoin:true,include_notes:false,approved_ids:[],
+    request_id:requests[0][1].request_id,revision:"9",epoch:4,enabled:false}]]);
+  const status=app.page.locator(".om-status");
+  assert.match(await status.innerText(),/Guest speakers on/);
+  await app.fits();
+  await app.update({...joined,revision:"11",session:"return",allow_guests:false});
+  assert.doesNotMatch(await status.innerText(),/Guest speakers on/);
+  await app.update({...ready,revision:"12",state:"ended"});
+  assert.equal(await app.guests.isChecked(),false);
+  assert.equal(await app.consent.isChecked(),false);
+  await app.input.fill("xyz-wxyz-xyz");
+  await app.consent.check();
+  await app.set({reply:{...joined,session:"different",revision:"13",allow_guests:false}});
+  await app.join.click();
+  const next=await app.requests();
+  assert.equal(next.length,2);
+  assert.equal(Object.hasOwn(next[1][1],"allow_guests"),false);
+  assert.equal(next[1][1].allow_rejoin,false);
+});
+
+test("Guest permission cannot survive changed setup, a new invitation or a lost poll",async t=>{
+  const app=await fixture(t);
+  const ready={...idle,supports_guests:true,invitation:"xyz-wxyz-xyz"};
+  await app.toggle.click();
+  assert.ok(await app.guests.isHidden());
+  await app.input.fill(code);
+  await app.consent.check();
+  await app.update(ready);
+  assert.equal(await app.consent.isChecked(),false);
+  for (const reset of [
+    ()=>app.invite.click(),
+    ()=>app.input.fill(code),
+    ()=>app.update({...ready,supports_guests:"true"}),
+    ()=>app.update({...ready,ready:false}),
+    ()=>app.update(null),
+    ()=>app.toggle.click()
+  ]) {
+    await app.guests.check();
+    await app.consent.check();
+    await reset();
+    await app.update(ready);
+    if (await app.toggle.getAttribute("aria-expanded")==="false") await app.toggle.click();
+    assert.equal(await app.guests.isChecked(),false);
+    assert.equal(await app.consent.isChecked(),false);
+    if (!await app.input.inputValue()) await app.input.fill(code);
+  }
+  await app.guests.check();
+  await app.consent.check();
+  await app.update({...ready,revision:"10",epoch:5});
+  assert.equal(await app.guests.isChecked(),false);
+  assert.ok(await app.join.isDisabled());
+  assert.deepEqual(await app.requests(),[]);
 });
 
 test("Changing conversation mode requires fresh consent and leaves shared chat independent",async t=>{

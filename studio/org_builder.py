@@ -114,6 +114,12 @@ class Assignment:
             raise
         finally:
             with database(self.path,write=True) as db:
+                # Match the turn refund only if this send reserved a job call.
+                if unspent and usage in (None, (0, 0)):
+                    db.execute("""UPDATE org_coding SET calls=calls-1
+                           WHERE id=? AND turn_id=? AND calls>0 AND head=''
+                           AND EXISTS (SELECT 1 FROM org_turns WHERE id=? AND charged=1
+                                       AND finished_at IS NULL)""", (self.key,key,key))
                 runtime._receipt(db,key,self.now(),usage,status,f"Engineering case #{job['case_id']}",unspent=unspent)
 
     def run(self):

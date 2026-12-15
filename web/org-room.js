@@ -279,6 +279,7 @@
           request,canListen,
           call:{
             name:named(currentMember()).split(" ")[0],
+            invite:teamRoom?.invite && ((body,signal,clarifying)=>teamRoom.invite(body,signal,clarifying,scope.id)),
             item:id=>room?.items.find(i=>i.id===id),
             ready:()=>canListen() && enabled() && !pending() && !cancelling && !presenting,
             reply:async (body,signal)=>{

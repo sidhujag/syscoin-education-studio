@@ -38,6 +38,13 @@ def _current(db):
     return row[0] if row else None
 
 
+def _open(db, now):
+    key = _current(db)
+    if key is None:
+        key = db.execute("INSERT INTO org_huddles(opened_at) VALUES(?)",(now,)).lastrowid
+    return key
+
+
 def require(db, value):
     key = store.integer(value, 1, 2**63-1, "room")
     if _current(db) != key:
@@ -57,14 +64,54 @@ def _latest(db, key):
     return db.execute("SELECT coalesce(max(id),0) FROM org_huddle_messages WHERE huddle_id=?", (key,)).fetchone()[0]
 
 
+def _members(db, key):
+    return [dict(r) for r in db.execute("""SELECT m.id,s.mode FROM org_huddle_members s
+               JOIN org_members m ON s.member_id=m.id WHERE s.huddle_id=? AND m.active ORDER BY s.rowid""",(key,))]
+
+
+def _join(db, key, members, mode):
+    # Changing the output mode retains history. A new seat starts after the
+    # latest message, even if the clock has not advanced since a prior visit.
+    boundary = _latest(db,key)
+    changed = db.executemany("""INSERT INTO org_huddle_members(huddle_id,member_id,mode,joined_after)
+        VALUES(?,?,?,?) ON CONFLICT(huddle_id,member_id) DO UPDATE SET mode=excluded.mode
+        WHERE mode!=excluded.mode""", ((key,actor,mode,boundary) for actor in members)).rowcount
+    if changed:
+        # Bind posts and questions to the entire audience the owner saw.
+        db.execute("UPDATE org_control SET version=version+1")
+
+
+def voice_invite(db, now, room, private, text):
+    """Resolve and seat guests in the same owner transaction, without posting speech."""
+    from . import org_invite, org_room
+    if org_room.pending(db):
+        raise store.Conflict("Finish or cancel the current reply before inviting someone.")
+    if room:
+        require(db,room)
+    result = org_invite.resolve(db,text)
+    if result is None:
+        return {"handled":False}
+    guests = result["members"]
+    if not guests:
+        return {"handled":True,"message":result["message"],"members":[],"huddle_id":0}
+
+    seats = [private] if private else []
+    seats.extend(guest["id"] for guest in guests)
+    key = room or _open(db,now)
+    if private and any(m["id"] not in seats for m in _members(db,key)):
+        # Never widen a private conversation to an unrequested audience.
+        return {"handled":True,"members":[],"huddle_id":0,
+                "message":"A team room is already open. Switch to it and check the participants first."}
+    _join(db,key,dict.fromkeys(seats),"voice")
+    return {"handled":True,"message":result["message"],"members":guests,"huddle_id":key,
+            "roster":[m["id"] for m in _members(db,key)]}
+
+
 def change(db, now, data, member=None):
     from . import org_room
     action = data["action"]
     if action == "open_huddle":
-        key = _current(db)
-        if key is None:
-            key = db.execute("INSERT INTO org_huddles(opened_at) VALUES(?)",(now,)).lastrowid
-        return {"huddle_id":key}
+        return {"huddle_id":_open(db,now)}
 
     key = require(db,data.get("huddle_id"))
     if action == "post_huddle":
@@ -80,15 +127,7 @@ def change(db, now, data, member=None):
         mode = data.get("mode")
         if mode not in ("chat","voice"):
             raise ValueError("Choose chat or voice.")
-        # Changing the output mode retains history. Leaving and rejoining
-        # creates a new boundary, even if the clock has not advanced.
-        changed = db.execute("""INSERT INTO org_huddle_members(huddle_id,member_id,mode,joined_after)
-            VALUES(?,?,?,?) ON CONFLICT(huddle_id,member_id) DO UPDATE SET mode=excluded.mode
-            WHERE mode!=excluded.mode""",(key,member,mode,_latest(db,key))).rowcount
-        if changed:
-            # Bind posts and questions to the audience the owner saw. An
-            # identical invitation is a no-op, including across retries.
-            db.execute("UPDATE org_control SET version=version+1")
+        _join(db,key,[member],mode)
         return {"huddle_id":key,"member_id":member,"mode":mode}
     if action == "remove_huddle":
         _seat(db,key,member)
@@ -159,8 +198,7 @@ def read(db, now):
     key = _current(db)
     if key is None:
         return None
-    members = [dict(r) for r in db.execute("""SELECT m.id,s.mode FROM org_huddle_members s
-               JOIN org_members m ON s.member_id=m.id WHERE s.huddle_id=? AND m.active ORDER BY s.rowid""",(key,))]
+    members = _members(db,key)
     messages = _messages(db,key)
     held = org_room._held(db,(m["item_id"] for m in messages if m["member_id"]!="owner"),now)
     for msg in messages:

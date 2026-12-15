@@ -43,6 +43,7 @@ async function app(t,options={},width=1100) {
       sent.push(payload);
       options.onRequestId("exact-receipt",()=>window.cleared=true);
       if (window.drop) throw Error("Lost response");
+      if (window.conflict) throw Object.assign(Error(window.conflict),{status:409});
       if (window.result) return window.result;
       if (window.wait) await new Promise(resolve=>{window.resume=resolve;});
       const revision=payload.action==="review_code"?payload.revision+1:payload.revision || 1;
@@ -624,4 +625,240 @@ test("Rescheduling preserves current evidence and the next review uses the new c
   await field(p,"approved").check();
   await btn(p,"Mark complete").click();
   assert.equal((await values(p))[0].revision,4);
+});
+
+const improvement={enabled:false,revision:0,registration:"studio-1",base:"d".repeat(40),
+  repo:"sidhujag/syscoin-education-studio",target:"main",
+  active_job:null,submit_pr:false,can_submit:true,reason:"Ready when the organization runs.",
+  opportunities:[{id:"layout",title:"Fix <i>layout</i>",count:3,latest_at:1800000000,criteria:"Fit a phone."}]};
+const command={action:"improve_studio",revision:0,registration:improvement.registration,base:improvement.base,
+  enabled:true,approved:true,submit_pr:false};
+const enabled={...improvement,revision:1,enabled:true};
+const fixes=p=>p.getByRole("button",{name:/^Studio fixes · /});
+const permit=p=>field(p,"approved").check();
+const enable=p=>btn(p,"Enable Studio fixes");
+
+test("Studio fixes appear only for the registered checkout and start local even while stopped",async t=>{
+  const p=await app(t,{improvement:null,coding_enabled:false},320);
+  assert.equal(await fixes(p).count(),0);
+  await change(p,{improvement:{...improvement,repo:"owner/other"}});
+  assert.equal(await fixes(p).count(),0);
+  await change(p,{improvement});
+  assert.equal(await fixes(p).innerText(),"Studio fixes · Off");
+  await fixes(p).click();
+  const modal=p.locator("dialog");
+  assert.match(await modal.innerText(),/one issue per 24 hours.*5 Codex calls.*isolated checkout.*No merge or deployment/);
+  assert.match(await modal.innerText(),/sidhujag\/syscoin-education-studio/);
+  assert.match(await modal.innerText(),/source code to Codex/);
+  assert.ok((await modal.innerText()).includes(improvement.base));
+  await modal.locator("summary").click();
+  assert.ok((await modal.innerText()).includes("Fix <i>layout</i>"));
+  await fits(p);
+  assert.equal(await field(p,"submit_pr").isChecked(),false);
+  await enable(p).click();
+  await permit(p);
+  await field(p,"approved").press("Enter");
+  await enable(p).evaluate(n=>n.click());
+  assert.deepEqual(await values(p),[]);
+  await enable(p).click();
+  assert.deepEqual(await values(p),[command]);
+  assert.match(await modal.innerText(),/Waiting for refreshed/);
+  await change(p,{improvement});
+  assert.ok(await enable(p).isDisabled());
+  await btn(p,"Close").click();
+  assert.ok(await fixes(p).isDisabled());
+  await change(p,{improvement:enabled});
+  assert.equal(await fixes(p).innerText(),"Studio fixes · Local only");
+  await fits(p);
+});
+
+test("Changing GitHub review requires fresh approval and disabling leaves the active job alone",async t=>{
+  const p=await app(t,{improvement},320);
+  await fixes(p).click();
+  const pr=field(p,"submit_pr");
+  for (const state of [true,false,true]) {
+    await permit(p);
+    await pr.setChecked(state);
+    assert.equal(await field(p,"approved").isChecked(),false);
+    await enable(p).click();
+  }
+  assert.deepEqual(await values(p),[]);
+  assert.match(await p.locator("dialog").innerText(),/GitHub pull requests for human review/);
+  await permit(p);
+  await enable(p).click();
+  await change(p,{improvement:{...enabled,submit_pr:true,active_job:8},coding_enabled:false});
+  assert.equal(await fixes(p).innerText(),"Studio fixes · GitHub review");
+  await fits(p);
+  await fixes(p).click();
+  assert.match(await p.locator("dialog").innerText(),/Active job #8[\s\S]*future assignments.*jobs can still finish/);
+  await btn(p,"Disable Studio fixes").click();
+  assert.deepEqual(await values(p),[{...command,submit_pr:true},{...command,enabled:false,revision:1}]);
+  await change(p,{improvement:{...improvement,revision:2,active_job:8,can_submit:true}});
+  await fixes(p).click();
+  assert.equal(await field(p,"submit_pr").isChecked(),false);
+  assert.equal(await field(p,"approved").isChecked(),false);
+  await btn(p,"Cancel").click();
+  await change(p,{improvement:enabled});
+  assert.equal(await fixes(p).count(),0);
+});
+
+test("Local-only registrations cannot opt into GitHub and disabling remains available",async t=>{
+  const p=await app(t,{improvement:{...improvement,can_submit:false}});
+  await fixes(p).click();
+  assert.equal(await field(p,"submit_pr").count(),0);
+  await permit(p);
+  await enable(p).click();
+  await change(p,{improvement:{...enabled,can_submit:false}});
+  await fixes(p).click();
+  await btn(p,"Disable Studio fixes").click();
+  assert.deepEqual(await values(p),[command,{...command,enabled:false,revision:1}]);
+});
+
+test("Studio fixes reject stale permission after a revision, repository or capability change",async t=>{
+  const p=await app(t,{improvement});
+  for (const settings of [{base:repo.base},{registration:"other"},{can_submit:false},{enabled:true},
+    {submit_pr:true},{target:"different"},{repo:"owner/other"},null,{revision:1}]) {
+    await fixes(p).click();
+    await field(p,"submit_pr").check();
+    await permit(p);
+    await change(p,{improvement:settings && {...improvement,...settings}});
+    assert.equal(await field(p,"approved").isChecked(),false);
+    assert.ok(await enable(p).isDisabled());
+    await btn(p,"Cancel").click();
+    if (!settings?.revision) await change(p,{improvement});
+  }
+  assert.deepEqual(await values(p),[]);
+});
+
+test("A lost settings response retries the identical snapshot until the board confirms it",async t=>{
+  const p=await app(t,{improvement});
+  await fixes(p).click();
+  await permit(p);
+  await p.evaluate(()=>window.drop=true);
+  await enable(p).click();
+  assert.ok(await field(p,"submit_pr").isDisabled());
+  await change(p,{improvement:{...improvement,reason:"Waiting for a signal."}});
+  await btn(p,"Retry same request").click();
+  assert.deepEqual(await values(p),[command,command]);
+  await change(p,{improvement:enabled});
+  assert.equal(await p.evaluate(()=>window.cleared),true);
+  assert.equal(await p.locator("dialog").isVisible(),false);
+  assert.equal(await fixes(p).innerText(),"Studio fixes · Local only");
+});
+
+test("A conflicting change never adopts an old response or allows blind resubmission",async t=>{
+  const p=await app(t,{improvement});
+  await fixes(p).click();
+  await permit(p);
+  await p.evaluate(()=>window.wait=true);
+  await enable(p).click();
+  await change(p,{improvement:{...enabled,submit_pr:true}});
+  await p.evaluate(()=>window.resume());
+  assert.ok(await enable(p).isDisabled());
+  assert.equal(await p.evaluate(()=>window.cleared),undefined);
+  await btn(p,"Close").click();
+  await fixes(p).click();
+  await p.evaluate(()=>window.conflict="Review the current Studio improvement permission first.");
+  await btn(p,"Disable Studio fixes").click();
+  assert.ok(await btn(p,"Disable Studio fixes").isDisabled());
+  assert.match(await p.locator("dialog .oc-alert").innerText(),/current Studio improvement permission/);
+  assert.equal(await btn(p,"Retry same request").count(),0);
+  assert.deepEqual(await values(p),[command,{...command,enabled:false,revision:1}]);
+});
+
+test("Re-pinning can start a fresh revision sequence without inheriting an old approval or pending receipt",async t=>{
+  const p=await app(t,{improvement:{...improvement,revision:12}});
+  const newPin={...improvement,registration:"studio-2",base:repo.base};
+  await fixes(p).click();
+  await field(p,"submit_pr").check();
+  await permit(p);
+  await change(p,{improvement:newPin});
+  assert.ok(await enable(p).isDisabled());
+  await btn(p,"Cancel").click();
+  await fixes(p).click();
+  assert.equal(await field(p,"submit_pr").isChecked(),false);
+  assert.equal(await field(p,"approved").isChecked(),false);
+  await permit(p);
+  await enable(p).click();
+  await btn(p,"Close").click();
+  await change(p,{improvement:{...newPin,registration:"studio-3"}});
+  assert.ok(await fixes(p).isEnabled());
+  assert.deepEqual(await values(p),[{...command,registration:"studio-2",base:repo.base}]);
+});
+
+test("A fresh matching board can finish a pending Studio request before the response arrives",async t=>{
+  const p=await app(t,{improvement});
+  await p.evaluate(()=>window.wait=true);
+  await fixes(p).click();
+  await permit(p);
+  await enable(p).click();
+  await change(p,{improvement:enabled});
+  assert.equal(await fixes(p).innerText(),"Studio fixes · Local only");
+  assert.equal(await p.evaluate(()=>window.cleared),true);
+  await fixes(p).click();
+  await p.evaluate(()=>window.resume());
+  assert.ok(await btn(p,"Disable Studio fixes").isEnabled());
+  assert.deepEqual(await values(p),[command]);
+});
+
+const failedFix={id:12,case_id:7,case_revision:3,status:"failed",head:"",current:false,closeable:true};
+const closable={...enabled,active_job:12,last_job:failedFix};
+const closeCommand={action:"close_improvement",case_id:7,job_id:12,revision:3,approved:true};
+const closeOption=p=>btn(p,"Close without a fix");
+test("Closing a failed Studio case is a separate explicit owner decision with no job or PR",async t=>{
+  const p=await app(t,{improvement:closable,coding_enabled:false},320);
+  await fixes(p).click();
+  await closeOption(p).click();
+  assert.match(await p.locator("dialog").innerText(),/won’t rerun tests, open a pull request/);
+  await fits(p);
+  await btn(p,"Close case").click();
+  await permit(p);
+  await field(p,"approved").press("Enter");
+  assert.deepEqual(await values(p),[]);
+  await p.evaluate(()=>window.result={case_id:7,job_id:12,revision:4});
+  await btn(p,"Close case").click();
+  assert.deepEqual(await values(p),[closeCommand]);
+  assert.match(await p.locator(".oc-notice").innerText(),/closed without a fix/);
+  await fixes(p).click();
+  assert.match(await p.locator("dialog").innerText(),/Closed without a fix/);
+  assert.equal(await closeOption(p).count(),0);
+});
+
+test("Only the current closeable Studio job can be closed, even at the same grant revision",async t=>{
+  const p=await app(t,{improvement:closable});
+  await fixes(p).click();
+  await closeOption(p).click();
+  await permit(p);
+  await change(p,{improvement:{...closable,last_job:{...failedFix,case_revision:4}}});
+  assert.ok(await btn(p,"Close case").isDisabled());
+  assert.equal(await field(p,"approved").isChecked(),false);
+  await btn(p,"Cancel").click();
+  await fixes(p).click();
+  await change(p,{improvement:{...closable,last_job:{...failedFix,closeable:false,status:"working",current:true}}});
+  assert.match(await p.locator("dialog").innerText(),/Job #12 · Coding/);
+  assert.equal(await closeOption(p).count(),0);
+  await btn(p,"Cancel").click();
+  await fixes(p).click();
+  assert.match(await p.locator("dialog").innerText(),/Job #12 · Coding/);
+  assert.equal(await closeOption(p).count(),0);
+  assert.deepEqual(await values(p),[]);
+});
+
+test("A lost Studio close response recovers only the exact job and next case revision",async t=>{
+  const p=await app(t,{improvement:closable});
+  await fixes(p).click();
+  await closeOption(p).click();
+  await permit(p);
+  await p.evaluate(()=>window.drop=true);
+  await btn(p,"Close case").click();
+  assert.ok(await btn(p,"Retry same request").isEnabled());
+  const outcome={...failedFix,case_revision:4,owner_review:"closed",closeable:false};
+  await change(p,{improvement:{...enabled,last_job:{...outcome,id:13}}});
+  assert.equal(await p.evaluate(()=>window.cleared),undefined);
+  await change(p,{improvement:{...enabled,last_job:outcome}});
+  assert.equal(await p.evaluate(()=>window.cleared),true);
+  assert.deepEqual(await values(p),[closeCommand]);
+  await fixes(p).click();
+  assert.match(await p.locator("dialog").innerText(),/Closed without a fix/);
+  assert.equal(await closeOption(p).count(),0);
 });

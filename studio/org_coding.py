@@ -239,7 +239,7 @@ def _engineer(db, lead):
     return row[0]
 
 
-def _start(db, now, ctl, data, case, prior):
+def _start(db, now, ctl, data, case, prior, *, assigned_by="owner"):
     if data.get("approved") is not True or type(data.get("submit_pr")) is not bool:
         raise ValueError("Confirm this coding assignment and its destination.")
     if data.get("marketing") and not data["submit_pr"]:
@@ -280,6 +280,10 @@ def _start(db, now, ctl, data, case, prior):
                                   12000,"combined instructions")
     elif prior and not description:
         description = prior["description"]
+    elif (prior and prior["repo"]==name and prior["revision"]==case["revision"]
+          and description!=prior["description"]):
+        description = store.clean(prior["description"]+"\nAdditional instructions: "+description,
+                                  12000,"combined instructions")
     receipt = eng._latest(db,case["id"])
     engineer = _engineer(db,case["lead_id"])
     branch = f"codex/studio-{case['id']}-{uuid.uuid4().hex[:16]}"
@@ -289,11 +293,11 @@ def _start(db, now, ctl, data, case, prior):
          (case["id"],case["revision"],case["lead_id"],engineer,ctl["epoch"],name,repo["registration"],
           repo["base"],repo["target"],branch,description,int(data["submit_pr"]),data["request_id"],now,
           receipt["id"] if receipt else None,int(data.get("marketing",False)))).lastrowid
-    store.event(db,now,"owner","case",f"Engineering assigned case #{case['id']}",peer=engineer)
+    store.event(db,now,assigned_by,"case",f"Engineering assigned case #{case['id']}",peer=engineer)
     return dict(case_id=case["id"],revision=case["revision"],job_id=job_id)
 
 
-def act(db, ctl, data, provider, now):
+def act(db, ctl, data, provider, now, *, assigned_by="owner"):
     if not installed(db):
         raise ValueError("Open the integrated Studio to assign engineers.")
     expire(db,now)
@@ -310,7 +314,7 @@ def act(db, ctl, data, provider, now):
             raise Conflict("Review the latest case revision.")
         prior = _latest(db,key)
     if action=="code_issue":
-        return _start(db,now,ctl,data,case,prior)
+        return _start(db,now,ctl,data,case,prior,assigned_by=assigned_by)
     if not prior or prior["id"]!=store.integer(data.get("job_id"),1,2**63-1,"job"):
         raise Conflict("Review the latest job.")
     if action=="review_code":
@@ -385,7 +389,7 @@ def brief_marketing(db,now,job):
     payload = marketing_payload(db,job)
     if job["marketing_project"]:
         return job["marketing_project"]
-    key = org_coordination.create(db,now,payload)["project_id"]
+    key = org_coordination.create(db,now,payload,True)["project_id"]
     db.execute("""UPDATE org_coding SET marketing_requested=1,marketing_project=?,updated_at=?,
                   detail=CASE WHEN status='opened' THEN 'GitHub confirmed the tested commit. Awaiting your review.'
                               ELSE detail END

@@ -35,8 +35,8 @@
     let rejoinDeadline=0;
     const toggle=button("Google Meet","toggle");
     const presence=el("span","presence"), memory=el("span","memory");
-    const lookup=el("span","lookup");
-    const status=el("span","status",presence,memory,lookup);
+    const lookup=el("span","lookup"), guestStatus=el("span","guests");
+    const status=el("span","status",presence,memory,lookup,guestStatus);
     status.setAttribute("role","status");
     let leave=button("Leave","leave");
     const bar=el("div","bar",toggle,status,leave);
@@ -63,7 +63,10 @@
     const memoryHint=el("p","hint","Aster remembers useful takeaways across Studio and Meet calls. She uses her judgment about what to share when she speaks.");
     const search=checkbox();
     const searchOption=el("label","option",search,"Allow public web searches");
-    const searchHint=el("p","hint","Aster sends only the public question to web search. Private history stays out.");
+    const searchHint=el("p","hint","Aster checks temperatures using NOAA station reports. For other searches, only the public question goes to Bing and results go to Codex. Private history stays out.");
+    const guests=checkbox();
+    const guestOption=el("label","option",guests,"Allow Studio guest speakers");
+    const guestHint=el("p","hint","Any participant can ask Aster to bring named Studio members into this call. They speak in distinct AI voices through Aster’s single Meet tile. Guest permission ends when she leaves, even if she rejoins.");
     const consentText=el("span","consent");
     const noteLabel=el("span","count");
     const join=button("Join Meet","join");
@@ -79,7 +82,8 @@
         el("label","option",chat,"Read shared chat"),
         el("p","hint","Only messages sent to everyone. Start with “Aster” for a spoken reply. You can follow up once within 45 seconds if yours is the next message."),
         el("label","option",notes,noteLabel),
-        el("p","hint","In Memory, choose Find standup lessons to review Aster’s notes. For a new personal lesson, select Aster Venn and check Approve for standup.")
+        el("p","hint","In Memory, choose Find standup lessons to review Aster’s notes. For a new personal lesson, select Aster Venn and check Approve for standup."),
+        guestOption,guestHint
       ),
       el("div","confirm",
         el("p","terms","Aster joins one Google Meet call for up to 30 minutes, even when the organization is stopped."),
@@ -96,6 +100,8 @@
     follow.setAttribute("aria-describedby",followHint.id);
     searchHint.id=panel.id+"-search";
     search.setAttribute("aria-describedby",searchHint.id);
+    guestHint.id=panel.id+"-guests";
+    guests.setAttribute("aria-describedby",guestHint.id);
     nextStep.id=panel.id+"-next";
     join.setAttribute("aria-describedby",nextStep.id);
     const notice=el("p","notice");
@@ -109,7 +115,7 @@
     }
     function reset() {
       code.value="";
-      consent.checked=notes.checked=chat.checked=search.checked=rejoin.checked=false;
+      consent.checked=notes.checked=chat.checked=search.checked=guests.checked=rejoin.checked=false;
     }
     function render() {
       const active=state.active;
@@ -129,6 +135,7 @@
       const recall=state.use_memory===true;
       text(memory,showGrants ? (recall ? " Studio memory on." : " Studio memory off.") : "");
       text(lookup,showGrants && state.supports_public_lookup===true && state.allow_search===true ? " Web search on." : "");
+      text(guestStatus,showGrants && state.supports_guests===true && state.allow_guests===true ? " Guest speakers on." : "");
       text(memoryHelp,showGrants && !recall ?
         "To let Aster recall Studio messages, choose Leave, reload Studio and rejoin with everyone’s consent to share memory." : "");
       text(voice,fresh && active && state.state==="joined" && pending?.action!=="leave" ?
@@ -163,9 +170,12 @@
       memoryHint.hidden=state.supports_room_recall!==true;
       searchOption.hidden=searchHint.hidden=state.supports_public_lookup!==true;
       search.disabled=code.disabled || searchOption.hidden;
+      guestOption.hidden=guestHint.hidden=state.supports_guests!==true;
+      guests.disabled=code.disabled || guestOption.hidden || !ready || !code.value.trim();
       text(consentText,"Everyone agrees to Aster’s AI voice, local retention of captions and sending text to Codex, including "+
         (memoryHint.hidden ? "" : "Aster’s relevant memories from Studio and earlier Meet calls, plus ")+"any selected chat or notes."+
-        (search.checked ? " Everyone also agrees to public web searches." : ""));
+        (search.checked ? " Everyone also agrees to public web searches." : "")+
+        (guests.checked ? " Everyone agrees to Studio guest voices on this call." : ""));
       invitation.hidden=!fresh || !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(state.invitation);
       invitation.disabled=code.disabled || invitation.hidden;
       notes.disabled=code.disabled || !count;
@@ -192,11 +202,12 @@
           (next.revision===state.revision && next.now<state.now))) return;
       const changed=state && (state.revision!==next.revision || state.enabled!==next.enabled ||
         state.epoch!==next.epoch || state.session!==next.session || state.supports_room_recall!==next.supports_room_recall ||
-        state.supports_public_lookup!==next.supports_public_lookup);
+        state.supports_public_lookup!==next.supports_public_lookup || state.supports_guests!==next.supports_guests);
       const changedNotes=state && state.approved_ids.join()!==next.approved_ids.join();
       if (changed || changedNotes || !next.ready || !next.configured || next.remaining===0) consent.checked=false;
       if (changedNotes) notes.checked=false;
       if (next.supports_public_lookup!==true) search.checked=false;
+      if (changed || next.supports_guests!==true || !next.ready || !next.configured || next.remaining===0) guests.checked=false;
       if (changed) text(notice,"");
       if (next.suggested && (!state?.suggested || next.suggestion_id!==state.suggestion_id) && !next.active) expand(true);
       if (state?.revision!==next.revision) {
@@ -257,7 +268,7 @@
     }
     toggle.onclick=()=>expand(panel.hidden);
     code.oninput=()=>{
-      rejoin.checked=search.checked=consent.checked=false;
+      rejoin.checked=search.checked=guests.checked=consent.checked=false;
       render();
     };
     invitation.onclick=event=>{
@@ -266,7 +277,7 @@
       code.oninput();
       code.focus();
     };
-    follow.onchange=chat.onchange=notes.onchange=search.onchange=rejoin.onchange=()=>{
+    follow.onchange=chat.onchange=notes.onchange=search.onchange=guests.onchange=rejoin.onchange=()=>{
       consent.checked=false;
       render();
     };
@@ -283,6 +294,7 @@
         follow_discussion:follow.checked,allow_rejoin:rejoin.checked,
         ...(state.supports_room_recall===true ? {use_memory:true} : {}),
         ...(state.supports_public_lookup===true && search.checked ? {allow_search:true} : {}),
+        ...(state.supports_guests===true && guests.checked && !guests.disabled ? {allow_guests:true} : {}),
         include_notes:notes.checked,approved_ids:notes.checked ? state.approved_ids.slice() : [],
         request_id:crypto.randomUUID(),revision:state.revision,epoch:state.epoch,enabled:state.enabled});
     };

@@ -188,6 +188,24 @@
         start.disabled=!turn.approved;
       };
       content.replaceChildren(note,limits,label,start,button("Cancel",stop));
+      if (turn.calling && call.invite) {
+        turn.invites=true;
+        const explanation=el("p","note");
+        const toggle=button("Spoken invitations",()=>{
+          turn.invites=!turn.invites;
+          describe();
+        });
+        function describe() {
+          toggle.setAttribute("aria-pressed",String(turn.invites));
+          toggle.textContent="Spoken invitations "+(turn.invites ? "on" : "off");
+          explanation.textContent=turn.invites ?
+            "Say “Invite Romi to this call” to add Studio members. Only new speech goes to the team. Each guest can use another turn per round." :
+            "Voice won’t add anyone to this call.";
+        }
+        describe();
+        content.insertBefore(toggle,label);
+        content.insertBefore(explanation,label);
+      }
       if (!share && devices.enumerateDevices) {
         devices.enumerateDevices().then(items=>{
           if (active!==turn || turn.phase!=="consent") return;
@@ -238,7 +256,8 @@
         if (turn.calling) {
           turn.audio=new Audio();
           turn.audio.preload="none";
-          turn.deadline=setTimeout(()=>settle(turn,"Call ended after 10 minutes."),600000);
+          turn.until=performance.now()+600000;
+          armDeadline(turn);
         }
         try { turn.context=new AudioContext({sampleRate:RATE,sinkId:{type:"none"}}); }
         catch { turn.context=new AudioContext({sampleRate:RATE}); }
@@ -282,6 +301,29 @@
       } catch (error) {
         settle(turn,problem(error,step,share));
       }
+    }
+    function armDeadline(turn) {
+      turn.deadline=setTimeout(()=>settle(turn,"Call ended after 10 minutes."),turn.until-performance.now());
+    }
+    // Transfer only a muted stream, never the preceding audio or transcript.
+    // Keep the original time limit, round count and End call behavior.
+    function adopt(turn,message) {
+      if (active || !ready() || !call.group || !call.ready() || performance.now()>=turn.until ||
+          turn.track.readyState!=="live" || turn.track.enabled || !begin()) throw Error();
+      active=turn;
+      turn.track.onended=turn.track.onmute=()=>settle(turn,"Audio stopped.");
+      armDeadline(turn);
+      status.textContent=message || "The invited members are here.";
+      content.replaceChildren(el("strong","live","Joining the team…"),button("End call",stop));
+      resume(turn);
+    }
+    function resume(turn) {
+      turn.phase="resuming";
+      clearTimeout(turn.timer);
+      turn.timer=setTimeout(()=>{
+        if (!current(turn)) return;
+        try { listen(turn); } catch { settle(turn,"Couldn’t resume the microphone."); }
+      },350);
     }
     function listen(turn) {
         const ctx=turn.context, share=turn.mode==="tab";
@@ -384,6 +426,32 @@
         timeout(125000,message);
         state.textContent="Waiting for "+call.name+"…";
         content.prepend(el("p","note",body));
+        if (turn.invites && call.invite) {
+          let response;
+          try { response=await call.invite(body,controller.signal,turn.clarifying); }
+          catch { return settle(turn,"Call ended. Check the team room before inviting again."); }
+          if (!current(turn)) return;
+          if (response?.connect) {
+            // No await between releasing the old listener and taking over
+            // the same muted stream in the verified room.
+            active=null;
+            clearTimeout(turn.timer);
+            clearTimeout(turn.deadline);
+            turn.controller=null;
+            try {
+              end();
+              response.connect().adopt(turn,response.message);
+            } catch { release(turn); }
+            return;
+          }
+          turn.clarifying=!!response?.message;
+          if (turn.clarifying) {
+            status.textContent=response.message;
+            state.textContent="Getting ready to listen…";
+            return resume(turn);
+          }
+          status.textContent="";
+        }
         const play=(item,name)=>new Promise((resolve,reject)=>{
           turn.playing=item;
           if (!current(turn)) return reject();
@@ -408,18 +476,19 @@
           audio.play()?.catch(cancel);
         });
         const item=await call.reply(body,controller.signal,play);
+        if (!current(turn)) return;
+        if (item?.clarification) {
+          status.textContent=item.clarification;
+          state.textContent="Getting ready to listen…";
+          return resume(turn);
+        }
         if (item) await play(item,call.name);
         if (!current(turn)) return;
         turn.count++;
         if (turn.count>=8) return settle(turn,call.group ? "Call ended after 8 rounds." : "Call ended after 8 replies.");
         if (!call.ready()) return settle(turn,"Call ended. Wait for the room to be ready.");
-        turn.phase="resuming";
         state.textContent="Getting ready to listen…";
-        clearTimeout(turn.timer);
-        turn.timer=setTimeout(()=>{
-          if (!current(turn)) return;
-          try { listen(turn); } catch { settle(turn,"Couldn’t resume the microphone."); }
-        },350);
+        resume(turn);
       } catch { settle(turn,message); }
     }
     async function transcribe(turn) {
@@ -447,7 +516,7 @@
     document.addEventListener("visibilitychange",hidden);
     window.addEventListener("pagehide",stop);
     idle();
-    return {stop,update,destroy(){
+    return {stop,update,adopt,destroy(){
       if (dead) return;
       dead=true;
       document.removeEventListener("visibilitychange",hidden);

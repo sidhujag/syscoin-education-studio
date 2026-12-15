@@ -304,6 +304,31 @@ class OrganizationRuntime(TestCase):
         self.assertEqual(self.one("SELECT next_at FROM org_control")[0], NOW+5+3600)
         self.assertEqual(self.usage()["calls"], 9)
 
+    def test_engineering_job_calls_match_confirmed_turn_charges(self):
+        from studio import org_builder
+        self.update("""INSERT INTO org_repositories(name,path,identity,base,target,can_submit,registration)
+                       VALUES('example/local','fixture','fixture',?,'main',0,'local')""", "a"*40)
+        self.owner_action("code_issue", repo="example/local", base="a"*40, description="Local fixture",
+                          submit_pr=False, approved=True)
+        with store.database(self.path, write=True) as db:
+            key, lease = org_builder._claim(db, self.swarm, self.now)
+        job = org_builder.Assignment(self.swarm, lambda:self.now, key, lease)
+        def refuse(*args, before_send, **kwargs):
+            if sent:
+                before_send()
+            raise StepError("Synthetic refusal.", usage=usage, unspent=unspent)
+        self.request.side_effect = refuse
+        with patch.object(job, "verify_source", side_effect=job.guard):
+            for sent, usage, unspent, total in (
+                (True, None, True, 0), (True, USAGE, True, 1), (False, None, True, 1),
+                (True, (0, 0), True, 1), (True, None, False, 2),
+            ):
+                with self.subTest(sent=sent, usage=usage, unspent=unspent):
+                    with self.assertRaises(StepError):
+                        job.ask({}, {}, "")
+                    self.assertEqual(self.usage()["calls"], total)
+                    self.assertEqual(self.one("SELECT calls FROM org_coding WHERE id=?",key)[0], total)
+
     def test_unspent_provider_rejection_never_costs_a_call_or_a_member_failure(self):
         def unavailable():
             raise StepError("Unspent attempt.", wait=45, unspent=True)

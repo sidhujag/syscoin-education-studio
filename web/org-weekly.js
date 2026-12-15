@@ -93,11 +93,34 @@
     const rows=el("div","rows");
     reports.append(rows);
     const notes=el("details","notes",el("summary",null,"How the counts work"),el("p","note"));
-    const left=el("div",null,el("div"),reports,notes);
+    const priority=el("span"),action=el("p"),reason=el("p","note");
+    const plan=button("Go to experiment form",()=>{
+      if (!caseField || caseField.disabled || pending) return;
+      caseField.focus();
+      controls.scrollIntoView({block:"center"});
+    });
+    plan.className="jump";
+    const disclosure=el("summary"),measure=el("p"),comparisons=el("ul","note");
+    const details=el("details","notes",disclosure,measure,comparisons,plan);
+    const suggestion=el("section","adoption",
+      el("h3",null,el("span","badge","Next experiment")," · ",priority),action,reason,details);
+    const signals=el("div"),left=el("div",null,suggestion,signals,reports,notes);
     const root=el("details","weekly",summary,el("div","layout",left,el("section","experiment",controls,notice)));
     root.hidden=true;
     let last,experimentKey,cases="",pending=null,disposed=false;
     let caseField,elapsed,caseTitle;
+    function recommend(a) {
+      suggestion.hidden=!a?.next_action;
+      if (suggestion.hidden) details.open=false;
+      priority.textContent=a?.priority || "";
+      action.textContent=a?.next_action || "";
+      reason.textContent=a?.why || "";
+      measure.textContent=a?.measure || "";
+      const items=a?.evidence || [];
+      comparisons.hidden=!items.length;
+      disclosure.textContent=items.length ? "Measurement and evidence" : "How to measure it";
+      comparisons.replaceChildren(...items.map(text=>el("li",null,text)));
+    }
     function announce(text,error=false) {
       notice.textContent=text;
       notice.classList.toggle("swk-error",error);
@@ -223,6 +246,7 @@
       const title=exp && "Case #"+exp.case_id+(linked ? " · "+linked.title : "");
       if (caseTitle && caseTitle.textContent!==title) caseTitle.textContent=title;
       if (caseField) choices(list);
+      plan.hidden=!caseField || caseField.disabled;
       if (elapsed) elapsed.value=Math.max(0,w.to_at-exp.start);
       badge.textContent=states[exp?.status] || (caseField?.disabled ? "View evidence" : "Plan an experiment");
       const stamp=JSON.stringify({...w,from_at:Math.floor(w.from_at/60),to_at:Math.floor(w.to_at/60)});
@@ -231,7 +255,8 @@
       heading.textContent=[count(w.responses) ? show(w.responses)+" verified in the last 7 days" : "",
         count(w.unanswered) ? show(w.unanswered)+" unanswered now" : ""].filter(Boolean).join(" · ");
       badge.classList.toggle("swk-due",exp?.status==="due");
-      left.firstChild.replaceChildren(evidence(w));
+      recommend(w.adoption);
+      signals.replaceChildren(evidence(w));
       rows.replaceChildren(...accounts(w));
       notes.lastChild.textContent=w.note || "";
       notes.hidden=!w.note;
@@ -242,7 +267,8 @@
       pending=last=experimentKey=null;
       controls.replaceChildren();
       rows.replaceChildren();
-      left.firstChild.replaceChildren();
+      recommend(null);
+      signals.replaceChildren();
       announce("");
       heading.textContent=badge.textContent=notes.lastChild.textContent="";
       reports.open=notes.open=false;

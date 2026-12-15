@@ -26,7 +26,7 @@ TEAM = org_standalone.DATABASE
 INTEGRATED = {"org_briefs_workflow", "org_brief_links", "org_held_events", "org_brief_wakes",
               "org_cases", "org_case_threads", "org_case_sources", "org_case_history",
               "org_engineering_receipts", "org_experiments", "org_experiment_readers",
-              "org_repositories", "org_coding", "org_code_reviews"}
+              "org_repositories", "org_coding", "org_code_reviews", "org_improve_jobs", "org_improve_grant"}
 SIDECARS = ("-wal", "-shm", "-journal")
 
 # The last pre-Organization Studio schema. Some tables are created on first use.
@@ -317,7 +317,7 @@ def _merge(target, organization):
                     WHERE type='table' AND name NOT GLOB 'sqlite_*'""")}
         # These additive migrations backfill keys and policy on initialization.
         additive = {"org_reserved_names", "org_enrollment_policy", "org_question_requests", "org_voice_presence",
-                    "org_spoken_languages"}
+                    "org_spoken_languages", "org_counted_failures"}
         huddles = {t for t in expected if t.startswith("org_huddle")}
         if not original.intersection(huddles):
             additive.update(huddles)

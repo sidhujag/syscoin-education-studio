@@ -103,7 +103,8 @@ class Studio:
             self._init_studio(workers)
         organization.init(self.swarm.db_path)
         if not organization_only:
-            from . import org_meet_console
+            from . import org_meet_console, org_web
+            self.swarm.public_search = org_web.lookup
             self.swarm.meet = org_meet_console.Controller(self.swarm)
             self.swarm.org_parallelism = 3
         self.org_wake = threading.Event()

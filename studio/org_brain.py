@@ -244,6 +244,26 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
     chat = _group_replies(db,who,context,spec)
     context["projects"] = projects
     guidance = org_coordination.attach(db,who,now,context) if manager else ""
+    if manager and org_coordination.integrated(db):
+        from . import org_adoption, org_improve, org_signals
+        if who["id"]=="coordinator":
+            guidance += org_improve.attach(db,who,now,context,spec)
+        common = context.get("studio",{}).get("signals",{}).get("weekly",{}).get("adoption")
+        if common is None:
+            common = org_signals._read(org_adoption.snapshot,db,now)
+        if common:
+            context["shared_outcome"] = common
+            guidance += """
+Use the charter and current owner direction to choose work that helps people
+use Syscoin. shared_outcome gives all leads the same observations. Treat its
+next action as a proposal. Owner assignments and urgent incidents come first.
+For new work, identify a specific blocker, a small change to test and the
+observable user behavior that would make you keep, change or stop it. Check
+existing projects before assigning it. Give one person ownership, use another
+team for missing expertise, and leave a reusable lesson when evidence arrives.
+If results repeatedly miss, change the approach. Activity, PRs, simulations
+and posts alone do not demonstrate adoption. Keep private context out of public work.
+"""
     from . import org_cases
     guidance += org_cases.attach(db, who, now, context)
     text = {"type":"string"}

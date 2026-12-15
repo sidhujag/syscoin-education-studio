@@ -48,11 +48,11 @@ class CodeMarketing(TestCase):
         job = self.job()
         self.assertIs(job["marketing_requested"], True)
         self.assertIs(type(job["marketing_project"]), int)
-        self.assertEqual(job["marketing_phase"], "plan")
+        self.assertEqual(job["marketing_phase"], "marketing")
         brief, = organization.read(r.swarm, "studio", now=r.clock)["items"]
         self.assertEqual(brief["project_id"], job["marketing_project"])
         self.assertEqual((brief["track"], brief["phase"], brief["lead_id"]),
-                         ("marketing", "plan", "coordinator"))
+                         ("marketing", "marketing", "marketing"))
         self.assertIsNone(brief["source"])
         self.assertEqual(job["pr_url"], f"https://github.com/{coding.REPO}/pull/17")
         self.assertEqual(job["head"], r.submit.call_args.kwargs["head"])
@@ -62,7 +62,7 @@ class CodeMarketing(TestCase):
         with store.database(r.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_briefs_workflow").fetchone()[0], 1)
             events = db.execute("SELECT title,body FROM org_events WHERE kind='project' AND unread "
-                                "AND peer_id='coordinator'").fetchall()
+                                "AND peer_id='marketing'").fetchall()
             self.assertEqual(len(events), 1)
             for table in ("runs", "outreach_campaigns", "media_jobs"):
                 self.assertFalse(db.execute(f"SELECT 1 FROM {table}").fetchone(), table)
@@ -102,12 +102,10 @@ class CodeMarketing(TestCase):
         r.send(**self.request, marketing=True)
         r.tick()
         brief = self.assert_one_brief()
-        with store.database(r.path, write=True) as db:
-            aster = store.member(db, "coordinator")
-            context = org_brain.prepare(db, aster, {}, r.clock)[0]
-            decision = dict(action="update", id=brief["project_id"], title="", status="active",
-                            body="Draft a proposal for owner review.", lead_id="marketing")
-            org_projects.apply(db, aster, r.clock, decision, context=context)
+        # With a verified PR the owner has already selected Marketing.
+        # No coordinator inference is needed until the draft review.
+        with store.database(r.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='project' AND unread AND peer_id='coordinator'").fetchone()[0],0)
         r.restart()
         self.assertEqual(self.job()["marketing_phase"], "marketing")
         with store.database(r.path) as db:

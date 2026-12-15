@@ -230,6 +230,10 @@ def snapshot(db, now, *, audience="owner"):
         flagged = (result["media"] or {}).get("delivery_attention")
         weekly = _read(org_weekly.snapshot, db, now, flagged)
         if weekly is not None:
+            from . import org_adoption
+            adoption = _read(org_adoption.snapshot, db, now)
+            if adoption is not None:
+                weekly["adoption"] = adoption
             result["weekly"] = weekly
     if audience != "marketing":
         result["research"] = _read(_research, db, now)

@@ -23,6 +23,7 @@ from .swarm import StepError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
 _RESERVE = 5
 _WEEK = 10080
 _CHECKING = "Checking the local Codex allowance."
+_NO_WEEK = "Waiting for a current weekly Codex allowance reading."
 _slot = threading.Lock()
 _voice_slot = threading.Lock()
 # Use the dedicated slots first so ordinary Studio work can still start.
@@ -106,17 +107,26 @@ def _file_slot(slot=_slot):
     return handle
 
 
+def _candidates(slots):
+    yield from slots
+    if slots == (_voice_slot,):
+        # Bridge a brief handoff between speakers. No lock, authorization or
+        # provider call is held over the wait. Never retry the context body.
+        time.sleep(0.15)
+        yield _voice_slot
+
+
 @contextmanager
 def _reservation(name, before_send):
     # Only organization turns with a runtime authorization check may use
     # dedicated slots. Meet and private Standup never borrow a work slot.
     slots = (_slot,)
     if callable(before_send):
-        if name in ("standup_conversation", "organization_reply", "public_lookup"):
+        if name in ("standup_conversation", "organization_reply", "public_lookup", "public_summary"):
             slots = (_voice_slot,)
         elif name in ("organization_turn","engineering_issue"):
             slots = _organization_slots
-    for slot in slots:
+    for slot in _candidates(slots):
         if not slot.acquire(blocking=False):
             continue
         try:
@@ -168,7 +178,7 @@ def _windows(binary, env):
 
 def _gate(windows):
     if not any(w["minutes"] == _WEEK for w in windows):
-        return "Waiting for a current weekly Codex allowance reading.", 30
+        return _NO_WEEK, 30
     full = [w for w in windows if w["used_percent"] >= 100 - _RESERVE]
     if full:
         # A subscription-wide limit marker can close every reported window.
@@ -386,6 +396,18 @@ def _failure_code(line, *, diagnostic=False):
     if not isinstance(error, dict) or (not diagnostic and set(error) - fields):
         return ""
     code = error.get("code") or error.get("type")
+    if diagnostic and code in (None, "error", "turn.failed") and isinstance(error.get("message"), str):
+        # CLI prose is not a machine rejection or evidence of non-delivery.
+        message = error["message"].strip().casefold()
+        if message.startswith(("stream disconnected before completion", "error sending request",
+                               "connection reset by peer")):
+            return "stream_disconnected"
+        if message.startswith(("you have hit your usage limit", "you've hit your usage limit")):
+            return "usage_limit_reached"
+        if message.startswith("rollout token budget exceeded"):
+            return "rollout_budget_exceeded"
+        if message.startswith(("unexpected status 502", "unexpected status 503", "unexpected status 504")):
+            return "service_unavailable"
     if code in (None, "error", "turn.failed"):
         code = error.get("message")
     return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,64}", code) else ""
@@ -430,6 +452,14 @@ def _diagnostic(output, stderr):
         return "Codex rejected the structured draft format."
     if codes & {"model_not_found", "unsupported_model"}:
         return "The selected Codex model is unavailable."
+    if codes & {"usage_limit_reached", "insufficient_quota", "billing_hard_limit_reached"}:
+        return "Codex reported a subscription usage limit."
+    if "rate_limit_exceeded" in codes:
+        return "Codex could not finish the reply due to a reported rate limit."
+    if codes & {"stream_disconnected", "connection_error", "stream_error"}:
+        return "Codex lost the connection before the reply finished."
+    if codes & {"server_error", "service_unavailable", "overloaded", "internal_server_error"}:
+        return "Codex reported a service interruption."
 
 
 def _failure(output, stderr, windows):
@@ -458,16 +488,27 @@ def _read_result(output, windows=(), stderr=b"", *, public_lookup=False):
     final = None
     usage = None
     searched = confirmed = False
+    reconnects = answers = starts = 0
     for line in output.splitlines():
         try:
             event = json.loads(line)
             event_type = event["type"]
         except (ValueError, TypeError, KeyError, RecursionError):
             raise StepError("The Codex CLI returned an invalid event stream.", usage=_terminal_usage(output)) from None
+        if event_type == "turn.started":
+            starts += 1
+        # A reconnect notice is progress inside one CLI process. Only accept
+        # recovery before a single answer followed by its own terminal receipt.
+        if (event_type == "error" and set(event) == {"type", "message"}
+                and starts == 1 and reconnects < 5 and event.get("message") == f"Reconnecting... {reconnects+1}/5"
+                and not answers and usage is None):
+            reconnects += 1
+            continue
+        if ((reconnects and (usage is not None or event_type in ("thread.started", "turn.started")))
+                or (usage is not None and event_type in ("turn.completed", "item.completed", "turn.started", "thread.started"))):
+            raise StepError("The Codex CLI returned an invalid event stream.", usage=_terminal_usage(output))
         if public_lookup and event_type in ("thread.started", "turn.started"):
             searched = confirmed = False
-        if public_lookup and usage is not None and event_type in ("item.completed", "turn.completed"):
-            raise StepError("The Codex CLI returned an invalid event stream.", usage=_terminal_usage(output))
         if event_type in ("item.started", "item.completed", "item.updated"):
             item = event.get("item") or {}
             if not isinstance(item, dict):
@@ -485,6 +526,7 @@ def _read_result(output, windows=(), stderr=b"", *, public_lookup=False):
                 raise StepError(issue or "The Codex draft attempted an action outside its structured task.",
                                 usage=_terminal_usage(output))
             if event_type == "item.completed" and item["type"] == "agent_message":
+                answers += 1
                 final = item.get("text")
                 confirmed = searched
         elif event_type == "turn.completed":
@@ -493,6 +535,8 @@ def _read_result(output, windows=(), stderr=b"", *, public_lookup=False):
                 raise StepError("The Codex CLI did not provide valid token usage.")
         elif event_type in ("turn.failed", "error"):
             raise _failure(output, stderr, windows)
+    if reconnects and (answers != 1 or usage is None):
+        raise StepError("Codex lost the connection before the reply finished.", usage=_terminal_usage(output))
     if public_lookup and not confirmed:
         raise StepError("Codex did not confirm a public web search.", usage=usage)
     try:
@@ -626,6 +670,12 @@ def request(name, model, context, schema, instructions, *, output_tokens, timeou
     with _reservation(name, before_send) as slot:
         _check_cooldown()
         binary, env, signed, windows, reason, wait = _summary(fresh=True, slot=slot)
+        # A lost quota reading can recover before the one authorization.
+        # Never override a real limit, a sign-out, or a concurrent cooldown.
+        if callable(before_send) and signed and not windows and reason == _NO_WEEK:
+            time.sleep(0.2)
+            _check_cooldown()
+            binary, env, signed, windows, reason, wait = _summary(fresh=True, slot=slot)
         if not signed:
             raise StepError(reason, retryable=True, wait=max(1, int(wait)), unspent=True)
         if reason:

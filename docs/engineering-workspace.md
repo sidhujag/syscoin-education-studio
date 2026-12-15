@@ -28,9 +28,23 @@ To submit a tested local patch later, enable `--allow-pr` on the same checkout w
 
 ## Hand off a pull request to Marketing
 
-Request social drafts when authorizing the PR, or choose **Send to Marketing** on the confirmed PR later. Studio checks the GitHub receipt against the tested commit. Aster gets a private brief with the PR link, commit, engineering summary and scope of the local checks. The original issue, review notes, patch and logs stay with Engineering.
+Request social drafts when authorizing the PR, or choose **Send to Marketing** on the confirmed PR later. Studio checks the GitHub receipt against the tested commit. The Marketing lead receives a private brief with the PR link, commit, engineering summary and scope of the local checks. Work can begin while Aster is on a call. The original issue, review notes, patch and logs stay with Engineering.
 
 Marketing writes separate X, Reddit and Instagram drafts. Aster reviews them and sends them to you under **Aster’s briefs**. Drafting uses organization turns and waits while the organization is stopped. If creating the brief fails, retry **Send to Marketing** on the same PR. Studio reuses an existing brief. This step never publishes posts.
+
+## Let Aster improve Studio
+
+In **Daily work → Studio fixes**, check the registered Studio commit and choose local testing or PR submission. The permission applies to this checkout and commit only. Switching it off prevents future assignments. Cancel an existing job separately on its case.
+
+Aster can propose a small change when the same kind of failure recurs or a reviewed weekly result misses its target. She writes a design and a testable criterion. Engineering receives the aggregate evidence and a request to reproduce the problem with synthetic data. Each assignment uses the regular organization allowance, up to five calls. The limit is one new automatic case per rolling day and one unresolved case at a time. A failed or cancelled job can be closed without a fix or clarified and retried.
+
+Review the tests, diff and PR before accepting the tested head in Studio. Merging is a separate decision in GitHub. After merging, stop the organization and finish calls and queued work. From the clean registered checkout, verify the proposed reload with the real case number and full tested commit.
+
+```sh
+python3 -B -m scripts.promote_studio --case 1 --head "$TESTED_HEAD"
+```
+
+Add `--apply` to reload. The helper checks the owner acceptance, remote merge, matching Git tree and idle service before installing. If activation fails, the installer restores the previous service. The checkout can remain at the verified merge. Re-register the new version and review its permission before the next assignment. In Weekly review, compare a new result with the original measure to decide whether the change helped.
 
 ## What the engineer does
 

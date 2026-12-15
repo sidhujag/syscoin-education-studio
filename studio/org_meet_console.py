@@ -4,7 +4,7 @@ The service only sees a short-lived authorization. The connector stores its own
 meeting history. Aster can recall relevant moments in a private question without
 importing them as messages. A restart always drops permission to rejoin.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
@@ -44,6 +44,7 @@ class Permission:
     follow_discussion: bool = False
     use_memory: bool = False
     allow_search: bool = False
+    allow_guests: bool = False
 
     def valid(self, db, now):
         ctl = org_store.settings(db)
@@ -72,6 +73,7 @@ class Session:
         self.grant = grant
         self.session = uuid.uuid4().hex
         self.bodies = grant.notes.bodies
+        self.meet_guests = {}
         self.memory_inputs = ()
         self.episode_rows = {}
         self.takeaway = ""
@@ -226,6 +228,8 @@ class Controller:
                 if self.stage == "idle" and self.checked and not ready:
                     detail = "Run Check setup again before requesting admission."
                 return dict(configured=configured, active=bool(self.active), state=self.stage,
+                            supports_guests=True, allow_guests=bool(self.active and self.active.grant.allow_guests
+                                and self.active.admitted(db, now)),
                             supports_public_lookup=True, allow_search=bool(self.active and self.active.grant.allow_search),
                             supports_room_recall=True, use_memory=bool(self.active and self.active.grant.use_memory),
                             follow_discussion=bool(self.active and self.active.grant.follow_discussion),
@@ -292,7 +296,8 @@ class Controller:
         code = _CODE.fullmatch(str(data.get("code", "")).strip().lower())
         if not code or data.get("consent") is not True:
             raise ValueError("Check the Meet code and confirm everyone agrees.")
-        if any(type(data.get(k, False)) is not bool for k in ("shared_chat","include_notes","allow_rejoin","follow_discussion","use_memory","allow_search")):
+        options = ("shared_chat","include_notes","allow_rejoin","follow_discussion","use_memory","allow_search","allow_guests")
+        if any(type(data.get(k, False)) is not bool for k in options):
             raise ValueError("Review the Meet options.")
         with org_store.database(self.path) as db, self.lock:
             if request in self.requests:
@@ -312,7 +317,8 @@ class Controller:
                 raise Conflict("The approved lessons changed. Review the selection again.")
             grant = Permission(ctl["epoch"],bool(ctl["enabled"]),now+org_meet.DURATION,
                                code[1],data.get("shared_chat",False),notes,data.get("follow_discussion",False),
-                               data.get("use_memory",False),data.get("allow_search",False))
+                               data.get("use_memory",False),data.get("allow_search",False),
+                               allow_guests=data.get("allow_guests",False))
             self._start(grant, data.get("allow_rejoin",False))
             self.requests[request] = digest
 
@@ -321,7 +327,8 @@ class Controller:
             raise Conflict("Check the current Meet participant first.")
         self.checked = 0
         self.suggested = False
-        self.rejoin = grant if repeatable else None
+        # Guest speakers require an explicit owner choice for each admission.
+        self.rejoin = replace(grant, allow_guests=False) if repeatable else None
         current = self.active = Session(self, grant)
         self.last_session = current.session
         self._set("preparing")

@@ -62,6 +62,10 @@ CREATE INDEX IF NOT EXISTS org_recipient ON org_events(peer_id,id DESC);
 CREATE INDEX IF NOT EXISTS org_incoming ON org_events(peer_id,id) WHERE unread=1;
 CREATE INDEX IF NOT EXISTS org_unresolved ON org_events(id DESC)
  WHERE attention=1 AND resolved_at IS NULL;
+CREATE TABLE IF NOT EXISTS org_counted_failures(
+ event_id INTEGER PRIMARY KEY REFERENCES org_events(id),
+ turn_id INTEGER NOT NULL UNIQUE REFERENCES org_turns(id)
+);
 CREATE TABLE IF NOT EXISTS org_work(
  id INTEGER PRIMARY KEY, member_id TEXT NOT NULL REFERENCES org_members(id),
  root INTEGER REFERENCES org_work(id), version INTEGER NOT NULL, created_at INTEGER NOT NULL,
@@ -120,9 +124,9 @@ def init(path, now=None):
                          + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA)
         full = db.execute("SELECT 1 FROM sqlite_master WHERE name='runs' AND type='table'").fetchone()
         if full:
-            from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding
+            from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
             db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA + org_cases.SCHEMA
-                             + org_engineering.SCHEMA + org_weekly.SCHEMA + org_coding.SCHEMA)
+                             + org_engineering.SCHEMA + org_weekly.SCHEMA + org_coding.SCHEMA + org_improve.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
         if "reserve" not in {r[1] for r in db.execute("PRAGMA table_info(org_control)")}:
             db.execute("ALTER TABLE org_control ADD COLUMN reserve INTEGER NOT NULL DEFAULT 0")

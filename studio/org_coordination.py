@@ -225,7 +225,7 @@ def _notify(db, now, key, author, recipient, text, work_id=None):
             db.execute("UPDATE org_control SET next_at=0")
 
 
-def create(db, now, data):
+def create(db, now, data, direct_marketing=False):
     if not integrated(db):
         raise ValueError("Open the full Studio to brief the coordinator.")
     track = data.get("track")
@@ -239,11 +239,18 @@ def create(db, now, data):
     if db.execute("""SELECT 1 FROM org_projects WHERE manager_id='coordinator'
                   AND title=? COLLATE NOCASE""", (title,)).fetchone():
         raise store.Conflict("Aster already has a project with that title. Open it or choose another title.")
+    # The owner has already chosen the destination of a verified PR.
+    # Start that team even when Aster is busy speaking in a meeting.
+    lead = _heads(db).get("marketing") if direct_marketing and track=="marketing" else None
     key = projects.apply(db, store.member(db,"coordinator"), now,
-                         dict(action="create",id=0,title=title,body=body,status="proposed",lead_id=""))
+                         dict(action="create",id=0,title=title,body=body,
+                              status="active" if lead else "proposed",lead_id=lead or ""))
     db.execute("""INSERT INTO org_briefs_workflow(project_id,track,phase,source_id,source_version)
-                  VALUES(?,?,'plan',?,?)""", (key,track,source,version))
-    _notify(db,now,key,"owner","coordinator","Choose the first lead for this Studio brief.")
+                  VALUES(?,?,?,?,?)""", (key,track,"marketing" if lead else "plan",source,version))
+    if lead:
+        _notify(db,now,key,"owner",lead,"Prepare the requested drafts and return them to Aster for review.")
+    else:
+        _notify(db,now,key,"owner","coordinator","Choose the first lead for this Studio brief.")
     return {"project_id":key}
 
 

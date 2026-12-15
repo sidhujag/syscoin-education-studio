@@ -60,6 +60,64 @@ async function desk(t,width=960) {
   return p;
 }
 
+const suggestion={priority:"Quickstart",next_action:"Test a shorter setup guide.",
+  why:"Setup accounts for four unanswered questions.",
+  measure:"Count successful quickstarts in seven days.",
+  evidence:["Setup questions rose from two to four.","Verified replies fell from 14 to 12."]};
+
+test("A weekly suggestion explains one action and links to the existing form without assigning it",async t=>{
+  const p=await desk(t,1180),card=p.locator(".swk-adoption");
+  assert.ok(await card.isHidden());
+  await p.evaluate(a=>{f.report.adoption=a;f.paint();},suggestion);
+  assert.match(await card.innerText(),/Next experiment · Quickstart/);
+  for (const text of [suggestion.next_action,suggestion.why]) assert.ok(await card.getByText(text).isVisible());
+  assert.ok(await card.getByText(suggestion.measure).isHidden());
+  await card.getByText("Measurement and evidence").click();
+  assert.ok(await card.getByText(suggestion.measure).isVisible());
+  assert.deepEqual(await card.locator("li").allTextContents(),suggestion.evidence);
+  const source=p.getByLabel("Open case");
+  await button(p,"Go to experiment form").click();
+  assert.ok(await source.evaluate(el=>el===document.activeElement));
+  assert.equal(await source.inputValue(),"");
+  await source.selectOption("7/4");
+  await p.getByLabel("Measure").selectOption("successful_quickstarts");
+  await p.getByLabel("Target").fill("5");
+  await p.evaluate(()=>{f.report.adoption.why="Five questions now concern setup.";f.paint();});
+  assert.ok(await card.getByText("Five questions now concern setup.").isVisible());
+  assert.ok(await card.getByText(suggestion.measure).isVisible());
+  assert.deepEqual(await log(p),[]);
+  await button(p,"Assign experiment").click();
+  assert.deepEqual(await log(p),[{action:"assign_experiment",case_id:7,revision:4,goal:"successful_quickstarts",target:5}]);
+  await p.evaluate(()=>{f.report.experiment=f.exp;f.paint();});
+  assert.ok(await button(p,"Go to experiment form").isHidden());
+  assert.ok(await p.locator("progress").isVisible());
+});
+
+test("Phone suggestions handle no comparisons, respect closed cases and clear on lock",async t=>{
+  const p=await desk(t,320),card=p.locator(".swk-adoption");
+  await p.evaluate(a=>{f.report.adoption={...a,evidence:[]};f.cases=[];f.paint();},suggestion);
+  await card.getByText("How to measure it").click();
+  assert.ok(await card.getByText(suggestion.measure).isVisible());
+  assert.ok(await card.locator("ul").isHidden());
+  assert.ok(await button(p,"Go to experiment form").isHidden());
+  await p.evaluate(()=>{
+    f.report.adoption.evidence=["<img src=x>","a".repeat(130),"More replies","No prior week"];
+    f.paint();
+  });
+  assert.equal(await card.locator("li").count(),4);
+  assert.equal(await card.locator("li").first().innerText(),"<img src=x>");
+  assert.equal(await p.locator("img").count(),0);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.evaluate(()=>{delete f.report.adoption;f.paint();});
+  assert.ok(await card.isHidden());
+  assert.doesNotMatch(await card.textContent(),/shorter setup|More replies/);
+  await p.evaluate(a=>{f.report.adoption=a;f.paint();},suggestion);
+  assert.ok(await card.getByText(suggestion.measure).isHidden());
+  await p.evaluate(()=>f.view.hide());
+  assert.doesNotMatch(await card.textContent(),/shorter setup|successful quickstarts|Quickstart|Verified replies/);
+  assert.deepEqual(await log(p),[]);
+});
+
 test("Completed accounts stay separate, unknowns stay unknown, and the panel fits on phones",async t=>{
   const p=await desk(t,320);
   await p.getByText("Audience by account",{exact:true}).click();

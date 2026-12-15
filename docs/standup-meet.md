@@ -16,7 +16,13 @@ Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&
 
 Each model decision uses one Studio turn, even when Aster stays quiet. Short bursts of conversation are considered together. Aster can use up to 12 recent lines and eight earlier excerpts from the same call, selected for relevance and space. Only **Read shared chat** adds public messages. Earlier excerpts provide context and cannot trigger speech by themselves.
 
-For public facts, ask a self-contained question such as “What’s the weather in Vancouver?” Private Standup can look it up with Codex. For Meet, select **Allow public web searches** before joining. This applies to one meeting and its authorized rejoins. The search receives the question alone. Keep personal information out of the question. If Studio cannot confirm a completed search, it has no verified live answer.
+For public facts, ask a self-contained question such as “What’s the temperature in Vancouver, BC?” In the full Studio, current temperatures come from NOAA station observations. Studio matches the city locally and discards stale measurements. For Meet, select **Allow public web searches** before joining. This applies to one meeting and its authorized rejoins. For other eligible searches Studio sends only the public question to Bing. Codex receives a bounded set of results for a spoken summary. Keep personal information out of the question. Aster says when she cannot verify the answer. An audio receipt means the connector accepted the clip. Check playback with a participant if the room stays silent.
+
+### Bring a colleague into a conversation
+
+In a Studio call, say “Aster, bring Keiko and the marketing lead into this call.” Studio opens a voice room or adds them to the current room. Ask “Keiko, what would you test?” for a direct reply. A colleague gets the discussion from the point they join. A private draft stays with its original audience until you confirm sharing it.
+
+In Meet, enable guest voices before joining. Anyone in that session can then ask Aster to bring a named colleague in. Each colleague takes a separate turn and speaks through Aster’s one Meet tile. The roster resets on exit. Enable guest voices again for a new session.
 
 ## English and Spanish
 

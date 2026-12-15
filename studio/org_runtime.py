@@ -36,6 +36,15 @@ _PROVIDER_CAUSES = {
     "The Codex CLI did not return the requested JSON object.": "Codex returned an incomplete reply.",
     "Codex returned a draft that did not match the requested schema.": "The reply did not match the requested format.",
     "Codex timed out. Usage for that attempt is unknown.": "Codex timed out before the reply arrived.",
+    "The Codex CLI returned an invalid event stream.": "Codex returned an unreadable event stream.",
+    "The Codex CLI returned an incomplete structured draft.": "Codex returned an incomplete reply or usage receipt.",
+    "The Codex draft attempted an action outside its structured task.": "Codex returned an unexpected action.",
+    "Codex output exceeded the local size limit.": "Codex exceeded the local response size limit.",
+    "Codex stopped unexpectedly. Usage for that attempt is unknown.": "Codex stopped during local communication.",
+    "Codex did not confirm a public web search.": "Codex did not confirm the requested public search.",
+    "Codex lost the connection before the reply finished.": "Codex lost the connection before the reply finished.",
+    "Codex reported a service interruption.": "Codex reported a service interruption.",
+    "Codex could not finish the reply due to a reported rate limit.": "Codex reported a rate limit.",
 }
 _REJECTIONS = {
     "Only an author can revise their work.": "Start new work instead of revising a colleague's attachment.",
@@ -79,6 +88,11 @@ def _repair_hint(db, actor, key):
           AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
         ORDER BY t.id DESC LIMIT 1""", (actor,key)).fetchone()
     if not row or row["status"] != "failed":
+        return ""
+    # A transport outage is not feedback about the member's writing.
+    if row["result"].startswith(("Codex lost the connection", "Codex reported a service interruption",
+                                 "Codex reported a rate limit", "Codex reported a subscription limit",
+                                 "Codex ended without", "Codex stopped during local communication")):
         return ""
     hint = next((cause for cause in (*_REJECTIONS.values(), *_OLD_WORK_ERRORS)
                  if row["result"] == f"Turn rejected. {cause} No changes applied."), "")
@@ -218,13 +232,26 @@ def _shutdown(swarm):
     return stop is not None and stop.is_set() is True
 
 
-def _joined(db, now, session):
+def _admitted(db, now, session):
     if session is None:
         return False
     from .org_meet_console import Session
     return (isinstance(session,Session) and session.owner.active is session
             and session.owner.stage == "joined" and not _shutdown(session.owner.swarm)
-            and _parallelism(session.owner.swarm)>1 and session.current(db,now))
+            and session.current(db,now))
+
+
+def _joined(db, now, session):
+    return _admitted(db,now,session) and _parallelism(session.owner.swarm)>1
+
+
+def _meet_guest(db, now, session, actor):
+    """A live, explicitly opted-in shared participant, never a CLI rehearsal."""
+    return (actor != "coordinator" and _admitted(db,now,session)
+            and getattr(session.grant,"allow_guests",False) is True
+            and db.execute("""SELECT 1 FROM org_members WHERE active AND id=? AND name=?
+                            AND NOT (sector='community' AND rank='staff')""",
+                           (actor,session.meet_guests.get(actor))).fetchone() is not None)
 
 
 def _active_slots(db):
@@ -232,18 +259,20 @@ def _active_slots(db):
         "SELECT member_id,result FROM org_turns WHERE status IN ('preparing','working')")}
 
 
-def _reserve_meet(db, ctl, now, approved):
+def _reserve_meet(db, ctl, now, approved, actor="coordinator"):
     # Legacy CLI and stopped rehearsals retain exclusive access. Only an
     # admitted participant in this Studio can share with ordinary workers.
+    if actor != "coordinator" and not _meet_guest(db,now,approved,actor):
+        return
     controlled = _joined(db,now,approved)
     if not controlled and _interactive_work(db):
         return
     parallel = controlled and ctl["enabled"]
     active = _active_slots(db)
-    if active and (not parallel or "coordinator" in active.values()
+    if active and (not parallel or actor in active.values() or "coordinator" in active.values()
                    or any(slot not in WORKER_SLOTS for slot in active)):
         return
-    return _reserve(db,ctl,"coordinator",now,slot=VOICE_SLOT if parallel else "")
+    return _reserve(db,ctl,actor,now,slot=VOICE_SLOT if parallel else "")
 
 
 def _claim(db, _studio_models, now, *, swarm=None):
@@ -352,17 +381,18 @@ def _reserve(db,ctl,actor,now,*,slot=""):
     return key, actor, model
 
 
-def _live(db, key, now, status="working", *, rehearsal=False):
-    # The foreground rehearsal can use only its own tagged coordinator turn.
+def _live(db, key, now, status="working", *, rehearsal=False, guest=None):
+    # Only the tagged coordinator turn or an admitted guest can speak while stopped.
     # It expires on Start, even if the participant is still connected.
     row = db.execute("""SELECT t.member_id FROM org_turns t JOIN org_control c ON c.epoch=t.epoch
         JOIN org_members m ON m.id=t.member_id
         WHERE m.active AND t.id=? AND t.status=? AND t.deadline>?
-        AND CASE WHEN t.result=? THEN ? AND NOT c.enabled AND t.member_id='coordinator'
+        AND CASE WHEN t.result=? THEN ? AND NOT c.enabled AND t.member_id=?
                  ELSE NOT ? AND (c.enabled OR EXISTS(
                    SELECT 1 FROM org_questions q WHERE q.turn_id=t.id AND q.status='pending'))
-            END""", (key,status,now,MEET_REHEARSAL,rehearsal,rehearsal)).fetchone()
-    if not row:
+            END""", (key,status,now,MEET_REHEARSAL,rehearsal,
+                      guest[1] if guest else "coordinator",rehearsal)).fetchone()
+    if not row or (guest and (row["member_id"] != guest[1] or not _meet_guest(db,now,*guest))):
         raise Interrupted()
     return row["member_id"]
 
@@ -388,13 +418,14 @@ def _check_context(db, now, context, revisions):
 
 
 def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None, rehearsal=False,
-             swarm=None, revisions=None, public_lookup=False):
+             swarm=None, revisions=None, public_lookup=False, meet_actor=None):
     with database(path,write=True) as db:
         if callable(now):
             now = int(now())
         if _shutdown(swarm):
             raise Interrupted()
-        actor = _live(db,key,now,"preparing",rehearsal=rehearsal)
+        actor = _live(db,key,now,"preparing",rehearsal=rehearsal,
+                      guest=(inputs, meet_actor) if meet_actor else None)
         if inputs and not inputs.current(db,now):
             raise Interrupted()
         if question_context is not None:
@@ -430,6 +461,9 @@ def _sending(path, key, now, question_context=None, *, brief_context=None, input
 def _receipt(db, key, now, usage, status, result="", unspent=False):
     # A lost lease or Stop suppresses the answer, never the usage. Replayed
     # callbacks cannot account a second time or change the terminal outcome.
+    # Only a confirmed local response can explicitly return a zero-cost
+    # receipt. Nonzero usage always wins over a conflicting refund flag.
+    unspent = unspent and usage in (None, (0,0))
     inp, out = usage or (None,None)
     db.execute("""UPDATE org_turns SET finished_at=?,input_tokens=?,output_tokens=?,
            charged=CASE WHEN ? THEN 0 ELSE charged END,
@@ -437,28 +471,56 @@ def _receipt(db, key, now, usage, status, result="", unspent=False):
            result=? WHERE id=? AND finished_at IS NULL""", (now,inp,out,unspent,status,result,key))
 
 
-def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False):
+def _provider_delay(db, turn, now, wait):
+    # Count only recent consecutive refusals of *background* work. The
+    # existing receipts survive restarts. A successful send or a new Start
+    # clears the streak. Never shorten a longer provider-specified delay.
+    delay = max(10, wait)
+    # Compare gaps between receipts, not total time since the first refusal.
+    # Older reservations may finish last. Only terminal rows count.
+    previous = db.execute("""SELECT t.charged,t.status,t.result,t.finished_at FROM org_turns t
+        WHERE t.epoch=? AND t.id > (SELECT max(id)-64 FROM org_turns) AND t.finished_at IS NOT NULL
+          AND t.status IN ('completed','failed')
+          AND t.result NOT IN (?, 'Meet response check')
+          AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
+        ORDER BY t.finished_at DESC,t.id DESC LIMIT 5""", (turn["epoch"],MEET_REHEARSAL))
+    later = now
+    for row in previous:
+        if (later-row["finished_at"] > 900 or row["charged"] or row["status"] != "failed"
+                or row["result"] != _PROVIDER_WAIT):
+            break
+        later = row["finished_at"]
+        delay = min(300, delay*2)
+    return max(wait, delay)
+
+
+def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False, provider=False):
     with database(path,write=True) as db:
         turn = db.execute("SELECT * FROM org_turns WHERE id=?", (key,)).fetchone()
         if turn["finished_at"] is not None:
             return
         # A spoken reply is one explicit request. Never auto-retry it or delay
         # another member. Both kinds of turn must still release unused slots.
-        question = db.execute("SELECT 1 FROM org_questions WHERE turn_id=?", (key,)).fetchone()
+        question = db.execute("SELECT status FROM org_questions WHERE turn_id=?", (key,)).fetchone()
         ctl = settings(db)
         if (not question and ctl["enabled"] and ctl["epoch"] == turn["epoch"]
                 and turn["status"] in ("working","preparing") and turn["deadline"]>now):
+            # Pacing is recomputed at claim time. Never convert a long
+            # background schedule into a provider outage for priority mail.
+            hold = ctl["next_at"] if provider_hold(ctl,now) else 0
             if unspent:
                 # No call made. A busy provider is not an employee failure.
-                issue = ctl["issue"] if provider_hold(ctl,now) else message
-                db.execute("UPDATE org_control SET next_at=max(next_at,?),issue=?", (now+max(10,wait),issue))
+                issue = ctl["issue"] if hold else message
+                retry = max(hold, now + _provider_delay(db,turn,now,wait))
+                db.execute("UPDATE org_control SET next_at=?,issue=?", (retry,issue))
             else:
-                event(db,now,turn["member_id"],"interruption","Turn needs another look",message)
+                interruption = event(db,now,turn["member_id"],"interruption","Turn needs another look",message)
+                db.execute("INSERT INTO org_counted_failures(event_id,turn_id) VALUES(?,?)", (interruption,key))
                 db.execute("UPDATE org_minds SET next_at=?,review_at=0 WHERE id=?", (now+900,turn["member_id"]))
                 # Keep the member's natural retry and the three-failure stop.
                 # A malformed work field does not impose a new provider hold
                 # or replace an active one. On stop, show the deciding error.
-                next_at = ctl["next_at"] if member_only else max(ctl["next_at"], now+max(30,wait))
+                next_at = ctl["next_at"] if member_only else max(hold, now+max(30,wait))
                 issue = message
                 if member_only and ctl["failures"] < 2:
                     issue = ctl["issue"] if next_at > now else ""
@@ -467,6 +529,16 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, membe
                     version=version+(failures>=2),stopped_at=CASE WHEN failures>=2 THEN ? ELSE stopped_at END""",
                     (next_at,issue,now))
         _receipt(db,key,now,usage,"failed",message,unspent)
+        if provider and question and question["status"] == "pending":
+            # The failure trigger closes the question. Replace only its generic
+            # notice, never a prior cancellation. Message is fixed local text.
+            if unspent:
+                notice = "No model call was made. Check Codex availability before asking again."
+            else:
+                notice = message + (" Codex reported usage." if usage is not None else "")
+                notice += " Asking again starts a new call."
+            db.execute("""UPDATE org_questions SET issue=? WHERE turn_id=?
+                          AND status='cancelled' AND ended_at=?""", (notice,key,now))
         if unspent and turn["charged"]:
             ctl = settings(db)
             # An earlier generation can release a reservation after a new Start.
@@ -537,6 +609,20 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     memory = clean(result["memory"],1250,"personal lesson",optional=True)
     reader = who["sector"]=="community" and not manager
     passed = reader and result["reaction"]["outcome"]=="passed"
+    proposal = result.get("improve_studio")
+    if actor=="coordinator" and proposal and proposal.get("issue"):
+        from . import org_improve
+        if not org_improve.apply(db,who,now,proposal,context):
+            # No part of the proposed handoff is evidence that it happened.
+            # Leave the inbox intact and avoid repeating this paid turn immediately.
+            title = "Studio assignment held"
+            event(db,now,actor,"blocked",title,
+                  "No job was created. Recheck the current permission, evidence and proposal before assigning.")
+            db.execute("""UPDATE org_minds SET last_at=?,turns=turns+1,next_at=?,
+                review_at=CASE WHEN review_at BETWEEN 1 AND ? THEN ? ELSE review_at END WHERE id=?""",
+                       (now,now+300,now,now+300,actor))
+            _receipt(db,key,now,usage,"completed",title)
+            return
     next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
                                observed=context.get("agenda",[]))
     outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
@@ -777,7 +863,11 @@ def process_one(swarm, *, clock=time.time):
                      brief_context=None if question else context,inputs=inputs,swarm=swarm,revisions=revisions,
                      public_lookup=bool(public))
         if public:
-            spoken, usage = org_public.answer(public,model,before_send,timeout=35)
+            # Temperature matching uses downloaded public station reports.
+            # A private room's other questions stay with its original provider.
+            from . import org_weather
+            local = getattr(swarm,"public_search",None) if org_weather.supports(public) else None
+            spoken, usage = (local or org_public.answer)(public,model,before_send,timeout=35)
             result = {"answer":spoken if actor=="coordinator" else spoken["text"]}
         else:
             result, usage = codex_runner.request("organization_reply" if question else "organization_turn",
@@ -797,7 +887,7 @@ def process_one(swarm, *, clock=time.time):
                 _live(db,key,ended)
                 with inputs.recording(db,ended,question=question["id"]):
                     org_room.finish(db,key,ended,context,result,trace)
-                _receipt(db,key,ended,usage,"completed","Standup reply")
+                _receipt(db,key,ended,usage,"completed","Standup reply",unspent=bool(public and usage==(0,0)))
             if selection and not _shutdown(swarm):
                 meet.perform(result.get("meet_action"),selection)
             return True
@@ -822,12 +912,12 @@ def process_one(swarm, *, clock=time.time):
         with database(path,write=True) as db:
             _receipt(db,key,int(clock()),usage,"interrupted")
     except StepError as exc:
-        cause = _PROVIDER_CAUSES.get(str(exc), "Codex could not finish the Astra turn. See the provider status.")
-        if not exc.unspent and exc.usage is None:
+        unspent = exc.unspent and exc.usage is None
+        cause = _PROVIDER_CAUSES.get(str(exc), "Codex ended without a usable reply or a recognized error.")
+        if not unspent and exc.usage is None:
             cause += " Token usage was not reported."
-        _fail(path,key,int(clock()),_PROVIDER_WAIT if exc.unspent
-              else cause,
-              wait=exc.wait or 60,usage=exc.usage,unspent=exc.unspent and not exc.usage)
+        _fail(path,key,int(clock()),_PROVIDER_WAIT if unspent else cause,
+              wait=exc.wait or 60,usage=exc.usage,unspent=unspent,provider=True)
     except (ValueError,TypeError,KeyError,RecursionError) as exc:
         # Never copy model or inbox text into logs or status.
         reason = _REJECTIONS.get(str(exc), f"Validation failed while {phase}.")

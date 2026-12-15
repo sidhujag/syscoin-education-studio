@@ -128,20 +128,40 @@ def _stats(db, now):
 def _rejection_notice(db,ctl,now):
     if ctl["enabled"] and ctl["next_at"] <= now:
         return ""  # Expired holds remain in Activity, not in the running status.
-    # Workers can finish in reverse reservation order within the same second.
-    # Attribute only the last committed interruption with a matching receipt
-    # in this plan. A previous plan may have failed on the same field.
-    actor = db.execute("""SELECT m.name FROM org_events e JOIN org_members m ON m.id=e.member_id
-        WHERE e.id=(SELECT max(id) FROM org_events WHERE kind='interruption')
-          AND e.body=? AND e.created_at<=? AND EXISTS (
-              SELECT 1 FROM org_turns t WHERE t.member_id=e.member_id AND t.epoch=?
-                AND t.status='failed' AND t.finished_at=e.created_at AND t.result=e.body
-                AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
-          )""",(ctl["issue"],now,ctl["epoch"])).fetchone()
+    actor = db.execute("""SELECT m.name FROM org_counted_failures f
+        JOIN org_turns t ON t.id=f.turn_id JOIN org_members m ON m.id=t.member_id
+        WHERE f.event_id=(SELECT max(event_id) FROM org_counted_failures)
+          AND t.result=? AND t.finished_at<=? AND t.epoch=?""",
+        (ctl["issue"],now,ctl["epoch"])).fetchone()
     detail = ctl["issue"]
     if detail == "Turn rejected. No decisions were applied.":
         detail = "Turn rejected. Studio did not record the rejected field."
     return f"{actor['name']} · {detail}" if actor else detail
+
+
+def _stop_notice(db, ctl):
+    # Only counted interruptions participate. Event IDs follow commit
+    # order even when a later receipt has the same timestamp as Stop.
+    failed = db.execute("""SELECT t.id,m.name,t.result FROM org_counted_failures f
+        JOIN org_turns t ON t.id=f.turn_id JOIN org_members m ON m.id=t.member_id
+        WHERE t.epoch=? ORDER BY f.event_id DESC LIMIT 3""", (ctl["epoch"],)).fetchall()
+    history = []
+    for row in reversed(failed):
+        result = row["result"].removesuffix(" Token usage was not reported.")
+        if result.startswith("Turn rejected."):
+            reason = "result rejected"
+        elif result.startswith("Codex") or result in org_runtime._PROVIDER_CAUSES.values():
+            reason = "provider error"
+        else:
+            reason = "failed"
+        history.append(f"#{row['id']} {row['name']} ({reason})")
+    parts = [ctl["issue"]]
+    if len(history) < 3:
+        parts.append("Studio did not record every turn ID for this stop.")
+    if history:
+        parts.append(", ".join(history) + ".")
+    parts.append("Queued work is saved.")
+    return " ".join(parts).strip()
 
 
 def state(db,now,provider):
@@ -151,21 +171,7 @@ def state(db,now,provider):
     if ctl["issue"].startswith("Turn rejected."):
         ctl["issue"] = _rejection_notice(db,ctl,now)
     if not ctl["enabled"] and ctl["failures"] >= 3:
-        # Older installations saved only a generic rejection. Show what the
-        # receipts actually establish, excluding intervening meeting replies.
-        failed = db.execute("""SELECT t.id,m.name,t.result FROM org_turns t
-            JOIN org_members m ON m.id=t.member_id
-            WHERE t.epoch=? AND t.status='failed' AND t.charged=1 AND t.finished_at<=?
-              AND t.result NOT IN (?, 'Meet response check')
-              AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
-            ORDER BY t.id DESC LIMIT 3""",(ctl["epoch"],ctl["stopped_at"],org_runtime.MEET_REHEARSAL)).fetchall()
-        if failed:
-            def summary(row):
-                reason = ("result rejected" if row["result"].startswith("Turn rejected.")
-                          else "provider error" if row["result"].startswith("Codex") else "failed")
-                return f"#{row['id']} {row['name']} ({reason})"
-            history = ", ".join(summary(row) for row in reversed(failed))
-            ctl["issue"] = f"{ctl['issue']} {history}. Queued work is saved."
+        ctl["issue"] = _stop_notice(db,ctl)
     active_turns = [dict(row) for row in db.execute("""SELECT member_id,started_at,status,
                      CASE WHEN result IN (?,?) OR EXISTS(
                        SELECT 1 FROM org_questions q WHERE q.turn_id=t.id
@@ -220,6 +226,10 @@ def read(swarm, page="", query=None, *, now=None):
                 history=query.get("history")=="1",reviews=query.get("reviews")=="1",project_id=_cursor(query,"project_id"))
             if org_coordination.integrated(db):
                 board["cases"] = org_cases.board(db,now)
+                from . import org_improve
+                improvement = org_improve.snapshot(db,now)
+                if improvement:
+                    board["cases"]["improvement"] = improvement
                 if swarm.model_provider!="codex":
                     board["cases"]["coding_enabled"] = False
             return board
@@ -307,6 +317,10 @@ def _modify(db, ctl, data, provider, now):
     action = data.get("action")
     if action in ("open_huddle","close_huddle","post_huddle"):
         return org_huddle.change(db,now,data)
+    if action=="voice_invite":
+        room = integer(data.get("huddle_id"),0,2**63-1,"room")
+        private = None if room else member(db,_id(data.get("member_id")))["id"]
+        return org_huddle.voice_invite(db,now,room,private,clean(data.get("body"),800,"voice command"))
     if action=="chat_seen":
         return org_chat.seen(db,data)
     if action in ("create_group","add_group","remove_group"):
@@ -314,6 +328,14 @@ def _modify(db, ctl, data, provider, now):
     if action=="group_message":
         return org_chat.post(db,now,data)
     from . import org_coding
+    if action=="close_improvement":
+        from . import org_improve
+        return org_improve.close(db,now,data)
+    if action=="improve_studio":
+        from . import org_improve
+        if data.get("enabled") and provider!="codex":
+            raise Conflict("Select Codex before enabling Studio improvements.")
+        return org_improve.configure(db,ctl,data,now)
     if action in ("start","stop","configure"):
         result = _configure(db,ctl,action,data,provider,now)
         org_coding.expire(db,now)

@@ -12,11 +12,11 @@ _SEARCH = re.compile(
     r"|^(?:search|find|check|busca|buscar|consulta) (.+) (?:online|on the web|en internet)$")
 _FRESH = re.compile(
     r"\b(?:current|currently|latest|right now|today|tonight|ahora|actual|actualmente|hoy|esta noche|ultim[oa]s?)\b")
-_ASK = re.compile(r"^(?:what|where|when|which|who|how|is|are|will|does|check|find|search|tell me|give me|"
+_ASK = re.compile(r"^(?:what|whats|where|when|which|who|how|is|are|will|does|check|find|search|tell me|give me|"
                   r"que|cual|cuando|donde|quien|como|cuanto|hace|hay|dime|busca|buscar|consulta|"
-                  r"weather|temperature|forecast|clima|temperatura|latest|current)\b")
+                  r"weather|temp|temperature|forecast|clima|temperatura|latest|current)\b")
 _LOCAL_FACT = re.compile(
-    r"\b(?:weather|forecast|temperature|raining|snowing|rain|snow|how (?:warm|hot|cold)|"
+    r"\b(?:weather|forecast|temp|temperature|raining|snowing|rain|snow|how (?:warm|hot|cold)|"
     r"what time|local time|current time|clima|pronostico|tiempo|temperatura|llueve|llover|nevando|que hora)"
     r"(?: \w+){0,3} (?:in|for|en|para) [^\W\d_]")
 _MARKET = re.compile(r"\b(?:bitcoin|btc|ethereum|eth|syscoin|sys|zksys|gold|oil|oro|petroleo)\b")

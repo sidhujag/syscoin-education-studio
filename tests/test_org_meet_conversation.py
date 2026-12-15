@@ -116,6 +116,66 @@ class ConversationMode(TestCase):
         self.assertLessEqual(len(current["earlier_in_call"]),8)
         self.output.assert_called_once()
 
+    def test_earlier_aster_answer_survives_another_reply_without_taking_the_floor(self):
+        self.say("Where should we start?", ago=180)
+        self.say("Start with the orchard.", ago=175, actor="aster-device")
+        self.rows[-1]["speaker_name"] = "Aster Venn (Guest)"
+        self.say("When should we start?")
+        self.poll()
+        self.assertEqual(self.output.call_count, 1)
+        self.now += 4
+        self.say("Tomorrow.", actor="aster-device")
+        self.rows[-1]["speaker_name"] = "Aster Venn"
+        self.poll()
+        self.decide.assert_called_once()
+        self.now += 5
+        self.say("Aster, where did you suggest starting earlier in this call?")
+        self.say("Aster, who goes next?", actor="aster-device")  # Late echo at the same timestamp.
+        self.rows[-1]["speaker_name"] = "Aster Venn"
+        self.decide.return_value = "At the orchard."
+        self.poll()
+        self.poll(1)
+        context = self.context()
+        self.assertEqual(context["previous_response"], "Tomorrow.")
+        self.assertIn({"speaker":"Aster", "via":"caption", "text":"Start with the orchard."},
+                      context["discussion"])
+        self.assertTrue(context["discussion"][-1]["text"].startswith("Aster, where"))
+        self.assertNotIn("aster-device", repr(context))
+        self.assertNotIn("who goes next", repr(context))
+        self.assertEqual((self.decide.call_count, self.output.call_count), (2, 2))
+
+    def test_edited_studio_history_blocks_playback_and_stays_in_this_admission(self):
+        self.say("Prior call answer.", ago=810)
+        self.rows[-1]["speaker_name"] = "Aster"
+        for i in range(60):
+            self.say("The rehearsal is in Mestre." if i == 17 else f"Item {i}.", ago=600-8*i)
+            if i == 17:
+                self.rows[-1]["speaker_name"] = "Aster"
+        self.say("Aster, what did you say about the rehearsal?")
+        def correct(_):
+            self.rows[18]["transcription"]["transcript"] = "The rehearsal is in Venice."
+            return b"obsolete"
+        self.render.side_effect = correct
+        self.poll()
+        self.assertIn("Mestre", repr(self.context()["earlier_in_call"]))
+        self.assertNotIn("Prior call", repr(self.context()))
+        self.output.assert_not_called()
+        self.assertIn("superseded", self.signals)
+
+    def test_echoed_clarification_does_not_break_the_human_lookup_pair(self):
+        self.room.approved.grant = SimpleNamespace(allow_search=True)
+        self.decide.side_effect = ["Which city?", "Warm."]
+        self.say("Aster, what is the temperature?")
+        self.poll()
+        self.now += 7
+        self.say("Which city?", ago=4, actor="aster-device")
+        self.rows[-1]["speaker_name"] = "Aster"
+        self.say("Vancouver")
+        self.poll()
+        self.assertEqual(self.context()["_lookup"], "what is the temperature in Vancouver?")
+        self.assertEqual(self.context()["discussion"][-2]["speaker"], "Aster")
+        self.assertEqual(self.output.call_count, 2)
+
     def test_revised_earlier_context_cancels_obsolete_answer(self):
         self.say("The launch is in the north room.", ago=280)
         self.say("Which room is the launch in?")

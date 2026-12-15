@@ -395,10 +395,20 @@ class StudioImprovements(TestCase):
         with store.database(self.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_coding").fetchone())
             self.assertEqual(db.execute("SELECT reconsider FROM org_improve_grant").fetchone()[0],0)
-            self.assertGreater(db.execute("SELECT next_at FROM org_minds WHERE id='coordinator'").fetchone()[0],NOW+30)
+            self.assertEqual(db.execute("SELECT next_at FROM org_minds WHERE id='coordinator'").fetchone()[0],NOW+7200)
         with patch.object(codex_runner,"request") as provider:
             self.assertFalse(org_runtime.process_one(self.swarm,clock=lambda:NOW+30))
             provider.assert_not_called()
+
+    def test_declining_early_offer_cannot_postpone_the_next_routine_turn(self):
+        self.coordinator_turn(early=True, revisit=10080)
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT next_at FROM org_minds WHERE id='coordinator'").fetchone()[0],NOW+7200)
+
+    def test_owner_mail_during_decline_still_interrupts_routine_schedule(self):
+        self.coordinator_turn(early=True, mail=True)
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT next_at FROM org_minds WHERE id='coordinator'").fetchone()[0],NOW+1)
 
     def test_delivery_reopens_one_offer_but_removing_permission_cancels_it(self):
         with store.database(self.path,write=True) as db:
@@ -425,7 +435,7 @@ class StudioImprovements(TestCase):
             db.execute("UPDATE org_code_reviews SET head=?",("f"*40,))
             self.assertEqual(improve.snapshot(db,NOW+2)["last_job"]["status"],"stale")
 
-    def coordinator_turn(self, interrupt=None, *, early=False):
+    def coordinator_turn(self, interrupt=None, *, early=False, revisit=60, mail=False):
         state = organization.read(self.swarm,"studio",now=NOW)["cases"]["improvement"]
         request = dict(action="improve_studio",approved=True,enabled=True,version=1,request_id="test-fixes",continuous=early,
                        revision=state["revision"],registration=state["registration"],base=state["base"])
@@ -448,7 +458,7 @@ class StudioImprovements(TestCase):
             self.assertEqual(context["direction"],"Keep the river example personal")
             issue = context["studio_improvement"]["opportunities"][0]["id"]
             result = dict(title="Consider a form improvement",report="Proposed a synthetic regression.",
-                    signal="progress",focus="Check the result.",outlook="",memory="",revisit_minutes=60,
+                    signal="progress",focus="Check the result.",outlook="",memory="",revisit_minutes=revisit,
                     messages=[],read="",reference="",project=dict(action="",id=0,title="",body="",status="",lead_id=""),
                     deliverable=dict(kind="",title="",body="",code="",fixture="",revision_of=0),
                     team_lesson="",management=dict(action="",member_id="",rank="",role="",region="",reason=""),
@@ -457,6 +467,9 @@ class StudioImprovements(TestCase):
                 result["improve_studio"] = dict(issue="",design="",criteria="")
             self.assertTrue(codex_runner._matches(result,schema))
             options["before_send"]()
+            if mail:
+                with store.database(self.path,write=True) as db:
+                    store.event(db,NOW+1,"owner","message","Synthetic","Review a new topic.",peer="coordinator",notify=True)
             if interrupt:
                 claim = "I assigned a field hint to Engineering."
                 result.update(report=claim,memory=claim,team_lesson=claim,focus=claim)

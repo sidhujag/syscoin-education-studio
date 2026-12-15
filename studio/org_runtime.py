@@ -617,7 +617,8 @@ def _decision(db, now, who, proposal, context):
     retire(db,now,target,reason,action=="replace")
 
 
-def _finish(db, key, now, context, result, usage, observation, spec, trace=(), invited_through=0, *, revisions):
+def _finish(db, key, now, context, result, usage, observation, spec, trace=(), invited_through=0, *,
+            revisions, early_improvement=False):
     actor = _live(db,key,now)
     _check_context(db,now,context,revisions)
     who = member(db,actor)
@@ -644,8 +645,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                        (now,now+300,now,now+300,actor))
             _complete_turn(db,ctl,key,now,usage,title)
             return
+    declined = early_improvement and not (proposal and proposal.get("issue"))
     next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
-                               observed=context.get("agenda",[]))
+                               observed=context.get("agenda",[]),keep_routine=declined)
     outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     from . import org_inboxes
     org_inboxes.acknowledge(db,actor,now,context,result)
@@ -829,7 +831,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                     WHERE c.member_id=? AND e.member_id='owner' AND e.id>? LIMIT 1""", (actor,cutoff)).fetchone())
             or (not reader and org_inboxes.pending_invite(db,actor,now))):
         next_at = now
-    review_at = now+REVIEW if manager and who["review_at"]<=now else who["review_at"]
+    review_at = now+REVIEW if manager and not declined and who["review_at"]<=now else who["review_at"]
     db.execute("""UPDATE org_minds SET last_at=?,focus=?,outlook=?,next_at=?,review_at=?,turns=turns+1,tool=?
         WHERE id=?""",(now,focus,outlook or who["outlook"],next_at,review_at,
                       compact(observation) if observation else who["tool"],actor))
@@ -979,7 +981,7 @@ def process_one(swarm, *, clock=time.time):
                 raise Interrupted()
             with inputs.recording(db,ended,actor=who["id"]):
                 recovery = _finish(db,key,ended,context,result,usage,observation,spec,trace,
-                                   invited_through,revisions=revisions)
+                                   invited_through,revisions=revisions,early_improvement=early_improvement)
             if recovery:
                 # Recording consumed the prior wake. An archive or reassignment
                 # can now cancel this correction without advancing ordinary work.

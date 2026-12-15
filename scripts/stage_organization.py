@@ -181,8 +181,14 @@ def _observed_files(path):
         sidecar = Path(str(path) + suffix)
         if os.path.lexists(sidecar):
             stamp = _stamp(sidecar, path.name)
-            # Reader marks are part of ordinary SQLite WAL locking.
-            files[suffix] = stamp[:3] if suffix == "-shm" else stamp
+            if suffix == "-shm":
+                # Reader marks are part of ordinary SQLite WAL locking.
+                stamp = stamp[:3]
+            elif suffix == "-wal":
+                # On Linux even a read-only SQLite connection can change WAL
+                # ctime. Keep device, inode, size and mtime to catch replacements and writes.
+                stamp = stamp[:4]
+            files[suffix] = stamp
     return files
 
 

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event, Lock
+import time
 import unittest
 
 from studio.org_meet import _Guest
@@ -283,6 +284,30 @@ class MeetPartyTest(unittest.TestCase):
         self.party.close()
         self.assertEqual(self.api.count("/bot_k/leave"), 1)
         self.assertTrue(self.session.leave_failed)
+
+    def test_slow_successful_reads_confirm_admission_each_round(self):
+        self.assertEqual(self.party.poll(), {})  # Aster already polled before the invitation.
+        self.api.before = lambda path, body: time.sleep(.35) if path == "/bot_k" else None
+        self.joined()
+        time.sleep(.3)  # Normal interval between participant polls.
+        self.assertIn(KEIKO.actor, self.party.poll())
+        self.assertEqual(self.api.count("/bot_k"), 2)
+        self.api.states["/bot_k"] = "leaving"
+        self.assertEqual(self.party.poll(), {})
+        self.assertFalse(self.party.output(KEIKO.actor, AUDIO))
+
+    def test_withdrawal_during_poll_cannot_restore_admission(self):
+        self.joined()
+        entered, release = self.block("/bot_k")
+        with ThreadPoolExecutor(1) as pool:
+            roster = pool.submit(self.party.poll)
+            self.assertTrue(entered.wait(1))
+            self.party.discard(KEIKO.actor)
+            release.set()
+            self.assertEqual(roster.result(timeout=1), {})
+        self.assertTrue(self.api.left.wait(1))
+        self.assertEqual(self.party.poll(), {})
+        self.assertFalse(self.party.output(KEIKO.actor, AUDIO))
 
     def test_slow_status_cannot_reuse_admission_or_hide_a_healthy_guest(self):
         self.joined()

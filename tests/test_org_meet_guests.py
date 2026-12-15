@@ -158,6 +158,58 @@ class MeetGuests(TestCase):
         self.assertFalse(self.f.rows("SELECT 1 FROM org_huddle_messages"))
         self.assertFalse(self.f.rows("SELECT 1 FROM org_notes"))
 
+    def test_guest_captions_are_attributed_history_only_since_admission(self):
+        from tests.test_org_meet_roster import Roster, event, page
+        self.add("Our earlier choice was violet.")
+        self.rows[-1].update(speaker_name=meet.NAME, speaker_uuid="aster-device")
+        self.say(INVITE)
+        self.room.roster = Roster(Mock(return_value=page(
+            event(1, "keiko-device", "Keiko Tann"), event(2, "romi-device", "Romi Tejada")
+        )), "/bot_demo", self.clock)
+        self.add("I suggest blue.")
+        self.rows[-1].update(speaker_name=meet.NAME, speaker_uuid="aster-device")
+        self.say("Keiko, which test?")
+        self.add("Verify the colors on a small screen.")
+        self.rows[-1].update(speaker_name="Keiko Tann (Guest)", speaker_uuid="keiko-device",
+                             speaker_is_bot=True)
+        self.room.consider(lambda:self.rows, self.render, self.output.append)
+        self.assertEqual(self.f.usage()["calls"], 1)
+        self.add("I suggest green.")
+        self.rows[-1].update(speaker_name="Keiko Tann", speaker_uuid="human-device")
+        self.say("Romi, what did Keiko recommend for testing?")
+        self.say("Aster, what did Keiko recommend in this call?")
+        keiko, romi, aster = self.f.sent
+        self.assertNotIn("violet", str((keiko,romi)))
+        self.assertIn("violet", str(aster["discussion"]))
+        for context in (romi, aster):
+            labels = {line["text"]:line["speaker"] for line in context["discussion"]}
+            self.assertEqual(labels["I suggest blue."], "Aster")
+            self.assertEqual(labels["Verify the colors on a small screen."], "Studio guest: Keiko Tann")
+            self.assertTrue(labels["I suggest green."].startswith("participant"))
+            self.assertNotIn("-device", str(context))
+        self.assertEqual(aster["previous_speaker"], "Romi Tejada")
+        self.assertEqual(self.f.usage()["calls"], 3)
+
+    def test_only_studio_captions_cannot_request_exit_or_reactivate_an_old_question(self):
+        self.say(INVITE)
+        self.room.roster = Mock()
+        self.room.roster.poll.return_value = 1
+        self.room.roster.is_studio.side_effect = lambda row: row.get("speaker_uuid") == "guest-device"
+        self.add("Aster, are you ready?")
+        self.f.now += 25
+        self.add("Aster, please leave the call.")
+        self.rows[-1].update(speaker_name="Unconfirmed name", speaker_uuid="guest-device")
+        self.add("Aster, what about the orchard?")
+        self.rows[-1].update(speaker_is_bot=True)
+        self.room.consider(lambda:self.rows, self.render, self.output.append)
+        self.assertFalse(self.f.sent)
+        self.assertEqual(len(self.output), 1)
+        self.say("Aster, what did we discuss?")
+        context, = self.f.sent
+        self.assertIn("Studio guest", str(context))
+        self.assertNotIn("Unconfirmed name", str(context))
+        self.assertNotIn("orchard", str(context))
+
     def test_stopped_foreground_and_public_followup(self):
         self.f.stop()
         self.connect(follow_discussion=False)

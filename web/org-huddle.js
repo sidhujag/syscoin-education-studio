@@ -82,6 +82,12 @@
           {action,...(id ? audience() : {}),...extra};
         const result=await act(payload);
         if (result?.error || result?.ok===false) throw Error(result.error);
+        if ((action==="invite_huddle" || action==="remove_huddle") && live() &&
+            Number.isInteger(result.version) && huddle().version<result.version) {
+          // The overview refresh can finish before the room poll. Wait for
+          // the audience from this edit before accepting a new draft.
+          await read();
+        }
         if (action==="open_huddle" && result.huddle_id && get().available) {
           // The organization refresh starts a separate room read. Only enter
           // the room created by this click, even if that read is still pending.
@@ -105,6 +111,7 @@
       // Keep the live mic state and End call in view on short screens.
       // Preserve an unsent typed draft until the owner returns to chat.
       field.hidden=actions.hidden=voice;
+      field.disabled=operation || !live();
       close.disabled=blocked || !live() || !!state.pending;
       for (const btn of invitation.querySelectorAll("button")) btn.disabled=blocked || !live() || !!state.pending;
       announce.disabled=blocked || !live() || !field.value.trim() || !!state.pending;

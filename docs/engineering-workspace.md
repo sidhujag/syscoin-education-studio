@@ -54,7 +54,9 @@ The command exports the base and head separately with `git archive`. It checks e
 3. **Repeat** runs the same quickstart on that head and requires exit zero.
 4. **Focused** and **Full** run the specified local suites. Look at each log for skipped tests and actual coverage. Remote CI stays unknown until separately recorded.
 
-An exit code alone cannot identify the cause of a failure. Inspect `reproduction.log` before relying on a result. A missing dependency, a broken module import, an invalid test selector or a build tool error can return the same code as the bug. The script check applies only to direct Python files. The CLI cannot verify the intent of inline Python, module runners or build targets.
+For `python3 -m unittest`, Studio requires the standard report of one or more tests run. A missing test module, a missing method selector reported by the loader, or an empty suite makes that step fail even when the exit code matches. The command preserves the original log and its digest. A real assertion failure on the base can still reproduce the issue.
+
+An exit code alone cannot identify the cause of a failure. Inspect `reproduction.log` before relying on a result. A missing dependency inside a running test or a build tool error can return the same code as the bug. The script check applies only to direct Python files. Studio cannot verify the intent of inline Python, custom runners or build targets. Check the logs for skips and confirm the intended assertion ran.
 
 The command returns 0 for a successful local plan, 1 for a completed plan with a failed, timed-out or missing step, and 2 for an invalid or interrupted operation. The temporary source trees are discarded. Keep the evidence directory private. Its logs can contain arbitrary program output. Only commit IDs, digests, outcomes, exit codes and case metadata enter the receipt.
 

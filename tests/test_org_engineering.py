@@ -87,13 +87,22 @@ class Workspace(TestCase):
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = eng.main(args)
-        self.assertEqual(code,rc,err.getvalue()+out.getvalue())
+        if rc is None:
+            # The reproduction can fail without interrupting the plan. Every
+            # head step must still pass in the complete-plan helper.
+            self.assertIn(code, (0, 1), err.getvalue())
+            result = json.loads(out.getvalue())
+            for key in eng._LOCAL[1:]:
+                self.assertEqual(result[key],"passed")
+            self.assertEqual(result["reproduction"], "failed" if code else "passed")
+        else:
+            self.assertEqual(code,rc,err.getvalue()+out.getvalue())
         for hidden in ("Unrelated work","python3","example.py","synthetic output",str(self.root)):
             self.assertNotIn(hidden,out.getvalue()+err.getvalue())
         return json.loads(out.getvalue()) if out.getvalue() else None
 
     def check(self):
-        return self.cli("check", self.cli("prepare"))
+        return self.cli("check", self.cli("prepare"),rc=None)
 
     def record(self, receipt, kind, status, *, rc=0, report=None, **extra):
         fact = self.root/"fact.json"
@@ -289,6 +298,49 @@ class Workspace(TestCase):
             self.cli("check",self.cli("prepare"),rc=2)
         invalid = self.cli("status")
         self.assertEqual((invalid["phase"],invalid["reproduction"]),("interrupted","unknown"))
+
+    def add_unittest(self, method, value):
+        (self.repo/"test_amount.py").write_text(
+            f"import unittest\nclass Amount(unittest.TestCase):\n"
+            f"    def {method}(self): self.assertEqual({value}, 1)\n")
+        self.git("add","test_amount.py")
+        self.git("commit","-qm","Synthetic amount test")
+        return self.git("rev-parse","HEAD")
+
+    def unittest_plan(self, selector):
+        self.head = self.add_unittest("test_decimal",1)
+        self.plan.write_text(json.dumps(dict(self.commands,expected_failure=1,
+            reproduce=["python3","-B","-m","unittest",selector])))
+
+    def test_missing_unittest_module_and_selector_are_logged_as_failed(self):
+        for mode in ("module","selector"):
+            with self.subTest(mode=mode):
+                if mode=="selector":
+                    self.base = self.add_unittest("test_other",0)
+                self.artifacts = self.root/mode
+                self.unittest_plan("test_amount.Amount.test_decimal")
+                receipt = self.cli("check",self.cli("prepare"),rc=1)
+                self.assertEqual((receipt["phase"],receipt["reproduction"],receipt["repeat"]),
+                                 ("tested","failed","passed"))
+                log = (self.artifacts/"reproduction.log").read_bytes()
+                self.assertIn(b"ModuleNotFoundError" if mode=="module" else b"AttributeError",log)
+                proof = self.cli("inspect",receipt)["recorded_evidence"]["reproduction"]
+                self.assertEqual((proof["exit"],proof["log_sha256"]),(1,sha256(log).hexdigest()))
+
+    def test_real_unittest_failure_and_fixed_head_are_valid(self):
+        self.base = self.add_unittest("test_decimal",0)
+        self.unittest_plan("test_amount.Amount.test_decimal")
+        result = self.cli("check",self.cli("prepare"))
+        self.assertEqual((result["reproduction"],result["repeat"]),("passed","passed"))
+        self.assertIn("AssertionError",(self.artifacts/"reproduction.log").read_text())
+
+    def test_unittest_zero_tests_fails_even_when_exit_matches(self):
+        # Python versions differ on the exit code for an empty suite.
+        argv = [sys.executable,"-m","unittest","discover","-p","unmatched_*.py"]
+        observed = eng._step(self.repo,argv,0,self.root/"first.log")
+        result = eng._step(self.repo,argv,observed["exit"],self.root/"second.log")
+        self.assertIn("Ran 0 tests",(self.root/"second.log").read_text())
+        self.assertEqual(result["status"],"failed")
 
     def test_failed_build_and_non_reproduction_never_count_as_success(self):
         self.plan.write_text(json.dumps(dict(self.commands,expected_failure=2,build=["python3","missing.py"])))

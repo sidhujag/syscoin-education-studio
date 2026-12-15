@@ -288,26 +288,34 @@ def _plan(raw):
     return plan
 
 
-def _check_script(argv, root, manifest):
-    """A missing Python file exits 2, which may also be the expected failure."""
+def _python_entry(argv):
     if argv[0] != sys.executable:
-        return
+        return None, None
     args = iter(argv[1:])
     for arg in args:
         if arg in ("-W", "-X", "--check-hash-based-pycs"):
             next(args, None)
-        elif arg.startswith(("-c", "-m")):
-            return  # Inline code or a module has no script path to verify.
+        elif arg.startswith("-m"):
+            return "module", arg[2:] or next(args, "")
+        elif arg.startswith("-c"):
+            return "inline", None
         elif arg == "--":
-            script = next(args, "")
-            break
+            return "script", next(args, "")
         elif not arg.startswith("-"):
-            script = arg
-            break
-    else:
-        raise Refused("Give the Python reproduction a script or module.")
-    if Path(script).is_absolute() or root / script not in manifest:
+            return "script", arg
+    return "script", ""
+
+
+def _check_script(argv, root, manifest):
+    """A missing Python file exits 2, which may also be the expected failure."""
+    kind, script = _python_entry(argv)
+    if kind == "script" and (Path(script).is_absolute() or root / script not in manifest):
         raise Refused("The reproduction script must be tracked in both pinned commits.")
+
+
+_TEST_COUNT = re.compile(rb"(?m)^Ran [1-9][0-9]* tests? in ")
+_NO_TEST = re.compile(rb"(?m)^(?:Ran 0 tests? in |NO TESTS RAN|ImportError: Failed to import test module:)"
+                      rb"|unittest\.loader\._FailedTest\b")
 
 
 def _step(root, argv, expected, log):
@@ -331,9 +339,21 @@ def _step(root, argv, expected, log):
             code = None
         stream.seek(0)
         digest = sha256()
+        # unittest counts a loader error as one test and may return the same
+        # code as a failed assertion. Keep the complete log for owner review.
+        kind, name = _python_entry(argv)
+        ran = invalid = False
+        tail = b""
         for block in iter(lambda:stream.read(65536), b""):
             digest.update(block)
-    return {"status":"timeout" if code is None else "passed" if code == expected else "failed",
+            if kind:
+                window = tail + block
+                ran |= bool(_TEST_COUNT.search(window))
+                invalid |= bool(_NO_TEST.search(window))
+                tail = window[-128:]
+    if (kind, name) in (("module", "unittest"), ("module", "unittest.__main__")) and not ran:
+        invalid = True
+    return {"status":"timeout" if code is None else "passed" if code == expected and not invalid else "failed",
             "exit":code, "log_sha256":digest.hexdigest()}
 
 

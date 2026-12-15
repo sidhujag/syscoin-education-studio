@@ -111,6 +111,10 @@ async function fixture(t,config={}) {
           h.version++;
           h.members=h.members.filter(m=>m.id!==member_id);
           if(action==="invite_huddle") h.members.push({id:member_id,mode});
+          if(config.slowInvite) {
+            await new Promise(resolve=>{f.release=resolve;});
+            return {...result,version:h.version};
+          }
         } else if(action==="post_huddle") {
           result.message_id=h.messages.length+1;
           result.huddle_id=h.id;
@@ -211,6 +215,23 @@ test("Private text and a team draft each stay with their own conversation",async
   assert.equal(await draft(p).inputValue(),"Shared draft");
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual((await writes(p)).map(w=>w.action),["open_huddle","invite_huddle"]);
+});
+
+test("New text waits for the invited audience even when the general update arrives first",async t=>{
+  const p=await fixture(t,{slowInvite:true});
+  await button(p,"Open team room").click();
+  await button(p,"Invite to chat").click();
+  await p.waitForFunction(()=>typeof f.release==="function");
+  assert.equal(await draft(p).isDisabled(),true);
+  await p.evaluate(()=>f.release());
+  await draft(p).fill("Ready to begin?");
+  await button(p,"Switch to voice").waitFor();
+  p.removeAllListeners("dialog");
+  await button(p,"Ask room").click();
+  await p.waitForFunction(()=>f.writes.some(w=>w.action==="ask"));
+  const log=await writes(p);
+  assert.deepEqual(log.map(w=>w.action),["open_huddle","invite_huddle","post_huddle","ask"]);
+  assert.equal(log.at(-1).version,log[1].version+1);
 });
 
 test("Invitation, membership changes and a room comment do not ask a model",async t=>{

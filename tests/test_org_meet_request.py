@@ -307,6 +307,24 @@ class LookupJourney(TestCase):
         self.assertEqual(run.f.usage()["calls"], 2)
         self.assertIn("LEVC", str(run.render.call_args))
 
+    def test_delayed_spoken_notice_preserves_failed_tool_result(self):
+        run = self.run_fixture
+        run.join(allow_search=True, follow_discussion=True)
+        self.results.side_effect = OSError("offline")
+        def render(_):
+            run.rows[-1]["duration_ms"] = 2900
+            return b"spoken notice"
+        run.render.side_effect = render
+        run.poll("Aster, what is the latest release of Inkscape?")
+        run.play.assert_not_called()
+        self.assertIsNone(run.ctl.active.last_outcome)
+        run.f.now += 1
+        run.poll()
+        run.play.assert_called_once()
+        self.assertEqual(run.ctl.active.last_outcome["outcome"],"lookup_failed")
+        self.assertIn("lookup failed",run.ctl.active.voice_hint)
+        self.assertEqual(self.results.call_count,1)
+
     def test_inferred_temperature_never_falls_back_to_hosted_lookup(self):
         run = self.run_fixture
         run.f.swarm.public_search = None

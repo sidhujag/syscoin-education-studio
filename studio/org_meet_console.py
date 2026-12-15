@@ -128,7 +128,9 @@ class Session:
             self.last_outcome["recorded"] = False
 
     def voice(self, event):
-        if self._turn:
+        # A quiet interval is temporary. Do not turn a failed lookup into
+        # a successful answer just because its spoken notice was delayed.
+        if self._turn and event != "pause":
             self._turn = (*self._turn[:2],event)
         hint = _VOICE_HINTS.get(event)
         if event == "listening" and self.grant.follow_discussion:
@@ -145,7 +147,10 @@ class Session:
         # Only local elapsed times. No claim about when the speaker stopped
         # or whether another participant heard the audio.
         timing = f"Audio queued in {reply + delivery:.1f}s · Reply {reply:.1f}s · Voice and handoff {delivery:.1f}s"
-        if self._turn and self._turn[2] != "lookup_failed":
+        if self._turn and self._turn[2] == "lookup_failed":
+            self._hint("The public lookup failed. The connector accepted Aster’s spoken notice.",timing)
+            return
+        if self._turn:
             self._turn = (*self._turn[:2], "clarified" if self.last_action == "ask" else "queued")
         self._hint(_VOICE_HINTS["guest_queued" if guest else "queued"], timing)
 

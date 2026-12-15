@@ -3011,13 +3011,52 @@ def _standup_request(text, addressed):
     return addressed and bool(re.match(r"(?:daily )?(?:stand[ -]?up|google meet|meet\.google\.com)\b",task))
 
 
+def _daily_work_reply(text):
+    """Keep private case numbers and coding requests out of public PR lookup and research."""
+    create = re.match(r"(?:create|add|open|start|file|make) (?:me )?(?:a |a new |new )case\b(?! stud)",text)
+    numbered = re.search(r"(?<!test )(?<!use )\bcase *(?:#|number |no\.? )? *\d+\b",text)
+    queue = re.search(r"\b(?:daily work(?: queue)?|coding jobs?|(?:my|our|this|overdue|unanswered|"
+                      r"open|pending|engineering|private|assigned|reopened) cases?|cases? (?:still )?"
+                      r"(?:need|require|waiting|due|overdue|awaiting))\b(?! stud)",text)
+    # Department and manager instructions keep their existing brief/message handoff.
+    # Keiko is a navigation alias, not evidence of who is currently assigned.
+    code = (re.match(r"(?:fix|test|debug|patch|write|add|run|implement)\b",text)
+            and re.search(r"\b(?:private|our|my) (?:[\w-]+ ){0,3}(?:checkout|repo(?:sitory)?|sdk|codebase|build)\b",text)
+            or re.match(r"assign (?:keiko(?: tann)? )?(?:(?:an?|the|this|my|our|new) )?(?:new )?(?:[\w-]+ )?"
+                        r"(?:bug|issue|patch|fix)\b(?! to )",text)
+            or re.match(r"(?:(?:ask|tell|have) )?keiko(?: tann)?[,: ]+(?:to )?(?:fix|debug|patch|implement)\b",text))
+    if not (create or numbered or queue or code):
+        return None
+    if re.match(r"(?:write|draft|create|make|prepare|review) (?:[\w'-]+ ){0,4}"
+                r"(?:post|article|lesson|video|episode|presentation|campaign|case study)\b",text):
+        return None
+    if create:
+        action = "Choose New case for a public question or Assign issue for a private engineering task."
+    elif re.match(r"(?:stop|cancel|abort)\b",text) and re.search(r"\b(?:coding|job|code)\b",text):
+        action = "Open the case and choose Cancel coding if the job is still queued, coding or testing. The job may still be running."
+    elif re.match(r"(?:open|submit|create)\b.*\b(?:pr|pull request)\b",text):
+        action = "Review the tested commit on the case before choosing Open pull request, if available."
+    elif code and not numbered:
+        action = "Choose Assign issue to select a registered checkout and review the assignment before starting it."
+    elif numbered and re.search(r"\b(?:fix|implement|debug|patch)\b",text):
+        action = "Open the case and choose Code this issue if available. Review the assignment before starting it."
+    elif "overdue" in text:
+        action = "Choose Overdue to review the cases past their due time."
+    elif re.search(r"\bdecisions?\b",text):
+        action = "Choose Your decision to see the pending questions."
+    elif re.match(r"reopen\b",text):
+        action = "Reopen on a completed case changes its local status only. GitHub issues are managed on GitHub."
+    elif numbered:
+        action = "Search by case number including the # sign. Expand the case for its status, next action and test results."
+    else:
+        action = "Expand the case to review its status, next action and any test results."
+    return {"text":f"Open Daily work in Aster’s overview. {action} I haven’t read or changed your cases or queued work.",
+            "links":[{"kind":"organization","id":"studio","label":"Open Daily work"}]}
+
+
 def _organization_reply(command, path=None, request_id=None):
     """Guide explicit Organization requests without opening the private workspace."""
     text = " ".join(command.casefold().replace("’", "'").split()).strip(" .?!")
-    if not re.search(r"\b(?:org|organi[sz]ation(?:al)?|coordinator|manager|lead|direct reports?|aster|mika|romi|"
-                     r"studio|engineering|engineers|developers|marketing|stand[ -]?up|meet|operator(?:s|_feed|_health)?|monitors?|monitoring|private|"
-                     r"sequencer|feeds?|reports?)\b",text):
-        return None
     addressed = re.match(r"^(?:(?:hey|hi)[, ]+)?@?aster(?: venn)?[\s,:—-]+", text)
     if addressed:
         text = _admin_command(text[addressed.end():])
@@ -3027,6 +3066,12 @@ def _organization_reply(command, path=None, request_id=None):
         return None
     text = re.sub(r"^(?:(?:how|where) (?:do|can|should) (?:i|we)|can (?:i|we)|help me|i want to|i'd like to|let's) ",
                   "",text,count=1)
+    if guidance := _daily_work_reply(text):
+        return guidance
+    if not addressed and not re.search(r"\b(?:org|organi[sz]ation(?:al)?|coordinator|manager|lead|direct reports?|aster|mika|romi|"
+                     r"studio|engineering|engineers|developers|marketing|stand[ -]?up|meet|operator(?:s|_feed|_health)?|monitors?|monitoring|private|"
+                     r"sequencer|feeds?|reports?)\b",text):
+        return None
     if _standup_request(text,addressed):
         return {"text":"Open Standup to speak privately with Aster. For a call, choose Google Meet to check "
                        "the current status. Confirm everyone’s consent before choosing Join Meet. "

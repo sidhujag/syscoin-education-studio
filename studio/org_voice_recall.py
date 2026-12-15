@@ -39,7 +39,7 @@ def _read(db, member_id, now, ids=None):
     # A closed room retains its seats. Removal revokes access, and a new
     # invitation moves joined_after. Check the original post as well as the
     # reply, since a member can join while an answer is being prepared.
-    shared = db.execute(f"""SELECT m.id, m.huddle_id, m.member_id, m.at,
+    shared = db.execute(f"""SELECT m.id, m.huddle_id, m.member_id, m.at, h.post_id,
           CASE WHEN m.item_id IS NULL THEN m.body
                WHEN m.member_id='owner' THEN q.question ELSE q.answer END
         FROM org_huddle_members s JOIN org_huddles r ON r.id=s.huddle_id
@@ -56,10 +56,13 @@ def _read(db, member_id, now, ids=None):
             AND ((m.member_id='owner' AND m.id=p.id) OR (m.member_id=q.member_id AND m.id>p.id))
             {unrestricted}))
         ORDER BY m.id DESC LIMIT :limit""", args)
-    for key, room, sender, at, text in shared:
+    for key, room, sender, at, post, text in shared:
         if text and (not reader or org_readers._neutral(text)):
-            result.append(dict(id=key, room_id=room, at=at, via=_ROOM,
-                               sender="you" if sender==member_id else sender, text=text))
+            item = dict(id=key, room_id=room, at=at, via=_ROOM,
+                        sender="you" if sender==member_id else sender, text=text)
+            if sender!="owner":
+                item["post_id"] = post
+            result.append(item)
     return sorted(result, key=lambda item:item["at"], reverse=True)
 
 

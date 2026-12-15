@@ -462,9 +462,9 @@ def brief_marketing(db,now,job):
 
 
 def reschedule(db,previous,case):
-    """Keep immutable evidence through due-date-only changes on finished cases."""
-    if not installed(db) or previous["due_at"]==case["due_at"] or any(
-            previous[k]!=case[k] for k in previous if k not in ("updated_at","revision","due_at")):
+    """Carry the existing test result across bookkeeping edits, never a change in scope."""
+    metadata = {"updated_at","revision","due_at","call_budget","remaining_calls","evidence"}
+    if not installed(db) or any(previous[k]!=case[k] for k in previous if k not in metadata):
         return
     job = _latest(db,case["id"])
     if (not job or job["revision"]!=previous["revision"] or job["status"] not in
@@ -472,6 +472,10 @@ def reschedule(db,previous,case):
         return
     check = dict(job,revision=case["revision"])
     if not applicable(db,check):
+        return
+    receipt = eng._latest(db,case["id"])
+    if (not receipt or receipt["case_revision"]!=previous["revision"] or receipt["phase"]!="tested"
+            or receipt["lead_id"]!=job["lead"] or receipt["base"]!=job["base"] or receipt["head"]!=job["head"]):
         return
     rid = db.execute("""INSERT INTO org_engineering_receipts
           (case_id,case_revision,lead_id,at,repo_digest,base,head,patch_sha256,plan_sha256,phase,evidence)

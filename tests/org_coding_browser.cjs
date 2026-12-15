@@ -645,6 +645,70 @@ const fixes=p=>p.getByRole("button",{name:/^Studio fixes · /});
 const permit=p=>field(p,"approved").check();
 const enable=p=>btn(p,"Enable Studio fixes");
 
+const signalWindow={total:9,counts:{queued:4,clarified:1,listening:3,direct_listen:1},
+  handoff:{under_5s:1,under_15s:1,under_30s:1,over_30s:1,unknown:1},
+  feedback:{delay:2,recovered:1}};
+const signals=p=>p.locator("dialog .oc-voice");
+
+test("Voice signals separate measured handoff from feedback and listening on a phone",async t=>{
+  const voice={recent:signalWindow,previous:{total:0,counts:{},handoff:{},feedback:{}},
+    week:{...signalWindow,total:11,counts:{...signalWindow.counts,expired:2}}};
+  const p=await app(t,{improvement:{...improvement,voice}},320);
+  await fixes(p).click();
+  const panel=signals(p);
+  assert.equal(await panel.evaluate(el=>el.open),false);
+  await panel.locator("summary").click();
+  const periods=panel.locator("div");
+  assert.equal(await periods.count(),3);
+  const latest=await periods.nth(0).innerText();
+  assert.match(latest,/Latest 24 hours · 9 turns/);
+  assert.match(latest,/Replies queued \(4\).*Clarifying questions queued \(1\).*Chose to listen \(3\)/);
+  assert.match(latest,/Handoff timing · Under 5 s \(1\).*5 to under 15 s \(1\).*15 to under 30 s \(1\).*30 s or more \(1\).*Time unknown \(1\)/);
+  assert.match(latest,/Feedback cues · Delay \(2\).*Recovery \(1\)/);
+  assert.equal(await periods.nth(1).innerText(),"Previous 24 hours · 0 turns");
+  assert.match(await periods.nth(2).innerText(),/Last 7 days · 11 turns[\s\S]*Expired \(2\)/);
+  assert.match(await panel.innerText(),/processing to connector acceptance.*Playback time is unknown.*hints from words.*doesn’t infer vocal tone/);
+  await fits(p);
+  assert.deepEqual(await values(p),[]);
+});
+
+test("Voice details reject unrecognized labels, raw text and invalid totals without inventing values",async t=>{
+  const voice={recent:{total:"private words",counts:{queued:"5",listening:-1,"Alex":3},
+    handoff:{under_5s:1.5,unknown:2},feedback:{delay:true,lost_context:1,"<b>Alex</b>":4},
+    name:"Alex",transcript:"private words"}};
+  const p=await app(t,{improvement:{...enabled,voice}});
+  await fixes(p).click();
+  const panel=signals(p);
+  await panel.locator("summary").click();
+  const text=await panel.innerText();
+  assert.match(text,/Latest 24 hours[\s\S]*Time unknown \(2\)[\s\S]*Lost context \(1\)/);
+  assert.doesNotMatch(text,/Alex|private words|Replies queued|Previous 24|Last 7 days|Delay|0 turns|Under 5 s/);
+  assert.deepEqual(await values(p),[]);
+});
+
+test("Empty voice signals disappear and live counts refresh without resetting unrelated approval",async t=>{
+  const p=await app(t,{improvement});
+  await fixes(p).click();
+  const panel=signals(p);
+  assert.ok(await panel.isHidden());
+  await permit(p);
+  const refresh=voice=>change(p,{improvement:{...improvement,voice}});
+  await refresh({recent:{total:0,counts:{queued:0}},week:{feedback:{delay:0}}});
+  assert.ok(await panel.isHidden());
+  await refresh({recent:signalWindow});
+  await panel.locator("summary").click();
+  await refresh({recent:{total:1,counts:{delivery_failed:1},feedback:{missed_reply:1}}});
+  assert.equal(await panel.evaluate(el=>el.open),true);
+  assert.match(await panel.innerText(),/1 turn[\s\S]*Delivery failed \(1\)[\s\S]*Missed reply \(1\)/);
+  assert.doesNotMatch(await panel.innerText(),/Replies queued|Handoff timing|Delay/);
+  assert.ok(await field(p,"approved").isChecked());
+  await refresh(null);
+  assert.ok(await panel.isHidden());
+  assert.equal(await panel.textContent(),"");
+  await enable(p).click();
+  assert.deepEqual(await values(p),[command]);
+});
+
 test("Studio fixes appear only for the registered checkout and start local even while stopped",async t=>{
   const p=await app(t,{improvement:null,coding_enabled:false},320);
   assert.equal(await fixes(p).count(),0);

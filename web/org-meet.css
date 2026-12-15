@@ -35,6 +35,16 @@
 .om-status { flex:1 1 auto; }
 .om-status.om-live { color:var(--mint); }
 .om-live::before { content:""; display:inline-block; width:7px; height:7px; background:currentColor; border-radius:50%; margin:0 7px 1px 0; }
+.om-meet:has(.om-roster:not([hidden])) { flex:1 0 100%; }
+.om-roster { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 16px; font-size:13px; padding-bottom:6px; }
+.om-roster :empty { display:none; }
+.om-voice { color:var(--ink); font-weight:550; }
+.om-others,.om-state { color:var(--muted); }
+.om-participants { display:flex; flex-wrap:wrap; gap:4px 18px; flex-basis:100%; margin:0; padding:0; list-style:none; }
+.om-participant { display:flex; align-items:baseline; gap:2px 8px; flex-wrap:wrap; }
+.om-name { font-weight:550; }
+.om-participant[data-state=joined] .om-state { color:var(--mint); }
+.om-participant:is([data-state=uncertain],[data-state=error]) .om-state { color:var(--amber); }
 .om-bar .om-leave { min-height:42px; background:#38221c; border-color:#8d614f; color:#ffc9a9; }
 .om-notice { color:var(--amber); max-width:62ch; }
 .om-suggestion:not(:empty) { color:var(--mint); margin-bottom:10px; }
@@ -63,5 +73,6 @@
   .om-meet { width:100%; margin:6px 0; }
   .om-option { padding-block:4px; }
   .om-status:has(+ .om-leave:not([hidden])) { order:1; flex-basis:100%; }
+  .om-participant { flex-basis:100%; justify-content:space-between; }
   .om-bar .om-leave { margin-left:auto; }
 }

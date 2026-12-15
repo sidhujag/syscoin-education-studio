@@ -6,8 +6,12 @@ from . import org_aster_context as owner, org_meet_history as history, org_seman
 
 
 _STUDIO = re.compile(r"\b(?:studio|inbox|dms?|direct messages?|mensajes? directos?|private stand ?up)\b")
+_TEAM_ROOM = re.compile(r"\b(?:team room|team stand ?up|huddle)\b")
+_STANDUP = re.compile(
+    r"\b(?:earlier|last|previous|prior|other|another|yesterday s|(?:on|during|in|at|from)(?: the| our)?) stand ?up\b")
 _PREVIOUS = re.compile(
-    r"\b(?:(?:earlier|last|previous|prior|other|another|yesterday s) (?:google )?(?:meet|meeting|call|standup)"
+    r"\b(?:(?:on|during|in|at|from)(?: the| our)? (?:google )?meet"
+    r"|(?:earlier|last|previous|prior|other|another|yesterday s) (?:google )?(?:meet|meeting|call)"
     r"|(?:on|during) the (?:google )?(?:meet|meeting|call)|en la (?:llamada|reunion)"
     r"|(?:ultima|otra|anterior) (?:llamada|reunion)|(?:llamada|reunion) (?:anterior|pasada))\b")
 _ORIGIN = re.compile(
@@ -33,6 +37,8 @@ def scope(query):
         return "current"
     if _PREVIOUS.search(words):
         return "previous"
+    if _TEAM_ROOM.search(words) or _STANDUP.search(words):
+        return "studio"
     return ""
 
 
@@ -68,6 +74,11 @@ _READERS = {"chat":org_dialogue, "voice":org_voice_recall}
 _CONNECTIVES = set("to from more tell please where who why decide decided idea think means mean can want that made it choice happen happening plans be saying about say for explain know does based changing change us those them go there then heard say said de a ser nos vamos".split())
 
 
+def _watch_inbox(db, evidence, topics):
+    cursor = db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+    evidence["inbox"] = (cursor,topics)
+
+
 def current(db, member, evidence, now):
     """Recheck the original records and any corrections arriving while thinking."""
     if not all(reader.current(db,member,evidence.get(key,()),now) for key,reader in _READERS.items()):
@@ -97,6 +108,16 @@ def _correction(text):
         r"after all|quise decir|en su lugar|pensandolo bien|corrijo|correccion)\b",words))
 
 
+def revises(question, text):
+    """An owner can amend a directed room question while a reply is pending."""
+    if "?" in text:
+        return False
+    if _correction(text) and not owner._words(text).startswith(("use ","go with ")):
+        return True
+    topics = _topics(question)
+    return bool(topics) and topics <= _topics(text)
+
+
 def statements(db, query, now, index=None, vector=None, *, member="coordinator", notes=(), evidence=None, exclude=()):
     """Find a member's own exchanges. A channel narrows recall only when requested."""
     if not query or not history._safe(query) or owner._private_request(owner._words(query)):
@@ -104,8 +125,16 @@ def statements(db, query, now, index=None, vector=None, *, member="coordinator",
     lens = scope(query)
     if lens=="current":
         return []
+    words = owner._words(query)
     source = owner.reference_source(query)
-    terms = _topics(query)
+    if not source and lens=="studio":
+        if _TEAM_ROOM.search(words):
+            source = "team room"
+        elif _STANDUP.search(words):
+            source = "standup"
+    terms = _topics(_TEAM_ROOM.sub(" ",words))
+    if source in ("team room","standup"):
+        terms -= {"at","discuss"}
     rows, originals = [], {}
     if lens!="previous":
         for key, reader in _READERS.items():
@@ -113,10 +142,13 @@ def statements(db, query, now, index=None, vector=None, *, member="coordinator",
                 text = original["text"]
                 if not history._safe(text) or owner.confidential(text):
                     continue
-                item = {k:v for k,v in original.items() if k not in ("id","revision","group_id","room_id")}
+                item = {k:v for k,v in original.items() if k not in ("id","revision","group_id","room_id","post_id")}
                 if item["via"]=="owner DM":
                     item["via"] = "Studio"
-                if source and item["via"]!=source and not (source=="Studio" and item["via"]=="member DM"):
+                if source=="standup":
+                    if key!="voice":
+                        continue
+                elif source and item["via"]!=source and not (source=="Studio" and item["via"]=="member DM"):
                     continue
                 rows.append(item)
                 originals[id(item)] = (key,original)
@@ -140,13 +172,19 @@ def statements(db, query, now, index=None, vector=None, *, member="coordinator",
     # A reply may not repeat the subject. Match the original exchange using
     # the receipt, rather than treating a neighbouring reply as its answer.
     reports = {r["id"]:i for i,(_,r) in originals.items() if r["via"]=="owner DM" and r["sender"]=="you"}
+    # A room post can prompt several speakers. Both ends must already be
+    # visible to this participant, including when the room has since closed.
     pairs = {}
+    for key,(_,r) in originals.items():
+        if "post_id" in r:
+            pairs.setdefault((r["room_id"],r["post_id"]),[]).append(key)
     if reports:
         for report,message in db.execute("""SELECT report,message FROM org_chat_answers
                 WHERE report IN (SELECT value FROM json_each(?))""",(org_store.compact(list(reports)),)):
-            pairs.setdefault(message,[]).append(reports[report])
+            pairs.setdefault((None,message),[]).append(reports[report])
     scores, recent, questions = {}, {}, {}
-    latest = not terms and owner._RECENT.search(owner._words(query))
+    latest = not terms and (owner._RECENT.search(words) or
+                            (source in ("team room","standup") and owner._ASK.search(words)))
     for item in reversed(rows):
         key = id(item)
         original = originals.get(key,(None,{}))[1]
@@ -172,12 +210,12 @@ def statements(db, query, now, index=None, vector=None, *, member="coordinator",
                 score = max(score,previous[1])
         recent[speaker] = item["at"],score,"?" in text
         if score:
-            scores[key] = score
+            scores[key] = max(score,scores.get(key,0))
             if via=="private Standup":
                 questions[original.get("id")] = score
-            if via=="Studio":
-                for reply in pairs.get(original.get("id"),()):
-                    scores[reply] = score
+            if sender=="owner" and via in ("Studio","team room"):
+                for reply in pairs.get((original.get("room_id"),original.get("id")),()):
+                    scores[reply] = max(score,scores.get(reply,0))
     for item in rows:
         if item["sender"]!="you":
             continue
@@ -208,9 +246,8 @@ def statements(db, query, now, index=None, vector=None, *, member="coordinator",
             break
     selected = sorted(chosen.values(),key=lambda r:(r["sender"]=="you",-r["at"]))
     if evidence is not None and selected:
-        if terms and any(i["via"]=="Studio" and i["sender"]=="owner" for i in selected):
-            cursor = db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
-            evidence["inbox"] = (cursor,terms)
+        if terms and any(i["via"] in ("Studio","team room") and i["sender"]=="owner" for i in selected):
+            _watch_inbox(db,evidence,terms)
         for item in selected:
             if id(item) in originals:
                 key,original = originals[id(item)]
@@ -247,8 +284,17 @@ def prepare(db, context, now, index, vector):
         vector = index.query(query)
     notes = [n["id"] for n in context.get("memory",()) if n.get("source")=="Meet takeaway"]
     evidence = {}
+    shown = messages
+    if "huddle" in context:
+        shown = messages + [p["body"] for p in context["earlier"]]
     rows = statements(db,query,now,index,vector,member=member,notes=notes,
-                      evidence=evidence,exclude=messages)
+                      evidence=evidence,exclude=shown)
+    # The live transcript already supplies recent posts. Watch for a direct
+    # correction without inserting either a duplicate post or private mail.
+    if "huddle" in context and "inbox" not in evidence and not context.get("simulation"):
+        topics = _topics(query)
+        if any(p["sender"]=="owner" and topics & _topics(p["body"]) for p in context["earlier"]):
+            _watch_inbox(db,evidence,topics)
     for item in rows:
         if ref := item.pop("note",None):
             evidence.setdefault("notes",[]).append(ref)

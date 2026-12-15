@@ -10,6 +10,10 @@
     ["ended","Aster left Meet."],
     ["error","Meet needs attention."]
   ]);
+  const guestStates=new Map([
+    ["joining","Requesting admission"],["waiting","Waiting for admission"],["joined","In Meet"],
+    ["ended","Ended"],["error","Failed"],["uncertain","Exit unconfirmed · Check Meet"]
+  ]);
   function el(tag,cls,...children) {
     const node=document.createElement(tag);
     node.className="om-"+cls;
@@ -45,8 +49,12 @@
     const windowInfo=el("div","window",permission,revoke);
     const suggestion=el("p","suggestion");
     suggestion.setAttribute("role","status");
-    const voice=el("p","suggestion");
-    voice.setAttribute("role","status");
+    const voice=el("p","voice");
+    const others=el("p","others"), participants=el("ul","participants");
+    participants.setAttribute("aria-label","Studio guests");
+    const roster=el("div","roster",voice,others,participants);
+    roster.setAttribute("role","status");
+    let guestKey;
     const detail=el("p","hint");
     const memoryHelp=el("p","hint");
     const check=button("Check setup","check");
@@ -63,10 +71,10 @@
     const memoryHint=el("p","hint","Aster remembers useful takeaways across Studio and Meet calls. She uses her judgment about what to share when she speaks.");
     const search=checkbox();
     const searchOption=el("label","option",search,"Allow public web searches");
-    const searchHint=el("p","hint","Aster checks temperatures using NOAA station reports. For other searches, only the public question goes to Bing and results go to Codex. Private history stays out.");
+    const searchHint=el("p","hint","Aster checks temperatures using NOAA station reports. For other searches, Bing receives only the public question and any clarifying words volunteered to complete it. Results go to Codex. Private history stays out.");
     const guests=checkbox();
     const guestOption=el("label","option",guests,"Allow Studio guest speakers");
-    const guestHint=el("p","hint","Any participant can ask Aster to bring named Studio members into this call. They speak in distinct AI voices through Aster’s single Meet tile. Guest permission ends when she leaves, even if she rejoins.");
+    const guestHint=el("p","hint","Any participant can ask Aster to invite named Studio members. Each guest requests admission to Google Meet separately under their own name. Once admitted, they can speak from their own tile in a distinct AI voice. Permission ends when Aster leaves, even if she rejoins.");
     const consentText=el("span","consent");
     const noteLabel=el("span","count");
     const join=button("Join Meet","join");
@@ -93,7 +101,7 @@
         join,nextStep
       )
     );
-    const panel=el("div","panel",suggestion,voice,memoryHelp,detail,setup);
+    const panel=el("div","panel",suggestion,memoryHelp,detail,setup);
     panel.id="meet-"+crypto.randomUUID();
     toggle.setAttribute("aria-controls",panel.id);
     followHint.id=panel.id+"-follow";
@@ -106,7 +114,7 @@
     join.setAttribute("aria-describedby",nextStep.id);
     const notice=el("p","notice");
     notice.setAttribute("role","status");
-    const root=el("section","meet",bar,windowInfo,notice,panel);
+    const root=el("section","meet",bar,roster,windowInfo,notice,panel);
     root.hidden=leave.hidden=true;
     function expand(open) {
       toggle.setAttribute("aria-expanded",String(open));
@@ -117,29 +125,50 @@
       code.value="";
       consent.checked=notes.checked=chat.checked=search.checked=guests.checked=rejoin.checked=false;
     }
+    function showCall(joined) {
+      text(voice,joined ? state.voice_timing || state.voice_hint || "" : "");
+      const n=state.other_count;
+      text(others,!joined || n===undefined ? "" : Number.isSafeInteger(n) && n>=0 ?
+        n+(n===1?" attendee":" attendees")+" outside Studio." : "Count of attendees outside Studio unavailable.");
+      // A guest's departure can still need verification after Aster has left.
+      const rows=fresh && pending?.action!=="join" && Array.isArray(state.participants) ?
+        state.participants.filter(p=>typeof p?.name==="string" && p.name.trim() &&
+          (joined || ["ended","error","uncertain"].includes(p.state))) : [];
+      const key=JSON.stringify(rows.map(p=>[p.id,p.name,p.state]));
+      if (guestKey!==key) {
+        guestKey=key;
+        participants.replaceChildren(...rows.map(p=>{
+          const row=el("li","participant",el("span","name",p.name),
+            el("span","state",guestStates.get(p.state) || "Status unavailable"));
+          if (guestStates.has(p.state)) row.dataset.state=p.state;
+          return row;
+        }));
+      }
+      roster.hidden=!voice.textContent && !others.textContent && !rows.length;
+    }
     function render() {
       const active=state.active;
       const ready=fresh && state.configured && state.ready && state.remaining!==0;
       const busy=Boolean(pending);
       const count=state.approved_ids.length;
-      const mode=active && state.state!=="leaving" && typeof state.follow_discussion==="boolean" ?
+      const joined=fresh && active && state.state==="joined" && pending?.action!=="leave";
+      const mode=joined && typeof state.follow_discussion==="boolean" ?
         (state.follow_discussion ? " Following the conversation." : " “Follow the conversation” is off.") : "";
       text(presence,!fresh ? "Meet status unavailable." :
         pending?.action==="join" ? "Requesting admission…" :
         pending?.action==="leave" ? "Requesting departure…" :
         state.remaining===0 && !active ? "No Studio turns left" :
         (labels.get(state.state) || (ready ? "Ready" : "Setup required"))+mode);
-      status.classList.toggle("om-live",fresh && active && state.state==="joined");
+      status.classList.toggle("om-live",joined);
       // Show this call's grants, even when the connector supports more.
       const showGrants=fresh && active && state.state!=="leaving" && pending?.action!=="leave";
       const recall=state.use_memory===true;
       text(memory,showGrants ? (recall ? " Studio memory on." : " Studio memory off.") : "");
       text(lookup,showGrants && state.supports_public_lookup===true && state.allow_search===true ? " Web search on." : "");
-      text(guestStatus,showGrants && state.supports_guests===true && state.allow_guests===true ? " Guest speakers on." : "");
+      text(guestStatus,showGrants && state.supports_guests===true && state.allow_guests===true ? " Guest invitations allowed." : "");
       text(memoryHelp,showGrants && !recall ?
         "To let Aster recall Studio messages, choose Leave, reload Studio and rejoin with everyone’s consent to share memory." : "");
-      text(voice,fresh && active && state.state==="joined" && pending?.action!=="leave" ?
-        state.voice_timing || state.voice_hint || "" : "");
+      showCall(joined);
       leave.hidden=!active;
       leave.disabled=busy || !state.session || (fresh && state.state==="leaving");
       windowInfo.hidden=!fresh || rejoinDeadline<=Date.now();
@@ -172,10 +201,11 @@
       search.disabled=code.disabled || searchOption.hidden;
       guestOption.hidden=guestHint.hidden=state.supports_guests!==true;
       guests.disabled=code.disabled || guestOption.hidden || !ready || !code.value.trim();
-      text(consentText,"Everyone agrees to Aster’s AI voice, local retention of captions and sending text to Codex, including "+
+      text(consentText,"Everyone agrees to Aster’s AI voice and sending text to Codex, including "+
         (memoryHint.hidden ? "" : "Aster’s relevant memories from Studio and earlier Meet calls, plus ")+"any selected chat or notes."+
-        (search.checked ? " Everyone also agrees to public web searches." : "")+
-        (guests.checked ? " Everyone agrees to Studio guest voices on this call." : ""));
+        " This consent covers local storage of captions and aggregate counts of voice outcomes, handoff times and feedback cues."+
+        (search.checked ? " Everyone also agrees to public web searches using only the public question and words volunteered to clarify it." : "")+
+        (guests.checked ? " Everyone agrees to separate admission requests from named Studio guests and their AI voices on individual Meet tiles." : ""));
       invitation.hidden=!fresh || !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(state.invitation);
       invitation.disabled=code.disabled || invitation.hidden;
       notes.disabled=code.disabled || !count;
@@ -294,7 +324,8 @@
         follow_discussion:follow.checked,allow_rejoin:rejoin.checked,
         ...(state.supports_room_recall===true ? {use_memory:true} : {}),
         ...(state.supports_public_lookup===true && search.checked ? {allow_search:true} : {}),
-        ...(state.supports_guests===true && guests.checked && !guests.disabled ? {allow_guests:true} : {}),
+        ...(state.supports_guests===true && guests.checked && !guests.disabled ?
+          {allow_guests:true,participant_mode:"separate"} : {}),
         include_notes:notes.checked,approved_ids:notes.checked ? state.approved_ids.slice() : [],
         request_id:crypto.randomUUID(),revision:state.revision,epoch:state.epoch,enabled:state.enabled});
     };

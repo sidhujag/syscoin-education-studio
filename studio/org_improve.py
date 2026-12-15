@@ -4,11 +4,13 @@ from datetime import datetime, timezone
 import re
 import uuid
 
-from . import org_cases, org_coding, org_meet_memory, org_store as store, org_weekly
+from . import org_cases, org_coding, org_meet_memory, org_store as store, org_voice_outcomes as voice, org_weekly
 
 
 REPO = "sidhujag/syscoin-education-studio"
-SCHEMA = """
+VOICE_OUTCOMES = voice.OUTCOMES
+VOICE_FEEDBACK = voice.FEEDBACK
+SCHEMA = voice.SCHEMA + """
 CREATE INDEX IF NOT EXISTS org_improve_failures ON org_turns(finished_at)
  WHERE status='failed' AND charged=1;
 CREATE TABLE IF NOT EXISTS org_improve_grant(
@@ -30,6 +32,16 @@ _TURNS = {
     "provider": ("Repeated provider errors", "Handle a simulated provider error without losing work or double charging."),
     "failed": ("Repeated failed turns", "Preserve the last committed state and show a safe next step."),
 }
+
+
+def voice_outcome(db, now, outcome, seconds=None, *, feedback=""):
+    """Record one terminal input, including any tentative feedback, without storing its content."""
+    voice.record(db, now, outcome, seconds, feedback=feedback)
+
+
+def voice_signals(db, now):
+    """Anonymous counts only. Safe to call before a Studio checkout is registered."""
+    return voice.summarize(db, now)[0]
 
 
 def _installed(db):
@@ -201,7 +213,8 @@ def snapshot(db, now):
               JOIN org_coding j ON j.case_id=c.id AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id)
               WHERE c.status!='answered' OR j.status IN ('queued','working','testing','submitting','uncertain')
               ORDER BY j.id DESC LIMIT 1""").fetchone()
-    options = _opportunities(db, now, since)
+    trend, voice_issues = voice.summarize(db, now, since=since)
+    options = _opportunities(db, now, since) + voice_issues
     reason = ""
     if not enabled:
         reason = ("Review the changed checkout before enabling improvements again."
@@ -218,7 +231,7 @@ def snapshot(db, now):
                 can_submit=bool(repo["can_submit"]), submit_pr=bool(enabled and grant["submit_pr"]),
                 enabled=enabled, revision=grant["revision"] if grant else 0, next_at=next_at, reason=reason,
                 active_job=active[0] if active else None, last_job=_outcome(db,last["case_id"]) if last else None,
-                opportunities=options)
+                opportunities=options, voice=trend)
 
 
 def _coordinator(db, who, context):
@@ -232,19 +245,33 @@ def attach(db, who, now, context, spec):
     if not _coordinator(db, who, context):
         return ""
     state = snapshot(db, now)
+    # The changing trend is informational. Only the eligible opportunity list
+    # participates in proposal validation, so a normal listen cannot veto a fix.
+    trend = state.pop("voice") if state else voice_signals(db, now)
+    guidance = ""
+    if trend and trend["week"]["total"]:
+        context["voice_signals"] = trend
+        guidance = """
+voice_signals compares the latest 24 hourly buckets with the previous 24 and the last week.
+Counts are aggregated. Feedback is inferred and may be wrong. Handoff times end at queueing,
+which cannot confirm playback. Listening and yielding to a changed topic are normal.
+Compare builds.current to the last other observed build only when known. Compare recurring
+signals relative to traffic. Unequal exposure and changes in counts cannot prove a cause or a fix.
+Investigate recurring concerns with synthetic tests only. Do not infer anything about individuals
+or particular exchanges. Counts alone never authorize an assignment."""
     if not state or not state["enabled"]:
-        return ""
+        return guidance
     ctl = store.settings(db)
     context["studio_improvement"] = dict(state, epoch=ctl["epoch"], version=ctl["version"])
     if state["reason"]:
-        return "\nStudio improvements are on hold. Report only current observed checks and owner decisions."
+        return guidance + "\nStudio improvements are on hold. Report only current observed checks and owner decisions."
     choices = ["", *(o["id"] for o in state["opportunities"])]
     spec["properties"]["improve_studio"] = {
         "type":"object", "additionalProperties":False, "required":["issue","design","criteria"],
         "properties":{"issue":{"type":"string","enum":choices}, "design":{"type":"string"},
                       "criteria":{"type":"string"}}}
     spec["required"].append("improve_studio")
-    return """
+    return guidance + """
 Consider the owner's direction and studio_improvement. Choose at most one observed issue by exact id.
 For no assignment leave issue, design and criteria empty. Otherwise propose an original, small Studio
 design in at most 400 characters and a testable acceptance criterion in at most 300. Use synthetic
@@ -298,6 +325,8 @@ def apply(db, who, now, decision, context):
         return None
     ctl = store.settings(db)
     state = snapshot(db, now)
+    if state:
+        state.pop("voice")
     if not state or state["reason"] or dict(state,epoch=ctl["epoch"],version=ctl["version"]) != prior:
         return None
     issue = next((o for o in state["opportunities"] if o["id"] == decision["issue"]), None)
@@ -311,7 +340,10 @@ def apply(db, who, now, decision, context):
         return None
     title = "Studio · " + issue["title"]
     latest = datetime.fromtimestamp(issue["latest_at"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    description = "\n".join((title, f"Observations: {issue['count']}. Latest on {latest}.",
+    evidence = (f"Aggregate signal from {issue['count']} inputs. Confirm with synthetic examples only."
+                if issue["id"].startswith("voice-")
+                else f"Observations: {issue['count']}. Latest on {latest}.")
+    description = "\n".join((title, evidence,
                              "Proposed design: " + design, criteria, _SCOPE))
     data = dict(action="code_issue", approved=True, request_id="improve-" + uuid.uuid4().hex,
                 repo=REPO, registration=state["registration"], base=state["base"],
@@ -325,6 +357,7 @@ def apply(db, who, now, decision, context):
                    note='Studio improvement assigned by Aster.' WHERE case_id=? AND revision=1""", (criteria,case))
         db.execute("INSERT INTO org_improve_jobs VALUES(?,?,?,?,?)",
                    (receipt["job_id"],case,state["revision"],issue["id"],now))
+        voice.assigned(db)
     except ValueError:
         db.execute("ROLLBACK TO studio_improvement")
         return None

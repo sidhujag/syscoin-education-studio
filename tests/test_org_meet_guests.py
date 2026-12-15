@@ -1,15 +1,74 @@
-"""One supervised Meet connection, real turn ledger, no live voice or connector."""
+"""Supervised Meet participants, real turn ledger, no live voice or connector."""
+import base64
 from dataclasses import replace
 from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import org_meet as meet, org_meet_console as console, org_meet_memory, org_runtime, org_store
+from studio.org_meet_party import Party
 from tests import test_org_runtime as scripted
 
 
 INVITE = "Aster, bring Keiko and the marketing lead into this call."
 GUESTS = {"engineering-tools": "Keiko Tann", "marketing": "Romi Tejada"}
+
+
+class AdmittedParty:
+    """Immediate host approval for conversation tests. Integration tests use Party."""
+    def __init__(self, clock, output):
+        self.clock, self.audio = clock, output
+        self.seats, self.discarded, self.speakers = {}, set(), []
+
+    def invite(self, seats):
+        for seat in seats:
+            self.seats.setdefault(seat.actor,seat._replace(since=int(self.clock()*1000)))
+
+    def poll(self):
+        return {actor:s for actor,s in self.seats.items() if actor not in self.discarded}
+
+    def status(self):
+        return [dict(id=actor,name=seat.name,state="ended" if actor in self.discarded else "joined")
+                for actor,seat in self.seats.items()]
+
+    def output(self, actor, body, *, permitted):
+        if actor not in self.poll() or not permitted(self.seats[actor]):
+            return False
+        self.speakers.append(actor)
+        self.audio.append(body)
+        return True
+
+    def discard(self, actor):
+        self.discarded.add(actor)
+
+    def close(self):
+        self.discarded.update(self.seats)
+
+
+class Participants:
+    """Give each participant a separate route. Only the primary reads the transcript."""
+    routes = {meet.NAME:"/bot_aster", "Keiko Tann":"/bot_keiko", "Romi Tejada":"/bot_romi"}
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.states = {route:"joined_not_recording" for route in self.routes.values()}
+        self.calls = []
+
+    def __call__(self, path, body=None, *, timeout=None):
+        self.calls.append((path,body))
+        if not path:
+            return {"id":self.routes[body["bot_name"]][1:],"deduplication_key":body["deduplication_key"]}
+        if path in self.states:
+            return {"id":path[1:],"state":self.states[path]}
+        if path == "/bot_aster/transcript":
+            return self.rows
+        if path.endswith(("/output_audio","/leave")):
+            return {}
+        raise AssertionError(path)
+
+    def audio(self):
+        return [(path,body["type"],base64.b64decode(body["data"],validate=True))
+                for path,body in self.calls if path.endswith("/output_audio")]
 
 
 class MeetGuests(TestCase):
@@ -34,6 +93,7 @@ class MeetGuests(TestCase):
         self.room = meet.Conversation(self.f.path,epoch,grant.until,"Private briefing",clock=self.clock,
                                       approved=self.session,rehearsal=not enabled,
                                       follow_discussion=grant.follow_discussion)
+        self.room.party = AdmittedParty(self.clock,self.output)
         self.rows = []
 
     def provider(self,name,model,context,schema,instructions,**kw):
@@ -71,7 +131,8 @@ class MeetGuests(TestCase):
         self.assertEqual(self.session.meet_guests,GUESTS)
         self.assertIn("Keiko Tann",self.lines[0])
         self.assertIn("Romi Tejada",self.lines[0])
-        self.assertIn("connection",self.lines[0])
+        self.assertIn("to join",self.lines[0])
+        self.assertIn("host approval",self.lines[0])
         self.assertEqual(self.f.usage()["calls"],0)
         self.add("The shared answer is green.")
         with patch.object(org_meet_memory,"recollect",side_effect=AssertionError("No private recall")), \
@@ -79,6 +140,7 @@ class MeetGuests(TestCase):
             self.say("Keiko, what is the answer?")
             self.say("Marketing lead, how should we share it?",via="chat")
         self.assertEqual(len(self.output),3)
+        self.assertEqual(self.room.party.speakers,list(GUESTS))
         with patch.object(meet.org_voice,"speak",return_value=b"wav") as speak, \
                 patch.object(meet.subprocess,"run",return_value=Mock(stdout=b"mp3")):
             for (actor,name),speech,context in zip(GUESTS.items(),self.lines[1:],self.f.sent,strict=True):
@@ -129,10 +191,32 @@ class MeetGuests(TestCase):
         self.say(INVITE,render=correct)
         self.assertFalse(self.output)
         self.assertFalse(self.session.meet_guests)
+        self.assertFalse(self.room.party.status())
         self.say(INVITE)
         self.assertEqual(self.session.meet_guests,GUESTS)
         self.connect()
         self.assertFalse(self.session.meet_guests)
+
+    def test_unavailable_guest_connections_do_not_create_local_speakers(self):
+        self.room.party = None
+        self.say(INVITE)
+        self.assertIn("unavailable",self.lines[-1])
+        self.assertFalse(self.session.meet_guests)
+        self.assertFalse(self.f.request.called)
+
+    def test_withdrawal_during_confirmation_creates_no_participants(self):
+        api = self.connect_party()
+        self.add(INVITE)
+
+        def cancel(body):
+            self.output.append(body)
+            self.session.cancel.set()
+
+        self.room.consider(lambda:self.rows,self.render,cancel,finalized=True)
+        self.assertEqual(len(self.output),1)
+        self.assertFalse(api.calls)
+        self.assertFalse(self.session.meet_guests)
+        self.assertFalse(self.f.request.called)
 
     def test_question_mark_withdraws_invite_even_when_revision_key_matches(self):
         def revise(speech):
@@ -143,6 +227,7 @@ class MeetGuests(TestCase):
                 self.connect(follow_discussion=follow)
                 self.say("Aster, invite Keiko.",render=revise)
                 self.assertFalse(self.session.meet_guests)
+                self.assertFalse(self.room.party.status())
                 self.assertFalse(self.output)
         self.assertFalse(self.f.sent)
 
@@ -154,6 +239,7 @@ class MeetGuests(TestCase):
             return b"mp3"
         self.say("Aster, invite Keiko.",render=hire)
         self.assertFalse(self.session.meet_guests)
+        self.assertFalse(self.room.party.status())
         self.assertFalse(self.output)
         self.assertFalse(self.f.sent)
 
@@ -276,6 +362,9 @@ class MeetGuests(TestCase):
         self.say(INVITE)
         self.f.update("UPDATE org_members SET active=0,retired_at=? WHERE id='engineering-tools'",self.f.now)
         self.say("Keiko, are you there?")
+        self.room.consider(lambda:self.rows,self.render,self.output.append,finalized=True)
+        self.assertEqual(self.room.party.discarded,{"engineering-tools"})
+        self.assertEqual(self.session.meet_guests,{"marketing":"Romi Tejada"})
         self.assertFalse(self.f.sent)
         self.say("Aster, who's available?")
         self.assertEqual(self.f.sent[-1]["guest_speakers"],["Romi Tejada"])
@@ -291,32 +380,134 @@ class MeetGuests(TestCase):
         self.assertEqual(self.f.sent[-1]["profile"]["name"],"Keiko Tann")
         self.assertEqual(self.f.sent[-1]["request_parts"],2)
 
-    def test_one_participant_two_speakers_one_leave(self):
-        paths = []
-        steps = iter((INVITE,"Keiko, your thoughts?","Romi, how about you?","Aster, leave the call."))
+    def test_three_participants_separate_outputs_and_one_leave_each(self):
+        self.room.party = None  # attend must create and own the real guest workers.
+        api = Participants(self.rows)
+        api.states["/bot_romi"] = "waiting_room"
 
-        def api(path,body=None):
-            paths.append(path)
-            if path == "":
-                self.assertEqual(body["bot_name"],meet.NAME)
-                return {"id":"bot_fake"}
-            if path == "/bot_fake":
-                return {"state":"joined_not_recording"}
-            if path == "/bot_fake/transcript":
-                return self.rows
-            if path == "/bot_fake/output_audio":
-                self.assertEqual(body["type"],"audio/mp3")
-            else:
-                self.assertEqual(path,"/bot_fake/leave")
-            return {}
+        def render(speech):
+            self.lines.append(speech)
+            return getattr(speech,"member_id","coordinator").encode()
 
+        def turns():
+            yield INVITE
+            self.assertIsInstance(self.room.party,Party)
+            self.assertEqual(self.session.meet_guests,{"engineering-tools":"Keiko Tann"})
+            self.assertEqual({p["id"]:p["state"] for p in self.session.participants},
+                             {"engineering-tools":"joined","marketing":"waiting"})
+            self.assertFalse(self.f.sent)
+            # Romi's admission will be observed in the next poll, after this exchange.
+            self.add("The first marker is ginkgo.")
+            api.states["/bot_romi"] = "joined_not_recording"
+            yield "Keiko, your thoughts?"
+            self.assertEqual(self.session.meet_guests,GUESTS)
+            self.assertEqual({p["id"]:p["state"] for p in self.session.participants},
+                             {actor:"joined" for actor in GUESTS})
+            yield "Romi, how about you?"
+            yield "Aster, leave the call."
+
+        steps = turns()
         with patch.object(meet.org_voice,"keep_meet_warm"),self.assertRaises(org_runtime.Interrupted):
-            meet.attend(self.room,api,"abc-defg-hij",self.render,sleep=lambda _:self.add(next(steps)))
-        self.assertEqual(paths.count(""),1)
-        self.assertEqual(paths.count("/bot_fake/output_audio"),4)
-        self.assertEqual(paths.count("/bot_fake/leave"),1)
+            meet.attend(self.room,api,"abc-defg-hij",render,sleep=lambda _:self.add(next(steps)))
+        creates = [body for path,body in api.calls if not path]
+        self.assertCountEqual([b["bot_name"] for b in creates],api.routes)
+        self.assertEqual(len({b["deduplication_key"] for b in creates}),3)
+        self.assertEqual({b["meeting_url"] for b in creates},{"https://meet.google.com/abc-defg-hij"})
+        self.assertEqual({path for path,_ in api.calls if path.endswith("/transcript")},{"/bot_aster/transcript"})
+        self.assertEqual(api.audio(),[
+            ("/bot_aster/output_audio","audio/mp3",b"coordinator"),
+            ("/bot_aster/output_audio","audio/mp3",b"coordinator"),
+            ("/bot_keiko/output_audio","audio/mp3",b"engineering-tools"),
+            ("/bot_romi/output_audio","audio/mp3",b"marketing")])
+        self.assertCountEqual([path for path,_ in api.calls if path.endswith("/leave")],
+                              [path+"/leave" for path in api.routes.values()])
         self.assertEqual([s.member_id for s in self.lines[2:]],list(GUESTS))
+        keiko, romi = self.f.sent
+        self.assertIn("ginkgo",str(keiko))
+        self.assertNotIn("ginkgo",str(romi))
         self.assertFalse(self.session.meet_guests)
+        self.assertEqual({p["id"]:p["state"] for p in self.session.participants},
+                         {actor:"ended" for actor in GUESTS})
+        self.assertFalse(self.session.leave_failed)
+        self.assertEqual(self.f.usage()["calls"],2)
+
+    def connect_party(self):
+        api = Participants(self.rows)
+        party = Party(api,self.session.grant.code,self.session,self.room.end,self.clock)
+        self.session.party = self.room.party = party
+        self.addCleanup(party.close)
+        return api
+
+    def _withdraw_at_handoff(self, withdraw):
+        api = self.connect_party()
+        self.say("Aster, invite Keiko.")
+        rendered = Event()
+        def render(line):
+            rendered.set()
+            return self.render(line)
+        def observer(path, body=None, **kw):
+            data = api(path, body, **kw)
+            if path == "/bot_keiko" and rendered.is_set():
+                rendered.clear()
+                withdraw()
+            return data
+        self.room.party.api = observer
+        self.say("Keiko, which check would you use?",render=render)
+        self.assertFalse(rendered.is_set())
+        self.assertFalse(api.audio())
+        self.assertEqual(self.session.last_outcome["outcome"],"guest_unavailable")
+        self.assertEqual(self.f.usage()["calls"],1)
+
+    def test_stop_while_confirming_guest_before_audio(self):
+        self._withdraw_at_handoff(self.f.stop)
+
+    def test_retirement_while_confirming_guest_before_audio(self):
+        self._withdraw_at_handoff(lambda:self.f.update(
+            "UPDATE org_members SET active=0,retired_at=? WHERE id='engineering-tools'",self.f.now))
+
+    def test_question_while_waiting_does_not_go_to_aster_or_replay_after_admission(self):
+        api = self.connect_party()
+        api.states["/bot_romi"] = "waiting_room"
+        self.say("Aster, invite Romi to this call.")
+        self.assertFalse(self.session.meet_guests)
+        self.say("Romi, what would you do with the mauve version?")
+        self.assertFalse(self.f.sent)
+        api.states["/bot_romi"] = "joined_not_recording"
+        self.f.now += 1
+        self.room.consider(lambda:self.rows,self.render,self.output.append,finalized=True)
+        self.assertEqual(self.session.meet_guests,{"marketing":"Romi Tejada"})
+        self.assertEqual(self.f.usage()["calls"],0)
+        self.assertFalse(api.audio())
+        self.say("Romi, which example should we use?")
+        self.assertEqual(len(self.output),1)
+        self.assertEqual(api.audio(),[("/bot_romi/output_audio","audio/mp3",b"mp3")])
+        reply, = self.f.sent
+        self.assertNotIn("mauve",str(reply))
+        self.assertEqual(reply["profile"]["name"],"Romi Tejada")
+
+    def test_admission_lost_during_render_never_uses_aster_or_another_guest(self):
+        api = self.connect_party()
+        self.say(INVITE)
+        self.assertEqual(self.session.meet_guests,GUESTS)
+
+        def lose_admission(speech):
+            self.assertEqual(speech.member_id,"engineering-tools")
+            api.states["/bot_keiko"] = "waiting_room"
+            return b"private to Keiko"
+
+        self.say("Keiko, your thoughts?",render=lose_admission)
+        self.room.consider(lambda:self.rows,self.render,self.output.append,finalized=True)
+        self.assertEqual(self.session.meet_guests,{"marketing":"Romi Tejada"})
+        self.assertFalse(api.audio())
+        self.assertEqual({p["id"]:p["state"] for p in self.session.participants},
+                         {"engineering-tools":"ended","marketing":"joined"})
+        self.assertEqual(len(self.output),1)  # Only Aster's invitation confirmation.
+        self.assertEqual(self.f.usage()["calls"],1)
+        api.states["/bot_keiko"] = "joined_not_recording"
+        self.say("Romi, how about you?")
+        self.assertEqual(self.session.meet_guests,{"marketing":"Romi Tejada"})
+        self.assertEqual(api.audio(),[("/bot_romi/output_audio","audio/mp3",b"mp3")])
+        self.assertEqual(len(self.output),1)
         self.assertEqual(self.f.usage()["calls"],2)
 
     def test_allowance_busy_slot_and_leave(self):

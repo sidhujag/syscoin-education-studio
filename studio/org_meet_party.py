@@ -187,7 +187,7 @@ class Party:
                 rows.append(dict(id=actor, name=seat.guest.name, state=state))
             return rows
 
-    def output(self, actor, body):
+    def output(self, actor, body, *, permitted=None):
         """Verify admission immediately before this one audio handoff. Never use another route."""
         with self._condition:
             seat = self._seats.get(actor)
@@ -200,6 +200,11 @@ class Party:
             return False
         try:
             if not self._observe(seat):
+                return False
+            # The status request can outlast a Stop or a roster change.
+            # No database transaction may span the request itself.
+            if permitted is not None and not permitted(seat.guest):
+                self.discard(actor)
                 return False
             with self._condition:
                 remaining = self.end - self.clock()

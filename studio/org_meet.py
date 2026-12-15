@@ -1050,6 +1050,11 @@ class Conversation:
                 if now < self.end and self.approved.current(db, now):
                     org_meet_memory.remember(db, now, fact)
 
+    def _guest_current(self, seat):
+        with org_store.database(self.path) as db:
+            return (seat.current(db) and org_runtime._meet_guest(
+                db, int(self.clock()), self.approved, seat.actor))
+
     def _deliver(self, rows, observed, output):
         """Only speak to the same still-current request, once, after a pause."""
         pending, self._waiting = self._waiting, None
@@ -1129,7 +1134,7 @@ class Conversation:
         self.retry_revision = None
         body = {"type": "audio/mp3", "data": base64.b64encode(pending.data).decode("ascii")}
         if pending.guest:
-            if not self.party or not self.party.output(pending.guest, body):
+            if not self.party or not self.party.output(pending.guest, body, permitted=self._guest_current):
                 _voice(self.approved, "guest_unavailable")
                 return True
         else:

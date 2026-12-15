@@ -31,8 +31,8 @@ class AdmittedParty:
         return [dict(id=actor,name=seat.name,state="ended" if actor in self.discarded else "joined")
                 for actor,seat in self.seats.items()]
 
-    def output(self, actor, body):
-        if actor not in self.poll():
+    def output(self, actor, body, *, permitted):
+        if actor not in self.poll() or not permitted(self.seats[actor]):
             return False
         self.speakers.append(actor)
         self.audio.append(body)
@@ -437,6 +437,33 @@ class MeetGuests(TestCase):
         self.session.party = self.room.party = party
         self.addCleanup(party.close)
         return api
+
+    def _withdraw_at_handoff(self, withdraw):
+        api = self.connect_party()
+        self.say("Aster, invite Keiko.")
+        rendered = Event()
+        def render(line):
+            rendered.set()
+            return self.render(line)
+        def observer(path, body=None, **kw):
+            data = api(path, body, **kw)
+            if path == "/bot_keiko" and rendered.is_set():
+                rendered.clear()
+                withdraw()
+            return data
+        self.room.party.api = observer
+        self.say("Keiko, which check would you use?",render=render)
+        self.assertFalse(rendered.is_set())
+        self.assertFalse(api.audio())
+        self.assertEqual(self.session.last_outcome["outcome"],"guest_unavailable")
+        self.assertEqual(self.f.usage()["calls"],1)
+
+    def test_stop_while_confirming_guest_before_audio(self):
+        self._withdraw_at_handoff(self.f.stop)
+
+    def test_retirement_while_confirming_guest_before_audio(self):
+        self._withdraw_at_handoff(lambda:self.f.update(
+            "UPDATE org_members SET active=0,retired_at=? WHERE id='engineering-tools'",self.f.now))
 
     def test_question_while_waiting_does_not_go_to_aster_or_replay_after_admission(self):
         api = self.connect_party()

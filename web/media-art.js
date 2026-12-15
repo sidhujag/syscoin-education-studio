@@ -69,10 +69,14 @@
   }
 
   function sourceLabel(ctx, label, limit) {
-    if (ctx.measureText(label).width <= limit) return label;
+    // Allow a little width compression before shortening a source. If it
+    // still cannot fit, prefer whole words. The panel keeps the full title.
+    if (ctx.measureText(label).width <= limit * 1.1) return label;
     const chars = Array.from(label);
     while (chars.length && ctx.measureText(chars.join("") + "…").width > limit) chars.pop();
-    return chars.join("").trimEnd() + "…";
+    const prefix = chars.join("").trimEnd();
+    const end = prefix.lastIndexOf(" ");
+    return (end > prefix.length * .6 ? prefix.slice(0,end) : prefix) + "…";
   }
 
   async function mark(path) {
@@ -80,6 +84,137 @@
     image.src = path;
     await image.decode();
     return image;
+  }
+
+  // Plot only explicit, illustrative upper bounds, never figures inferred from
+  // real target bits, fees or a historic reading. One scale for the whole set.
+  function miningFrames(slides) {
+    const mining = s => s.sources.some(source => ["auxpow-target", "bitcoin-mining"].includes(source.id));
+    if (!slides.some(s => s.sources.some(source => source.id === "auxpow-target"))) return [];
+    const bounds = /\b(syscoin|bitcoin) (?:requires|allows|accepts) ([1-9]\d{0,3}) or (?:less|lower)\b/gi;
+    const limits = slides.flatMap(({body}) => [...body.matchAll(bounds)]);
+    if (limits.length !== 2 || limits[0][1].toLowerCase() === limits[1][1].toLowerCase()) return [];
+    const example = slides.findIndex(s => mining(s) && [...s.body.matchAll(bounds)].length === 2 &&
+      /\b(?:imagine|suppose|example|imaginary|toy|assume)\b/i.test(s.body));
+    if (example < 0) return [];
+    const caps = Object.fromEntries(limits.map(([,chain,limit]) => [chain.toLowerCase(),Number(limit)]));
+    const frames = slides.map((slide,i) => {
+      if (!mining(slide)) return null;
+      if (i < example) {
+        return /\bmerge(?:d)? mining\b/i.test(slide.title+" "+slide.body) ? {intro:true} : null;
+      }
+      // A bare number is usable only when the same slide describes its
+      // target comparison. Ignore dates, amounts and ambiguous trials.
+      const copy = slide.title+" "+slide.body;
+      const hashes = [...copy.matchAll(/\bhash of (0|[1-9]\d{0,3})(?![\w%]|[.,]\d|\s+(?:BTC|SYS|bytes?)\b)/gi)]
+        .map(m => Number(m[1]));
+      const result = copy.match(/\b(?:clears|meets|passes)(?: just| only)? (one|both) (?:limits?|targets?)\b/i);
+      const trial = slide.title.match(/^(?:now )?try (0|[1-9]\d{0,3})[.?!]?$/i) ||
+        slide.title.match(/^(0|[1-9]\d{0,3}) (?:clears|meets|passes)\b/i);
+      if (trial && result) hashes.push(Number(trial[1]));
+      if (new Set(hashes).size !== 1) return null;
+      const value = hashes[0], reveal = i > example;
+      const matches = Object.values(caps).filter(cap => value <= cap).length;
+      if (result && matches !== (result[1].toLowerCase() === "both" ? 2 : 1)) return null;
+      const describe = limit => !reveal ? "" : value <= limit ? " (within limit)" : " (too high)";
+      const description = "Example hash "+value+". Syscoin limit "+caps.syscoin+describe(caps.syscoin)+
+        ". Bitcoin limit "+caps.bitcoin+describe(caps.bitcoin)+".";
+      return {caps, value, reveal, description};
+    });
+    if (!frames[example]?.caps) return [];
+    const max = Math.max(caps.syscoin, caps.bitcoin, ...frames.map(f => f?.value || 0));
+    // Tiny intervals cannot be distinguished in the phone preview.
+    if (Math.min(caps.syscoin, caps.bitcoin) * 50 < max) return [];
+    for (const frame of frames) if (frame?.caps) frame.max = max;
+    return frames;
+  }
+
+  function miningArt(ctx, frame, top, bottom, dark, sys) {
+    const text = dark ? white : ink;
+    const dim = dark ? "#b7d9ff" : "#365989";
+    const sysColor = dark ? "#56edff" : blue, btcColor = dark ? "#ffb363" : "#de6911";
+    const disk = (x, y, radius, color) => {
+      ctx.beginPath(); ctx.arc(x,y,radius,0,Math.PI*2);
+      ctx.fillStyle = color; ctx.fill();
+    };
+    const label = (value,x,y,size,color=text,family=sans) => {
+      type(ctx,size,700,family,-.018);
+      ctx.fillStyle = color; ctx.fillText(value,x,y);
+    };
+    const stripe = (a,b,y,h,color) => {
+      ctx.fillStyle = color; ctx.fillRect(a,y-h/2,b-a,h);
+    };
+    function badge(btc,x,y,r) {
+      disk(x,y,r,btc ? "#f58a13" : white);
+      if (!btc) ctx.drawImage(sys,x-r,y-r,r*2,r*2);
+      else {
+        ctx.save(); ctx.translate(x,y); ctx.rotate(.22);
+        label("B",0,0,r*1.52,white);
+        for (const dx of [-.19,.09]) stripe(r*(dx-.058),r*(dx+.058),0,r*1.46,white);
+        ctx.restore();
+      }
+    }
+    ctx.save();
+    ctx.textBaseline = "middle"; ctx.textAlign = "center";
+    ctx.translate(width/2,(top+bottom)/2);
+    if (frame.intro) {
+      const scale = Math.min(1,(bottom-top)/350);
+      ctx.scale(scale,scale);
+      for (const side of [-1,1]) {
+        const x = side*334, color = side < 0 ? sysColor : btcColor;
+        for (const y of [-22,0,22]) {
+          stripe(side*94,side*241,y-28,3,color+"72");
+          disk(side*(y+167),y-28,6,color);
+        }
+        for (const r of [118,101]) disk(x,-28,r,color+"24");
+        badge(side>0,x,-28,81);
+        label(side<0 ? "Syscoin" : "Bitcoin",x,136,43);
+      }
+      disk(0,-28,108,text+"23"); disk(0,-28,90,text);
+      label("#",0,-25,118,dark ? ink : white);
+      label("One hash",0,136,43);
+    } else {
+      const height = Math.min(bottom-top-24,442);
+      const x = n => -201 + 446*n/frame.max;
+      const cursor = x(frame.value);
+      const dot = height * .052;
+      const topY = -.35*height, bottomY = .40*height;
+      ctx.beginPath(); ctx.moveTo(cursor,topY); ctx.lineTo(cursor,bottomY);
+      ctx.setLineDash([8,8]); ctx.strokeStyle = dim; ctx.lineWidth = 3; ctx.stroke();
+      ctx.setLineDash([]);
+      const tag = "HASH "+frame.value, center = Math.min(cursor,190);
+      ctx.beginPath(); ctx.roundRect(center-109,topY-32,218,64,14);
+      ctx.fillStyle = text; ctx.fill();
+      label(tag,center,topY,35,dark ? ink : white,mono);
+      label("LIMIT",376,topY,32,dim,mono);
+      for (const btc of [false,true]) {
+        const limit = btc ? frame.caps.bitcoin : frame.caps.syscoin;
+        const y = (btc ? .245 : -.06)*height;
+        const color = btc ? btcColor : sysColor;
+        badge(btc,-429,y,36);
+        label(btc ? "Bitcoin" : "Syscoin",-311,y,39);
+        stripe(x(0),x(frame.max),y,24,dim+"33");
+        for (let i=0; i<=10; i++) {
+          const tick = x(frame.max*i/10);
+          stripe(tick-1,tick+1,y,43,dim+"6b");
+        }
+        stripe(x(0),x(limit),y,24,color);
+        stripe(x(limit)-3,x(limit)+3,y,56,color);
+        disk(cursor,y,dot+4,dark ? ink : white);
+        label(String(limit),376,y,46,text,mono);
+        if (frame.reveal) {
+          const pass = frame.value <= limit;
+          disk(cursor,y,dot,pass ? "#60f3d5" : "#ffbb9f");
+          ctx.save(); ctx.translate(cursor,y); ctx.scale(dot/20,dot/20);
+          ctx.lineWidth = 5; ctx.strokeStyle = ink; ctx.lineJoin = ctx.lineCap = "round";
+          ctx.beginPath();
+          if (pass) { ctx.moveTo(-10,0); ctx.lineTo(-3,7); ctx.lineTo(10,-8); }
+          else { ctx.moveTo(-7,-7); ctx.lineTo(7,7); ctx.moveTo(-7,7); ctx.lineTo(7,-7); }
+          ctx.stroke(); ctx.restore();
+        } else disk(cursor,y,dot,text);
+      }
+    }
+    ctx.restore();
   }
 
   function slideArt(slides) {
@@ -341,7 +476,7 @@
       { text: credit.project, size: fit(credit.project, 28, 22) || 22 }];
   }
 
-  function render(slide, subject, i, count, logos, credit) {
+  function render(slide, subject, i, count, logos, credit, frame) {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
@@ -383,7 +518,9 @@
     const headingTop = footer.length ? 146 : 182;
     const bodyTop = 1173 - extra - body.height;
     heading.draw(headingTop,foreground);
-    illustrate(ctx,subject,headingTop+13+heading.height,bodyTop-17,dark,!!logos.zk);
+    const top = headingTop + 13 + heading.height, bottom = bodyTop - 17;
+    if (frame) miningArt(ctx,frame,top,bottom,dark,logos.sys);
+    else illustrate(ctx,subject,top,bottom,dark,!!logos.zk);
     body.draw(bodyTop,foreground);
 
     ctx.fillStyle = foreground + "55";
@@ -396,7 +533,7 @@
     slide.sources.forEach(({title}, n) => {
       type(ctx,29,500,sans,-.01);
       if (ctx.measureText(title).width > column-145) type(ctx,26,500,sans,-.01);
-      ctx.fillText(sourceLabel(ctx,title,column-145),margin+145,y+38*n);
+      ctx.fillText(sourceLabel(ctx,title,column-145),margin+145,y+38*n,column-145);
     });
     footer.forEach(({ text, size }, index) => {
       type(ctx, size, 600, sans, -.01);
@@ -505,9 +642,9 @@
       const usesZk = slides.map(s => zkTopic || /zksys/i.test(s.title+" "+s.body));
       const [sys, zk] = await Promise.all([mark("/syscoin-mark.svg"),usesZk.some(Boolean) ? mark("/zksys-mark.svg") : null]);
       if (!active()) return;
-      const subjects = slideArt(slides);
+      const subjects = slideArt(slides), frames = miningFrames(slides);
       const credit = savedCredit(piece, campaign, byline || campaign.bylines?.instagram, attribution);
-      const pages = slides.map((s,i) => render(s,subjects[i],i,slides.length,{sys,zk: usesZk[i] && zk},credit));
+      const pages = slides.map((s,i) => render(s,subjects[i],i,slides.length,{sys,zk: usesZk[i] && zk},credit,frames[i]));
       const layout = node("div","ma-layout");
       const preview = node("div","ma-preview");
       const panel = node("div","ma-panel");
@@ -535,7 +672,8 @@
         const slide = slides[current];
         preview.replaceChildren(pages[current]);
         pages[current].setAttribute("role","img");
-        pages[current].setAttribute("aria-label",slide.title+" — "+slide.body+" — "+credit.text);
+        pages[current].setAttribute("aria-label",[slide.title,slide.body,frames[current]?.description,credit.text]
+          .filter(Boolean).join(" — "));
         number.textContent = "Slide "+(current+1)+" of "+pages.length;
         Array.from(thumbs.children).forEach((thumb,i) => {
           thumb.setAttribute("aria-pressed",String(i === current));

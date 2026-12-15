@@ -20,6 +20,7 @@ VOICE_SLOT = "Org voice"
 _RESERVED = "Keeping the remaining calls for voice and private owner messages."
 _SPACING = "Spacing out background turns across the rolling 24-hour window."
 _HOURLY = "Spacing out turns to keep capacity for later."
+_PACING = (_RESERVED, _SPACING, _HOURLY)
 _PROVIDER_WAIT = "Waiting for Codex or its allowance to use GPT-6.3 Astra."
 
 # Fixed messages only. Provider failures and exceptions may contain private input.
@@ -51,10 +52,22 @@ _REJECTIONS = {
 for _label, _limit in (("subject",125), ("message",1200), ("title",125), ("report",2000),
         ("next objective",400), ("personal lesson",1250), ("outlook",800), ("reason for change",280),
         ("trait",160), ("reason",500), ("question",300), ("change of view",400), ("reminder",200),
-        ("work title",125), ("work description",4500), ("program",9000), ("memory",2500)):
+        ("program",9000), ("memory",2500)):
     _REJECTIONS[f"Use up to {_limit} characters for {_label}."] = (
         f"Check the {_label} field (maximum {_limit} characters).")
     _REJECTIONS[f"Use plain text for {_label}."] = f"Use plain text for the {_label} field."
+
+
+# Only these field errors are local to a member. Missing and excessive text
+# shared a receipt before the validator started checking emptiness separately.
+_WORK_FORMAT = {}
+_OLD_WORK_ERRORS = set()
+for _label, _limit in (("work title",work.TITLE_LIMIT), ("work description",work.BODY_LIMIT)):
+    _WORK_FORMAT[f"The {_label} is empty."] = f"The {_label} is empty."
+    _WORK_FORMAT[f"Use up to {_limit} characters for {_label}."] = f"The {_label} exceeds {_limit} characters."
+    _WORK_FORMAT[f"Use plain text for {_label}."] = f"Use plain text for the {_label} field."
+    _OLD_WORK_ERRORS.add(f"Check the {_label} field (maximum {_limit} characters).")
+_REJECTIONS.update(_WORK_FORMAT)
 
 
 def _repair_hint(db, actor, key):
@@ -67,8 +80,16 @@ def _repair_hint(db, actor, key):
         ORDER BY t.id DESC LIMIT 1""", (actor,key)).fetchone()
     if not row or row["status"] != "failed":
         return ""
-    hint = next((cause for cause in _REJECTIONS.values()
+    hint = next((cause for cause in (*_REJECTIONS.values(), *_OLD_WORK_ERRORS)
                  if row["result"] == f"Turn rejected. {cause} No changes applied."), "")
+    if (hint in _WORK_FORMAT.values() or hint in _OLD_WORK_ERRORS
+            or row["result"] in ("Turn rejected. No decisions were applied.",
+                                 "Turn rejected. Validation failed while checking the deliverable. No changes applied.")):
+        # A legacy receipt does not establish which limit, if any, was hit.
+        return ("\nYour previous result was not applied. " + hint +
+                " Check both deliverable.title and deliverable.body. Write an original title of 1–100 characters "
+                "and a complete plain-text description of 1–3000 characters, even for code or a storyboard. "
+                "If you cannot supply both, return no deliverable and report the next step.")
     return ("\nYour previous result was not applied. " + hint +
             " Return one short complete answer. Prefer a simple text outlook, a numeric revisit time, "
             "and only essential messages. If a full deliverable will not fit, report a precise next step.")
@@ -139,14 +160,17 @@ def _ready(db, ctl, now):
     if ctl["next_at"]<=now:
         return True
     # A provider error, Stop or an exhausted budget still wins.
-    return (not ctl["failures"] and ctl["issue"] in (_RESERVED,_SPACING,_HOURLY)
+    return (ctl["issue"] in _PACING
             and bool(_priority_recipients(db,now,private_only=bool(ctl["reserve"]))))
 
 
 def provider_hold(ctl, now):
-    # An unspent provider refusal has no failure count, but its retry time
-    # still applies to background turns prepared by other workers.
-    return ctl["next_at"]>now and (ctl["failures"]>0 or ctl["issue"]==_PROVIDER_WAIT)
+    # A local formatting failure counts toward the stop guard but cannot
+    # turn ordinary pacing into a provider outage. An unspent refusal can
+    # impose a real pause even when no charged failure has occurred.
+    issue = ctl["issue"]
+    return ctl["next_at"]>now and (issue==_PROVIDER_WAIT or
+        (ctl["failures"]>0 and issue!="" and issue not in _PACING))
 
 
 def _owner_request(db, actor, context, *, private_only):
@@ -269,7 +293,7 @@ def _claim(db, _studio_models, now, *, swarm=None):
                   (ctl["epoch"], now-30, now)).fetchone():
         return
     next_at, reason = _eligible(db,ctl,now)
-    priority_only = next_at>now and reason in (_RESERVED,_SPACING,_HOURLY)
+    priority_only = next_at>now and reason in _PACING
     if next_at>now and not priority_only:
         # An active worker may return an unspent slot or still have an
         # unread owner request when it finishes. Check again on release.
@@ -304,7 +328,7 @@ def _claim(db, _studio_models, now, *, swarm=None):
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
                (now-900,now,now,joined,recipients,recipients,now)).fetchone()
     if not chosen:
-        if priority_only and not active and not ctl["failures"]:
+        if priority_only and not active:
             db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
         return
     # Give normal Studio work priority over this background pool.
@@ -407,7 +431,7 @@ def _receipt(db, key, now, usage, status, result="", unspent=False):
            result=? WHERE id=? AND finished_at IS NULL""", (now,inp,out,unspent,status,result,key))
 
 
-def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False):
+def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False):
     with database(path,write=True) as db:
         turn = db.execute("SELECT * FROM org_turns WHERE id=?", (key,)).fetchone()
         if turn["finished_at"] is not None:
@@ -420,15 +444,22 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False):
                 and turn["status"] in ("working","preparing") and turn["deadline"]>now):
             if unspent:
                 # No call made. A busy provider is not an employee failure.
-                db.execute("""UPDATE org_control SET next_at=max(next_at,?),
-                    issue=CASE WHEN failures>0 THEN issue ELSE ? END""", (now+max(10,wait),message))
+                issue = ctl["issue"] if provider_hold(ctl,now) else message
+                db.execute("UPDATE org_control SET next_at=max(next_at,?),issue=?", (now+max(10,wait),issue))
             else:
                 event(db,now,turn["member_id"],"interruption","Turn needs another look",message)
                 db.execute("UPDATE org_minds SET next_at=?,review_at=0 WHERE id=?", (now+900,turn["member_id"]))
-                db.execute("""UPDATE org_control SET next_at=max(next_at,?),issue=?,failures=failures+1,
+                # Keep the member's natural retry and the three-failure stop.
+                # A malformed work field does not impose a new provider hold
+                # or replace an active one. On stop, show the deciding error.
+                next_at = ctl["next_at"] if member_only else max(ctl["next_at"], now+max(30,wait))
+                issue = message
+                if member_only and ctl["failures"] < 2:
+                    issue = ctl["issue"] if next_at > now else ""
+                db.execute("""UPDATE org_control SET next_at=?,issue=?,failures=failures+1,
                     enabled=CASE WHEN failures>=2 THEN 0 ELSE enabled END,
                     version=version+(failures>=2),stopped_at=CASE WHEN failures>=2 THEN ? ELSE stopped_at END""",
-                    (now+max(30,wait),message,now))
+                    (next_at,issue,now))
         _receipt(db,key,now,usage,"failed",message,unspent)
         if unspent and turn["charged"]:
             ctl = settings(db)
@@ -653,6 +684,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     db.execute("""UPDATE org_minds SET last_at=?,focus=?,outlook=?,next_at=?,review_at=?,turns=turns+1,tool=?
         WHERE id=?""",(now,focus,outlook or who["outlook"],next_at,review_at,
                       compact(observation) if observation else who["tool"],actor))
+    # An owner-directed success breaks a local failure streak even when
+    # ordinary work is still paced. Keep the schedule itself intact.
+    if ctl["failures"] and (not ctl["issue"] or ctl["issue"] in _PACING):
+        db.execute("UPDATE org_control SET failures=0")
     # A sibling may have set a backoff or reached a limit while this turn
     # was in flight. Only a turn started after that hold can clear it.
     db.execute("""UPDATE org_control SET next_at=?,issue='',failures=0
@@ -700,7 +735,7 @@ def process_one(swarm, *, clock=time.time):
             question = db.execute("SELECT * FROM org_questions WHERE turn_id=?", (key,)).fetchone()
             if question:
                 context = org_room.prepare(db,who,question,now,index,trace)
-                schema, instructions = org_room.SPEC, org_room.INSTRUCTIONS
+                schema, instructions = org_room.reply_format(actor)
             else:
                 context, schema, instructions = brain.prepare(db,who,swarm.catalog,now,
                                 index=index,trace=trace)
@@ -770,7 +805,8 @@ def process_one(swarm, *, clock=time.time):
         # Never copy model or inbox text into logs or status.
         reason = _REJECTIONS.get(str(exc), f"Validation failed while {phase}.")
         LOG.warning("Turn %d rejected (%s). %s",key,type(exc).__name__,reason)
-        _fail(path,key,int(clock()),f"Turn rejected. {reason} No changes applied.",usage=usage)
+        _fail(path,key,int(clock()),f"Turn rejected. {reason} No changes applied.",usage=usage,
+              member_only=phase=="checking the deliverable" and str(exc) in _WORK_FORMAT)
     except Exception:
         _fail(path,key,int(clock()),"Worker interrupted. The turn is available to retry.",usage=usage)
         raise

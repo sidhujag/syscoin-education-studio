@@ -6,7 +6,7 @@ from threading import Barrier, Event
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_meet, org_meet_console as console, org_meet_memory
+from studio import organization, org_meet, org_meet_console as console, org_meet_memory
 from studio import org_runtime as runtime, org_store as store
 from studio.swarm import StepError
 from tests import test_org_runtime as scripted
@@ -316,6 +316,59 @@ class OrganizationParallel(TestCase):
         self.assertIn("Codex",ctl["issue"])
         self.assertTrue(f.tick())
         self.assertEqual(tuple(f.one("SELECT failures,issue FROM org_control")),(0,""))
+
+    def test_rejection_banner_expires_without_changing_receipts_or_other_warnings(self):
+        f = self.f
+        f.ask("engineering")
+        with self.assertLogs(runtime.LOG, "WARNING"):
+            self.assertTrue(f.tick(messages=[{**scripted.mail("protocol"),"subject":"unpublished "*20}]))
+        saved = f.one("SELECT issue,next_at FROM org_control")
+        name = f.one("SELECT name FROM org_members WHERE id='engineering'")[0]
+        active = organization.read(f.swarm, now=saved["next_at"]-1)
+        self.assertIn(name,active["config"]["issue"])
+        self.assertIn("subject field",active["config"]["issue"])
+        self.assertNotIn("unpublished",active["config"]["issue"])
+        expired = organization.read(f.swarm, now=saved["next_at"])
+        self.assertEqual(expired["config"]["issue"],"")
+        self.assertEqual(expired["activity"][0]["name"],name)
+        self.assertEqual(expired["activity"][0]["body"],saved["issue"])
+        self.assertEqual(f.one("SELECT issue,next_at FROM org_control"),saved)
+        self.assertEqual(f.one("SELECT result FROM org_turns")[0],saved["issue"])
+        for status in (runtime._HOURLY, runtime._PROVIDER_WAIT):
+            f.update("UPDATE org_control SET issue=?",status)
+            self.assertEqual(organization.read(f.swarm,now=saved["next_at"])["config"]["issue"],status)
+
+    def test_auto_stop_attributes_final_rejection_in_commit_order_with_tied_timestamps(self):
+        f = self.f
+        actors = ("engineering","marketing","protocol")
+        with store.database(f.path,write=True) as db:
+            keys = [runtime._reserve(db,store.settings(db),actor,f.now,slot=slot)[0]
+                    for actor,slot in zip(actors,runtime.WORKER_SLOTS)]
+            db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=?",(f.now,))
+        # The oldest reservation finishes last. Two members fail the same check.
+        for key, field in zip(reversed(keys), ("work title","work description","work description")):
+            limit = 125 if field=="work title" else 4500
+            reason = runtime._REJECTIONS[f"Use up to {limit} characters for {field}."]
+            runtime._fail(f.path,key,f.now+1,f"Turn rejected. {reason} No changes applied.",
+                          usage=scripted.USAGE,member_only=True)
+        f.restart()
+        result = organization.read(f.swarm,now=f.now+1000)
+        self.assertFalse(result["config"]["enabled"])
+        self.assertEqual(result["activity"][0]["member_id"],actors[0])
+        issue = result["config"]["issue"]
+        self.assertIn(result["activity"][0]["name"]+" · Turn rejected. The work description exceeds 4500 characters.",issue)
+        self.assertIn("Queued work is saved",issue)
+
+    def test_legacy_failure_never_guesses_an_actor_or_rejected_field(self):
+        f = self.f
+        old = "Turn rejected. No decisions were applied."
+        with store.database(f.path,write=True) as db:
+            store.event(db,f.now,"protocol","interruption","Turn needs another look",old)
+            db.execute("UPDATE org_control SET epoch=epoch+1,issue=?,failures=1,next_at=?",(old,f.now+30))
+        issue = organization.read(f.swarm,now=f.now)["config"]["issue"]
+        self.assertIn("did not record the rejected field",issue)
+        self.assertNotIn(f.one("SELECT name FROM org_members WHERE id='protocol'")[0],issue)
+        self.assertNotIn("work description",issue)
 
     def test_failure_before_second_send_pauses_unspent_siblings(self):
         f = self.f

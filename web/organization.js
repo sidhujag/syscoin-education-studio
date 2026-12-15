@@ -447,7 +447,7 @@
   function logEntry(entry, decision=false) {
     const row=node("details",null,"log-item");
     const name=(entry.simulated?"Simulation · ":"")+entry.name+(entry.peer_name?" → "+entry.peer_name:"");
-    const title=node("summary",entry.title);
+    const title=node("summary",entry.kind==="interruption" ? name+" · "+entry.title : entry.title);
     row.append(node("div",name+" · "+time(entry.created_at),"log-caption"),title,node("p",entry.body));
     const buttons=node("div",null,"log-buttons");
     if (members.has(entry.member_id)) buttons.append(press("View "+entry.name,()=>select(entry.member_id)));

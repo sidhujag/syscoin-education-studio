@@ -34,6 +34,7 @@ async function app(t, width=1200) {
     if (u.origin===origin && r.method()==="GET") {
       if (pathname==="/api/private/owner/session") return route.fulfill({json:{authenticated:signed}});
       if (pathname==="/api/private/organization") return route.fulfill({json:data});
+      if (pathname==="/api/private/organization/events") return route.fulfill({json:{items:data.activity}});
       if (pathname==="/api/private/organization/member") {
         const person=data.members.find(m=>m.id===u.searchParams.get("id"));
         return route.fulfill({json:{member:{...person,focus:"Example",turns:0},events:[],notes:[]}});
@@ -109,6 +110,27 @@ test("The team header counts parallel work and distinguishes a standup while sto
   data.active_turns=[];
   await refresh();
   assert.equal(await p.locator(".st-live,.st-now button").count(),0);
+});
+
+test("Activity identifies an interrupted member before expansion after the banner clears",async t=>{
+  const {p,data,refresh}=await app(t,390);
+  data.config.enabled=true;
+  data.config.issue="Ari Lin · Turn rejected. Check the work description field (maximum 4500 characters).";
+  await refresh();
+  assert.match(await p.locator("#issue").innerText(),/Ari Lin .*work description/);
+  data.config.issue="";
+  data.activity=[{id:2,kind:"interruption",name:"Ari Lin",member_id:"lin",created_at:data.now,
+    title:"Turn needs another look",body:"Turn rejected. Check the work description field."},
+    {id:1,kind:"progress",name:"Ari Li",member_id:"li",created_at:data.now,title:"Read the brief",body:"Checked."}];
+  await refresh();
+  assert.ok(await p.locator("#issue").isHidden());
+  await p.locator('[data-view="activity"]').click();
+  const summaries=p.locator("#log summary");
+  await summaries.first().waitFor();
+  assert.deepEqual(await summaries.allTextContents(),["Ari Lin · Turn needs another look","Read the brief"]);
+  assert.equal(await p.locator("#log details[open]").count(),0);
+  await summaries.first().click();
+  assert.match(await p.locator("#log details[open] p").innerText(),/work description/);
 });
 
 test("A failed refresh clears live highlights even when navigating to a cached profile",async t=>{

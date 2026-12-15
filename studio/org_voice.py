@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 from time import monotonic
+from typing import NamedTuple
 import unicodedata
 import wave
 
@@ -83,7 +84,64 @@ def profile(member_id: str) -> dict:
     return {"voice": label, "rate": rate}
 
 
-def _plain(text):
+class Spoken(NamedTuple):
+    text: str
+    language: str
+
+
+_LANGUAGES = {"en-US": "en-us", "es-ES": "es", "es-419": "es-419"}
+BILINGUAL = """
+You speak fluent English and Spanish. Match the speaker's language unless translating.
+When asked to interpret between English and Spanish, translate the actual words directly
+into the other language. Preserve names, figures, qualifications and technical meaning.
+Use natural idioms and vocabulary from the intended region. Avoid literal English phrasing.
+For speech, use the object with text and language. Tag the language of your OUTPUT.
+Use en-US for English, es-ES for Spain, es-419 for Latin America. Default to Latin
+American Spanish (es-419). Use es-ES when asked for Spanish from Spain. Keep each reply in one
+language, apart from names and technical terms. Never speak the language tag.
+Use a plain string for silence or a pass."""
+
+
+def spoken_schema():
+    # Old plain answers remain valid, including the open floor's [pass] marker.
+    return {"anyOf": [{"type": "string"}, {
+        "type": "object", "additionalProperties": False, "required": ["text", "language"],
+        "properties": {"text": {"type": "string"},
+                       "language": {"type": "string", "enum": list(_LANGUAGES)}}}]}
+
+
+def unpack(value):
+    if isinstance(value, str):
+        return value, None
+    if (isinstance(value, dict) and set(value) == {"text", "language"} and
+            isinstance(value["language"], str) and value["language"] in _LANGUAGES and
+            isinstance(value["text"], str)):
+        return value["text"], value["language"]
+    raise ValueError("Choose a supported speech language.")
+
+
+def language_for(text, language=None):
+    if language is not None:
+        if language not in _LANGUAGES:
+            raise ValueError("Choose a supported speech language.")
+        return language
+    # Existing recordings and local mic checks have no model-supplied locale.
+    # Don't switch just for an accent in a name, e.g. “José, can you hear me?”
+    words = set(re.findall(r"[^\W\d_]+", text.casefold()))
+    if words.intersection(("the", "your", "please", "will", "would", "should", "can", "we", "you", "translate")):
+        return "en-US"
+    if ("¿" in text or "¡" in text or words.intersection(
+            ("hola", "gracias", "mañana", "días", "buenas", "sí", "claro", "español",
+             "escucho", "entiendo", "podemos", "equipo", "reunión", "acuerdo", "ayudarte",
+             "puedo", "puedes", "necesitamos", "subtítulos", "listo", "perfecto", "hecho"))
+            or len(words.intersection(("el", "la", "lo", "las", "los", "de", "una", "que", "es",
+                                       "ya", "por", "para", "en", "se", "hay", "está", "con",
+                                       "hemos", "vamos", "tenemos", "bien", "cómo", "qué"))) >= 2):
+        return "es-419"
+    return "en-US"
+
+
+def _plain(text, *, spanish=False):
     if not isinstance(text, str) or len(text) > 800:
         raise ValueError("Choose a recorded line of up to 800 characters.")
     # Fold just the delimiters. Normalizing the entire line would turn
@@ -91,12 +149,18 @@ def _plain(text):
     line = text.translate(str.maketrans("［］＜＞﹤﹥", "[]<><>"))
     line = "".join(" " if unicodedata.category(c).startswith("C") else c for c in line)
     line = re.sub(r"\[\[.*?\]\]|</?[A-Za-z][\w:-]*(?:\s+[\w:-]+\s*=[^<>]*)?\s*/?>", " ", line, flags=re.S)
-    line = line.replace("<=", " at most ").replace(">=", " at least ")
-    line = line.replace("<", " less than ").replace(">", " greater than ")
+    if spanish:
+        line = line.replace("<=", " menor o igual que ").replace(">=", " mayor o igual que ")
+        line = line.replace("<", " menor que ").replace(">", " mayor que ")
+    else:
+        line = line.replace("<=", " at most ").replace(">=", " at least ")
+        line = line.replace("<", " less than ").replace(">", " greater than ")
     line = " ".join(line.replace("[", " ").replace("]", " ").split())
     if not line or len(line) > 800:
         raise ValueError("Choose a recorded line of up to 800 characters.")
-    spoken = re.sub(r"(?i)\bzkSYS\b", "zee kay sis", line)
+    spoken = re.sub(r"(?i)\bzkSYS\b", "zeta ka sis" if spanish else "zee kay sis", line)
+    if spanish:
+        spoken = re.sub(r"(?i)\bAster\b", "Áster", spoken)
     spoken = re.sub(r"(?i)\bSyscoin\b", "Sis coin", spoken)
     spoken = re.sub(r"(?<!\w)\$?SYS\b", "sis", spoken)
     # Pronunciation hints must never cut off the end of an approved line.
@@ -141,7 +205,7 @@ def _parts(phonemes):
         yield phonemes
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def _phonemizer(language):
     # Kokoro's tokenizer configures the bundled pronunciation library. Reuse
     # one backend per dialect instead of reloading it on every spoken turn.
@@ -149,13 +213,13 @@ def _phonemizer(language):
     return EspeakBackend(language, preserve_punctuation=True, with_stress=True)
 
 
-def _synthesize(model, style, text):
+def _synthesize(model, style, text, dialect=None):
     import numpy as np
     first, second, mix, rate = style
     voice = model.get_voice_style(first)
     if second:
         voice = voice * (1 - mix / 100) + model.get_voice_style(second) * (mix / 100)
-    backend = _phonemizer("en-gb" if first.startswith("b") else "en-us")
+    backend = _phonemizer(dialect or ("en-gb" if first.startswith("b") else "en-us"))
     raw = backend.phonemize([text])[0]
     phonemes = "".join(c for c in raw if c in model.tokenizer.vocab).strip()
     chunks = []
@@ -203,14 +267,15 @@ def _start(directory, *, meet=False):
                             stderr=subprocess.DEVNULL)
 
 
-def _request(worker, style, text):
+def _request(worker, style, text, dialect=None):
     # The deadline covers model loading, native inference and the entire pipe
     # exchange. A stuck native runtime must not pin the server's only slot.
     watchdog = threading.Timer(_TIMEOUT, worker.kill)
     watchdog.daemon = True
     watchdog.start()
     try:
-        worker.stdin.write(json.dumps([style, text], ensure_ascii=False).encode() + b"\n")
+        packet = [style, text] if dialect is None else [style, text, dialect]
+        worker.stdin.write(json.dumps(packet, ensure_ascii=False).encode() + b"\n")
         worker.stdin.flush()
         header = worker.stdout.read(4)
         size = int.from_bytes(header, "big")
@@ -283,11 +348,18 @@ def _expire():
             _stop()
 
 
-def speak(member_id: str, text: str, *, meet: bool = False) -> bytes:
+def speak(member_id: str, text: str, *, meet: bool = False, language=None) -> bytes:
     """Render an approved line as mono WAV. Never queue a second request."""
     global _worker, _worker_config, _last
-    style, line = _style(member_id), _plain(text)
-    key = (member_id, sha256(text.encode("utf-8")).digest())
+    style = _style(member_id)
+    dialect = None
+    if member_id == "coordinator" and isinstance(text, str) and len(text) <= 800:
+        locale = language_for(text, language)
+        if locale.startswith("es-"):
+            dialect = _LANGUAGES[locale]
+            style = ("ef_dora", None, 0, style[3])
+    line = _plain(text, spanish=dialect is not None)
+    key = (member_id, dialect, sha256(text.encode("utf-8")).digest())
     if not _SLOT.acquire(blocking=False):
         raise VoiceUnavailable("Another voice is rendering. Try again shortly.")
     try:
@@ -299,7 +371,8 @@ def speak(member_id: str, text: str, *, meet: bool = False) -> bytes:
         if _expiry:
             _expiry.cancel()
         if not _last or _last[0] != key:
-            _last = (key, _request(_worker, style, line))
+            args = (style, line, dialect) if dialect else (style, line)
+            _last = (key, _request(_worker, *args))
         _schedule_expiry(_IDLE)
         return _last[1]
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):

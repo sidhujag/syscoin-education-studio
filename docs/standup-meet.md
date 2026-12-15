@@ -12,6 +12,12 @@ Open [Standup in the full Studio](http://127.0.0.1:8765/organization/?view=room&
 
 Aster can also offer a brief update or ask about a blocker. Each model decision counts toward the allowance, including a decision to stay quiet. A busy worker, late caption or interruption can prevent a reply.
 
+## English and Spanish
+
+Aster can speak English and Latin American Spanish in Meet and in Studio. For Spanish from Spain, ask “Aster, repítelo en español de España.” To interpret for someone, give her the sentence and target language in the same turn. She uses a Spanish voice and regional pronunciation for Spanish. Your saved Studio answer keeps the pronunciation selected for that reply.
+
+For a quick Spanish mic check, say “Áster, ¿me escuchas?” and pause. Aster follows Meet captions, so the words have to come through in captions first. Say “Áster, sal de la reunión” to ask her to leave.
+
 ## If Aster stays quiet
 
 Expand **Google Meet** in Studio to see the last voice update. Aster can choose to listen. If someone else speaks before her reply is ready, she yields. A new caption that only adjusts timing lets her finish the same reply after a pause. For a direct question, start with “Aster” and give her time to respond. Aster follows Meet’s captions. She recognizes common caption spellings of her name in spoken questions. You can ask one more question within 25 seconds of her spoken reply if Meet identifies you as the same speaker and nobody else has taken the floor.

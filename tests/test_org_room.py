@@ -29,8 +29,13 @@ class StandupTests(TestCase):
 
     def provider(self, name, model, context, spec, instructions, *, before_send, **options):
         self.assertEqual((name, model), ("organization_reply", "gpt-6.3-astra"))
+        expected = {"type": "string"}
+        if context["you"]["id"] == "coordinator":
+            expected = {"anyOf": [expected, {"type": "object", "required": ["text","language"],
+                        "additionalProperties": False, "properties": {"text":{"type":"string"},
+                        "language":{"type":"string","enum":["en-US","es-ES","es-419"]}}}]}
         self.assertEqual(spec, {"type": "object", "required": ["answer"], "additionalProperties": False,
-                                "properties": {"answer": {"type": "string"}}})
+                                "properties": {"answer": expected}})
         self.assertIn(options["effort"], ("low", "medium", "high", "xhigh"))
         if self.f.before:
             self.f.before()
@@ -56,6 +61,18 @@ class StandupTests(TestCase):
 
     def stage(self, item):
         return organization.read(self.f.swarm, "stage", {"item": str(item)}, now=self.f.now)
+
+    def test_aster_replays_her_selected_dialect_after_restart_without_spoken_metadata(self):
+        item = self.ask("coordinator", "Repite la frase en español de España.")
+        line = "El plazo vence el viernes."
+        self.assertTrue(self.f.tick(answer={"text":line,"language":"es-ES"}))
+        self.f.restart()
+        self.assertEqual(self.stage(item)["answer"],line)
+        self.assertEqual(self.stage(item)["language"],"es-ES")
+        with patch("studio.org_voice.speak",return_value=b"offline") as speak:
+            self.assertEqual(organization.read(self.f.swarm,"voice",{"item":str(item)},now=self.f.now),b"offline")
+            speak.assert_called_once_with("coordinator",line,language="es-ES")
+        self.assertNotIn("es-ES",self.room()["items"][0]["answer"])
 
     def test_stopped_reply_has_no_background_actions_or_inbox_acknowledgement(self):
         f = self.f

@@ -32,6 +32,25 @@ class KokoroSpeech(TestCase):
         self.launch = self.enterContext(patch.object(subprocess, "Popen", side_effect=lambda *a, **kw: fake_worker()))
         self.addCleanup(voice._stop)
 
+    def test_spanish_voice_and_pronunciation_switch_without_restarting_or_reusing_a_dialect(self):
+        for tag in ("es-419","es-419","es-ES","en-US"):
+            voice.speak("coordinator","Aster, zkSYS < 3.",language=tag,meet=True)
+        self.launch.assert_called_once()
+        latam, spain, english = [json.loads(row) for row in voice._worker.stdin.getvalue().splitlines()]
+        self.assertEqual([latam[0][0],spain[0][0],english[0][0]],["ef_dora","ef_dora","af_heart"])
+        self.assertEqual((latam[2],spain[2],len(english)),("es-419","es",2))
+        self.assertIn("Áster, zeta ka sis menor que",latam[1])
+        self.assertIn("zee kay sis less than",english[1])
+        with self.assertRaises(ValueError):
+            voice.speak("coordinator","Texto",language="unknown")
+
+    def test_existing_replies_and_language_overrides(self):
+        for text in ("Te escucho perfectamente.", "Buenos días.", "¿Cuándo termina la reunión?"):
+            self.assertEqual(voice.language_for(text),"es-419")
+        for text in ("We meet in Buenos Aires.", "José, are you ready?", "Can you translate hola?"):
+            self.assertEqual(voice.language_for(text),"en-US")
+        self.assertEqual(voice.language_for("Listo.","es-ES"),"es-ES")
+
     def test_known_file_pair_and_override(self):
         self.assertEqual(voice.location(), Path("local-voice-fixture"))
         with patch.dict(os.environ, STUDIO_VOICE_DIR=""):

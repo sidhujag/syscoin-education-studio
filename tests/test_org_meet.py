@@ -39,6 +39,46 @@ class Meeting(TestCase):
     def advance_poll(self, _):
         self.f.now += 2
 
+    def test_spanish_dialect_switch_can_repeat_the_translation_without_replaying_a_turn(self):
+        text = "Gracias por la explicación."
+        self.line = {"text":text, "language":"es-419"}
+        self.tick()
+        self.assertIn("Default to Latin", self.f.request.call_args.args[4])
+        self.assertEqual(self.room.previous, text)
+        self.assertEqual(self.render.call_args.args[0], meet.org_voice.Spoken(text,"es-419"))
+        self.tick()
+        self.assertEqual(len(self.audio),1)
+        self.f.now += 10
+        self.add("Áster, repítelo con acento de España.")
+        self.line = {"text":text, "language":"es-ES"}
+        self.tick()
+        self.assertEqual(self.render.call_args.args[0], meet.org_voice.Spoken(text,"es-ES"))
+        self.assertEqual(self.f.request.call_args.args[2]["previous_response"],text)
+        self.assertEqual(len(self.audio),2)
+        self.f.now += 10
+        self.add("Aster, gracias.")
+        self.tick()
+        self.assertEqual(len(self.audio),2)
+
+    def test_spanish_mic_check_and_exit_are_local(self):
+        self.rows.clear()
+        self.add("Oye, Áster, ¿me escuchas?")
+        self.tick()
+        self.assertIn("subtítulos",self.render.call_args.args[0])
+        self.f.now += 8
+        self.add("Áster, sal de la reunión, por favor.")
+        with self.assertRaises(org_runtime.Interrupted):
+            self.tick()
+        self.f.request.assert_not_called()
+        self.assertEqual(len(self.audio),1)
+        for request in ("Aster, deja de escuchar ahora.", "Sal de la reunión, Áster.",
+                        "Por favor, Aster, sal de la llamada.", "Áster, ¿puedes salir de la reunión?",
+                        "Aster, sal de la reunión, gracias."):
+            self.assertTrue(meet._LEAVE.search(request),request)
+        for other in ("Áster, sal de la página.", "Áster, no salgas de la reunión.",
+                      "¿Sabes si Aster puede salir de la reunión?"):
+            self.assertFalse(meet._LEAVE.search(other),other)
+
     def test_live_call_defers_background_only_until_heartbeat_expires(self):
         meet._report(self.f.path, self.epoch, "participant", "joined", self.f.now)
         with org_store.database(self.f.path, write=True) as db:

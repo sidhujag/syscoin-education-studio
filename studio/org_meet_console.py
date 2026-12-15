@@ -366,7 +366,7 @@ class Controller:
 
     def tools(self, context, schema, instructions):
         """Scope action selection to the private owner question, not general work."""
-        from . import org_brain
+        from . import org_brain, org_voice
         if context.get("huddle") or context["you"]["id"]!="coordinator" or not self._configured():
             return schema, instructions, None
         current = self.state()
@@ -388,7 +388,7 @@ class Controller:
             participant=current["state"], active=current["active"], ready=current["ready"],
             recent_invitation_available=bool(current["invitation"]),
             rejoin_available_until=current["rejoin_until"], actions=choices)
-        spec = org_brain._object(answer={"type":"string"},meet_action=org_brain._choice(*choices))
+        spec = org_brain._object(answer=org_voice.spoken_schema(),meet_action=org_brain._choice(*choices))
         instructions += """
 You are the same Aster Venn in Studio and Meet. Recall relevant details naturally,
 including exact non-sensitive references when asked. private_recollection entries are

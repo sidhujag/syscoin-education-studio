@@ -9,6 +9,14 @@ from .org_direction import CHARTER, PURPOSE
 from .org_store import DAY, settings
 
 
+WORK_GUIDANCE = f"""
+For every nonempty deliverable.kind, supply both a nonempty deliverable.title (aim for 1–100 characters,
+maximum {work.TITLE_LIMIT}) and a nonempty deliverable.body (aim for 1–3000 characters, maximum {work.BODY_LIMIT}).
+Code, fixtures and frames still need a short description in body. Keep code in code and example data in fixture.
+If a complete item will not fit, leave kind empty, set revision_of to 0 and report one precise next step.
+Never fill missing work with a private report or memory."""
+
+
 COMMON = """Take one independent working turn. Choose the most useful next move. Explore, question assumptions,
 make an artifact, ask a colleague, revise from evidence or wait for a real dependency. Do useful work now when possible.
 Start from the goal. Check current capabilities, available readings and evidence before declaring a blocker.
@@ -42,7 +50,7 @@ read selects one optional reference for your next turn, or to supply data for a 
 library ID or leave blank. Reading is separate from execution. Do not report future results as observed.
 Deliverable kind may be empty. Revise your own item using revision_of = latest work ID, otherwise 0. Use 0 and
 empty strings for unused fields. For 'brief', 'design' or 'proposal' provide a concrete reviewable artifact in body
-(<=4500), with optional inert code. For 'program' or 'chart' write your own calculation in code. Input is the selected
+with optional inert code. For 'program' or 'chart' write your own calculation in code. Input is the selected
 read result as data, or fixture (JSON string) when read is empty. Clearly identify synthetic examples. A chart program
 must return {type:'line' or 'bars', labels:[strings], values:[numbers], unit:string} with 1..36 pairs. Save experiments
 and improve them after seeing the actual outputs.
@@ -219,7 +227,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
         context["assigned"] = [{"id":p["id"],"goal":p["body"],"work_id":p.get("work_id")} for p in projects
                                if p["lead_id"]==who["id"] and p["status"] in ("proposed","active","blocked")]
         spec = schema(False,reads)
-        instruction = org_readers.prepare(context,spec)
+        instruction = org_readers.prepare(context,spec) + WORK_GUIDANCE
         instruction += _group_replies(db,who,context,spec,reader=True)
         # Defer the signup question, while still delivering notifications for linked inboxes.
         occupied = (bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
@@ -241,7 +249,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
     account = org_inboxes.prepare(db,who["id"],context,spec,now)
-    return context, spec, COMMON + chat + ("\n"+MANAGE+GROUPS if manager else "") + guidance + account + _personal(db,who,context,now,index,trace)
+    return context, spec, COMMON + WORK_GUIDANCE + chat + ("\n"+MANAGE+GROUPS if manager else "") + guidance + account + _personal(db,who,context,now,index,trace)
 
 
 GROUPS = """

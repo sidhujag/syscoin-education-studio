@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS org_question_requests (
  question_id INTEGER PRIMARY KEY REFERENCES org_questions(id) ON DELETE CASCADE,
  request_id TEXT UNIQUE NOT NULL
 );
+CREATE TABLE IF NOT EXISTS org_spoken_languages (
+ question_id INTEGER PRIMARY KEY REFERENCES org_questions(id) ON DELETE CASCADE,
+ language TEXT NOT NULL CHECK(language IN ('en-US','es-419','es-ES'))
+);
 CREATE UNIQUE INDEX IF NOT EXISTS org_single_question ON org_questions((1)) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS org_conversation ON org_questions(member_id, id DESC);
 CREATE TRIGGER IF NOT EXISTS org_end_question AFTER UPDATE OF status ON org_turns
@@ -54,6 +58,13 @@ Do not recite the charter, personal notes, addresses, private inbox contents, UR
 The owner may play your answer aloud to others. For a simulation, give a hypothetical
 reaction only. Never claim to represent real users, surveys, or personal experience."""
 SPEC = org_brain._object(answer={"type":"string"})
+ASTER_SPEC = org_brain._object(answer=org_voice.spoken_schema())
+
+
+def reply_format(member):
+    if member == "coordinator":
+        return ASTER_SPEC, INSTRUCTIONS + org_voice.BILINGUAL
+    return SPEC, INSTRUCTIONS
 
 
 def voice_access(db, member, now):
@@ -166,14 +177,15 @@ def read(db, provider, now):
 
 
 def selected(db, item, now):
-    line = db.execute("""SELECT q.id,q.member_id,m.name,m.role,q.answer FROM org_questions q
+    line = db.execute("""SELECT q.id,q.member_id,m.name,m.role,q.answer,l.language FROM org_questions q
                          JOIN org_members m ON m.id=q.member_id
+                         LEFT JOIN org_spoken_languages l ON l.question_id=q.id
                          WHERE q.id=? AND q.status='answered' AND q.answer!=''""", (item,)).fetchone()
     if not line:
         raise ValueError("Choose a completed standup reply.")
     if _held(db,[item],now):
         raise Conflict("The source for this reply needs review.")
-    return dict(line)
+    return {k:line[k] for k in line.keys() if k != "language" or line[k]}
 
 
 def _projects(db, context):
@@ -269,7 +281,8 @@ def finish(db, turn, now, context, result, trace):
         from .org_runtime import Interrupted
         raise Interrupted()
     floor = context.get("huddle",{}).get("open_floor",False)
-    answer = clean(result["answer"], 800, "spoken answer", optional=floor)
+    words, language = org_voice.unpack(result["answer"])
+    answer = clean(words, 800, "spoken answer", optional=floor)
     passed = floor and answer.casefold() in ("","[pass]","pass")
     if passed:
         answer = ""
@@ -281,6 +294,9 @@ def finish(db, turn, now, context, result, trace):
             raise ValueError("A simulated response cannot stand in for a real testimonial.")
     db.execute("UPDATE org_questions SET status='answered',answer=?,ended_at=?,issue=? WHERE id=?",
                (answer, now, "Passed" if passed else "", entry["id"]))
+    if language and answer:
+        db.execute("INSERT INTO org_spoken_languages(question_id,language) VALUES(?,?)",
+                   (entry["id"], language))
     db.execute("UPDATE org_minds SET last_at=?,turns=turns+1 WHERE id=?", (now,key))
     if "huddle" in context:
         if not passed:

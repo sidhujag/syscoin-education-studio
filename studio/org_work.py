@@ -22,6 +22,8 @@ READS = {
 }
 TESTNET = {"zksys", "tanenbaum"}
 KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard", "funding")
+TITLE_LIMIT = 125
+BODY_LIMIT = 4500
 MAX_WORK_BYTES = 32768
 
 
@@ -104,6 +106,15 @@ def _story(raw):
     return {"frames":story}
 
 
+def _required_text(value, limit, label):
+    # Preserve the full plain-text and private-data checks. Only the two
+    # missing fields need a distinct diagnostic from the length limit.
+    text = clean(value, limit, label, optional=True)
+    if not text:
+        raise ValueError(f"The {label} is empty.")
+    return text
+
+
 def prepare(spec, observation):
     """Test an agent's own data program. No SQL writer lock while the child runs."""
     kind = spec["kind"]
@@ -111,8 +122,8 @@ def prepare(spec, observation):
         return None
     if kind not in KINDS:
         raise ValueError("Unknown work type.")
-    result = {"kind":kind, "title":clean(spec["title"],125,"work title"),
-              "body":clean(spec["body"],4500,"work description"),
+    result = {"kind":kind, "title":_required_text(spec["title"],TITLE_LIMIT,"work title"),
+              "body":_required_text(spec["body"],BODY_LIMIT,"work description"),
               "revision_of":integer(spec["revision_of"],0,2**63-1,"previous work ID"),
               "source_code":clean(spec["code"],9000,"program",optional=True),
               "input_data":"", "ok":None, "chart":None, "output":""}

@@ -125,10 +125,31 @@ def _stats(db, now):
     return counts
 
 
+def _rejection_notice(db,ctl,now):
+    if ctl["enabled"] and ctl["next_at"] <= now:
+        return ""  # Expired holds remain in Activity, not in the running status.
+    # Workers can finish in reverse reservation order within the same second.
+    # Attribute only the last committed interruption with a matching receipt
+    # in this plan. A previous plan may have failed on the same field.
+    actor = db.execute("""SELECT m.name FROM org_events e JOIN org_members m ON m.id=e.member_id
+        WHERE e.id=(SELECT max(id) FROM org_events WHERE kind='interruption')
+          AND e.body=? AND e.created_at<=? AND EXISTS (
+              SELECT 1 FROM org_turns t WHERE t.member_id=e.member_id AND t.epoch=?
+                AND t.status='failed' AND t.finished_at=e.created_at AND t.result=e.body
+                AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
+          )""",(ctl["issue"],now,ctl["epoch"])).fetchone()
+    detail = ctl["issue"]
+    if detail == "Turn rejected. No decisions were applied.":
+        detail = "Turn rejected. Studio did not record the rejected field."
+    return f"{actor['name']} · {detail}" if actor else detail
+
+
 def state(db,now,provider):
     ctl = dict(settings(db))
     for key in ("enabled","staffing","testnet"):
         ctl[key] = bool(ctl[key])
+    if ctl["issue"].startswith("Turn rejected."):
+        ctl["issue"] = _rejection_notice(db,ctl,now)
     if not ctl["enabled"] and ctl["failures"] >= 3:
         # Older installations saved only a generic rejection. Show what the
         # receipts actually establish, excluding intervening meeting replies.
@@ -144,9 +165,7 @@ def state(db,now,provider):
                           else "provider error" if row["result"].startswith("Codex") else "failed")
                 return f"#{row['id']} {row['name']} ({reason})"
             history = ", ".join(summary(row) for row in reversed(failed))
-            detail = ("Studio did not record the rejected field." if
-                      ctl["issue"]=="Turn rejected. No decisions were applied." else ctl["issue"])
-            ctl["issue"] = f"{history}. {detail} Queued work is saved."
+            ctl["issue"] = f"{ctl['issue']} {history}. Queued work is saved."
     active_turns = [dict(row) for row in db.execute("""SELECT member_id,started_at,status,
                      CASE WHEN result IN (?,?) OR EXISTS(
                        SELECT 1 FROM org_questions q WHERE q.turn_id=t.id
@@ -183,7 +202,8 @@ def read(swarm, page="", query=None, *, now=None):
         with database(swarm.db_path) as db:
             line = org_room.selected(db, _cursor(query, "item"), now)
         # Synthesis may take seconds. Don't hold a read transaction open.
-        audio = org_voice.speak(line["member_id"],line["answer"])
+        params = {"language":line["language"]} if line.get("language") else {}
+        audio = org_voice.speak(line["member_id"],line["answer"],**params)
         with database(swarm.db_path) as db:
             org_room.selected(db,line["id"],int(time.time()))
         return audio

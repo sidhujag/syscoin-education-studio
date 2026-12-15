@@ -315,7 +315,8 @@ def _merge(target, organization):
         original = {t for t, in db.execute("""SELECT name FROM original.sqlite_master
                     WHERE type='table' AND name NOT GLOB 'sqlite_*'""")}
         # These additive migrations backfill keys and policy on initialization.
-        additive = {"org_reserved_names", "org_enrollment_policy", "org_question_requests", "org_voice_presence"}
+        additive = {"org_reserved_names", "org_enrollment_policy", "org_question_requests", "org_voice_presence",
+                    "org_spoken_languages"}
         huddles = {t for t in expected if t.startswith("org_huddle")}
         if not original.intersection(huddles):
             additive.update(huddles)

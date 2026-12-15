@@ -87,10 +87,12 @@ def _opportunities(db, now, since):
     # not turn one known cause into another. Unknown prose never becomes a label.
     causes = {label+suffix:label for label in org_runtime._PROVIDER_CAUSES.values()
               for suffix in ("", " Token usage was not reported.")}
+    causes.update({f"Turn rejected. {label} No changes applied.":"field: "+label
+                   for label in (*org_runtime._REJECTIONS.values(), *org_runtime._OLD_WORK_ERRORS)})
     result = []
     for category, count, latest, ident in db.execute("""
-            SELECT CASE WHEN t.result LIKE 'Turn rejected.%' THEN 'rejected'
-                     WHEN p.value IS NOT NULL THEN p.value
+            SELECT CASE WHEN p.value IS NOT NULL THEN p.value
+                     WHEN t.result LIKE 'Turn rejected.%' THEN 'rejected'
                      WHEN t.result LIKE 'Codex %' THEN 'provider'
                      ELSE 'failed' END AS category, count(*),max(t.finished_at),max(t.id)
             FROM org_turns t JOIN org_members m ON m.id=t.member_id
@@ -103,10 +105,10 @@ def _opportunities(db, now, since):
               AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id)
             GROUP BY category HAVING count(*)>=2 ORDER BY max(t.finished_at) DESC,category LIMIT 6""",
             (store.compact(causes), max(since, now-org_weekly.WEEK), now)):
-        kind = category if category in _TURNS else "provider"
+        kind = "rejected" if category.startswith("field: ") else category if category in _TURNS else "provider"
         title, criteria = _TURNS[kind]
         if category != kind:
-            title += " · " + category
+            title += " · " + category.removeprefix("field: ")
         result.append(dict(id=f"{kind}-{ident}", title=title, count=count,
                            latest_at=latest, criteria=criteria))
     # Use the most recent reviewed week. Do not sum overlapping account audiences,

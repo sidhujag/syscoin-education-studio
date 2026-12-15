@@ -301,6 +301,9 @@ class StudioImprovements(TestCase):
         self.assertEqual(saved,organization.act(self.swarm,request,now=NOW+1))
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1, epoch=1, goal='Keep the river example personal'")
+            if interrupt:
+                db.execute("""UPDATE org_control SET failures=2,issue='Codex lost the connection before the reply finished.',
+                              next_at=?""",(NOW-1,))
             self.failure(db,NOW-901)
             self.failure(db,NOW-1801)
             store.event(db,NOW,"owner","message","Example","NOT-FOR-SHARING",peer="coordinator",notify=True)
@@ -340,6 +343,19 @@ class StudioImprovements(TestCase):
             self.assertEqual(tuple(db.execute("""SELECT result,input_tokens,output_tokens,charged FROM org_turns
                             WHERE member_id='coordinator'""").fetchone()),("Studio assignment held",17,11,1))
             self.assertEqual(db.execute("SELECT unread FROM org_events WHERE title='Example'").fetchone()[0],1)
+            self.assertEqual(tuple(db.execute("SELECT enabled,failures,issue FROM org_control").fetchone()),(1,0,""))
+
+    def test_different_rejections_do_not_imply_the_same_problem(self):
+        with store.database(self.path,write=True) as db:
+            self.grant(db)
+            title = "Turn rejected. The work title is empty. No changes applied."
+            self.failure(db,result=title)
+            self.failure(db,result="Turn rejected. The work description exceeds 4500 characters. No changes applied.")
+            self.assertFalse(improve.snapshot(db,NOW)["opportunities"])
+            self.failure(db,result=title)
+            issue, = improve.snapshot(db,NOW)["opportunities"]
+            self.assertIn("work title is empty",issue["title"])
+            self.assertEqual(issue["count"],2)
 
     def test_revoked_assignment_cannot_seed_activity_or_memory(self):
         self.coordinator_turn("revoke")

@@ -621,7 +621,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             db.execute("""UPDATE org_minds SET last_at=?,turns=turns+1,next_at=?,
                 review_at=CASE WHEN review_at BETWEEN 1 AND ? THEN ? ELSE review_at END WHERE id=?""",
                        (now,now+300,now,now+300,actor))
-            _receipt(db,key,now,usage,"completed",title)
+            _complete_turn(db,ctl,key,now,usage,title)
             return
     next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
                                observed=context.get("agenda",[]))
@@ -776,6 +776,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     db.execute("""UPDATE org_minds SET last_at=?,focus=?,outlook=?,next_at=?,review_at=?,turns=turns+1,tool=?
         WHERE id=?""",(now,focus,outlook or who["outlook"],next_at,review_at,
                       compact(observation) if observation else who["tool"],actor))
+    _complete_turn(db,ctl,key,now,usage,title)
+
+
+def _complete_turn(db,ctl,key,now,usage,title):
+    """Even a held proposal is a completed provider turn."""
     # An owner-directed success breaks a local failure streak even when
     # ordinary work is still paced. Keep the schedule itself intact.
     if ctl["failures"] and (not ctl["issue"] or ctl["issue"] in _PACING):

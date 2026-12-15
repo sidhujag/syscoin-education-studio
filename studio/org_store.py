@@ -85,6 +85,15 @@ class Conflict(ValueError):
     """A second tab or a manager has already changed the record."""
 
 
+class TextLengthError(ValueError):
+    """Keep the validation lookup key and the measurement without retaining the text."""
+    def __init__(self, label, limit, length):
+        super().__init__(f"Use up to {limit} characters for {label}.")
+        self.label = label
+        self.limit = limit
+        self.length = length
+
+
 def compact(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
@@ -94,7 +103,7 @@ def clean(value, limit, label="text", *, optional=False):
         raise ValueError(f"Use plain text for {label}.")
     value = value.strip()
     if (not optional and not value) or len(value) > limit:
-        raise ValueError(f"Use up to {limit} characters for {label}.")
+        raise TextLengthError(label, limit, len(value))
     if triage.SECRET.search(value) or INLINE_SECRET.search(value):
         raise ValueError("Keep credentials and keys out of the organization.")
     return value

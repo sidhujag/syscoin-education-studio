@@ -996,7 +996,13 @@ def process_one(swarm, *, clock=time.time):
               wait=exc.wait or 60,usage=exc.usage,unspent=unspent,provider=True)
     except (ValueError,TypeError,KeyError,RecursionError) as exc:
         # Never copy model or inbox text into logs or status.
+        from .org_store import TextLengthError
         reason = _REJECTIONS.get(str(exc), f"Validation failed while {phase}.")
+        if (phase=="checking the deliverable" and isinstance(exc,TextLengthError)
+                and exc.label=="work description" and exc.length>exc.limit):
+            excess = exc.length-exc.limit
+            unit = "character" if excess==1 else "characters"
+            reason += f" Received {exc.length} characters. Remove {excess} {unit}."
         LOG.warning("Turn %d rejected (%s). %s",key,type(exc).__name__,reason)
         _fail(path,key,int(clock()),f"Turn rejected. {reason} No changes applied.",usage=usage,
               member_only=phase=="checking the deliverable" and str(exc) in _WORK_FORMAT)

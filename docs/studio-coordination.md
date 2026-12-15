@@ -98,6 +98,7 @@ In **Memory → Add note**, choose **Manager’s team**, the appropriate lead an
 
 ## Read the signals
 
+- **Activity** shows the measured length and how many characters to remove when a work description exceeds 4,500 characters. Studio excludes leading and trailing whitespace from the count.
 - **Engineering** separates public endpoint observations from local operator reports. A responding RPC, an unpaused route and a delivered transfer answer three different questions. A quiet Genesis head alone does not establish that the sequencer is down or waiting for a transaction. Expand **Private reports** to see missing and expired observations. Use the [local report check](operator-feed.md) before drawing conclusions.
 - **Marketing** shows the review queue and uncertain delivery receipts. Verify a previous submission before retrying it.
 - **Inbox** keeps actionable items visible. Bare review commands belong in Activity. For an older running installation, the [optional review archive](review-archive.md) includes a reversible procedure. A pending private report can still hold a release.

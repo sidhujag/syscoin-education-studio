@@ -10,3 +10,4 @@ artifacts/
 .venv/
 .vercel/
 /public/
+/studio/deployment.pack

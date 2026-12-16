@@ -2,6 +2,8 @@
 
 One Vercel project serves the portal, the Python API at `/api/studio` and a [background worker](cloud-worker.md). Use **Production** only. A new workspace starts with paid work off and no desktop history.
 
+**Team** opens the people and conversations. **Work** shows initiatives and shared work. **Review** holds private engineering decisions. **Settings** controls access to paid work. Read [how Aster and the team work](cloud-members.md) for delegation, memory, calls and the optional Studio improvement grant.
+
 ## Set up the project
 
 1. Import the repository root into Vercel. Keep the build settings in `vercel.json` and choose a stable production domain. In Environment Variables, enable [access to system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables). The API and daemon need `VERCEL_ENV` and `VERCEL_DEPLOYMENT_ID` to verify that they run the same production release.
@@ -17,8 +19,13 @@ One Vercel project serves the portal, the Python API at `/api/studio` and a [bac
 | `CLOUD_VIEWERS` | Optional comma-separated list of other Gmail or Google Workspace accounts for read-only access |
 | `DATABASE_URL` | TLS connection string. For [Neon](https://neon.com/docs/connect/connection-pooling), use the pooled URL with `sslmode=require&channel_binding=require`. Other providers must specify `sslmode` as `require`, `verify-ca` or `verify-full`. |
 | `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |
-| `CLOUD_API_MODEL` | An available OpenAI Responses API model supporting structured outputs and reasoning effort |
-| `CLOUD_WORKERS` | Optional concurrent turns per daemon, 1 to 3, default 2 |
+| `CLOUD_API_MODEL` | An available Responses model with structured output and reasoning support. Use `gpt-6.3-astra` for the optional max and persistent task choices. |
+| `CLOUD_WORKERS` | Optional ceiling for simultaneous turns, 1 to 8. Defaults to 8. |
+| `CLOUD_REPOSITORIES` | Optional comma-separated list of public Python repositories in the form `owner/repository@<full lower-case commit SHA>`. No GitHub write permission is needed. |
+
+Use the Vercel Git integration for automatic Studio improvements. The production build also checks the Git owner, slug and commit against the checkout. Where the exact Git objects are available, the function bundle contains a compressed snapshot of that commit, including the tracked files the build omits from the website. The static site never serves this pack. If Git objects are missing, Studio leaves this option unavailable.
+
+The source pack has no separate application encryption. On owner approval, Studio saves it in a dedicated PostgreSQL table, separate from chat, the frequently read workspace and the encrypted credential vault. Treat access to deployment artifacts or the database as access to that revision of the source. Keep secrets out of Git, including tracked fixtures.
 
 Generate the vault key once in a private terminal. Keep the same value across deployments.
 
@@ -26,10 +33,15 @@ Generate the vault key once in a private terminal. Keep the same value across de
 openssl rand -base64 32 | tr '+/' '-_'
 ```
 
-## First run
+## Set the OpenAI keys
 
-Deploy to production and sign in as the owner. **Worker offline** is expected on first launch. The worker starts at zero instances so that reviewing the portal alone won't keep the database awake around the clock. In **Settings**, save the OpenAI API key. Studio encrypts it before storage.
+Deploy to production and sign in as the owner. **Worker offline** is expected with zero instances. Viewers can see the team and shared activity. Only the owner can send private messages or manage settings.
 
-When ready to use hosting resources, [scale the daemon to one instance](cloud-worker.md). Wait for **Worker online**. Set a goal and a rolling 24-hour limit of one call for a trial. Confirm paid API use and select **Start workers**. Review **Activity** and select **Stop work** after the trial. Otherwise work can resume as the limit resets, even with your computer off. Costs vary by token usage.
+1. In **Settings → OpenAI keys**, choose **Default** under **Key for**. Enter your OpenAI API key and select **Save key**. Studio encrypts each key before storage. Starting work always requires a default key.
+2. Optionally save a distinct key for **Engineering**, **Developers**, **Marketing** or **Community**. Coordination and teams without a key use the default. Removing a team key restores that behavior.
 
-Viewers can see the team and shared activity. Only the owner can send private messages or manage settings. Starting paid work and revealing or changing the key require a Google sign-in within the last five minutes.
+To edit keys later, select **Stop work** and wait for all active turns to finish. All five keys share one revision. If another tab changes any key, refresh and review the selected team before saving. Starting paid work and revealing or changing keys require a Google sign-in within the last five minutes.
+
+## Try one paid call
+
+[Scale the daemon to one instance](cloud-worker.md) and wait for **Worker online**. Under **Remote work**, give Aster a goal. Set both **Calls per rolling 24 hours** and **Simultaneous turns** to 1. Confirm paid API use and select **Start work**. Open **Work** and select **Stop work** after the trial. Otherwise work can resume as the limit resets, even with your computer off.

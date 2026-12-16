@@ -1,0 +1,407 @@
+"""Optional dedicated voice host. Attendee and the audio listener stay on loopback.
+
+Run one worker on trusted infrastructure, separate from the Vercel web function.
+Invited members each have a distinct participant, Live socket and notebook.
+"""
+import asyncio
+import contextlib
+from base64 import b64decode, b64encode
+from contextlib import asynccontextmanager
+import json
+import logging
+import os
+import re
+import secrets
+import signal
+import time
+
+from . import cloud_calendar, cloud_voice, org_store as store
+from .org_meet import Attendee
+
+LOG=logging.getLogger(__name__)
+_JOINED=("joined_recording","joined_not_recording")
+_DONE=("leaving","post_processing","ended","data_deleted","fatal_error")
+
+
+@asynccontextmanager
+async def sdk(key):
+    from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+    async with AsyncOpenAI(api_key=key,base_url="https://api.openai.com/v1",timeout=10,max_retries=0,
+                          http_client=DefaultAsyncHttpxClient(follow_redirects=False,trust_env=False)) as client:
+        # The SDK can reconnect the same session. Never create a second participant
+        # or replay a delegated task to recover missing audio.
+        async with client.live.connect(max_retries=2,initial_delay=.25,max_delay=1,
+                websocket_connection_options={"proxy":None,"open_timeout":7,"close_timeout":2}) as live:
+            yield live
+
+
+class Lobby:
+    """A single-use local socket address per bot. An event ID is never an access token."""
+    def __init__(self, origin):
+        if not re.fullmatch(r"(?:wss://[a-zA-Z0-9.-]+|ws://127\.0\.0\.1)(?::\d{1,5})?",origin):
+            raise ValueError("Use a private WSS origin or loopback.")
+        self.origin=origin
+        self.slots={}
+
+    @asynccontextmanager
+    async def slot(self):
+        path="/studio-audio/"+secrets.token_urlsafe(32)
+        connected=asyncio.get_running_loop().create_future()
+        self.slots[path]=connected
+        try:
+            yield self.origin+path,connected
+        finally:
+            self.slots.pop(path,None)
+            if connected.done() and not connected.cancelled():
+                await connected.result().close()
+
+    async def accept(self, socket):
+        pending=self.slots.pop(socket.request.path,None)
+        if not pending or pending.done():
+            await socket.close(code=1008)
+            return
+        pending.set_result(socket)
+        await socket.wait_closed()
+
+
+def audio(event, bot):
+    if (event.get("trigger")!="realtime_audio.mixed" or event.get("bot_id")!=bot
+            or event.get("data",{}).get("sample_rate")!=24000):
+        raise ValueError("Unexpected participant stream.")
+    chunk=event["data"]["chunk"]
+    raw=b64decode(chunk,validate=True)
+    if not raw or len(raw)>48000 or len(raw)%2 or raw.startswith(b"RIFF"):
+        raise ValueError("Expected raw PCM16.")
+    return chunk
+
+
+class Floor:
+    """Give one member the floor. Suppress other members hearing each other as users."""
+    def __init__(self):
+        self.speaker=None
+        self.until=0
+
+    def other(self,actor):
+        return self.speaker!=actor and time.monotonic()<self.until
+
+    def claim(self,actor,chunk):
+        if self.other(actor):
+            return False
+        frame=b64decode(chunk,validate=True)
+        if not frame or len(frame)%2:
+            return False
+        if not any(frame):
+            return False
+        now=time.monotonic()
+        self.speaker=actor
+        self.until=max(now,self.until-.18)+len(frame)/48000+.18
+        return True
+
+
+async def _first(*actions):
+    jobs=[asyncio.create_task(f) for f in actions]
+    try:
+        finished,_=await asyncio.wait(jobs,return_when=asyncio.FIRST_COMPLETED)
+        for task in finished:
+            task.result()
+    finally:
+        for task in jobs:
+            task.cancel()
+        await asyncio.gather(*jobs,return_exceptions=True)
+
+
+async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
+    """Forward audio immediately. Database and tool I/O run off the media path."""
+    queue=asyncio.Queue(maxsize=32)
+    lines=[]
+    seen=set()
+    draining=False
+    terminal_usage=False
+    async def input_audio():
+        async for raw in socket:
+            chunk=audio(json.loads(raw),bot)
+            if floor.other(actor):
+                # Keep the input clock continuous while suppressing another tile's echo.
+                chunk=b64encode(bytes(len(b64decode(chunk)))).decode("ascii")
+            await live.send({"type":"session.input_audio.append","audio":chunk})
+
+    def submit(tools=None,**usage):
+        batch=[r for r in lines if r["text"].strip()]
+        lines.clear()
+        if batch or tools or usage:
+            queue.put_nowait(dict(lines=batch,tools=tools or [],**usage))
+
+    async def heartbeat():
+        pulse=time.monotonic()+12
+        while True:
+            await asyncio.sleep(2)
+            if time.monotonic()>=pulse:
+                pulse=time.monotonic()+12
+                submit(responses=[])
+            else:
+                submit()
+
+    async def output_audio():
+        nonlocal terminal_usage
+        async for event in live:
+            if event.type=="session.output_audio.delta":
+                if not draining and floor.claim(actor,event.delta):
+                    await socket.send(json.dumps(dict(bot_id=bot,trigger="realtime_audio.bot_output",
+                        data=dict(chunk=event.delta,sample_rate=24000)),separators=(",",":")))
+            elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
+                if event.event_id in seen or not event.delta:
+                    continue
+                seen.add(event.event_id)
+                role="user" if event.type=="session.input_transcript.delta" else "assistant"
+                if role=="assistant" and floor.other(actor):
+                    continue
+                part=lines[-1] if lines else None
+                if (not part or part["role"]!=role or len(part["text"])+len(event.delta)>1800
+                        or event.start_ms<part["from"] or event.start_ms-part["to"]>900):
+                    if len(lines)>=12:
+                        submit()
+                    part={"id":event.event_id,"role":role,"text":"","from":event.start_ms,"to":event.end_ms}
+                    lines.append(part)
+                part["text"]+=event.delta
+                part["to"]=max(part["to"],event.end_ms)
+            elif event.type=="response.event" and event.event.get("type")=="response.output_item.done":
+                item=event.event["item"]
+                if not draining and item["type"]=="function_call" and item["call_id"] not in seen:
+                    seen.add(item["call_id"])
+                    submit([item])
+            elif event.type=="response.event" and event.event.get("type") in (
+                    "response.completed","response.incomplete","response.failed"):
+                response=event.event.get("response") or {}
+                usage=response.get("usage") or {}
+                if response.get("id"):
+                    submit(responses=[dict(id=response["id"],inputs=usage.get("input_tokens"),
+                        outputs=usage.get("output_tokens"),
+                        cached=(usage.get("input_tokens_details") or {}).get("cached_tokens"))])
+            elif event.type in ("session.usage.updated","session.closed"):
+                if usage:=getattr(event,"usage",None):
+                    submit(seconds=usage.seconds)
+                if event.type=="session.closed":
+                    terminal_usage=usage is not None and getattr(usage,"seconds",None) is not None
+                    return
+            elif event.type=="error":
+                detail=getattr(event,"error",None)
+                if (getattr(detail,"type",None)=="invalid_request_error" or
+                        getattr(detail,"code",None)=="responses_validation_failed"):
+                    continue
+                raise RuntimeError("Live could not continue the conversation.")
+
+    async def persist():
+        while True:
+            batch=await queue.get()
+            try:
+                if draining:
+                    batch["tools"]=[]
+                result=await asyncio.to_thread(record,batch)
+                for event in result["events"]:
+                    if draining:
+                        break
+                    await live.send(event)
+            finally:
+                queue.task_done()
+
+    recorder=asyncio.create_task(persist())
+    reader=asyncio.create_task(output_audio())
+    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat)]
+    try:
+        done,_=await asyncio.wait([reader,recorder,*sources],return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        # Stop transmitting audio immediately, even on cancellation by the
+        # invitation watcher. Keep the reader alive for the last receipt.
+        draining=True
+        for task in sources:
+            task.cancel()
+        try:
+            if not reader.done() and not recorder.done():
+                with contextlib.suppress(TimeoutError,ConnectionError,RuntimeError):
+                    async with asyncio.timeout(1.5):
+                        await live.send(dict(type="session.close"))
+                        await asyncio.shield(reader)
+            reader.cancel()
+            await asyncio.gather(reader,*sources,return_exceptions=True)
+            submit()
+            if not recorder.done():
+                async with asyncio.timeout(4):
+                    await queue.join()
+            if recorder.done() and not recorder.cancelled():
+                recorder.result()
+            if terminal_usage and confirmed is not None:
+                confirmed.set()
+        finally:
+            reader.cancel()
+            recorder.cancel()
+            await asyncio.gather(recorder,reader,*sources,return_exceptions=True)
+
+
+async def _status(api,path,joined):
+    while True:
+        current=await asyncio.to_thread(api,path)
+        state=current["state"]
+        if state in _DONE:
+            return
+        if state in _JOINED:
+            joined.set()
+        elif joined.is_set():
+            return
+        await asyncio.sleep(2 if joined.is_set() else .6)
+
+
+async def visit(service, api, lobby, invite, floor, *, connect=sdk):
+    """Wait for real admission before opening a paid Live session."""
+    path=None
+    normal=False
+    opened=False
+    confirmed=asyncio.Event()
+    claim=asyncio.create_task(asyncio.to_thread(cloud_voice.reserve,service,invite.actor,invite.ticket,
+                                              room=invite.room,expiry=invite.end))
+    try:
+        profile,sector=await asyncio.shield(claim)
+    except asyncio.CancelledError:
+        await asyncio.gather(claim,return_exceptions=True)
+        if not claim.cancelled() and claim.exception() is None:
+            await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=True)
+        raise
+    try:
+        async with lobby.slot() as (address,connected):
+            remaining=invite.end-int(time.time())
+            if remaining<=0:
+                return
+            plan=dict(meeting_url=invite.link,bot_name=await asyncio.to_thread(_name,service,invite.actor),
+                      deduplication_key="studio-"+invite.ticket,
+                      recording_settings={"format":"none"},
+                      websocket_settings={"audio":{"url":address,"sample_rate":24000}},
+                      automatic_leave_settings={"max_uptime_seconds":remaining,
+                          "waiting_room_timeout_seconds":min(300,remaining),
+                          "only_participant_in_meeting_timeout_seconds":120})
+            async def request_admission():
+                nonlocal path
+                bot=(await asyncio.to_thread(api,"",plan))["id"]
+                if not re.fullmatch(r"bot_[a-zA-Z0-9_-]+",bot):
+                    raise ValueError("Missing participant ID.")
+                path="/"+bot
+                return bot
+            # A cancelled coroutine cannot undo an in-flight HTTP POST. Recover
+            # the issued participant ID before the outer cleanup runs.
+            request=asyncio.create_task(request_admission())
+            try:
+                bot=await asyncio.shield(request)
+            except asyncio.CancelledError:
+                await asyncio.gather(request,return_exceptions=True)
+                raise
+            joined=asyncio.Event()
+            async def media():
+                nonlocal opened
+                async with asyncio.timeout(305):
+                    await joined.wait()
+                    socket=await connected
+                if time.time()>=invite.end:
+                    return
+                key=await asyncio.to_thread(service.vault.for_sector,sector)
+                await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket)
+                async with connect(key) as live:
+                    await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket)
+                    async with asyncio.timeout(10):
+                        await live.send(dict(type="session.start",session=profile))
+                        first=await live.recv()
+                    if first.type!="session.started":
+                        raise RuntimeError("Missing Live acknowledgement.")
+                    await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,first.session.id)
+                    opened=True
+                    def record(batch):
+                        return cloud_voice.process(service,invite.ticket,batch,meeting=True)
+                    await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed)
+            deadline=asyncio.timeout(max(.01,invite.end-time.time()))
+            try:
+                async with deadline:
+                    await _first(_status(api,path,joined),media())
+            except TimeoutError:
+                if not deadline.expired():
+                    raise
+            normal=not opened or confirmed.is_set()
+    finally:
+        try:
+            if path:
+                await asyncio.to_thread(api,path+"/leave",{})
+        finally:
+            await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal)
+
+
+def _name(service,actor):
+    with store.database(service.swarm.db_path) as db:
+        return store.member(db,actor)["name"]
+
+
+async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
+    running={}
+    floors={}
+    finished={}
+    try:
+        while not stop.is_set():
+            now=int(time.time())
+            try:
+                events=await asyncio.to_thread(calendar.poll,now)
+            except Exception:
+                LOG.warning("Could not verify current invitations. Suspending participation.")
+                events={}
+            for actor,(invite,task) in tuple(running.items()):
+                if task.done() or invite!=events.get(actor):
+                    task.cancel()
+                    outcome,=await asyncio.gather(task,return_exceptions=True)
+                    if isinstance(outcome,Exception):
+                        LOG.warning("A voice call was interrupted. No automatic redial.")
+                    finished[invite.ticket]=invite.end
+                    del running[actor]
+            for actor,invite in events.items():
+                if actor not in running and invite.ticket not in finished and not stop.is_set():
+                    floor=floors.setdefault(invite.room,Floor())
+                    running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
+            finished={k:v for k,v in finished.items() if v>now}
+            floors={e.room:floors[e.room] for e,_ in running.values()}
+            try:
+                await asyncio.wait_for(stop.wait(),interval)
+            except TimeoutError:
+                pass
+    finally:
+        for _,task in running.values():
+            task.cancel()
+        await asyncio.gather(*(task for _,task in running.values()),return_exceptions=True)
+
+
+async def main():
+    from websockets.asyncio.server import serve
+    from .cloud import configured_service
+    if os.environ.get("CLOUD_MEET_APPROVED")!="yes":
+        raise SystemExit("Meeting attendance is disabled.")
+    service=configured_service()
+    try:
+        from .cloud_daemon import _memory_index
+        service.swarm.org_index=_memory_index()
+        accounts=json.loads(os.environ["CLOUD_MEET_ACCOUNTS"])
+        if (not accounts or not isinstance(accounts,dict)
+                or not all(isinstance(address,str) and re.fullmatch(r"[^@\s]+@[^@\s]+",address)
+                           for address in accounts.values())
+                or len(set(addr.casefold() for addr in accounts.values()))!=len(accounts)):
+            raise ValueError("Choose distinct member addresses.")
+        for actor in accounts:
+            _name(service,actor)
+        calendar=cloud_calendar.Calendar(service.config.owner,accounts,os.environ["CLOUD_CALENDAR_KEYFILE"])
+        api=Attendee(int(os.getenv("STUDIO_ATTENDEE_PORT","8000")),os.environ["STUDIO_ATTENDEE_KEY"])
+        port=int(os.getenv("CLOUD_MEET_PORT","8164"))
+        lobby=Lobby(os.getenv("CLOUD_MEET_SOCKET_ORIGIN",f"ws://127.0.0.1:{port}"))
+        stop=asyncio.Event()
+        for sig in (signal.SIGTERM,signal.SIGINT):
+            asyncio.get_running_loop().add_signal_handler(sig,stop.set)
+        async with serve(lobby.accept,"127.0.0.1",port,origins=[None],max_size=131072,close_timeout=2):
+            await watch(service,calendar,api,lobby,stop)
+    finally:
+        service.pool.close()
+
+
+if __name__=="__main__":
+    asyncio.run(main())

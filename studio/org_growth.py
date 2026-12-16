@@ -98,8 +98,8 @@ def _at_work(db, key):
                          WHERE member_id=? GROUP BY kind""",(key,)).fetchall()
 
 
-def choose(db, who):
-    """Estimate the next turn. A harder problem can temporarily deepen any member's effort."""
+def baseline(db, who):
+    """Working style, verified experience and durable manager decisions."""
     key = who["id"]
     manager = who["rank"]!="staff"
     reader = not manager and who["sector"] == "community"
@@ -132,6 +132,19 @@ def choose(db, who):
         level += 1
         why += " " + learned
 
+    from . import org_reviews
+    earned=org_reviews.level(db,key)
+    if earned>level:
+        level=earned
+        why="A manager reviewed demonstrated work or commissioned specialist expertise."
+    return level,why
+
+
+def choose(db, who):
+    """A harder assignment can temporarily deepen effort without a promotion."""
+    key=who["id"]
+    level,why=baseline(db,who)
+    reader=who["rank"]=="staff" and who["sector"]=="community"
     # Internal directions and hidden project statuses never reach this role.
     if reader:
         return LEVELS[level], why

@@ -1,12 +1,19 @@
 # Syscoin Education Studio
 
-Ask what changed in Syscoin, check the network, or commission an investigation. The desktop dashboard shows the work, the evidence, and what still needs a decision.
+Use the [hosted Studio](docs/cloud-portal.md) to talk to Aster, follow work across Engineering, Developers, Marketing and Community, and review the results. The portal, background worker and PostgreSQL share one team workspace. Your laptop can be off.
 
-The [hosted team portal](docs/cloud-portal.md) runs on Vercel with a [background worker](docs/cloud-worker.md) and separately provisioned PostgreSQL. Viewers can follow shared activity. The owner manages private messages, the OpenAI key and paid work. The hosted workspace starts stopped and keeps desktop data separate.
+**Start here.** Message Aster from **Team** or **Settings → Remote work**. Open any member for their private chat and one-to-one call. Aster can coordinate the team while you are away once you have enabled the worker and set an allowance.
 
-Give an engineer a bug report in **Organization → Aster → Daily work**. [Register the repository](docs/engineering-workspace.md) once, then review the tested patch or have Studio open a GitHub pull request.
+- [How members remember, investigate and review each other’s work](docs/cloud-members.md)
+- [Deploy the portal and configure the worker](docs/cloud-portal.md)
+- [Give Engineering a pinned repository and review a tested change](docs/cloud-members.md#engineering)
+- [Connect a separate Google Meet participant service](docs/cloud-members.md#google-meet)
 
-## Start with a question
+## Desktop reference
+
+The remaining instructions describe the earlier Mac application. It uses its own data and is optional for hosted deployments.
+
+### Start with a question
 
 Open the [dashboard](http://127.0.0.1:8765/) on the host Mac. The links below use the default port.
 

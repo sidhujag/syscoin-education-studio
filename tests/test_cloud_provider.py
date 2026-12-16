@@ -57,6 +57,28 @@ class HostedProvider(TestCase):
         self.assertNotIn("fixture", str(caught.exception))
         return caught.exception
 
+    def test_only_completed_final_after_progress_is_used(self):
+        final=response()["output"][-1]
+        progress=dict(type="message",role="assistant",phase="commentary",status="completed",
+                      content=[dict(type="output_text",text="I am checking that.")])
+        self.http.getresponse.return_value=reply(response(output=[progress,final]))
+        self.assertEqual(self.call()[0],RESULT)
+        for invalid in ([final,progress],[dict(progress,role="user"),final],[progress,progress]):
+            self.http.getresponse.return_value=reply(response(output=invalid))
+            self.error()
+
+    def test_pacing_write_failure_keeps_successful_remote_receipt(self):
+        observe = Mock(side_effect=RuntimeError("private database detail"))
+        self.provider = self.provider.routed("marketing",observe)
+        self.http.getresponse.return_value = reply(response(), **{"retry-after":"75"})
+        error = self.error()
+        self.assertEqual(error.usage,(125,34))
+        self.assertEqual(error.wait,75)
+        self.assertTrue(error.fatal)
+        self.assertFalse(error.unspent)
+        self.http.request.assert_called_once()
+        observe.assert_called_once_with(75)
+
     def test_fixed_destination_gate_order_request_and_key_rotation(self):
         sequence = []
         self.key.side_effect = ["fixture-one", "fixture-two"]

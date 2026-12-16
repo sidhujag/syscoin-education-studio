@@ -1,19 +1,28 @@
-"use strict";
-const $ = id => document.getElementById(id);
-const text = (id,value) => { $(id).textContent=value; };
-function node(tag, cls, value) {
-  const item=document.createElement(tag);
-  if(cls) item.className=cls;
-  if(value != null) item.textContent=value;
-  return item;
-}
+import { $, node, text } from "./ui.js";
+import { drawWork, taskComposer, deliveryLabel } from "./work.js";
+import { managedAccess } from "./access.js";
+import { voicePanel } from "./voice.js";
+import { resourcePanel } from "./resources.js";
+import { engineeringPanel } from "./engineering.js";
+
 const teamNames={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
 let roster=new Map();
 let messageCursor=null;
+const slotNames={openai:"Default",engineering:"Engineering",marketing:"Marketing",developers:"Developers",community:"Community"};
+let slot="openai",editingRevision=null;
+const edited=new Set();
 const owner=()=>session?.role==="owner";
+const expires=()=>session?.fresh_until*1000;
+const voice=voicePanel(api);
+const steering=taskComposer(()=>busy);
+const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
+const issues=engineeringPanel({api,change,notice,access:{
+  expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
+  retired:()=>retired,busy:()=>busy,reload:()=>{version++;refresh();}
+}});
 function notice(value=""){text("alert",value); $("alert").hidden=!value;}
 function hideKey(){
   revealNumber++;
@@ -21,9 +30,18 @@ function hideKey(){
   $("secret").hidden=true;
   text("secret",""); text("show","Reveal for 15s");
 }
+function clearKeyEdit(){
+  $("newkey").value="";
+  editingRevision=null;
+}
 function clean(){
+  voice.select(null);
   retired=true; version++; hideKey(); clearTimeout(tick);
-  $("newkey").value=$("draft").value=$("goal").value="";
+  pool.reset();
+  managed.reset();
+  clearBriefing();
+  issues.clear();
+  clearKeyEdit(); $("draft").value=$("goal").value="";
   $("workspace").hidden=$("profile").hidden=$("nav").hidden=true;
   $("detail").close(); $("messages").replaceChildren(); $("recent").replaceChildren();
   pendingPost=pendingControl=state=config=session=null;
@@ -37,7 +55,7 @@ async function api(op, body, query=""){
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(18000)});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
-    hideKey();$("reauth").hidden=false;
+    hideKey();managed.lock();pool.reset();$("reauth").hidden=false;
     notice("Confirm your Google account to reveal or change the key or start paid work.");
   }
   const item=await res.json();
@@ -86,6 +104,7 @@ function render(){
   text("members",roster.size);
   text("working",state.members.filter(p=>p.working).length);
   text("budget",state.usage.calls+" / "+(state.usage.budget||"—"));
+  $("remote-chat").hidden=$("team-chat").hidden=!owner()||!roster.has("coordinator");
   if(view==="team"){
     const first=roster.get("coordinator");
     $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
@@ -100,6 +119,8 @@ function render(){
     directory();
   }
   if(view==="activity"){
+    $("shared-activity").hidden=!!(owner()&&session?.briefing);
+    $("briefing").hidden=!$("shared-activity").hidden;
     $("timeline").replaceChildren(...state.activity.map(e=>listRow(roster.get(e.member_id),labels[e.kind]||"Activity",e.at)));
     if(!state.activity.length) $("timeline").append(node("p","empty","Shared updates will appear here as the team works."));
     const work=[...state.projects,...state.cases].sort((a,b)=>b.updated_at-a.updated_at);
@@ -108,10 +129,84 @@ function render(){
   }
   if(active && !$("detail").open) [...document.querySelectorAll("[data-member]")].find(b=>b.dataset.member===active)?.focus({preventScroll:true});
 }
+const managed=managedAccess(payload=>change(async()=>{
+  await api("sessions",payload);
+  if(!retired)notice(payload.daily?"Managed sessions enabled.":"Session access removed. Outstanding work may still incur usage.");
+}));
 function waitForSettings(){
+  managed.lock();
+  $("maintenance").hidden=true;
+  $("maintenance-enable").disabled=$("maintenance-disable").disabled=true;
   $("go").disabled=$("confirm").disabled=true;
+  $("slot").disabled=$("show").disabled=$("save").disabled=$("remove").disabled=$("newkey").disabled=true;
   $("confirm").checked=false;
-  $("heartbeat").hidden=$("worker-warning").hidden=true;
+  $("heartbeat").hidden=$("worker-warning").hidden=$("recovery").hidden=true;
+  hideKey();
+}
+function keyFor(id){
+  return id==="openai"?config.key:config.routes[id];
+}
+function keyTarget(){
+  const target={revision:config.key.revision};
+  if(slot!=="openai")target.slot=slot;
+  return target;
+}
+function drawKeys(){
+  const slots=Object.keys(slotNames).filter(id=>id==="openai"||config.routes?.[id]);
+  if(!slots.includes(slot)){
+    hideKey();
+    if($("newkey").value)notice("This team key is no longer available. Enter a new key for the selected team.");
+    clearKeyEdit();slot="openai";
+  }
+  const count=slots.filter(id=>keyFor(id).configured).length;
+  text("model",config.model+" · "+count+(count===1?" key saved":" keys saved"));
+  $("routes").hidden=$("inheritance").hidden=!config.routes;
+  const menu=$("slot");
+  if(slots.join()!==Array.from(menu.options,o=>o.value).join()){
+    menu.replaceChildren(...slots.map(id=>new Option(slotNames[id],id)));
+  }
+  for(const item of menu.options){
+    const saved=keyFor(item.value).configured;
+    const label=slotNames[item.value]+" · "+(saved?"Saved":item.value==="openai"?"Required":"Use default");
+    if(item.text!==label)item.text=label;
+  }
+  if(menu.value!==slot)menu.value=slot;
+  menu.disabled=busy;
+  const key=keyFor(slot);
+  const hint=key.configured?"Saved "+key.hint+" · "+new Date(key.updated_at*1000).toLocaleString():
+    slot==="openai"?"No default key saved.":config.key.configured?"Uses the default key.":"No default key available.";
+  text("keyhint",hint);
+  $("show").hidden=$("remove").hidden=!key.configured;
+  $("save").disabled=$("remove").disabled=$("newkey").disabled=config.enabled||config.active>0||busy||!$("reauth").hidden;
+  $("show").disabled=!$("reauth").hidden||busy;
+  text("save",key.configured?"Replace key":"Save key");
+}
+function drawCapacity(next){
+  const cap=next.capacity, max=next.workers;
+  text("turns","Up to "+max+(max===1?" simultaneous turn":" simultaneous turns")+" · "+next.active+" active");
+  $("parallel").hidden=!cap;
+  $("concurrency").disabled=!cap||busy;
+  $("capacity").hidden=$("recovery").hidden=true;
+  if(!cap)return;
+  const select=$("concurrency");
+  if(select.options.length!==max){
+    const previous=select.value;
+    select.replaceChildren(...Array.from({length:max},(_,i)=>new Option(String(i+1),String(i+1))));
+    if(previous&&Number(previous)<=max)select.value=previous;
+    else edited.delete("concurrency");
+  }
+  if(!edited.has("concurrency"))select.value=String(Math.min(max,cap.limit||2));
+  const cooling=cap.retry_at>state.now;
+  const reduced=cap.effective<cap.limit;
+  $("capacity").hidden=!next.enabled&&!reduced&&!cooling;
+  text("capacity","Current cap "+cap.effective+" · Approved limit "+cap.limit);
+  $("recovery").hidden=!reduced&&!cooling;
+  if(!$("recovery").hidden){
+    const info=cooling?"Rate limit for all teams. Next retry after "+new Date(cap.retry_at*1000).toLocaleString()+"."+
+      (next.enabled?"":" Starting now keeps this pause."):
+      "Studio is temporarily running fewer simultaneous turns.";
+    text("recovery",info+(cap.reason?" "+cap.reason:""));
+  }
 }
 function drawWorker(next){
   const offline=next.worker_online===false;
@@ -127,42 +222,156 @@ function drawWorker(next){
   $("confirm").disabled=offline;
   let status="Stopped.";
   if(next.enabled){
-    status=next.authorized?"Work enabled. "+next.active+(next.active===1?" call":" calls")+" in flight.":
+    status=next.authorized?"Work enabled.":
       "Start authorization changed. Stop and confirm the new settings.";
     if(next.budget>0&&state.usage.calls>=next.budget)status+=" Rolling limit reached. New calls wait until earlier calls leave the 24-hour window.";
   }else if(next.active)status+=" Waiting for outstanding calls.";
   else if(next.failures>=3)status="Stopped after repeated failures. Check Activity and provider settings.";
-  else if(!next.key.configured)status+=" Save an OpenAI key to start.";
+  else if(!next.key.configured)status+=" Save a default OpenAI key to start.";
   text("status",status+(next.provider_issue?" "+next.provider_issue:""));
 }
-function drawSettings(next,reset=false){
-  const changed=config && (config.key.revision!==next.key.revision||config.version!==next.version||config.model!==next.model);
+function drawSettings(next){
+  const changed=config && (config.key.revision!==next.key.revision||config.version!==next.version||config.model!==next.model||
+    config.workers!==next.workers||config.capacity?.limit!==next.capacity?.limit||!!config.routes!==!!next.routes);
   if(changed) {
     hideKey(); $("confirm").checked=false;
-    if($("newkey").value) {
-      $("newkey").value="";
-      notice("Settings changed in another tab. Review the updated settings before entering a key.");
-    }
+    if(editingRevision!==null&&editingRevision!==next.key.revision)notice("Saved keys changed. Review your entry before saving.");
+    else if(edited.size)notice("Settings changed. Review your edits before starting work.");
   }
-  if(!config||changed||reset){
-    $("goal").value=next.goal; $("limit").value=next.budget||""; $("confirm").checked=false;
-  }
+  if(!edited.has("goal"))$("goal").value=next.goal;
+  if(!edited.has("limit"))$("limit").value=next.budget||"";
+  if(!edited.has("staffing"))$("staffing").checked=next.staffing!==false;
   config=next;
   const active=next.enabled||next.active>0;
-  text("model",next.model+" · "+next.workers+(next.workers===1?" worker":" workers"));
-  text("keyhint",next.key.configured?"Saved "+next.key.hint+" · "+new Date(next.key.updated_at*1000).toLocaleString():"No key saved.");
-  $("show").hidden=$("remove").hidden=!next.key.configured;
-  $("save").disabled=$("remove").disabled=$("newkey").disabled=active||busy;
-  text("save",next.key.configured?"Replace key":"Save key");
   $("start").hidden=next.enabled; $("stop").hidden=!next.enabled;
+  $("staffing").disabled=$("goal").disabled=$("limit").disabled=busy;
   $("stop").disabled=busy;
   $("reauth").hidden=session.fresh_until*1000>Date.now();
+  if(!$("reauth").hidden){hideKey();pool.hide();$("confirm").checked=false;}
+  if($("resources").open) pool.update();
   $("go").disabled=!next.key.configured||busy||active||next.worker_online===false||!$("reauth").hidden;
-  $("show").disabled=!$("reauth").hidden||busy;
+  drawKeys();
+  drawCapacity(next);
   drawWorker(next);
+  managed.draw(next,busy,$("reauth").hidden);
+  drawMaintenance(next);
 }
+function drawMaintenance(next){
+  const item=next.maintenance;
+  $("maintenance").hidden=!item;
+  if(!item)return;
+  text("maintenance-state",item.enabled?"Allowed":item.requested?"Review required":"Off");
+  const pin=item.base?"Studio "+item.base.slice(0,10):"Current deployment";
+  const summary=item.enabled?"Engineering can prepare private patches while the team is running.":
+    item.ready?"Approval applies to this version and model.":"Verified source or isolated checks are unavailable.";
+  text("maintenance-summary",pin+" · "+summary);
+  $("maintenance-enable").hidden=item.enabled;
+  $("maintenance-enable").disabled=busy||!item.ready||!next.key.configured||!$("reauth").hidden;
+  $("maintenance-disable").hidden=!item.requested;
+  $("maintenance-disable").disabled=busy;
+}
+function maintain(enabled){
+  if(!owner()||busy||!config?.maintenance||view!=="settings")return;
+  const {revision,base,registration}=config.maintenance;
+  const data={enabled,revision};
+  if(enabled){
+    if($("maintenance-enable").disabled||$("maintenance-enable").hidden)return;
+    if(!confirm("Allow ongoing private fixes for Studio "+base.slice(0,10)+"? Each job can use up to five "+
+      config.model+" calls from the team's rolling limit and ten separately billed Vercel sandboxes. "+
+      "Studio keeps one private source snapshot in Postgres, sends relevant files to OpenAI for "+
+      "background processing with temporary storage and "+
+      "runs the regression and six core Python suites in isolated sandboxes. No automatic merge or deployment."))return;
+    Object.assign(data,{approved:true,base,registration,model:config.model,key_revision:config.key.revision,background:true});
+  }else if(!$("maintenance-disable").hidden&&!$("maintenance-disable").disabled){
+    if(!confirm("Stop new Studio fixes? Open Review for work already in progress."))return;
+  }else return;
+  change(async()=>{
+    await api("maintenance",data);
+    if(!retired)notice(enabled?"Aster can commission Studio fixes on this version.":"New automatic fixes are off.");
+  });
+}
+$("maintenance-enable").onclick=()=>maintain(true);
+$("maintenance-disable").onclick=()=>maintain(false);
+let thread=null, audience=null, briefing=null, focusJob=0, maxWork=6, maxChats=6;
+function memberName(id){
+  return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||"Former member";
+}
+function resetThread(){
+  steering.reset();
+  voice.select(null);
+  thread=null;audience=null;
+  $("audience").hidden=true;$("send").hidden=false;
+  text("chat-label","Private messages");text("chat-badge","Owner only");
+}
+function clearBriefing(){
+  resetThread();briefing=null;focusJob=0;
+  maxWork=maxChats=6;
+  $("initiatives").replaceChildren();$("conversations").replaceChildren();
+  $("description").textContent=$("person").textContent="";
+}
+function threadTitle(row){
+  return row.title||row.thread.split(":").slice(1).map(memberName).join(" & ");
+}
+function showConversation(row){
+  const [kind,id]=row.thread.split(":");
+  if(kind==="dm"&&roster.has(id)){inspect(id);return;}
+  resetThread();thread=row.thread;selected=thread;version++;
+  messageCursor=pendingPost=null;
+  text("person",threadTitle(row));text("description","Loading conversation…");
+  text("sector",kind==="group"?"Team chat":"Private exchange");
+  text("chat-label","Messages");text("chat-badge",kind==="group"?"Group":"Read only");
+  $("draft").value="";$("reports").replaceChildren();$("messages").replaceChildren();$("recent").replaceChildren();
+  text("receipt","");
+  $("pages").hidden=$("send").hidden=true;$("chat").hidden=false;
+  $("detail").showModal();refresh();
+}
+function drawAudience(list){
+  if(!list.group?.id){
+    text("description","You can follow this conversation.");return;
+  }
+  const next=list.group;
+  const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
+  const review=changed&&!!($("draft").value||pendingPost);
+  text("description",next.members.map(memberName).join(" · ")||"No current members");
+  $("send").hidden=!next.members.length&&!$("draft").value;
+  $("audience").hidden=!review;
+  if(!review){audience=next;return;}
+  text("receipt","Membership changed. Review the recipients above before sending.");
+  $("audience").onclick=()=>{
+    if(selected!==list.thread||!confirm("Use this audience?\n"+next.members.map(memberName).join(", ")))return;
+    audience=next;pendingPost=null;$("audience").hidden=true;text("receipt","");
+  };
+}
+function drawBriefing(next){
+  const same=briefing&&JSON.stringify(briefing)===JSON.stringify(next);
+  briefing=next;
+  if(same&&$("initiatives").childNodes.length)return;
+  drawWork(next.items.slice(0,maxWork),{
+    memberName, elapsed, available:id=>roster.has(id),
+    review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
+    ask(actor,ref,title){
+      inspect(actor);
+      $("draft").value="Catch me up on "+ref+" — "+title+".";
+      $("draft").focus();
+    }
+  });
+  $("show-more").hidden=maxWork>=next.items.length;
+  const rows=next.threads.slice(0,maxChats).map(row=>{
+    const btn=node("button","lineitem"),copy=node("span","copy");
+    copy.append(node("strong","",threadTitle(row)),node("small","",row.preview||"New conversation"));
+    btn.append(copy,node("small","",elapsed(row.created_at)));
+    btn.onclick=()=>showConversation(row);return btn;
+  });
+  $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty","Team chats will appear here.")]));
+  $("chat-more").hidden=maxChats>=next.threads.length;
+}
+$("show-more").onclick=()=>{maxWork+=10;const next=briefing;briefing=null;drawBriefing(next);};
+$("chat-more").onclick=()=>{maxChats+=10;const next=briefing;briefing=null;drawBriefing(next);};
+$("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("draft").focus();};
 function inspect(id){
   const p=roster.get(id);if(!p)return;
+  resetThread();
+  if(owner()&&session.voice)voice.select(p);
   selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
   text("person",p.name);text("sector",teamNames[p.sector]||p.sector);
   const manager=roster.get(p.manager_id);
@@ -182,33 +391,62 @@ function inspect(id){
   if(!$("detail").open)$("detail").showModal();
   if(owner()) refresh();
 }
-$("close").onclick=()=>{if(!$("draft").value||confirm("Discard the unsent draft?"))$("detail").close();};
-$("detail").oncancel=e=>{if($("draft").value&&!confirm("Discard the unsent draft?"))e.preventDefault();};
-$("detail").onclose=()=>{selected=null; version++;pendingPost=null;$("draft").value="";$("messages").replaceChildren();$("recent").replaceChildren();};
+$("close").onclick=()=>{
+  if($("draft").value&&!confirm("Discard the unsent draft?"))return;
+  voice.select(null);$("detail").close();
+};
+$("detail").oncancel=e=>{
+  if($("draft").value&&!confirm("Discard the unsent draft?"))e.preventDefault();
+  else voice.select(null);
+};
+$("detail").onclose=()=>{selected=null; version++;pendingPost=null;$("draft").value="";$("messages").replaceChildren();$("recent").replaceChildren();resetThread();};
 function openPage(cursor){
   messageCursor=cursor;version++;$("pages").hidden=true;
   $("messages").replaceChildren(node("p","empty","Loading messages…"));
   refresh();
 }
 function drawMessages(list){
-  if(list.member!==selected)return;
+  if((thread?list.thread:list.member)!==selected)return;
+  if(thread)drawAudience(list);
+  if(!thread)steering.draw(list.task);
   $("pages").hidden=!list.before&&!messageCursor;
   $("older").hidden=!list.before;
   $("latest").hidden=!messageCursor;
   $("older").onclick=()=>openPage(list.before);
   $("latest").onclick=()=>openPage(null);
   const last=list.reports?.[0];
+  const expanded=$("recent").querySelector(".learning")?.open;
   $("recent").replaceChildren();
   if(last)$("recent").append(node("h3","","Latest report · "+elapsed(last.created_at)),node("p","",last.title));
+  if (!thread && list.learning?.length) {
+    const detail=node("details","learning");
+    detail.open=!!expanded;
+    detail.append(node("summary","","Goals and reflections"));
+    for(const entry of list.learning){
+      const view=node("article","viewpoint");
+      view.append(node("strong","",entry.title),node("p","",entry.body));
+      if(entry.previous)view.append(node("small","","Previously · "+entry.previous));
+      if(entry.action){
+        view.append(node("p","","Next step · "+entry.action.step));
+        if(entry.action.lesson)view.append(node("small","",entry.action.applied?
+          "Team lesson cited by "+entry.action.applied+(entry.action.applied===1?" teammate":" teammates"):
+          "Shared a team lesson"));
+      }
+      view.append(node("small","",[entry.attention,entry.source,elapsed(entry.created_at)].filter(Boolean).join(" · ")));
+      detail.append(view);
+    }
+    $("recent").append(detail);
+  }
   const box=$("messages");
   const atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<35;
   const entries=list.items.map(item=>{
     const article=node("article",item.member_id==="owner"?"mine":"");
-    article.append(node("small","",(item.member_id==="owner"?"You":roster.get(selected)?.name)+" · "+elapsed(item.created_at)),node("p","",item.body));
+    const label=deliveryLabel(item.direction||list.directions?.[item.id]);
+    article.append(node("small","",(item.member_id==="owner"?"You":memberName(item.member_id))+" · "+elapsed(item.created_at)+label),node("p","",item.body));
     return article;
   });
   box.replaceChildren(...entries);
-  if(!entries.length)box.append(node("p","empty","Your private conversation will appear here."));
+  if(!entries.length)box.append(node("p","empty",thread?"No messages yet.":"Your private conversation will appear here."));
   if(atEnd)box.scrollTop=box.scrollHeight;
 }
 async function refresh(){
@@ -216,23 +454,32 @@ async function refresh(){
   const seq=++refreshNumber, v=version, member=selected;
   clearTimeout(tick);
   try{
-    const [user,next,prefs,chat]=await Promise.all([api("session"),api("snapshot"),
+    const [user,next,prefs,chat,engineering,brief]=await Promise.all([api("session"),api("snapshot"),
       owner()&&view==="settings"?api("settings"):null,
-      owner()&&member?api("messages",null,"&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:"")):null]);
+      owner()&&member?api(thread?"conversation":"messages",null,"&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:"")):null,
+      owner()&&"engineering_enabled" in session&&view==="engineering"?api("engineering",null,issues.before()):null,
+      owner()&&session.briefing&&view==="activity"?api("briefing"):null]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
     session=user;currentUser=user.email;state=next;
     roster=new Map(next.members.map(p=>[p.id,p]));
     text("account",user.email+" · "+user.role);
-    $("prefs").hidden=!owner();$("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
+    $("prefs").hidden=$("engineering-tab").hidden=!owner();$("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
     render();
+    if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
+    if(brief)drawBriefing(brief);
     if(chat)drawMessages(chat);
+    if(view==="engineering"&&owner()){
+      issues.show(engineering,focusJob);
+      if(engineering)focusJob=0;
+    }
   }catch(e){
     if(seq!==refreshNumber||v!==version||retired)return;
     if(e.status===403&&currentUser){clean();location.reload();return;}
     if(view==="settings")waitForSettings();
+    if(view==="engineering"){issues.offline();}
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
   }finally{
     if(seq===refreshNumber&&!retired)tick=setTimeout(refresh,member?3500:5000);
@@ -240,12 +487,16 @@ async function refresh(){
 }
 function navigate(){
   let target=location.hash.slice(1);
-  if(!["team","activity"].includes(target)&&!(target==="settings"&&owner()))target="team";
+  if(!["team","activity"].includes(target)&&!(["settings","engineering"].includes(target)&&owner()))target="team";
   version++;hideKey();
-  if(view==="settings"&&target!==view){$("newkey").value="";$("confirm").checked=false;}
+  if(view==="settings"&&target!==view){managed.reset();clearKeyEdit();pool.reset();$("confirm").checked=false;}
   if(target==="settings")waitForSettings();
+  if(view==="engineering"||target==="engineering"){
+    issues.leave();
+  }
   view=target;
-  text("heading",{team:"The team",activity:"Activity",settings:"Settings"}[view]);
+  if(view!=="engineering")focusJob=0;
+  text("heading",{team:"The team",activity:"Work & conversations",engineering:"Review",settings:"Settings"}[view]);
   for(const b of $("nav").children){
     $(b.dataset.view).hidden=b.dataset.view!==view;
     if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
@@ -263,25 +514,53 @@ async function change(fn){
   try{await fn();}
   catch(e){const msg=e.status?e.message:"No confirmation received. Refresh to check before retrying.";
     if(selected)text("receipt",msg);else notice(msg);}
-  finally{busy=false; $("post").disabled=false; if(!retired)refresh();}
+  finally{busy=false; steering.refresh(); if(!retired)refresh();}
+}
+$("newkey").oninput=()=>{
+  editingRevision=$("newkey").value?(editingRevision??config.key.revision):null;
+};
+$("slot").onchange=()=>{
+  const target=$("slot").value;
+  if(target===slot)return;
+  if(busy||!config?.routes?.[target]||($("newkey").value&&!confirm("Discard the unsaved "+slotNames[slot]+" key?"))){
+    $("slot").value=slot;
+    return;
+  }
+  hideKey();clearKeyEdit();slot=target;
+  drawKeys();
+};
+function saveKey(value){
+  const target=keyTarget(), label=slotNames[slot];
+  hideKey();
+  change(async()=>{
+    await api("save-key",{...target,value});
+    clearKeyEdit();
+    notice(label+" key "+(value?"saved.":"removed."));
+  });
 }
 $("credential").onsubmit=e=>{
   e.preventDefault();
-  if(!config||busy||!owner()||e.submitter!==$("save"))return;
-  if(config.key.configured&&!confirm("Replace the stored provider key?"))return;
-  const value=$("newkey").value.trim(),revision=config.key.revision;
-  $("newkey").value="";
-  change(async()=>{hideKey();await api("save-key",{value,revision});notice("API key saved. Workers are still stopped.");});
+  if(!config||!owner()||$("save").disabled||e.submitter!==$("save"))return;
+  const value=$("newkey").value.trim();
+  if(!value)return;
+  const stale=editingRevision!==null&&editingRevision!==config.key.revision;
+  if(stale||keyFor(slot).configured){
+    const prefix=stale?"Saved keys changed while you were editing. ":"";
+    if(!confirm(prefix+"Save your entry as the "+slotNames[slot]+" key?"))return;
+  }
+  saveKey(value);
 };
 $("remove").onclick=()=>{
-  if(config&&confirm("Remove this provider key from Studio?"))change(async()=>{
-    hideKey();await api("save-key",{value:null,revision:config.key.revision});notice("Key removed.");});
+  if(!owner()||$("remove").disabled||!keyFor(slot).configured)return;
+  const impact=slot==="openai"?"A default key is required to start work.":"This team will use the default key.";
+  if(confirm("Remove the "+slotNames[slot]+" key? "+impact+($("newkey").value?" Your unsaved entry will be discarded.":"")))saveKey(null);
 };
 $("show").onclick=async()=>{
   if(!$("secret").hidden){hideKey();return;}
-  const req=++revealNumber;
+  if(!owner()||$("show").disabled||!keyFor(slot).configured)return;
+  const req=++revealNumber, target=config.routes?keyTarget():{};
   try{
-    const result=await api("reveal-key",{});
+    const result=await api("reveal-key",target);
     if(req!==revealNumber||view!=="settings"||document.hidden||retired)return;
     text("secret",result.value||""); $("secret").hidden=false;text("show","Hide key");
     hideTimer=setTimeout(hideKey,15000);
@@ -293,30 +572,45 @@ function control(fields){
   const command={...payload,request_id:pendingControl.id};
   change(async()=>{
     await api("control",command); pendingControl=null;
+    if(fields.action==="start")edited.clear();
     notice(fields.action==="start"?"Start confirmed.":"Stop confirmed. Outstanding calls may still incur usage.");
   });
 }
 $("start").onsubmit=e=>{
   e.preventDefault();
-  if(config&&owner()&&!$("go").disabled&&e.submitter===$("go")&&$("confirm").checked)control({action:"start",budget:Number($("limit").value),goal:$("goal").value,
-    confirm_spend:true,model:config.model,key_revision:config.key.revision});
+  if(!config||!owner()||$("go").disabled||e.submitter!==$("go")||!$("confirm").checked)return;
+  const request={action:"start",budget:Number($("limit").value),goal:$("goal").value,
+    confirm_spend:true,model:config.model,key_revision:config.key.revision};
+  if(config.capacity)request.concurrency=Number($("concurrency").value);
+  if(typeof config.staffing==="boolean")request.staffing=$("staffing").checked;
+  control(request);
 };
 for (const form of [$("credential"),$("start")]) form.addEventListener("keydown",e=>{
   if(e.key==="Enter" && e.target.tagName==="INPUT")e.preventDefault();
 });
-$("limit").oninput=$("goal").oninput=()=>{$("confirm").checked=false;};
+for(const field of ["limit","goal","concurrency","staffing"])$(field).oninput=()=>{
+  edited.add(field);$("confirm").checked=false;
+};
 $("stop").onclick=()=>{if(config&&!busy)control({action:"stop"});};
 $("send").onsubmit=e=>{
   e.preventDefault();
-  if(!selected||busy||!owner())return;
+  if(!selected||busy||!owner()||!steering.ready())return;
   const member=selected,body=$("draft").value;
+  const task=steering.selected();
   if(!body.trim())return;
-  if(pendingPost?.member_id!==member||pendingPost.body!==body){
-    pendingPost={member_id:member,body,version:state.version,request_id:crypto.randomUUID()};
+  if(thread&&(!audience||!$("audience").hidden||!audience.members.length))return;
+  if(pendingPost?.member_id!==member||pendingPost.body!==body||pendingPost.task_id!==task){
+    pendingPost={member_id:member,body,version:state.version,request_id:crypto.randomUUID(),
+                 ...(task?{task_id:task}:{})};
   }
   const request=pendingPost;
   change(async()=>{
-    try{await api("message",request);}
+    try{
+      if(thread){
+        const {member_id,...post}=request;
+        await api("group-message",{...post,group_id:audience.id,revision:audience.revision});
+      }else await api(task?"steer":"message",request);
+    }
     catch(e){
       if(pendingPost!==request){
         if(!retired)notice("Could not confirm the message to "+(roster.get(member)?.name||"the previous member")+". Check that conversation before retrying.");
@@ -330,7 +624,7 @@ $("send").onsubmit=e=>{
     if(selected!==member)return;
     if($("draft").value===body)$("draft").value="";
     if(messageCursor)openPage(null);
-    text("receipt",state.enabled?"Message saved.":"Saved. The team is stopped.");
+    text("receipt",task?"Queued for task #"+task+".":state.enabled?"Message saved.":"Saved. The team is stopped.");
   });
 };
 $("logout").onclick=async()=>{
@@ -339,7 +633,7 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
-  if(document.hidden){hideKey();$("newkey").value="";clearTimeout(tick);}else refresh();
+  if(document.hidden){hideKey();clearKeyEdit();pool.reset();clearTimeout(tick);}else refresh();
 });
 window.addEventListener("pagehide",clean);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});

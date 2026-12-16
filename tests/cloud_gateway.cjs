@@ -6,7 +6,7 @@ const {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync}=requ
 const {tmpdir}=require("node:os");
 const path=require("node:path");
 const config=require("../vercel.json");
-const assets=["app.js","index.html","signin.html","signin.js","style.css","syscoin.svg"];
+const assets=["access.js","app.js","engineering.js","index.html","resources.js","signin.html","signin.js","style.css","syscoin.svg","ui.js","voice.js","work.js"];
 
 function headers(route){
   const values={};
@@ -20,14 +20,16 @@ function headers(route){
   return values;
 }
 
-test("The root Vercel build publishes exactly six static assets and excludes private and source files",t=>{
+test("The root Vercel build publishes only approved static assets and excludes private and source files",t=>{
   assert.equal(config.outputDirectory,"public");
   assert.equal(config.cleanUrls,false);
   assert.deepEqual(Object.keys(config.functions),["api/studio.py"]);
-  assert.match(config.buildCommand,/^mkdir -p public && cp (portal\/[\w.]+ )+public\/$/);
+  assert.match(config.buildCommand,/^python3 -B studio\/cloud_snapshot\.py && mkdir -p public && cp (portal\/[\w.]+ )+public\/$/);
   const cwd=mkdtempSync(path.join(tmpdir(),"studio-portal-build-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   mkdirSync(path.join(cwd,"portal"));
+  mkdirSync(path.join(cwd,"studio"));
+  writeFileSync(path.join(cwd,"studio/cloud_snapshot.py"),readFileSync(path.join(__dirname,"../studio/cloud_snapshot.py")));
   mkdirSync(path.join(cwd,"api"));
   for(const file of assets){
     writeFileSync(path.join(cwd,"portal",file),readFileSync(path.join(__dirname,"../portal",file)));

@@ -27,11 +27,15 @@ _DECLINED = "Hosted API declined this request."
 _LIMIT = "Hosted API reached the turn's output limit."
 _REPLY = "Hosted API returned an incomplete or invalid structured reply."
 _USAGE = "Hosted API did not provide valid token usage."
+_CAPACITY = "Unable to save the provider cooldown. Check worker status before continuing."
+QUOTA_CODES = frozenset(("insufficient_quota","billing_hard_limit_reached","credit_balance_exhausted",
+                         "project_spend_limit_exceeded","organization_spend_limit_exceeded",
+                         "api_key_spend_limit_exceeded","organization_usage_limit_exceeded"))
 
 # The runtime may show these fixed strings. Never include transport exceptions,
 # API error bodies, credentials, or model-generated diagnostics.
 SAFE_ERRORS = frozenset({_CONFIG, _SIZE, _KEY, _STOP, _AUTH, _QUOTA, _RATE, _INVALID,
-                         _SERVICE, _NETWORK, _TIMEOUT, _LARGE, _DECLINED, _LIMIT, _REPLY, _USAGE})
+                         _SERVICE, _NETWORK, _TIMEOUT, _LARGE, _DECLINED, _LIMIT, _REPLY, _USAGE, _CAPACITY})
 
 
 def _strict(spec):
@@ -75,7 +79,25 @@ def _unique(pairs):
     return obj
 
 
-def _reply(status, headers, body, schema, limit):
+def _delay(headers):
+    """Parse only published request/token windows with no capacity left."""
+    values = {str(k).lower():str(v).strip() for k,v in (headers or {}).items()}
+    delay = keypool.retry_after(values) or 0
+    for name in ("requests","tokens","project-tokens","project-requests"):
+        if values.get("x-ratelimit-remaining-"+name) != "0":
+            continue
+        reset = values.get("x-ratelimit-reset-"+name,"")[:64]
+        if re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?(?:ms|[hmsd]))+", reset):
+            scale = {"d":86400,"h":3600,"m":60,"s":1,"ms":0.001}
+            seconds = sum(float(n)*scale[unit] for n,unit in
+                          re.findall(r"([0-9]+(?:\.[0-9]+)?)(ms|[hmsd])",reset))
+            delay = max(delay,seconds,1)
+        elif not delay:
+            delay = 60
+    return min(86400,math.ceil(delay))
+
+
+def _reply(status, headers, body, schema, limit, *, lookup=False):
     if len(body) > MAX_RESPONSE_BYTES:
         raise StepError(_LARGE)
     try:
@@ -85,16 +107,18 @@ def _reply(status, headers, body, schema, limit):
     if not isinstance(response, dict):
         response = {}
     usage = codex_runner._usage(response.get("usage"))
+    if usage and isinstance(response["usage"].get("input_tokens_details"),dict):
+        from .cloud_usage import Usage
+        usage = Usage(usage,response["usage"]["input_tokens_details"])
     error = response.get("error")
     if status != 200 or error is not None or response.get("status") == "failed":
         code = error.get("code") if isinstance(error, dict) else None
         if status in (401, 403):
             raise StepError(_AUTH, usage=usage, fatal=True)
-        if code in ("insufficient_quota", "billing_hard_limit_reached"):
+        if code in QUOTA_CODES:
             raise StepError(_QUOTA, usage=usage, fatal=True)
         if status == 429 or code == "rate_limit_exceeded":
-            delay = keypool.retry_after(headers)
-            raise StepError(_RATE, usage=usage, wait=min(86400, math.ceil(delay or 60)), retryable=True)
+            raise StepError(_RATE, usage=usage, wait=_delay(headers) or 60, retryable=True)
         raise StepError(_INVALID if 400 <= status < 500 else _SERVICE, usage=usage)
 
     details = response.get("incomplete_details")
@@ -105,9 +129,23 @@ def _reply(status, headers, body, schema, limit):
         raise StepError(_REPLY, usage=usage)
     try:
         output = response["output"]
-        if not isinstance(output, list):
+        if not isinstance(output, list) or not output or not all(isinstance(item,dict) for item in output):
             raise ValueError
-        message, = [item for item in output if item["type"] != "reasoning"]
+        # Interim assistant updates can precede either a final or a tool.
+        # Preserve them in order for the stateless continuation.
+        message, = [item for item in output if item["type"] != "reasoning" and not (
+            item["type"]=="message" and item.get("phase")=="commentary" and
+            item.get("role")=="assistant" and item.get("status")=="completed" and
+            isinstance(item.get("content"),list) and item["content"] and
+            all(isinstance(piece,dict) and piece.get("type")=="output_text" and
+                isinstance(piece.get("text"),str) for piece in item["content"]))]
+        if message is not output[-1]:
+            raise ValueError
+        if lookup and message["type"] == "function_call":
+            from .cloud_tools import Search
+            if usage is None:
+                raise StepError(_USAGE)
+            return Search.parse(message,output,_unique),usage
         if (message["type"] != "message" or message.get("role", "assistant") != "assistant"
                 or message.get("phase") not in (None, "final_answer")
                 or message.get("status", "completed") != "completed"):
@@ -129,12 +167,35 @@ def _reply(status, headers, body, schema, limit):
 
 
 class Provider:
-    def __init__(self, load_key):
+    def __init__(self, load_key, *, for_sector=None, observe=None, block=None):
         self._load_key = load_key
+        self._for_sector = for_sector
+        self._observe = observe
+        self._block = block
+
+    def routed(self, sector, observe, block=None):
+        load = (lambda: self._for_sector(sector)) if self._for_sector else self._load_key
+        return Provider(load,observe=observe,block=block)
+
+    def credential(self):
+        try:
+            key=self._load_key()
+        except Exception:
+            raise StepError(_KEY, fatal=True, unspent=True) from None
+        if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,1000}", key):
+            raise StepError(_KEY, fatal=True, unspent=True)
+        return key
+
+    def _cooldown(self, delay, usage):
+        if self._observe and delay:
+            try:
+                self._observe(delay)
+            except Exception:
+                raise StepError(_CAPACITY, usage=usage, wait=delay, fatal=True) from None
 
     def __call__(self, name, model, context, schema, instructions, *, output_tokens, timeout,
-                 effort=None, images=(), before_send=None):
-        if (name != "organization_turn" or images or not callable(before_send)
+                 effort=None, images=(), before_send=None, lookup=False, continuation=None):
+        if (name not in ("organization_turn","engineering_issue") or images or not callable(before_send)
                 or not isinstance(model, str) or not codex_runner._MODEL_NAME.fullmatch(model)
                 or type(output_tokens) is not int or not 16 <= output_tokens <= 32000
                 or type(timeout) not in (int, float) or not 1 <= timeout <= 600
@@ -151,17 +212,23 @@ class Provider:
                                            "name": name, "schema": spec}}}
             if effort:
                 payload["reasoning"] = {"effort": effort}
+            if lookup or continuation is not None:
+                from . import cloud_toolkit
+                if name != "organization_turn" or (lookup and continuation is not None):
+                    raise ValueError()
+                payload.update(tools=[cloud_toolkit.schema()],parallel_tool_calls=False)
+                if lookup:
+                    payload["include"]=["reasoning.encrypted_content"]
+                else:
+                    call,matches=continuation
+                    payload["tool_choice"]="none"
+                    payload["input"]=call.follow_up(payload["input"],matches)
             body = _json(payload).encode("utf-8")
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             raise StepError(_CONFIG, unspent=True) from None
         if len(body) > MAX_REQUEST_BYTES:
             raise StepError(_SIZE, unspent=True)
-        try:
-            key = self._load_key()
-        except Exception:
-            raise StepError(_KEY, fatal=True, unspent=True) from None
-        if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,1000}", key):
-            raise StepError(_KEY, fatal=True, unspent=True)
+        key = self.credential()
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         # A fresh direct connection never forwards the key to a redirect or
         # environment proxy. Keep the lease check outside transport error handling.
@@ -182,4 +249,13 @@ class Provider:
                 raise StepError(_TIMEOUT) from None
             except (HTTPException, OSError, ValueError):
                 raise StepError(_NETWORK) from None
-        return _reply(status, response_headers, raw, spec, output_tokens)
+        try:
+            result = _reply(status, response_headers, raw, spec, output_tokens, lookup=lookup)
+        except StepError as exc:
+            if self._block and str(exc) in (_AUTH,_QUOTA):
+                self._block(str(exc))
+            delay = exc.wait if str(exc)==_RATE else _delay(response_headers)
+            self._cooldown(delay,exc.usage)
+            raise
+        self._cooldown(_delay(response_headers),result[1])
+        return result

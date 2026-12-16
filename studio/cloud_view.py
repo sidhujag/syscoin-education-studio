@@ -24,7 +24,7 @@ def _members(db, now):
         SELECT m.id,m.name,m.role,m.sector,m.rank,m.parent_id AS manager_id,
             EXISTS (SELECT 1 FROM org_turns t
                 WHERE t.member_id=m.id AND t.status='working' AND t.deadline>?
-                  AND t.result IN ('','Org worker 1','Org worker 2','Org worker 3')
+                  AND (t.result='' OR t.result GLOB 'Org worker [1-8]')
                   AND NOT EXISTS (SELECT 1 FROM org_questions WHERE turn_id=t.id)
                   AND NOT EXISTS (SELECT 1 FROM org_reasoning WHERE turn_id=t.id
                       AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue'))
@@ -33,7 +33,17 @@ def _members(db, now):
                 WHERE e.member_id=m.id AND {_SHARED_EVENT}
                 ORDER BY e.id DESC LIMIT 1) AS last_at
         FROM org_members m WHERE m.active=1 ORDER BY m.rowid""", (now,))
-    return [dict(row, working=bool(row["working"])) for row in rows]
+    from . import org_sessions, org_compute
+    working = set()
+    if org_sessions.policy(db):
+        working.update(r[0] for r in db.execute(
+            """SELECT actor FROM org_sessions WHERE state='running' AND cancel=0
+               AND started>?-CASE WHEN effort='persistent' THEN ? ELSE ? END""",
+            (now,org_sessions.PERSISTENT_WINDOW,org_sessions.QUICK_WINDOW)))
+    if org_compute.installed(db):
+        working.update(r[0] for r in db.execute(
+            "SELECT actor FROM org_compute WHERE state='running' AND deadline>?",(now,)))
+    return [dict(row, working=bool(row["working"]) or row["id"] in working) for row in rows]
 
 
 def snapshot(swarm, now=None):

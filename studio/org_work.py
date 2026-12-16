@@ -1,5 +1,6 @@
 """Versioned internal work. The browser receives inert text, data and chart points."""
 
+from contextlib import nullcontext
 import json
 import math
 from urllib.parse import urlsplit
@@ -27,10 +28,16 @@ BODY_LIMIT = 4500
 MAX_WORK_BYTES = 32768
 
 
+def can_read_capacity(swarm, who):
+    return callable(getattr(swarm,"org_server_capacity",None))
+
+
 def observe(swarm, who, read, reference, now):
     path = swarm.db_path
     if not read:
         return {}
+    if read == "infrastructure" and can_read_capacity(swarm,who):
+        return swarm.org_server_capacity()
     if read == "library":
         page = swarm.catalog.get(reference)
         if not page:
@@ -42,10 +49,17 @@ def observe(swarm, who, read, reference, now):
             return {"title":"No network monitor in this workspace",
                     "body":"Use the main Studio for live service health. This workspace has no RPC samples.",
                     "items":[], "attention":False, "sources":[]}
-        pack = org_observations.engineering(path, now, include_operator=False)
-        items = operations.state(path, now=now, include_operator=False)["checks"]
+        # Hosted workspaces have no local DB file or automatic sampler. Read
+        # both the summary and its public samples from the same saved snapshot.
+        with (database(path) if hasattr(path, "org_database") else nullcontext()) as db:
+            snapshot = operations.state(path, now=now, include_operator=False, db=db)
+            if db is not None and snapshot["checked_at"] is None:
+                return {"title":"No public RPC readings available",
+                        "body":"This workspace has no RPC samples available. Current network health is unknown.",
+                        "items":[], "attention":False, "sources":[]}
+            pack = org_observations.engineering(path, now, include_operator=False, db=db)
         pack["items"] = [{k:item[k] for k in ("id","label","status","head","delta","observed_at","history")}
-                         for item in items if item["id"] not in operations.OPERATOR]
+                         for item in snapshot["checks"] if item["id"] not in operations.OPERATOR]
         return pack
     if read == "activity":
         with database(path) as db:

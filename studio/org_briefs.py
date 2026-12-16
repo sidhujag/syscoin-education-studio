@@ -84,8 +84,12 @@ def _activity(db_path, now):
     # research_feed.state initializes tables. This reader cannot create schema.
     repos = tuple(research_feed.PROJECTS)
     try:
-        uri = Path(db_path).resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
+        if hasattr(db_path, "org_database"):
+            reader = db_path.org_database()
+        else:
+            uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+            reader = closing(sqlite3.connect(uri, uri=True, timeout=0.25))
+        with reader as db:
             rows = db.execute(f"""SELECT repo,route,last_success,items FROM research_activity
                 WHERE repo IN ({','.join('?' for _ in repos)}) AND route IN ('pulls','releases')
                 AND failures=0 AND problem='' AND last_success>? AND last_success<=?

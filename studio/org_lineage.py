@@ -141,8 +141,13 @@ class Inputs:
         self.batches = set()
         self.episodes = None
         self.note_ids = ()
+        self.sessions = []
 
     def current(self, db, now):
+        if self.sessions:
+            from . import org_sessions
+            if not org_sessions.current(db,self.sessions):
+                return False
         for ident in self.note_ids:
             if not db.execute("""SELECT 1 FROM org_notes WHERE id=? AND withdrawn_at IS NULL
                               AND superseded_by IS NULL""",(ident,)).fetchone():
@@ -297,7 +302,10 @@ class Inputs:
             if not hidden:
                 continue
             if family=="note":
-                context["memory"] = [v for k,v in zip(keys,context["memory"],strict=True) if k not in hidden]
+                memory = context["memory"]
+                context["memory"] = [v for k,v in zip(keys[:len(memory)],memory,strict=True) if k not in hidden]
+                if "recent_dialogue" in context:
+                    context["recent_dialogue"] = [v for v in context["recent_dialogue"] if v["note"] not in hidden]
             else:
                 context.pop("earlier_view",None)
             trace[:] = [t for t in trace if not (t[0]==family and t[1] in hidden)]

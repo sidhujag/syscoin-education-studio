@@ -1,0 +1,269 @@
+"""Owner resource inventory. A reporter can renew only its own presence."""
+from contextlib import closing, contextmanager
+from hashlib import sha256
+from http.client import HTTPSConnection
+import json
+import re
+import secrets
+import time
+
+from cryptography.exceptions import InvalidTag
+import psycopg
+from psycopg.types.json import Jsonb
+
+from .cloud_vault import Conflict, VaultError, _cipher, _metadata
+
+
+SERVERS = ("sequencer", "faucet", "explorer")
+PROVIDERS = ("runpod", "clore")
+_INVALID = "Cannot authenticate the saved resource inventory."
+_DENIED = "Invalid resource enrollment."
+_TOKEN = re.compile(r"sr_[A-Za-z0-9_-]{43}")
+_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_KEY = re.compile(r"[A-Za-z0-9._+/-]{16,1000}={0,2}")
+_LIMITS = {"cores": 65536, "disk_free_mib": 1 << 44, "disk_total_mib": 1 << 44,
+           "ram_available_mib": 1 << 34, "load100": 1 << 30}
+
+
+def _metrics(values):
+    if (not isinstance(values, dict) or set(values) - _LIMITS.keys()
+            or any(type(n) is not int or not 0 <= n <= _LIMITS[k] for k,n in values.items())
+            or ("disk_free_mib" in values) != ("disk_total_mib" in values)
+            or values.get("disk_free_mib",0) > values.get("disk_total_mib",1)
+            or not values.get("cores",1) or not values.get("disk_total_mib",1)):
+        raise ValueError("Invalid capacity report.")
+    return values
+
+
+def _aad(slot, revision, updated):
+    return f"studio-resource-v1:{slot}:{revision}:{updated}".encode("ascii")
+
+
+def _seal(cipher, slot, revision, updated, value):
+    nonce = secrets.token_bytes(12)
+    return nonce, cipher.encrypt(nonce, value, _aad(slot, revision, updated))
+
+
+def _open(cipher, row):
+    slot, revision, updated, nonce, sealed = row[:5]
+    if (slot not in SERVERS + PROVIDERS or revision < 0 or updated < 0
+            or len(nonce) != 12 or not 16 <= len(sealed) <= 1018):
+        raise VaultError(_INVALID)
+    value = cipher.decrypt(nonce, sealed, _aad(slot, revision, updated))
+    if slot in SERVERS and len(value) not in (0, 32):
+        raise VaultError(_INVALID)
+    return value
+
+
+@contextmanager
+def _database(service, *, reporter=False):
+    cipher = _cipher(service.config.encryption)
+    try:
+        with service.pool.connection() as db:
+            if not reporter:
+                # Lock before the first catalog lookup. A negative regclass cache
+                # from a competing initializer can otherwise outlive the wait.
+                db.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_resources'))")
+            if db.execute("SELECT to_regclass('studio_resources') IS NULL").fetchone()[0]:
+                if reporter:
+                    raise PermissionError(_DENIED)
+                db.execute("""CREATE TABLE IF NOT EXISTS studio_resources (
+                    slot text PRIMARY KEY, revision bigint NOT NULL, updated_at bigint NOT NULL,
+                    nonce bytea NOT NULL, sealed bytea NOT NULL,
+                    last_seen timestamptz, hostname text NOT NULL DEFAULT '',
+                    metrics jsonb NOT NULL DEFAULT '{}')""")
+                for slot in SERVERS + PROVIDERS:
+                    db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
+                                  VALUES(%s,0,0,%s,%s) ON CONFLICT DO NOTHING""",
+                               (slot, *_seal(cipher, slot, 0, 0, b"")))
+            yield db, cipher
+    except InvalidTag:
+        raise VaultError(_INVALID) from None
+    except psycopg.Error:
+        raise VaultError("Cannot access the private resource inventory.") from None
+
+
+def _inventory(db, cipher):
+    servers, providers = {}, {}
+    for row in db.execute("""SELECT slot,revision,updated_at,nonce,sealed,
+            floor(extract(epoch FROM last_seen))::bigint, hostname,
+            last_seen > statement_timestamp() - interval '90 seconds' AND last_seen <= statement_timestamp(), metrics
+            FROM studio_resources"""):
+        slot, revision, updated, _, _, seen, hostname, online, metrics = row
+        value = _open(cipher, row)
+        if slot in SERVERS:
+            servers[slot] = dict(configured=bool(value), revision=revision, updated_at=updated,
+                                 last_seen=seen, hostname=hostname, online=bool(value and online),
+                                 metrics=_metrics(metrics) if value and online else {})
+        else:
+            providers[slot] = _metadata(value.decode("ascii") or None, revision, updated)
+    if servers.keys() != set(SERVERS) or providers.keys() != set(PROVIDERS):
+        raise VaultError(_INVALID)
+    return {"servers": servers, "providers": providers}
+
+
+def read(service):
+    """Owner metadata only. Never expose a reporter verifier or a provider credential."""
+    with _database(service) as (db, cipher):
+        return _report(service, db, cipher)
+
+
+def _report(service, db, cipher):
+    from . import org_compute, org_store
+    result = _inventory(db,cipher)
+    with org_store.database(service.swarm.db_path) as org:
+        result["compute"] = org_compute.overview(org,int(time.time()))
+    return result
+
+
+def _locked(db, slot):
+    row = db.execute("""SELECT slot,revision,updated_at,nonce,sealed FROM studio_resources
+                        WHERE slot=%s FOR UPDATE""", (slot,)).fetchone()
+    if row is None:
+        raise VaultError(_INVALID)
+    return row
+
+
+def capacity(service):
+    """Read only server slots. Provider credentials and host labels stay out of model context."""
+    try:
+        with _database(service, reporter=True) as (db, cipher):
+            rows = db.execute("""SELECT slot,revision,updated_at,nonce,sealed,
+                floor(extract(epoch FROM last_seen))::bigint,
+                last_seen > statement_timestamp()-interval '90 seconds' AND last_seen <= statement_timestamp(),
+                metrics FROM studio_resources WHERE slot=ANY(%s) ORDER BY slot""", (list(SERVERS),))
+            items = [dict(slot=r[0], observed_at=r[5], recent=bool(r[6]),
+                          **(_metrics(r[7]) if r[6] else {})) for r in rows if _open(cipher,r)]
+    except (PermissionError, VaultError, ValueError):
+        items = []
+    return {"title":"Server capacity reports", "items":items, "sources":[],
+            "body":("Self-reported host totals and one-minute load ×100. A missing or old report "
+                    "leaves capacity unknown. Service health and job permission are separate. "
+                    + (json.dumps(items, separators=(",",":")) if items else "No reports available."))}
+
+
+def _probe(slot, key):
+    # A single fixed read. Never relay account metadata, keys, headers, URLs or response bodies.
+    if slot == "runpod":
+        host, path, name = "api.runpod.io", "/v2/pods", "pods"
+        headers = {"Authorization":"Bearer "+key}
+    elif slot == "clore":
+        host, path, name = "api.clore.ai", "/v1/my_orders", "orders"
+        headers = {"auth":key}
+    else:
+        raise ValueError("Unknown provider.")
+    try:
+        with closing(HTTPSConnection(host, timeout=6)) as conn:
+            conn.request("GET",path,headers={**headers, "Accept":"application/json"})
+            with conn.getresponse() as res:
+                if res.status in (401,403):
+                    return {"status":"denied"}
+                if res.status != 200:
+                    return {"status":"unavailable"}
+                payload = res.read(1048577)
+                if len(payload) > 1048576:
+                    return {"status":"unavailable"}
+                item = json.loads(payload)
+        if (isinstance(item,dict) and isinstance(item.get(name),list)
+                and not item.get("error") and item.get("code",0)==0):
+            return {"status":"ok", "count":len(item[name]),
+                    "more":bool(item.get("pagination",{}).get("hasNextPage"))}
+    except Exception:
+        pass
+    return {"status":"unavailable"}
+
+
+def edit(service, data):
+    """Called only after the portal verifies a fresh owner session."""
+    slot, action, revision = (data.get(k) for k in ("slot", "action", "revision"))
+    actions = ("pair", "revoke") if slot in SERVERS else ("save", "remove", "reveal", "check")
+    fields = {"slot", "action", "revision"}
+    if action == "save":
+        fields.add("value")
+    if (slot not in SERVERS + PROVIDERS or action not in actions or type(revision) is not int
+            or revision < 0 or set(data) != fields):
+        raise ValueError("Choose a resource, action and current revision.")
+    extra, value = {}, b""
+    if action == "save":
+        key = data["value"]
+        if (not isinstance(key, str) or not _KEY.fullmatch(key)
+                or key.startswith(("-----", "ssh-", "sr_", "sk-", "b3BlbnNzaC1rZXkt"))):
+            raise ValueError("Provide one provider API key.")
+        value = key.encode("ascii")
+    if action == "check":
+        with _database(service) as (db, cipher):
+            row = _locked(db,slot)
+            if revision != row[1] or not (key := _open(cipher,row)):
+                raise Conflict("Refresh and choose a saved key.")
+        extra["check"] = _probe(slot,key.decode("ascii"))
+    with _database(service) as (db, cipher):
+        row = _locked(db, slot)
+        current = _open(cipher, row)
+        if revision != row[1]:
+            raise Conflict("The resource changed. Refresh before trying again.")
+        if action == "reveal":
+            return {**_report(service, db, cipher), "value": current.decode("ascii") or None}
+        if action == "check":
+            return {**_report(service, db, cipher), **extra}
+        if action == "pair":
+            # A lost pairing response requires rotation. Only the hash is sealed at rest.
+            extra["token"] = "sr_" + secrets.token_urlsafe(32)
+            value = sha256(extra["token"].encode("ascii")).digest()
+        updated = db.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint").fetchone()[0]
+        sealed = _seal(cipher, slot, revision+1, updated, value)
+        db.execute("""UPDATE studio_resources SET revision=revision+1, updated_at=%s, nonce=%s,
+                      sealed=%s, last_seen=NULL, hostname='', metrics='{}' WHERE slot=%s""", (updated, *sealed, slot))
+        if slot=="clore":
+            from . import cloud_rental
+            cloud_rental.key_changed(service)
+        if slot in SERVERS:
+            from . import org_store,org_compute
+            with org_store.database(service.swarm.db_path,write=True) as org:
+                if org_compute.installed(org):
+                    org.execute("DELETE FROM org_compute_hosts WHERE slot=?",(slot,))
+        return {**_report(service, db, cipher), **extra}
+
+
+def heartbeat(service, data, token):
+    """No owner session, workspace access or commands. Trust only the server clock."""
+    slot, hostname = data.get("slot"), data.get("hostname", "")
+    if (slot not in SERVERS or not isinstance(hostname, str)
+            or (hostname and not _HOST.fullmatch(hostname))):
+        raise ValueError("Choose a server and an optional host label.")
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+        raise PermissionError(_DENIED)
+    offer = data.get("offer",False)
+    if type(offer) is not bool:
+        raise ValueError("Invalid capacity report.")
+    metrics = _metrics({k:v for k,v in data.items() if k not in ("slot","hostname","offer")})
+    with _database(service, reporter=True) as (db, cipher):
+        row = _locked(db,slot)
+        expected = _open(cipher,row)
+        if not secrets.compare_digest(expected, sha256(token.encode("ascii")).digest()):
+            raise PermissionError(_DENIED)
+        db.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(), hostname=%s, metrics=%s
+                      WHERE slot=%s""", (hostname, Jsonb(metrics), slot))
+        if offer:
+            from . import org_store, org_compute
+            with org_store.database(service.swarm.db_path,write=True) as org:
+                org_compute.install(org)
+                org.execute("INSERT OR REPLACE INTO org_compute_hosts VALUES(?,?,?)",(slot,row[1],int(time.time())))
+    return {"ok": True}
+
+
+def owned_batch(service, token, data):
+    from . import org_store, org_runtime, org_compute
+    slot = data.pop("slot",None)
+    if slot not in SERVERS or not _TOKEN.fullmatch(token):
+        raise PermissionError()
+    with _database(service, reporter=True) as (pg,cipher):
+        row = _locked(pg,slot)
+        if not secrets.compare_digest(_open(cipher,row),sha256(token.encode("ascii")).digest()):
+            raise PermissionError()
+        with org_store.database(service.swarm.db_path,write=True) as db:
+            now = int(time.time())
+            if (not org_compute.installed(db) or not db.execute("""SELECT 1 FROM org_compute_hosts
+                 WHERE slot=? AND revision=? AND seen>?""",(slot,row[1],now-90)).fetchone()):
+                raise PermissionError()
+            return org_compute.exchange(db,now,f"{slot}:{row[1]}","cpu",data,
+                                        accept=org_runtime.api_authorized(db,service.swarm))

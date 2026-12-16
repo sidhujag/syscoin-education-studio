@@ -220,7 +220,7 @@ def read(swarm, page="", query=None, *, now=None):
         with database(swarm.db_path) as db:
             line = org_room.selected(db, _cursor(query, "item"), now)
         # Synthesis may take seconds. Don't hold a read transaction open.
-        params = {"language":line["language"]} if line.get("language") else {}
+        params = {k:line[k] for k in ("language","delivery") if line.get(k)}
         audio = org_voice.speak(line["member_id"],line["answer"],**params)
         with database(swarm.db_path) as db:
             org_room.selected(db,line["id"],int(time.time()))
@@ -322,6 +322,12 @@ def _configure(db, ctl, action, data, provider, now, *, hosted_model=None):
                failures=0,issue=''""",(start,goal,limit,reserve,staffing,testnet,start,now))
     if start:
         if hosted_model:
+            from . import org_capacity
+            org_capacity.start(db, data["concurrency"], now,
+                               deployment=data["_deployment"],ceiling=data["_ceiling"])
+            # A fresh hosted team takes routine internal decisions up to Aster.
+            # Keep any deliberate prior delegation setting across restarts.
+            db.execute("INSERT OR IGNORE INTO org_decision_policy(id,enabled,revision) VALUES(1,1,1)")
             db.execute("""CREATE TABLE IF NOT EXISTS org_api_start(
                 id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL,
                 model TEXT NOT NULL, budget INTEGER NOT NULL CHECK(budget BETWEEN 1 AND 10000))""")
@@ -333,13 +339,13 @@ def _configure(db, ctl, action, data, provider, now, *, hosted_model=None):
     return {"enabled":start}
 
 
-def _modify(db, ctl, data, provider, now, *, hosted_model=None):
+def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineering=False):
     from . import org_huddle
     action = data.get("action")
-    if hosted_model and action in ("ask","open_huddle","post_huddle","invite_huddle","remove_huddle",
-                                    "close_huddle","voice_invite","code_issue","retry_pr","review_code",
-                                    "brief_code","improve_studio","close_improvement"):
-        raise Conflict("Private calls and coding assignments are unavailable on the hosted worker.")
+    if hosted_model and (action in ("ask","open_huddle","post_huddle","invite_huddle","remove_huddle",
+                                    "close_huddle","voice_invite","retry_pr","brief_code","improve_studio")
+                         or (not cloud_engineering and action in ("code_issue","review_code","cancel_coding","close_improvement"))):
+        raise Conflict("That action is unavailable on the hosted worker.")
     if action=="delegate_decisions":
         return org_decisions.configure(db,now,data)
     if action=="delegate_decision":
@@ -360,6 +366,9 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None):
     from . import org_coding
     if action=="close_improvement":
         from . import org_improve
+        if hosted_model and not db.execute("""SELECT 1 FROM org_cloud_jobs
+                WHERE job_id=? AND repo=?""",(data.get("job_id"),org_improve.REPO)).fetchone():
+            raise Conflict("Select a hosted Studio assignment.")
         return org_improve.close(db,now,data)
     if action=="improve_studio":
         from . import org_improve
@@ -371,7 +380,7 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None):
         org_coding.expire(db,now)
         return result
     if action in ("code_issue","cancel_coding","retry_pr","review_code","brief_code"):
-        return org_coding.act(db,ctl,data,provider,now)
+        return org_coding.act(db,ctl,data,provider,now,hosted_model=hosted_model)
     if action in ("case_create","case_update","assign_experiment","review_experiment"):
         from . import org_coordination, org_cases, org_weekly
         if not org_coordination.integrated(db):
@@ -475,7 +484,25 @@ def act(swarm, data, *, now=None):
         if type(data.get("version")) is not int or (
                 ctl["version"] != data["version"] and data.get("action") not in ("cancel_ask","cancel_coding")):
             raise Conflict("The organization changed. Review the latest state before trying again.")
-        result = _modify(db,ctl,data,swarm.model_provider,now,hosted_model=org_runtime.api_model(swarm))
+        hosted_model = org_runtime.api_model(swarm)
+        cloud_engineering = getattr(swarm,"org_cloud_engineering",False) is True
+        if hosted_model and data.get("action")=="start":
+            ceiling = getattr(swarm,"org_parallelism",1)
+            count = data.get("concurrency",min(2,ceiling))
+            if type(count) is not int or not 1 <= count <= ceiling:
+                raise ValueError("Choose a valid number of simultaneous turns.")
+            data = dict(data,concurrency=count,_deployment=getattr(swarm,"org_deployment",""),_ceiling=ceiling)
+        if hosted_model and cloud_engineering and data.get("action")=="code_issue" and not org_runtime.api_authorized(db,swarm):
+            raise Conflict("Start the hosted organization before assigning work.")
+        if data.get("action")=="steer" and hosted_model and cloud_engineering:
+            from . import org_steering
+            if not org_runtime.api_authorized(db,swarm):
+                raise Conflict("This task is no longer active.")
+            result=org_steering.queue(db,now,"owner",data.get("task_id"),data.get("body"),
+                                      actor=_id(data.get("member_id")))
+        else:
+            result = _modify(db,ctl,data,swarm.model_provider,now,hosted_model=hosted_model,
+                             cloud_engineering=cloud_engineering)
         response = {**result, "ok":True,"version":settings(db)["version"]}
         db.execute("INSERT INTO org_receipts VALUES(?,?,?,?)",(request,digest,compact(response),now))
         return response

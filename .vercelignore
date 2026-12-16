@@ -11,6 +11,12 @@
 /portal/*
 !/portal/index.html
 !/portal/app.js
+!/portal/access.js
+!/portal/ui.js
+!/portal/work.js
+!/portal/voice.js
+!/portal/engineering.js
+!/portal/resources.js
 !/portal/style.css
 !/portal/syscoin.svg
 !/portal/signin.html
@@ -18,6 +24,9 @@
 !/studio
 /studio/*
 !/studio/*.py
+!/scripts
+/scripts/*
+!/scripts/setup_org_models.py
 !/sources
 /sources/*
 !/sources/catalog.json

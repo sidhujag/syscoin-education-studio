@@ -1,0 +1,77 @@
+"""One place to describe hosted capabilities. Individual roles own their choices."""
+from . import cloud_provider, cloud_tools, org_compute, org_sessions, org_steering, org_store
+
+
+def scope(context, schema, *, capacity=False, maintain=False, diagnostics=False):
+    for name in ("analysis_language","voice_access"):
+        context.pop(name,None)
+    if not maintain:
+        context.pop("studio_improvement",None)
+    if not diagnostics:
+        context.pop("voice_signals",None)
+    fields = schema["properties"]
+    if capacity:
+        context["available_readings"]["infrastructure"] = (
+            "Recent paired server CPU, memory and free disk reports. Availability depends on load.")
+        fields["read"]["enum"].append("infrastructure")
+    if not maintain and fields.pop("improve_studio",None) is not None:
+        schema["required"].remove("improve_studio")
+    kinds = fields["deliverable"]["properties"]["kind"]
+    kinds["enum"] = [kind for kind in kinds["enum"] if kind not in ("program","chart")]
+    guidance=("\nHosted turn. Use the available readings and write material for review. "
+              "Report test results only from an actual receipt. This turn cannot join calls or publish.")
+    if maintain:
+        guidance+=(" Assess recurring problems as part of routine oversight. Ask Engineering to investigate "
+            "inconclusive observations. Use improve_studio only for justified platform changes. A message_id "
+            "is context, never proof a change is needed. A status question calls for an answer. "
+            "Translate an actual change request into a focused design and verifiable outcome. "
+            "Do not repeat existing work. Review the result and follow up after a release. "
+            "The hosted Studio profile tests the regression and six core Python suites. "
+            "External, browser and deployment checks remain separate.")
+    return guidance
+
+
+def offer(db, swarm, who, now, context, schema):
+    from .org_work import can_read_capacity
+    from . import cloud_maintenance
+    maintain=bool(who["id"]=="coordinator" and getattr(swarm,"org_cloud_engineering",False)
+                  and cloud_maintenance.authorized(db,swarm.org_api_model))
+    description = scope(context,schema,capacity=can_read_capacity(swarm,who),maintain=maintain,
+                        diagnostics=who["id"]=="coordinator")
+    from . import org_reviews
+    description+=org_reviews.attach(db,who,now,context,schema)
+    if (not getattr(swarm,"org_cloud_engineering",False) or context.get("simulation")
+            or not org_sessions.eligible(who)):
+        return description,False
+    description += org_compute.attach(db,who,now,context,schema)
+    description += org_sessions.attach(db,who,now,context,schema)
+    description += org_steering.offer(db,who,now,context,schema)
+    lookup = (isinstance(swarm.org_api_request,cloud_provider.Provider)
+              and cloud_tools.eligible(db,now,context))
+    return description,lookup
+
+
+def stage(db, who, key, now, context, result):
+    """Commit one execution route with the originating turn. No external calls here."""
+    task=result.get("task") or {}
+    compute=result.get("compute") or {}
+    steer=result.get("steer") or {}
+    pool=compute.get("action") in ("cpu","gpu")
+    try:
+        if steer.get("task_id"):
+            if (task.get("kind") or compute.get("action") or
+                    steer["task_id"] not in {r["id"] for r in context.get("steerable_tasks",())}):
+                raise ValueError("Choose one running assignment.")
+            org_steering.queue(db,now,who["id"],steer["task_id"],steer["body"])
+            return True
+        if task.get("kind"):
+            if pool:
+                raise ValueError("Select one execution route.")
+            org_sessions.stage(db,who,key,now,context,task)
+        if compute.get("action") and not task.get("kind"):
+            org_compute.stage(db,who,key,now,context,compute)
+    except ValueError:
+        org_store.event(db,now,who["id"],"returned","Task held",
+                        "No task started. Check the brief, current resources and remaining allowance.")
+        return False
+    return True

@@ -18,7 +18,8 @@ const gis = `window.google={accounts:{id:{
   }
 }}};`
 let browser;
-before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH,
+  args:["--use-fake-device-for-media-stream"]});});
 after(()=>browser?.close());
 
 async function portal(t,{role="owner",width=1150}={}){
@@ -57,16 +58,18 @@ async function portal(t,{role="owner",width=1150}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|ui\.js|access\.js|work\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
-      const read=["session","snapshot","messages","settings"].includes(op);
-      const expected=op==="messages"?["op","member"]:["op"];
-      if(op==="messages"&&url.searchParams.has("before")) {
+      const read=["session","snapshot","messages","conversation","briefing","settings","engineering","resources"].includes(op);
+      const expected=["messages","conversation"].includes(op)?["op","member"]:["op"];
+      if(["messages","conversation","engineering"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
+      }else if(op==="engineering"&&url.searchParams.has("job")){
+        expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
       }
       assert.deepEqual([...url.searchParams.keys()],expected);
       assert.equal(req.method(),read?"GET":"POST");
@@ -79,7 +82,7 @@ async function portal(t,{role="owner",width=1150}={}){
         posts.push({op,body});
       }
       assert.ok(Object.hasOwn(handlers,op),"Unexpected op "+op);
-      const reply=await handlers[op](read?member:body,url.searchParams.get("before"));
+      const reply=await handlers[op](read?member:body,url.searchParams.get("before"),url.searchParams.get("job"));
       if(reply==="drop")return route.abort();
       return route.fulfill({json:reply.error?{error:reply.error}:reply,status:reply.error?reply.status:200});
     }catch(e){errors.push(e.message);return route.abort();}
@@ -408,6 +411,274 @@ test("An unconfirmed Start is never replayed by polling. A deliberate retry reta
   assert.deepEqual(posts,[posts[0],posts[0]]);
 });
 
+async function routed(t,options={}){
+  const client=await portal(t,options);
+  const {config,handlers}=client;
+  config.workers=8;
+  config.capacity={limit:2,effective:2,retry_at:0,reason:""};
+  config.routes={openai:config.key};
+  for(const team of ["engineering","marketing","developers","community"]){
+    config.routes[team]={configured:false,revision:config.key.revision};
+  }
+  handlers["save-key"]=({slot="openai",value})=>{
+    for(const meta of Object.values(config.routes))meta.revision++;
+    return Object.assign(config.routes[slot],{configured:!!value,hint:value?"…"+value.slice(-4):"",updated_at:now});
+  };
+  return client;
+}
+
+test("Settings distinguish one saved key from eight simultaneous turns and separate shared and local work",async t=>{
+  const {p,open,posts}=await routed(t,{width:320});
+  await open("/#settings");
+  assert.match(await p.textContent("#model"),/1 key saved/);
+  assert.match(await p.textContent("#turns"),/up to 8 simultaneous turns.*0 active/i);
+  assert.match(await p.textContent("#inheritance"),/share one call budget/i);
+  assert.match(await p.textContent(".scope"),/Hosted.*organization.*OpenAI.*Google Meet.*voice host.*team server.*Desktop.*Optional.*checkouts.*tests.*pull requests/is);
+  assert.deepEqual(await p.locator("#slot option").evaluateAll(nodes=>nodes.map(n=>n.value)),
+    ["openai","engineering","marketing","developers","community"]);
+  assert.equal(await p.inputValue("#concurrency"),"2");
+  assert.equal(await p.inputValue("#limit"),"");
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.deepEqual(posts,[]);
+});
+
+test("Team overrides add, reveal, replace, and remove only the selected key at the global revision",async t=>{
+  const {p,open,posts}=await routed(t);
+  const teamKey=key+"2020",replacement=key+"3030";
+  await open("/#settings");
+  await p.selectOption("#slot","engineering");
+  assert.match(await p.textContent("#keyhint"),/uses the default/i);
+  assert.equal(await p.isVisible("#show"),false);
+  assert.equal(await p.isVisible("#remove"),false);
+  await p.fill("#newkey",teamKey);
+  await p.click("#save");
+  await p.waitForSelector("#keyhint:has-text('2020')");
+  assert.match(await p.textContent("#model"),/2 keys saved/);
+  await p.click("#show");
+  await p.waitForSelector("#secret");
+  await p.fill("#newkey",replacement);
+  p.once("dialog",d=>d.accept());
+  await p.click("#save");
+  await p.waitForSelector("#keyhint:has-text('3030')");
+  assert.equal(await p.textContent("#secret"),"");
+  p.once("dialog",d=>d.accept());
+  await p.click("#remove");
+  await p.waitForSelector("#keyhint:has-text('default')");
+  assert.match(await p.textContent("#model"),/1 key saved/);
+  assert.equal(await p.isVisible("#remove"),false);
+  await p.selectOption("#slot","openai");
+  await p.click("#show");
+  await p.waitForSelector("#secret");
+  assert.deepEqual(posts,[
+    {op:"save-key",body:{slot:"engineering",value:teamKey,revision:3}},
+    {op:"reveal-key",body:{slot:"engineering",revision:4}},
+    {op:"save-key",body:{slot:"engineering",value:replacement,revision:4}},
+    {op:"save-key",body:{slot:"engineering",value:null,revision:5}},
+    {op:"reveal-key",body:{revision:6}}
+  ]);
+});
+
+test("A team key cannot replace the required default. Default writes retain their original shape",async t=>{
+  const {p,open,posts,config}=await routed(t);
+  config.key.configured=false;
+  config.routes.marketing={configured:true,revision:3,hint:"…1000",updated_at:now};
+  await open("/#settings");
+  await p.selectOption("#slot","marketing");
+  assert.equal(await p.isDisabled("#go"),true);
+  assert.match(await p.textContent("#status"),/default.*key/i);
+  await p.selectOption("#slot","openai");
+  await p.fill("#newkey",key);
+  await p.click("#save");
+  await p.waitForSelector("#go:enabled");
+  p.once("dialog",d=>d.accept());
+  await p.click("#remove");
+  await p.waitForSelector("#keyhint:has-text('No default')");
+  assert.equal(await p.isDisabled("#go"),true);
+  assert.deepEqual(posts,[
+    {op:"save-key",body:{value:key,revision:3}},{op:"save-key",body:{value:null,revision:4}}
+  ]);
+});
+
+test("Switching teams confirms discarding the current input. Saving freezes the destination until refresh",async t=>{
+  const {p,open,handlers,posts}=await routed(t);
+  const ack=Promise.withResolvers(),save=handlers["save-key"];
+  handlers["save-key"]=async body=>{await ack.promise;return save(body);};
+  await open("/#settings");
+  await p.selectOption("#slot","developers");
+  await p.fill("#newkey",key+"1111");
+  p.once("dialog",d=>d.dismiss());
+  await p.selectOption("#slot","marketing");
+  assert.equal(await p.inputValue("#slot"),"developers");
+  assert.equal(await p.inputValue("#newkey"),key+"1111");
+  p.once("dialog",d=>d.accept());
+  await p.selectOption("#slot","community");
+  assert.equal(await p.inputValue("#newkey"),"");
+  await p.fill("#newkey",key+"2222");
+  await p.click("#save");
+  assert.equal(await p.isDisabled("#slot"),true);
+  assert.equal(await p.isDisabled("#newkey"),true);
+  ack.resolve();
+  await p.waitForSelector("#keyhint:has-text('2222')");
+  assert.equal(await p.isEnabled("#slot"),true);
+  assert.deepEqual(posts,[{op:"save-key",body:{slot:"community",value:key+"2222",revision:3}}]);
+});
+
+test("Switching away and back before reveal completes keeps the old result hidden",async t=>{
+  const {p,open,handlers,posts}=await routed(t);
+  const ack=Promise.withResolvers();
+  handlers["reveal-key"]=()=>ack.promise;
+  await open("/#settings");
+  const response=p.waitForResponse(r=>r.url().includes("op=reveal-key"));
+  await p.click("#show");
+  await p.selectOption("#slot","marketing");
+  await p.selectOption("#slot","openai");
+  ack.resolve({value:key});
+  await (await response).finished();
+  await p.clock.fastForward(100);
+  assert.equal(await p.textContent("#secret"),"");
+  assert.deepEqual(posts,[{op:"reveal-key",body:{revision:3}}]);
+});
+
+test("A key rotation during reveal keeps the obsolete response hidden",async t=>{
+  const {p,open,handlers,posts}=await routed(t);
+  const ack=Promise.withResolvers();
+  handlers["reveal-key"]=()=>ack.promise;
+  await open("/#settings");
+  const response=p.waitForResponse(r=>r.url().includes("op=reveal-key"));
+  await p.click("#show");
+  handlers["save-key"]({slot:"engineering",value:key+"5555"});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#model:has-text('2 keys saved')");
+  ack.resolve({value:key});
+  await (await response).finished();
+  await p.clock.fastForward(100);
+  assert.equal(await p.textContent("#secret"),"");
+  assert.deepEqual(posts,[{op:"reveal-key",body:{revision:3}}]);
+});
+
+test("Another team's key edit cancels spend approval and requires review before saving a preserved entry",async t=>{
+  const {p,open,handlers,posts}=await routed(t);
+  await open("/#settings");
+  await p.selectOption("#slot","developers");
+  await p.fill("#newkey",key+"7777");
+  await p.fill("#limit","99");
+  await p.fill("#goal","Review the changelog");
+  await p.selectOption("#concurrency","5");
+  await p.check("#confirm");
+  handlers["save-key"]({slot:"marketing",value:key+"9000"});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#model:has-text('2 keys saved')");
+  assert.equal(await p.inputValue("#slot"),"developers");
+  assert.equal(await p.inputValue("#newkey"),key+"7777");
+  assert.equal(await p.inputValue("#limit"),"99");
+  assert.equal(await p.inputValue("#goal"),"Review the changelog");
+  assert.equal(await p.inputValue("#concurrency"),"5");
+  assert.equal(await p.isChecked("#confirm"),false);
+  p.once("dialog",d=>d.dismiss());
+  await p.click("#save");
+  assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());
+  await p.click("#save");
+  await p.waitForSelector("#keyhint:has-text('7777')");
+  assert.deepEqual(posts,[{op:"save-key",body:{slot:"developers",revision:4,value:key+"7777"}}]);
+});
+
+test("A 409 never resubmits a team edit automatically, and switching to the previous version of the API drops the team draft",async t=>{
+  const {p,open,config,handlers,posts}=await routed(t);
+  handlers["save-key"]=()=>({status:409,error:"Settings changed."});
+  await open("/#settings");
+  await p.selectOption("#slot","engineering");
+  await p.fill("#newkey",key+"1234");
+  await p.click("#save");
+  await p.waitForSelector("#save:enabled");
+  assert.equal(await p.inputValue("#newkey"),key+"1234");
+  delete config.routes;delete config.capacity;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#routes",{state:"hidden"});
+  assert.equal(await p.inputValue("#newkey"),"");
+  assert.equal(await p.isVisible("#concurrency"),false);
+  assert.deepEqual(posts,[{op:"save-key",body:{value:key+"1234",slot:"engineering",revision:3}}]);
+});
+
+test("The selected simultaneous turn count is part of paid consent and Start, never Stop",async t=>{
+  const {p,open,posts,config,handlers}=await routed(t);
+  handlers.control=body=>{
+    config.enabled=config.authorized=body.action==="start";
+    config.version++;
+    if(config.enabled){
+      config.capacity={limit:body.concurrency,effective:body.concurrency,reason:"",retry_at:0};
+      config.active=2;
+    }else config.active=0;
+    return {ok:true};
+  };
+  await open("/#settings");
+  assert.deepEqual(await p.locator("#concurrency option").allTextContents(),["1","2","3","4","5","6","7","8"]);
+  await p.fill("#limit","40");
+  await p.fill("#goal","Check release notes");
+  await p.check("#confirm");
+  await p.selectOption("#concurrency","6");
+  assert.equal(await p.isChecked("#confirm"),false);
+  await p.click("#go");
+  assert.deepEqual(posts,[]);
+  await p.check("#confirm");
+  await p.click("#go");
+  await p.waitForSelector("#stop:enabled");
+  assert.match(await p.textContent("#turns"),/2 active/);
+  assert.match(await p.textContent("#capacity"),/cap 6.*limit 6/i);
+  assert.equal(await p.isDisabled("#save"),true);
+  await p.click("#stop");
+  await p.waitForSelector("#go:enabled");
+  assert.deepEqual(posts.map(m=>m.op),["control","control"]);
+  assert.deepEqual(posts[0].body,{action:"start",request_id:posts[0].body.request_id,version:7,model:"test-model",
+    key_revision:3,confirm_spend:true,goal:"Check release notes",budget:40,concurrency:6});
+  assert.deepEqual(posts[1].body,{action:"stop",version:8,request_id:posts[1].body.request_id});
+});
+
+test("A lower server ceiling clamps the next grant and clears approval without discarding the owner's goal",async t=>{
+  const {p,open,config,posts}=await routed(t);
+  await open("/#settings");
+  await p.fill("#goal","Research docs");
+  await p.fill("#limit","5");
+  await p.selectOption("#concurrency","8");
+  await p.check("#confirm");
+  config.workers=1;config.capacity.limit=config.capacity.effective=1;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#turns:has-text('Up to 1')");
+  assert.deepEqual(await p.locator("#concurrency option").allTextContents(),["1"]);
+  assert.equal(await p.inputValue("#concurrency"),"1");
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.equal(await p.inputValue("#goal"),"Research docs");
+  assert.deepEqual(posts,[]);
+});
+
+test("A shared cooldown remains visible across Start, cap recovery and return to full speed",async t=>{
+  const {p,open,config,handlers,posts}=await routed(t,{width:390});
+  config.capacity={limit:2,effective:0,retry_at:now+600,reason:"Provider asked Studio to wait."};
+  handlers.control=body=>{
+    config.enabled=config.authorized=true;
+    config.version++;config.budget=body.budget;
+    return {ok:true};
+  };
+  await open("/#settings");
+  assert.match(await p.textContent("#recovery"),/all teams.*retry after.*Starting now keeps.*Provider asked/i);
+  await p.fill("#goal","Review the docs");
+  await p.fill("#limit","22");
+  await p.check("#confirm");
+  await p.click("#go");
+  await p.waitForSelector("#stop:enabled");
+  assert.equal(posts[0].body.concurrency,2);
+  assert.match(await p.textContent("#recovery"),/all teams.*retry after/i);
+  config.capacity={limit:2,effective:1,retry_at:0,reason:"Recovering."};
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#recovery:has-text('Recovering')");
+  assert.match(await p.textContent("#capacity"),/cap 1.*limit 2/i);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  config.capacity={limit:2,effective:2,retry_at:0,reason:""};
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#recovery",{state:"hidden"});
+  assert.equal(posts.length,1);
+});
+
 test("Session expiry clears the workspace and returns to sign-in without choosing an account",async t=>{
   const {p,open,posts,handlers}=await portal(t);
   await open("/");
@@ -517,4 +788,833 @@ test("Lost message confirmation keeps the draft, never retries automatically and
   await p.click("#post");
   await p.waitForFunction(()=>document.querySelector("#draft").value==="");
   assert.deepEqual(posts,[posts[0],posts[0]]);
+});
+
+async function engineering(t,options={}){
+  const client=await routed(t,options);
+  const {user,config,handlers}=client;
+  user.engineering_enabled=true;
+  config.enabled=config.authorized=true;config.budget=20;
+  const repo={name:"demo/docs",base:"a".repeat(40),registration:"pin-id"};
+  const job={id:12,case_id:4,revision:3,repo:repo.name,base:repo.base,registration:repo.registration,head:"b".repeat(40),
+    status:"ready",current:true,title:"Format the amount",engineer:"Sam",detail:"Ready for review.",calls:2,sandbox_starts:5,
+    cancellable:false,reviewable:true,reassignable:false};
+  const extra={description:"Original issue",summary:"Keep all places",patch:"- before\n+ <b>after</b>\n",review_note:"",
+    receipt:{id:23,head:job.head,base:job.base,phase:"tested",current:true,patch_review:"pending",
+      reproduction:"passed",build:"passed",repeat:"passed",focused:"passed",full:"passed"}};
+  const data={repositories:[repo],version:7,model:"test-model",key_revision:3,enabled:true,online:true,
+    remaining:18,max_calls:5,ready:true,reason:"",jobs:[job],before:null};
+  const requests=[];
+  handlers.engineering=(_,before,id)=>{
+    requests.push({before,id});
+    if(id)return {...data,jobs:[{...job,...extra}]};
+    return data;
+  };
+  handlers.assignment=()=>({ok:true,case_id:4,job_id:12,revision:3,version:7});
+  return {...client,repo,job,extra,data,requests};
+}
+
+test("Viewer cannot open the engineering tab or trigger any engineering request",async t=>{
+  const {p,open,requests,posts}=await engineering(t,{role:"viewer",width:320});
+  await open("/#engineering");
+  assert.equal(await p.isVisible("#team"),true);
+  assert.equal(await p.isVisible("#engineering-tab"),false);
+  assert.equal(await p.isVisible("#engineering"),false);
+  assert.deepEqual([...requests,...posts],[]);
+});
+
+test("Unconfigured owners get setup steps. A previously queued job can be cancelled without a new grant",async t=>{
+  const {p,open,user,data,job,extra,posts}=await engineering(t);
+  user.engineering_enabled=false;user.fresh_until=now-10;
+  Object.assign(data,{ready:false,repositories:[],reason:"No approved repositories."});
+  Object.assign(job,{status:"queued",current:false,cancellable:true,reviewable:false,historical:true,
+    title:"Repository registration changed",detail:"Restore the approved commit in CLOUD_REPOSITORIES and restart the worker.",
+    repo:"",head:"",registration:"",base:"",engineer:"",calls:1,sandbox_starts:1});
+  for(const field of Object.keys(extra))delete extra[field];
+  await open("/#engineering");
+  assert.match(await p.textContent("#setup"),/CLOUD_REPOSITORIES.*OIDC/s);
+  assert.equal(await p.isVisible("#assignment"),false);
+  assert.equal(await p.textContent("#job-list strong"),"#12 · Repository registration changed");
+  assert.equal(await p.textContent("#job-list small"),"queued");
+  await p.click("#job-list button");
+  await p.waitForSelector("#cancel-job:enabled");
+  assert.match(await p.textContent("#job-content"),/Restore the approved commit/);
+  assert.match(await p.textContent("#job-content"),/1 API call · 1 sandbox attempt/);
+  assert.doesNotMatch(await p.textContent("#job-content"),/Base |Patch|undefined/);
+  p.once("dialog",d=>d.dismiss());
+  await p.click("#cancel-job");
+  assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());
+  await p.click("#cancel-job");
+  await p.waitForSelector("#alert");
+  assert.deepEqual(posts,[{op:"assignment",body:{request_id:posts[0].body.request_id,version:7,
+    action:"cancel_coding",case_id:4,revision:3,job_id:12}}]);
+});
+
+test("The owner approves the selected pin, source sharing, API calls and paid Sandbox once per issue",async t=>{
+  const {p,open,repo,requests,posts}=await engineering(t,{width:320});
+  await open();
+  assert.deepEqual(requests,[]);
+  await p.click("#engineering-tab");
+  await p.selectOption("#repository",repo.registration);
+  assert.match(await p.textContent("#pin"),new RegExp(repo.base));
+  assert.match(await p.textContent("#cost"),/5 calls.*10.*Vercel/i);
+  assert.match(await p.textContent("#assignment"),/OpenAI.*Vercel Sandbox/i);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await p.fill("#issue","Broken format");
+  await p.check("#share");
+  await p.press("#share","Enter");
+  await p.fill("#issue","Preserve zeros");
+  assert.equal(await p.isChecked("#share"),false);
+  await p.click("#assign");
+  assert.deepEqual(posts,[]);
+  await p.check("#share");
+  const poll=p.waitForResponse(r=>r.url().endsWith("op=engineering"));
+  await p.clock.fastForward(5100);await (await poll).finished();
+  assert.equal(await p.isChecked("#share"),true);
+  await p.click("#assign");
+  await p.waitForSelector("#alert");
+  assert.match(posts[0].body.request_id,/^[a-f0-9-]{36}$/);
+  assert.deepEqual(posts,[{op:"assignment",body:{request_id:posts[0].body.request_id,version:7,action:"code_issue",
+    repo:repo.name,base:repo.base,registration:repo.registration,model:"test-model",key_revision:3,
+    description:"Preserve zeros",approved:true,confirm_source:true,confirm_sandbox:true,background:true}}]);
+  assert.equal(await p.isChecked("#share"),false);
+  assert.equal(await p.inputValue("#issue"),"");
+  assert.ok(requests.every(r=>r.id===null));
+});
+
+test("A rotated key, replaced repository pin or unavailable worker invalidates the pending approval",async t=>{
+  const {p,open,data,repo,posts}=await engineering(t);
+  await open("/#engineering");
+  await p.selectOption("#repository",repo.registration);
+  await p.fill("#issue","Preserve this draft");
+  await p.check("#share");
+  data.key_revision++;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#share:not(:checked)");
+  await p.check("#share");
+  repo.base="c".repeat(40);repo.registration="next-pin";
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#alert");
+  assert.equal(await p.inputValue("#repository"),"");
+  assert.equal(await p.isChecked("#share"),false);
+  assert.equal(await p.inputValue("#issue"),"Preserve this draft");
+  await p.selectOption("#repository","next-pin");
+  data.online=data.ready=false;data.reason="Wait for the worker.";
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#engineering-status:has-text('Wait for the worker')");
+  assert.equal(await p.isDisabled("#assign"),true);
+  assert.deepEqual(posts,[]);
+});
+
+test("Previous Studio patch keeps its status and is closable without approval or a new run",async t=>{
+  const {p,open,job,extra,posts}=await engineering(t,{width:390});
+  Object.assign(job,{current:false,historical:true,dismissible:true,reviewable:false});
+  extra.receipt.current=false;
+  await open("/#engineering");
+  assert.match(await p.textContent("#job-list small"),/ready · previous deployment/);
+  await p.click("#job-list button");
+  await p.waitForSelector("#dismiss-job:enabled");
+  assert.equal(await p.textContent("#job pre"),extra.patch);
+  assert.equal(await p.locator("#accept,#revise").count(),0);
+  p.once("dialog",d=>d.accept());
+  await p.click("#dismiss-job");
+  await p.waitForSelector("#alert:has-text('Closed without approval')");
+  assert.deepEqual(posts,[{op:"assignment",body:{request_id:posts[0].body.request_id,version:7,
+    action:"close_improvement",case_id:4,revision:3,job_id:12,head:job.head,approved:true}}]);
+});
+
+test("Patch and checks load only when opened. Download matches exact source and acceptance binds the reviewed head",async t=>{
+  const {p,open,job,extra,requests,posts}=await engineering(t,{width:390});
+  extra.drafts=[{channel:"X",text:"A private draft <b>for review</b>."}];
+  await open("/#engineering");
+  assert.deepEqual(requests,[{before:null,id:null}]);
+  assert.equal(await p.locator("#job pre").count(),0);
+  await p.click("#job-list button");
+  await p.waitForSelector("#accept:enabled");
+  assert.deepEqual(requests.at(-1),{before:null,id:"12"});
+  assert.equal(await p.textContent("#job pre"),extra.patch);
+  assert.equal(await p.locator("#job pre b").count(),0);
+  assert.match(await p.textContent("#job-content"),/Engineering drafts · private/);
+  assert.match(await p.textContent("#job-content"),/A private draft <b>for review/);
+  assert.equal(await p.locator("#job-content b").count(),0);
+  assert.match(await p.textContent("#job-content"),/Sam · 2 API calls · 5 sandbox attempts/);
+  assert.match(await p.textContent("#job-content"),/reproduction.*passed.*full.*passed/s);
+  const download=p.waitForEvent("download");
+  await p.click("#download");
+  const file=await download;
+  assert.equal(await require("node:fs/promises").readFile(await file.path(),"utf8"),extra.patch);
+  assert.deepEqual(posts,[]);
+  await p.fill("#review-note","Reviewed tests");
+  p.once("dialog",d=>d.accept());
+  await p.click("#accept");
+  await p.waitForSelector("#alert");
+  assert.deepEqual(posts,[{op:"assignment",body:{request_id:posts[0].body.request_id,version:7,action:"review_code",
+    case_id:4,revision:3,job_id:12,head:job.head,decision:"accept",approved:true,note:"Reviewed tests"}}]);
+});
+
+test("Revision requests require a note and a separate explicit assignment to run again",async t=>{
+  const {p,open,job,handlers,posts}=await engineering(t);
+  handlers.assignment=body=>{
+    if(body.action==="review_code")Object.assign(job,{status:"revision_requested",reviewable:false,reassignable:true,revision:4});
+    return {job_id:12};
+  };
+  await open("/#engineering");
+  await p.click("#job-list button");
+  await p.click("#revise");
+  assert.deepEqual(posts,[]);
+  await p.fill("#review-note","Keep the examples.");
+  p.once("dialog",d=>d.accept());
+  await p.click("#revise");
+  await p.waitForSelector("#job-list :has-text('revision requested')");
+  assert.equal(posts[0].body.decision,"revise");
+  await p.click("#job-list button");
+  await p.click("#reassign");
+  assert.equal(await p.isChecked("#share"),false);
+  assert.equal(await p.isDisabled("#repository"),true);
+  assert.equal(posts.length,1);
+  await p.click("#reset-issue");
+  assert.equal(await p.isDisabled("#repository"),false);
+  await p.click("#job-list button");
+  await p.click("#reassign");
+  await p.check("#share");
+  await p.click("#assign");
+  await p.waitForSelector("#assignment-title:has-text('Assign an issue')");
+  assert.equal(posts.length,2);
+  assert.deepEqual(posts[1].body,{request_id:posts[1].body.request_id,version:7,action:"code_issue",
+    case_id:4,revision:4,previous_job_id:12,repo:job.repo,base:job.base,registration:job.registration,
+    model:"test-model",key_revision:3,description:"",approved:true,confirm_source:true,confirm_sandbox:true,background:true});
+});
+
+test("A new head on refresh disarms the open review and keeps its note. An old receipt cannot approve the new head",async t=>{
+  const {p,open,job,posts}=await engineering(t);
+  await open("/#engineering");
+  await p.click("#job-list button");
+  await p.fill("#review-note","Please keep");
+  job.head="9".repeat(40);
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#accept:disabled");
+  assert.match(await p.textContent("#job-alert"),/changed/i);
+  assert.equal(await p.inputValue("#review-note"),"Please keep");
+  await p.click("#close-job");
+  await p.click("#job-list button");
+  await p.waitForSelector("#download");
+  assert.equal(await p.isVisible("#accept"),false);
+  assert.deepEqual(posts,[]);
+});
+
+test("A reviewed receipt does not offer a second decision even if the card still says ready",async t=>{
+  const {p,open,extra,posts}=await engineering(t);
+  extra.receipt.patch_review="approved";
+  await open("/#engineering");
+  await p.click("#job-list button");
+  await p.waitForSelector("#download");
+  assert.equal(await p.isVisible("#accept"),false);
+  assert.equal(await p.isVisible("#revise"),false);
+  assert.deepEqual(posts,[]);
+});
+
+test("A late job detail cannot overwrite a different patch or its review",async t=>{
+  const {p,open,data,job,extra,handlers,posts}=await engineering(t);
+  const slow=Promise.withResolvers();
+  const second={...job,id:18,case_id:9,title:"Other job"};
+  data.jobs.push(second);
+  handlers.engineering=(_,before,id)=>id==="12"?slow.promise:
+    id==="18"?{...data,jobs:[{...second,...extra,patch:"second patch"}]}:data;
+  await open("/#engineering");
+  const response=p.waitForResponse(r=>r.url().includes("&job=12"));
+  await p.locator("#job-list button").first().click();
+  await p.click("#close-job");
+  await p.locator("#job-list button").last().click();
+  await p.fill("#review-note","Review for the other job");
+  slow.resolve({...data,jobs:[{...job,...extra}]});
+  await (await response).finished();
+  await p.clock.fastForward(100);
+  assert.match(await p.textContent("#job-title"),/Other job/);
+  assert.equal(await p.textContent("#job pre"),"second patch");
+  assert.equal(await p.inputValue("#review-note"),"Review for the other job");
+  assert.deepEqual(posts,[]);
+});
+
+test("Paging the list never preloads patches and retains an unsent issue",async t=>{
+  const {p,open,data,job,repo,handlers,requests,posts}=await engineering(t);
+  data.before=12;
+  const read=handlers.engineering;
+  handlers.engineering=(_,before,id)=>{
+    const result=read(_,before,id);
+    return before?{...result,jobs:[{...job,id:8}],before:null}:result;
+  };
+  await open("/#engineering");
+  await p.selectOption("#repository",repo.registration);
+  await p.fill("#issue","Keep me");
+  await p.click("#older-jobs");
+  await p.waitForSelector("#job-list :has-text('#8')");
+  await p.click("#latest-jobs");
+  await p.waitForSelector("#job-list :has-text('#12')");
+  assert.deepEqual(requests.map(r=>r.before),[null,"12",null]);
+  assert.ok(requests.every(r=>!r.id));
+  assert.equal(await p.inputValue("#issue"),"Keep me");
+  assert.deepEqual(posts,[]);
+});
+
+test("Lost assignment confirmation preserves the issue and exact retry ID without automatic resubmission",async t=>{
+  const {p,open,handlers,repo,posts}=await engineering(t);
+  handlers.assignment=()=>"drop";
+  await open("/#engineering");
+  await p.selectOption("#repository",repo.registration);
+  await p.fill("#issue","Preserve this request");
+  await p.check("#share");
+  await p.click("#assign");
+  await p.waitForSelector("#alert");
+  await p.waitForSelector("#assign:enabled");
+  assert.equal(await p.inputValue("#issue"),"Preserve this request");
+  assert.equal(posts.length,1);
+  handlers.assignment=()=>({job_id:14});
+  await p.click("#assign");
+  await p.waitForSelector("#alert:has-text('#14')");
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+});
+
+async function resourcesPage(t,options={}){
+  const scope=await portal(t,options);
+  const {handlers,p,open,reads}=scope;
+  const info={revision:0,configured:false}, token="sr_"+"w".repeat(43), code="cloudTest-"+"K".repeat(20);
+  const inventory={servers:{sequencer:{...info},explorer:{...info},faucet:{...info}},
+    providers:{clore:{...info},runpod:{...info}}};
+  handlers.resources=()=>inventory;
+  handlers.resource=({slot,revision,action,value})=>{
+    const row=inventory.servers[slot]||inventory.providers[slot];
+    if(revision!==row.revision)return {status:409,error:"Refresh before trying again."};
+    if(action==="check")return {...inventory,check:{status:"ok",count:3,more:false}};
+    if(action==="reveal")return {...inventory,value:code};
+    if(action==="save")assert.equal(value,code);
+    row.configured=action==="save"||action==="pair";
+    row.hint=row.configured?"••••KKKK":"";
+    row.revision++;
+    return action==="pair"?{...inventory,token}:inventory;
+  };
+  await open("/#settings");
+  assert.ok(!reads.includes("resources"));
+  await p.click("#resources summary");await p.waitForSelector("#resource-body");
+  return {...scope,inventory,token,code};
+}
+
+test("Pairing is scoped, shows once, expires and displays only current capacity",async t=>{
+  const {p,inventory,posts,token}=await resourcesPage(t,{width:360});
+  await p.selectOption("#server","faucet");
+  await p.click("#pair");await p.waitForSelector("#pairing");
+  assert.equal(await p.textContent("#enrollment"),token);
+  assert.match(await p.textContent("#reporter"),/--slot faucet --origin https:\/\/studio.example.invalid/);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.deepEqual(posts,[{op:"resource",body:{action:"pair",slot:"faucet",revision:0}}]);
+  await p.clock.fastForward(61000);
+  assert.equal(await p.textContent("#enrollment"),"");
+  Object.assign(inventory.servers.faucet,{last_seen:now,online:true,
+    metrics:{cores:4,disk_free_mib:49152,ram_available_mib:6970,load100:11}});
+  await p.click("#resource-refresh");await p.waitForSelector("#server-state:has-text('48.0 GiB')");
+  assert.match(await p.textContent("#server-state"),/4 CPUs/);
+  await p.selectOption("#server","explorer");
+  assert.equal(await p.isVisible("#revoke"),false);
+  await p.selectOption("#server","faucet");
+  p.once("dialog",dialog=>dialog.accept());
+  await p.click("#revoke");await p.waitForSelector("#server-state:has-text('Unpaired')");
+  assert.equal(posts[1].body.revision,1);
+});
+
+test("Compute provider changes keep typed keys scoped, mask after saving and clear on navigation",async t=>{
+  const {p,posts,code}=await resourcesPage(t);
+  await p.selectOption("#provider","clore");
+  await p.fill("#compute-key",code);
+  assert.ok(await p.isDisabled("#provider"));
+  await p.click("#compute-save");await p.waitForSelector("#compute-show");
+  assert.equal(await p.inputValue("#compute-key"),"");
+  assert.equal(await p.textContent("#compute-secret"),"");
+  await p.click("#compute-check");await p.waitForSelector("#resource-status:has-text('3 orders')");
+  await p.click("#compute-show");await p.waitForSelector("#compute-secret");
+  assert.equal(await p.textContent("#compute-secret"),code);
+  await p.clock.fastForward(16000);
+  assert.equal(await p.textContent("#compute-secret"),"");
+  await p.click("#compute-show");await p.waitForSelector("#compute-secret");
+  await p.click('[data-view="team"]');await p.waitForSelector("#team");
+  assert.equal(await p.textContent("#compute-secret"),"");
+  assert.deepEqual(posts.map(r=>r.body.slot),["clore","clore","clore","clore"]);
+  assert.deepEqual(posts.map(r=>r.body.revision),[0,1,1,1]);
+});
+
+test("Lost pairing confirmations do not retry. Late reveals never reach a different view",async t=>{
+  const {p,posts,handlers,inventory,code}=await resourcesPage(t);
+  handlers.resource=()=>"drop";
+  await p.click("#pair");await p.waitForSelector("#resource-status:has-text('Refresh')");
+  assert.equal(posts.length,1);
+  inventory.providers.runpod.configured=true;
+  await p.click("#resource-refresh");await p.waitForSelector("#compute-show");
+  let release;
+  const started=new Promise(resolve=>{handlers.resource=()=>new Promise(r=>{release=r;resolve();});});
+  await p.click("#compute-show");await started;
+  const ack=p.waitForResponse(r=>r.url().endsWith("op=resource"));
+  await p.click('[data-view="activity"]');await p.waitForSelector("#activity");
+  release({...inventory,value:code});await ack;
+  await p.click('[data-view="settings"]');await p.waitForSelector("#settings");
+  assert.equal(posts.length,2);
+  assert.equal(await p.textContent("#compute-secret"),"");
+  assert.equal(await p.isVisible("#resource-body"),false);
+});
+
+
+test("Work gives an initiative and a private follow-up without sending on click",async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width:390});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[{id:17,category:"Project",lead_id:"eng",title:"Shorten wallet setup",status:"active",updated_at:now}],
+    threads:[{thread:"pair:dev-1:eng",preview:"First run",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{},items:[{member_id:"dev-1",body:"First run",created_at:now}]});
+  await open("/#activity");
+  await p.waitForSelector("#initiatives:has-text('Shorten wallet setup')");
+  assert.equal(await p.isVisible("#shared-activity"),false);
+  await p.getByText("Ask Aster",{exact:true}).click();
+  assert.equal(await p.textContent("#person"),"Aster");
+  assert.match(await p.inputValue("#draft"),/project #17/);
+  assert.equal(posts.length,0);
+  await p.fill("#draft","");await p.click("#close");
+  await p.click("#conversations button");
+  await p.waitForSelector("#messages:has-text('First run')");
+  assert.match(await p.textContent("#messages"),/Alex Reed/);
+  assert.equal(await p.isVisible("#send"),false);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+test("Changed group members cannot receive an older draft without a new confirmation",async t=>{
+  const {p,user,open,handlers,posts}=await portal(t);
+  user.briefing=true;
+  let revision=2;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
+  handlers["group-message"]=()=>({id:6});
+  await open("/#activity");await p.click("#conversations button");await p.fill("#draft","Proposal");
+  revision=3;
+  await p.clock.fastForward(4000);
+  await p.waitForSelector("#audience");await p.click("#post");assert.equal(posts.length,0);
+  p.once("dialog",dialog=>dialog.accept());await p.click("#audience");await p.click("#post");
+  await p.waitForSelector("#receipt:has-text('Saved')");
+  assert.deepEqual(posts,[{op:"group-message",body:{group_id:4,revision:3,body:"Proposal",version:7,request_id:posts[0].body.request_id}}]);
+});
+
+test("Clore rental delegation is separate from saving keys and can be revoked",async t=>{
+  const {p,posts,handlers,inventory}=await resourcesPage(t,{width:390});
+  inventory.compute={enabled:false,revision:1,leases:[],issue:""};
+  inventory.providers.clore={configured:true,revision:3,hint:"••••test"};
+  handlers.compute=payload=>({...inventory.compute,enabled:payload.action==="allow",revision:payload.revision+1,
+    currency:"usd",budget:payload.budget});
+  await p.click("#resource-refresh");await p.selectOption("#provider","clore");
+  await p.waitForSelector("#rent-start");assert.ok(await p.isDisabled("#rent-start"));
+  await p.check("#rent-ok");await p.fill("#compute-budget","5");
+  assert.ok(await p.isDisabled("#rent-start"));
+  await p.check("#rent-ok");await p.click("#rent-start");await p.waitForSelector("#rent-off");
+  assert.deepEqual(posts[0],{op:"compute",body:{action:"allow",revision:1,key_revision:3,confirm_spend:true,currency:"usd",budget:"5"}});
+  await p.click("#rent-off");await p.waitForSelector("#rent-start");
+  assert.deepEqual(posts[1],{op:"compute",body:{action:"disable",revision:2}});
+});
+
+
+test("Managed work is opt-in and versioned. A new provider key clears consent",async t=>{
+  const {p,config,handlers,posts,open}=await portal(t,{width:360});
+  config.sessions={revision:0,daily:0,active:0,reserved:0};
+  config.usage={inputs:1000,outputs:300,measured:960,cached:480,unknown:0};
+  handlers.sessions=body=>{
+    config.sessions={...config.sessions,daily:body.daily,revision:body.revision+1};
+    return config.sessions;
+  };
+  await open("/#settings");await p.click("#managed summary");
+  assert.match(await p.textContent("#measured-usage"),/480 cached.*50%/);
+  await p.fill("#managed-budget","5.75");
+  await p.check("#managed-agree");
+  await p.keyboard.press("Enter");
+  assert.equal(posts.length,0);
+  config.key.revision=4;
+  await p.clock.fastForward(6000);
+  await p.waitForFunction(()=>!document.querySelector("#managed-agree").checked);
+  assert.equal(await p.isDisabled("#managed-enable"),true);
+  await p.check("#managed-agree");
+  await p.click("#managed-enable");await p.waitForSelector("#managed-disable");
+  assert.deepEqual(posts[0],{op:"sessions",body:{model:config.model,key_revision:4,revision:0,
+    daily:575,confirm_spend:true}});
+  await p.click("#managed-disable");
+  await p.waitForSelector("#managed-enable");
+  assert.deepEqual(posts[1],{op:"sessions",body:{daily:0,revision:1}});
+  assert.equal(posts.length,2);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+test("Member outcomes remain open on refresh, private details never enter a prefilled chat",async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:390});
+  user.briefing=true;
+  let title="Design review";
+  handlers.briefing=()=>({items:[{id:1,title,lead_id:"dev-1",category:"Task",answer:"Review data",
+    session:"sess_test",turn_count:3,helper_count:2,spent:null,status:"completed",updated_at:now}],threads:[],retired:[]});
+  await open("/#activity");
+  await p.waitForSelector("#initiatives summary");
+  assert.equal(await p.isVisible("#initiatives .answer"),false);
+  await p.click("#initiatives summary");
+  assert.match(await p.textContent("#initiatives details"),/2 helpers.*Cost unconfirmed/);
+  title="Review complete";
+  await p.clock.fastForward(5500);
+  await p.waitForSelector("#initiatives:has-text('Review complete')");
+  assert.equal(await p.isVisible("#initiatives .answer"),true);
+  await p.click("#initiatives button:has-text('Ask lead')");
+  assert.match(await p.inputValue("#draft"),/task #1/);
+  assert.doesNotMatch(await p.inputValue("#draft"),/sess_test|Review data/);
+  assert.equal(posts.length,0);
+});
+
+
+async function liveCall(t,width=390,pending=false){
+  const fixture=await portal(t,{width});
+  const {p,handlers,user,open}=fixture;
+  user.voice=true;
+  p.on("dialog",d=>d.accept());
+  await p.addInitScript(paused=>{
+    window.audioTrace={stops:0,sent:[],peers:0};
+    const track={enabled:true,stop(){audioTrace.stops++;}};
+    const mic={getTracks:()=>[track],getAudioTracks:()=>[track]};
+    Object.defineProperty(navigator,"mediaDevices",{value:{
+      getUserMedia:()=>paused?new Promise(resolve=>{window.allowMic=()=>resolve(mic);}):Promise.resolve(mic)
+    }});
+    const channel={readyState:"open",send(data){audioTrace.sent.push(JSON.parse(data));}};
+    window.emitLive=data=>channel.onmessage({data:JSON.stringify(data)});
+    window.RTCPeerConnection=class {
+      constructor(){audioTrace.peers++;}
+      addTrack(){}
+      createDataChannel(label){audioTrace.channel=label;return channel;}
+      async createOffer(){return {type:"offer",sdp:"v=0\r\nm=audio 9"};}
+      async setLocalDescription(d){this.localDescription=d;}
+      async setRemoteDescription(d){audioTrace.answer=d;emitLive({type:"session.started"});}
+      close(){audioTrace.closed=true;}
+    };
+  },pending);
+  handlers.voice=body=>{
+    if(body.action==="start")return {sdp:"v=0\r\nm=audio 88",expires:now+1800};
+    if(body.action==="end")return {ended:true};
+    const {lines,tools}=JSON.parse(body.payload);
+    return {saved:lines.length,events:tools.length?[{type:"response.item.create",item:{call_id:tools[0].call_id}},
+      {type:"response.create"}]:[]};
+  };
+  await open();
+  await p.click('[data-member="coordinator"]');
+  await p.click("#call");
+  return fixture;
+}
+
+for(const width of [390,1240])test("Voice keeps both speakers across interruption and sends one result at "+width,async t=>{
+  const {p,posts}=await liveCall(t,width);
+  await p.waitForSelector("#mute");
+  await p.click("#mute");
+  assert.equal(await p.textContent("#mute"),"Unmute");
+  await p.evaluate(()=>{
+    const annotations=[{type:"url_citation",url:"https://guide.example/voice",title:"Speech guide"},
+      {type:"url_citation",url:"javascript:void(0)",title:"Not a source"}];
+    for(let i=0;i<2;i++)emitLive({type:"response.event",event:{type:"response.output_item.done",
+      item:{type:"message",role:"assistant",content:[{type:"output_text",annotations}]}}});
+    for(const [side,text,id,at] of [["input","Can we",1,10],["output","Sure.",2,15],["input"," start later?",3,30]]){
+      emitLive({type:"session."+side+"_transcript.delta",event_id:"e"+id,delta:text,start_ms:at,end_ms:at+7});
+    }
+    for(let i=0;i<2;i++)emitLive({type:"response.event",event:{type:"response.output_item.done",
+      item:{type:"function_call",call_id:"c_1",name:"search_studio",arguments:'{"query":"start"}'}}});
+  });
+  await p.waitForFunction(()=>audioTrace.sent.length===2);
+  assert.equal(await p.locator("#call-sources a").count(),1);
+  assert.equal(await p.locator("#call-sources a").getAttribute("href"),"https://guide.example/voice");
+  await p.click("#hangup");
+  await p.waitForFunction(()=>audioTrace.closed);
+  const state=await p.evaluate(()=>audioTrace);
+  assert.equal(state.channel,"oai-events");
+  assert.equal(state.peers,1);
+  assert.equal(state.stops,1);
+  assert.equal(state.sent.at(-1).type,"session.close");
+  assert.equal(state.answer.type,"answer");
+  const posted=posts.filter(m=>m.op==="voice").map(m=>m.body);
+  assert.equal(posted[0].member,"coordinator");
+  assert.equal(new Set(posted.map(x=>x.ticket)).size,1);
+  const batch=posted.find(m=>m.action==="update");
+  assert.deepEqual(JSON.parse(batch.payload).lines.map(l=>[l.role,l.text]),
+    [["user","Can we"],["assistant","Sure."],["user"," start later?"]]);
+  assert.equal(JSON.parse(batch.payload).tools.length,1);
+  assert.equal(await p.locator("#messages").getByText("Can we start later?").count(),0);
+});
+
+test("Live confirms ordered private context before the cursor advances, even across a rejected update",async t=>{
+  const {p,handlers}=await liveCall(t);
+  await p.waitForSelector("#mute");
+  const observed=[];
+  const original=handlers.voice;
+  handlers.voice=body=>{
+    if(body.action!=="update")return original(body);
+    const {through}=JSON.parse(body.payload);
+    observed.push(through);
+    return through===12?{events:[]}:{through:12,events:["first","second"].map(content=>
+      ({type:"session.thinking.append",delegation_id:null,content}))};
+  };
+  const update=async id=>p.evaluate(id=>emitLive({type:"response.event",
+    event:{type:"response.completed",response:{id}}}),id);
+  const ack=async id=>p.evaluate(client_event_id=>emitLive({type:"session.thinking.appended",client_event_id}),id);
+  await update("r1");
+  await p.waitForFunction(()=>audioTrace.sent.length===1);
+  const first=await p.evaluate(()=>audioTrace.sent[0]);
+  assert.equal(first.content,"first");
+  assert.ok(first.event_id);
+  await ack("unrelated_ack");
+  await update("r2");
+  await observedUntil(()=>observed.length===2);
+  assert.equal(await p.evaluate(()=>audioTrace.sent.length),1);
+  await p.evaluate(client_event_id=>emitLive({type:"error",error:{type:"invalid_request_error",client_event_id}}),first.event_id);
+  assert.match(await p.textContent("#call-status"),/saved in chat/);
+  await update("r3");
+  await p.waitForFunction(()=>audioTrace.sent.length===2);
+  const retry=await p.evaluate(()=>audioTrace.sent[1]);
+  assert.equal(retry.content,"first");
+  assert.notEqual(retry.event_id,first.event_id);
+  await ack(first.event_id);
+  assert.match(await p.textContent("#call-status"),/saved in chat/);
+  await ack(retry.event_id);
+  assert.match(await p.textContent("#call-status"),/On the call/);
+  const last=await p.evaluate(()=>audioTrace.sent[2]);
+  assert.equal(last.content,"second");
+  await update("r4");
+  await observedUntil(()=>observed.length===4);
+  await ack(last.event_id);
+  await update("r5");
+  await observedUntil(()=>observed.length===5);
+  assert.deepEqual(observed,[undefined,undefined,undefined,undefined,12]);
+  assert.equal(await p.evaluate(()=>audioTrace.sent.length),3);
+  await p.click("#hangup");
+  async function observedUntil(ready){
+    for(let i=0;i<100&&!ready();i++)await new Promise(r=>setTimeout(r,10));
+    assert.ok(ready());
+  }
+});
+
+test("Closing the member before microphone consent cannot make a paid call",async t=>{
+  const {p,posts}=await liveCall(t,390,true);
+  await p.waitForFunction(()=>window.allowMic!==undefined);
+  await p.click("#close");
+  await p.waitForSelector("#detail",{state:"hidden"});
+  await p.evaluate(()=>window.allowMic());
+  await p.waitForFunction(()=>audioTrace.stops===1);
+  assert.equal(posts.length,0);
+});
+
+
+test("Native WebRTC exchanges audio and Live data events with an offline peer",async t=>{
+  const {p,user,handlers,open,posts}=await portal(t);
+  // Chrome only advertises mDNS candidates without a permission grant. This
+  // ephemeral browser uses synthetic hardware and a reserved test origin.
+  await p.context().grantPermissions(["microphone"],{origin});
+  // Simulated offline mode drops even the local RTP packets. No STUN or
+  // TURN services are configured and every HTTP request stays intercepted.
+  await p.context().setOffline(false);
+  user.voice=true;
+  p.on("dialog",d=>d.accept());
+  await p.addInitScript(()=>{
+    const OriginalAudio=window.Audio;
+    window.Audio=class extends OriginalAudio{
+      constructor(){super();this.muted=true;}
+    };
+    const Peer=window.RTCPeerConnection;
+    window.RTCPeerConnection=class extends Peer {
+      constructor(){super({iceServers:[]});window.caller=this;}
+    };
+    const tone=async frequency=>{
+      const context=window.wave??=new AudioContext();
+      await context.resume();
+      const dest=context.createMediaStreamDestination(),source=context.createOscillator();
+      source.frequency.value=frequency;
+      source.connect(dest);source.start();
+      return dest.stream;
+    };
+    Object.defineProperty(navigator,"mediaDevices",{value:{getUserMedia:async()=>{
+      window.synthetic=await tone(440);return synthetic;
+    }}});
+    window.answer=async sdp=>{
+      const peer=window.responder=new Peer({iceServers:[]});
+      peer.ondatachannel=e=>{
+        const channel=window.remote=e.channel;
+        const begin=()=>{
+          channel.send(JSON.stringify({type:"session.started"}));
+          channel.send(JSON.stringify({type:"session.output_transcript.delta",delta:"Listo.",
+              event_id:"part1",start_ms:30,end_ms:450}));
+          channel.send(JSON.stringify({type:"session.usage.updated",usage:{seconds:2}}));
+          channel.send(JSON.stringify({type:"response.event",event:{type:"response.completed",
+            response:{id:"resp1",usage:{input_tokens:40,output_tokens:7,input_tokens_details:{cached_tokens:5}}}}}));
+        };
+        if(channel.readyState==="open")begin();
+        else channel.onopen=begin;
+      };
+      await peer.setRemoteDescription({type:"offer",sdp});
+      const stream=await tone(770);
+      peer.addTrack(stream.getAudioTracks()[0],stream);
+      const ready=new Promise(resolve=>{peer.onicegatheringstatechange=()=>{
+        if(peer.iceGatheringState==="complete")resolve();
+      };});
+      await peer.setLocalDescription(await peer.createAnswer());
+      if(peer.iceGatheringState!=="complete")await ready;
+      return peer.localDescription.sdp;
+    };
+  });
+  handlers.voice=async body=>{
+    if(body.action==="start"){
+      assert.match(body.sdp,/m=audio /);
+      assert.doesNotMatch(body.sdp,/m=video /);
+      return {sdp:await p.evaluate(sdp=>window.answer(sdp),body.sdp),expires:now+1800};
+    }
+    if(body.action==="end")return {ended:true};
+    return {events:[]};
+  };
+  await open();
+  await p.click('[data-member="coordinator"]');
+  await p.click("#call");
+  await p.waitForSelector("#mute",{timeout:8000});
+  await p.waitForFunction(async()=>{
+    for(const pc of [window.caller,window.responder]){
+      const stats=[...(await pc.getStats()).values()];
+      if(!stats.some(m=>m.type==="inbound-rtp"&&m.kind==="audio"&&m.packetsReceived>3&&m.totalAudioEnergy>0))
+        return false;
+    }
+    return true;
+  });
+  assert.equal(await p.evaluate(()=>remote.label),"oai-events");
+  await p.click("#hangup");
+  await p.waitForFunction(()=>synthetic.getAudioTracks()[0].readyState==="ended");
+  await p.evaluate(()=>{responder.close();return wave.close();});
+  const batches=posts.filter(m=>m.op==="voice"&&m.body.action==="update").map(m=>JSON.parse(m.body.payload));
+  assert.equal(batches.flatMap(b=>b.lines)[0].text,"Listo.");
+  assert.deepEqual(batches.flatMap(b=>b.responses),[{id:"resp1",inputs:40,outputs:7,cached:5}]);
+  assert.equal(batches[0].seconds,2);
+});
+
+
+test("Steering in a private chat is explicit, bound to the original task and recoverable",async t=>{
+  const {p,handlers,config,posts,open}=await portal(t,{width:390});
+  config.enabled=true;
+  let task={id:27,title:"Compare the release instructions"},delivered=false;
+  handlers.messages=member=>({member,task,items:delivered?[{id:44,member_id:"owner",created_at:now,
+    body:"Focus on Linux"}]:[],directions:delivered?{"44":{task:27,status:"accepted"}}:{}});
+  handlers.message=()=>({ok:true});
+  handlers.steer=()=>{delivered=true;return {ok:true,delivery:"queued"};};
+  await open();
+  await p.click("#root button");
+  await p.waitForSelector("#steer");
+  await p.fill("#draft","Can we chat?");
+  await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(posts[0].op,"message");
+  assert.equal("task_id" in posts[0].body,false);
+  await p.click("#steer");
+  await p.fill("#draft","Focus on Linux");
+  await p.click("#post");
+  await p.waitForFunction(()=>document.querySelector("#messages").textContent.includes("Received by session"));
+  assert.equal(posts[1].op,"steer");
+  assert.equal(posts[1].body.task_id,27);
+  assert.equal(posts[1].body.member_id,"coordinator");
+  await p.fill("#draft","Old task notes");
+  task={id:28,title:"Another check"};
+  await p.clock.fastForward(16000);
+  await p.waitForFunction(()=>document.querySelector("#post").disabled);
+  assert.match(await p.textContent("#target-task"),/27 ended/);
+  assert.equal(await p.inputValue("#draft"),"Old task notes");
+  assert.equal(posts.length,2);
+  await p.click("#steer");
+  assert.equal(await p.textContent("#post"),"Send");
+  assert.equal(await p.inputValue("#draft"),"Old task notes");
+});
+
+
+test("The private phone button mutes immediately and accepts only final events on hang-up",async t=>{
+  const {p,posts}=await liveCall(t,390);
+  await p.waitForSelector("#mute");
+  assert.equal(await p.locator("#call svg").count(),1);
+  await p.evaluate(()=>emitLive({type:"session.usage.updated",usage:{seconds:8}}));
+  await p.click("#hangup");
+  assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+  assert.equal(!!await p.evaluate(()=>audioTrace.closed),false);
+  await p.evaluate(()=>{
+    emitLive({type:"response.event",event:{type:"response.output_item.done",
+      item:{type:"function_call",call_id:"after",name:"search_studio",arguments:"{}"}}});
+    emitLive({type:"session.input_transcript.delta",event_id:"final",delta:"Lo confirmo.",start_ms:360,end_ms:725});
+    emitLive({type:"session.closed",usage:{seconds:13}});
+  });
+  await p.waitForFunction(()=>audioTrace.closed);
+  await p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON().action==="end",
+    {timeout:600}).catch(()=>{});
+  const commands=posts.filter(r=>r.op==="voice").map(r=>r.body);
+  assert.deepEqual(commands.map(r=>r.action),["start","update","end"]);
+  const last=JSON.parse(commands[1].payload);
+  assert.equal(last.lines[0].text,"Lo confirmo.");
+  assert.deepEqual(last.tools,[]);
+  assert.equal(last.seconds,13);
+  assert.equal(commands[2].confirmed,true);
+});
+
+test("A recoverable Live command error keeps the call and unconfirmed final duration distinct",async t=>{
+  const {p,posts}=await liveCall(t);
+  await p.waitForSelector("#mute");
+  await p.evaluate(()=>emitLive({type:"error",error:{type:"invalid_request_error",code:"responses_validation_failed"}}));
+  assert.equal(await p.isVisible("#hangup"),true);
+  assert.match(await p.textContent("#call-status"),/update failed/);
+  await p.evaluate(()=>emitLive({type:"session.usage.updated",usage:{seconds:8}}));
+  await p.click("#hangup");
+  await p.clock.fastForward(2000);
+  await p.waitForFunction(()=>audioTrace.closed);
+  await p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON().action==="end",
+    {timeout:600}).catch(()=>{});
+  const commands=posts.filter(r=>r.op==="voice").map(r=>r.body);
+  assert.equal(JSON.parse(commands.at(-2).payload).seconds,8);
+  assert.equal(commands.at(-1).confirmed,false);
+  assert.match(await p.textContent("#call-status"),/unconfirmed/);
+});
+
+
+test("Remote work reuses the existing conversation with Aster without starting work",async t=>{
+  const {p,open,posts}=await portal(t,{width:390});
+  await open("/#settings");
+  await p.click("#remote-chat");
+  assert.ok(await p.isVisible("#detail"));
+  assert.match(await p.innerText("#detail"),/Aster/);
+  await p.fill("#draft","What did the team learn?");
+  assert.equal(await p.inputValue("#draft"),"What did the team learn?");
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.deepEqual(posts,[]);
+});
+
+test("Optional continuous fixes bind the deployment and can be withdrawn without enabling the workers",async t=>{
+  const {p,open,posts,config,handlers}=await portal(t,{width:390});
+  const base="7".repeat(40),registration="f".repeat(32);
+  config.maintenance={ready:true,base,registration,requested:false,enabled:false,revision:0};
+  handlers.maintenance=data=>{
+    config.maintenance={...config.maintenance,enabled:data.enabled,requested:data.enabled,revision:data.revision+1};
+    return config.maintenance;
+  };
+  await open("/#settings");
+  await p.click("#maintenance summary");
+  const dialogs=[];
+  p.on("dialog",d=>{ dialogs.push(d.message());return dialogs.length===1?d.dismiss():d.accept(); });
+  await p.click("#maintenance-enable");
+  assert.equal(posts.length,0);
+  assert.match(dialogs[0],/7777777777.*five test-model.*ten.*background processing.*six core/);
+  await p.click("#maintenance-enable");
+  await p.waitForSelector("#maintenance-disable");
+  assert.deepEqual(posts[0],{op:"maintenance",body:{enabled:true,revision:0,approved:true,
+    registration,base,model:"test-model",key_revision:3,background:true}});
+  await p.click("#maintenance-disable");
+  await p.waitForSelector("#maintenance-enable");
+  assert.deepEqual(posts[1],{op:"maintenance",body:{enabled:false,revision:1}});
+  assert.equal(posts.length,2);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+test("An unverified private build does not expose an active ongoing grant",async t=>{
+  const {p,open,config}=await portal(t);
+  config.maintenance={ready:false,base:"",registration:"",requested:true,enabled:false,revision:4};
+  await open("/#settings");
+  await p.click("#maintenance summary");
+  assert.equal(await p.isDisabled("#maintenance-enable"),true);
+  assert.ok(await p.isVisible("#maintenance-disable"));
+  assert.match(await p.textContent("#maintenance-state"),/Review required/);
 });

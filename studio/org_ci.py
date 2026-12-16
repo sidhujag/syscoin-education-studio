@@ -77,6 +77,13 @@ def _worker():
     fd, job, paths, extra = json.loads(sys.argv[1])
     source, scratch = Path.cwd() / "src", Path.cwd() / "tmp"
     _isolate(source, scratch)
+    return _checks(fd, job, paths, extra, source)
+
+
+def _checks(fd, job, paths, extra, source, scope=()):
+    """Shared unittest logic. Each launcher must establish its isolation first."""
+    import unittest
+
     os.write(fd, b"S")
     os.chdir(source)
     sys.argv = ["unittest"]
@@ -132,14 +139,14 @@ def _worker():
         result = unittest.main(module=None, argv=["unittest", *extra], exit=False, testRunner=runner).result
     else:
         suite = unittest.TestSuite()
-        if job == "full":
+        if job == "full" and not scope:
             # Discover from the root and from directories not reachable by
             # recursion into packages (e.g. tests/ without __init__.py).
             roots = {Path(".")} | {_top(p.parent) for p in Path(".").rglob("test*.py")}
             for root in sorted(roots):
                 suite.addTests(unittest.TestLoader().discover(str(root)))
         else:
-            for path in map(Path, paths):
+            for path in map(Path, [*paths,*(scope if job=="full" else ())]):
                 tests = unittest.TestLoader().discover(str(path.parent), path.name, str(_top(path.parent)))
                 if not tests.countTestCases():
                     print("A regression file yielded no tests.")
@@ -242,13 +249,17 @@ def _launch(folder, job, tests, extra, guard):
         output = log.read(_MAX_LOG)
         truncated = len(output) >= _MAX_LOG
         output = output.replace(os.fsencode(folder / "src") + b"/", b"").replace(os.fsencode(folder), b"<sandbox>")
-        if truncated:
-            output += b"\nOutput limit exceeded.\n"
-        if code is None:
-            output += b"\nTime or memory limit exceeded.\n"
-        expected = b"A" if job == "reproduction" else b"P"
-        valid = marker == b"SB" if job == "build" else len(marker) == 34 and marker[1:2] == expected
-        return code, output, marker[2:] if valid and not truncated else None
+        return _outcome(job, code, output, marker, truncated)
+
+
+def _outcome(job, code, output, marker, truncated):
+    if truncated:
+        output += b"\nOutput limit exceeded.\n"
+    if code is None:
+        output += b"\nTime or memory limit exceeded.\n"
+    expected = b"SA" if job == "reproduction" else b"SP"
+    valid = marker == b"SB" if job == "build" else len(marker) == 34 and marker.startswith(expected)
+    return code, output, marker[2:] if valid and not truncated else None
 
 
 def run(work: Path, base: str, head: str, tests: list[str], commands: list[list[str]],
@@ -256,6 +267,11 @@ def run(work: Path, base: str, head: str, tests: list[str], commands: list[list[
     """Run against pinned objects only. Artifacts must be private and outside work."""
     if sys.platform != "darwin":
         raise Refused(_UNAVAILABLE)
+    return _run(work, base, head, tests, commands, artifacts, guard, _launch)
+
+
+def _run(work, base, head, tests, commands, artifacts, guard, launch):
+    """Verify pinned Git inputs and compare the same test IDs on every runner."""
     if (not isinstance(tests, list) or not 1 <= len(tests) <= 16
             or any(not isinstance(name, str) or len(name) > 400
                    or not re.fullmatch(r"(?:[A-Za-z0-9_][-A-Za-z0-9_.]*/)*test[A-Za-z0-9_]*\.py", name)
@@ -298,7 +314,7 @@ def run(work: Path, base: str, head: str, tests: list[str], commands: list[list[
                         path.write_bytes((overlay / name).read_bytes())
                 if not reproduction and any(source / name not in manifest for name in tests):
                     raise Refused("The head is missing a regression file.")
-                code, output, token = _launch(folder, job, tests, extra, guard)
+                code, output, token = launch(folder, job, tests, extra, guard)
                 logs.extend(output)
                 if reproduction:
                     baseline = token

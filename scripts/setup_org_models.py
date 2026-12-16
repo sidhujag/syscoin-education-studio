@@ -1,7 +1,8 @@
 """Prepare Studio's optional local search, speech or transcription model.
 
 MiniLM uses about 480 MB from Hugging Face and requires numpy, onnxruntime and
-tokenizers. Kokoro uses about 354 MB from GitHub and requires kokoro-onnx==0.4.7.
+tokenizers. The compact worker model needs about 128 MB.
+Kokoro uses about 354 MB from GitHub and requires kokoro-onnx==0.4.7.
 Whisper Small downloads a 640 MB GitHub archive and requires numpy and
 sherpa-onnx==2.0.4. This command installs only the selected model files.
 Studio needs the corresponding packages in its own Python environment.
@@ -32,6 +33,7 @@ _ARCHIVE_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-mod
 _ARCHIVE_SHA256 = "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6"
 _ARCHIVE_BYTES = 639387718
 _FILES = {
+    model.COMPACT_FILE: (f"{_MINILM}/onnx/{model.COMPACT_FILE}", 128 << 20),
     "model.onnx": (f"{_MINILM}/onnx/model.onnx", 512 << 20),
     "tokenizer.json": (f"{_MINILM}/tokenizer.json", 16 << 20),
     "kokoro-v1.0.onnx": (f"{_KOKORO}/kokoro-v1.0.onnx", 384 << 20),
@@ -147,11 +149,13 @@ def _stage(output, source, verified):
         raise ValueError(f"SHA-256 verification failed for {name}. Check the model revision.")
 
 
-def setup(from_dir=None, *, voice=False, transcribe=False):
-    if voice and transcribe:
+def setup(from_dir=None, *, voice=False, transcribe=False, compact=False):
+    if sum((voice, transcribe, compact)) > 1:
         raise ValueError("Select one model at a time.")
     selected = org_transcribe if transcribe else org_voice if voice else model
     assets = selected.DIGESTS if voice or transcribe else model.ASSETS
+    if compact:
+        assets = model.COMPACT_ASSETS
     destination = selected.location()
     _directory(destination)
     source = Path(from_dir) if from_dir is not None else None
@@ -191,6 +195,7 @@ def main(argv=None):
         epilog="Use STUDIO_MEMORY_MODEL_DIR, STUDIO_VOICE_DIR or STUDIO_TRANSCRIBE_DIR to select an "
                "absolute destination outside the default ~/.cache/syscoin-studio directory.")
     choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--compact", action="store_true", help="Use the worker's compact MiniLM search model.")
     choice.add_argument("--voice", action="store_true", help="Set up Kokoro speech instead of MiniLM search.")
     choice.add_argument("--transcribe", action="store_true", help="Set up Whisper Small for local transcription.")
     parser.add_argument("--from-dir", type=Path, metavar="DIR",
@@ -199,7 +204,7 @@ def main(argv=None):
                              "small-decoder.int8.onnx and small-tokens.txt for transcription.")
     args = parser.parse_args(argv)
     try:
-        directory = setup(args.from_dir, voice=args.voice, transcribe=args.transcribe)
+        directory = setup(args.from_dir, voice=args.voice, transcribe=args.transcribe, compact=args.compact)
     except ValueError as error:
         parser.exit(1, f"Setup failed. {error}\n")
     except (OSError, HTTPException):

@@ -38,7 +38,7 @@ class ManagementTests(TestCase):
         with store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
 
-    def turn(self, actor, now, change=None, during=None):
+    def turn(self, actor, now, change=None, during=None, *, messages=None):
         # Exercise the real scheduler, mailbox, context, decision and receipt path.
         # Only the inference response is scripted. No direct writes to activity counters.
         with store.database(self.path, write=True) as db:
@@ -53,7 +53,7 @@ class ManagementTests(TestCase):
             result = {"title": "Client comparison inputs", "report": "We still need both client versions.",
                       "focus": "Request the two build identifiers.", "outlook": "I prefer smaller comparisons.",
                       "memory": "Save the client versions with each run.", "signal": "waiting",
-                      "revisit_minutes": 60, "messages": [], "read": "", "reference": "",
+                      "revisit_minutes": 60, "messages": messages or [], "read": "", "reference": "",
                       "deliverable": {"kind": "", "title": "", "body": "", "code": "", "fixture": "", "revision_of": 0}}
             result["project"] = dict(action="", id=0, title="", body="", status="", lead_id="")
             if context["you"]["rank"] != "staff":
@@ -124,7 +124,9 @@ class ManagementTests(TestCase):
 
     def test_exit_requires_direct_oversight_a_read_check_in_and_a_day_to_respond(self):
         self.turn("engineering-team", NOW, proposal("coach", "rpc"))
-        self.turn("rpc", NOW + 30)
+        self.turn("rpc", NOW + 30, messages=[dict(to="engineering-team",subject="Check-in",
+                                                  body="I need help with the comparison.")])
+        self.turn("engineering-team", NOW + 40)
         with store.database(self.path, write=True) as db:
             manager = store.member(db, "engineering-team")
             self.assertEqual(manager["review_at"], NOW + runtime.REVIEW)
@@ -278,7 +280,14 @@ class ManagementTests(TestCase):
         for metric in ("handoffs", "turns", "work", "active"):
             self.assertEqual(state["metrics"][metric], 0)
 
-    def test_invalid_management_proposal_preserves_the_manager_report(self):
+    def test_an_unrelated_turn_does_not_count_as_a_reply_to_coaching(self):
+        self.turn("engineering-team", NOW, proposal("coach","rpc"))
+        self.turn("rpc", NOW+30)
+        with store.database(self.path, write=True) as db:
+            with self.assertRaisesRegex(ValueError,"check-in"):
+                decide(db,"engineering-team",proposal("retire","rpc"),NOW+store.DAY+60)
+
+    def test_invalid_management_proposal_replaces_the_manager_report(self):
         self.turn("engineering-team", NOW, proposal("retire", "rpc"))
         with store.database(self.path) as db:
             self.assertTrue(store.member(db, "rpc")["active"])
@@ -287,4 +296,8 @@ class ManagementTests(TestCase):
             kinds = [r[0] for r in db.execute("SELECT kind FROM org_events WHERE member_id=? ORDER BY id",
                                                (manager["id"],))]
             self.assertEqual(kinds, ["waiting", "returned"])
+            reply=db.execute("SELECT body FROM org_events WHERE id IN (SELECT report FROM org_chat_answers)").fetchone()
+            self.assertIn("team is unchanged",reply[0])
+            self.assertIn("check-in",reply[0])
+            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE source='Personal reflection'").fetchone())
             self.assertEqual(db.execute("SELECT status FROM org_turns").fetchone()[0], "completed")

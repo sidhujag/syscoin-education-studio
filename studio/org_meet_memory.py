@@ -99,6 +99,7 @@ def _request(context):
 def recollect(session, context, now, *, prior=""):
     """Read first-hand statements, notes and earlier meetings for this same question."""
     from . import org_aster_context, org_episodes, org_knowledge, org_meet, org_meet_continuity, org_meet_history
+    from . import org_perspective, org_recall, org_lineage, org_coordination
     question = _request(context)
     if not question.strip() or not org_meet_history._safe(question):
         return
@@ -114,6 +115,10 @@ def recollect(session, context, now, *, prior=""):
             return
         hits = org_knowledge.search(db, query, sector="studio", member_id="coordinator",
                                     limit=12, vector=vector)
+        if org_coordination.integrated(db):
+            hidden = org_lineage.Inputs().filter(db,now,"note",[r["id"] for r in hits])
+            hits = [h for h in hits if h["id"] not in hidden]
+        views = org_perspective.describe(db,"coordinator",[r["id"] for r in hits])
         notes = [h["id"] for h in hits if h["source"]==_ORIGIN and h["score"]>=7]
         session.episode_rows = {}
         facts = org_episodes.statements(db, query, now, index, vector, notes=notes,
@@ -129,13 +134,22 @@ def recollect(session, context, now, *, prior=""):
             break
         if item["body"] in session.bodies or item["score"] < 7 or item["body"].casefold() in seen:
             continue
-        if not org_aster_context.shareable(item["body"]):
+        view = views.get(item["id"])
+        # Share a relevant idea, never private relationship impressions or their rationale.
+        if view and view["kind"] in ("relationship","place"):
+            continue
+        wording = item["body"].split("\n",1)[0] if view else item["body"]
+        if not org_aster_context.shareable(wording):
             continue
         if len(pinned)>=3:
             break
         pinned.append(item["id"])
         seen.add(item["body"].casefold())
-        facts.append({"at":item["created_at"], "via":"Studio memory", "text":item["body"]})
+        fact = {"at":item["created_at"], "via":"Studio memory", "text":wording}
+        if view:
+            fact.update(via="personal interpretation",confidence=view["confidence"],
+                        salience=org_recall.salience(now-item["created_at"],view=view))
+        facts.append(fact)
     session.memory_inputs = tuple(pinned)
     if facts:
         context["studio_context"] = [

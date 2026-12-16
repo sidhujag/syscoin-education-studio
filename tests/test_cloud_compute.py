@@ -1,0 +1,216 @@
+"""End-to-end synthetic dispatch. No account access or real orders."""
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from hashlib import sha256
+import json
+from threading import Barrier
+from unittest import TestCase
+from unittest.mock import patch
+
+from tests import test_pg_dispatch as dispatch
+from tests.test_cloud_provider import reply
+from studio import cloud_rental as rental, cloud_resources, cloud_tensor, org_compute as pool, org_store, org_runtime
+
+
+MARKET=dict(code=0,my_servers=[10],servers=[
+    dict(id=i,rented=i==11,mrl=48,specs=dict(gpu="1x NVIDIA GeForce RTX 3090",gpuram=24,ram=64),
+         price=dict(on_demand=dict(usd=price))) for i,price in [(10,1),(11,2),(13,24),(18,12)]])
+GPU=dict(action="gpu",purpose="Stress test the public count model",job=0,
+         program='[["normal",10000000,1],["gt","$0",1.5],["mean","$1"]]')
+CPU=dict(action="cpu",purpose="Check a public counter",program="print(sum(range(1000)))",job=0)
+
+
+class Compute(TestCase):
+    def setUp(self):
+        f=self.f=dispatch.SharedDispatch()
+        self.addCleanup(f.doCleanups)
+        f.transport=self.transport
+        f.setUp()
+        self.now=f.now
+        self.owner=f.owner
+        self.worker=f.worker
+        self.path=f.owner.swarm.db_path
+        self.orders=[]
+        self.choice=GPU
+        self.key="clore-"+sha256(b"simulated only").hexdigest()
+        self.pair=self.f.action("resource",slot="faucet",action="pair",revision=0)["token"]
+        self.f.action("resource",slot="clore",action="save",value=self.key,revision=0)
+        self.enterContext(patch.object(rental,"_http",side_effect=self.provider))
+        self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("No network")))
+
+    def provider(self,key,body=None):
+        self.assertEqual(key,self.key)
+        if body is None:
+            return MARKET
+        self.orders.append(body)
+        return {"code":0}
+
+    def transport(self,*a,**kw):
+        conn=dispatch.SharedDispatch.transport(self.f,*a,**kw)
+        send=conn.request.side_effect
+        def send_work(method,path,*,body,headers):
+            send(method,path,body=body,headers=headers)
+            self.packet=json.loads(body)
+            document=json.loads(conn.getresponse.return_value.getvalue())
+            item=document["output"][-1]["content"][0]
+            item["text"]=json.dumps(dict(json.loads(item["text"]),compute=self.choice))
+            conn.getresponse.return_value=reply(document)
+        conn.request.side_effect=send_work
+        return conn
+
+    def allow(self,budget="1",revision=0):
+        return self.f.action("compute",revision=revision,action="allow",key_revision=1,
+                             confirm_spend=True,currency="usd",budget=budget)
+
+    def state(self):
+        return self.f.action("resources")["compute"]
+
+    def run_agent(self):
+        self.f.start(50)
+        self.assertTrue(self.f.tick(self.worker))
+        self.assertNotIn(self.key,str(self.packet))
+        self.assertNotIn(self.pair,str(self.packet))
+        self.assertEqual(self.state()["jobs"][0]["actor"],"coordinator")
+        self.assertEqual(self.state()["jobs"][0]["state"],"queued")
+
+    def tick(self,seconds=1):
+        rental.tick(self.worker,clock=lambda:self.now+seconds)
+
+    def gpu(self,data=None,seconds=6):
+        token=self.orders[0]["env"]["STUDIO_LEASE"]
+        return rental.exchange(self.worker,token,data or {},clock=lambda:self.now+seconds)
+
+    def test_real_dispatch_selection_reconnect_and_shared_receipt(self):
+        self.allow()
+        self.run_agent()
+        self.tick()
+        self.worker=self.f.cold()
+        self.tick()
+        self.assertEqual(len(self.orders),1)
+        order=self.orders[0]
+        self.assertEqual((order["renting_server"],order["required_price"],order["rental_hours"]),(18,12,1))
+        self.assertEqual(order["ports"],{})
+        self.assertFalse(order["auto_renew"])
+        self.assertNotIn(self.key,str(order))
+        self.assertNotIn(GPU["purpose"],str(order))
+        self.assertNotIn("STUDIO_LEASE",str(self.state()))
+        self.assertNotIn(order["env"]["STUDIO_LEASE"],str(self.state()))
+        self.assertEqual(self.state()["leases"][0]["state"],"ordered")
+        self.assertEqual(Decimal(self.state()["leases"][0]["amount"]),Decimal("0.625"))
+        self.assertEqual(self.gpu(),dict(ok=True,job=1,program=GPU["program"]))
+        self.assertEqual(self.gpu(),{"ok":True})
+        with self.assertRaises(ValueError):
+            self.gpu(dict(job=1,output='["private"]'))
+        result=dict(job=1,output="[0.066]")
+        self.assertTrue(self.gpu(result)["ok"])
+        self.assertTrue(self.gpu(result)["ok"])
+        with self.assertRaises(PermissionError):
+            self.gpu(dict(job=1,output="[0.9]"))
+        self.assertEqual(self.state()["jobs"][0]["state"],"completed")
+        with org_store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_notes WHERE source='Compute receipt'").fetchone()[0],1)
+            for actor in ("engineering","marketing","community","developers","design","community-spanish"):
+                person=org_store.member(db,actor)
+                context={}
+                schema={"properties":{},"required":[]}
+                pool.attach(db,person,self.now+10,context,schema)
+                self.assertEqual(context["compute_pool"]["recent"][0]["output"],"[0.066]")
+                self.assertNotIn(GPU["program"],str(context))
+                self.assertIn("gpu",schema["properties"]["compute"]["properties"]["action"]["enum"])
+        with self.assertRaises(PermissionError):
+            self.gpu(seconds=3602)
+
+    def test_simultaneous_workers_share_one_order(self):
+        self.allow("")
+        self.run_agent()
+        rendezvous=Barrier(2)
+        def purchase(key,body=None):
+            if body is None:
+                rendezvous.wait(timeout=8)
+            return self.provider(key,body)
+        with patch.object(rental,"_http",side_effect=purchase),ThreadPoolExecutor(2) as workers:
+            list(workers.map(lambda s:rental.tick(s),[self.worker,self.owner]))
+        self.assertEqual(len(self.orders),1)
+        self.assertEqual(len(self.state()["leases"]),1)
+
+    def test_unknown_lost_post_keeps_reservation_without_retry(self):
+        self.allow()
+        self.run_agent()
+        def uncertain(*args):
+            result=self.provider(*args)
+            if len(args)>1:
+                raise TimeoutError()
+            return result
+        with patch.object(rental,"_http",side_effect=uncertain):
+            self.tick()
+            self.worker=self.f.cold()
+            self.tick(240)
+        self.assertEqual(len(self.orders),1)
+        self.assertEqual(self.state()["leases"][0]["state"],"uncertain")
+        self.assertIn("reserved",self.state()["issue"])
+        self.assertEqual(self.gpu(seconds=241)["job"],1)
+        self.assertEqual(self.state()["leases"][0]["state"],"online")
+
+    def test_budget_before_reservation_and_revoke_during_quote(self):
+        self.allow("0.624")
+        self.run_agent()
+        self.tick()
+        self.assertFalse(self.orders)
+        self.assertIn("budget",self.state()["issue"])
+        self.assertEqual(self.state()["leases"],[])
+
+    def test_account_replaced_while_quoting(self):
+        self.allow()
+        self.run_agent()
+        def replace(key):
+            self.f.action("resource",slot="clore",action="save",revision=1,value="new"+self.key)
+            return MARKET
+        with patch.object(rental,"_http",side_effect=replace):
+            self.tick()
+        self.assertEqual(self.orders,[])
+        self.assertFalse(self.state()["enabled"])
+        self.assertEqual(self.state()["jobs"][0]["state"],"cancelled")
+
+    def test_owner_stop_during_quote_and_restart(self):
+        self.allow()
+        self.run_agent()
+        def stop(key):
+            self.f.stop()
+            return MARKET
+        with patch.object(rental,"_http",side_effect=stop):
+            self.tick()
+        self.f.start(50)
+        self.tick()
+        self.assertFalse(self.orders)
+        self.assertEqual(self.state()["jobs"][0]["state"],"cancelled")
+
+    def test_disable_blocks_even_a_previously_ordered_machine(self):
+        self.allow()
+        self.run_agent()
+        self.tick()
+        self.f.action("compute",action="disable",revision=1)
+        self.assertEqual(self.gpu(),{"stop":True})
+
+    def test_owned_offer_runs_without_paid_account_and_revoke_rejects_result(self):
+        cloud_resources.heartbeat(self.owner,{"slot":"faucet","offer":True},self.pair)
+        self.choice=CPU
+        self.run_agent()
+        self.tick()
+        self.assertFalse(self.orders)
+        def batch(**more):
+            return cloud_resources.owned_batch(self.worker,self.pair,{"slot":"faucet",**more})
+        self.assertEqual(batch(),dict(ok=True,job=1,program=CPU["program"]))
+        self.assertEqual(batch(),{"ok":True})
+        self.assertEqual(batch(job=1,output="499500"),{"ok":True})
+        self.assertEqual(self.state()["jobs"][0]["output"],"[499500]")
+        self.f.action("resource",action="revoke",slot="faucet",revision=1)
+        with self.assertRaises(PermissionError):
+            batch(job=1,output="499500")
+
+    def test_graph_data_only(self):
+        for steps in ([["range",100000001]], [["call","evil"]], [["sum","$0"]],
+                      [["normal",20,1],["values",[1,2]],["mul","$0","$1"]],
+                      [["values",[False]]], [["pack","token"]], [["range",100]]):
+            with self.assertRaises(ValueError):
+                cloud_tensor.validate(steps)
+        self.assertEqual(cloud_tensor.validate(json.loads(GPU["program"])),1)

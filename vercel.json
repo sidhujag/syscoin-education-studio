@@ -1,12 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "mkdir -p public && cp portal/index.html portal/app.js portal/style.css portal/syscoin.svg portal/signin.html portal/signin.js public/",
+  "buildCommand": "python3 -B studio/cloud_snapshot.py && mkdir -p public && cp portal/index.html portal/app.js portal/ui.js portal/access.js portal/work.js portal/voice.js portal/engineering.js portal/resources.js portal/style.css portal/syscoin.svg portal/signin.html portal/signin.js public/",
   "outputDirectory": "public",
   "cleanUrls": false,
   "functions": {
     "api/studio.py": {
-      "includeFiles": "{studio/*.py,sources/catalog.json,sources/*.md,sources/licenses/syscoin-core.txt}",
+      "includeFiles": "{studio/*.py,studio/deployment.pack,sources/catalog.json,sources/*.md,sources/licenses/syscoin-core.txt}",
       "excludeFiles": "{tests/**,docs/**,portal/**,public/**,web/**,episodes/**,adapters/**,scripts/**}"
     }
   },
@@ -28,7 +28,7 @@
         { "key": "X-Frame-Options", "value": "DENY" },
         { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=(), payment=()" }
+        { "key": "Permissions-Policy", "value": "camera=(), microphone=(self), geolocation=(), payment=()" }
       ]
     },
     {

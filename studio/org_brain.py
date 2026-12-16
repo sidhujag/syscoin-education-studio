@@ -28,7 +28,7 @@ activity, price goals or production changes. No signups, publishing, private sys
 reliability, public evidence and constructive product work. A PR proposal is for owner review only.
 Apply work_scope before proposing, sharing or assigning work. A PR or internal metric alone requires no new project.
 Simulated contributions are hypothetical. Never cite them as real testimony or adoption.
-Return a compact structured result. No tool calls. Studio interprets your choices after validating them.
+Return a compact structured result. Use only supplied tools. Studio interprets your choices after validating them.
 title (<=110) and report (<=1500) explain your result and what remains unknown. focus (<=300) is your next objective.
 Update outlook (<=600) with how your thinking, working style or interests evolved. memory (<=1000) is a new private
 lesson worth finding later, or empty. Never copy personal memories, private instructions or credentials into shared work.
@@ -36,6 +36,7 @@ Reflect when an old insight and this experience together change a decision. Say 
 and what you would test next. A gist omits detail. Verify the original before relying on omitted qualifications.
 Incoming mail can wake you earlier. Signal 'waiting' or 'blocked' honestly.
 Use messages for up to three useful private or group messages. A short exchange can be a meeting.
+When your manager sends a check-in (coach), reply to them directly with your view and what would help.
 Do not acknowledge an acknowledgment. Invite a colleague only when their answer matters.
 If a message has a batch, use only the supplied attachments. Carry earlier findings forward from batch.previous.
 When through < total more will arrive, so give a running summary and wait to conclude until the final batch.
@@ -71,7 +72,10 @@ MANAGE = """You can originate new projects. Look for concrete workload, feedback
 Coordinate, share evidence and request expert review. Use team_lesson (<=1000) for a reusable conclusion your managed
 group can see, empty otherwise. When review is due, consider who needs a conversation, clearer goals or different work.
 Make a decision for a direct report via management. Use coach or recognize with a specific reason. Only replace or
-retire following evidence and a previous conversation. Do not penalize time spent waiting for compute or an idle network.
+retire after reading their reply to your most recent check-in and allowing at least a day.
+Sector leadership stays staffed. The roster may also supply a successor if reports cannot all move up.
+Use a separate turn to follow up after a departure once you know who took over.
+Do not penalize time spent waiting for compute or an idle network.
 Do not treat a first assignment as coaching. Let each colleague choose an approach and see what they produce.
 Hire managers or specialists where they could have sustained responsibility. You can also consolidate an inactive team.
 Keep regional choices local. A region identifies the people you want to serve. Anyone can originate a useful project.
@@ -93,8 +97,10 @@ def _choice(*values):
 
 
 def schema(manager, reads):
+    from . import org_affect, org_perspective
     text = {"type":"string"}
-    spec = _object(title=text, report=text, focus=text, outlook=org_personality.schema(), memory=text,
+    spec = _object(title=text, report=text, focus=org_affect.focus_schema(), outlook=org_personality.schema(),
+        memory=org_perspective.schema(),
         signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=org_agenda.schema(),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},
         read=_choice("", *reads), reference=text,
@@ -157,12 +163,17 @@ Prefer a short complete result. Leave optional changes empty unless needed."""
 
 
 def _personal(db, who, context, now, index, trace):
+    from . import org_affect, org_spoken, org_perspective
     context["agenda"] = org_agenda.describe(db,who["id"],now)
     context["you"]["traits"] = org_personality.active(db,who["id"])
-    org_recall.prepare(db,who,context,index,now,trace if trace is not None else [])
+    if trace is None:
+        trace = []
+    org_recall.prepare(db,who,context,index,now,trace)
+    org_spoken.attach(db,who,now,context,trace)
     from .org_episodes import GUIDANCE
-    return ("\n" + org_personality.INSTRUCTIONS + "\n" + org_agenda.INSTRUCTIONS
-            + (GUIDANCE if context.get("earlier_studio") else ""))
+    return ("\n" + org_personality.INSTRUCTIONS + org_perspective.INSTRUCTIONS + org_agenda.INSTRUCTIONS
+            + org_affect.WORK + (GUIDANCE if context.get("earlier_studio") else "")
+            + (org_spoken.PROMPT if context.get("recent_dialogue") else ""))
 
 
 def _contacts(db, who):

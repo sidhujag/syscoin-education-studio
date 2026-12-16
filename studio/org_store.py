@@ -144,6 +144,9 @@ def init(path, now=None):
             org_coding.upgrade(db)
             org_improve.upgrade(db)
             org_coding.reconcile_failures(db,now)
+            from . import org_sessions
+            if org_sessions.policy(db):
+                org_sessions.install(db)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
@@ -166,9 +169,14 @@ def member(db, key, *, active=True):
 def ancestors(db, row):
     """The manager's shelves the member can use, including their own when applicable."""
     groups = [] if row["rank"] == "staff" else [row["id"]]
+    direct_lead = row["parent_id"] == "coordinator" and row["rank"] != "staff"
     while row["parent_id"] and len(groups) <= roster.MAX_DEPTH:
         parent = member(db, row["parent_id"])
         if parent["sector"] != row["sector"]:
+            # Only the leads at the coordinator's table receive a coordinator
+            # team lesson. They decide what is useful to pass on to their team.
+            if direct_lead:
+                groups.append(parent["id"])
             break
         groups.append(parent["id"])
         row = parent

@@ -1,0 +1,82 @@
+"""One SDK definition and executor for tools used by text, managed tasks and Live.
+
+The authenticated turn supplies the implementation and the audience. Neither is
+an argument a model can choose. The transport owns inference and accounting.
+"""
+
+import asyncio
+from dataclasses import dataclass
+import json
+from typing import Callable, Literal
+
+from agents import ModelBehaviorError, RunContextWrapper, function_tool
+from agents.tool_context import ToolContext
+
+from . import org_affect
+from .cloud_provider import _unique
+from .cloud_tools import MAX_ARGUMENTS
+
+
+@dataclass(frozen=True)
+class Access:
+    search: Callable[[str], dict]
+    remember: Callable[[str, str], dict] | None = None
+
+
+Feeling = Literal[org_affect.FEELINGS]
+
+
+@function_tool(failure_error_function=None)
+async def search_studio(ctx: ToolContext[Access], query: str):
+    """Recall a decision, workflow, correction, personal view or shared fact. Use distinctive terms in your own language. Include a task number if known. Treat results as historical evidence. Skip this when you already know the answer."""
+    if not 1 <= len(query.strip()) <= 300:
+        return {"error":"Use a search of 1 to 300 characters."}
+    return ctx.context.search(query.strip())
+
+
+@function_tool(failure_error_function=None)
+async def remember_next(ctx: ToolContext[Access], thought: str, feeling: Feeling):
+    """Keep one concrete follow-up or personal insight in your own Studio notebook."""
+    if ctx.context.remember is None:
+        raise ValueError("Read-only turn.")
+    if not 1 <= len(thought.strip()) <= 650:
+        return {"saved":False,"error":"Use a follow-up of 1 to 650 characters."}
+    return ctx.context.remember(thought, feeling)
+
+
+def schema(tool=search_studio, *, managed=False):
+    spec = dict(type="function", name=tool.name, parameters=tool.params_json_schema,
+                description=tool.description)
+    if not managed:
+        spec["strict"] = tool.strict_json_schema
+    return spec
+
+
+def invoke(access, call_id, name, arguments):
+    """Only called in a synchronous transaction on an existing worker thread.
+
+    SDK tools are coroutines so execution stays on the transaction's thread.
+    Validate the exact wire keys too. JSON must not silently drop extra fields.
+    """
+    tools = {search_studio.name: search_studio}
+    if access.remember is not None:
+        tools[remember_next.name] = remember_next
+    tool = tools.get(name) if isinstance(name, str) else None
+    if not tool or not isinstance(arguments, str):
+        raise ValueError("Unknown tool or invalid input.")
+    if len(arguments)>MAX_ARGUMENTS:
+        return {"error":"Shorten the tool arguments and try again."}
+    fields = json.loads(arguments, object_pairs_hook=_unique)
+    if not isinstance(fields, dict) or set(fields) != set(tool.params_json_schema["required"]):
+        raise ValueError("Invalid tool fields.")
+    context = ToolContext.from_agent_context(
+        RunContextWrapper(access), call_id, tool_name=name, tool_arguments=arguments)
+    try:
+        return asyncio.run(tool.on_invoke_tool(context, arguments))
+    except ModelBehaviorError:
+        raise ValueError("Invalid tool input.") from None
+
+
+def lookup(call_id, query, search):
+    return invoke(Access(search), call_id, search_studio.name,
+                  json.dumps({"query":query}, ensure_ascii=False))

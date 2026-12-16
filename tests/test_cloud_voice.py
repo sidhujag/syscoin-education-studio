@@ -117,6 +117,7 @@ class Live(TestCase):
                         self.assertEqual(profile["audio"]["output"]["voice"],cloud_voice.voice(actor))
                         self.assertIn("search_studio",str(profile["delegation"]))
                         self.assertEqual("Greet people when natural" in profile["instructions"],shared)
+                        self.assertEqual("Daybreak Blue" in profile["instructions"],not shared)
                         recall=cloud_voice._memory(db,who,"Lantern",self.now+60,None,shared)
                         self.assertEqual([r["body"] for r in recall["matches"]],
                                          [f"Lantern diagram number {i}."])

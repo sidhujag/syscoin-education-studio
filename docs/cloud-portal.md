@@ -41,7 +41,10 @@ openssl rand -base64 32 | tr '+/' '-_'
 Deploy to production and sign in as the owner. **Worker offline** is expected with zero instances. Viewers can see the team and shared activity. Only the owner can send private messages or manage settings.
 
 1. In **Settings → OpenAI keys**, choose **Default** under **Key for**. Enter your OpenAI API key and select **Save key**. Studio encrypts each key before storage. Starting work always requires a default key.
-2. Optionally save a distinct key for **Engineering**, **Developers**, **Marketing** or **Community**. Coordination and teams without a key use the default. Removing a team key restores that behavior.
+2. Optionally save a distinct key for **Engineering**, **Developers**, **Marketing** or **Community**. Coordination and teams without a key use the default. Removing a team key restores that behavior. Save each key separately. The five slots share one call budget and concurrency limit.
+3. Set up managed sessions and Studio improvements after saving your keys. Editing any key resets both permissions.
+
+Engineering coordinates requests for Daybreak Blue review through private messages. If a decision blocks a team, staff ask their manager and managers can ask the current Engineering lead. Engineering can request owner review and send back the cleared outcome or what remains pending. Studio has no dedicated Daybreak API integration. A saved key or [individual Codex approval](https://developers.openai.com/api/docs/guides/daybreak) does not establish API approval.
 
 To edit keys later, select **Stop work** and wait for all active turns to finish. All five keys share one revision. If another tab changes any key, refresh and review the selected team before saving. Starting paid work and revealing or changing keys require a Google sign-in within the last five minutes.
 

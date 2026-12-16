@@ -47,6 +47,30 @@ class Chats(TestCase):
         f.update("UPDATE org_events SET unread=0 WHERE id=?",event)
         self.assertNotIn("protocol",{c["id"] for c in self.context("marketing")["contacts"]})
 
+    def test_blocked_copy_gets_a_private_engineering_answer_via_its_manager(self):
+        f = self.f
+        f.ask("changes", "Is this release wording cleared?")
+        route = [
+            ("changes", "editorial", "Please check whether this draft is cleared."),
+            ("editorial", "engineering", "Can you coordinate the Daybreak Blue review?"),
+            ("engineering", "editorial", "Owner review pending. Please hold the copy."),
+            ("editorial", "changes", "Hold the draft pending review."),
+        ]
+        for i, (actor, recipient, body) in enumerate(route):
+            f.restart()
+            self.assertTrue(f.tick(after=5, messages=[scripted.mail(recipient, body)]))
+            packet = f.sent[-1]
+            self.assertEqual(packet["you"]["id"], actor)
+            self.assertIn("Daybreak Blue", " ".join(packet["work_scope"]))
+            if i:
+                self.assertIn(route[i-1][2], [m.get("body") for m in packet["messages"]])
+        f.restart()
+        question, answer = self.items("pair:editorial:engineering")
+        self.assertEqual(answer["reply_to"], question["id"])
+        self.assertEqual(self.items("pair:changes:editorial")[-1]["body"], route[-1][2])
+        self.assertFalse(self.items("pair:changes:engineering"))
+        self.assertNotIn(route[1][2], json.dumps(self.context("community")))
+
     def test_reply_ids_and_conversation_survive_concurrent_mail_retry_and_restart(self):
         messages = [self.send("message",member_id="coordinator",body=text)["event_id"]
                     for text in ("Will you join?", "Can you hear us?")]

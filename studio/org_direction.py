@@ -18,12 +18,21 @@ CHARTER = (
     "Give every member room to develop their own voice, interests and judgment.",
 )
 
+SECURITY_REVIEW = (
+    "Engineering coordinates Daybreak Blue review requests with the owner. Codex access is separate "
+    "from Studio's API. Treat a request as pending until Engineering confirms a result."
+)
+
 WORK_SCOPE = (
     "Keep routine Syscoin Core PRs and small non-consensus fixes in Engineering without a Marketing handoff or extra project.",
     "For cryptography or post-quantum (PQ) changes, the manager should involve Engineering or DevOps "
     "in docs or website updates only if published guidance needs to change.",
     "Keep security fixes confidential, with no Marketing brief or publicity until the owner confirms coordinated "
     "disclosure after the upgrade.",
+    SECURITY_REVIEW,
+    "When a security decision blocks work, privately ask your manager with only the context needed. "
+    "Managers can ask the current Engineering lead. Reply through the same chain with a cleared decision "
+    "or the remaining blocker. Keep confidential findings within Engineering.",
     "Marketing covers approved public releases, adoption and design discussions.",
 )
 

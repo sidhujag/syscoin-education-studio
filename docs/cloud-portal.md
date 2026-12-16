@@ -1,13 +1,14 @@
 # Deploy the team portal on Vercel
 
-One Vercel project serves the portal, the Python API at `/api/studio` and a [background worker](cloud-worker.md). Use **Production** only. A new workspace starts with paid work off and no desktop history.
+One Vercel project serves the portal, the Python API at `/api/studio` and a [background worker](cloud-worker.md). Studio connects to the workspace only in **Production**. A new workspace starts with paid work off and no desktop history.
 
 **Team** opens the people and their conversations. Select **All chats** for the full list of direct and group conversations. **Work** shows initiatives and shared work. **Review** holds private engineering decisions. **Settings** controls access to paid work. Read [how Aster and the team work](cloud-members.md) for delegation, memory, calls and the optional Studio improvement grant.
 
 ## Set up the project
 
 1. Import the repository root into Vercel. Keep the build settings in `vercel.json` and choose a stable production domain. In Environment Variables, enable [access to system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables). The API and daemon need `VERCEL_ENV` and `VERCEL_DEPLOYMENT_ID` to verify that they run the same production release.
-   The private Python bundle includes the verified multilingual encoder. New projects normally support [large functions](https://vercel.com/docs/functions/limitations#large-functions). If the build reports a 225 MB limit, enable Fluid compute and set `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` in Vercel before redeploying.
+
+   Studio ships the same multilingual memory model with the API and the worker. The API bundle can exceed Vercel’s [500 MB standard Python limit](https://vercel.com/docs/functions/runtimes/python#controlling-what-gets-bundled). Use Fluid compute with Active CPU and enable [large functions](https://vercel.com/docs/functions/limitations#large-functions). For an existing project, set `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` for both **Preview** and **Production**, then rebuild. This build flag is safe to share across environments. Keep the database, Google configuration and vault key in Production only.
 2. Create a [Google OAuth web client](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid). Add the exact HTTPS origin under **Authorized JavaScript origins**, without a path or trailing slash.
 3. Provision PostgreSQL separately, even on Vercel Pro. Use Neon or a compatible provider. Give the application a dedicated database and a role that can create tables and read and write data.
 4. Add these server variables to **Production** only. Mark the database URL and vault key [Sensitive](https://vercel.com/docs/environment-variables/sensitive-environment-variables). Keep both out of client code and source control.

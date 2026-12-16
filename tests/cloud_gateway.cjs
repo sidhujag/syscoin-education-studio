@@ -111,6 +111,31 @@ test("Only supported operations, query fields and member IDs reach FastAPI", asy
   assert.equal(sent.length, 0);
 });
 
+test("GET messages forwards one optional before cursor without rounding the ID", async t => {
+  const { call, sent } = await setup(t);
+  for (const before of ["1", "999999999999999999"]) {
+    assert.equal((await call("messages&before=" + before + "&member=keiko")).statusCode, 200);
+    assert.equal(sent.at(-1).url, backend + "/v1/messages?member=keiko&before=" + before);
+  }
+  assert.equal(sent.length, 2);
+});
+
+test("Invalid cursors, duplicate fields and unsupported queries stay at the gateway", async t => {
+  const { call, sent } = await setup(t);
+  for (const before of ["", "0", "01", "-1", "%2B1", "1.2", "1e3", "1%0A", "9".repeat(19)]) {
+    assert.equal((await call("messages&member=keiko&before=" + before)).statusCode, 400);
+  }
+  for (const op of ["messages&before=1", "messages&member=keiko&other=1",
+    "messages&member=keiko&before=1&before=1", "messages&member=keiko&before=1&op=messages",
+    "messages&member=keiko&before=1&member=romi", "messages&member=keiko&before=1&other=2",
+    "session&before=1", "settings&before=1", "snapshot&before=1"]) {
+    assert.equal((await call(op)).statusCode, 400);
+  }
+  assert.equal((await call("message&before=1", "POST")).statusCode, 400);
+  assert.equal((await call("messages&member=keiko&before=1", "POST")).statusCode, 405);
+  assert.equal(sent.length, 0);
+});
+
 test("All requests need the portal marker and writes require the exact HTTPS origin", async t => {
   const { call, sent } = await setup(t);
   for (const value of [undefined, "0", "1, 1"]) {

@@ -8,11 +8,12 @@ from unittest.mock import patch
 import secrets
 import time
 
-if not all(find_spec(name) for name in ("fastapi","cryptography","httpx")):
-    raise SkipTest("Install cloud requirements and httpx for the hosted HTTP checks.")
+if (not all(find_spec(name) for name in ("fastapi","cryptography"))
+        or not any(find_spec(name) for name in ("httpx2","httpx"))):
+    raise SkipTest("Install cloud requirements and httpx2 or httpx for the hosted HTTP checks.")
 
 from fastapi.testclient import TestClient
-from studio import cloud, cloud_identity, org_store, org_runtime
+from studio import cloud, cloud_identity, org_coordination, org_store, org_runtime
 
 
 class HostedService(TestCase):
@@ -94,6 +95,68 @@ class HostedService(TestCase):
         self.assertEqual(c.post("/v1/logout",json={}).status_code,200)
         self.assertEqual(c.post("/v1/reveal-key",json={}).status_code,401)
         self.assertEqual(viewer.get("/v1/snapshot").status_code,200)
+
+    def test_owner_history_and_reports_have_independent_windows(self):
+        self.login()
+        path = "/v1/messages?member=coordinator"
+        with org_store.database(self.service.swarm.db_path, write=True) as db:
+            now = int(time.time())
+            reports = [org_store.event(db,now,"coordinator",kind,"Report "+str(i),"Report body")
+                       for i,kind in enumerate(("progress","blocked","waiting","interruption","progress","waiting"))]
+            org_store.event(db,now,"marketing","progress","Separate report")
+            ids = [org_store.event(db,now,"owner","message","Owner direction",f"Private {i}",peer="coordinator")
+                   for i in range(81)]
+        first = self.client.get(path).json()
+        self.assertEqual(set(first), {"member","items","before","reports"})
+        self.assertEqual(first["before"], ids[-40])
+        self.assertEqual([r["id"] for r in first["reports"]], reports[::-1][:5])
+        self.assertEqual(first["reports"][0], dict(id=reports[-1],title="Report 5",kind="waiting",created_at=now))
+        # A concurrent new message must not move the next page's boundary.
+        reply = self.client.post("/v1/message",json=dict(member_id="coordinator",body="New",version=1,request_id="new"))
+        self.assertEqual(reply.status_code, 200)
+        next_page = path+"&before="+str(first["before"])
+        second = self.client.get(next_page).json()
+        self.assertEqual(second["before"], ids[-80])
+        oldest = self.client.get(path+"&before="+str(second["before"])).json()
+        self.assertIsNone(oldest["before"])
+        self.assertEqual([item["id"] for page in (oldest,second,first) for item in page["items"]],ids)
+        self.assertEqual(first["reports"], second["reports"])
+        self.assertEqual(first["reports"], oldest["reports"])
+        viewer = self.open(self.app)
+        self.addCleanup(viewer.close)
+        self.login("reader",viewer)
+        self.assertEqual(viewer.get(next_page).status_code,403)
+        self.assertNotIn("Report 5",viewer.get("/v1/snapshot").text)
+
+    def test_history_cursor_is_one_positive_integer(self):
+        self.login()
+        path = "/v1/messages?member=coordinator&before="
+        for bad in ("", "0", "01", "-1", "1.5", "1&before=2", "1"*19):
+            with self.subTest(before=bad):
+                self.assertEqual(self.client.get(path+bad).status_code,400)
+        self.assertEqual(self.client.get(path+"9"*18).json(),
+                         {"member":"coordinator","items":[],"before":None,"reports":[]})
+
+    def test_held_report_stays_hidden_even_when_reply_is_on_an_older_page(self):
+        self.login()
+        path = "/v1/messages?member=coordinator"
+        with org_store.database(self.service.swarm.db_path,write=True) as db:
+            now = int(time.time())
+            key = org_coordination.create(db,now,dict(track="joint",title="Original",body="Review this."))["project_id"]
+            report = org_store.event(db,now,"coordinator","progress","Withheld title","Withheld body")
+            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,'dm:coordinator')", (report,))
+            db.execute("INSERT INTO org_brief_links VALUES('event',?,?)", (report,key))
+            for i in range(51):
+                org_store.event(db,now,"owner","message","New direction",str(i),peer="coordinator")
+        self.assertEqual(self.client.get(path).json()["reports"][0]["title"],"Withheld title")
+        with org_store.database(self.service.swarm.db_path,write=True) as db:
+            db.execute("UPDATE org_briefs_workflow SET phase='archived' WHERE project_id=?", (key,))
+        latest = self.client.get(path)
+        earlier = self.client.get(path+"&before="+str(latest.json()["before"]))
+        for page in (latest,earlier):
+            self.assertNotIn("Withheld",page.text)
+            self.assertEqual(page.json()["reports"][0]["title"],"Source on hold")
+        self.assertTrue(earlier.json()["items"][0]["held"])
 
     def test_owner_confirmation_and_key_lifetime(self):
         c = self.client

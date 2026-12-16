@@ -63,7 +63,11 @@ async function portal(t,{role="owner",width=1150}={}){
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
       const read=["session","snapshot","messages","settings"].includes(op);
-      assert.deepEqual([...url.searchParams.keys()],op==="messages"?["op","member"]:["op"]);
+      const expected=op==="messages"?["op","member"]:["op"];
+      if(op==="messages"&&url.searchParams.has("before")) {
+        expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
+      }
+      assert.deepEqual([...url.searchParams.keys()],expected);
       assert.equal(req.method(),read?"GET":"POST");
       assert.equal(req.headers()["x-studio-request"],"1");
       const body=read?null:req.postDataJSON();
@@ -74,7 +78,7 @@ async function portal(t,{role="owner",width=1150}={}){
         posts.push({op,body});
       }
       assert.ok(Object.hasOwn(handlers,op),"Unexpected op "+op);
-      const reply=await handlers[op](read?member:body);
+      const reply=await handlers[op](read?member:body,url.searchParams.get("before"));
       if(reply==="drop")return route.abort();
       return route.fulfill({json:reply.error?{error:reply.error}:reply,status:reply.error?reply.status:200});
     }catch(e){errors.push(e.message);return route.abort();}
@@ -313,6 +317,30 @@ test("Owner to viewer account change clears a private conversation and unsent te
   assert.equal(await p.inputValue("#draft"),"");
   assert.equal(await p.textContent("#messages"),"");
   assert.equal(await p.isVisible("#detail"),false);
+  assert.deepEqual(posts,[]);
+});
+
+test("Older private history preserves the draft and resets the cursor for another member",async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width:390});
+  handlers.messages=(member,before)=>({member,before:before?null:42,
+    reports:[{title:"Fresh report for "+member,created_at:now}],
+    items:[{member_id:member,body:(before?"Before "+before:"Latest")+" from "+member,created_at:now}]});
+  await open();
+  await p.locator('[data-member="eng"]').first().click();
+  await p.waitForSelector("#messages article");
+  await p.fill("#draft","Question");
+  await p.click("#older");
+  await p.waitForSelector("#messages :text('Before 42 from eng')");
+  await p.clock.fastForward(3600);
+  await p.waitForSelector("#recent :text('Fresh report for eng')");
+  assert.equal(await p.inputValue("#draft"),"Question");
+  await p.click("#latest");
+  await p.waitForSelector("#messages :text('Latest from eng')");
+  await p.fill("#draft","");
+  await p.click("#older");
+  await p.waitForSelector("#latest");
+  await p.click("#reports button");
+  await p.waitForSelector("#messages :text('Latest from dev-1')");
   assert.deepEqual(posts,[]);
 });
 

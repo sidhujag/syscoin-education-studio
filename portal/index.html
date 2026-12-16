@@ -78,6 +78,10 @@
 <section id="chat" hidden>
 <div id="recent"></div>
 <div class="row"><h3>Private messages</h3><span class="pill">Owner only</span></div>
+<div class="row" id="pages" hidden>
+<button id="older" type="button">Earlier messages</button>
+<button id="latest" type="button" hidden>Back to latest</button>
+</div>
 <div id="messages" aria-live="polite"></div>
 <form id="send"><label for="draft">Message</label><textarea id="draft" rows="3" maxlength="1200" required placeholder="Ask about a project…"></textarea>
 <div class="row"><small id="receipt" role="status"></small><button class="primary" id="post">Send</button></div></form>

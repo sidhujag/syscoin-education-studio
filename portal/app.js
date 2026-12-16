@@ -12,6 +12,7 @@ const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
 let roster=new Map();
+let messageCursor=null;
 const owner=()=>session?.role==="owner";
 function notice(value=""){text("alert",value); $("alert").hidden=!value;}
 function hideKey(){
@@ -24,7 +25,7 @@ function clean(){
   retired=true; version++; hideKey(); clearTimeout(tick);
   $("newkey").value=$("draft").value=$("goal").value="";
   $("workspace").hidden=$("profile").hidden=$("nav").hidden=true;
-  $("detail").close(); $("messages").replaceChildren();
+  $("detail").close(); $("messages").replaceChildren(); $("recent").replaceChildren();
   pendingPost=pendingControl=state=config=session=null;
 }
 function signedOut(){
@@ -137,7 +138,7 @@ function drawSettings(next,reset=false){
 }
 function inspect(id){
   const p=roster.get(id);if(!p)return;
-  selected=id; version++;pendingPost=null;
+  selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
   text("person",p.name);text("sector",teamNames[p.sector]||p.sector);
   const manager=roster.get(p.manager_id);
   text("description",p.role+(manager?" · Reports to "+manager.name:"")+" · "+(p.working?"Working now":elapsed(p.last_at)));
@@ -158,9 +159,19 @@ function inspect(id){
 }
 $("close").onclick=()=>{if(!$("draft").value||confirm("Discard the unsent draft?"))$("detail").close();};
 $("detail").oncancel=e=>{if($("draft").value&&!confirm("Discard the unsent draft?"))e.preventDefault();};
-$("detail").onclose=()=>{selected=null; version++;pendingPost=null;$("draft").value="";$("messages").replaceChildren();};
+$("detail").onclose=()=>{selected=null; version++;pendingPost=null;$("draft").value="";$("messages").replaceChildren();$("recent").replaceChildren();};
+function openPage(cursor){
+  messageCursor=cursor;version++;$("pages").hidden=true;
+  $("messages").replaceChildren(node("p","empty","Loading messages…"));
+  refresh();
+}
 function drawMessages(list){
   if(list.member!==selected)return;
+  $("pages").hidden=!list.before&&!messageCursor;
+  $("older").hidden=!list.before;
+  $("latest").hidden=!messageCursor;
+  $("older").onclick=()=>openPage(list.before);
+  $("latest").onclick=()=>openPage(null);
   const last=list.reports?.[0];
   $("recent").replaceChildren();
   if(last)$("recent").append(node("h3","","Latest report · "+elapsed(last.created_at)),node("p","",last.title));
@@ -181,7 +192,8 @@ async function refresh(){
   clearTimeout(tick);
   try{
     const [user,next,prefs,chat]=await Promise.all([api("session"),api("snapshot"),
-      owner()&&view==="settings"?api("settings"):null,owner()&&member?api("messages",null,"&member="+encodeURIComponent(member)):null]);
+      owner()&&view==="settings"?api("settings"):null,
+      owner()&&member?api("messages",null,"&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:"")):null]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(currentUser && currentUser!==user.email){clean();location.reload();return;}
     session=user;currentUser=user.email;state=next;
@@ -283,6 +295,7 @@ $("send").onsubmit=e=>{
     pendingPost=null;
     if(selected!==member)return;
     if($("draft").value===body)$("draft").value="";
+    if(messageCursor)openPage(null);
     text("receipt",state.enabled?"Message saved.":"Saved. The team is stopped.");
   });
 };

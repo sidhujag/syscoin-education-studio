@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import cloud_identity, cloud_provider, cloud_vault, cloud_view
-from . import org_runtime, org_store, organization
+from . import org_chat, org_runtime, org_store, organization
 from .swarm import Swarm
 
 LOG = logging.getLogger(__name__)
@@ -146,14 +146,23 @@ class Service:
         if op == "messages":
             if not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
                 return error(400, "Choose one member.")
-            history = organization.read(self.swarm, "chat", {"thread":"dm:" + member})
-            reports = organization.read(self.swarm, "events", {"member_id":member})["items"]
+            before = organization._cursor(data, "before")
+            with org_store.database(self.swarm.db_path) as db:
+                now = int(time.time())
+                history = org_chat.history(db, now, "dm:" + member, before)
+                # A busy conversation must not push the latest reports out of view.
+                reports = [dict(row) for row in db.execute("""SELECT id,title,kind,created_at
+                    FROM org_events WHERE member_id=?
+                    AND kind IN ('progress','blocked','waiting','interruption')
+                    ORDER BY id DESC LIMIT 5""", (member,))]
+                held = org_chat._held(db, now, [r["id"] for r in reports])
+                for report in reports:
+                    if report["id"] in held:
+                        report["title"] = "Source on hold"
             keys = ("id","member_id","body","created_at","unread","held","kind")
             return response({"member":member, "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
-                             "reports":[{k:item[k] for k in ("id","title","kind","created_at")}
-                                        for item in reports if item["member_id"]==member
-                                        and item["kind"] in ("progress","blocked","waiting","interruption")][:5]})
+                             "before":history["before"], "reports":reports})
         with self.lock:
             if op == "settings":
                 return response(self.settings())
@@ -300,6 +309,9 @@ def routes(service):
                 return error(400, "Invalid request.")
             if not isinstance(data,dict) or any(type(v) not in (str, int, bool, type(None)) for v in data.values()):
                 return error(400, "Invalid request.")
+        elif op == "messages" and "before" in request.query_params:
+            cursors = request.query_params.getlist("before")
+            data["before"] = cursors[0] if len(cursors) == 1 else ""
         try:
             return await run_in_threadpool(service.handle, op, data, request.cookies.get(SESSION),
                                            request.cookies.get(NONCE), request.query_params.get("member",""))

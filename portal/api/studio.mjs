@@ -96,8 +96,14 @@ export default async function studio(req, res) {
     const member = query.get("member");
     if (!member || !/^[a-z0-9_-]{1,100}$/.test(member)) return fail(400, "Choose a Studio member.");
     target.searchParams.set("member", member);
+    const before = query.get("before");
+    if (before !== null) {
+      if (!/^[1-9][0-9]{0,17}$/.test(before)) return fail(400, "Invalid message cursor.");
+      target.searchParams.set("before", before);
+    }
   }
-  if (query.size !== (op === "messages" ? 2 : 1)) return fail(400, "Invalid query.");
+  // Exactly one op plus each validated field once. Reject duplicates and unknown keys.
+  if (query.size !== 1 + target.searchParams.size) return fail(400, "Invalid query.");
 
   const outgoing = new Headers({
     "Accept": "application/json",

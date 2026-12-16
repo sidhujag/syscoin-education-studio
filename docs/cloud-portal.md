@@ -29,4 +29,4 @@ Messages and work history are application data on the volume. The model receives
 
 ## Offline checks
 
-Install `requirements-cloud.txt` and `httpx` in a test environment. Run `python -B -m unittest discover -s tests -p 'test_cloud*.py'` and, with the repository's Chromium test dependencies available, `node --test tests/cloud_gateway.cjs tests/cloud_portal.cjs`. These checks use synthetic credentials, isolated storage and scripted provider responses. Verify real sign-in, storage persistence and a metered turn separately on the deployment.
+Install `requirements-cloud.txt` and `httpx2` in a test environment. Run `python -B -m unittest discover -s tests -p 'test_cloud*.py'` and, with the repository's Chromium test dependencies available, `node --test tests/cloud_gateway.cjs tests/cloud_portal.cjs`. These checks use synthetic credentials, isolated storage and scripted provider responses. Verify real sign-in, storage persistence and a metered turn separately on the deployment.

@@ -2,7 +2,6 @@
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 import json
 import logging
 import os
@@ -39,6 +38,7 @@ class Config:
     model: str
     workers: int = 8
     deployment: str = ""
+    alias: str = ""
 
     @classmethod
     def env(cls):
@@ -52,11 +52,12 @@ class Config:
         return cls(env["STUDIO_PORTAL_ORIGIN"],env["CLOUD_GOOGLE_CLIENT_ID"],
                    env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
                    env["CLOUD_VAULT_KEY"], env["CLOUD_API_MODEL"], int(env.get("CLOUD_WORKERS","8")),
-                   deployment)
+                   deployment, alias=env.get("STUDIO_PORTAL_ALIAS", ""))
 
     def check(self):
-        if not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", self.origin):
-            raise ValueError("Use the exact HTTPS portal origin without a trailing slash.")
+        for origin in (self.origin, self.alias or self.origin):
+            if not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", origin):
+                raise ValueError("Use the exact HTTPS portal origin without a trailing slash.")
         if type(self.workers) is not int or not 1 <= self.workers <= len(org_capacity.SLOTS):
             raise ValueError("Use one to eight simultaneous turns.")
 
@@ -394,8 +395,11 @@ def routes(service=None):
         except Exception:
             LOG.error("Hosted storage or configuration unavailable.")
             return error(503, "Studio is unavailable. Check the production configuration.")
-        if (header.get("host","").lower() != urlsplit(current.config.origin).netloc or
-                (write or "origin" in header) and header.getlist("origin") != [current.config.origin]):
+        # Both addresses serve the same workspace. Each browser request must
+        # still come from its own origin, including when both hosts are trusted.
+        origin = "https://" + header.get("host", "").lower()
+        if (len(header.getlist("host")) != 1 or origin not in (current.config.origin, current.config.alias)
+                or (write or "origin" in header) and header.getlist("origin") != [origin]):
             return error(403, "Use the Studio portal.")
         data = {}
         if write:

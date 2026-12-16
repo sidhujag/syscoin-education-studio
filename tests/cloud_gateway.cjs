@@ -52,6 +52,41 @@ test("The root Vercel build publishes only approved static assets and excludes p
   for(const file of assets)assert.deepEqual(readFileSync(path.join(out,file)),readFileSync(path.join(cwd,"portal",file)));
 });
 
+test("The deployment filter preserves a pinned Git commit for private Studio fixes",t=>{
+  const root=mkdtempSync(path.join(tmpdir(),"studio-git-build-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const env={PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1"};
+  const git=(...args)=>execFileSync("git",args,{cwd:root,env,encoding:"utf8"}).trim();
+  git("init","-q","--template=");
+  for(const dir of ["studio","scripts","portal"])mkdirSync(path.join(root,dir));
+  for(const file of ["studio/cloud_snapshot.py","scripts/build_portal.py"]){
+    writeFileSync(path.join(root,file),readFileSync(path.join(__dirname,"..",file)));
+  }
+  writeFileSync(path.join(root,"scripts/setup_org_models.py"),"def main(argv): pass");
+  for(const file of assets)writeFileSync(path.join(root,"portal",file),file);
+  git("add",".");
+  git("-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","-qm","fixture");
+  const head=git("rev-parse","HEAD");
+  git("pack-refs","--all");
+  git("repack","-ad");
+  // Exercise the actual allowlist against a checkout, including its packed refs.
+  writeFileSync(path.join(root,".gitignore"),readFileSync(path.join(__dirname,"../.vercelignore")));
+  const files=readdirSync(path.join(root,".git"),{recursive:true,withFileTypes:true})
+    .filter(f=>f.isFile()).map(f=>path.relative(root,path.join(f.parentPath,f.name)));
+  const ignored=git("check-ignore","--no-index",...files).split("\n");
+  assert.ok(ignored.includes(".git/config")&&ignored.includes(".git/index"));
+  for(const file of ignored)rmSync(path.join(root,file));
+  const build=target=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd:root,env:{...env,
+    VERCEL_ENV:target,VERCEL_GIT_REPO_OWNER:"sidhujag",VERCEL_GIT_REPO_SLUG:"syscoin-education-studio",
+    VERCEL_GIT_COMMIT_SHA:head}});
+  build("production");
+  assert.equal(readFileSync(path.join(root,"studio/deployment.pack")).subarray(0,44).toString(),head+"PACK");
+  assert.deepEqual(readdirSync(path.join(root,"public")).sort(),assets);
+  assert.match(build("preview").toString(), /Verified Studio Git snapshot/);
+  assert.ok(!readdirSync(path.join(root,"studio")).includes("deployment.pack"));
+  assert.match(config.functions["api/studio.py"].excludeFiles,/\.git\/\*\*/);
+});
+
 test("Static files and the same-origin Studio API forbid caching and embedding",()=>{
   for(const route of ["/","/api/studio",...assets.map(file=>"/"+file)]){
     const fields=headers(route);

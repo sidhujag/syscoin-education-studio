@@ -16,6 +16,7 @@ One Vercel project serves the portal, the Python API at `/api/studio` and a [bac
 | Variable | Value |
 | --- | --- |
 | `STUDIO_PORTAL_ORIGIN` | The same lowercase HTTPS origin registered with Google |
+| `STUDIO_PORTAL_ALIAS` | Optional second exact HTTPS origin for this same portal. Register it on the same Google client before use. Each address has its own sign-in session. |
 | `CLOUD_GOOGLE_CLIENT_ID` | The web client ID |
 | `CLOUD_OWNER_EMAIL` | One verified Gmail or Google Workspace account |
 | `CLOUD_VIEWERS` | Optional comma-separated list of other Gmail or Google Workspace accounts for read-only access |
@@ -25,7 +26,7 @@ One Vercel project serves the portal, the Python API at `/api/studio` and a [bac
 | `CLOUD_WORKERS` | Optional ceiling for simultaneous turns, 1 to 8. Defaults to 8. |
 | `CLOUD_REPOSITORIES` | Optional comma-separated list of public Python repositories in the form `owner/repository@<full lower-case commit SHA>`. No GitHub write permission is needed. |
 
-Use the Vercel Git integration for automatic Studio improvements. The production build also checks the Git owner, slug and commit against the checkout. Where the exact Git objects are available, the function bundle contains a compressed snapshot of that commit, including the tracked files the build omits from the website. The static site never serves this pack. If Git objects are missing, Studio leaves this option unavailable.
+Use the Vercel Git integration for automatic Studio improvements. Both Preview and Production verify the Git owner, repository and commit against the checkout. Check the build log for “Verified Studio Git snapshot.” Preview discards the pack after verification. The deployment filter keeps HEAD, refs and objects available to the build and excludes the Git configuration. The function excludes the raw Git directory. Where the exact Git objects are available, the function bundle contains a compressed snapshot of that commit, including the tracked files the build omits from the website. The static site never serves this pack. If Git objects are missing, Studio leaves this option unavailable.
 
 The source pack has no separate application encryption. On owner approval, Studio saves it in a dedicated PostgreSQL table, separate from chat, the frequently read workspace and the encrypted credential vault. Treat access to deployment artifacts or the database as access to that revision of the source. Keep secrets out of Git, including tracked fixtures.
 

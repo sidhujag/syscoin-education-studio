@@ -51,13 +51,18 @@ def package():
     env=os.environ
     repo=env.get("VERCEL_GIT_REPO_OWNER","")+"/"+env.get("VERCEL_GIT_REPO_SLUG","")
     PACK.unlink(missing_ok=True)
-    if env.get("VERCEL_ENV")!="production" or repo.casefold()!=REPO:
+    target=env.get("VERCEL_ENV")
+    if target not in ("production","preview") or repo.casefold()!=REPO:
         return
     try:
         build(Path.cwd(),env.get("VERCEL_GIT_COMMIT_SHA",""),PACK)
+        print("Verified Studio Git snapshot.")
     except (OSError,ValueError,subprocess.SubprocessError):
         PACK.unlink(missing_ok=True)
         print("No verified Studio Git snapshot. Automatic Studio fixes are unavailable.")
+    finally:
+        if target=="preview":
+            PACK.unlink(missing_ok=True)
 
 
 def registration(deployment, base):

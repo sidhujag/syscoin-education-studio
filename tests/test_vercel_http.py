@@ -90,6 +90,26 @@ class VercelHTTP(TestCase):
             self.assertEqual(c.post(API+"save-key",content=raw,headers={"Content-Type":"application/json"}).status_code,400)
         self.assertEqual(c.post(API+"message",json={"body":"a"*13000}).status_code, 413)
 
+    def test_alias_has_its_own_sign_in_and_same_origin_requests(self):
+        alias = "https://team.example.org"
+        config = replace(self.config, alias=alias)
+        portal = cloud.routes(cloud.Service(config, self.pool))
+        def browser(origin):
+            return self.enterContext(TestClient(portal, base_url=origin,
+                headers={"X-Studio-Request": "1", "Origin": origin}))
+
+        original, custom = browser(config.origin), browser(alias)
+        self.login(client=original)
+        self.assertEqual(custom.get(API+"session").status_code, 401)
+        self.login(client=custom)
+        for client, other in ((custom, config.origin), (original, alias)):
+            self.assertEqual(client.get(API+"session").json()["role"], "owner")
+            self.assertEqual(client.get(API+"snapshot", headers={"Origin": other}).status_code, 403)
+            self.assertEqual(client.post(API+"nonce", json={}, headers={"Origin": other}).status_code, 403)
+        self.assertEqual(custom.get(API+"snapshot").json()["members"], original.get(API+"snapshot").json()["members"])
+        self.assertEqual(browser(alias+".invalid").get(API+"session").status_code, 403)
+        self.assertEqual(self.client.get(API+"session", headers={"Host":"team.example.org","Origin":alias}).status_code, 403)
+
     def test_rejects_ambiguous_cookies_and_unsupported_requests(self):
         c = self.client
         duplicate = f"{cloud.SESSION}=one; {cloud.SESSION}=two"
@@ -356,8 +376,13 @@ class VercelHTTP(TestCase):
                     cloud.Config.env()
         with patch.dict(os.environ, variables, VERCEL_ENV="production", VERCEL_DEPLOYMENT_ID="dpl_live"):
             self.assertEqual(cloud.Config.env().deployment, "dpl_live")
+            with patch.dict(os.environ, STUDIO_PORTAL_ALIAS="https://team.example.org"):
+                self.assertEqual(cloud.Config.env().alias, "https://team.example.org")
 
     def test_misconfiguration_does_not_start(self):
-        for config in (replace(self.config,origin="http://localhost"), replace(self.config,workers=0)):
+        for config in (replace(self.config,origin="http://localhost"), replace(self.config,workers=0),
+                       replace(self.config,alias="http://team.example.org"),
+                       replace(self.config,alias="https://*.example.org"),
+                       replace(self.config,alias="https://team.example.org/")):
             with self.assertRaises(ValueError):
                 cloud.Service(config,self.pool)

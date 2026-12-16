@@ -24,7 +24,8 @@ test("The root Vercel build publishes only approved static assets and excludes p
   assert.equal(config.outputDirectory,"public");
   assert.equal(config.cleanUrls,false);
   assert.deepEqual(Object.keys(config.functions),["api/studio.py"]);
-  assert.match(config.buildCommand,/^python3 -B studio\/cloud_snapshot\.py && mkdir -p public && cp (portal\/[\w.]+ )+public\/$/);
+  assert.ok(config.buildCommand.length <= 256, "Vercel rejects build commands over 256 characters");
+  assert.match(config.buildCommand,/^python3 -B studio\/cloud_snapshot\.py && mkdir -p public && cd portal && cp ([\w.]+ )+\.\.\/public\/$/);
   const cwd=mkdtempSync(path.join(tmpdir(),"studio-portal-build-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   mkdirSync(path.join(cwd,"portal"));

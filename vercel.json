@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "python3 -B studio/cloud_snapshot.py && mkdir -p public && cp portal/index.html portal/app.js portal/ui.js portal/access.js portal/work.js portal/voice.js portal/engineering.js portal/resources.js portal/style.css portal/syscoin.svg portal/signin.html portal/signin.js public/",
+  "buildCommand": "python3 -B studio/cloud_snapshot.py && mkdir -p public && cd portal && cp index.html app.js ui.js access.js work.js voice.js engineering.js resources.js style.css syscoin.svg signin.html signin.js ../public/",
   "outputDirectory": "public",
   "cleanUrls": false,
   "functions": {

@@ -1,0 +1,8 @@
+# Cloud worker allowlist. Local databases, credentials and virtual environments stay out.
+**
+!Dockerfile.cloud
+!requirements-cloud.txt
+!studio/*.py
+!sources/catalog.json
+!sources/*.md
+!sources/licenses/syscoin-core.txt

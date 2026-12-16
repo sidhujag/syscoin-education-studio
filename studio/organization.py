@@ -57,13 +57,13 @@ def _events(db, where, values=(), count=24, *, owner_first=False):
     return [{**dict(r),"simulated":bool(r["simulated"]),"name":r["name"] or ("Studio" if r["member_id"]=="studio" else "Owner"),"sources":json.loads(r["sources"])} for r in rows]
 
 
-def _member(db, key, now):
+def _member(db, key, now, model=org_growth.MODEL):
     from . import org_personality, org_agenda, org_recall, org_inboxes
     who = member(db,key,active=False)
     person = _members(db,now,key)[0]
     person.update({k:who[k] for k in ("personality","interests","outlook","active","reason","review_at")})
     return {"member":person, "inbox":org_inboxes.view(db,key,now), "traits":org_personality.active(db,key),"changes":org_personality.changes(db,key),
-            "agenda":org_agenda.describe(db,key,now),"recall":org_recall.latest(db,key), "development":org_growth.history(db,who), "events":_events(db,"e.peer_id=? OR e.member_id=?",(key,key)),
+            "agenda":org_agenda.describe(db,key,now),"recall":org_recall.latest(db,key), "development":org_growth.history(db,who,model=model), "events":_events(db,"e.peer_id=? OR e.member_id=?",(key,key)),
             "notes":knowledge.search(db,"",sector=who["sector"],member_id=key,member_only=True,limit=4)}
 
 
@@ -153,7 +153,7 @@ def _stop_notice(db, ctl):
         result = row["result"].removesuffix(" Token usage was not reported.")
         if result.startswith("Turn rejected."):
             reason = "result rejected"
-        elif result.startswith("Codex") or result in org_runtime._PROVIDER_CAUSES.values():
+        elif result.startswith(("Codex","Hosted API ")) or result in org_runtime._PROVIDER_CAUSES.values():
             reason = "provider error"
         else:
             reason = "failed"
@@ -167,7 +167,7 @@ def _stop_notice(db, ctl):
     return " ".join(parts).strip()
 
 
-def state(db,now,provider):
+def state(db,now,provider,model=org_growth.MODEL):
     ctl = dict(settings(db))
     for key in ("enabled","staffing","testnet"):
         ctl[key] = bool(ctl[key])
@@ -197,7 +197,7 @@ def state(db,now,provider):
     metrics["decisions"] -= delegation["waiting"]
     return {"now":now, "config":ctl,"members":_members(db,now),"metrics":metrics,
             "chat_unread":org_chat.unseen(db),
-            "usage":org_runtime.allowance(db,now),"provider":provider,"model":org_growth.MODEL,
+            "usage":org_runtime.allowance(db,now),"provider":provider,"model":model,
             "active":active_turns[0] if active_turns else None,"active_turns":active_turns,"finishing":waiting,
             "next_at":max(ctl["next_at"],wake or now) if ctl["enabled"] else None,
             "coordinator":coordinator[0] if coordinator else None,"readers":org_readers.summary(db),
@@ -209,6 +209,9 @@ def state(db,now,provider):
 def read(swarm, page="", query=None, *, now=None):
     query = query or {}
     now = int(time.time() if now is None else now)
+    hosted_model = org_runtime.api_model(swarm)
+    if hosted_model and page in ("room","stage","voice","replay"):
+        raise Conflict("Private calls and local execution are unavailable on the hosted worker.")
     if page == "replay":
         from . import org_instruments
         return org_instruments.replay(swarm, _cursor(query,"work_id"), now)
@@ -224,7 +227,7 @@ def read(swarm, page="", query=None, *, now=None):
         return audio
     with database(swarm.db_path) as db:
         if not page:
-            return state(db,now,swarm.model_provider)
+            return state(db,now,swarm.model_provider,hosted_model or org_growth.MODEL)
         if page == "chats":
             return org_chat.index(db,now)
         if page == "chat":
@@ -237,7 +240,7 @@ def read(swarm, page="", query=None, *, now=None):
                 board["cases"] = org_cases.board(db,now)
                 from . import org_improve
                 improvement = org_improve.snapshot(db,now)
-                if improvement:
+                if improvement and not hosted_model:
                     board["cases"]["improvement"] = improvement
                 if swarm.model_provider!="codex":
                     board["cases"]["coding_enabled"] = False
@@ -255,7 +258,7 @@ def read(swarm, page="", query=None, *, now=None):
         if page == "stage":
             return org_room.selected(db, _cursor(query, "item"), now)
         if page == "member":
-            return _member(db,_id(query.get("id")),now)
+            return _member(db,_id(query.get("id")),now,hosted_model or org_growth.MODEL)
         index = getattr(swarm, "org_index", None)
         if page == "notes":
             return _notes(db,query,index)
@@ -290,7 +293,7 @@ def read(swarm, page="", query=None, *, now=None):
     raise ValueError("Unknown organization view.")
 
 
-def _configure(db, ctl, action, data, provider, now):
+def _configure(db, ctl, action, data, provider, now, *, hosted_model=None):
     if action=="stop":
         cancelled = org_room.cancel(db, now)
         interrupt(db,now)
@@ -303,10 +306,13 @@ def _configure(db, ctl, action, data, provider, now):
         raise Conflict("Finish the standup reply before changing the plan.")
     if ctl["enabled"]:
         raise Conflict("Stop first to change how the organization runs.")
-    if action=="start" and provider!="codex":
+    if action=="start" and provider!="codex" and not hosted_model:
         raise ValueError("Choose the Studio Codex provider first. Organization work cannot use a paid API key.")
     goal = clean(data.get("goal",ctl["goal"]),1200,"direction")
-    limit = integer(data.get("budget",ctl["budget"]),0,10000,"optional limit")
+    if hosted_model and action=="start":
+        limit = integer(data.get("budget"),1,10000,"hosted 24-hour call budget")
+    else:
+        limit = integer(data.get("budget",ctl["budget"]),0,10000,"optional limit")
     reserve = integer(data.get("reserve",ctl["reserve"] if limit else 0),0,limit,"reserved calls")
     staffing = _bool(data.get("staffing",bool(ctl["staffing"])))
     testnet = _bool(data.get("testnet",bool(ctl["testnet"])))
@@ -315,15 +321,25 @@ def _configure(db, ctl, action, data, provider, now):
                staffing=?,testnet=?,next_at=0,started_at=CASE WHEN ? THEN ? ELSE started_at END,
                failures=0,issue=''""",(start,goal,limit,reserve,staffing,testnet,start,now))
     if start:
+        if hosted_model:
+            db.execute("""CREATE TABLE IF NOT EXISTS org_api_start(
+                id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL,
+                model TEXT NOT NULL, budget INTEGER NOT NULL CHECK(budget BETWEEN 1 AND 10000))""")
+            db.execute("INSERT OR REPLACE INTO org_api_start VALUES(1,?,?,?)",
+                       (ctl["epoch"]+1,hosted_model,limit))
         db.execute("UPDATE org_minds SET next_at=0 WHERE id='coordinator'")
     event(db,now,"owner","control","Organization started" if start else "Direction saved",goal,
           peer="coordinator",notify=start)
     return {"enabled":start}
 
 
-def _modify(db, ctl, data, provider, now):
+def _modify(db, ctl, data, provider, now, *, hosted_model=None):
     from . import org_huddle
     action = data.get("action")
+    if hosted_model and action in ("ask","open_huddle","post_huddle","invite_huddle","remove_huddle",
+                                    "close_huddle","voice_invite","code_issue","retry_pr","review_code",
+                                    "brief_code","improve_studio","close_improvement"):
+        raise Conflict("Private calls and coding assignments are unavailable on the hosted worker.")
     if action=="delegate_decisions":
         return org_decisions.configure(db,now,data)
     if action=="delegate_decision":
@@ -351,7 +367,7 @@ def _modify(db, ctl, data, provider, now):
             raise Conflict("Select Codex before enabling Studio improvements.")
         return org_improve.configure(db,ctl,data,now)
     if action in ("start","stop","configure"):
-        result = _configure(db,ctl,action,data,provider,now)
+        result = _configure(db,ctl,action,data,provider,now,hosted_model=hosted_model)
         org_coding.expire(db,now)
         return result
     if action in ("code_issue","cancel_coding","retry_pr","review_code","brief_code"):
@@ -459,7 +475,7 @@ def act(swarm, data, *, now=None):
         if type(data.get("version")) is not int or (
                 ctl["version"] != data["version"] and data.get("action") not in ("cancel_ask","cancel_coding")):
             raise Conflict("The organization changed. Review the latest state before trying again.")
-        result = _modify(db,ctl,data,swarm.model_provider,now)
+        result = _modify(db,ctl,data,swarm.model_provider,now,hosted_model=org_runtime.api_model(swarm))
         response = {**result, "ok":True,"version":settings(db)["version"]}
         db.execute("INSERT INTO org_receipts VALUES(?,?,?,?)",(request,digest,compact(response),now))
         return response

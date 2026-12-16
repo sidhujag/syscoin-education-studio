@@ -1,0 +1,72 @@
+"""Read-only team overview. Never serialize or redact an owner dashboard."""
+
+import time
+
+from . import org_store
+
+
+# Reports can double as private chat replies. Use the same visibility rule
+# for last_at so a newer private reply or voice turn cannot bump it.
+_SHARED_EVENT = """
+    e.kind IN ('progress','waiting','blocked','work','interruption')
+    AND e.peer_id IS NULL AND e.reply_to IS NULL AND e.attention=0
+    AND NOT EXISTS (SELECT 1 FROM org_chat_log WHERE event_id=e.id)
+    AND (e.work_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM org_events r JOIN org_chat_log c ON c.event_id=r.id
+        WHERE r.member_id=e.member_id AND r.id>e.id AND r.work_id=e.work_id))
+    AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
+    AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=e.work_id)
+"""
+
+
+def _members(db, now):
+    rows = db.execute(f"""
+        SELECT m.id,m.name,m.role,m.sector,m.rank,m.parent_id AS manager_id,
+            EXISTS (SELECT 1 FROM org_turns t
+                WHERE t.member_id=m.id AND t.status='working' AND t.deadline>?
+                  AND t.result IN ('','Org worker 1','Org worker 2','Org worker 3')
+                  AND NOT EXISTS (SELECT 1 FROM org_questions WHERE turn_id=t.id)
+                  AND NOT EXISTS (SELECT 1 FROM org_reasoning WHERE turn_id=t.id
+                      AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue'))
+            ) AS working,
+            (SELECT e.created_at FROM org_events e
+                WHERE e.member_id=m.id AND {_SHARED_EVENT}
+                ORDER BY e.id DESC LIMIT 1) AS last_at
+        FROM org_members m WHERE m.active=1 ORDER BY m.rowid""", (now,))
+    return [dict(row, working=bool(row["working"])) for row in rows]
+
+
+def snapshot(swarm, now=None):
+    """Return only roster and operational metadata from one integrated Studio snapshot."""
+    now = int(time.time() if now is None else now)
+    if not swarm.db_path.is_file():
+        raise FileNotFoundError("Studio has not been initialized.")
+    with org_store.database(swarm.db_path) as db:
+        db.execute("PRAGMA query_only=ON")
+        control = db.execute("SELECT enabled,version,budget,reserve FROM org_control WHERE id=1").fetchone()
+        # Match the rolling allowance, without loading token counts or turn details.
+        calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>?",
+                           (now - org_store.DAY,)).fetchone()[0]
+        members = _members(db, now)
+        # Neither a project title nor a support case title is public by default.
+        # Omit owner briefs, their derived projects and cases without public threads.
+        projects = [dict(r) for r in db.execute("""
+            SELECT p.id,'Project #'||p.id AS title,p.status,p.lead_id,p.updated_at
+            FROM org_projects p
+            WHERE NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
+              AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=p.work_id)
+              AND NOT EXISTS (SELECT 1 FROM org_project_updates u JOIN org_brief_links l
+                  ON l.family='update' AND l.ref=u.id WHERE u.project_id=p.id)
+            ORDER BY p.updated_at DESC,p.id DESC LIMIT 30""")]
+        cases = [dict(r) for r in db.execute("""
+            SELECT c.id,'Case #'||c.id AS title,c.status,c.lead_id,c.updated_at
+            FROM org_cases c WHERE EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=c.id)
+            ORDER BY c.updated_at DESC,c.id DESC LIMIT 30""")]
+        activity = [dict(r) for r in db.execute(f"""
+            SELECT e.id,e.member_id,e.kind,e.created_at AS at
+            FROM org_events e JOIN org_members m ON m.id=e.member_id
+            WHERE m.active=1 AND {_SHARED_EVENT}
+            ORDER BY e.id DESC LIMIT 24""")]
+    return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
+                usage=dict(calls=calls, budget=control["budget"], reserve=control["reserve"]),
+                members=members, projects=projects, cases=cases, activity=activity)

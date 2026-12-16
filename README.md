@@ -1,6 +1,8 @@
 # Syscoin Education Studio
 
-Ask what changed in Syscoin, check the network, or commission an investigation. Studio runs on one computer. The dashboard shows the work, the evidence, and what still needs a decision.
+Ask what changed in Syscoin, check the network, or commission an investigation. The desktop dashboard shows the work, the evidence, and what still needs a decision.
+
+For shared access, the [hosted team portal](docs/cloud-portal.md) runs the organization on an always-on API worker. Team members can view progress. The owner manages the OpenAI key, work limit and private messages. The hosted workspace starts empty of desktop data and is stopped on first deployment.
 
 Give an engineer a bug report in **Organization → Aster → Daily work**. [Register the repository](docs/engineering-workspace.md) once, then review the tested patch or have Studio open a GitHub pull request.
 

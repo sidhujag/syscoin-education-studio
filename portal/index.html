@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#0d1816">
+<title>Team · Syscoin Studio</title>
+<link rel="icon" href="/syscoin.svg"><link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><div class="shell mast">
+<a class="brand" href="/"><img width="31" height="31" src="/syscoin.svg" alt="">Syscoin <b>Studio</b></a>
+<nav id="nav" aria-label="Workspace" hidden>
+<button data-view="team" aria-current="page">Team</button>
+<button data-view="activity">Activity</button>
+<button data-view="settings" id="prefs" hidden>Settings</button>
+</nav>
+<div class="actions" id="profile" hidden><span id="account"></span><button id="logout" class="quiet">Sign out</button></div>
+</div></header>
+<main class="shell">
+<div id="alert" role="status">Checking your workspace…</div>
+<div id="workspace" hidden>
+<div class="intro">
+<div><div class="tag"><span id="running">Connecting</span><span id="sync"></span></div>
+<h1 id="heading">The team</h1></div>
+<div class="stats">
+<div><span>Members</span><strong id="members">–</strong></div>
+<div><span>Working now</span><strong id="working">–</strong></div>
+<div><span>API calls · 24h</span><strong id="budget">–</strong></div>
+</div></div>
+<section id="team" aria-label="Organization">
+<div class="map"><div id="root"></div><div id="branches"></div></div>
+<div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name or role" placeholder="Name or role"></label></div>
+<div id="filters" class="segments" aria-label="Teams"></div>
+<div id="people" class="cards"></div>
+</section>
+<section id="activity" hidden>
+<div class="columns">
+<div class="panel"><h2>Recent work</h2><p>Shared activity only. Private conversations stay with the owner.</p><div id="timeline"></div></div>
+<div class="panel"><h2>Projects &amp; cases</h2><p>Open an entry to see who's leading it.</p><div id="jobs"></div></div>
+</div>
+</section>
+<section id="settings" hidden>
+<div class="row alert" id="reauth" hidden>Sign in again before revealing or changing the key or starting paid work.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
+<div class="columns">
+<div class="panel">
+<div class="row"><h2>OpenAI API</h2><span class="pill">Owner only</span></div>
+<p id="model"></p>
+<form id="credential" autocomplete="off">
+<label for="newkey">API key</label>
+<div class="field"><input id="newkey" autocomplete="off" autocapitalize="none" spellcheck="false" type="password" maxlength="1000" placeholder="sk-…" required><button type="submit" id="save">Save key</button></div>
+<p id="keyhint"></p>
+<div class="buttons"><button type="button" id="show" hidden>Reveal for 15s</button><button type="button" id="remove" hidden>Remove key</button></div>
+<output id="secret" hidden aria-label="Saved API key"></output>
+</form>
+<p>The remote worker uses this key to call OpenAI. Studio encrypts it on disk. Stop work before replacing or removing it.</p>
+</div>
+<div class="panel">
+<div class="row"><h2>Remote workers</h2><button class="danger" id="stop" hidden>Stop work</button></div>
+<p id="status"></p>
+<form id="start">
+<label for="goal">Direction for Aster</label>
+<textarea id="goal" rows="5" maxlength="1200" required></textarea>
+<label for="limit">Call limit per rolling 24 hours</label>
+<input id="limit" type="number" min="1" max="10000" required placeholder="Choose a limit">
+<p>API billing is separate from your Codex allowance. Cost varies with token usage. This limits calls, not dollars.</p>
+<label class="consent"><input id="confirm" type="checkbox" required> I approve paid API calls up to this limit each day, even when my browser and computer are off.</label>
+<button class="primary" id="go">Start workers</button>
+</form>
+</div></div>
+</section>
+</div>
+</main>
+<dialog id="detail" aria-labelledby="person">
+<div class="row"><span class="eyebrow" id="sector"></span><button id="close" aria-label="Close member panel">Close</button></div>
+<h2 id="person"></h2><p id="description"></p>
+<div id="reports"></div>
+<section id="chat" hidden>
+<div id="recent"></div>
+<div class="row"><h3>Private messages</h3><span class="pill">Owner only</span></div>
+<div id="messages" aria-live="polite"></div>
+<form id="send"><label for="draft">Message</label><textarea id="draft" rows="3" maxlength="1200" required placeholder="Ask about a project…"></textarea>
+<div class="row"><small id="receipt" role="status"></small><button class="primary" id="post">Send</button></div></form>
+</section>
+</dialog>
+</body></html>

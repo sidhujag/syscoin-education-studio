@@ -155,12 +155,12 @@ def choose(db, who):
     return LEVELS[level], why
 
 
-def history(db, who):
+def history(db, who, *, model=MODEL):
     effort, reason = choose(db,who)
     milestones = db.execute("""SELECT title,detail,created_at AS at,work_id FROM org_milestones
                          WHERE member_id=? ORDER BY id DESC LIMIT 8""",(who["id"],))
     turns = db.execute("""SELECT t.id,t.sent_at AS at,t.model,r.effort,r.reason,t.status
                         FROM org_turns t JOIN org_reasoning r ON r.turn_id=t.id
                         WHERE t.member_id=? AND t.charged=1 ORDER BY t.id DESC LIMIT 8""",(who["id"],))
-    return {"model":MODEL,"next_effort":effort,"next_reason":reason,
+    return {"model":model,"next_effort":effort,"next_reason":reason,
             "milestones":[dict(m) for m in milestones],"turns":[dict(t) for t in turns]}

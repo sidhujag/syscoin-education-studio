@@ -22,6 +22,7 @@ _SPACING = "Spacing out background turns across the rolling 24-hour window."
 _HOURLY = "Spacing out turns to keep capacity for later."
 _PACING = (_RESERVED, _SPACING, _HOURLY)
 _PROVIDER_WAIT = "Waiting for Codex or its allowance to use GPT-6.3 Astra."
+_API_WAIT = "Waiting for hosted API capacity."
 
 # Fixed messages only. Provider failures and exceptions may contain private input.
 _PROVIDER_CAUSES = {
@@ -118,6 +119,39 @@ class Interrupted(Exception):
     pass
 
 
+def api_model(swarm):
+    """Only the hosted server wires a callable. Choosing api on a Mac is insufficient."""
+    model = getattr(swarm, "org_api_model", None)
+    if (getattr(swarm, "model_provider", None) == "api"
+            and callable(getattr(swarm, "org_api_request", None))
+            and isinstance(model, str) and codex_runner._MODEL_NAME.fullmatch(model)):
+        return model
+    return None
+
+
+def _api_pin(db):
+    # Only an explicit hosted Start creates this table. An enabled Mac database
+    # must never become permission to spend API credits on import or restart.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_api_start'").fetchone():
+        return db.execute("SELECT epoch,model,budget FROM org_api_start WHERE id=1").fetchone()
+
+
+def api_authorized(db, swarm):
+    """Check the active owner authorization, including the exact model and rolling limit."""
+    model = api_model(swarm)
+    pin = _api_pin(db)
+    ctl = settings(db)
+    return bool(model and pin and ctl["enabled"] and 1 <= ctl["budget"] <= 10000
+                and (pin["epoch"],pin["model"],pin["budget"]) == (ctl["epoch"],model,ctl["budget"]))
+
+
+def _provider_current(db, swarm, model):
+    if model is not None:
+        return api_model(swarm) == model and api_authorized(db, swarm)
+    pin = _api_pin(db)
+    return swarm.model_provider == "codex" and (not pin or pin["epoch"] != settings(db)["epoch"])
+
+
 def allowance(db, now):
     row = db.execute("""SELECT count(*) AS calls,min(sent_at) AS first,
         coalesce(sum(input_tokens),0) AS input_tokens,coalesce(sum(output_tokens),0) AS output_tokens,
@@ -188,7 +222,7 @@ def provider_hold(ctl, now):
     # turn ordinary pacing into a provider outage. An unspent refusal can
     # impose a real pause even when no charged failure has occurred.
     issue = ctl["issue"]
-    return ctl["next_at"]>now and (issue==_PROVIDER_WAIT or
+    return ctl["next_at"]>now and (issue in (_PROVIDER_WAIT, _API_WAIT) or
         (ctl["failures"]>0 and issue!="" and issue not in _PACING))
 
 
@@ -214,10 +248,10 @@ def _eligible(db, ctl, now):
     return ctl["next_at"], ctl["issue"]
 
 
-def _interactive_work(db):
+def _interactive_work(db, provider="codex"):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='runs'").fetchone() and db.execute(
-        """SELECT 1 FROM runs WHERE mode='openai' AND model_provider='codex'
-           AND status IN ('running','queued') LIMIT 1""").fetchone()
+        """SELECT 1 FROM runs WHERE mode='openai' AND model_provider=?
+           AND status IN ('running','queued') LIMIT 1""", (provider,)).fetchone()
 
 
 def _expire_turns(db, now):
@@ -280,7 +314,7 @@ def _reserve_meet(db, ctl, now, approved, actor="coordinator"):
     return _reserve(db,ctl,actor,now,slot=VOICE_SLOT if parallel else "")
 
 
-def _claim(db, _studio_models, now, *, swarm=None):
+def _claim(db, _studio_models, now, *, swarm=None, hosted_model=None):
     if _shutdown(swarm):
         return
     _expire_turns(db, now)
@@ -289,7 +323,18 @@ def _claim(db, _studio_models, now, *, swarm=None):
     active = _active_slots(db)
     if active and (limit == 1 or any(s not in (*WORKER_SLOTS,VOICE_SLOT) for s in active)):
         return
+    if hosted_model and active:
+        # A lower-priority worker must not take the last call from an earlier
+        # claim still preparing its request. This hold ends with the lease.
+        # Only _sending charges the call, after rechecking the rolling limit.
+        preparing = db.execute("""SELECT count(*) FROM org_turns
+            WHERE epoch=? AND status='preparing' AND charged=0 AND deadline>?""",
+            (ctl["epoch"],now)).fetchone()[0]
+        if preparing and allowance(db,now)["calls"] + preparing >= ctl["budget"]:
+            return
     question = org_room.pending(db)
+    if hosted_model and question:
+        return
     if question and question["turn_id"] is None:
         if question["at"]+org_room.MAX_QUEUE <= now:
             org_room.cancel(db,now,issue="Question expired before a member was free.")
@@ -344,7 +389,8 @@ def _claim(db, _studio_models, now, *, swarm=None):
         WHERE status IN ('working','testing','submitting') AND deadline>?""",(now,))] if org_coding.installed(db) else []
     decision = org_decisions.pending(db,now)
     from . import org_improve
-    coordinator_due = decision is not None or (not joined and not priority_only and org_improve.due(db,now))
+    coordinator_due = decision is not None or (not hosted_model and not joined and not priority_only
+                                              and org_improve.due(db,now))
     if joined:
         # Admitted guests have their own live turn reservations just like Aster.
         coding.extend(getattr(session, "meet_guests", ()))
@@ -378,15 +424,13 @@ def _claim(db, _studio_models, now, *, swarm=None):
             db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
         return
     # Give normal Studio work priority over this background pool.
-    if _interactive_work(db):
+    if _interactive_work(db, "api" if hosted_model else "codex"):
         db.execute("UPDATE org_control SET next_at=?,issue='Waiting for an existing Studio run.'", (now+30,))
         return
-    return _reserve(db,ctl,chosen["id"],now,slot=slot if limit>1 else "")
+    return _reserve(db,ctl,chosen["id"],now,slot=slot if limit>1 else "",model=hosted_model or org_growth.MODEL)
 
 
-def _reserve(db,ctl,actor,now,*,slot=""):
-    # Organization roles share Astra regardless of model overrides for other Studio desks.
-    model = org_growth.MODEL
+def _reserve(db,ctl,actor,now,*,slot="",model=org_growth.MODEL):
     effort, reason = org_growth.choose(db,member(db,actor))
     key = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
         VALUES(?,?,?,?,?,'preparing',?)""", (actor,ctl["epoch"],now,now+LEASE,model,slot)).lastrowid
@@ -431,11 +475,15 @@ def _check_context(db, now, context, revisions):
 
 
 def _sending(path, key, now, question_context=None, *, brief_context=None, inputs=None, rehearsal=False,
-             swarm=None, revisions=None, public_lookup=False, meet_actor=None, early_improvement=False):
+             swarm=None, revisions=None, public_lookup=False, meet_actor=None, early_improvement=False,
+             hosted_model=None):
     with database(path,write=True) as db:
         if callable(now):
             now = int(now())
         if _shutdown(swarm):
+            raise Interrupted()
+        if hosted_model and (question_context is not None or brief_context is None
+                             or not _provider_current(db,swarm,hosted_model)):
             raise Interrupted()
         actor = _live(db,key,now,"preparing",rehearsal=rehearsal,
                       guest=(inputs, meet_actor) if meet_actor else None)
@@ -450,7 +498,8 @@ def _sending(path, key, now, question_context=None, *, brief_context=None, input
         pending = org_room.pending(db)
         voice = ((question_context is not None and _parallelism(swarm)>1)
                  or (question_context is None and brief_context is None and _joined(db,now,inputs)))
-        if (not voice and _interactive_work(db)) or (used and used["calls"] >= ctl["budget"]):
+        if ((not voice and _interactive_work(db,"api" if hosted_model else "codex"))
+                or (used and used["calls"] >= ctl["budget"])):
             raise Interrupted()
         if brief_context is not None and provider_hold(ctl,now):
             raise Interrupted()
@@ -470,7 +519,7 @@ def _sending(path, key, now, question_context=None, *, brief_context=None, input
             db.execute("UPDATE org_reasoning SET effort='low',reason='Spoken public lookup' WHERE turn_id=?", (key,))
         if brief_context and (decision := brief_context.get("decision_request")):
             db.execute("UPDATE org_decision_queue SET attempt_id=? WHERE event_id=?",(key,decision["event_id"]))
-        elif brief_context is not None and actor=="coordinator":
+        elif brief_context is not None and actor=="coordinator" and not hosted_model:
             from . import org_improve
             if not org_improve.offered(db,now,brief_context,early=early_improvement) and early_improvement:
                 raise Interrupted()
@@ -506,7 +555,7 @@ def _provider_delay(db, turn, now, wait):
     later = now
     for row in previous:
         if (later-row["finished_at"] > 900 or row["charged"] or row["status"] != "failed"
-                or row["result"] != _PROVIDER_WAIT):
+                or row["result"] not in (_PROVIDER_WAIT, _API_WAIT)):
             break
         later = row["finished_at"]
         delay = min(300, delay*2)
@@ -853,17 +902,34 @@ def _complete_turn(db,ctl,key,now,usage,title):
     _receipt(db,key,now,usage,"completed",title)
 
 
+def _hosted_scope(context, schema):
+    # The hosted worker can write reviewable material, but it has no local
+    # execution, checkout, or private call capability. Restrict the schema
+    # used for validation as well as the instructions sent to the provider.
+    for name in ("analysis_language","voice_access","voice_signals","studio_improvement"):
+        context.pop(name,None)
+    fields = schema["properties"]
+    if fields.pop("improve_studio",None) is not None:
+        schema["required"].remove("improve_studio")
+    kinds = fields["deliverable"]["properties"]["kind"]
+    kinds["enum"] = [kind for kind in kinds["enum"] if kind not in ("program","chart")]
+    return ("\nHosted turn. Private calls, coding assignments and program execution are unavailable. "
+            "Keep deliverables for review. Do not claim to run code or submit changes.")
+
+
 def process_one(swarm, *, clock=time.time):
-    """One real model turn, with no fallback to an API key or a pretend worker."""
+    """Run one turn using only the provider selected for this organization."""
     if _shutdown(swarm):
         return False
     path = swarm.db_path
     now = int(clock())
+    hosted_model = api_model(swarm)
     with database(path) as db:
         ctl = settings(db)
-        if (swarm.model_provider != "codex" or not _ready(db,ctl,now)) and not org_room.pending(db):
+        pending = org_room.pending(db)
+        if not pending and (not _ready(db,ctl,now) or not _provider_current(db,swarm,hosted_model)):
             return False
-    if swarm.model_provider != "codex":
+    if pending and swarm.model_provider != "codex":
         # A provider change must not strand a previous question or let it
         # acquire a new provider. Leave a still-live Codex worker alone.
         with database(path,write=True) as db:
@@ -877,7 +943,7 @@ def process_one(swarm, *, clock=time.time):
         return False
     from . import org_coding
     with database(path) as db:
-        coding = (org_coding.installed(db) and not org_room.pending(db)
+        coding = (not hosted_model and org_coding.installed(db) and not org_room.pending(db)
                   and db.execute("""SELECT 1 FROM org_coding WHERE status='queued'
                        OR (status IN ('working','testing','submitting') AND deadline<=?) LIMIT 1""",(now,)).fetchone())
     if coding:
@@ -885,7 +951,9 @@ def process_one(swarm, *, clock=time.time):
         if org_builder.process(swarm,clock):
             return True
     with database(path,write=True) as db:
-        claim = _claim(db,swarm.models,now,swarm=swarm)
+        if not _provider_current(db,swarm,hosted_model):
+            return False
+        claim = _claim(db,swarm.models,now,swarm=swarm,hosted_model=hosted_model)
     if not claim:
         return False
     key, actor, model = claim
@@ -902,11 +970,15 @@ def process_one(swarm, *, clock=time.time):
             question = db.execute("SELECT * FROM org_questions WHERE turn_id=?", (key,)).fetchone()
             early_improvement = False
             if question:
+                if hosted_model:
+                    raise Interrupted()
                 context = org_room.prepare(db,who,question,now,index,trace)
                 schema, instructions = org_room.reply_format(actor)
             else:
                 context, schema, instructions = brain.prepare(db,who,swarm.catalog,now,
                                 index=index,trace=trace)
+                if hosted_model:
+                    instructions += _hosted_scope(context,schema)
                 if (actor=="coordinator" and who["next_at"]>now and not 0<who["review_at"]<=now
                         and "decision_request" not in context):
                     # Early turns need a still-current decision or improvement offer.
@@ -934,7 +1006,7 @@ def process_one(swarm, *, clock=time.time):
         def before_send():
             _sending(path,key,clock,context if question else None,
                      brief_context=None if question else context,inputs=inputs,swarm=swarm,revisions=revisions,
-                     public_lookup=bool(public),early_improvement=early_improvement)
+                     public_lookup=bool(public),early_improvement=early_improvement,hosted_model=hosted_model)
         if public:
             # Temperature matching uses downloaded public station reports.
             # A private room's other questions stay with its original provider.
@@ -943,7 +1015,8 @@ def process_one(swarm, *, clock=time.time):
             spoken, usage = (local or org_public.answer)(public,model,before_send,timeout=35)
             result = {"answer":spoken if actor=="coordinator" else spoken["text"]}
         else:
-            result, usage = codex_runner.request("organization_reply" if question else "organization_turn",
+            request = swarm.org_api_request if hosted_model else codex_runner.request
+            result, usage = request("organization_reply" if question else "organization_turn",
                 model,context,schema,instructions,
                 output_tokens=550 if question else 3400, timeout=90 if question else 230, effort=effort,
                 before_send=before_send)
@@ -991,10 +1064,16 @@ def process_one(swarm, *, clock=time.time):
             _receipt(db,key,int(clock()),usage,"interrupted")
     except StepError as exc:
         unspent = exc.unspent and exc.usage is None
-        cause = _PROVIDER_CAUSES.get(str(exc), "Codex ended without a usable reply or a recognized error.")
+        if hosted_model:
+            from .cloud_provider import SAFE_ERRORS
+            cause = str(exc) if str(exc) in SAFE_ERRORS else "Hosted API failed to return a usable reply."
+            waiting = _API_WAIT
+        else:
+            cause = _PROVIDER_CAUSES.get(str(exc), "Codex ended without a usable reply or a recognized error.")
+            waiting = _PROVIDER_WAIT
         if not unspent and exc.usage is None:
             cause += " Token usage was not reported."
-        _fail(path,key,int(clock()),_PROVIDER_WAIT if unspent else cause,
+        _fail(path,key,int(clock()),waiting if unspent else cause,
               wait=exc.wait or 60,usage=exc.usage,unspent=unspent,provider=True)
     except (ValueError,TypeError,KeyError,RecursionError) as exc:
         # Never copy model or inbox text into logs or status.

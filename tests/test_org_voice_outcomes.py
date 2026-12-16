@@ -6,7 +6,7 @@ import sqlite3
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import codex_runner, org_coding, org_engineering, org_improve as improve
+from studio import codex_runner, org_ci, org_coding, org_engineering, org_improve as improve
 from studio import org_runtime, org_store as store, organization
 from tests import test_org_improve as fixtures
 
@@ -282,8 +282,13 @@ class Context(unittest.TestCase):
             self.assertEqual(kw["repo"], improve.REPO)
             return dict(number=7,url="https://github.com/"+improve.REPO+"/pull/7",head=kw["head"])
 
+        # Exercise the shared verifier with our synthetic launcher. The real
+        # desktop launcher requires macOS and is unavailable in hosted CI.
+        def verify(*args):
+            return org_ci._run(*args, launch=isolated)
+
         with patch.object(codex_runner, "request", side_effect=engineer), \
-                patch("studio.org_ci._launch", side_effect=isolated), \
+                patch.object(org_ci, "run", side_effect=verify), \
                 patch("studio.org_pull.submit", side_effect=submit) as post:
             self.assertTrue(org_runtime.process_one(self.f.swarm, clock=lambda: NOW+10))
             post.assert_called_once()

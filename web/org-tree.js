@@ -119,6 +119,7 @@
     host.replaceChildren(root);
     const keys = new Map(), overrides = new Map(), members = new Map(), reports = new Map(), teams = new Map();
     let coordinator, selected, focus, now, zoom = 100, width = 0, mode, lastView, dead = false;
+    let pendingReveal = false;
     const workers=[], voice=new Set();
     const children = member => reports.get(member.id) || [];
     const isOpen = member => overrides.get(member.id) ?? mode === "fan";
@@ -333,6 +334,15 @@
       if (!root.clientWidth) {
         width = 0;
         lastView = null;
+        // Hide and show in one event can leave the observed size unchanged.
+        // Check the final selection once, then rely on ResizeObserver.
+        if (!pendingReveal) {
+          pendingReveal = true;
+          queueMicrotask(() => {
+            pendingReveal = false;
+            if (!dead && !width && root.clientWidth) render(true);
+          });
+        }
         return;
       }
       const active = document.activeElement;

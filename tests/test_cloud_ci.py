@@ -28,7 +28,7 @@ class Regression(unittest.TestCase):
 
 
 class SimulatedSandbox:
-    """Only for these known synthetic fixtures. Never point at real projects."""
+    """Only for trusted in-tree tests and fixtures. Never run submitted code here."""
     def __init__(self):
         self.SandboxClient = NS(create=lambda **kw:self)
         self.SandboxServiceOptions = NS
@@ -123,6 +123,29 @@ class TestCloudCI(unittest.TestCase):
             self.assertTrue(ci.configured())
             os.environ['VERCEL_ENV']='preview'
             self.assertFalse(ci.configured())
+
+    def test_studio_scope_runs_under_the_actual_isolated_python_limits(self):
+        # The tiny checkout alone cannot exercise Studio's SQLite schema,
+        # optional SDK imports or the platform-neutral verification fixture.
+        base = Path(__file__).resolve().parents[1]
+        src = self.root / "src"
+        self.assertNotIn("tests/test_cloud_ci.py", ci.STUDIO_SCOPE)
+        for pattern in ("studio/*.py", "tests/*.py", "sources/catalog.json", "sources/*.md"):
+            for source in base.glob(pattern):
+                self.assertFalse(source.is_symlink())
+                target = src / source.relative_to(base)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(source.read_bytes())
+        name = "tests/test_regression_fixture.py"
+        (src / name).write_text("import unittest\nclass Regression(unittest.TestCase):\n"
+                                "    def test_fixture(self): self.assertTrue(__debug__)\n")
+        code, log, receipt = ci._launch(self.root, "full", [name], [], lambda: None, studio=True)
+        self.assertEqual(code, 0, log[-1600:])
+        self.assertIsNotNone(receipt)
+        for module in ci.STUDIO_SCOPE:
+            self.assertIn(Path(module).stem.encode(), log)
+        self.assertIn(b"test_regression_fixture", log)
+        self.assertEqual(self.sdk.commands, ["full"])
 
     def test_five_fresh_denied_sandboxes_exact_evidence_and_pinned_sources(self):
         self.candidate()

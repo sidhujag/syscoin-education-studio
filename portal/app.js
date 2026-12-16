@@ -226,7 +226,7 @@ function drawWorker(next){
       "Start authorization changed. Stop and confirm the new settings.";
     if(next.budget>0&&state.usage.calls>=next.budget)status+=" Rolling limit reached. New calls wait until earlier calls leave the 24-hour window.";
   }else if(next.active)status+=" Waiting for outstanding calls.";
-  else if(next.failures>=3)status="Stopped after repeated failures. Check Activity and provider settings.";
+  else if(next.failures>=3)status="Stopped after repeated failures. Check Work and provider settings.";
   else if(!next.key.configured)status+=" Save a default OpenAI key to start.";
   text("status",status+(next.provider_issue?" "+next.provider_issue:""));
 }

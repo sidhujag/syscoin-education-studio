@@ -427,13 +427,13 @@ async function routed(t,options={}){
   return client;
 }
 
-test("Settings distinguish one saved key from eight simultaneous turns and separate shared and local work",async t=>{
+test("Settings distinguish one saved key from eight simultaneous turns and separate review from release",async t=>{
   const {p,open,posts}=await routed(t,{width:320});
   await open("/#settings");
   assert.match(await p.textContent("#model"),/1 key saved/);
   assert.match(await p.textContent("#turns"),/up to 8 simultaneous turns.*0 active/i);
   assert.match(await p.textContent("#inheritance"),/share one call budget/i);
-  assert.match(await p.textContent(".scope"),/Hosted.*organization.*OpenAI.*Google Meet.*voice host.*team server.*Desktop.*Optional.*checkouts.*tests.*pull requests/is);
+  assert.match(await p.textContent(".scope"),/Hosted.*organization.*OpenAI.*Vercel Sandbox.*Google Meet.*voice host.*team server.*Review.*tested patch.*GitHub and production unchanged/is);
   assert.deepEqual(await p.locator("#slot option").evaluateAll(nodes=>nodes.map(n=>n.value)),
     ["openai","engineering","marketing","developers","community"]);
   assert.equal(await p.inputValue("#concurrency"),"2");

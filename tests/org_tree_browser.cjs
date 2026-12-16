@@ -27,8 +27,11 @@ function roster() {
   return people;
 }
 
-async function fixture(t, touch = false) {
+async function fixture(t, touch = false, observeResize = true) {
   const page = await browser.newPage({hasTouch:touch, viewport:{width:1024,height:850}});
+  if (!observeResize) await page.addInitScript(() => {
+    window.ResizeObserver = class { observe() {} disconnect() {} };
+  });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
@@ -355,6 +358,19 @@ test("Extra direct reports and deep external selection keep the 6,000-person DOM
   assert.equal(await p.locator(".st-pick").count(), 0);
   await p.evaluate(() => {
     const host = document.getElementById("host");
+    host.hidden = true;
+    window.selectMember("layer15");
+    host.hidden = false;
+  });
+  await p.locator('[data-member="layer15"]').waitFor({timeout:2000});
+});
+
+test("A same-task hide and reveal updates the selection without a resize notification", async t => {
+  const p = await fixture(t, false, false);
+  await p.evaluate(() => {
+    const host = document.getElementById("host");
+    for (let i = 1; i <= 15; i++) people.push({...people[0], id:"layer"+i, name:"Layer "+i,
+      parent_id:i === 1 ? people[0].id : "layer"+(i-1), rank:"manager"});
     host.hidden = true;
     window.selectMember("layer15");
     host.hidden = false;

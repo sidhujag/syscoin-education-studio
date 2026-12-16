@@ -43,7 +43,11 @@ def _state(service, db):
     elif not online:
         reason = "Wait for the worker for this deployment to come online."
     elif not repositories:
-        reason = "Wait for the worker to register the approved repositories."
+        from . import cloud_snapshot
+        if cloud_snapshot.available(service.config.deployment):
+            reason = "For Studio, open Settings → Studio improvements. For other projects, configure CLOUD_REPOSITORIES."
+        else:
+            reason = "Wait for the worker to register the approved repositories."
     elif not key["configured"] or not org_runtime.api_authorized(db, service.swarm):
         reason = "Confirm the default key and start paid work in Settings."
     elif remaining == 0:

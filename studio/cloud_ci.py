@@ -44,8 +44,12 @@ def _child(checks, scope):
     from pathlib import Path
 
     fd, job, tests = json.loads(sys.argv[1])
+    # Studio's own suites initialize the full SQLite schema and its journal.
+    # Keep the smaller file limit on every other repository and the log cap
+    # in the parent independent of either limit.
+    file_limit = (8 if scope else 1) * 1024**2
     limits = [(resource.RLIMIT_CORE, 0), (resource.RLIMIT_CPU, 30),
-              (resource.RLIMIT_FSIZE, 1024**2), (resource.RLIMIT_NOFILE, 64)]
+              (resource.RLIMIT_FSIZE, file_limit), (resource.RLIMIT_NOFILE, 64)]
     if sys.platform == "linux":
         limits.append((resource.RLIMIT_AS, 512 * 1024**2))
     for kind, limit in limits:

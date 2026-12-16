@@ -166,6 +166,12 @@ class Maintenance(TestCase):
             with cloud_source.checkout(repo,unpack=self.f.cold().swarm.org_deployment_source):
                 self.fail("Unexpected checkout")
 
+    def test_first_studio_assignment_points_to_the_owner_permission(self):
+        state=cloud_engineering.read(self.f.cold())
+        self.assertFalse(state["ready"])
+        self.assertIn("Studio improvements",state["reason"])
+        self.assertIn("CLOUD_REPOSITORIES",state["reason"])
+
     def test_key_change_does_not_transfer_maintenance_authorization(self):
         self.start()
         self.f.stop()

@@ -50,17 +50,17 @@
 </section>
 <section id="engineering" hidden>
 <div class="panel" id="setup" hidden>
-<h2>Connect a public Python repository</h2>
-<p>Set <code>CLOUD_REPOSITORIES</code> in Vercel to <code>owner/repo@commit</code> using the full 40-character GitHub commit. Separate multiple entries with commas.</p>
+<h2>Set up Engineering</h2>
+<p>For Studio itself, open <a href="#settings">Settings → Studio improvements</a> on a verified production build. For public Python projects, set <code>CLOUD_REPOSITORIES</code> in Vercel to <code>owner/repo@commit</code> using the full 40-character GitHub commit. Separate multiple entries with commas.</p>
 <p>Enable Vercel Sandbox access with OIDC, then redeploy. Check the worker and shared budget in <a href="#settings">Settings</a>.</p>
 </div>
 <div id="engineering-board" class="columns" hidden>
 <div class="panel">
 <div class="row"><h2 id="assignment-title">Assign an issue</h2><span class="pill">Owner only</span></div>
 <p id="engineering-status"></p>
-<div class="alert" id="engineering-auth" hidden>Sign in again to assign or review. <a href="/signin.html?confirm=1">Confirm with Google</a>, then return to Engineering.</div>
+<div class="alert" id="engineering-auth" hidden>Sign in again to assign or review. <a href="/signin.html?confirm=1">Confirm with Google</a>, then return to Review.</div>
 <form id="assignment">
-<label for="repository">Public Python repository</label>
+<label for="repository">Approved repository</label>
 <select id="repository" required></select>
 <p id="pin" class="pin"></p>
 <label for="issue">Issue or instructions</label>
@@ -98,9 +98,9 @@
 <p id="inheritance" hidden>Every team uses the required default key unless you save a key for that team. All teams share one call budget and turn limit.</p>
 <p>Studio encrypts your keys. Stop work and wait for active turns to finish before changing keys.</p>
 <dl class="scope">
-<dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Approved public Python projects can run checks in Vercel Sandbox.</dd>
+<dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public Python projects in Vercel Sandbox.</dd>
 <dt>Google Meet</dt><dd>A separate voice host handles calendar invitations and admission. It can run on a team server.</dd>
-<dt>Desktop</dt><dd>Optional for local checkouts, tests and pull requests.</dd>
+<dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
 </dl>
 </div>
 <div class="panel">

@@ -120,7 +120,7 @@ function drawWorker(next){
     (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet"));
   $("worker-warning").hidden=!offline;
   if(offline){
-    text("worker-warning","Check the Vercel daemon and its connection to Neon. "+
+    text("worker-warning","In Vercel, open Daemons → studio-worker → Scale. Set iad1 to 1 when ready to run. Check the Vercel daemon and its connection to Neon. "+
       (next.enabled?"Select Stop work to prevent new calls when the worker reconnects.":"Start is unavailable until the worker reconnects."));
     $("confirm").checked=false;
   }

@@ -42,12 +42,16 @@ class Config:
     @classmethod
     def env(cls):
         env = os.environ
-        if env.get("VERCEL_ENV","production") != "production":
+        if env.get("VERCEL_ENV") != "production":
             raise ValueError("Studio requires its production environment.")
+        # A blank identifier on both sides must never count as a release match.
+        deployment = env.get("VERCEL_DEPLOYMENT_ID", "").strip()
+        if not deployment:
+            raise ValueError("Enable Vercel system environment variables for this deployment.")
         return cls(env["STUDIO_PORTAL_ORIGIN"],env["CLOUD_GOOGLE_CLIENT_ID"],
                    env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
                    env["CLOUD_VAULT_KEY"], env["CLOUD_API_MODEL"], int(env.get("CLOUD_WORKERS","2")),
-                   env.get("VERCEL_DEPLOYMENT_ID",""))
+                   deployment)
 
     def check(self):
         if not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", self.origin):

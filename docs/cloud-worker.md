@@ -1,6 +1,8 @@
 # Run the Vercel worker
 
-The [portal deployment](cloud-portal.md) includes one standalone [Vercel daemon](https://vercel.com/docs/daemons) named `studio-worker` in `iad1` with `1Gi` of memory. It makes the paid OpenAI calls. The portal and API stay available when the daemon is offline.
+The [portal deployment](cloud-portal.md) defines a standalone [Vercel daemon](https://vercel.com/docs/daemons) named `studio-worker` in `iad1` with `1Gi` of memory. It makes the paid OpenAI calls. The portal and API stay available when the daemon is offline.
+
+The project starts with zero instances. In Vercel, open **Daemons → studio-worker → Scale** and set `iad1` to one instance when ready. Wait for **Worker online** in Studio. Hosting usage begins when the instance starts. The first model call requires separate approval in Studio.
 
 PostgreSQL stores the workspace, encrypted API key and sign-in sessions. The organization engine runs SQLite in memory and compresses and saves only changed blocks to PostgreSQL. No local database or persistent disk is required. Sessions survive cold starts for up to eight hours. Changing the Google client or access list requires a new sign-in.
 
@@ -12,4 +14,4 @@ PostgreSQL stores the workspace, encrypted API key and sign-in sessions. The org
 2. To pause daemon compute charges, open **Daemons → studio-worker → Scale** in Vercel and set `iad1` to zero instances.
 3. Close portal tabs so polling stops and [Neon can suspend compute](https://neon.com/docs/introduction/scale-to-zero). Storage and other service charges may still apply.
 
-The [scaling override](https://vercel.com/docs/daemons/managing-daemons) survives redeployments. To resume, choose **Scale → Clear scaling overrides**. Wait for **Worker online** in Studio, then select **Start workers** when ready.
+The [scaling override](https://vercel.com/docs/daemons/managing-daemons) survives redeployments. Clearing it restores the default of zero instances. To resume, set `iad1` to one instance. Wait for **Worker online** in Studio, then select **Start workers** when ready.

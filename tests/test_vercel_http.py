@@ -345,6 +345,18 @@ class VercelHTTP(TestCase):
                              self.key if started else replacement)
             self.assertEqual(c.get(API+"snapshot").json()["usage"]["calls"],0)
 
+    def test_hosted_boot_requires_production_and_a_release_id(self):
+        variables = dict(STUDIO_PORTAL_ORIGIN=self.config.origin, CLOUD_GOOGLE_CLIENT_ID=self.config.google_id,
+                         CLOUD_OWNER_EMAIL=self.config.owner, CLOUD_VAULT_KEY=self.config.encryption,
+                         CLOUD_API_MODEL=self.config.model)
+        for platform in ({}, {"VERCEL_ENV":"preview","VERCEL_DEPLOYMENT_ID":"dpl_preview"},
+                         {"VERCEL_ENV":"production"}, {"VERCEL_ENV":"production","VERCEL_DEPLOYMENT_ID":" "}):
+            with self.subTest(platform=platform), patch.dict(os.environ, variables | platform, clear=True):
+                with self.assertRaises(ValueError):
+                    cloud.Config.env()
+        with patch.dict(os.environ, variables, VERCEL_ENV="production", VERCEL_DEPLOYMENT_ID="dpl_live"):
+            self.assertEqual(cloud.Config.env().deployment, "dpl_live")
+
     def test_misconfiguration_does_not_start(self):
         for config in (replace(self.config,origin="http://localhost"), replace(self.config,workers=0)):
             with self.assertRaises(ValueError):

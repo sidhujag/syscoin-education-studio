@@ -14,7 +14,7 @@
     "studio-worker": {
       "root": ".",
       "entrypoint": "Dockerfile",
-      "instances": { "iad1": 1 },
+      "instances": { "iad1": 0 },
       "resources": { "requests": { "memory": "1Gi" } },
       "terminationGracePeriodSeconds": 300
     }

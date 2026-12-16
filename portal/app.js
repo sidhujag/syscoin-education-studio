@@ -290,7 +290,14 @@ $("send").onsubmit=e=>{
   const request=pendingPost;
   change(async()=>{
     try{await api("message",request);}
-    catch(e){if(e.status===409&&pendingPost===request)pendingPost=null;throw e;}
+    catch(e){
+      if(pendingPost!==request){
+        if(!retired)notice("Could not confirm the message to "+(roster.get(member)?.name||"the previous member")+". Check that conversation before retrying.");
+        return;
+      }
+      if(e.status===409)pendingPost=null;
+      throw e;
+    }
     if(pendingPost!==request)return;
     pendingPost=null;
     if(selected!==member)return;

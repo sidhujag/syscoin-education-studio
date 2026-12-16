@@ -363,6 +363,30 @@ test("A late send receipt preserves newer draft text and sends only to the selec
   assert.deepEqual(posts[0],{op:"message",body:{member_id:"eng",body:"First note",version:7,request_id:posts[0].body.request_id}});
 });
 
+test("A delayed failure stays with the original conversation after changing members",async t=>{
+  const {p,open,handlers,posts}=await portal(t);
+  const receipt=Promise.withResolvers();
+  handlers.message=()=>receipt.promise;
+  await open();
+  await p.click("#branches button");
+  await p.waitForSelector("#messages article");
+  await p.fill("#draft","Question for Sam");
+  await p.click("#post");
+  await p.fill("#draft","");
+  await p.click("#reports button");
+  await p.waitForSelector("#messages :text('Private note for dev-1')");
+  await p.fill("#draft","Question for Alex");
+  receipt.resolve({status:409,error:"Refresh and try again."});
+  await p.waitForSelector("#post:enabled");
+  assert.equal(await p.textContent("#receipt"),"");
+  assert.equal(await p.inputValue("#draft"),"Question for Alex");
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.member_id,"eng");
+  await p.fill("#draft","");
+  await p.click("#close");
+  assert.match(await p.textContent("#alert"),/message to Sam/);
+});
+
 test("Lost message confirmation keeps the draft, never retries automatically and reuses the same receipt when retried",async t=>{
   const {p,open,handlers,posts}=await portal(t);
   handlers.message=()=>"drop";

@@ -1,9 +1,0 @@
-{
-  "name": "studio-portal",
-  "private": true,
-  "type": "module",
-  "engines": { "node": ">=22" },
-  "scripts": {
-    "build": "mkdir -p public && cp index.html app.js style.css syscoin.svg signin.html signin.js public/"
-  }
-}

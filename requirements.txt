@@ -2,3 +2,5 @@ fastapi==0.168.1
 uvicorn==0.57.0
 google-auth[requests]==2.63.7
 cryptography==51.0.1
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4

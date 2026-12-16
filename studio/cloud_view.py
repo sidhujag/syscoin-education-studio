@@ -39,7 +39,7 @@ def _members(db, now):
 def snapshot(swarm, now=None):
     """Return only roster and operational metadata from one integrated Studio snapshot."""
     now = int(time.time() if now is None else now)
-    if not swarm.db_path.is_file():
+    if not hasattr(swarm.db_path, "org_database") and not swarm.db_path.is_file():
         raise FileNotFoundError("Studio has not been initialized.")
     with org_store.database(swarm.db_path) as db:
         db.execute("PRAGMA query_only=ON")

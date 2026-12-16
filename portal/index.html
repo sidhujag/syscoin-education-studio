@@ -53,19 +53,22 @@
 <div class="buttons"><button type="button" id="show" hidden>Reveal for 15s</button><button type="button" id="remove" hidden>Remove key</button></div>
 <output id="secret" hidden aria-label="Saved API key"></output>
 </form>
-<p>The remote worker uses this key to call OpenAI. Studio encrypts it on disk. Stop work before replacing or removing it.</p>
+<p>Studio encrypts the key before saving it. The worker uses it to call OpenAI. Stop work before replacing or removing it.</p>
 </div>
 <div class="panel">
 <div class="row"><h2>Remote workers</h2><button class="danger" id="stop" hidden>Stop work</button></div>
+<p id="heartbeat" hidden></p>
+<div id="worker-warning" role="status" class="alert" hidden></div>
 <p id="status"></p>
 <form id="start">
 <label for="goal">Direction for Aster</label>
 <textarea id="goal" rows="5" maxlength="1200" required></textarea>
 <label for="limit">Call limit per rolling 24 hours</label>
 <input id="limit" type="number" min="1" max="10000" required placeholder="Choose a limit">
-<p>API billing is separate from your Codex allowance. Cost varies with token usage. This limits calls, not dollars.</p>
-<label class="consent"><input id="confirm" type="checkbox" required> I approve paid API calls up to this limit each day, even when my browser and computer are off.</label>
-<button class="primary" id="go">Start workers</button>
+<p>OpenAI bills API usage separately from your Codex allowance. The daily limit counts calls. Cost depends on token usage.</p>
+<p>Stop work prevents new model calls. The Vercel worker and database still consume hosting resources until you pause the daemon in Vercel.</p>
+<label class="consent"><input id="confirm" type="checkbox" required> I approve paid API calls up to this rolling 24-hour limit, even when my browser and computer are off.</label>
+<button class="primary" id="go" disabled>Start workers</button>
 </form>
 </div></div>
 </section>

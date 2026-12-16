@@ -108,6 +108,12 @@ def integer(value, low, high, label):
 
 @contextmanager
 def database(path, write=False):
+    # The hosted store supplies the same transaction contract to the scheduler
+    # and the HTTP process. Desktop imports never require a cloud dependency.
+    if hasattr(path, "org_database"):
+        with path.org_database(write=write) as db:
+            yield db
+        return
     with closing(connect(path)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")

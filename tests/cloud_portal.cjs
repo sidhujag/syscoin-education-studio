@@ -3,7 +3,7 @@ const {after,before,test}=require("node:test");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
-const {headers}=require("../portal/vercel.json");
+const {headers}=require("../vercel.json");
 
 const origin="https://studio.example.invalid";
 const now=1800000000;
@@ -29,6 +29,7 @@ async function portal(t,{role="owner",width=1150}={}){
   const errors=[],reads=[],posts=[],scripts=[];
   const user={email:role+"@example.invalid",role,fresh_until:now+300,expires_at:now+3600};
   const config={model:"test-model",enabled:false,authorized:false,active:0,version:7,goal:"",budget:0,workers:2,failures:0,
+    worker_online:true,last_seen:now-10,
     key:{configured:true,hint:"…0001",revision:3,updated_at:now-600}};
   const roster=[
     {id:"coordinator",sector:"studio",name:"Aster",role:"Coordinator",working:false},
@@ -119,6 +120,7 @@ test("Viewer can browse and search at phone width, with no private fetch, Google
   await open("/#settings");
   assert.equal(await p.isVisible("#prefs"),false);
   assert.equal(await p.isVisible("#settings"),false);
+  assert.equal(await p.isVisible("#heartbeat"),false);
   assert.equal(await p.textContent("#members"),"3");
   assert.equal(await p.textContent("#working"),"1");
   await p.click('[data-group="engineering"]');
@@ -175,7 +177,7 @@ test("Saving a key starts nothing. Start requires a positive chosen budget and e
   await p.click("#go");
   await p.waitForSelector("#stop:enabled");
   assert.equal(await p.isDisabled("#newkey"),true);
-  assert.equal(await p.textContent("#running"),"Running");
+  assert.equal(await p.textContent("#running"),"Enabled");
   await p.click("#stop");
   await p.waitForSelector("#go:enabled");
   assert.equal(await p.isChecked("#confirm"),false);
@@ -186,6 +188,118 @@ test("Saving a key starts nothing. Start requires a positive chosen budget and e
     {op:"control",body:{version:7,request_id:start,action:"start",confirm_spend:true,goal:"Review docs",budget:17,model:"test-model",key_revision:1}},
     {op:"control",body:{version:8,request_id:stop,action:"stop"}}
   ]);
+});
+
+test("No first heartbeat blocks paid Start and leaves key management available in owner Settings",async t=>{
+  const {p,open,config,reads,posts}=await portal(t,{width:390});
+  config.worker_online=false;
+  config.last_seen=null;
+  await open();
+  assert.equal(reads.includes("settings"),false);
+  await p.click("#prefs");
+  await p.waitForSelector("#worker-warning");
+  assert.match(await p.textContent("#heartbeat"),/offline.*no heartbeat yet/i);
+  assert.match(await p.textContent("#worker-warning"),/Vercel daemon.*Neon/);
+  assert.equal(await p.isDisabled("#go"),true);
+  assert.equal(await p.isDisabled("#confirm"),true);
+  for(const selector of ["#save","#remove","#newkey","#show"])assert.equal(await p.isEnabled(selector),true);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await p.click('[data-view="activity"]');
+  await p.waitForSelector("#activity");
+  assert.equal(await p.isVisible("#heartbeat"),false);
+  assert.equal(await p.isVisible("#worker-warning"),false);
+  assert.deepEqual(posts,[]);
+});
+
+test("Heartbeat loss clears approval, keeps the draft and never starts work on recovery",async t=>{
+  const {p,open,config,posts}=await portal(t);
+  await open("/#settings");
+  assert.match(await p.textContent("#heartbeat"),/online.*just now/i);
+  await p.fill("#goal","Check the docs");
+  await p.fill("#limit","4");
+  await p.check("#confirm");
+  config.worker_online=false;
+  config.last_seen=now-300;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#worker-warning");
+  assert.match(await p.textContent("#heartbeat"),/5m ago/);
+  assert.equal(await p.isDisabled("#go"),true);
+  config.worker_online=true;
+  config.last_seen=now;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#go:enabled");
+  assert.equal(await p.isVisible("#worker-warning"),false);
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.equal(await p.inputValue("#goal"),"Check the docs");
+  assert.equal(await p.inputValue("#limit"),"4");
+  await p.click("#go");
+  assert.deepEqual(posts,[]);
+});
+
+test("A failed settings refresh clears the last heartbeat and approval until a fresh check",async t=>{
+  const {p,open,config,handlers,posts}=await portal(t);
+  await open("/#settings");
+  await p.fill("#goal","Review documentation");
+  await p.fill("#limit","4");
+  await p.check("#confirm");
+  handlers.settings=()=>({status:503,error:"Unavailable"});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#alert");
+  assert.equal(await p.isVisible("#heartbeat"),false);
+  assert.equal(await p.isDisabled("#go"),true);
+  handlers.settings=()=>config;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#heartbeat");
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.equal(await p.inputValue("#goal"),"Review documentation");
+  assert.deepEqual(posts,[]);
+});
+
+test("An offline worker can be stopped even after owner freshness expires",async t=>{
+  const {p,open,user,config,handlers,posts}=await portal(t);
+  config.enabled=config.authorized=true;
+  config.worker_online=false;
+  config.last_seen=now-7200;
+  user.fresh_until=now-1;
+  handlers.control=()=>{config.enabled=false;config.version++;return {ok:true};};
+  await open("/#settings");
+  assert.match(await p.textContent("#heartbeat"),/offline.*2h ago/i);
+  assert.match(await p.textContent("#worker-warning"),/stop work/i);
+  await p.click("#stop");
+  await p.waitForSelector("#start");
+  assert.equal(await p.isDisabled("#go"),true);
+  assert.deepEqual(posts.map(m=>[m.op,m.body.action]),[["control","stop"]]);
+});
+
+test("Owner sees the rolling cap and can still stop. Capacity returning does not submit a new Start",async t=>{
+  const {p,open,config,handlers,posts}=await portal(t);
+  config.enabled=config.authorized=true;
+  config.budget=2;
+  await open("/#settings");
+  assert.equal(await p.textContent("#budget"),"2 / 2");
+  assert.match(await p.textContent("#status"),/limit reached.*24-hour/i);
+  assert.equal(await p.isEnabled("#stop"),true);
+  const current=handlers.snapshot;
+  handlers.snapshot=()=>({...current(),usage:{calls:1,budget:2}});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#budget:has-text('1 / 2')");
+  assert.doesNotMatch(await p.textContent("#status"),/limit reached/i);
+  assert.deepEqual(posts,[]);
+});
+
+test("The same account losing its owner role clears private settings",async t=>{
+  const {p,open,user,posts}=await portal(t);
+  await open("/#settings");
+  await p.click("#show");
+  await p.waitForSelector("#secret");
+  user.role="viewer";
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#account:has-text('· viewer')");
+  assert.equal(await p.textContent("#secret"),"");
+  assert.equal(await p.isVisible("#prefs"),false);
+  assert.equal(await p.isVisible("#settings"),false);
+  assert.equal(await p.isVisible("#heartbeat"),false);
+  assert.deepEqual(posts,[{op:"reveal-key",body:{}}]);
 });
 
 test("Key reveal clears the value after 15 seconds and immediately on navigation",async t=>{

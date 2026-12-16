@@ -1,9 +1,8 @@
-"""Single-host remote Studio. This service never mounts the desktop HTTP handler."""
-from contextlib import asynccontextmanager
+"""Same-origin Studio API for Vercel. Only the separate daemon runs paid turns."""
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-import fcntl
-import hmac
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 import json
 import logging
 import os
@@ -16,8 +15,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import cloud_identity, cloud_provider, cloud_vault, cloud_view
-from . import org_chat, org_runtime, org_store, organization
-from .swarm import Swarm
+from . import org_chat, org_runtime, org_store, organization, pg_identity, pg_vault
+from .pg_store import Pool
+from .pg_workspace import Workspace
+from .swarm import DEFAULT_MODELS, _load_catalog
 
 LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
@@ -29,105 +30,60 @@ WRITES = {"nonce", "login", "logout", "save-key", "reveal-key", "control", "mess
 
 @dataclass(frozen=True)
 class Config:
-    directory: Path
     origin: str
     google_id: str
     owner: str = field(repr=False)
     viewers: tuple = field(repr=False)
-    gateway: str = field(repr=False)
     encryption: str = field(repr=False)
     model: str
     workers: int = 2
+    deployment: str = ""
 
     @classmethod
     def env(cls):
         env = os.environ
-        data = Path(env["CLOUD_DATA_DIR"])
-        if not data.is_absolute() or data == Path("/") or data.is_relative_to(ROOT):
-            raise ValueError("Use a dedicated absolute data directory outside the application.")
-        if "RAILWAY_ENVIRONMENT_ID" in env:
-            mount = env.get("RAILWAY_VOLUME_MOUNT_PATH")
-            if not mount or not data.resolve().is_relative_to(Path(mount).resolve()):
-                raise ValueError("Mount the persistent volume before starting Studio.")
-        return cls(data, env["STUDIO_PORTAL_ORIGIN"], env["CLOUD_GOOGLE_CLIENT_ID"],
-                   env["CLOUD_OWNER_EMAIL"], tuple(s.strip() for s in env.get("CLOUD_VIEWERS", "").split(",") if s.strip()),
-                   env["STUDIO_GATEWAY_KEY"], env["CLOUD_VAULT_KEY"], env["CLOUD_API_MODEL"],
-                   int(env.get("CLOUD_WORKERS", "2")))
+        if env.get("VERCEL_ENV","production") != "production":
+            raise ValueError("Studio requires its production environment.")
+        return cls(env["STUDIO_PORTAL_ORIGIN"],env["CLOUD_GOOGLE_CLIENT_ID"],
+                   env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
+                   env["CLOUD_VAULT_KEY"], env["CLOUD_API_MODEL"], int(env.get("CLOUD_WORKERS","2")),
+                   env.get("VERCEL_DEPLOYMENT_ID",""))
 
     def check(self):
         if not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", self.origin):
             raise ValueError("Use the exact HTTPS portal origin without a trailing slash.")
-        if (not re.fullmatch(r"[A-Za-z0-9_-]{43,}", self.gateway)
-                or self.gateway == self.encryption.rstrip("=")):
-            raise ValueError("Use independent random gateway and encryption keys.")
         if not 1 <= self.workers <= 3:
             raise ValueError("Use one to three organization workers.")
 
 
 class Service:
-    def __init__(self, config):
-        self.config = config
-        self.lock = threading.RLock()
-        self.stop = threading.Event()
-        self.wake = threading.Event()
-        self.threads = []
+    def __init__(self, config, pool):
+        config.check()
+        self.config, self.pool = config,pool
+        self.identity = pg_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
+        self.vault = pg_vault.Vault(pool,config.encryption)
+        self.swarm = SimpleNamespace(
+            db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
+            model_provider="api", models=dict(DEFAULT_MODELS),
+            org_api_request=cloud_provider.Provider(self.vault.read), org_api_model=config.model,
+            org_parallelism=config.workers, org_shutdown=threading.Event())
+        if not org_runtime.api_model(self.swarm):
+            raise ValueError("Select an API model.")
 
-    def open(self):
-        c = self.config
-        c.check()
-        # Each deployment has one authoritative database and scheduler. A second
-        # process, even during a rolling update, must never run on the same store.
-        data = c.directory / "studio"
-        data.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if data.is_symlink() or data.stat().st_mode & 0o077:
-            raise ValueError("Use a private Studio directory with mode 0700.")
-        self.lease = (data / ".worker.lock").open("a")
-        try:
-            fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.identity = cloud_identity.Identity(c.google_id, c.owner, c.viewers,
-                                                    bindings_path=data / "identity.sqlite")
-            self.vault = cloud_vault.Vault(data / "settings.sqlite", c.encryption)
-            self.vault.metadata()
-            self.swarm = Swarm(data / "studio.sqlite", ROOT / "sources")
-            s = self.swarm
-            if s.model_provider != "api":
-                raise ValueError("Hosted organization requires the API provider.")
-            s.org_api_request = cloud_provider.Provider(self.vault.read)
-            s.org_api_model = c.model
-            s.org_parallelism = c.workers
-            s.org_shutdown = self.stop
-            if not org_runtime.api_model(s):
-                raise ValueError("Select an API model.")
-            organization.init(s.db_path)
-        except BaseException:
-            self.lease.close()
-            raise
+    def heartbeat(self):
+        with self.pool.connection() as pg:
+            pg.execute("""INSERT INTO studio_presence VALUES(1,clock_timestamp(),%s,%s,%s)
+                ON CONFLICT(id) DO UPDATE SET seen=excluded.seen, model=excluded.model,
+                deployment=excluded.deployment, capacity=excluded.capacity""",
+                (self.config.model, self.config.deployment, self.config.workers))
 
-    def start(self):
-        for i in range(self.config.workers):
-            thread = threading.Thread(name=f"studio-cloud-{i}", target=self._work, daemon=True)
-            self.threads.append(thread)
-            thread.start()
-
-    def close(self):
-        self.stop.set()
-        self.wake.set()
-        deadline = time.monotonic() + 20
-        for thread in self.threads:
-            thread.join(max(0, deadline - time.monotonic()))
-        # A slow provider response may outlive graceful shutdown. Keep the lock
-        # until the process exits and let the persisted lease settle on restart.
-        if not any(thread.is_alive() for thread in self.threads):
-            self.lease.close()
-
-    def _work(self):
-        while not self.stop.is_set():
-            self.wake.clear()
-            try:
-                org_runtime.process_one(self.swarm)
-            except Exception:
-                LOG.error("Organization scheduler interrupted. Rechecking saved state.")
-            self.wake.wait(5)
+    def presence(self):
+        with self.pool.connection() as pg:
+            row = pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
+                seen > clock_timestamp()-interval '90 seconds' AND model=%s
+                AND deployment=%s AND capacity=%s FROM studio_presence WHERE id=1""",
+                (self.config.model, self.config.deployment, self.config.workers)).fetchone()
+        return row or (None,False)
 
     def settings(self):
         with org_store.database(self.swarm.db_path) as db:
@@ -137,12 +93,16 @@ class Service:
             active = db.execute("SELECT count(*) FROM org_turns WHERE finished_at IS NULL AND deadline>?"
                                 " AND status IN ('working','preparing','interrupted')",
                                 (int(time.time()),)).fetchone()[0]
-        return dict(key=self.vault.metadata(), enabled=running, authorized=authorized,
+        last_seen, online = self.presence()
+        return dict(key=self.vault.metadata(),enabled=running,authorized=authorized,
+                    last_seen=last_seen,worker_online=online,
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active,
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member):
+        if op == "settings":
+            return response(self.settings())
         if op == "messages":
             if not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
                 return error(400, "Choose one member.")
@@ -163,9 +123,10 @@ class Service:
             return response({"member":member, "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports})
-        with self.lock:
-            if op == "settings":
-                return response(self.settings())
+        with self.pool.connection() as pg:
+            # Serialize key changes with paid starts across function instances.
+            if op in ("control","save-key"):
+                pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
             if op == "reveal-key":
                 return response({"value":self.vault.read()})
             if op == "save-key":
@@ -194,6 +155,8 @@ class Service:
             if op == "message":
                 data["action"] = "message"
             elif data["action"] == "start":
+                if not self.presence()[1]:
+                    return error(409, "Wait for the Vercel worker to connect before starting.")
                 key = self.vault.metadata()
                 if not key["configured"]:
                     return error(409, "Save your OpenAI key first.")
@@ -204,7 +167,6 @@ class Service:
                     return error(400, "Confirm paid API calls before starting.")
                 data.update(reserve=0, testnet=False)
             result = organization.act(self.swarm, data)
-            self.wake.set()
             return response(result)
 
     def handle(self, op, data, session, nonce, member):
@@ -265,37 +227,59 @@ def _unique(values):
     return obj
 
 
-def routes(service):
-    @asynccontextmanager
-    async def lifespan(app):
-        service.open()
-        try:
-            service.start()
-            yield
-        finally:
-            service.close()
+def configured_service():
+    from psycopg.conninfo import conninfo_to_dict
+    config = Config.env()
+    url = os.environ["DATABASE_URL"]
+    if conninfo_to_dict(url).get("sslmode") not in ("require","verify-ca","verify-full"):
+        raise ValueError("Use a TLS Postgres connection.")
+    pool = Pool(url)
+    try:
+        return Service(config,pool)
+    except BaseException:
+        pool.close()
+        raise
 
-    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
-                  redirect_slashes=False)
 
-    @app.get("/healthz")
-    def health():
-        healthy = len(service.threads)==service.config.workers and all(t.is_alive() for t in service.threads)
-        return response({"ready":healthy}, 200 if healthy else 503)
+def routes(service=None):
+    app = FastAPI(docs_url=None,redoc_url=None,openapi_url=None,redirect_slashes=False)
+    lock = threading.Lock()
 
-    @app.api_route("/v1/{op}", methods=["GET","POST"])
-    async def handle(op: str, request: Request):
+    def get_service():
+        nonlocal service
+        with lock:
+            if service is None:
+                service = configured_service()
+            return service
+
+    @app.api_route("/api/studio", methods=["GET","POST"])
+    async def handle(request: Request):
         header = request.headers
-        if (header.getlist("x-studio-request") != ["1"] or len(header.getlist("x-studio-gateway")) != 1
-                or not hmac.compare_digest(header["x-studio-gateway"].encode(),service.config.gateway.encode())):
+        if header.getlist("x-studio-request") != ["1"]:
             return error(403, "Use the Studio portal.")
+        query = request.query_params
+        op = query.get("op")
         write = request.method == "POST"
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
+        allowed = {"op","member","before"} if op=="messages" else {"op"}
+        if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
+            return error(400, "Invalid query.")
+        if any(sum(part.strip().split("=",1)[0] == name for line in header.getlist("cookie")
+                   for part in line.split(";")) > 1 for name in (NONCE,SESSION)):
+            return error(400, "Ambiguous browser session.")
+        try:
+            current = await run_in_threadpool(get_service)
+        except Exception:
+            LOG.error("Hosted storage or configuration unavailable.")
+            return error(503, "Studio is unavailable. Check the production configuration.")
+        if (header.get("host","").lower() != urlsplit(current.config.origin).netloc or
+                (write or "origin" in header) and header.getlist("origin") != [current.config.origin]):
+            return error(403, "Use the Studio portal.")
         data = {}
         if write:
-            if header.getlist("origin") != [service.config.origin]:
-                return error(403, "Use the Studio portal.")
+            if header.get("content-encoding","identity") != "identity":
+                return error(415, "Use an uncompressed JSON request.")
             if header.get("content-type","").split(";")[0].strip() != "application/json":
                 return error(415, "Use a JSON request.")
             raw = bytearray()
@@ -313,7 +297,7 @@ def routes(service):
             cursors = request.query_params.getlist("before")
             data["before"] = cursors[0] if len(cursors) == 1 else ""
         try:
-            return await run_in_threadpool(service.handle, op, data, request.cookies.get(SESSION),
+            return await run_in_threadpool(current.handle, op, data, request.cookies.get(SESSION),
                                            request.cookies.get(NONCE), request.query_params.get("member",""))
         except cloud_identity.Denied:
             return error(403, "This account could not be verified for this workspace.")
@@ -326,15 +310,3 @@ def routes(service):
             return error(503, "Service unavailable. Refresh to verify the saved state.")
 
     return app
-
-
-def main():
-    import uvicorn
-    os.umask(0o077)
-    service = Service(Config.env())
-    uvicorn.run(routes(service), host="0.0.0.0", port=int(os.getenv("PORT","8080")),
-                access_log=False, proxy_headers=False, server_header=False)
-
-
-if __name__ == "__main__":
-    main()

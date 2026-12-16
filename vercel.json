@@ -1,8 +1,24 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "npm run build",
+  "buildCommand": "mkdir -p public && cp portal/index.html portal/app.js portal/style.css portal/syscoin.svg portal/signin.html portal/signin.js public/",
   "outputDirectory": "public",
   "cleanUrls": false,
+  "functions": {
+    "api/studio.py": {
+      "includeFiles": "{studio/*.py,sources/catalog.json,sources/*.md,sources/licenses/syscoin-core.txt}",
+      "excludeFiles": "{tests/**,docs/**,portal/**,public/**,web/**,episodes/**,adapters/**,scripts/**}"
+    }
+  },
+  "daemons": {
+    "studio-worker": {
+      "root": ".",
+      "entrypoint": "Dockerfile",
+      "instances": { "iad1": 1 },
+      "resources": { "requests": { "memory": "1Gi" } },
+      "terminationGracePeriodSeconds": 300
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",

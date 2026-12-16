@@ -80,7 +80,7 @@ function listRow(p,title,when){
 }
 function render(){
   const active=document.activeElement?.dataset?.member;
-  text("running",state.enabled?"Running":"Stopped");
+  text("running",state.enabled?"Enabled":"Stopped");
   $("running").classList.toggle("on",state.enabled);
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   text("members",roster.size);
@@ -108,6 +108,33 @@ function render(){
   }
   if(active && !$("detail").open) [...document.querySelectorAll("[data-member]")].find(b=>b.dataset.member===active)?.focus({preventScroll:true});
 }
+function waitForSettings(){
+  $("go").disabled=$("confirm").disabled=true;
+  $("confirm").checked=false;
+  $("heartbeat").hidden=$("worker-warning").hidden=true;
+}
+function drawWorker(next){
+  const offline=next.worker_online===false;
+  $("heartbeat").hidden=typeof next.worker_online!=="boolean";
+  text("heartbeat",(offline?"Worker offline":"Worker online")+" · "+
+    (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet"));
+  $("worker-warning").hidden=!offline;
+  if(offline){
+    text("worker-warning","Check the Vercel daemon and its connection to Neon. "+
+      (next.enabled?"Select Stop work to prevent new calls when the worker reconnects.":"Start is unavailable until the worker reconnects."));
+    $("confirm").checked=false;
+  }
+  $("confirm").disabled=offline;
+  let status="Stopped.";
+  if(next.enabled){
+    status=next.authorized?"Work enabled. "+next.active+(next.active===1?" call":" calls")+" in flight.":
+      "Start authorization changed. Stop and confirm the new settings.";
+    if(next.budget>0&&state.usage.calls>=next.budget)status+=" Rolling limit reached. New calls wait until earlier calls leave the 24-hour window.";
+  }else if(next.active)status+=" Waiting for outstanding calls.";
+  else if(next.failures>=3)status="Stopped after repeated failures. Check Activity and provider settings.";
+  else if(!next.key.configured)status+=" Save an OpenAI key to start.";
+  text("status",status+(next.provider_issue?" "+next.provider_issue:""));
+}
 function drawSettings(next,reset=false){
   const changed=config && (config.key.revision!==next.key.revision||config.version!==next.version||config.model!==next.model);
   if(changed) {
@@ -122,19 +149,17 @@ function drawSettings(next,reset=false){
   }
   config=next;
   const active=next.enabled||next.active>0;
-  text("model",next.model+" · "+next.workers+" workers");
+  text("model",next.model+" · "+next.workers+(next.workers===1?" worker":" workers"));
   text("keyhint",next.key.configured?"Saved "+next.key.hint+" · "+new Date(next.key.updated_at*1000).toLocaleString():"No key saved.");
   $("show").hidden=$("remove").hidden=!next.key.configured;
   $("save").disabled=$("remove").disabled=$("newkey").disabled=active||busy;
   text("save",next.key.configured?"Replace key":"Save key");
   $("start").hidden=next.enabled; $("stop").hidden=!next.enabled;
-  $("go").disabled=!next.key.configured||busy||active;
   $("stop").disabled=busy;
   $("reauth").hidden=session.fresh_until*1000>Date.now();
+  $("go").disabled=!next.key.configured||busy||active||next.worker_online===false||!$("reauth").hidden;
   $("show").disabled=!$("reauth").hidden||busy;
-  text("status",next.enabled?(next.authorized?"Running on the remote host. "+next.active+" calls in flight.":"Start authorization changed. Stop and confirm the new settings."):
-    next.active?"Stopped. Waiting for outstanding calls.":next.failures>=3?"Stopped after repeated failures. Check Activity and provider settings.":"Stopped. You can start when ready.");
-  if(next.provider_issue)$("status").append(" "+next.provider_issue);
+  drawWorker(next);
 }
 function inspect(id){
   const p=roster.get(id);if(!p)return;
@@ -195,7 +220,7 @@ async function refresh(){
       owner()&&view==="settings"?api("settings"):null,
       owner()&&member?api("messages",null,"&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:"")):null]);
     if(retired||v!==version||seq!==refreshNumber)return;
-    if(currentUser && currentUser!==user.email){clean();location.reload();return;}
+    if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
     session=user;currentUser=user.email;state=next;
     roster=new Map(next.members.map(p=>[p.id,p]));
     text("account",user.email+" · "+user.role);
@@ -207,6 +232,7 @@ async function refresh(){
   }catch(e){
     if(seq!==refreshNumber||v!==version||retired)return;
     if(e.status===403&&currentUser){clean();location.reload();return;}
+    if(view==="settings")waitForSettings();
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
   }finally{
     if(seq===refreshNumber&&!retired)tick=setTimeout(refresh,member?3500:5000);
@@ -217,6 +243,7 @@ function navigate(){
   if(!["team","activity"].includes(target)&&!(target==="settings"&&owner()))target="team";
   version++;hideKey();
   if(view==="settings"&&target!==view){$("newkey").value="";$("confirm").checked=false;}
+  if(target==="settings")waitForSettings();
   view=target;
   text("heading",{team:"The team",activity:"Activity",settings:"Settings"}[view]);
   for(const b of $("nav").children){
@@ -271,7 +298,7 @@ function control(fields){
 }
 $("start").onsubmit=e=>{
   e.preventDefault();
-  if(config&&!busy&&e.submitter===$("go")&&$("confirm").checked)control({action:"start",budget:Number($("limit").value),goal:$("goal").value,
+  if(config&&owner()&&!$("go").disabled&&e.submitter===$("go")&&$("confirm").checked)control({action:"start",budget:Number($("limit").value),goal:$("goal").value,
     confirm_spend:true,model:config.model,key_revision:config.key.revision});
 };
 for (const form of [$("credential"),$("start")]) form.addEventListener("keydown",e=>{

@@ -1,22 +1,15 @@
-# Studio worker on Railway
+# Run the Vercel worker
 
-Create one service from the repository root. Use a single replica for the SQLite store and scheduler. Set [the Dockerfile path](https://docs.railway.com/builds/dockerfiles) with `RAILWAY_DOCKERFILE_PATH=Dockerfile.cloud`. Leave the start command blank so the image runs `python -B -m studio.cloud` through its entrypoint.
+The [portal deployment](cloud-portal.md) includes one standalone [Vercel daemon](https://vercel.com/docs/daemons) named `studio-worker` in `iad1` with `1Gi` of memory. It makes the paid OpenAI calls. The portal and API stay available when the daemon is offline.
 
-Attach a **new, dedicated [volume](https://docs.railway.com/volumes)** at `/data`. Set `CLOUD_DATA_DIR=/data` and `RAILWAY_RUN_UID=0`. Railway supplies `RAILWAY_VOLUME_MOUNT_PATH` and mounts the volume as root. The entrypoint sets ownership and mode on the mount directory only, then runs Studio as UID and GID 10001. Preserve the volume and vault key together across deployments.
+PostgreSQL stores the workspace, encrypted API key and sign-in sessions. The organization engine runs SQLite in memory and compresses and saves only changed blocks to PostgreSQL. No local database or persistent disk is required. Sessions survive cold starts for up to eight hours. Changing the Google client or access list requires a new sign-in.
 
-Set the remaining service variables before starting.
+## Pause costs
 
-| Variable | Value |
-| --- | --- |
-| `STUDIO_PORTAL_ORIGIN` | Exact HTTPS origin of the browser portal, without a trailing slash |
-| `CLOUD_GOOGLE_CLIENT_ID` | Google web client ID configured for the portal origin |
-| `CLOUD_OWNER_EMAIL` | Owner’s verified Google email |
-| `CLOUD_API_MODEL` | Model ID available to the owner’s API account |
-| `STUDIO_GATEWAY_KEY` | Random 32-byte URL-safe base64 secret shared with the portal server only |
-| `CLOUD_VAULT_KEY` | Different random 32-byte URL-safe base64 secret kept on the worker only |
-| `CLOUD_VIEWERS` | Optional comma-separated list of viewer email addresses |
-| `CLOUD_WORKERS` | Optional thread count from 1 to 3, default 2 |
+**Stop work** prevents new paid calls. The daemon still checks PostgreSQL every five seconds and sends a heartbeat every 30 seconds. This can keep the database active. At 0.25 CU continuously for 30 days, Neon uses 180 CU-hours, above the [Free allowance of 100 CU-hours per project per month](https://neon.com/docs/introduction/plans).
 
-Generate each secret separately with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep both out of the repository and browser configuration. The owner enters the provider key in the portal.
+1. In **Settings**, select **Stop work** and wait for active calls to finish.
+2. To pause daemon compute charges, open **Daemons → studio-worker → Scale** in Vercel and set `iad1` to zero instances.
+3. Close portal tabs so polling stops and [Neon can suspend compute](https://neon.com/docs/introduction/scale-to-zero). Storage and other service charges may still apply.
 
-Configure the [deployment health check](https://docs.railway.com/deployments/healthchecks) at `/healthz`. The worker listens on Railway’s injected `PORT`. A successful response confirms that the service started and its worker threads are alive. The first deployment starts with work stopped.
+The [scaling override](https://vercel.com/docs/daemons/managing-daemons) survives redeployments. To resume, choose **Scale → Clear scaling overrides**. Wait for **Worker online** in Studio, then select **Start workers** when ready.

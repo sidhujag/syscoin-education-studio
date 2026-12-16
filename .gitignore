@@ -9,4 +9,4 @@ node_modules/
 artifacts/
 .venv/
 .vercel/
-/portal/public/
+/public/

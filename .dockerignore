@@ -1,7 +1,7 @@
-# Cloud worker allowlist. Local databases, credentials and virtual environments stay out.
+# The daemon needs only Python, its dependencies and the source catalog.
 **
-!Dockerfile.cloud
-!requirements-cloud.txt
+!Dockerfile
+!requirements.txt
 !studio/*.py
 !sources/catalog.json
 !sources/*.md

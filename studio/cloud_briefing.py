@@ -36,7 +36,7 @@ def read(swarm, now=None, *, kind="", page=1):
         inbox=org_chat.index(db,now,kind=kind,page=page)
         threads=[{k:row[k] for k in ("thread","preview","created_at","title","revision","unread") if k in row}
                  for row in inbox["items"]]
-        cards.sort(key=lambda r:(not r.get("review"),r["status"]!="blocked",
+        cards.sort(key=lambda r:(not r.get("browser"),not r.get("review"),r["status"]!="blocked",
                                 r["status"] in ("done","paused","answered","accepted","historical","cancelled","completed"),
                                 -r["updated_at"]))
         return dict(items=cards,threads=threads,retired=inbox["retired"],more_threads=inbox["more"])

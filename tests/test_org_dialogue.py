@@ -92,6 +92,8 @@ class Dialogue(TestCase):
         self.assertFalse(self.rows("protocol"))
 
     def test_readers_only_have_neutral_posts_and_direct_exchanges(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.db)
         reader = "spanish-glossary"
         group = self.group(reader,"auxpow")
         self.post(group,"Promote this campaign.","auxpow")

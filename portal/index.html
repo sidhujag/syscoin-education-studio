@@ -138,7 +138,7 @@
 <form id="managed-form" autocomplete="off">
 <label for="managed-budget">Separate 24-hour allowance in USD</label>
 <input id="managed-budget" type="text" inputmode="decimal" placeholder="0.00" required>
-<p>Members can work solo or ask for parallel help. Difficult Astra tasks can continue for up to 24 hours. OpenAI stores each member’s session history and memories. In-flight charges may exceed the estimate.</p>
+<p>Members choose their tools and can ask for parallel help. Review browser access and sign-in requests in Work. Difficult Astra tasks can continue for up to 24 hours. OpenAI stores each member’s session history and memories. In-flight charges may exceed the estimate.</p>
 <label class="consent"><input id="managed-agree" type="checkbox" required> I approve billed OpenAI sessions, tools and sandboxes under this allowance.</label>
 <button class="primary" type="submit" id="managed-enable" disabled>Enable sessions</button>
 </form>
@@ -155,23 +155,47 @@
 </details>
 <details class="panel" id="resources">
 <summary>Resources <span class="pill">Optional</span></summary>
-<p>Connect inboxes, share server capacity or enable GPU rentals.</p>
+<p>OpenAI handles everyday work. Connect a server, inbox or rental account here.</p>
 <div class="row"><span id="resource-status" role="status"></span><button id="resource-refresh">Refresh</button></div>
 <div class="columns" id="resource-body" hidden>
 <div>
 <label for="server">Server</label>
 <select id="server"><option value="sequencer">Sequencer</option><option value="faucet">Faucet</option><option value="explorer">Explorer</option></select>
 <p id="server-state"></p>
+<div class="buttons"><button id="ssh-open">Connect with SSH</button><button id="ssh-remove" hidden>Disconnect</button></div>
+<form id="ssh" autocomplete="off" hidden>
+<label for="ssh-label">Team label</label>
+<input id="ssh-label" maxlength="47" required placeholder="General or Testnet RPC">
+<div id="ssh-login">
+<label for="ssh-host">Public IP</label>
+<input id="ssh-host" spellcheck="false" maxlength="45" autocapitalize="none">
+<label for="ssh-user">Linux user</label>
+<input id="ssh-user" value="ubuntu" maxlength="32" spellcheck="false" autocapitalize="none">
+<label for="ssh-key">Private key file</label>
+<input id="ssh-key" type="file" aria-describedby="ssh-help">
+<p id="ssh-help">Choose a dedicated .prv, OpenSSH or PEM key. Studio encrypts it for the worker. Members see the label and readings only.</p>
+<label for="ssh-phrase">Key passphrase, if needed</label>
+<input id="ssh-phrase" type="password" autocomplete="off" maxlength="512">
+</div>
+<label for="ssh-unit">Service to monitor (optional)</label>
+<input id="ssh-unit" placeholder="example.service" spellcheck="false" maxlength="118" autocapitalize="none">
+<label class="consent"><input type="checkbox" id="ssh-jobs" checked> Share spare CPU for isolated Docker jobs</label>
+<p>Studio uses SSH on port 22 and Python 3. Engineering receives alerts for sustained pressure, missed reports or service problems.</p>
+<div class="buttons"><button id="ssh-save" type="submit">Verify and connect</button><button id="ssh-replace" type="button">Replace login</button><button id="ssh-cancel" type="button">Cancel</button></div>
+</form>
+<div id="report-mode">
 <div class="buttons"><button id="pair">Pair server</button><button id="revoke" hidden>Revoke pairing</button></div>
 <div id="pairing" hidden>
 <p>Copy this code now. It appears once and hides after 60 seconds. Enter it at the hidden prompt on your server.</p>
 <output id="enrollment" aria-label="Pairing code"></output>
 <button id="dismiss-code">Hide code</button>
 </div>
-<p>The reporter shares CPU load, available memory and free disk with Studio members. It runs on your server without shell access from Studio. Keep SSH keys on your machine.</p>
+<details id="report-help"><summary>Pair without SSH</summary>
+<p>The reporter shares capacity from your server without sending Studio a private key. Run it from the checkout.</p>
 <code class="pin" id="reporter"></code>
 <p>Add <code>--jobs</code> to offer spare CPU for isolated Docker jobs. Reporting alone shares capacity only.</p>
 <p>Add <code>--check</code> to preview the report offline or <code>--once</code> for a single report. For a service, use <code>--token-file</code> with a protected file.</p>
+</details></div>
 </div>
 <div><form id="compute" autocomplete="off">
 <label for="provider">Service</label>
@@ -188,14 +212,14 @@
 <button id="compute-hide" type="button" hidden>Hide key</button>
 </form>
 <section id="rent" hidden>
-<div class="row"><strong>Shared GPU access</strong><span class="pill" id="rent-state"></span></div>
+<div class="row"><strong>Shared rentals</strong><span class="pill" id="rent-state"></span></div>
 <p id="rent-note"></p>
 <div id="rent-enable">
-<label for="currency">Clore balance</label>
+<label id="currency-label" for="currency">Clore balance</label>
 <select id="currency"><option value="usd">USD</option><option value="clore">CLORE</option><option value="bitcoin">BTC</option></select>
 <label for="compute-budget">Optional rolling 24-hour allowance</label>
 <input id="compute-budget" type="text" inputmode="decimal" placeholder="Use available balance" autocomplete="off">
-<label class="consent"><input type="checkbox" id="rent-ok"> I authorize any member to rent GPUs with this account. Without an allowance Studio can use the available balance.</label>
+<label class="consent"><input type="checkbox" id="rent-ok"> I authorize the team to rent compute on this account. Leaving the estimate blank allows all available funds. Provider billing applies.</label>
 <button id="rent-start" disabled>Enable rentals</button>
 </div>
 <button id="rent-off" hidden>Disable new rentals</button>

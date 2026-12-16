@@ -1,7 +1,7 @@
 import { $, node, text } from "./ui.js";
 import { chatPanel } from "./chat.js";
 import { groups } from "./groups.js";
-import { drawWork, taskComposer } from "./work.js";
+import { drawWork, taskComposer, sitePrompt } from "./work.js";
 import { managedAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
 import { resourcePanel } from "./resources.js";
@@ -19,6 +19,10 @@ const edited=new Set();
 const owner=()=>session?.role==="owner";
 const expires=()=>session?.fresh_until*1000;
 const steering=taskComposer(()=>busy);
+const site=sitePrompt(body=>change(async()=>{
+  await api("browser",body);
+  notice("Sent to the browser. Check the task for the outcome.");
+}));
 const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh});
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,opened:showConversation});
 const voice=voicePanel(api,(id,ended)=>{
@@ -326,7 +330,7 @@ function resetThread(){
   text("chat-label","Private messages");text("chat-badge","Owner only");
 }
 function clearBriefing(){
-  resetThread();briefing=null;focusJob=0;
+  site.close();resetThread();briefing=null;focusJob=0;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
   $("initiatives").replaceChildren();$("conversations").replaceChildren();
   $("description").textContent=$("person").textContent="";
@@ -379,11 +383,17 @@ function drawAudience(list){
   };
 }
 function drawBriefing(next){
+  site.check(next.items,expires());
   const same=briefing&&JSON.stringify(briefing)===JSON.stringify(next);
   briefing=next;
   if(same&&$("initiatives").childNodes.length)return;
   drawWork(next.items.slice(0,maxWork),{
     memberName, elapsed, available:id=>roster.has(id),
+    browser:item=>{
+      if(!owner()||busy||retired)return;
+      if(!(expires()>Date.now())){notice("Sign in again to review website access.");return;}
+      site.open(item,memberName(item.lead_id),expires());
+    },
     review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
     ask(actor,ref,title){
       inspect(actor);
@@ -549,7 +559,7 @@ async function refresh(){
 function navigate(){
   let target=location.hash.slice(1);
   if(!["team","activity"].includes(target)&&!(["settings","engineering"].includes(target)&&owner()))target="team";
-  version++;hideKey();
+  version++;hideKey();site.close();
   if(view==="settings"&&target!==view){managed.reset();clearKeyEdit();pool.reset();$("confirm").checked=false;}
   if(target==="settings")waitForSettings();
   if(view==="engineering"||target==="engineering"){
@@ -705,7 +715,7 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
-  if(document.hidden){hideKey();clearKeyEdit();pool.reset();clearTimeout(tick);}else refresh();
+  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();clearTimeout(tick);}else refresh();
 });
 window.addEventListener("pagehide",clean);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});

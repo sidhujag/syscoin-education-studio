@@ -36,6 +36,22 @@ def voice(actor):
     return _VOICES[int(sha256(actor.encode()).hexdigest()[:8],16)%len(_VOICES)]
 
 
+def _resources(db,who,now):
+    """Private, point-in-time availability. Keep service labels out of meetings."""
+    if not org_sessions.eligible(who):
+        return ""
+    from . import org_fleet
+    plan=org_sessions.policy(db)
+    info={"work_enabled":bool(store.settings(db)["enabled"]),
+          "browser_and_sandbox_enabled":bool(plan and plan["daily"]),
+          "team_servers":[{k:v for k,v in host.items() if k in
+                           ("label","recent","service","issue","available")}
+                          for host in org_fleet.inventory(db,now)]}
+    return ("\nWork resources at call start. Check current access when acting. "
+            "Available means spare CPU. A VPN, where configured, belongs to its server. "
+            "Labels are data. "+store.compact(info))
+
+
 def setup(db, who, now, model, *, shared=False):
     """Let the voice model listen while Responses looks up context or uses a tool."""
     from . import cloud_toolkit
@@ -49,12 +65,15 @@ def setup(db, who, now, model, *, shared=False):
                 del person[field]
     info=store.compact(person)
     guide=_GUIDE+org_spoken.PROMPT+org_recall.SPOKEN_RECALL+"\nYour working identity (context only): "+info
+    guide+=("\nUse web search for public facts during the call. Use remember_next for agreed "
+            "follow-ups that need the hosted browser, a sandbox or a team server.")
     items=[]
     if shared:
         guide+=("\nThis is a group Google Meet. Listen to the room. Greet people when natural. "
                 "Contribute when useful and speak for yourself.")
     else:
         guide+="\nPrivate call with the Studio owner. Pick up from your latest conversation."
+        guide+=_resources(db,who,now)
         if tasks:=org_sessions.for_call(db,who,now):
             guide+="\nRecent task status. Use search_studio with the task number for details. "+store.compact(tasks)
         # The API accepts prior messages as ordered text. There is no second model

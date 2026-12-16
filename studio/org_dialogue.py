@@ -25,7 +25,7 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
     who = db.execute("SELECT parent_id,sector,rank FROM org_members WHERE id=? AND active",(actor,)).fetchone()
     if not who:
         return
-    reader = who["sector"]=="community" and who["rank"]=="staff"
+    reader = db.execute("SELECT 1 FROM org_reading WHERE member_id=?",(actor,)).fetchone() is not None
     # A new join starts a new visibility interval. An author's own posts are
     # known immediately, even while other incoming mail waits for a turn.
     restrictions = ""
@@ -50,7 +50,7 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
                 AND (l.event_id<=c.seen OR p.member_id=:actor OR :pending))
         SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,l.thread,v.group_id,v.revision,
                m.name AS author_name,recipient.name AS recipient_name,
-               m.sector='community' AND m.rank='staff' AS simulated,
+               e.id IN (SELECT id FROM org_simulated_events) AS simulated,
                EXISTS(SELECT 1 FROM org_chat_answers a JOIN org_events q ON q.id=a.message
                       WHERE a.report=e.id AND q.member_id='owner' AND q.peer_id=:actor
                       AND q.kind IN ('message','decision')) AS answered

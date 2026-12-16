@@ -8,7 +8,7 @@ _LIMIT = 64
 def _read(db, member_id, now, ids=None):
     if not org_spoken.installed(db):
         return []
-    member=db.execute("""SELECT sector='community' AND rank='staff' FROM org_members
+    member=db.execute("""SELECT id IN (SELECT member_id FROM org_reading) FROM org_members
                          WHERE id=? AND active=1""", (member_id,)).fetchone()
     if not member:
         return []

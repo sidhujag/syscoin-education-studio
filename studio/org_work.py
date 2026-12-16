@@ -232,7 +232,7 @@ def gallery(db, *, sector="engineering", kind="", history=None, before=None):
     if before is not None:
         where += " AND w.id<?"
         args.append(integer(before, 1, 2**63-1, "work cursor"))
-    rows = db.execute(f"""SELECT w.*,m.name,m.sector,m.active,m.rank='staff' AND m.sector='community' AS simulated
+    rows = db.execute(f"""SELECT w.*,m.name,m.sector,m.active,w.id IN (SELECT id FROM org_simulated_work) AS simulated
         FROM org_work w JOIN org_members m ON m.id=w.member_id
         WHERE {where} ORDER BY {order} LIMIT 31""", args).fetchall()
     return {"items":[{**dict(r), "active":bool(r["active"]), "simulated":bool(r["simulated"]), "chart":json.loads(r["chart"] or "null"),

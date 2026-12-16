@@ -16,7 +16,7 @@ import zlib
 from . import org_store
 
 BLOCK = 16384
-FORMAT = 2
+FORMAT = 3
 
 
 def _bootstrap(sources):
@@ -73,7 +73,7 @@ class Workspace:
                 pg.execute("INSERT INTO studio_workspace VALUES (1,%s,0,0,''::bytea)",(FORMAT,))
                 _persist(pg, (), _bootstrap(sources), 1)
             row = pg.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()
-            if row and row[0]==1:
+            if row and row[0] in (1,2):
                 # Upgrade the serialized workspace under the same transaction
                 # and advisory lock as first start. No writer can use a partial schema.
                 from . import org_inboxes, org_spoken
@@ -81,7 +81,14 @@ class Workspace:
                 revision, _, blocks, image = self._load(pg, True, False)
                 with closing(sqlite3.connect(":memory:")) as db:
                     db.deserialize(image)
-                    db.executescript(org_inboxes.SCHEMA)
+                    from . import org_readers
+                    db.executescript(org_inboxes.SCHEMA + org_readers.SCHEMA + org_readers.ASSIGNMENTS)
+                    # Previously every Community staff contribution was a simulated reading.
+                    # Keep those labels on old material while freeing everyone for ordinary work.
+                    for table,target in (("org_events","org_simulated_events"),("org_work","org_simulated_work")):
+                        db.execute(f"""INSERT OR IGNORE INTO {target} SELECT id FROM {table} WHERE member_id IN
+                            (SELECT id FROM org_members WHERE sector='community' AND rank='staff')""")
+                    db.commit()
                     if org_spoken.installed(db) and not any(
                             col[1]=="after_event" for col in db.execute("PRAGMA table_info(org_spoken)")):
                         db.execute("ALTER TABLE org_spoken ADD COLUMN after_event INTEGER NOT NULL DEFAULT 0")

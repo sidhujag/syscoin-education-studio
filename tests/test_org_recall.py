@@ -216,6 +216,8 @@ class RecallTests(TestCase):
         self.assertFalse(self.turn("blue")["memory"])
 
     def test_reader_memory_requires_own_authorship_and_neutral_content(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.f.path)
         f = self.f
         actor = "spanish-glossary"
         source = "Personal reflection"
@@ -231,6 +233,8 @@ class RecallTests(TestCase):
         self.assertEqual(ctx["memory"], [{"body": "Compare both labels."}])
 
     def test_reader_reflection_tracks_one_visible_project_without_guessing_between_two(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.f.path)
         f = self.f
         actor = "spanish-glossary"
 

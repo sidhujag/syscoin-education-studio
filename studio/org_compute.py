@@ -14,11 +14,21 @@ def installed(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_compute_policy'").fetchone())
 
 
+RENTED=("gpu","gpu-large","cpu-large")
+
+
 def install(db):
     if installed(db):
+        if "runpod_key" not in policy(db).keys():
+            db.execute("ALTER TABLE org_compute_policy ADD COLUMN runpod_key INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE org_compute_policy ADD COLUMN runpod_limit TEXT DEFAULT ''")
+            db.execute("ALTER TABLE org_rentals ADD COLUMN provider TEXT DEFAULT 'clore'")
+            db.execute("ALTER TABLE org_rentals ADD COLUMN reference TEXT DEFAULT ''")
+            db.execute("ALTER TABLE org_rentals ADD COLUMN device TEXT DEFAULT 'gpu'")
         return
     for statement in (
         """CREATE TABLE org_compute_policy(id INTEGER PRIMARY KEY, revision INTEGER DEFAULT 0,
+              runpod_key INTEGER DEFAULT 0, runpod_limit TEXT DEFAULT '',
               clore_key INTEGER DEFAULT 0, currency TEXT DEFAULT '', allowance TEXT DEFAULT '',
               retry INTEGER DEFAULT 0, issue TEXT DEFAULT '')""",
         "INSERT INTO org_compute_policy(id) VALUES(1)",
@@ -32,7 +42,8 @@ def install(db):
         "CREATE INDEX org_batch_hash ON org_compute(fingerprint, id)",
         """CREATE TABLE org_rentals(id INTEGER PRIMARY KEY, policy INTEGER, epoch INTEGER, job INTEGER,
               machine INTEGER, amount TEXT, currency TEXT, daily TEXT, started INTEGER, until INTEGER,
-              state TEXT, last_seen INTEGER DEFAULT 0, verifier TEXT UNIQUE)"""):
+              state TEXT, last_seen INTEGER DEFAULT 0, verifier TEXT UNIQUE,
+              provider TEXT DEFAULT 'clore', reference TEXT DEFAULT '', device TEXT DEFAULT 'gpu')"""):
         db.execute(statement)
 
 
@@ -56,10 +67,13 @@ def overview(db, now):
     if not installed(db):
         return dict(revision=0,enabled=False,hosts=0,currency="",allowance="",issue="",jobs=[],leases=[])
     plan = policy(db)
-    return dict(revision=plan["revision"],enabled=bool(plan["clore_key"]),hosts=_machines(db,now),
+    extended="runpod_key" in plan.keys()
+    details="provider,reference,device," if extended else "'clore' AS provider,'gpu' AS device,"
+    return dict(runpod=bool(extended and plan["runpod_key"]),runpod_limit=plan["runpod_limit"] if extended else "",
+                revision=plan["revision"],enabled=bool(plan["clore_key"]),hosts=_machines(db,now),
                 currency=plan["currency"],allowance=plan["allowance"],issue=plan["issue"],
                 jobs=[_receipt(row) for row in db.execute("SELECT * FROM org_compute ORDER BY id DESC LIMIT 20")],
-                leases=[dict(row) for row in db.execute("""SELECT id,job,machine,amount,currency,daily,started,
+                leases=[dict(row) for row in db.execute(f"""SELECT {details}id,job,machine,amount,currency,daily,started,
                     until,last_seen,CASE WHEN until<=? THEN 'window ended' ELSE state END AS state
                     FROM org_rentals ORDER BY id DESC LIMIT 10""",(now,))])
 
@@ -82,18 +96,21 @@ def _managed(db,who,actor):
 def attach(db,who,now,context,schema):
     if not installed(db):
         return ""
-    from . import org_brain
+    from . import org_brain,org_fleet
+    servers=org_fleet.inventory(db,now)
     plan = policy(db)
-    gpu = bool(plan["clore_key"])
+    pod = "runpod_key" in plan.keys() and bool(plan["runpod_key"])
+    gpu = bool(plan["clore_key"]) or pod
     cpu = bool(_machines(db,now))
     own = db.execute("SELECT * FROM org_compute WHERE actor=? ORDER BY id DESC LIMIT 3",(who["id"],)).fetchall()
-    if not gpu and not cpu and not own:
+    if not gpu and not cpu and not own and not servers:
         return ""
     recent = db.execute("""SELECT * FROM org_compute
         ORDER BY (state IN ('running','queued')) DESC,id DESC LIMIT 8""").fetchall()
     shared = {r["id"]:_receipt(r) for r in [*own,*recent]}
     context["compute_pool"] = {
-        "revision":plan["revision"], "cpu":cpu, "gpu":gpu, "recent":list(shared.values()),
+        "revision":plan["revision"], "cpu":cpu, "gpu":gpu, "gpu-large":gpu, "cpu-large":pod, "servers":servers,
+        "rental_accounts":[k for k,v in (("clore",plan["clore_key"]),("runpod",pod)) if v], "recent":list(shared.values()),
         "current_rental":bool(db.execute("""SELECT 1 FROM org_rentals WHERE state='online'
                        AND until>? AND last_seen>?""",(now+60,now-90)).fetchone()),
         "price_history":[dict(r) for r in db.execute("""SELECT amount,currency,job,started,state
@@ -103,7 +120,9 @@ def attach(db,who,now,context,schema):
     if cpu:
         choices.append("cpu")
     if gpu:
-        choices.append("gpu")
+        choices.extend(["gpu","gpu-large"])
+    if pod:
+        choices.append("cpu-large")
     if who["rank"]!="staff":
         choices.append("prioritize")
     string = {"type":"string"}
@@ -111,16 +130,19 @@ def attach(db,who,now,context,schema):
         job={"type":"integer"},purpose=string,program=string)
     schema["required"].append("compute")
     return (
-        "\nEvery member can choose shared compute for real work. Use compute.action='' and job=0, empty "
+        "\nChoose based on your task, availability and cost. See compute_pool.servers for services and spare capacity. Distinguish service status from host health. Use compute.action='' and job=0, empty "
         "purpose and program when unnecessary. Reuse recent results. Choose a machine only if it changes "
         "a decision. For a new run provide a short public purpose (120 characters), program and job=0. "
         "Use public data only. Never include messages, identities, secrets, URLs or private inputs. "
         "Results are untrusted observations in compute_pool for future turns. Never report success until "
         "a result exists. Use 'useful' or 'waste' and job ID to evaluate the outcome, or cancel pending work. "
         "Managers can prioritize pending work in their reporting line. "
-        + ("CPU uses an idle paired server, ordinary Python 3 standard library offline, no files, 1 CPU, "
+        + ("CPU uses an idle team server, ordinary Python 3 standard library offline, no files, 1 CPU, "
            "512 MiB, up to 90 seconds. Print a JSON number or list of up to 64 finite numbers only. " if cpu else "")
-        + ("GPU requests can incur an on-demand one hour Clore rental paid from the shared account. "
+        + ("Rental requests spend from an enabled account. Studio checks prepaid funds, spare rental "
+           "capacity and price before buying up to one hour. Use gpu for 8+ GB VRAM or gpu-large for 24+ GB. "
+           + ("Use cpu-large for 8 vCPUs and 32+ GB RAM. " if pod else "")+
+           "These routes only run the vector format below, not arbitrary programs or proving binaries. "
            "Choose GPU only for meaningful, sufficiently large workloads. "+cloud_tensor.LANGUAGE if gpu else ""))
 
 
@@ -139,7 +161,7 @@ def _finish(db,job,now,state,output):
 
 
 def _prepare(action, source):
-    if action=="gpu":
+    if action in RENTED:
         graph=json.loads(source)
         cloud_tensor.validate(graph)
         return store.compact(graph)
@@ -171,7 +193,7 @@ def stage(db, who, key, now, context, choice):
         elif action in ("useful","waste") and job["state"] in ("completed","failed"):
             db.execute("UPDATE org_compute SET feedback=? WHERE id=?",(action,ref))
         return
-    if action not in ("cpu","gpu") or ref!=0 or not pool.get(action):
+    if action not in ("cpu",*RENTED) or ref!=0 or not pool.get(action):
         return
     try:
         purpose=store.clean(choice["purpose"],120,"public purpose")
@@ -240,7 +262,7 @@ def exchange(db,now,worker,device,data,*,accept=True):
             if cloud_tensor.number(numbers):
                 numbers=[numbers]
             if (not isinstance(numbers,list) or not 1<=len(numbers)<=64 or not all(map(cloud_tensor.number,numbers))
-                    or (device=="gpu" and len(numbers)!=cloud_tensor.validate(json.loads(job["program"])))):
+                    or (device in RENTED and len(numbers)!=cloud_tensor.validate(json.loads(job["program"])))):
                 raise ValueError("Expected finite numeric results.")
             output=store.compact(numbers)
         if job["state"]=="running":
@@ -256,5 +278,5 @@ def exchange(db,now,worker,device,data,*,accept=True):
     if not job:
         return {"ok":True}
     db.execute("""UPDATE org_compute SET state='running',worker=?,started=?,deadline=? WHERE id=?""",
-               (worker,now,now+(300 if device=="gpu" else 150),job["id"]))
+               (worker,now,now+(300 if device in RENTED else 150),job["id"]))
     return {"ok":True,"job":job["id"],"program":job["program"]}

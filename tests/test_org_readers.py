@@ -49,6 +49,15 @@ def answer(outcome="curious", **extra):
                          "question": "Which record shows settlement?", "changed": ""}, **extra}
 
 
+def start_panel(target):
+    """Opt the fixture's independent participants into the multi-turn reading exercise."""
+    if not hasattr(target,"execute"):
+        with org_store.database(target,write=True) as db:
+            return start_panel(db)
+    target.execute("""INSERT OR IGNORE INTO org_reading(member_id)
+                   SELECT id FROM org_members WHERE sector='community' AND rank='staff'""")
+
+
 class ReaderTests(TestCase):
     def setUp(self):
         for target in ("socket.socket.connect", "subprocess.Popen"):
@@ -236,6 +245,7 @@ class ReaderTests(TestCase):
     def test_stored_storyboard_handoffs_reach_reader_in_order_and_creator_can_recall_them(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "storyboards.sqlite"
         org_store.init(path, NOW)
+        start_panel(path)
         with org_store.database(path, write=True) as db:
             actor, facilitator = db.execute("""SELECT id,parent_id FROM org_members
                 WHERE rank='staff' AND sector='community' AND active ORDER BY id LIMIT 1""").fetchone()
@@ -368,6 +378,7 @@ class ReaderTests(TestCase):
     def test_invited_reader_can_inspect_story_update_or_return_responsibility(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "projects.sqlite"
         org_store.init(path, NOW)
+        start_panel(path)
         swarm = SimpleNamespace(db_path=path, model_provider="api", models={"worker": "fixture"}, catalog={})
         goal = "Which step in this receipt needs a label?"
         with org_store.database(path, write=True) as db:
@@ -422,6 +433,7 @@ class ReaderTests(TestCase):
     def test_runtime_recall_acknowledgement_and_disengagement_through_restart(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "org.sqlite"
         org_store.init(path, NOW)
+        start_panel(path)
         page = {"title": "Example batch", "excerpt": "The receipt only covers this example.",
                 "url": "https://docs.syscoin.org/docs/architecture/zksys"}
         swarm = SimpleNamespace(db_path=path, model_provider="api",
@@ -474,6 +486,7 @@ class ReaderTests(TestCase):
     def test_passing_on_a_split_review_stops_continuation_until_new_owner_mail(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "split.sqlite"
         org_store.init(path, NOW)
+        start_panel(path)
         swarm = SimpleNamespace(db_path=path, model_provider="api", models={"worker": "fixture"}, catalog={})
         with org_store.database(path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
@@ -509,3 +522,118 @@ class ReaderTests(TestCase):
             self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW + 50))
         self.assertEqual(len(seen), 2)
         self.assertIn(new, [mail["id"] for mail in seen[1]])
+
+
+class IndividualWork(TestCase):
+    def setUp(self):
+        from tests import test_org_runtime
+        self.f=test_org_runtime.OrganizationRuntime()
+        self.addCleanup(self.f.doCleanups)
+        self.f.setUp()
+
+    def test_every_member_has_ordinary_context_and_can_request_tools(self):
+        from studio import cloud_turn,cloud_voice,org_sessions,org_fleet
+        f=self.f
+        f.swarm.org_cloud_engineering=True
+        f.swarm.org_server_capacity=lambda: {}
+        with org_store.database(f.path,write=True) as db:
+            org_sessions.install(db)
+            db.execute("""UPDATE org_session_policy SET revision=1,daily=100,model='gpt-6-astra',key_revision=1""")
+            org_fleet.sample(db,"explorer",1,"Team VPN",NOW,{"cores":8},service="active",offer=True)
+            db.execute("UPDATE org_compute_policy SET runpod_key=1,clore_key=1")
+            roster=list(db.execute("SELECT id FROM org_members WHERE active"))
+            self.assertEqual(len(roster),42)
+            for key, in roster:
+                who=org_store.member(db,key)
+                ctx,spec,_=org_brain.prepare(db,who,{},NOW)
+                cloud_turn.offer(db,f.swarm,who,NOW,ctx,spec)
+                self.assertNotIn("simulation",ctx,key)
+                kinds=spec["properties"]["task"]["properties"]["kind"]["enum"]
+                self.assertTrue({"research","review","check","browser"}<=set(kinds),key)
+                self.assertIn("infrastructure",spec["properties"]["read"]["enum"])
+                actions=spec["properties"]["compute"]["properties"]["action"]["enum"]
+                self.assertTrue({"cpu","gpu","gpu-large","cpu-large"}<=set(actions),key)
+                machine,=ctx["compute_pool"]["servers"]
+                self.assertEqual((machine["label"],machine["service"],machine["available"]),
+                                 ("Team VPN","active",True))
+                private=cloud_voice.setup(db,who,NOW,"fixture")["instructions"]
+                group=cloud_voice.setup(db,who,NOW,"fixture",shared=True)["instructions"]
+                self.assertIn("Team VPN",private)
+                self.assertIn('"browser_and_sandbox_enabled":true',private)
+                self.assertNotIn("Team VPN",group)
+            org_fleet.sample(db,"explorer",1,"Team VPN",NOW+10,{"cores":8},service="failed")
+            ctx,spec,_=org_brain.prepare(db,who,{},NOW+11)
+            cloud_turn.offer(db,f.swarm,who,NOW+11,ctx,spec)
+            self.assertFalse(ctx["compute_pool"]["cpu"])
+            self.assertEqual(ctx["compute_pool"]["servers"][0]["service"],"failed")
+            self.assertNotIn("cpu",spec["properties"]["compute"]["properties"]["action"]["enum"])
+            self.assertIn("Monitored service failed",cloud_voice.setup(db,who,NOW+11,"fixture")["instructions"])
+            self.assertNotIn('"service":"active"',cloud_voice.setup(db,who,NOW+100,"fixture")["instructions"])
+
+    def test_an_invitation_cannot_take_over_an_existing_project_or_open_unrelated_media(self):
+        with org_store.database(self.f.path,write=True) as db:
+            lead=org_store.member(db,"protocol")
+            actor="auxpow"
+            for i in range(8):
+                org_store.event(db,NOW,"owner","message","Later",f"Read message {i}",peer=actor,notify=True)
+            task=dict(action="create",status="active",id=0,title="One example",lead_id=actor,
+                      body="Which term needs an example?")
+            org_projects.apply(db,lead,NOW,task)
+            with self.assertRaises(ValueError):
+                org_projects.apply(db,lead,NOW,dict(task,action="invite"))
+            self.assertIsNone(org_store.member(db,actor)["reading_project"])
+            key=org_projects.apply(db,lead,NOW,dict(task,action="invite",title="A new example"))
+            seen=[]
+            def check(rows):
+                seen.extend(rows)
+                return seen
+            who=org_store.member(db,actor)
+            ctx,spec,_=org_brain.prepare(db,who,{},NOW,media=check)
+            self.assertEqual([row["title"] for row in seen],["A new example"])
+            self.assertEqual(ctx["assigned"],[{"id":key,"goal":task["body"]}])
+            from studio import cloud_turn
+            cloud_turn.scope(ctx,spec,capacity=True)
+            self.assertNotIn("infrastructure",ctx["available_readings"])
+
+    def test_blind_reading_is_one_task_and_retains_its_label(self):
+        from studio import org_sessions
+        f=self.f
+        for manager,actor in (("community-africa","africa-workshops"),("protocol","auxpow")):
+            with self.subTest(actor=actor):
+                f.now+=30
+                f.update("UPDATE org_minds SET next_at=?, review_at=0",NOW+86400)
+                with org_store.database(f.path,write=True) as db:
+                    m=org_store.member(db,manager)
+                    self.assertEqual(org_store.member(db,actor)["parent_id"],manager)
+                    db.execute("UPDATE org_minds SET focus='Current work',outlook='Check first' WHERE id=?",(actor,))
+                    old=org_store.event(db,NOW,actor,"handoff","A normal answer","Hello.",peer=manager)
+                    invite=dict(action="invite",id=0,title="Clarity check",body="Which term needs an example?",
+                                lead_id=actor,status="")
+                    project=org_projects.apply(db,m,NOW,invite)
+                    self.assertFalse(org_sessions.eligible(org_store.member(db,actor)))
+                question=f.ask(actor,"Please plan a marketing workshop tomorrow.")
+                def read(name,model,ctx,spec,instructions,*,before_send,**kwargs):
+                    self.assertTrue(ctx["simulation"])
+                    self.assertEqual(ctx["assigned"],[dict(id=project,goal=invite["body"])])
+                    self.assertNotIn("workshop tomorrow",json.dumps(ctx))
+                    self.assertNotIn("task",spec["properties"])
+                    self.assertNotIn("charter",ctx)
+                    before_send()
+                    return answer("passed",project=dict(action="",id=0,status="",title="",body="",lead_id=""),
+                                  messages=[dict(to=manager,subject="Reading",body="The units were unclear.")]),(10,5)
+                authorize(f.swarm,NOW,read)
+                self.assertTrue(f.process())
+                with org_store.database(f.path) as db:
+                    self.assertEqual(db.execute("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1").fetchone()[0],
+                                     "completed")
+                    person=org_store.member(db,actor)
+                    self.assertTrue(org_sessions.eligible(person))
+                    self.assertEqual((person["focus"],person["outlook"]),("Current work","Check first"))
+                    ctx,_,_=org_brain.prepare(db,person,{},NOW+1)
+                    self.assertNotIn("simulation",ctx)
+                    self.assertIn(question,{m["id"] for m in ctx["messages"]})
+                    self.assertEqual(db.execute("SELECT lead_id FROM org_projects WHERE id=?",(project,)).fetchone()[0],
+                                     manager)
+                    self.assertIsNone(db.execute("SELECT 1 FROM org_simulated_events WHERE id=?",(old,)).fetchone())
+                    self.assertTrue(db.execute("""SELECT 1 FROM org_events JOIN org_simulated_events USING(id)
+                       WHERE member_id=? AND body='The units were unclear.'""",(actor,)).fetchone())

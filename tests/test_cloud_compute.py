@@ -36,6 +36,7 @@ class Compute(TestCase):
         self.pair=self.f.action("resource",slot="faucet",action="pair",revision=0)["token"]
         self.f.action("resource",slot="clore",action="save",value=self.key,revision=0)
         self.enterContext(patch.object(rental,"_http",side_effect=self.provider))
+        self.balance=self.enterContext(patch.object(rental,"_clore_balance",return_value=Decimal("5.00")))
         self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("No network")))
 
     def provider(self,key,body=None):
@@ -234,3 +235,168 @@ class Compute(TestCase):
             with self.assertRaises(ValueError):
                 cloud_tensor.validate(steps)
         self.assertEqual(cloud_tensor.validate(json.loads(GPU["program"])),1)
+
+    def setup_pod(self,*,funds=5,mode="PREPAID",budget="2",revision=0):
+        self.pod_requests=[]
+        self.f.action("resource",slot="runpod",action="save",value="pod-"+self.key,revision=0)
+        self.f.action("compute",action="allow",provider="runpod",revision=revision,
+                      confirm_spend=True,key_revision=1,budget=budget,currency="usd")
+        def handler(key,method,path,body=None):
+            if key!="pod-"+self.key:
+                raise ValueError()
+            self.pod_requests.append((method,path,body))
+            if method=="POST":
+                return dict(id="fixture-id",name=body["name"],cost=.4,stopAt=body["stopAt"],
+                            restarts=body["restarts"])
+            if method=="DELETE":
+                return {}
+            if path=="billing/balance":
+                return dict(balanceAmount=funds,billingMode=mode)
+            if path.startswith("catalog/cpus?"):
+                return dict(cpus=[dict(id="cpu5c",vcpu=dict(min=2,max=32),ramGbPerVcpu=ram,
+                    maxContainerDiskGbPerVcpu=8,price=dict(securePerVcpu=.05),availability="HIGH") for ram in [2,4]])
+            if path.startswith("catalog/gpus?"):
+                return dict(gpus=[dict(id="NVIDIA "+gpu,availability=stock,manufacturer="NVIDIA",
+                           secure=True,memory=mem,price=dict(secure=price)) for gpu,price,mem,stock in
+                       [("fixture",.4,24,"MEDIUM"),("small",.2,4,"HIGH"),("none",.05,24,"NONE")]])
+            raise ValueError()
+        self.remote=handler
+        self.enterContext(patch.object(rental.cloud_runpod,"request",side_effect=handler))
+
+    def test_cheapest_prepaid_offer_full_stop_and_no_secrets(self):
+        self.allow()
+        self.setup_pod(revision=1)
+        self.choice={**GPU,"action":"gpu-large"}
+        self.run_agent()
+        self.tick()
+        self.assertEqual(self.orders,[])
+        self.assertEqual([m for m,_,_ in self.pod_requests],["GET","GET","POST"])
+        body=self.pod_requests[-1][-1]
+        self.assertEqual(body["gpu"]["id"],"NVIDIA fixture")
+        self.assertNotIn("mounts",body)
+        self.assertFalse(body["startSsh"])
+        self.assertEqual(body["ports"],[])
+        self.assertEqual(body["restarts"],dict(policy="NEVER",terminateOnExit=True))
+        self.assertNotIn(self.key,str(body))
+        self.assertNotIn(GPU["purpose"],str(body))
+        token=body["env"]["STUDIO_LEASE"]
+        self.assertNotIn(token,str(self.state()))
+        self.assertNotIn(token,str(self.packet))
+        self.assertEqual(self.state()["leases"][0]["amount"],"0.41")
+        def pod(data,seconds=10):
+            return rental.exchange(self.f.cold(),token,data,clock=lambda:self.now+seconds)
+        self.assertEqual(pod({})["job"],1)
+        self.assertTrue(pod({"job":1,"output":"[0.05]"})["ok"])
+        self.assertEqual(pod({}),{"ok":True})
+        self.assertTrue(pod({},55)["stop"])
+        self.assertEqual(self.state()["leases"][0]["state"],"stopping")
+        self.assertEqual(self.state()["jobs"][0]["output"],"[0.05]")
+        with self.assertRaises(PermissionError):
+            pod({})
+
+    def test_empty_runpod_account_uses_verified_clore(self):
+        self.allow()
+        self.setup_pod(revision=1,funds=0)
+        self.run_agent()
+        self.tick()
+        self.assertEqual(self.state()["leases"][0]["provider"],"clore")
+        self.assertEqual([m for m,_,_ in self.pod_requests],["GET"])
+
+    def test_prepaid_only_not_postpaid(self):
+        self.setup_pod(mode="POSTPAID")
+        self.run_agent()
+        self.tick()
+        self.assertFalse(self.state()["leases"])
+        self.assertFalse(self.orders)
+        self.assertEqual(len(self.pod_requests),1)
+
+    def test_pod_budget_and_key_rotation(self):
+        self.setup_pod(budget="0.10")
+        self.run_agent()
+        self.tick()
+        self.assertFalse(self.state()["leases"])
+        self.assertFalse(self.orders)
+        self.assertEqual([m for m,_,_ in self.pod_requests],["GET","GET"])
+        self.f.action("resource",slot="runpod",action="remove",revision=1)
+        self.assertFalse(self.state()["runpod"])
+        self.assertEqual(self.state()["jobs"][0]["state"],"cancelled")
+
+    def test_cpu_order_lost_receipt_is_never_retried(self):
+        self.setup_pod()
+        self.choice={**GPU,"action":"cpu-large"}
+        self.run_agent()
+        def lost(*args):
+            result=self.remote(*args)
+            if args[1]=="POST":
+                raise TimeoutError()
+            return result
+        with patch.object(rental.cloud_runpod,"request",side_effect=lost):
+            self.tick()
+            self.worker=self.f.cold()
+            self.tick(300)
+        self.assertEqual(self.state()["leases"][0]["state"],"uncertain")
+        self.assertEqual([m for m,_,_ in self.pod_requests].count("POST"),1)
+        body=self.pod_requests[-1][-1]
+        self.assertEqual(body["cpu"],dict(id="cpu5c",vcpuCount=8))
+        self.assertNotIn("gpu",body)
+
+    def test_pod_quote_changed_releases_only_verified_creation(self):
+        self.setup_pod()
+        self.run_agent()
+        def changed(*args):
+            result=self.remote(*args)
+            if args[1]=="POST":
+                result["cost"]=.8
+            return result
+        with patch.object(rental.cloud_runpod,"request",side_effect=changed):
+            self.tick()
+            self.tick(200)
+        self.assertEqual(self.state()["leases"][0]["state"],"released")
+        self.assertEqual(self.state()["jobs"][0]["state"],"failed")
+        self.assertEqual(self.pod_requests[-1][:2],("DELETE","pods/fixture-id"))
+        self.assertEqual(len(self.pod_requests),4)
+
+    def test_clore_minimum_balance_and_failed_lookup_prevent_orders(self):
+        self.allow()
+        self.run_agent()
+        self.balance.return_value=Decimal(".98")
+        self.tick()
+        self.balance.side_effect=TimeoutError()
+        self.tick(200)
+        self.assertEqual(self.orders,[])
+        self.assertEqual(self.state()["leases"],[])
+
+    def test_runpod_early_callback_and_delayed_exit(self):
+        self.setup_pod()
+        self.run_agent()
+        receipts=[]
+        def delayed(key,method,path,body=None):
+            if path=="pods/fixture-id":
+                return receipts.pop(0)
+            if method=="POST":
+                self.assertEqual(rental.exchange(self.worker,body["env"]["STUDIO_LEASE"],{},
+                    clock=lambda:self.now+2),{"ok":True})
+            return self.remote(key,method,path,body)
+        with patch.object(rental.cloud_runpod,"request",side_effect=delayed):
+            self.tick()
+            token=self.pod_requests[-1][2]["env"]["STUDIO_LEASE"]
+            def poll(at,data=None):
+                return rental.exchange(self.worker,token,data or {},clock=lambda:self.now+at)
+            self.assertEqual(poll(4)["job"],1)
+            poll(8,{"job":1,"output":"[0.5]"})
+            self.assertEqual(poll(10),{"ok":True})
+            self.assertTrue(poll(60)["stop"])
+            with org_store.database(self.worker.swarm.db_path,write=True) as db:
+                who=org_store.member(db,"engineering")
+                ctx={}
+                pool.attach(db,who,self.now+65,ctx,{"properties":{},"required":[]})
+                pool.stage(db,who,4,self.now+65,ctx,dict(GPU,action="gpu-large"))
+            receipts.extend([dict(id="fixture-id",status="RUNNING"),dict(id="other",status="TERMINATED"),
+                             dict(id="fixture-id",status="TERMINATED")])
+            self.worker=self.f.cold()
+            for at in (70,91,92,122):
+                self.tick(at)
+                self.assertEqual(len(self.state()["leases"]),1)
+            self.tick(153)
+            self.assertFalse(receipts)
+            self.assertEqual([row["state"] for row in self.state()["leases"]],["ordered","released"])

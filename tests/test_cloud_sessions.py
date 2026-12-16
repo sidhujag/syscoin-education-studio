@@ -119,6 +119,12 @@ class Sessions(TestCase):
                 events=json.loads(request.content)["events"]
                 if events[0]["type"]=="agent.session.input.tool_result":
                     self.tool_results.extend(events)
+                elif events[0]["type"]=="agent.session.input.computer_use_approval_request_result":
+                    self.browser_events.extend(events)
+                    if getattr(self,"lost_browser",False):
+                        return httpx2.Response(502,json={"error":{"message":"Lost reply to browser"}})
+                    self.remote_status="in_progress"
+                    return httpx2.Response(202,json={})
                 elif events[0]["type"]=="agent.session.input.message":
                     key=request.headers["idempotency-key"]
                     self.keys_sent.append(key)
@@ -878,3 +884,76 @@ class Sessions(TestCase):
         self.task.update(kind="",helpers=0,cents=0,effort="",verify="")
         self.review_turn("coordinator")
         self.assertEqual(self.f.rows(self.f.worker,"SELECT status FROM org_quality"),[("pending",)])
+
+    def browser_prompt(self):
+        self.browser_events=[]
+        self.task.update(kind="browser",title="Check the docs in the browser",helpers=0)
+        self.assign()
+        self.tick()
+        self.assertEqual(self.plans[0]["environment"],
+            dict(type="openai_hosted",desktop=dict(enabled=True),network=dict(access="enabled")))
+        self.assertIn("computer_use",{t["type"] for t in self.plans[0]["agent"]["tools"]})
+        self.remote_status="requires_action"
+        self.sessions[0]["required_actions"]=[dict(type="computer_use_approval_request",request_id="app_1",
+            turn_id="root",request=dict(type="browser_origin_access",origin="https://docs.example.test",
+                                       reason="Check the linked guide."))]
+        self.tick()
+        return self.browser_card()
+
+    def browser_card(self):
+        return cloud_briefing.read(self.f.worker.swarm,now=self.now)["items"][0].get("browser")
+
+    def test_hosted_browser_site_signin_then_finish(self):
+        p=self.browser_prompt()
+        self.assertEqual(p["origin"],"https://docs.example.test")
+        self.assertEqual(self.browser_events,[])
+        self.assertTrue(self.f.action("browser",ticket=p["ticket"],job=1,decision="approve")["accepted"])
+        self.assertEqual(self.browser_events[0]["response"],dict(type="browser_origin_access",decision="approve"))
+        self.assertEqual(self.browser_card()["stage"],"accepted")
+        self.remote_status="requires_action"
+        self.sessions[0]["required_actions"]=[dict(type="computer_use_approval_request",request_id="auth2",
+            turn_id="root",request=dict(type="browser_authentication",credential_origin="https://docs.example.test",
+                fields=[dict(id="mail",type="email",label="Email",required=True),
+                        dict(id="code",type="verification_code",label="Code",required=True)],
+                options=[dict(id="email",field_ids=["mail"],label="Email me"),
+                         dict(id="pass",field_ids=["code"],label="Code")]))]
+        self.tick()
+        args=dict(job=1,ticket=self.browser_card()["ticket"],decision="submit",method="pass")
+        with self.assertRaises(ValueError):
+            self.f.action("browser",**args,fields={"mail":"wrong-field"})
+        secret="only-in-provider-event"
+        self.f.action("browser",**args,fields={"code":secret})
+        self.assertEqual(self.browser_events[-1],dict(type="agent.session.input.computer_use_approval_request_result",
+            request_id="auth2",response=dict(type="browser_authentication",action="submit",selected_option="pass",
+                fields=[dict(field_id="code",value=secret)])))
+        self.remote_status="idle"
+        self.tick()
+        self.assertIsNone(self.browser_card())
+        self.assertEqual(self.rows()[0]["state"],"completed")
+        with org_store.database(self.path) as db:
+            self.assertNotIn(secret,"".join(db.iterdump()))
+        self.assertEqual(len(self.plans),1)
+
+    def test_hosted_browser_lost_response_never_resubmits(self):
+        p=self.browser_prompt()
+        self.lost_browser=True
+        for _ in range(2):
+            with self.assertRaises(org_store.Conflict):
+                self.f.action("browser",job=1,ticket=p["ticket"],decision="deny")
+            self.tick()
+        self.assertEqual(self.browser_card()["stage"],"sent")
+        self.assertEqual(len(self.browser_events),1)
+        self.assertEqual(self.browser_events[0]["response"]["decision"],"deny")
+
+    def test_hosted_browser_stale_provider_and_stopped(self):
+        p=self.browser_prompt()
+        action=self.sessions[0]["required_actions"][0]
+        action["request"]["origin"]="https://new.example.test"
+        with self.assertRaises(org_store.Conflict):
+            self.f.action("browser",job=1,ticket=p["ticket"],decision="approve")
+        action["request"]["origin"]=p["origin"]
+        self.f.stop()
+        with self.assertRaises(org_store.Conflict):
+            self.f.action("browser",job=1,ticket=p["ticket"],decision="approve")
+        self.assertIsNone(self.browser_card())
+        self.assertEqual(self.browser_events,[])

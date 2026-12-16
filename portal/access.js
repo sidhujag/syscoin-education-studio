@@ -53,7 +53,7 @@ export function managedAccess(save){
     text("managed-status",plan.daily ? "Members can request sessions while work is running. Each session reserves its requested amount for 24 hours." :
       !config.key.configured ? "Save a default key to enable managed sessions." :
       !config.worker_online ? "Connect the worker to enable sessions." :
-      "Let members run research, independent reviews and one-off sandbox checks.");
+      "Members can choose research, reviews, sandboxes and browser tasks. Check Work for site approvals.");
     text("measured-usage",usageReport(config.usage));
     refresh();
   }

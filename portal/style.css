@@ -130,6 +130,11 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #rent-enable label{margin-top:14px}
 #resource-body>div{min-width:0}
 dialog{color:inherit;background:#13241f;border:1px solid #416652;border-radius:18px;width:min(95vw,560px);max-height:92dvh;padding:26px}
+.site-request{overflow-wrap:anywhere}
+.site-request strong{display:block;color:var(--mint);margin:12px 0}
+.site-request .buttons{margin-top:20px;flex-wrap:wrap}
+.site-request label{display:grid;gap:6px;margin-top:12px}
+.site-request input,.site-request select{min-width:0;width:100%}
 dialog::backdrop{background:#040d0ba6;backdrop-filter:blur(4px)}
 dialog h2{margin:15px 0 0}
 .sub{margin:8px 6px 0 0;padding:6px 10px}
@@ -282,3 +287,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
  .contact .copy strong{font-size:14px}
 }
 @media(max-height:510px){#person-more{max-height:25%}.chat-head{padding-block:4px}#chat{overflow-y:auto}#messages{min-height:75px}}
+
+#ssh-login label{display:block;margin:14px 0 6px}
+#ssh-key{max-width:100%;min-width:0;padding:9px}
+#ssh .buttons,#report-mode,#report-help{margin-top:12px}
+#ssh .consent{display:flex;gap:9px}
+#server-state{overflow-wrap:anywhere}

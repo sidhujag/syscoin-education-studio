@@ -26,7 +26,9 @@ An expert can start with a higher reasoning level. Demonstrated work and a manag
 
 ## Longer tasks
 
-Ordinary decisions use structured Responses requests. **Settings → Managed sessions** enables [OpenAI agent sessions](https://developers.openai.com/api/docs/guides/agents-api/sessions) with a separate rolling allowance. A member can request research, a review or an isolated program check. The worker accounts for the requested helper slots in the team’s concurrency. A key selects a payer. More keys do not bypass an organization limit.
+Ordinary decisions use structured Responses requests. **Settings → Managed sessions** enables [OpenAI agent sessions](https://developers.openai.com/api/docs/guides/agents-api/sessions) with a separate rolling allowance. Every member can choose research, an independent review, an offline sandbox or the hosted browser. The worker accounts for the requested helper slots in the team’s concurrency. A key selects a payer. More keys do not bypass an organization limit.
+
+For interactive sites, the [hosted browser](https://developers.openai.com/api/docs/guides/agents-api/tools/computer-use) sends site access and sign-in requests to **Work**. Check the member, task and site before approving. A site grant can allow actions there during the task. Studio passes sign-in fields directly to the provider for that request. Session history and screenshots may contain page content. Keep passwords out of chat.
 
 With Astra, a member can choose maximum effort for a difficult pass or persistence for an investigation lasting up to 24 hours. Other sessions have a 30-minute window. The member can request [independent helpers](https://developers.openai.com/api/docs/guides/agents-api/multi-agent) for distinct questions. These are temporary collaborators. Permanent Studio members retain their own identities. Access to a model and support for a particular combination of features depend on the OpenAI project.
 
@@ -56,7 +58,13 @@ Accept, request changes or download the patch. Acceptance records a decision in 
 
 ## Optional resources
 
-Under **Settings → Resources**, pair a server using the command shown. The [reporter](../scripts/studio_reporter.py) shares capacity. The optional `--jobs` flag also accepts one isolated offline Docker batch at a time. No server login or private key belongs in a chat. The resource panel can check Runpod and Clore accounts. Clore rentals require a separate grant. Leaving its spending field blank can expose the full available balance to rentals. Check existing provider orders when turning off new rentals.
+Use **Settings → Resources** to add capacity. Members choose from the same available tools based on the work, cost and current capacity. No team or site needs a routing rule.
+
+- **Connect with SSH** on an existing server or add a new one. Give it a team label, public IP, non-root Linux account and dedicated private key file. Compare the host fingerprint with a trusted copy before confirming. Studio encrypts the key for the worker. Members see the label and capacity readings. The worker runs a fixed Python 3 monitor over SSH on port 22. Optionally enter a systemd service to monitor. For example, a VPN already configured on a machine can be labeled and monitored there. OpenAI browsers and sandboxes use separate networks.
+- **Share spare CPU** allows one offline Docker job at a time on an idle server with Docker access and the python:3.12-slim image already present. An alternative to SSH is the [reporter](../scripts/studio_reporter.py). Use the command under **Pair without SSH** from the checkout and add the optional `--jobs` flag to share compute. The worker sends no member chat or login information with the job.
+- **Runpod** and **Clore** each require a provider key and separate rental permission. Studio checks the balance and price before requesting capacity for up to an hour. A blank allowance permits the full usable balance. Rentals currently run numeric calculations. Runpod also offers a large CPU option. Check active orders with the provider when disabling new rentals.
+
+Engineering receives an alert if a monitored service stays unhealthy, the machine is under sustained pressure or reports go missing. The worker must be running for SSH checks and alerts.
 
 ## Inboxes
 

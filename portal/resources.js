@@ -5,6 +5,98 @@ export function resourcePanel({api,visible,expires}){
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer;
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
+  function closeLogin(){
+    $("ssh").reset();
+    $("ssh").hidden=true;
+    $("ssh-open").hidden=false;
+    $("ssh-key").value=$("ssh-phrase").value="";
+  }
+  function showLogin(replace=false){
+    if(!fresh()||requesting||!inventory)return;
+    const server=inventory.servers[$("server").value];
+    if(!replace){
+      $("ssh-label").value=server?.label||($("server").value==="new"?"":$("server").selectedOptions[0].textContent);
+      $("ssh-host").value=server?.host||"";
+      $("ssh-user").value=server?.username||"ubuntu";
+      $("ssh-unit").value=server?.unit||"";
+      $("ssh-jobs").checked=server?.jobs??true;
+    }
+    const login=replace||server?.mode!=="ssh";
+    $("ssh-login").hidden=!login;
+    $("ssh-replace").hidden=login;
+    for(const id of ["ssh-host","ssh-key","ssh-user"])$(id).required=login;
+    text("ssh-save",login?"Verify and connect":"Save changes");
+    $("ssh-open").hidden=$("report-mode").hidden=true;
+    $("ssh").hidden=false;
+    hideResources();
+    resourceControls();
+  }
+  function syncServers(selected=$("server").value){
+    const control=$("server");
+    const options=Object.entries(inventory.servers).map(([id,item])=>
+      new Option(item.label||id.charAt(0).toUpperCase()+id.slice(1),id));
+    control.replaceChildren(...options,new Option("+ Add a server","new"));
+    if(selected==="new"||Object.hasOwn(inventory.servers,selected))control.value=selected;
+  }
+  async function connectServer(event){
+    event.preventDefault();
+    if(requesting||!fresh()||!resourceVisible()||!inventory||$("ssh").hidden)return;
+    const epoch=++resourceEpoch,slot=$("server").value;
+    const server=inventory.servers[slot];
+    const revision=server?.revision||0, login=!$("ssh-login").hidden;
+    const payload={slot,revision,action:login?"connect":"update",unit:$("ssh-unit").value.trim(),
+      label:$("ssh-label").value.trim(),jobs:$("ssh-jobs").checked};
+    const current=()=>epoch===resourceEpoch&&resourceVisible()&&fresh()&&slot===$("server").value;
+    requesting=true;clearTimeout(resourceTimer);resourceControls();
+    let clear=false;
+    try{
+      if(login){
+        const file=$("ssh-key").files[0];
+        if(!file||file.size>16384||!file.size){
+          text("resource-status","Choose a private key file up to 16 KiB.");return;
+        }
+        const host=$("ssh-host").value.trim();
+        text("resource-status","Checking the server identity…");
+        const {host_key,fingerprint}=await api("resource",{action:"identify",slot,revision,host});
+        if(!current()||!fingerprint||!host_key)return;
+        const changed=server?.fingerprint&&server.fingerprint!==fingerprint;
+        const warning=changed?"The host key changed. Verify the new key before replacing this login.\n\n":"";
+        if(!confirm(warning+"Check the fingerprint for "+host+" with your server administrator.\n\n"+
+            fingerprint+"\n\nDoes it match? Confirm to test the login and save the encrypted key for "+payload.label+".")){
+          text("resource-status","No login saved.");return;
+        }
+        Object.assign(payload,{host,username:$("ssh-user").value.trim(),host_key,fingerprint,
+          passphrase:$("ssh-phrase").value,key:await file.text()});
+        if(!current())return;
+      }
+      clear=true;
+      $("ssh-key").value=$("ssh-phrase").value="";
+      text("resource-status","Testing the server…");
+      const result=await api("resource",payload);
+      if(!current())return;
+      if(result.servers?.[result.selected]?.revision!==revision+1)throw Error();
+      inventory=result;
+      closeLogin();syncServers(result.selected);
+      text("resource-status","SSH login verified. Server saved.");
+    }catch(e){
+      if(!current())return;
+      text("resource-status",e.status?e.message:"No confirmation. Refresh before trying again.");
+      if(!e.status||e.status===409){closeLogin();inventory=null;}
+    }finally{
+      delete payload.key; delete payload.passphrase;
+      if(resourceEpoch===epoch){
+        requesting=false;
+        if(clear||!fresh())$("ssh-key").value=$("ssh-phrase").value="";
+        if(!fresh())closeLogin();
+        drawResources();nextReport();
+      }
+    }
+  }
+  $("ssh").onsubmit=connectServer;
+  $("ssh-open").onclick=()=>showLogin();
+  $("ssh-cancel").onclick=()=>{closeLogin();drawResources();nextReport();};
+  $("ssh-replace").onclick=()=>showLogin(true);
+  $("ssh-remove").onclick=()=>resourcesRequest("revoke");
   function hideResources(){
     clearTimeout(concealTimer);
     $("pairing").hidden=$("compute-secret").hidden=$("compute-hide").hidden=true;
@@ -12,7 +104,7 @@ export function resourcePanel({api,visible,expires}){
   }
   function resetResources(){
     resourceEpoch++;requesting=false;inventory=null;
-    clearTimeout(resourceTimer);hideResources();
+    clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
     $("rent-ok").checked=false;$("compute-budget").value="";
     $("compute-key").value="";
@@ -20,13 +112,17 @@ export function resourcePanel({api,visible,expires}){
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
   function resourceControls(){
-    const wait=requesting||!fresh()||!inventory;
+    if(!fresh()&&!$("ssh").hidden)closeLogin();
+    const editing=!$("ssh").hidden;
+    const wait=requesting||!fresh()||!inventory||editing;
+    for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
+    $("ssh-open").disabled=$("ssh-remove").disabled=wait||!!$("compute-key").value;
     for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","compute-key"]){
       $(id).disabled=wait;
     }
     if(!fresh())$("compute-key").value="";
-    for(const id of ["provider","server","resource-refresh"])$(id).disabled=requesting;
-    $("rent-off").disabled=requesting;
+    for(const id of ["provider","server","resource-refresh"])$(id).disabled=requesting||editing;
+    $("rent-off").disabled=requesting||editing;
     $("rent-start").disabled=wait||!$("rent-ok").checked||!!$("compute-key").value;
     for(const id of ["rent-ok","currency","compute-budget"])$(id).disabled=wait||!!$("compute-key").value;
     if($("compute-key").value){
@@ -38,7 +134,11 @@ export function resourcePanel({api,visible,expires}){
     $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
     const target=$("server").value, provider=$("provider").value;
-    const s=inventory.servers[target], p=inventory.providers[provider];
+    const s=inventory.servers[target]||{}, p=inventory.providers[provider];
+    const ssh=s.mode==="ssh";
+    $("report-mode").hidden=ssh||target==="new"||!$("ssh").hidden;
+    $("ssh-remove").hidden=!ssh||!$("ssh").hidden;
+    text("ssh-open",ssh?"Edit server":target==="new"?"Connect a server":"Connect with SSH");
     const label=s.hostname?s.hostname+" · ":"", m=s.metrics||{};
     const detail=[];
     if(s.online){
@@ -47,7 +147,10 @@ export function resourcePanel({api,visible,expires}){
       if(m.ram_available_mib!=null)detail.push((m.ram_available_mib/1024).toFixed(1)+" GiB RAM available");
       if(m.disk_free_mib!=null)detail.push((m.disk_free_mib/1024).toFixed(1)+" GiB disk free");
     }
-    const badge=!s.configured?"Unpaired":!s.last_seen?"Waiting for first report":
+    if(s.service)detail.push("Service "+s.service);
+    if(s.issue)detail.push(s.issue);
+    if(ssh)detail.push(!s.jobs?"Monitor only":s.available?"CPU available":"CPU unavailable");
+    const badge=target==="new"?"Add a labeled machine for monitoring or shared compute.":!s.configured?"Unpaired":!s.last_seen?"Waiting for first report":
       (s.online?"Reporting":"Report overdue")+" · "+new Date(s.last_seen*1000).toLocaleTimeString();
     text("server-state",label+[badge,...detail].join(" · "));
     text("pair",s.configured?"Replace code":"Pair server");
@@ -55,21 +158,26 @@ export function resourcePanel({api,visible,expires}){
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
     text("provider-state",p.configured?"Saved "+p.hint:"No key saved");
     const mail=provider==="agentmail"||provider==="botsinbox";
+    const pod=provider==="runpod";
     text("provider-help",mail?"Members can request their own inbox on this account. While work runs, Studio creates and checks inboxes within your provider plan. Provider limits and charges apply.":
-      provider==="runpod"?"Check access lists pods. A key with pods:read is enough.":
-      "Checking access lists orders. Rentals also need order creation permission.");
+      pod?"Check access lists pods. Rentals need balance, catalog, pod creation and termination access.":
+      "Check access lists orders. Rentals need wallet, marketplace and order creation access.");
     const compute=inventory.compute;
-    $("rent").hidden=provider!=="clore"||!p.configured||!compute;
+    $("rent").hidden=mail||!p.configured||!compute;
     if(!$("rent").hidden){
-      text("rent-state",compute.enabled?"Enabled":"Off");
-      $("rent-enable").hidden=compute.enabled;
-      $("rent-off").hidden=!compute.enabled;
-      const active=compute.leases?.[0];
-      const usage=active?" Latest order · "+active.state+" · estimated "+active.amount+" "+active.currency.toUpperCase()+".":"";
-      text("rent-note",compute.enabled?
-        (compute.allowance?compute.allowance+" "+compute.currency.toUpperCase()+" rolling estimate. ":"Uses the available "+compute.currency.toUpperCase()+" balance. ")+
-        "Existing rentals end after their one-hour term."+usage+" "+compute.issue:
-        "The team reuses capacity before choosing a low-cost one-hour rental. No auto-renewal. Allowances include estimated fees."+usage);
+      const granted=pod?compute.runpod:compute.enabled;
+      const allowance=pod?compute.runpod_limit:compute.allowance;
+      const currency=pod?"USD":(compute.currency||"").toUpperCase();
+      text("rent-state",granted?"Enabled":"Off");
+      $("rent-enable").hidden=!!granted;
+      $("rent-off").hidden=!granted;
+      $("currency").hidden=$("currency-label").hidden=pod;
+      const active=compute.leases?.find(item=>(item.provider||"clore")===provider);
+      const usage=active?" Latest request · "+active.state+" · estimated "+active.amount+" "+active.currency.toUpperCase()+".":"";
+      text("rent-note",(granted?(allowance?allowance+" "+currency+" rolling estimate. ":"Uses available "+currency+" funds. "):"")+
+        (pod?"Prepaid CPU or GPU pods. Stop scheduled within one hour. Actual rates may vary. ":
+          "One-hour GPU orders with estimated fees. No auto-renewal. ")+usage+
+          (granted?" "+compute.issue:""));
     }
     text("compute-save",mail?(p.configured?"Replace inbox key":"Save and enable inboxes"):(p.configured?"Replace key":"Save key"));
     for(const id of ["compute-show","compute-remove","compute-check"])$(id).hidden=!p.configured;
@@ -80,19 +188,19 @@ export function resourcePanel({api,visible,expires}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||$("compute-key").value||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||!$("ssh").hidden||$("compute-key").value||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
   }
   async function resourcesRequest(action="",poll=false){
-    if(!resourceVisible()||requesting||action&&(!fresh()||!inventory))return;
+    if(!resourceVisible()||requesting||!$("ssh").hidden||action&&(!fresh()||!inventory))return;
     if(action!=="save"&&$("compute-key").value)return;
     const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
     const target=$(server?"server":"provider"), slot=target.value;
     const prev=inventory?.[area][slot], name=target.selectedOptions[0].textContent;
     if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
-        !confirm(({pair:"Replace the pairing code for ",revoke:"Revoke reporting for ",save:"Replace the saved key for ",
+        !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
           remove:"Remove the saved key for "})[action]+name+"?"))return;
     const epoch=++resourceEpoch;
     clearTimeout(resourceTimer);hideResources();
@@ -103,11 +211,13 @@ export function resourcePanel({api,visible,expires}){
       if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
-      if(action&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
+      if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
       if(inventory?.providers.clore.revision!==result.providers.clore.revision||
+         inventory?.providers.runpod.revision!==result.providers.runpod.revision||
          inventory?.compute?.revision!==result.compute?.revision)$("rent-ok").checked=false;
       inventory={servers:result.servers,providers:result.providers,compute:result.compute};
-      let message=({pair:"Paired. Waiting for a report.",revoke:"Pairing revoked.",save:"Key saved.",
+      syncServers();
+      let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
         remove:"Key removed.",reveal:"",check:""})[action]||"";
       if(action==="check"){
         const c=result.check;
@@ -134,13 +244,19 @@ export function resourcePanel({api,visible,expires}){
       }
     }
   }
+  // The toggle event is deferred. Clear the file selection on the closing click.
+  $("resources").querySelector("summary").addEventListener("click",()=>{
+    if($("resources").open){closeLogin();hideResources();}
+  });
   $("resources").ontoggle=()=>{
     if(resourceVisible())resourcesRequest();
     else resetResources();
   };
   for(const id of ["server","provider"])$(id).onchange=()=>{
     $("rent-ok").checked=false;
-    hideResources();text("resource-status","");drawResources();nextReport();
+    if(id==="provider")$("compute-budget").value="";
+    closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
+    if(id==="server"&&$("server").value==="new")showLogin();
   };
   for(const id of ["currency","compute-budget","compute-key"])$(id).addEventListener("input",()=>{
     $("rent-ok").checked=false;
@@ -148,17 +264,19 @@ export function resourcePanel({api,visible,expires}){
   });
   $("rent-ok").onchange=resourceControls;
   async function rentalPermission(enable){
-    if(!resourceVisible()||!inventory?.compute||requesting||$("provider").value!=="clore")return;
+    const provider=$("provider").value, pod=provider==="runpod";
+    if(!resourceVisible()||!inventory?.compute||requesting||!(pod||provider==="clore"))return;
     if(enable&&(!fresh()||!$("rent-ok").checked||$("compute-key").value))return;
     const payload={action:enable?"allow":"disable",revision:inventory.compute.revision};
-    if(enable)Object.assign(payload,{confirm_spend:true,key_revision:inventory.providers.clore.revision,
-       currency:$("currency").value,budget:$("compute-budget").value.trim()});
+    if(pod)payload.provider=provider;
+    if(enable)Object.assign(payload,{confirm_spend:true,key_revision:inventory.providers[provider].revision,
+       currency:pod?"usd":$("currency").value,budget:$("compute-budget").value.trim()});
     const epoch=++resourceEpoch;
     hideResources();requesting=true;$("rent-ok").checked=false;resourceControls();
     try{
       const next=await api("compute",payload);
       if(epoch!==resourceEpoch||!resourceVisible())return;
-      if(next.revision!==payload.revision+1||next.enabled!==enable)throw Error();
+      if(next.revision!==payload.revision+1||(pod?next.runpod:next.enabled)!==enable)throw Error();
       inventory.compute=next;
       text("resource-status",enable?"Rentals enabled.":"New rentals disabled.");
     }catch(e){

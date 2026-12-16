@@ -176,6 +176,8 @@ class OrganizationProjects(TestCase):
         self.assertTrue(self.board()[0]["updates"][0]["reopened"])
 
     def test_explicit_reader_pass_returns_only_unfinished_invitations_to_the_manager(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.db)
         actor, manager = "spanish-glossary", "community-spanish"
         key = self.decide(manager,title="A term",lead=actor,status="blocked",body="Which word is unclear?")
         self.decide(manager,title="A finished example",lead=actor,status="done",work=self.work(manager))

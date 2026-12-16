@@ -41,7 +41,7 @@ def _lead(db, manager_id, lead_id, *, assigning=False):
     lead = store.member(db, lead_id)
     if lead_id != manager_id and lead["parent_id"] != manager_id:
         raise ValueError("Assign a project to yourself or a current direct report.")
-    if assigning and lead["sector"] == "community" and lead["rank"] == "staff":
+    if assigning and lead["reading_project"]==0:
         from . import org_readers
         if org_readers.prior(db,lead_id).get("outcome") == "passed":
             raise ValueError("This reader has passed. Choose another lead.")
@@ -80,11 +80,26 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
                   updated_at=?,assignment_id=?,work_id=coalesce(?,work_id),last_update=?,
                   update_count=update_count+1 WHERE id=?""",
                (manager,lead,title,status,project["blocker"],now,notification,work_id,entry,key))
+    if assigned or status in ("paused","done"):
+        db.execute("DELETE FROM org_reading WHERE project=?",(key,))
     return key
 
 
 def apply(db, who, now, decision, work_id=None, *, context=None):
     """Ordinary projects and Studio briefs share one board and revision log."""
+    if isinstance(decision, dict) and decision.get("action")=="invite":
+        from . import org_readers, org_sessions
+        lead=store.member(db,decision.get("lead_id"))
+        if (lead["rank"]!="staff" or lead["parent_id"]!=who["id"] or lead["reading_project"] is not None
+                or not org_readers._neutral(decision.get("body")) or not org_readers._neutral(decision.get("title"))
+                or org_readers.prior(db,lead["id"]).get("outcome")=="passed"):
+            raise ValueError("Choose an available direct report and a neutral reading question.")
+        if org_sessions.policy(db) and db.execute(f"SELECT 1 FROM org_sessions WHERE actor=? AND state IN {org_sessions.OPEN}",
+                                                 (lead["id"],)).fetchone():
+            raise ValueError("This participant has an active task.")
+        key=_apply(db,who,now,dict(decision,action="create",status="active"),work_id,inviting=True)
+        db.execute("INSERT INTO org_reading VALUES(?,?)",(lead["id"],key))
+        return key
     if isinstance(decision, dict) and decision.get("action") == "update":
         from . import org_coordination
         row = org_coordination.brief(db, decision.get("id"))
@@ -99,7 +114,7 @@ def apply(db, who, now, decision, work_id=None, *, context=None):
     return _apply(db, who, now, decision, work_id)
 
 
-def _apply(db, who, now, decision, work_id=None):
+def _apply(db, who, now, decision, work_id=None, *, inviting=False):
     """Only the owning manager directs a project. Its lead may append progress."""
     fields = {"action","id","title","body","status","lead_id"}
     if not isinstance(decision, dict) or set(decision) != fields:
@@ -157,7 +172,7 @@ def _apply(db, who, now, decision, work_id=None):
             WHERE manager_id=? AND title=? COLLATE NOCASE AND id!=? LIMIT 1""",
             (manager,title,key)).fetchone()
         if duplicate:
-            if (creating and duplicate["body"]==body and duplicate["lead_id"]==lead
+            if (creating and not inviting and duplicate["body"]==body and duplicate["lead_id"]==lead
                     and duplicate["status"]==status and duplicate["work_id"]==work_id):
                 return duplicate["id"]
             raise ValueError(f"Update existing project #{duplicate['id']} or choose a distinct title.")
@@ -173,10 +188,21 @@ def _apply(db, who, now, decision, work_id=None):
     return _record(db, project, now, actor, action, body, work_id, assigned=assigned)
 
 
+def finish_reading(db,who,now,reaction):
+    """Give the invitation back to its manager. Other work stays with its author."""
+    row=db.execute("SELECT * FROM org_projects WHERE id=? AND lead_id=?",
+                   (who["reading_project"],who["id"])).fetchone()
+    if not row:
+        raise store.Conflict("The invitation changed.")
+    body="Simulated reading · "+reaction["outcome"]+" · "+reaction["why"]
+    _record(db,dict(row,lead_id=row["manager_id"],status="paused"),now,None,"reassign",
+            body,assigned=True,notify_manager=True)
+
+
 def decline(db, who, now):
     """Return unfinished invitations when a simulated reader opts out of revisits."""
     reader = store.member(db, who["id"])
-    if reader["sector"] != "community" or reader["rank"] != "staff":
+    if reader["reading_project"]!=0:
         raise ValueError("Only a simulated reader can decline invitations.")
     items = db.execute("SELECT * FROM org_projects WHERE lead_id=? AND status!='done'",
                        (reader["id"],)).fetchall()

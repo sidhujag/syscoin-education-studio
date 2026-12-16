@@ -10,9 +10,10 @@ def scope(context, schema, *, capacity=False, maintain=False, diagnostics=False)
     if not diagnostics:
         context.pop("voice_signals",None)
     fields = schema["properties"]
-    if capacity:
+    if capacity and not context.get("simulation"):
         context["available_readings"]["infrastructure"] = (
-            "Recent paired server CPU, memory and free disk reports. Availability depends on load.")
+            "Choose the tools you need. Check here for shared SSH servers and services, including "
+            "a VPN where configured. OpenAI browsers and sandboxes use their own networks.")
         fields["read"]["enum"].append("infrastructure")
     if not maintain and fields.pop("improve_studio",None) is not None:
         schema["required"].remove("improve_studio")
@@ -56,7 +57,7 @@ def stage(db, who, key, now, context, result):
     task=result.get("task") or {}
     compute=result.get("compute") or {}
     steer=result.get("steer") or {}
-    pool=compute.get("action") in ("cpu","gpu")
+    pool=compute.get("action") in ("cpu",*org_compute.RENTED)
     try:
         if steer.get("task_id"):
             if (task.get("kind") or compute.get("action") or

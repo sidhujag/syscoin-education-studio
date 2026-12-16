@@ -114,6 +114,8 @@ class PersonalityTests(TestCase):
         self.assertEqual(f.one("SELECT body FROM org_outlooks")[0], "An example would help.")
 
     def test_reader_keeps_neutral_traits_and_does_not_adopt_campaign_directions(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.f.path)
         f = self.f
         actor = "spanish-glossary"
 

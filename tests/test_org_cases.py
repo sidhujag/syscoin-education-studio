@@ -179,6 +179,8 @@ class DailyQueue(TestCase):
         self.assertEqual(seen,set(range(1,14)))
 
     def test_private_inputs_invalid_plans_and_simulated_leads_do_not_create_cases(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.r.path)
         reader = self.r.rows("SELECT id FROM org_members WHERE sector='community' AND rank='staff'")[0][0]
         for url in ("https://github.com/other/project/issues/1","http://x.com/i/status/1",
                     "https://user@x.com/i/status/1",ISSUE+"#private","https://github.com.evil.invalid/"+ISSUE):

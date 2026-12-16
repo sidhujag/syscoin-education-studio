@@ -84,6 +84,27 @@ class PostgresWorkspaceTest(TestCase):
         self.workspace()
         self.assertEqual(prior,self.snapshot())
 
+    def test_existing_member_starts_regular_work_without_relabelling_history(self):
+        from studio import org_store
+        actor="africa-workshops"
+        with self.workspace().org_database(write=True) as db:
+            for trigger in ("mark_simulated_event","mark_simulated_work"):
+                db.execute("DROP TRIGGER "+trigger)
+            for table in ("org_simulated_events","org_simulated_work","org_reading"):
+                db.execute("DROP TABLE "+table)
+            old=org_store.event(db,123,actor,"handoff","Prior reading","Keep this old sample.")
+        with self.pool.connection() as pg:
+            pg.execute("UPDATE studio_workspace SET format=2")
+        with self.workspace(separate=True).org_database(write=True) as db:
+            self.assertIsNone(org_store.member(db,actor)["reading_project"])
+            new=org_store.event(db,456,actor,"handoff","New work","Return to the community.")
+        prior=self.snapshot()
+        with self.workspace(separate=True).org_database() as db:
+            items=[tuple(r) for r in db.execute("""SELECT id,body,id IN (SELECT id FROM org_simulated_events)
+                    FROM org_events WHERE member_id=? ORDER BY id""",(actor,))]
+            self.assertEqual(items,[(old,"Keep this old sample.",1),(new,"Return to the community.",0)])
+        self.assertEqual(prior,self.snapshot())
+
     def test_simultaneous_start_seeds_one_complete_read_only_workspace(self):
         ready = Barrier(4)
 

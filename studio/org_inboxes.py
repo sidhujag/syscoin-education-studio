@@ -235,7 +235,7 @@ def _save(db, row, items, now):
     if new_invite:
         # Only a newly delivered invitation may advance an active member's normal turn.
         db.execute("""UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?
-               AND NOT EXISTS (SELECT 1 FROM org_members WHERE id=? AND sector='community' AND rank='staff')""",
+               AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=?)""",
                (now,key,key))
 
 

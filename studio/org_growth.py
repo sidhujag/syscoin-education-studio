@@ -41,8 +41,7 @@ _USED_WORK = re.compile(r"^[ \t]*(?:using(?: only)?|based on|built on) work #([1
 
 def _record(db, now, key, kind, reference, title, detail, work_id=None):
     # A private panel is never trained to seek approval or agreement.
-    if kind != "inquiry" and db.execute("""SELECT 1 FROM org_members WHERE id=?
-                    AND sector='community' AND rank='staff'""", (key,)).fetchone():
+    if kind != "inquiry" and db.execute("""SELECT 1 FROM org_reading WHERE member_id=?""", (key,)).fetchone():
         return
     db.execute("""INSERT INTO org_milestones(member_id,kind,reference,title,detail,created_at,work_id)
                   VALUES(?,?,?,?,?,?,?) ON CONFLICT(member_id,kind,reference) DO NOTHING""",
@@ -114,7 +113,7 @@ def baseline(db, who):
     """Working style, verified experience and durable manager decisions."""
     key = who["id"]
     manager = who["rank"]!="staff"
-    reader = not manager and who["sector"] == "community"
+    reader = org_readers.reading(who)
     styles = (who["outlook"], who["personality"])
     style = next((s for s in styles if s and (not reader or org_readers._neutral(s))), "")
     deliberate = _ANALYTICAL.search(style)
@@ -156,7 +155,7 @@ def choose(db, who):
     """A harder assignment can temporarily deepen effort without a promotion."""
     key=who["id"]
     level,why=baseline(db,who)
-    reader=who["rank"]=="staff" and who["sector"]=="community"
+    reader=org_readers.reading(who)
     # Internal directions and hidden project statuses never reach this role.
     if reader:
         return LEVELS[level], why

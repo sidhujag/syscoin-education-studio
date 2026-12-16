@@ -34,9 +34,10 @@ def _schedule(service, interval, heartbeat):
     stop = swarm.org_shutdown
     active = set()
     due = 0
-    from . import cloud_background, cloud_rental, cloud_sessions, cloud_mail
+    from . import cloud_background, cloud_rental, cloud_sessions, cloud_mail, cloud_servers
     dispatchers = {}
-    with ThreadPoolExecutor(max_workers=service.config.workers+4,thread_name_prefix="organization") as workers:
+    with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
+          ThreadPoolExecutor(max_workers=service.config.workers+5,thread_name_prefix="organization") as workers):
         while not stop.is_set():
             try:
                 for job in tuple(active):
@@ -48,15 +49,15 @@ def _schedule(service, interval, heartbeat):
                     service.heartbeat()
                     due = time.monotonic()+heartbeat
                 if getattr(swarm,"org_server_capacity",None):
-                    for task in (cloud_sessions.tick, cloud_rental.tick, cloud_background.tick, cloud_mail.tick):
-                        if task is cloud_rental.tick and not pulse:
+                    for task in (cloud_sessions.tick, cloud_rental.tick, cloud_background.tick, cloud_mail.tick, cloud_servers.tick):
+                        if task in (cloud_rental.tick,cloud_servers.tick) and not pulse:
                             continue
                         prior=dispatchers.get(task)
                         if stop.is_set() or prior and not prior.done():
                             continue
                         if prior and prior.exception():
                             LOG.error("Dispatch unavailable. Existing reservations are preserved.")
-                        dispatchers[task]=workers.submit(task,service)
+                        dispatchers[task]=workers.submit(task,service,batches) if task is cloud_servers.tick else workers.submit(task,service)
                 free = service.config.workers-len(active)
                 # Don't start a second scheduler in the API. The transaction in
                 # process_one checks the latest plan again at claim and send.

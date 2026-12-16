@@ -181,7 +181,7 @@ def history(db, now, thread, before=None):
         raise ValueError("Select a conversation.")
     rows = db.execute("""SELECT e.id,e.member_id,e.kind,e.created_at,e.title,e.body,e.work_id,
           e.unread,e.reply_to,l.inferred, e.attention AND e.resolved_at IS NULL AS decision,
-          m.sector='community' AND m.rank='staff' AS simulated,
+          e.id IN (SELECT id FROM org_simulated_events) AS simulated,
           (SELECT group_concat(message) FROM org_chat_answers WHERE report=e.id) AS answers
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         LEFT JOIN org_members m ON m.id=e.member_id WHERE l.thread=? AND l.event_id<?
@@ -303,7 +303,7 @@ def _posts(db, thread, after, through, limit, actor, reader, joined_after, media
         return []
     order = "DESC" if through is not None else "ASC"
     rows = list(db.execute(f"""SELECT e.id,e.member_id AS sender,e.body,e.reply_to,
-                 m.sector='community' AND m.rank='staff' AS simulated
+                 e.id IN (SELECT id FROM org_simulated_events) AS simulated
           FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
           LEFT JOIN org_members m ON m.id=e.member_id
           WHERE l.thread=? AND l.event_id>? AND l.event_id<=?
@@ -323,7 +323,7 @@ def _posts(db, thread, after, through, limit, actor, reader, joined_after, media
                 post["simulated"] = True
         # A new member can see the new post without gaining the earlier conversation.
         if (post.get("body") and row["reply_to"] and row["reply_to"]>joined_after):
-            ref = db.execute("""SELECT e.member_id,e.body,m.sector='community' AND m.rank='staff' AS simulated
+            ref = db.execute("""SELECT e.member_id,e.body,e.id IN (SELECT id FROM org_simulated_events) AS simulated
                    FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
                    LEFT JOIN org_members m ON m.id=e.member_id WHERE e.id=? AND l.thread=?""",
                    (row["reply_to"],thread)).fetchone()

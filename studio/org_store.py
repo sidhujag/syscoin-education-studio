@@ -131,7 +131,7 @@ def init(path, now=None):
     from . import org_chat, org_decisions
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_inboxes
     with closing(connect(path)) as db, db:
-        db.executescript(roster.SCHEMA + knowledge.SCHEMA + SCHEMA + org_readers.SCHEMA + org_projects.SCHEMA + org_growth.SCHEMA
+        db.executescript(roster.SCHEMA + knowledge.SCHEMA + SCHEMA + org_readers.SCHEMA + org_projects.SCHEMA + org_readers.ASSIGNMENTS + org_growth.SCHEMA
                          + org_semantic.SCHEMA + org_personality.SCHEMA + org_agenda.SCHEMA
                          + org_recall.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA
                          + org_decisions.SCHEMA)
@@ -155,7 +155,8 @@ def settings(db):
 
 def member(db, key, *, active=True):
     row = db.execute("""SELECT m.*,b.focus,b.outlook,b.next_at,b.review_at,b.last_at,
-                        b.turns,b.last_change,b.tool FROM org_members m JOIN org_minds b ON b.id=m.id
+                        b.turns,b.last_change,b.tool,
+                        (SELECT coalesce(project,0) FROM org_reading r WHERE r.member_id=m.id) AS reading_project FROM org_members m JOIN org_minds b ON b.id=m.id
                         WHERE m.id=?""", (key,)).fetchone()
     if row is None or (active and not row["active"]):
         raise ValueError("Choose a current member of the organization.")
@@ -187,8 +188,7 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
         # Administrative mail is never a reason to reconsider a simulation.
         # Only a new direct owner invitation can revisit an explicit pass.
         prior = db.execute("""SELECT (SELECT outcome FROM org_reactions WHERE member_id=?
-                        ORDER BY id DESC LIMIT 1) FROM org_members WHERE id=?
-                        AND sector='community' AND rank='staff'""",(peer,peer)).fetchone()
+                        ORDER BY id DESC LIMIT 1) FROM org_reading WHERE member_id=?""",(peer,peer)).fetchone()
         if prior and (kind in ("coach","recognize","hire","succession","review") or prior[0]=="passed"):
             notify = False
     key = db.execute("""INSERT INTO org_events(member_id,peer_id,kind,title,body,

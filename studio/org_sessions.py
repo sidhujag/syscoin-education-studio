@@ -7,7 +7,7 @@ from . import org_brain as brain, org_knowledge, org_lineage, org_store as store
 
 OPEN = "('queued','starting','unknown','running','stopping')"
 ACTIVE = "('starting','unknown','running','stopping')"
-KINDS = ("research", "review", "check")
+KINDS = ("research", "review", "check", "browser")
 QUICK_WINDOW = 30 * 60
 PERSISTENT_WINDOW = store.DAY
 
@@ -126,7 +126,8 @@ def _numbers(text):
 
 
 def eligible(who):
-    return not (who["sector"]=="community" and who["rank"]=="staff")
+    from . import org_readers
+    return not org_readers.reading(who)
 
 
 def for_call(db, who, now, query=None):
@@ -209,8 +210,10 @@ def attach(db, who, now, context, schema):
         "\nOwn your agenda. Work directly by default. Request a task only for additional work worth "
         "the expense. Otherwise return task with empty strings and zeros. Use a named teammate for "
         "ongoing responsibilities. Choose research for public web research, review for independent "
-        "analysis, check for a quick isolated offline program. Prefer a suitable available pool machine "
-        "for compute. Use one route per task. Give a short outcome title (100 characters), a self-contained "
+        "analysis, check for an offline OpenAI Linux sandbox or browser for interactive work in "
+        "OpenAI’s hosted browser. New sites and sign-in prompt the owner in Work. "
+        "Decide which resource fits the task and its cost. Use one route per task. "
+        "Give a short outcome title (100 characters), a self-contained "
         "public brief (2000 characters) with relevant prior findings and an estimated spending limit in "
         "positive USD cents within session_offer. Include no private material, account details or messages. "
         "Set helpers=0 unless independent parallel checks would improve the result. Otherwise specify their "
@@ -271,6 +274,9 @@ def cards(db, now):
     visible=[dict(row,category="Task") for row in rows if row["event_id"] not in hidden]
     from . import org_quality
     org_quality.details(db,visible)
+    if any(r["kind"]=="browser" for r in visible):
+        from . import cloud_browser
+        cloud_browser.cards(db,visible,now)
     return visible
 
 
@@ -299,7 +305,8 @@ def valid(db, job, now, swarm):
     from . import org_runtime
     ctl=store.settings(db)
     plan=policy(db)
-    live=db.execute("SELECT sector,rank FROM org_members WHERE id=? AND active=1",(job["actor"],)).fetchone()
+    live=db.execute("""SELECT sector,(SELECT coalesce(project,0) FROM org_reading WHERE member_id=org_members.id)
+        AS reading_project FROM org_members WHERE id=? AND active=1""",(job["actor"],)).fetchone()
     return (live and eligible(live) and live[0]==job["sector"] and not job["cancel"] and ctl["epoch"]==job["epoch"]
             and plan["daily"] and plan["revision"]==job["revision"] and swarm.org_api_model==job["model"]
             and now < deadline(job) and org_runtime.api_authorized(db,swarm)

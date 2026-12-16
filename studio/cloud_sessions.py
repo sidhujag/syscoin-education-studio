@@ -113,6 +113,9 @@ def _record(swarm, job, report, clock):
             db.execute("""UPDATE org_sessions SET state=?,token='',due=?,lookup_count=lookup_count+1
                         WHERE id=?""",(status,now+delay,row["id"]))
             return
+        if row["kind"]=="browser":
+            from . import cloud_browser
+            cloud_browser.update(db,row,report)
         if report.memory and report.history:
             db.execute("INSERT OR IGNORE INTO org_member_stores(actor,memory,history,first_job) VALUES(?,?,?,?)",
                        (job["actor"],report.memory,report.history,job["id"]))

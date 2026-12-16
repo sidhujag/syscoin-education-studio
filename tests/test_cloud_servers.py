@@ -1,0 +1,209 @@
+"""Disposable SSH endpoint, local PG and scripted choices. No user key or real host."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import importlib.util
+import json
+import os
+import time
+from threading import Thread
+from unittest import TestCase, SkipTest
+from unittest.mock import patch
+
+if not os.getenv("STUDIO_TEST_PG_URL") or not importlib.util.find_spec("asyncssh"):
+    raise SkipTest("Local SSH fixture and disposable PG required")
+import asyncssh
+from studio import cloud_ssh as transport, cloud_resources as vault, cloud_servers as servers
+from studio import org_fleet, org_delivery, org_compute, org_store as store
+from tests import test_pg_dispatch as dispatch
+from tests import test_vercel_http as web
+
+SAMPLE=dict(cores=8,load100=10,ram_available_mib=32000,disk_free_mib=70000,disk_total_mib=86000)
+IMAGE="sha256:"+"a"*64
+
+
+def userkey():
+    return asyncssh.generate_private_key("ssh-ed25519")
+
+
+def request(host,key):
+    return dict(slot="new",revision=0,action="connect",label="RPC and explorers",host="203.0.113.8",
+                username="studio",unit="rpc.service",jobs=True,**host,
+                key=key.export_private_key("openssh","test-only").decode(),passphrase="test-only")
+
+
+class Transport(TestCase):
+    def setUp(self):
+        self.host=userkey()
+        self.client=userkey()
+        self.seen=[]
+        self.loop=loop=asyncio.new_event_loop()
+        thread=Thread(target=loop.run_forever,daemon=True)
+        thread.start()
+        self.addCleanup(loop.close)
+        self.addCleanup(thread.join)
+        self.addCleanup(loop.call_soon_threadsafe,loop.stop)
+        entered=self.seen
+        allowed=self.client.convert_to_public()
+
+        class Fixture(asyncssh.SSHServer):
+            def begin_auth(self,username):
+                entered.append(username)
+                return True
+            def public_key_auth_supported(self):
+                return True
+            def validate_public_key(self,username,key):
+                return username=="studio" and key==allowed
+
+        async def serve(proc):
+            payload=json.loads(await proc.stdin.read())
+            entered.append((proc.command,payload))
+            body=dict(output="[42]") if "program" in payload else dict(metrics=SAMPLE,status="active",image=IMAGE)
+            proc.stdout.write(json.dumps(body))
+            proc.exit(0)
+
+        async def create():
+            return await asyncssh.create_server(Fixture,"127.0.0.1",0,server_host_keys=[self.host],
+                                               process_factory=serve,config=None)
+        listener=asyncio.run_coroutine_threadsafe(create(),loop).result(5)
+        self.addCleanup(loop.call_soon_threadsafe,listener.close)
+        self.enterContext(patch.object(transport,"PORT",listener.get_port()))
+        self.enterContext(patch.object(transport,"address",return_value="127.0.0.1"))
+
+    def test_real_ssh_encrypted_key_host_pin_and_fixed_program(self):
+        trust=transport.identity("fixture")
+        self.assertEqual(trust["fingerprint"],self.host.get_fingerprint())
+        self.assertEqual(self.seen,[])
+        config=transport.profile(request(trust,self.client))
+        self.assertNotIn("test-only",json.dumps(config))
+        self.assertEqual(transport.call(config),(SAMPLE,"active",IMAGE))
+        self.assertEqual(transport.call(config,dict(program="print(42)",image=IMAGE)),"[42]")
+        self.assertEqual(len(self.seen),4)
+        self.assertEqual([v[0] for v in self.seen[1::2]],[transport.COMMAND]*2)
+        self.assertNotIn("print(42)",transport.COMMAND)
+        self.assertNotIn("PRIVATE KEY",str(self.seen))
+        with self.assertRaisesRegex(ValueError,"identity changed"):
+            transport.call({**config,"host_key":userkey().export_public_key().decode()})
+        self.assertEqual(len(self.seen),4)
+        with self.assertRaisesRegex(ValueError,"declined"):
+            transport.call(transport.profile(request(trust,userkey())))
+        self.assertEqual(len(self.seen),5)
+
+
+class Access(TestCase):
+    setUp,open,cold,identity,login = (web.VercelHTTP.setUp,web.VercelHTTP.open,web.VercelHTTP.cold,
+                                     web.VercelHTTP.identity,web.VercelHTTP.login)
+
+    def test_fresh_file_login_revoke_and_private_inventory(self):
+        public=userkey()
+        raw=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
+        post=lambda payload:self.client.post(web.API+"resource",json=payload)
+        self.assertEqual(post(raw).status_code,401)
+        self.login("reader")
+        self.assertEqual(post(raw).status_code,403)
+        self.client=self.open()
+        self.login()
+        mock=self.enterContext(patch.object(transport,"call",return_value=(SAMPLE,"active",IMAGE)))
+        # A private literal and a mismatched host pin are refused before connecting.
+        for update in ({"host":"127.0.0.1"},{"host":"169.254.169.254"},{"host":"10.2.3.4"},
+                       {"host":"localhost"},{"unit":"web;true"},{"username":"root"},
+                       {"key":"bad"},{"passphrase":"wrong"},{"fingerprint":"changed"}):
+            with self.subTest(field=list(update)):
+                response=post({**raw,"host":"8.8.8.8",**update})
+                self.assertEqual(response.status_code,400)
+                self.assertNotIn("test-only",response.text)
+        mock.assert_not_called()
+        raw["host"]="8.8.8.8"
+        saved=post(raw)
+        self.assertEqual(saved.status_code,200)
+        slot=saved.json()["selected"]
+        self.assertTrue(saved.json()["servers"][slot]["available"])
+        self.assertNotIn("PRIVATE KEY",saved.text)
+        self.assertEqual(post(raw).status_code,409)
+        with self.pool.connection() as pg:
+            row=pg.execute("SELECT * FROM studio_resources WHERE slot=%s",(slot,)).fetchone()
+            for value in ("PRIVATE KEY","test-only",raw["host"],raw["username"]):
+                self.assertNotIn(value,str(row))
+        self.client=self.cold(self.client)
+        data=self.client.get(web.API+"resources")
+        self.assertNotIn("PRIVATE KEY",data.text)
+        self.assertEqual(data.json()["servers"][slot]["service"],"active")
+        exposed=str(vault.capacity(self.service))
+        self.assertIn(raw["label"],exposed)
+        for private in ("PRIVATE KEY",raw["host"],raw["fingerprint"],raw["unit"],"test-only"):
+            self.assertNotIn(private,exposed)
+        self.assertEqual(post(dict(slot=slot,action="reveal",revision=1)).status_code,400)
+        info=dict(slot=slot,action="update",revision=1,unit="",jobs=False,label="General")
+        self.assertEqual(post(info).status_code,200)
+        self.assertEqual(post(info).status_code,409)
+        self.assertNotIn(slot,post(dict(slot=slot,action="revoke",revision=2)).json()["servers"])
+        self.assertNotIn("General",str(vault.capacity(self.service)))
+        with self.pool.connection() as db:
+            db.execute("UPDATE studio_auth_sessions SET fresh_until=0")
+        self.assertEqual(post(raw).status_code,428)
+
+
+class Monitoring(TestCase):
+    def setUp(self):
+        f=self.f=dispatch.SharedDispatch()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.now=f.now
+        self.path=f.owner.swarm.db_path
+
+    def test_durable_alert_delivered_once_and_cleared_on_recovery(self):
+        now=self.now
+        self.f.start(50)
+        def record(t,status="failed"):
+            with store.database(self.path,write=True) as db:
+                org_fleet.sample(db,"sequencer",1,"Testnet sequencers",now+t,SAMPLE,service=status)
+        record(0)
+        record(30)
+        record(60)
+        with store.database(self.f.cold().swarm.db_path) as db:
+            alerts=db.execute("SELECT * FROM org_events WHERE kind='infrastructure'").fetchall()
+            self.assertEqual(len(alerts),1)
+            self.assertEqual(alerts[0]["peer_id"],"engineering")
+            self.assertIn("Testnet sequencers",str(org_delivery.packet(db,"engineering")))
+            self.assertEqual(org_fleet.inventory(db,now+65)[0]["issue"],"Monitored service failed")
+        record(70,"active")
+        with store.database(self.path,write=True) as db:
+            self.assertNotIn("Testnet sequencers",str(org_delivery.packet(db,"engineering")))
+            org_fleet.watch(db,now+170)
+            org_fleet.watch(db,now+200)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='infrastructure' AND unread").fetchone()[0],1)
+            self.assertIn("overdue",str(org_delivery.packet(db,"engineering")))
+            org_fleet.configure(db,"sequencer",2,"",now+203)
+            self.assertNotIn("overdue",str(org_delivery.packet(db,"engineering")))
+
+    def test_controlled_dispatch_backpressure_and_receipt(self):
+        public=userkey()
+        body=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
+        body["host"]="8.8.8.8"
+        calls=[]
+        def login(config,task=None):
+            calls.append(bool(task))
+            return "[42]" if task else (SAMPLE,"active",IMAGE)
+        self.enterContext(patch.object(transport,"call",side_effect=login))
+        self.f.action("resource",**body)
+        self.now=int(time.time())
+        self.f.start(50)
+        with store.database(self.path,write=True) as db:
+            actor=store.member(db,"operations")
+            ctx={}
+            org_compute.attach(db,actor,self.now,ctx,dict(properties={},required=[]))
+            self.assertIn("RPC and explorers",str(ctx))
+            self.assertTrue(ctx["compute_pool"]["cpu"])
+            self.assertNotIn("8.8.8.8",str(ctx))
+            org_compute.stage(db,actor,1,self.now,ctx,dict(job=0,action="cpu",program="print(42)",purpose="Check"))
+        with ThreadPoolExecutor(2) as runner:
+            servers.tick(self.f.worker,runner)
+            servers.tick(self.f.cold(),runner)
+        self.assertEqual(calls.count(True),1)
+        with store.database(self.path) as db:
+            self.assertEqual(org_compute.overview(db,self.now)["jobs"][0]["output"],"[42]")
+        self.f.stop()
+        with store.database(self.path,write=True) as db:
+            for sec in (10,40,70):
+                org_fleet.sample(db,"faucet",1,"Faucet",self.now+sec,{**SAMPLE,"disk_free_mib":30},offer=True)
+            self.assertFalse(db.execute("SELECT * FROM org_compute_hosts WHERE slot='faucet'").fetchone())
+            self.assertFalse(db.execute("SELECT * FROM org_events WHERE kind='infrastructure' AND unread").fetchone())

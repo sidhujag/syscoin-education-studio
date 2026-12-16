@@ -176,7 +176,7 @@ def _priority_recipients(db, now, *, private_only):
     # that placeholder as urgent would reserve and abort on every poll.
     from . import org_readers
     rows = db.execute("""SELECT * FROM (
-            SELECT e.id,e.peer_id,e.kind,e.body,e.title,m.sector='community' AND m.rank='staff' AS reader,
+            SELECT e.id,e.peer_id,e.kind,e.body,e.title,m.id IN (SELECT member_id FROM org_reading) AS reader,
                    row_number() OVER(PARTITION BY e.peer_id ORDER BY e.id) AS position
             FROM org_events e JOIN org_minds b ON e.peer_id=b.id JOIN org_members m ON m.id=b.id
             WHERE e.member_id='owner' AND e.unread=1 AND (NOT ? OR e.kind IN ('message','decision'))
@@ -364,7 +364,8 @@ def _project_revisions(db, context):
 
 def _check_context(db, now, context, revisions):
     from . import org_cases, org_quality
-    if (revisions != _project_revisions(db,context) or not org_cases.current(db,context)
+    if (member(db,context["you"]["id"])["reading_project"]!=context.get("reading_project")
+            or revisions != _project_revisions(db,context) or not org_cases.current(db,context)
             or not org_quality.current(db,context)
             or not org_coordination.current(db,now,context) or not org_chat.current(db,context)
             or not org_direction.current(db,context) or not org_decisions.current(db,context,now)):
@@ -535,7 +536,7 @@ def _decision(db, now, who, proposal, context):
     target = member(db,proposal["member_id"])
     if target["parent_id"]!=key:
         raise ValueError("Only a direct manager can decide on this seat.")
-    if target["sector"]=="community" and target["rank"]=="staff":
+    if target["reading_project"] is not None:
         # An opt-out is a choice, never a poor performance signal.
         from . import org_readers
         if org_readers.prior(db,target["id"]).get("outcome")=="passed" and action=="retire":
@@ -591,8 +592,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     memory = result["memory"]
     if not isinstance(memory,dict):
         memory = clean(memory,1250,"personal lesson",optional=True)
-    reader = who["sector"]=="community" and not manager
-    passed = reader and result["reaction"]["outcome"]=="passed"
+    reader = bool(context.get("simulation"))
+    passed = reader and not who["reading_project"] and result["reaction"]["outcome"]=="passed"
     staffing = manager and result["management"]["action"]
     if staffing:
         db.execute("SAVEPOINT managed_turn")
@@ -615,9 +616,13 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             return
         report=f"Engineering received case #{receipt['case_id']} for a tested Studio patch.\n"+report
     declined = early_improvement and not (proposal and proposal.get("issue"))
-    next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
-                               observed=context.get("agenda",[]),keep_routine=declined)
-    outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
+    if who["reading_project"]:
+        # An invited reading has no access to the member's routine or goals.
+        next_at, focus, outlook = now, who["focus"], who["outlook"]
+    else:
+        next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
+                                   observed=context.get("agenda",[]),keep_routine=declined)
+        outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     from . import org_inboxes
     org_inboxes.acknowledge(db,actor,now,context,result)
     # Prose is written before the new reading is fetched. Only a calculation
@@ -800,6 +805,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if reader:
         from . import org_readers
         org_readers.record(db,who,now,context,result)
+        if who["reading_project"]:
+            from . import org_projects
+            org_projects.finish_reading(db,who,now,result["reaction"])
         if passed:
             from . import org_projects
             org_projects.decline(db,who,now)

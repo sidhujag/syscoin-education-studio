@@ -101,7 +101,7 @@ def evaluate(steps, device="cuda"):
         return numbers
 
 
-def run():
+def run(device="cuda", *, idle_seconds=3600):
     # Only an opaque, expiring lease capability is available inside the container.
     import os
     import time
@@ -123,6 +123,7 @@ def run():
 
     until = time.monotonic()+3600
     data = {}
+    idle_since = None
     while time.monotonic()<until:
         try:
             item = exchange(data)
@@ -133,9 +134,13 @@ def run():
         if item.get("stop"):
             break
         if "job" not in item:
-            time.sleep(20)
+            idle_since = idle_since or time.monotonic()
+            if time.monotonic()-idle_since >= idle_seconds:
+                break
+            time.sleep(15)
             continue
+        idle_since = None
         try:
-            data = {"job":item["job"], "output":json.dumps(evaluate(json.loads(item["program"])),allow_nan=False)}
+            data = {"job":item["job"], "output":json.dumps(evaluate(json.loads(item["program"]),device=device),allow_nan=False)}
         except Exception:
             data = {"job":item["job"],"output":"failed"}

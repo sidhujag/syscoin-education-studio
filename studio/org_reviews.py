@@ -71,7 +71,7 @@ def _proof(db,actor,now=None,proof=None):
 
 
 def _advance(db,who,reviewer,now,proof,reason):
-    if who["id"]==reviewer or (who["sector"]=="community" and who["rank"]=="staff"):
+    if who["id"]==reviewer or db.execute("SELECT 1 FROM org_reading WHERE member_id=?",(who["id"],)).fetchone():
         return False
     floor=level(db,who["id"])
     if proof:

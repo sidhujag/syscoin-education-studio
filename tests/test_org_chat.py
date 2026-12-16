@@ -148,6 +148,8 @@ class Chats(TestCase):
                 org_chat.post(db,self.f.now,dict(message,revision=2),actor="auxpow")
 
     def test_community_member_can_reply_without_disclosing_private_context(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.f.path)
         self.send("create_group",title="Internal campaign",members=["spanish-glossary","auxpow"])
         self.send("group_message",group_id=1,revision=1,body="A marketing objective for staff")
         self.send("group_message",group_id=1,revision=1,body="Which word is unclear?")

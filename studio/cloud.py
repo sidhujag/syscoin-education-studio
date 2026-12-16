@@ -25,7 +25,7 @@ NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation"}
 WRITES = {"nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "assignment",
-          "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance"}
+          "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser"}
 
 
 @dataclass(frozen=True)
@@ -141,6 +141,9 @@ class Service:
         if op in ("resources","resource"):
             from . import cloud_resources
             return response(cloud_resources.read(self) if op=="resources" else cloud_resources.edit(self,data))
+        if op=="browser":
+            from . import cloud_browser
+            return response(cloud_browser.respond(self,data))
         if op=="compute":
             from . import cloud_rental
             return response(cloud_rental.change(self,data))
@@ -312,7 +315,7 @@ class Service:
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if user.role != "owner":
             return error(403, "Owner permission required.")
-        if (op in ("save-key","reveal-key","resource") or (op=="compute" and data.get("action")!="disable")
+        if (op in ("save-key","reveal-key","resource","browser") or (op=="compute" and data.get("action")!="disable")
                 or (op=="voice" and data.get("action")=="start")
                 or (op=="sessions" and data.get("daily")!=0)
                 or (op=="maintenance" and data.get("enabled") is not False)
@@ -409,7 +412,7 @@ def routes(service=None):
                 return error(415, "Use a JSON request.")
             raw = bytearray()
             async for chunk in request.stream():
-                if len(raw)+len(chunk)>(462000 if op=="upload" else 12288):
+                if len(raw)+len(chunk)>(462000 if op=="upload" else 24576 if op=="resource" else 12288):
                     return error(413, "Request too large.")
                 raw.extend(chunk)
             try:

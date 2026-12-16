@@ -153,7 +153,7 @@ def _opportunities(db, now, causes, used, reserved):
             LEFT JOIN org_reasoning r ON r.turn_id=t.id
             LEFT JOIN json_each(?) p ON p.key=t.result
             WHERE t.status='failed' AND t.charged=1 AND t.finished_at>? AND t.finished_at<=?
-              AND t.sent_at<=t.finished_at AND NOT (m.sector='community' AND m.rank='staff')
+              AND t.sent_at<=t.finished_at AND m.id NOT IN (SELECT member_id FROM org_reading)
               AND coalesce(r.reason,'') != 'Engineering issue')
         SELECT category,count(*),max(finished_at),max(incidents.id)
           FROM incidents LEFT JOIN json_each(?) consumed ON consumed.key='turn:'||category

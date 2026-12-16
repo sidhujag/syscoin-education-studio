@@ -1911,3 +1911,106 @@ test("An expired upload restarts once, deletion keeps the original message",asyn
   assert.deepEqual(posts.filter(p=>p.op==="remove-media").map(p=>p.body),[{id:file.id,event_id:8,confirm:true}]);
   assert.equal(await p.textContent("#messages .answer"),"Keep this caption.");
 });
+
+for(const width of [320,1180])test("SSH enrollment verifies before sharing a key and clears it at "+width,async t=>{
+  const {p,posts,handlers,inventory}=await resourcesPage(t,{width});
+  const slot="server-abcabcabcabcabca";
+  const upload=()=>p.setInputFiles("#ssh-key",{name:"fixture.prv",mimeType:"text/plain",buffer:Buffer.from("dummy-file-content")});
+  handlers.resource=body=>{
+    if(body.action==="identify")return {fingerprint:"SHA256:mock",host_key:"public-fixture"};
+    if(body.action==="revoke")delete inventory.servers[slot];
+    else inventory.servers[slot]={...inventory.servers[slot],configured:true,online:true,mode:"ssh",
+       host:"192.0.2.9",username:"studio",label:body.label,revision:body.revision+1,
+       jobs:body.jobs,unit:body.unit,available:body.jobs,last_seen:now};
+    return {...inventory,selected:slot};
+  };
+  await p.selectOption("#server","new");await p.fill("#ssh-label","Testnet RPC");
+  await p.fill("#ssh-host","192.0.2.9");await p.fill("#ssh-user","studio");
+  await p.fill("#ssh-unit","rpc.service");await upload();
+  await p.fill("#ssh-phrase","dummy-passphrase");
+  assert.ok(await p.isDisabled("#provider"));
+  p.once("dialog",d=>d.dismiss());
+  await p.click("#ssh-save");
+  await p.waitForSelector("#resource-status:has-text('No login saved')");
+  assert.equal(posts.length,1);
+  assert.deepEqual(Object.keys(posts[0].body).sort(),["action","host","revision","slot"]);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  p.once("dialog",d=>{assert.match(d.message(),/SHA256:mock/);d.accept();});
+  await p.click("#ssh-save");await p.waitForSelector("#server-state:has-text('CPU available')");
+  assert.equal(posts[2].body.key,"dummy-file-content");
+  assert.equal(await p.inputValue("#server"),slot);
+  assert.equal(await p.inputValue("#ssh-key"),"");
+  assert.equal(await p.inputValue("#ssh-phrase"),"");
+  await p.click("#ssh-open");await p.uncheck("#ssh-jobs");await p.click("#ssh-save");
+  await p.waitForSelector("#server-state:has-text('Monitor only')");
+  assert.deepEqual(posts[3].body,{slot,revision:1,action:"update",label:"Testnet RPC",unit:"rpc.service",jobs:false});
+  p.once("dialog",d=>d.accept());await p.click("#ssh-remove");
+  await p.waitForSelector("#resource-status:has-text('disconnected')");
+  assert.equal(await p.locator('#server option[value="'+slot+'"]').count(),0);
+  await p.selectOption("#server","new");await upload();await p.fill("#ssh-phrase","dummy");
+  await p.click("#resources summary");
+  assert.equal(await p.inputValue("#ssh-key"),"");
+  assert.equal(await p.inputValue("#ssh-phrase"),"");
+});
+
+test("Runpod grants are scoped to prepaid compute and separate from Clore",async t=>{
+  const {p,posts,handlers,inventory}=await resourcesPage(t,{width:390});
+  inventory.compute={enabled:true,runpod:false,revision:3,leases:[],issue:""};
+  inventory.providers.runpod={configured:true,revision:2,hint:"…test"};
+  handlers.compute=payload=>({...inventory.compute,runpod:payload.action==="allow",revision:payload.revision+1,
+                               runpod_limit:payload.budget});
+  await p.click("#resource-refresh");await p.waitForSelector("#rent-start");
+  assert.equal(await p.isVisible("#currency"),false);
+  assert.ok(await p.isDisabled("#rent-start"));
+  await p.fill("#compute-budget","3");await p.check("#rent-ok");await p.click("#rent-start");
+  await p.waitForSelector("#rent-off");
+  assert.deepEqual(posts[0].body,{action:"allow",provider:"runpod",revision:3,key_revision:2,
+    currency:"usd",budget:"3",confirm_spend:true});
+  await p.click("#rent-off");await p.waitForSelector("#rent-start");
+  assert.deepEqual(posts[1].body,{provider:"runpod",revision:4,action:"disable"});
+  await p.selectOption("#provider","clore");
+  assert.equal(await p.inputValue("#compute-budget"),"");
+});
+
+for(const width of [320,1180]){
+  test("Hosted browser prompts use the task and clear sign-in values at "+width,async t=>{
+    const {p,user,handlers,open,posts}=await portal(t,{width});
+    user.briefing=true;
+    let prompt={origin:"https://docs.example.invalid",ticket:"a".repeat(64),kind:"browser_origin_access",
+      stage:"pending",reason:"Check the current release."};
+    const card=()=>({id:4,title:"Check release",lead_id:"dev-1",category:"Task",browser:prompt,
+      status:"running",updated_at:now});
+    handlers.briefing=()=>({items:[card()],threads:[],retired:[]});
+    handlers.browser=()=>{
+      prompt=prompt.kind==="browser_origin_access"?{origin:"https://docs.example.invalid",
+        ticket:"b".repeat(64),kind:"browser_authentication",stage:"pending",
+        fields:{email:{kind:"email",label:"Enter email",required:true},code:{kind:"code",label:"Confirm code",required:true}},
+        options:{mail:{label:"Email code",fields:["email"]},auth:{label:"Verification",fields:["code"]}}}:null;
+      return {accepted:true};
+    };
+    await open("/#activity");
+    const button=text=>p.getByRole("button",{name:text,exact:true});
+    await button("Review website").click();
+    assert.match(await p.textContent(".site-request"),/Alex Reed.*docs\.example\.invalid/);
+    await button("Later").click();
+    assert.equal(posts.length,0);
+    await button("Review website").click();await button("Allow site").click();
+    await button("Review sign-in").click();
+    assert.deepEqual(posts,[{op:"browser",body:{job:4,ticket:"a".repeat(64),decision:"approve"}}]);
+    await p.selectOption(".site-request select","mail");
+    await p.fill(".site-request input","test@example.invalid");
+    await p.selectOption(".site-request select","auth");
+    assert.equal(await p.inputValue(".site-request input"),"");
+    await p.fill(".site-request input","only-to-provider");
+    await p.clock.fastForward(5400);
+    assert.equal(await p.inputValue(".site-request input"),"only-to-provider");
+    assert.equal(await p.evaluate(()=>document.querySelector(".site-request").scrollWidth<=document.querySelector(".site-request").clientWidth),true);
+    await button("Sign in").click();
+    await p.waitForSelector(".site-request",{state:"detached"});
+    await p.waitForSelector("#initiatives button:has-text('Review sign-in')",{state:"detached"});
+    assert.deepEqual(posts[1],{op:"browser",body:{job:4,ticket:"b".repeat(64),decision:"submit",
+      method:"auth",fields:{code:"only-to-provider"}}});
+    assert.equal(posts.length,2);
+    assert.ok(!(await p.content()).includes("only-to-provider"));
+  });
+}

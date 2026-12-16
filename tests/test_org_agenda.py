@@ -153,6 +153,8 @@ class AgendaTests(TestCase):
             self.assertEqual(agenda.describe(db, self.actor["id"], NOW), saved)
 
     def test_pass_clears_only_the_reader_and_reactivation_starts_fresh(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.path)
         with store.database(self.path, write=True) as db:
             key = db.execute("SELECT id FROM org_members WHERE sector='community' AND rank='staff' LIMIT 1").fetchone()[0]
             reader = {"id": key}
@@ -188,6 +190,8 @@ class AgendaTests(TestCase):
             self.assertEqual([row["title"] for row in agenda.describe(db,staff,NOW)],[plans[staff]])
 
     def test_scheduled_reader_wakes_after_early_mail_then_passes(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.path)
         from tests.test_org_readers import answer
         with store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")

@@ -27,6 +27,8 @@ class Compute(TestCase):
         f.transport=self.transport
         f.setUp()
         self.now=f.now
+        # Keep reporter offers on the worker's clock across wall-clock second boundaries.
+        self.enterContext(patch.object(cloud_resources,"time")).time.return_value=self.now
         self.owner=f.owner
         self.worker=f.worker
         self.path=f.owner.swarm.db_path
@@ -222,7 +224,7 @@ class Compute(TestCase):
         offer(True)
         self.assertEqual(batch()["job"],1)
         offer(False)
-        with patch.object(cloud_resources.time,"time",return_value=int(cloud_resources.time.time())+151):
+        with patch.object(cloud_resources.time,"time",return_value=self.now+151):
             self.assertEqual(batch(job=1,output="499500"),{"ok":True,"expired":True})
         self.assertEqual(self.state()["jobs"][0]["state"],"unknown")
         offer(True)

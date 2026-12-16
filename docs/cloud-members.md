@@ -4,6 +4,18 @@ Start with **Team → Message Aster**. Try “Find out why the developer walkthr
 
 After [deployment](cloud-portal.md), the owner starts the worker and approves a goal, rolling call limit and concurrency under **Settings → Remote work**. With that in place the team can work without another message. **Work** shows initiatives and activity. Look under **Review** for changes that need a decision. Viewers have no private chat or grant controls.
 
+## Chat and activity
+
+Use **Team → All chats** or **Work → Conversations** to open a private chat, group or exchange between two members. In a member exchange, select either person to start your own conversation with them. Staff send private messages up their reporting line. Managers can also answer other managers who contacted them. Anyone in a group can participate.
+
+Select **New group** and choose people individually or include a manager's current team. Open the group header to change membership. Adding someone gives them future posts only. The owner can still see the history. A reply follows the original message even across restarts and changes of topic.
+
+**Enter** sends. **Shift+Enter** starts a new line. Paste, drop or attach up to four images or clips totalling 24 MiB. Members receive compressed visual previews, including sampled video stills without audio. The portal renders links from their addresses without contacting the destination. Messages can be sent while the team is stopped.
+
+The owner can see attachment usage in **Settings**. Uploads share 192 MiB including previews. Unsent uploads expire after a day. Use **×** on a sent attachment to remove its files from Studio. This leaves the conversation intact, including replies or notes that already referred to it.
+
+Chat shows who is thinking about the conversation. Team activity shows separate work such as research, coding, running tests, review and speech. These are recent signals. Short activity may finish between refreshes.
+
 ## How the team adapts
 
 Aster reviews the leads. Each manager reviews direct reports and checks the review coverage of the managers below them. An unrelated turn leaves the review open. Later turns rotate through outstanding people, and missed reviews surface up the reporting chain. Managers can document a sound decision to wait or keep a role unchanged.
@@ -24,11 +36,13 @@ Completion and quality are separate decisions. Managers compare the result with 
 
 ## One member across channels
 
-PostgreSQL keeps the roster, relationships, work, conversations, evidence and personal reflections. Each member has their own view of personal and team knowledge. A worker can search across languages using its local multilingual index. The [Agents API stores](https://developers.openai.com/api/docs/guides/agents-api/sessions/memory-and-history) carry a member’s managed history and reusable workflows across tasks. The Studio ledger links results to their sources. Withdrawing a source can invalidate derived notes and detach the old provider stores from future work. Detachment does not erase the provider’s copy.
+PostgreSQL keeps the roster, relationships, work, conversations, evidence and personal reflections. Each member has their own view of personal and team knowledge. Studio uses the same member ID for text, managed tasks, private calls and Meet. Each person can change their habits, interests and outlook and decide what to bring up. Aster has the additional job of overseeing the organization and coordinating changes to Studio.
+
+The hosted worker uses multilingual MiniLM to index memories in PostgreSQL. The API and Meet connector use the same model for lookup. Current goals, preferences and traits come from the member’s own records. The lookup tool retrieves more detail as needed. A correction replaces the previous version. The [Agents API stores](https://developers.openai.com/api/docs/guides/agents-api/sessions/memory-and-history) carry a member’s managed history and reusable workflows across tasks. The Studio ledger links results to their sources. Withdrawing a source can invalidate derived notes and detach the old provider stores from future work. Detachment does not erase the provider’s copy.
 
 The private phone button opens one [Live conversation](https://developers.openai.com/api/docs/guides/live-conversations) with the selected member. The browser exchanges audio over WebRTC. A confirmed call can run independently of the team worker for up to 30 minutes. Live, transcription and delegated tools can incur separate charges. Studio saves transcript fragments, tool outcomes and available usage. It does not save call audio.
 
-Live starts with recent context and has access to memory lookup. The same member can use spoken history in later text turns. A private chat arriving during the call is sent as context. The browser waits for Live’s acknowledgment. That establishes delivery to the timeline, without guaranteeing the model uses the update in its very next sentence. A conversation is evidence of what was said. It cannot, by itself, award a verified result or change a spending permission.
+Direct calls start with recent context and have access to memory lookup. In Meet the same member draws on their own identity, preferences, current priorities and learned lessons. Private transcripts and raw task files stay outside the group call. The same member can use spoken history in later text turns. A private chat arriving during the call is sent as context. The browser waits for Live’s acknowledgment. That establishes delivery to the timeline, without guaranteeing the model uses the update in its very next sentence. A conversation is evidence of what was said. It cannot, by itself, award a verified result or change a spending permission.
 
 ## Engineering
 
@@ -44,14 +58,20 @@ Accept, request changes or download the patch. Acceptance records a decision in 
 
 Under **Settings → Resources**, pair a server using the command shown. The [reporter](../scripts/studio_reporter.py) shares capacity. The optional `--jobs` flag also accepts one isolated offline Docker batch at a time. No server login or private key belongs in a chat. The resource panel can check Runpod and Clore accounts. Clore rentals require a separate grant. Leaving its spending field blank can expose the full available balance to rentals. Check existing provider orders when turning off new rentals.
 
+## Inboxes
+
+In **Settings → Resources → Service**, select AgentMail or BotsInbox. Saving a provider key authorizes the worker to create and check individual inboxes on that account. Check the provider’s limits and charges first. Each member can choose a connected provider, defer, or ask for help. Existing and future members use the same setup. Closing the browser has no effect on the worker.
+
+The member’s private chat shows their verified invite address. The worker checks ownership before linking an inbox. During team work, members receive notification counts and types. A notification alone cannot authorize sending mail, spending or entering a meeting. Removing a provider key stops new requests with that key. It leaves the provider’s inboxes in place.
+
 ## Google Meet
 
 A group call uses a separate service on a host with a working [Attendee audio connection](https://docs.attendee.dev/guides/realtimeaudio). The portal’s phone button is for a private call.
 
 1. Use the deployed worker image and its production workspace configuration on the connector host. Configure a Google service account with read access to the owner’s calendar. Mount its credentials privately and set `CLOUD_CALENDAR_KEYFILE` to that file. The connector uses [Calendar events](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) with read-only permission.
-2. Set `CLOUD_MEET_ACCOUNTS` to a JSON object of Studio member IDs and unique, working invitation addresses. For example, `{"coordinator":"lead@example.org","engineering":"engineer@example.org"}` is the shape. Replace both examples. This mapping neither creates mailboxes nor signs a guest into a Google account.
+2. Invite the email shown in the member’s private chat. The connector looks up verified addresses in the active roster each time it checks the calendar. A new hire with a verified address is eligible on the next check. Retiring a member removes them from the next check.
 3. Configure the local Attendee service with `STUDIO_ATTENDEE_KEY` and `STUDIO_ATTENDEE_PORT` (default 8000). The audio listener binds to loopback on `CLOUD_MEET_PORT` (default 8164). Where Attendee cannot reach loopback directly, set `CLOUD_MEET_SOCKET_ORIGIN` to its private WSS route to the listener.
-4. When you have permission to process meeting audio and retain transcripts, set `CLOUD_MEET_APPROVED=yes` on the connector host and run `python -B -m studio.cloud_meet`. This service has its own lifetime. Shut it down to stop watching for invitations.
+4. When you have permission to process meeting audio and retain transcripts, set `CLOUD_MEET_APPROVED=yes` on the connector host and run `python -B -m studio.cloud_meet`. Run this command as a long-lived service with a restart policy on the connector host. It checks invitations about every 20 seconds, independently of team work. Stop the connector to stop watching for invitations. The owner’s Calendar supplies the link. An invite address identifies the guest to Studio and does not sign the guest into Google.
 5. Create a confirmed event as the owner. Invite the member addresses. The watcher considers a single unambiguous current event per member with a Meet link and an accepted, tentative or pending invitation. It skips declined invitations. It does not send an RSVP. Each invited member requests a separate attendee connection, with their own voice and memory. Admission remains with the host. The call ends by the scheduled end or 30 minutes from the start, whichever comes first.
 
 Start with a dedicated test event. Check the names in the participant list, ask a different follow-up of each member and verify departure. A successful local audio test alone cannot verify real Meet admission or playback.

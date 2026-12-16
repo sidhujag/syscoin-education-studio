@@ -15,7 +15,24 @@ import time
 import unicodedata
 from urllib.parse import urlencode
 
-from . import community, triage
+from . import text_rules
+
+from datetime import datetime, timezone
+
+MAX_RESPONSE = 1_250_000
+
+def _iso(when):
+    return datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def _epoch(value):
+    if not isinstance(value, str) or len(value) > 40:
+        return 0
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return int(stamp.timestamp()) if stamp.tzinfo is not None else 0
+    except (ValueError, OverflowError, OSError):
+        return 0
+
 
 
 _HOSTS = {"x": "api.x.com", "reddit": "oauth.reddit.com"}
@@ -77,8 +94,8 @@ def _get(provider, credential, path, **query):
                                       retry_after=_wait(provider, reply))
                 if status != 200:
                     raise SocialError(f"The platform returned HTTP {status}.", status=status)
-                raw = reply.read(community.MAX_RESPONSE + 1)
-                if len(raw) > community.MAX_RESPONSE:
+                raw = reply.read(MAX_RESPONSE + 1)
+                if len(raw) > MAX_RESPONSE:
                     raise SocialError("The notification response was too large.")
                 data = json.loads(raw.decode("utf-8"))
                 if isinstance(data, dict) and not data.get("error"):
@@ -117,7 +134,7 @@ def _excerpt(body, credential):
     if not isinstance(body, str) or len(body) > 32768:
         return ""
     clean = "".join(c for c in " ".join(body.split()) if not unicodedata.category(c).startswith("C"))
-    if (credential in clean or triage.SECRET.search(clean[:1024]) or community.INLINE_SECRET.search(clean[:1024])
+    if (credential in clean or text_rules.SECRET.search(clean[:1024]) or text_rules.INLINE_SECRET.search(clean[:1024])
             or clean in ("[removed]", "[deleted]")):
         return ""
     return clean if len(clean) <= 360 else clean[:359] + "…"
@@ -147,7 +164,7 @@ def _x_items(credential, owner, since):
               "expansions": "author_id", "user.fields": "username,protected,withheld,org_only", "max_results": _LIMIT}
     # The mentions route accepts start_time only from 2010-11-06 onward.
     if since >= 1289001600:
-        fields["start_time"] = community._iso(since)
+        fields["start_time"] = _iso(since)
     account = owner["account_id"]
     response = _get("x", credential, f"/2/users/{account}/mentions", **fields)
     posts = response.get("data", [])
@@ -165,7 +182,7 @@ def _x_items(credential, owner, since):
             continue
         if any(post.get(k) for k in ("withheld", "community_id", "possibly_sensitive", "scopes")):
             continue
-        at = community._epoch(post.get("created_at"))
+        at = _epoch(post.get("created_at"))
         if at <= since or not _addressed(post, owner):
             continue
         text = _excerpt(post.get("text"), credential)

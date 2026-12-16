@@ -64,7 +64,6 @@ def upgrade(db):
         JOIN org_turns t ON t.id=(
             SELECT a.id FROM org_turns a WHERE a.member_id=m.peer_id
             AND a.status='completed' AND a.finished_at>=m.created_at
-            AND NOT EXISTS(SELECT 1 FROM org_questions q WHERE q.turn_id=a.id)
             ORDER BY a.finished_at,a.id LIMIT 1)
         JOIN org_events r ON r.member_id=m.peer_id AND r.created_at=t.finished_at
         WHERE m.kind='message' AND m.member_id='owner' AND m.unread=0
@@ -104,7 +103,11 @@ def _held(db, now, ids):
     return org_lineage.Inputs().filter(db,now,"event",ids) if org_coordination.integrated(db) else set()
 
 
-def index(db, now):
+def index(db, now, *, kind="", page=1):
+    """Include quiet and brand-new groups, regardless of other threads' activity."""
+    if kind not in ("","dm","pair","group"):
+        raise ValueError("Unknown conversation type.")
+    per_page=128
     items = [dict(row) for row in db.execute("""WITH threads AS (
           SELECT l.thread,max(l.event_id) AS last,
             sum(l.event_id>coalesce(s.through,0) AND e.member_id!='owner') AS unread
@@ -113,15 +116,23 @@ def index(db, now):
         SELECT t.*,e.created_at,e.member_id,substr(e.body,1,140) AS preview
         FROM threads t JOIN org_events e ON e.id=t.last ORDER BY t.last DESC""")]
     groups = {"group:"+str(row["id"]):dict(row) for row in db.execute("SELECT * FROM org_chat_groups")}
-    hidden = _held(db,now,[i["last"] for i in items])
+    for item in items:
+        if item["thread"] in groups:
+            group=groups.pop(item["thread"])
+            item.update(title=group["title"], revision=group["revision"])
+    items.extend(dict(row,thread=key,last=0,unread=0,preview="") for key,row in groups.items())
+    if kind:
+        items=[i for i in items if i["thread"].startswith(kind+":")]
+    items.sort(key=lambda i:(i["created_at"], i["last"]==0, i["last"] or i["id"]), reverse=True)
+    start=(page-1)*per_page
+    more=len(items)>start+per_page
+    items=items[start:start+per_page]
+    hidden=_held(db,now,[i["last"] for i in items if i["last"]])
     for item in items:
         if item["last"] in hidden:
-            item["preview"] = "Source on hold"
-        if item["thread"] in groups:
-            item.update(groups.pop(item["thread"]))
-    items.extend(dict(row,thread=key,last=0,unread=0,preview="") for key,row in groups.items())
+            item["preview"]="Source on hold"
     retired = [dict(r) for r in db.execute("SELECT id,name FROM org_members WHERE active=0")]
-    return {"items":items,"retired":retired}
+    return {"items":items,"retired":retired,"more":more}
 
 
 def _group(db, group_id):
@@ -132,13 +143,34 @@ def _group(db, group_id):
     return dict(row)
 
 
+def reply_target(db, now, thread, data):
+    if "reply_to" not in data:
+        return None
+    target = store.integer(data["reply_to"],1,2**63-1,"message")
+    if (not db.execute("SELECT 1 FROM org_chat_log WHERE thread=? AND event_id=?",
+                       (thread,target)).fetchone() or _held(db,now,[target])):
+        raise store.Conflict("Reopen the conversation to choose an available message.")
+    return target
+
+
+def _quotes(db, now, thread, targets):
+    """Resolve quotes from their source so a hold also removes any quoted text."""
+    if not targets:
+        return {}
+    hidden = _held(db,now,targets)
+    return {r["id"]:dict(r) for r in db.execute("""SELECT e.id,e.member_id,substr(e.body,1,260) AS body
+           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
+           WHERE l.thread=? AND e.id IN (SELECT value FROM json_each(?))""",
+           (thread,store.compact(sorted(targets)))) if r["id"] not in hidden}
+
+
 def history(db, now, thread, before=None):
     parts = thread.split(":")
     meta = {}
     if len(parts)==2 and parts[0]=="group" and re.fullmatch("[1-9][0-9]{0,17}",parts[1]):
         meta = _group(db,int(parts[1]))
-        meta["members"] = [r[0] for r in db.execute("""SELECT member_id FROM org_chat_members
-                                WHERE group_id=? ORDER BY rowid""",(meta["id"],))]
+        meta["members"] = [r[0] for r in db.execute("""SELECT c.member_id FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
+                                WHERE c.group_id=? AND m.active ORDER BY c.rowid""",(meta["id"],))]
     elif ((parts[0]=="dm" and len(parts)==2) or
           (parts[0]=="pair" and len(parts)==3 and parts[1]<parts[2])):
         for key in parts[1:]:
@@ -161,6 +193,11 @@ def history(db, now, thread, before=None):
         item["answers"] = [int(i) for i in item["answers"].split(",")] if item["answers"] else []
         if item["id"] in held:
             item.update(title="Source on hold",body="This message is awaiting source review.",work_id=None,held=True)
+    targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in items if not i.get("held")}
+    quotes = _quotes(db,now,thread,{v for v in targets.values() if v})
+    for item in items:
+        if quote := quotes.get(targets.get(item["id"])):
+            item["reply"] = quote
     return {"thread":thread,"group":meta,"items":items[::-1],"before":items[-1]["id"] if more else None}
 
 
@@ -246,7 +283,8 @@ def post(db, now, data, *, actor="owner"):
               WHERE l.thread=? AND e.member_id=? AND e.body=? AND e.created_at>? LIMIT 1""",
               (thread,actor,body,now-3600)).fetchone():
         raise ValueError("This update was already posted to the group.")
-    key = store.event(db,now,actor,"group",group["title"],body)
+    key = store.event(db,now,actor,"group",group["title"],body,
+                      reply_to=reply_target(db,now,thread,data))
     db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,thread))
     # One message, read on each person's next turn. Only bring managers
     # forward for an owner question. A group post never buys a turn per seat.
@@ -258,19 +296,21 @@ def post(db, now, data, *, actor="owner"):
 
 
 
-def _posts(db, thread, after, through, limit, actor, reader):
+def _posts(db, thread, after, through, limit, actor, reader, joined_after, media=None):
     """Hide identities in private exercises, but distinguish one's own words from new questions."""
     from . import org_readers
     if not limit:
         return []
     order = "DESC" if through is not None else "ASC"
-    rows = db.execute(f"""SELECT e.id,e.member_id AS sender,e.body,
+    rows = list(db.execute(f"""SELECT e.id,e.member_id AS sender,e.body,e.reply_to,
                  m.sector='community' AND m.rank='staff' AS simulated
           FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
           LEFT JOIN org_members m ON m.id=e.member_id
           WHERE l.thread=? AND l.event_id>? AND l.event_id<=?
           ORDER BY l.event_id {order} LIMIT ?""",
-          (thread,after,through if through is not None else 2**63-1,limit))
+          (thread,after,through if through is not None else 2**63-1,limit)))
+    if media and through is None:
+        rows = media(rows)
     result = []
     for row in rows:
         post = {"id":row["id"]}
@@ -281,11 +321,23 @@ def _posts(db, thread, after, through, limit, actor, reader):
             post.update(sender=row["sender"],body=row["body"])
             if row["simulated"]:
                 post["simulated"] = True
+        # A new member can see the new post without gaining the earlier conversation.
+        if (post.get("body") and row["reply_to"] and row["reply_to"]>joined_after):
+            ref = db.execute("""SELECT e.member_id,e.body,m.sector='community' AND m.rank='staff' AS simulated
+                   FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
+                   LEFT JOIN org_members m ON m.id=e.member_id WHERE e.id=? AND l.thread=?""",
+                   (row["reply_to"],thread)).fetchone()
+            if ref and (not reader or org_readers._neutral(ref["body"])):
+                post["reply"]={"id":row["reply_to"],"body":ref["body"][:260]}
+                if not reader:
+                    post["reply"]["sender"]=ref["member_id"]
+                    if ref["simulated"]:
+                        post["reply"]["simulated"]=True
         result.append(post)
     return result
 
 
-def prepare(db, who, context, *, reader=False):
+def prepare(db, who, context, *, reader=False, media=None):
     """Only one's own threads follow a turn. Snapshot exactly which group posts were supplied."""
     actor = who["id"]
     peers = {m["id"] for m in context["contacts"]}
@@ -320,9 +372,9 @@ def prepare(db, who, context, *, reader=False):
             break
         thread = "group:"+str(g["id"])
         # Oldest new posts first. A busy group should not drop the middle of a discussion.
-        posts = _posts(db,thread,g["seen"],None,min(6,remaining),actor,reader)
+        posts = _posts(db,thread,g["seen"],None,min(6,remaining),actor,reader,g["joined_after"],media)
         remaining -= len(posts)
-        earlier = _posts(db,thread,g["joined_after"],g["seen"],min(1,remaining),actor,reader)
+        earlier = _posts(db,thread,g["joined_after"],g["seen"],min(1,remaining),actor,reader,g["joined_after"])
         remaining -= len(earlier)
         group = {"id":g["id"],"revision":g["revision"],"earlier":earlier,"posts":posts}
         if not reader:
@@ -330,7 +382,11 @@ def prepare(db, who, context, *, reader=False):
         if not reader and who["rank"]!="staff":
             group["members"] = [row[0] for row in db.execute("""SELECT c.member_id FROM
                 org_chat_members c JOIN org_members m ON m.id=c.member_id WHERE c.group_id=? AND m.active
-                ORDER BY m.rank='staff',m.rowid LIMIT 40""",(g["id"],))]
+                ORDER BY m.rank='staff',m.rowid LIMIT 101""",(g["id"],))]
+            if len(group["members"])>100:
+                group["members"]=group["members"][:100]
+                group["additional_members"]=db.execute("""SELECT count(*)-100 FROM org_chat_members c
+                    JOIN org_members m ON m.id=c.member_id WHERE c.group_id=? AND m.active""",(g["id"],)).fetchone()[0]
         chats.append(group)
     if chats:
         context["group_chats"] = chats
@@ -360,7 +416,7 @@ def dispatch(db, now, who, mail, context):
     action = data["action"]
     if action!="group_message" and who["rank"]=="staff":
         raise ValueError("Only managers may create groups or change membership.")
-    allowed = {m["id"] for m in context["contacts"]} | {actor}
+    allowed = {m["id"] for m in context["contacts"] if m.get("relation")!="reply only"} | {actor}
     if action!="create_group":
         group = next((c for c in context.get("group_chats",()) if c["id"]==data["group_id"]),None)
         if not group:
@@ -369,6 +425,9 @@ def dispatch(db, now, who, mail, context):
         if action=="remove_group":
             allowed.update(group.get("members",()))
     if action=="group_message":
+        if "reply_to" in data and not any(p.get("body") and p["id"]==data["reply_to"]
+                                         for p in group["posts"]+group.get("earlier",[])):
+            raise ValueError("Reply to a visible message in this group.")
         post(db,now,data,actor=actor)
     else:
         receipt = change(db,now,data,actor=actor,allowed=allowed)

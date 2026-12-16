@@ -8,9 +8,9 @@ import re
 import stat
 from typing import Callable
 
-from . import codex_runner, org_patch
-from .community import CONTROLS, INLINE_SECRET
-from .triage import SECRET
+from . import model as contract, org_patch
+from .text_rules import CONTROLS, INLINE_SECRET
+from .text_rules import SECRET
 
 
 MAX_CALLS = 3
@@ -96,7 +96,7 @@ class NeedsInput(ValueError):
 
 def _brief(issue, feedback):
     brief = {}
-    for key in ("title", "criteria", "next_action", "description", "url", "engineer", "channels", "drafts"):
+    for key in ("title", "criteria", "next_action", "description", "url", "engineer", "channels", "drafts", "checks"):
         value = issue.get(key)
         if isinstance(value, list) and all(isinstance(v, str) for v in value):
             value = "\n".join(value)
@@ -356,9 +356,9 @@ def solve(work: Path, issue: dict, *, ask: Callable[[dict, dict, str], dict], fe
         schema = _REQUEST if calls_left else _PROPOSAL
         instructions = prompt + (_LOOKUPS if calls_left else "")
         if brief.get("previous"):
-            while context["files"] and _size([context,schema,instructions]) > codex_runner.MAX_REQUEST_BYTES-1000:
+            while context["files"] and _size([context,schema,instructions]) > contract.MAX_REQUEST_BYTES-1000:
                 context["files"].pop()
-        if _size([context, schema, instructions]) > codex_runner.MAX_REQUEST_BYTES-1000:
+        if _size([context, schema, instructions]) > contract.MAX_REQUEST_BYTES-1000:
             raise ValueError("Shorten the issue or lookup request.")
         result = ask(context, schema, instructions)
         if not isinstance(result, dict):
@@ -366,7 +366,7 @@ def solve(work: Path, issue: dict, *, ask: Callable[[dict, dict, str], dict], fe
         result = {"drafts":[], **result}
         if calls_left:
             result = {"read":[], "search":[], **result}
-        if not codex_runner._matches(result, schema):
+        if not contract._matches(result, schema):
             raise ValueError("Expected a structured proposal or lookup.")
         read, search = result.get("read", []), result.get("search", [])
         if not read and not search:

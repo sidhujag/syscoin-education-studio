@@ -47,7 +47,7 @@ class Maintenance(TestCase):
         self.requests=[]
         self.sandbox=SimulatedSandbox()
         self.enterContext(patch.object(cloud_ci,"_sdk",return_value=self.sandbox))
-        for op in ("studio.org_pull.submit","studio.cloud_source._prepare"):
+        for op in ("studio.cloud_source._prepare",):
             guard=self.enterContext(patch(op,side_effect=AssertionError("No remote checkout or submission")))
             self.addCleanup(guard.assert_not_called)
         maintenance=f.owner.settings()["maintenance"]

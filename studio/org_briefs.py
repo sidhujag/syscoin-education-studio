@@ -8,7 +8,8 @@ import re
 import sqlite3
 
 from . import documents, research_feed
-from .capabilities import ROOT
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 DAY = 86_400

@@ -25,7 +25,6 @@ def _members(db, now):
             EXISTS (SELECT 1 FROM org_turns t
                 WHERE t.member_id=m.id AND t.status='working' AND t.deadline>?
                   AND (t.result='' OR t.result GLOB 'Org worker [1-8]')
-                  AND NOT EXISTS (SELECT 1 FROM org_questions WHERE turn_id=t.id)
                   AND NOT EXISTS (SELECT 1 FROM org_reasoning WHERE turn_id=t.id
                       AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue'))
             ) AS working,
@@ -37,16 +36,16 @@ def _members(db, now):
     working = set()
     if org_sessions.policy(db):
         working.update(r[0] for r in db.execute(
-            """SELECT actor FROM org_sessions WHERE state='running' AND cancel=0
+            """SELECT actor FROM org_sessions WHERE epoch=(SELECT epoch FROM org_control WHERE enabled) AND state='running' AND cancel=0
                AND started>?-CASE WHEN effort='persistent' THEN ? ELSE ? END""",
             (now,org_sessions.PERSISTENT_WINDOW,org_sessions.QUICK_WINDOW)))
     if org_compute.installed(db):
         working.update(r[0] for r in db.execute(
-            "SELECT actor FROM org_compute WHERE state='running' AND deadline>?",(now,)))
+            "SELECT actor FROM org_compute WHERE epoch=(SELECT epoch FROM org_control WHERE enabled) AND state='running' AND deadline>?",(now,)))
     return [dict(row, working=bool(row["working"]) or row["id"] in working) for row in rows]
 
 
-def snapshot(swarm, now=None):
+def snapshot(swarm, now=None, *, owner=False):
     """Return only roster and operational metadata from one integrated Studio snapshot."""
     now = int(time.time() if now is None else now)
     if not hasattr(swarm.db_path, "org_database") and not swarm.db_path.is_file():
@@ -58,6 +57,12 @@ def snapshot(swarm, now=None):
         calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>?",
                            (now - org_store.DAY,)).fetchone()[0]
         members = _members(db, now)
+        if owner:
+            from . import cloud_presence
+            signals = cloud_presence.read(db,now)
+            for person in members:
+                if entries := signals.get(person["id"]):
+                    person.update(working=True,live=entries)
         # Neither a project title nor a support case title is public by default.
         # Omit owner briefs, their derived projects and cases without public threads.
         projects = [dict(r) for r in db.execute("""

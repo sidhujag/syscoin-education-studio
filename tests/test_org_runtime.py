@@ -8,8 +8,9 @@ from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import codex_runner, organization, org_runtime as runtime, org_store as store, org_work as work
-from studio.swarm import StepError, Swarm
+from studio import model as contract, organization, org_runtime as runtime, org_store as store, org_work as work
+from studio.model import StepError
+from tests.hosted_fixture import hosted, authorize
 
 
 NOW = 1_800_000_000
@@ -24,10 +25,9 @@ def mail(to, body="Please check this example."):
 
 class OrganizationRuntime(TestCase):
     def setUp(self):
-        self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER":"codex"}, clear=True))
-        for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen", "studio.swarm.Swarm._request"):
+        self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER":"api"}, clear=True))
+        for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             self.enterContext(patch(target, side_effect=AssertionError("This test must stay offline.")))
-        self.request = self.enterContext(patch.object(codex_runner, "request", side_effect=self.provider))
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "test.db"
         self.now = NOW
         self.sent = []
@@ -35,10 +35,10 @@ class OrganizationRuntime(TestCase):
         self.update("UPDATE org_control SET enabled=1, budget=96")
 
     def restart(self):
-        self.swarm = Swarm(self.path, "sources")
-        self.swarm.model_provider = "codex"
-        self.swarm.models = {"lead":"test-lead", "analyst":"test-analyst", "worker":"test-worker"}
+        self.swarm = hosted(self.path, Path(__file__).resolve().parents[1] / "sources")
         store.init(self.path, self.now)
+        provider=getattr(self,"request",self.provider)
+        self.request = authorize(self.swarm,self.now,provider)
 
     def update(self, sql, *values):
         with store.database(self.path, write=True) as db:
@@ -68,7 +68,7 @@ class OrganizationRuntime(TestCase):
     def provider(self, name, model, context, schema, instructions, **kwargs):
         self.assertEqual(name, "organization_turn")
         rank = context["you"]["rank"]
-        self.assertEqual(model, "gpt-6.3-astra")
+        self.assertEqual(model, self.swarm.org_api_model)
         self.assertIn(kwargs["effort"], ("low","medium","high","xhigh"))
         result = dict(title="Checked an example", report="One assumption needs review.", signal="progress",
                       focus="Seek a second example.", outlook="", memory="", revisit_minutes=60,
@@ -82,7 +82,7 @@ class OrganizationRuntime(TestCase):
                 result[key].update(value)
             else:
                 result[key] = value
-        self.assertTrue(codex_runner._matches(result, schema))
+        self.assertTrue(contract._matches(result, schema))
         if self.before:
             self.before()
         kwargs["before_send"]()
@@ -213,22 +213,22 @@ class OrganizationRuntime(TestCase):
 
         def stop_at_commit(spec, observation):
             result = prepare(spec, observation)
-            state = organization.read(self.swarm, now=self.now)
-            self.assertEqual(state["active"]["member_id"], "engineering")
-            action = dict(action="stop", version=state["config"]["version"], request_id="stop-at-commit")
+            self.assertEqual(self.one("SELECT member_id FROM org_turns WHERE status='working'")[0], "engineering")
+            version = self.one("SELECT version FROM org_control")[0]
+            action = dict(action="stop",version=version,request_id="stop-at-commit")
             receipt = organization.act(self.swarm, action, now=self.now)
             self.assertEqual(organization.act(self.swarm, action, now=self.now), receipt)
-            self.assertEqual(organization.read(self.swarm, now=self.now)["finishing"], 1)
+            self.assertEqual(self.one("SELECT count(*) FROM org_turns WHERE finished_at IS NULL")[0],1)
             return result
 
         with patch.object(work, "prepare", side_effect=stop_at_commit):
             self.tick(deliverable=BRIEF, management=HIRE, team_lesson="Suppressed during Stop.")
-        state = organization.read(self.swarm, now=self.now)
-        self.assertFalse(state["config"]["enabled"])
-        self.assertEqual(state["finishing"], 0)
-        self.assertEqual(state["usage"]["calls"], 1)
-        for field in ("turns","work","hires","memories"):
-            self.assertEqual(state["metrics"][field], 0)
+        self.assertFalse(self.one("SELECT enabled FROM org_control")[0])
+        self.assertEqual(self.one("SELECT count(*) FROM org_turns WHERE finished_at IS NULL")[0],0)
+        self.assertEqual(self.usage()["calls"],1)
+        for table in ("org_work","org_notes"):
+            self.assertEqual(self.one("SELECT count(*) FROM "+table)[0],0)
+        self.assertFalse(self.rows("SELECT * FROM org_events WHERE kind='hire'"))
 
     def test_replacing_manager_mid_turn_transfers_only_group_memories(self):
         with store.database(self.path, write=True) as db:
@@ -253,28 +253,6 @@ class OrganizationRuntime(TestCase):
         self.assertIn("team", titles)
         self.assertNotIn("personal", titles)
 
-    def test_regular_codex_run_has_priority_and_api_provider_never_runs_a_turn(self):
-        self.swarm.model_provider = "api"
-        self.assertFalse(self.tick())
-        self.swarm.model_provider = "codex"
-        with patch.object(self.swarm, "model_configured", return_value=True):
-            ident = self.swarm.create_run("Compare two merge mining checks", 2, "openai")
-        self.assertFalse(self.tick())
-        self.request.assert_not_called()
-        self.assertFalse(self.rows("SELECT * FROM org_turns"))
-        self.update("UPDATE runs SET status='cancelled' WHERE id=?", ident)
-        self.assertTrue(self.tick(after=30))
-
-    def test_studio_work_queued_during_preparation_gets_priority_before_spending(self):
-        def queue():
-            with patch.object(self.swarm, "model_configured", return_value=True):
-                self.swarm.create_run("Compare the proof and the source", 2, "openai")
-
-        self.tick(before=queue)
-        self.assertEqual(self.usage()["calls"], 0)
-        self.assertFalse(self.sent)
-        self.assertEqual(self.one("SELECT sum(turns) FROM org_minds")[0], 0)
-
     def test_daily_allowance_rechecked_at_send_and_rolling_boundary_survives_restart(self):
         self.assertTrue(self.tick())
         self.ask("auxpow")
@@ -291,43 +269,18 @@ class OrganizationRuntime(TestCase):
         self.assertEqual(self.usage()["calls"], 1)
         self.assertEqual(self.one("SELECT sum(charged) FROM org_turns")[0], 2)
 
-    def test_adaptive_mode_is_not_capped_but_an_explicit_budget_spaces_out_calls(self):
-        self.update("UPDATE org_control SET budget=0")
+    def test_explicit_budget_spaces_out_calls(self):
         for _ in range(8):
             self.assertTrue(self.tick(after=5))
         self.assertEqual(self.usage()["recent"], 8)
         self.update("UPDATE org_control SET budget=48")
+        authorize(self.swarm,self.now,self.request)
         self.ask("auxpow")
         self.assertTrue(self.tick(after=5))
         self.assertEqual(self.sent[-1]["you"]["id"], "auxpow")
         self.assertFalse(self.tick(after=5))
         self.assertEqual(self.one("SELECT next_at FROM org_control")[0], NOW+5+3600)
         self.assertEqual(self.usage()["calls"], 9)
-
-    def test_engineering_job_calls_match_confirmed_turn_charges(self):
-        from studio import org_builder
-        self.update("""INSERT INTO org_repositories(name,path,identity,base,target,can_submit,registration)
-                       VALUES('example/local','fixture','fixture',?,'main',0,'local')""", "a"*40)
-        self.owner_action("code_issue", repo="example/local", base="a"*40, description="Local fixture",
-                          submit_pr=False, approved=True)
-        with store.database(self.path, write=True) as db:
-            key, lease = org_builder._claim(db, self.swarm, self.now)
-        job = org_builder.Assignment(self.swarm, lambda:self.now, key, lease)
-        def refuse(*args, before_send, **kwargs):
-            if sent:
-                before_send()
-            raise StepError("Synthetic refusal.", usage=usage, unspent=unspent)
-        self.request.side_effect = refuse
-        with patch.object(job, "verify_source", side_effect=job.guard):
-            for sent, usage, unspent, total in (
-                (True, None, True, 0), (True, USAGE, True, 1), (False, None, True, 1),
-                (True, (0, 0), True, 1), (True, None, False, 2),
-            ):
-                with self.subTest(sent=sent, usage=usage, unspent=unspent):
-                    with self.assertRaises(StepError):
-                        job.ask({}, {}, "")
-                    self.assertEqual(self.usage()["calls"], total)
-                    self.assertEqual(self.one("SELECT calls FROM org_coding WHERE id=?",key)[0], total)
 
     def test_unspent_provider_rejection_never_costs_a_call_or_a_member_failure(self):
         def unavailable():
@@ -346,6 +299,7 @@ class OrganizationRuntime(TestCase):
             raise StepError("Usage unknown.")
 
         self.update("UPDATE org_control SET budget=1")
+        authorize(self.swarm,self.now,self.request)
         self.tick(during=timeout)
         self.assertEqual(self.usage()["calls"], 1)
         self.assertEqual(self.usage()["awaiting"], 1)
@@ -390,9 +344,9 @@ class OrganizationRuntime(TestCase):
             self.assertEqual(context["my_work"]["revisable_ids"], [current])
             field = schema["properties"]["deliverable"]["properties"]["revision_of"]
             for value in (0,current):
-                self.assertTrue(codex_runner._matches(value,field))
+                self.assertTrue(contract._matches(value,field))
             for value in (old,other):
-                self.assertFalse(codex_runner._matches(value,field))
+                self.assertFalse(contract._matches(value,field))
             context["my_work"]["mine"] = []
             runtime.brain.revision_choices(db,"engineering",context,schema)
             self.assertEqual(field["enum"],[0])
@@ -404,7 +358,7 @@ class OrganizationRuntime(TestCase):
         self.update("UPDATE org_minds SET next_at=?", NOW+store.DAY)
         for step in range(7):
             self.owner_action("stop")
-            self.owner_action("start", goal=f"Priority {step}")
+            self.owner_action("start", goal=f"Priority {step}",budget=96,concurrency=1,_ceiling=1,_deployment="")
         self.ask("coordinator", "Keep this separate request.")
         self.restart()
         self.assertTrue(self.tick())
@@ -433,8 +387,10 @@ class OrganizationRuntime(TestCase):
         group = self.owner_action("create_group", title="Workshop", members=["engineering","auxpow"])["group_id"]
         self.owner_action("group_message", group_id=group, revision=1, body="Should we revise this?")
         self.ask("engineering")
-        self.assertTrue(self.tick(during=lambda:self.owner_action(
-            "retire", member_id="auxpow", replace=True, body="Change of role."),
+        def retire():
+            with store.database(self.path,write=True) as db:
+                store.retire(db,self.now,store.member(db,"auxpow"),"Change of role.",True,owner=True)
+        self.assertTrue(self.tick(during=retire,
             messages=[dict(action="group_message",group_id=group,body="Response to the earlier group")]))
         self.assertEqual(tuple(self.one("SELECT status,charged FROM org_turns")), ("interrupted",1))
         self.assertEqual(self.one("SELECT count(*) FROM org_events WHERE kind='group'")[0], 1)
@@ -565,6 +521,7 @@ class OrganizationRuntime(TestCase):
 
     def test_local_work_failure_allows_another_worker_before_send(self):
         self.swarm.org_parallelism = 2
+        authorize(self.swarm,self.now,self.request)
         self.ask("engineering")
         self.ask("marketing")
         def sibling():
@@ -580,6 +537,7 @@ class OrganizationRuntime(TestCase):
 
     def test_local_work_failure_preserves_parallel_provider_hold(self):
         self.swarm.org_parallelism = 2
+        authorize(self.swarm,self.now,self.request)
         self.ask("engineering")
         def fail():
             raise StepError("Unavailable.",wait=270,usage=USAGE)
@@ -587,7 +545,7 @@ class OrganizationRuntime(TestCase):
             self.tick(deliverable=dict(BRIEF,title=""),during=lambda:self.tick(during=fail))
         ctl = self.one("SELECT * FROM org_control")
         self.assertEqual((ctl["failures"],ctl["next_at"],ctl["enabled"]),(2,NOW+270,1))
-        self.assertIn("Codex",ctl["issue"])
+        self.assertIn("Hosted API",ctl["issue"])
         self.assertTrue(runtime.provider_hold(ctl,self.now))
         self.restart()
         self.owner_action("message",member_id="marketing",body="Please review.")
@@ -605,7 +563,7 @@ class OrganizationRuntime(TestCase):
         self.assertTrue(self.tick(before=busy))
         self.owner_action("message",member_id="marketing",body="A separate question.")
         self.assertEqual(tuple(self.one("SELECT failures,issue,next_at FROM org_control")),
-                         (1,runtime._PROVIDER_WAIT,NOW+75))
+                         (1,runtime._API_WAIT,NOW+75))
         self.assertFalse(self.tick(after=74))
         self.assertTrue(self.tick(after=1))
         self.assertEqual(self.usage()["calls"],2)
@@ -613,6 +571,7 @@ class OrganizationRuntime(TestCase):
 
     def test_member_repair_does_not_turn_pacing_into_a_provider_failure(self):
         self.update("UPDATE org_control SET budget=48")
+        authorize(self.swarm,self.now,self.request)
         for _ in range(5):
             self.assertTrue(self.tick(after=6))
         self.ask("engineering")
@@ -692,18 +651,16 @@ class OrganizationRuntime(TestCase):
         events = self.rows("SELECT body FROM org_events WHERE kind='interruption'")
         self.assertEqual(len(events), 3)
         self.assertNotIn("private text", str([r[0] for r in events]))
-        dashboard = organization.read(self.swarm,now=self.now)["config"]
-        self.assertFalse(dashboard["enabled"])
-        self.assertEqual(dashboard["issue"].count("provider error"),3)
-        self.assertNotIn("private text",dashboard["issue"])
-        self.assertIn("Queued work is saved",dashboard["issue"])
+        issue = self.one("SELECT issue FROM org_control")[0]
+        self.assertIn("Hosted API",issue)
+        self.assertNotIn("private text",issue)
 
     def test_provider_limit_is_distinct_from_invalid_work(self):
         def limit():
-            raise StepError("Codex reached the draft's completion budget.")
+            raise StepError("Hosted API reached the turn's output limit.")
         self.tick(during=limit)
         self.assertEqual(self.one("SELECT issue FROM org_control")[0],
-                         "Codex reached the turn's output limit. Token usage was not reported.")
+                         "Hosted API reached the turn's output limit. Token usage was not reported.")
         self.assertEqual(self.usage()["awaiting"],1)
 
     def test_contending_workers_never_claim_the_same_or_a_second_turn(self):
@@ -732,7 +689,7 @@ class OrganizationRuntime(TestCase):
             self.now += runtime.LEASE
             self.restart()
             with store.database(self.path,write=True) as db:
-                successor = runtime._claim(db,self.swarm.models,self.now)
+                successor = runtime._claim(db,self.now,swarm=self.swarm,hosted_model=self.swarm.org_api_model)
             self.assertIsNotNone(successor)
 
         self.tick(during=reclaim, deliverable=BRIEF, memory="Late result.")

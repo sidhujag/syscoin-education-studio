@@ -1,5 +1,7 @@
 import { $, node, text } from "./ui.js";
-import { drawWork, taskComposer, deliveryLabel } from "./work.js";
+import { chatPanel } from "./chat.js";
+import { groups } from "./groups.js";
+import { drawWork, taskComposer } from "./work.js";
 import { managedAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
 import { resourcePanel } from "./resources.js";
@@ -16,8 +18,18 @@ let slot="openai",editingRevision=null;
 const edited=new Set();
 const owner=()=>session?.role==="owner";
 const expires=()=>session?.fresh_until*1000;
-const voice=voicePanel(api);
 const steering=taskComposer(()=>busy);
+const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh});
+const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,opened:showConversation});
+const voice=voicePanel(api,(id,ended)=>{
+  if(ended&&roster.has(ended)){
+    const member=roster.get(ended);
+    member.live=member.live?.filter(a=>!["On a call","Speaking","Connecting"].includes(a.label))||[];
+    member.working=!!member.live.length;
+  }
+  chat.speaker(id);
+  if(selected)chat.presence(roster,selected,thread);
+});
 const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
@@ -39,7 +51,7 @@ function clean(){
   retired=true; version++; hideKey(); clearTimeout(tick);
   pool.reset();
   managed.reset();
-  clearBriefing();
+  picker.close();clearBriefing();
   issues.clear();
   clearKeyEdit(); $("draft").value=$("goal").value="";
   $("workspace").hidden=$("profile").hidden=$("nav").hidden=true;
@@ -59,7 +71,7 @@ async function api(op, body, query=""){
     notice("Confirm your Google account to reveal or change the key or start paid work.");
   }
   const item=await res.json();
-  if(!res.ok) throw Object.assign(Error(item.error||"Request failed."),{status:res.status});
+  if(!res.ok) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code});
   return item;
 }
 function elapsed(t){
@@ -76,8 +88,9 @@ function personCard(p,cls=""){
   const body=node("span","copy");
   body.append(node("strong","",p.name),node("small","",p.role));
   const reports=cls?state.members.filter(m=>m.manager_id===p.id).length:0;
-  const detail=p.working?"Working now":(reports?reports+" direct reports":elapsed(p.last_at));
+  const detail=p.live?.map(a=>a.label).join(" · ")||(p.working?"Working now":(reports?reports+" direct reports":elapsed(p.last_at)));
   body.append(node("span","time"+(p.working?" active":""),detail));
+  if(p.live?.length)b.dataset.phase=p.live[0].label;
   b.append(avatar(p),body);
   b.onclick=()=>inspect(p.id);
   return b;
@@ -104,6 +117,7 @@ function render(){
   text("members",roster.size);
   text("working",state.members.filter(p=>p.working).length);
   text("budget",state.usage.calls+" / "+(state.usage.budget||"—"));
+  $("team-threads").hidden=!session.briefing;
   $("remote-chat").hidden=$("team-chat").hidden=!owner()||!roster.has("coordinator");
   if(view==="team"){
     const first=roster.get("coordinator");
@@ -231,6 +245,8 @@ function drawWorker(next){
   text("status",status+(next.provider_issue?" "+next.provider_issue:""));
 }
 function drawSettings(next){
+  $("media-usage").hidden=!next.media?.bytes;
+  if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
   const changed=config && (config.key.revision!==next.key.revision||config.version!==next.version||config.model!==next.model||
     config.workers!==next.workers||config.capacity?.limit!==next.capacity?.limit||!!config.routes!==!!next.routes);
   if(changed) {
@@ -292,12 +308,18 @@ function maintain(enabled){
 }
 $("maintenance-enable").onclick=()=>maintain(true);
 $("maintenance-disable").onclick=()=>maintain(false);
-let thread=null, audience=null, briefing=null, focusJob=0, maxWork=6, maxChats=6;
+let thread=null, audience=null, briefing=null, focusJob=0, maxWork=6, maxChats=6, chatKind="";
+let chatPage=1,filterRemote=false,revealChats=false;
+$("team-threads").onclick=()=>{
+  chatPage=1;chatKind="";maxChats=6;filterRemote=false;revealChats=true;briefing=null;
+  for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(!item.dataset.kind));
+  location.hash="activity";
+};
 function memberName(id){
   return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||"Former member";
 }
 function resetThread(){
-  steering.reset();
+  steering.reset();chat.reset();
   voice.select(null);
   thread=null;audience=null;
   $("audience").hidden=true;$("send").hidden=false;
@@ -305,7 +327,7 @@ function resetThread(){
 }
 function clearBriefing(){
   resetThread();briefing=null;focusJob=0;
-  maxWork=maxChats=6;
+  maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
   $("initiatives").replaceChildren();$("conversations").replaceChildren();
   $("description").textContent=$("person").textContent="";
 }
@@ -317,26 +339,40 @@ function showConversation(row){
   if(kind==="dm"&&roster.has(id)){inspect(id);return;}
   resetThread();thread=row.thread;selected=thread;version++;
   messageCursor=pendingPost=null;
-  text("person",threadTitle(row));text("description","Loading conversation…");
-  text("sector",kind==="group"?"Team chat":"Private exchange");
+  chat.begin({title:threadTitle(row),sub:kind==="group"?"Group":"Private exchange · Read only",group:kind==="group",person:kind==="group"});
+  text("description","Loading conversation…");
   text("chat-label","Messages");text("chat-badge",kind==="group"?"Group":"Read only");
   $("draft").value="";$("reports").replaceChildren();$("messages").replaceChildren();$("recent").replaceChildren();
   text("receipt","");
   $("pages").hidden=$("send").hidden=true;$("chat").hidden=false;
-  $("detail").showModal();refresh();
+  if(!$("detail").open)$("detail").showModal();refresh();
 }
 function drawAudience(list){
   if(!list.group?.id){
-    text("description","You can follow this conversation.");return;
+    text("description","");
+    if(list.thread.startsWith("pair:")){
+      $("person-more").hidden=false;
+      $("profile-toggle").disabled=false;$("profile-toggle").setAttribute("aria-expanded","true");
+      $("reports").replaceChildren(...list.thread.split(":").slice(1).filter(id=>roster.has(id)).map(id=>{
+        const b=node("button","sub","Message "+memberName(id).split(" ")[0]);
+        b.onclick=()=>inspect(id);return b;
+      }));
+    }
+    return;
   }
   const next=list.group;
   const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
-  const review=changed&&!!($("draft").value||pendingPost);
+  const review=changed&&!!(chat.hasDraft()||pendingPost);
+  text("sector",next.members.length+(next.members.length===1?" member":" members"));
+  $("manage-group").hidden=false;
+  $("manage-group").onclick=()=>picker.open(next);
   text("description",next.members.map(memberName).join(" · ")||"No current members");
-  $("send").hidden=!next.members.length&&!$("draft").value;
+  $("send").hidden=!next.members.length&&!chat.hasDraft();
   $("audience").hidden=!review;
   if(!review){audience=next;return;}
-  text("receipt","Membership changed. Review the recipients above before sending.");
+  $("person-more").hidden=false;
+  $("profile-toggle").setAttribute("aria-expanded","true");
+  text("receipt","Membership changed. Review the recipients before sending.");
   $("audience").onclick=()=>{
     if(selected!==list.thread||!confirm("Use this audience?\n"+next.members.map(memberName).join(", ")))return;
     audience=next;pendingPost=null;$("audience").hidden=true;text("receipt","");
@@ -352,28 +388,61 @@ function drawBriefing(next){
     ask(actor,ref,title){
       inspect(actor);
       $("draft").value="Catch me up on "+ref+" — "+title+".";
-      $("draft").focus();
+      chat.resize();$("draft").focus();
     }
   });
   $("show-more").hidden=maxWork>=next.items.length;
-  const rows=next.threads.slice(0,maxChats).map(row=>{
+  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":"));
+  const rows=filtered.slice(0,maxChats).map(row=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     copy.append(node("strong","",threadTitle(row)),node("small","",row.preview||"New conversation"));
-    btn.append(copy,node("small","",elapsed(row.created_at)));
+    const badge=row.thread.startsWith("group:")?"# ":row.thread.startsWith("pair:")?"↔ ":"";
+    if(badge)copy.firstChild.prepend(badge);
+    btn.append(copy,node("small","",row.created_at?elapsed(row.created_at):"New"));
     btn.onclick=()=>showConversation(row);return btn;
   });
   $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty","Team chats will appear here.")]));
-  $("chat-more").hidden=maxChats>=next.threads.length;
+  $("chat-back").hidden=chatPage===1;
+  $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
+  $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
+  text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
+  if(revealChats){
+    revealChats=false;
+    $("chat-filter").closest("section").scrollIntoView({block:"start"});
+  }
 }
-$("show-more").onclick=()=>{maxWork+=10;const next=briefing;briefing=null;drawBriefing(next);};
-$("chat-more").onclick=()=>{maxChats+=10;const next=briefing;briefing=null;drawBriefing(next);};
+for(const b of $("chat-filter").children)b.onclick=()=>{
+  if(!briefing)return;
+  for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(item===b));
+  chatKind=b.dataset.kind;maxChats=6;
+  if(filterRemote||chatPage>1||briefing.more_threads){
+    filterRemote=!!chatKind;
+    changePage(1);return;
+  }
+  const next=briefing;briefing=null;drawBriefing(next);
+};
+$("show-more").onclick=()=>{if(!briefing)return;maxWork+=10;const next=briefing;briefing=null;drawBriefing(next);};
+function changePage(next){
+  chatPage=next;maxChats=12;version++;revealChats=true;
+  briefing=null;
+  $("conversations").replaceChildren(node("p","empty","Loading…"));
+  $("chat-more").hidden=$("chat-back").hidden=true;
+  refresh();
+}
+$("chat-back").onclick=()=>changePage(Math.max(1,chatPage-1));
+$("chat-more").onclick=()=>{
+  if(!briefing)return;
+  if($("chat-more").dataset.older==="true"){changePage(chatPage+1);return;}
+  maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
+};
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("draft").focus();};
 function inspect(id){
   const p=roster.get(id);if(!p)return;
   resetThread();
   if(owner()&&session.voice)voice.select(p);
   selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
-  text("person",p.name);text("sector",teamNames[p.sector]||p.sector);
+  chat.begin({title:p.name,sub:p.role,person:true,owner:owner()});
+  chat.presence(roster,selected,thread);
   const manager=roster.get(p.manager_id);
   text("description",p.role+(manager?" · Reports to "+manager.name:"")+" · "+(p.working?"Working now":elapsed(p.last_at)));
   const reports=state.members.filter(m=>m.manager_id===id);
@@ -382,7 +451,7 @@ function inspect(id){
     $("reports").append(node("h3","","Direct reports"));
     for(const m of reports) {
       const b=node("button","sub",m.name);
-      b.onclick=()=>{if(!$("draft").value||confirm("Discard the unsent draft?"))inspect(m.id);};
+      b.onclick=()=>{if(!chat.hasDraft()||confirm("Discard the unsent draft?"))inspect(m.id);};
       $("reports").append(b);
     }
   }
@@ -391,17 +460,16 @@ function inspect(id){
   if(!$("detail").open)$("detail").showModal();
   if(owner()) refresh();
 }
-$("close").onclick=()=>{
-  if($("draft").value&&!confirm("Discard the unsent draft?"))return;
-  voice.select(null);$("detail").close();
-};
-$("detail").oncancel=e=>{
-  if($("draft").value&&!confirm("Discard the unsent draft?"))e.preventDefault();
-  else voice.select(null);
-};
-$("detail").onclose=()=>{selected=null; version++;pendingPost=null;$("draft").value="";$("messages").replaceChildren();$("recent").replaceChildren();resetThread();};
+function leaveChat(){
+  if(chat.hasDraft()&&!confirm("Discard the unsent draft?"))return;
+  selected=null;version++;pendingPost=null;
+  $("messages").replaceChildren();$("recent").replaceChildren();$("reports").replaceChildren();
+  resetThread();$("detail").close();
+}
+$("close").onclick=leaveChat;
+$("detail").oncancel=e=>{e.preventDefault();leaveChat();};
 function openPage(cursor){
-  messageCursor=cursor;version++;$("pages").hidden=true;
+  chat.page();messageCursor=cursor;version++;$("pages").hidden=true;
   $("messages").replaceChildren(node("p","empty","Loading messages…"));
   refresh();
 }
@@ -409,6 +477,7 @@ function drawMessages(list){
   if((thread?list.thread:list.member)!==selected)return;
   if(thread)drawAudience(list);
   if(!thread)steering.draw(list.task);
+  chat.presence(roster,selected,thread);
   $("pages").hidden=!list.before&&!messageCursor;
   $("older").hidden=!list.before;
   $("latest").hidden=!messageCursor;
@@ -417,6 +486,7 @@ function drawMessages(list){
   const last=list.reports?.[0];
   const expanded=$("recent").querySelector(".learning")?.open;
   $("recent").replaceChildren();
+  if(!thread&&list.email)$("recent").append(node("p","member-email",list.email));
   if(last)$("recent").append(node("h3","","Latest report · "+elapsed(last.created_at)),node("p","",last.title));
   if (!thread && list.learning?.length) {
     const detail=node("details","learning");
@@ -437,18 +507,9 @@ function drawMessages(list){
     }
     $("recent").append(detail);
   }
-  const box=$("messages");
-  const atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<35;
-  const entries=list.items.map(item=>{
-    const article=node("article",item.member_id==="owner"?"mine":"");
-    const label=deliveryLabel(item.direction||list.directions?.[item.id]);
-    article.append(node("small","",(item.member_id==="owner"?"You":memberName(item.member_id))+" · "+elapsed(item.created_at)+label),node("p","",item.body));
-    return article;
-  });
-  box.replaceChildren(...entries);
-  if(!entries.length)box.append(node("p","empty",thread?"No messages yet.":"Your private conversation will appear here."));
-  if(atEnd)box.scrollTop=box.scrollHeight;
+  chat.draw(list);
 }
+
 async function refresh(){
   if(retired||document.hidden)return;
   const seq=++refreshNumber, v=version, member=selected;
@@ -458,7 +519,7 @@ async function refresh(){
       owner()&&view==="settings"?api("settings"):null,
       owner()&&member?api(thread?"conversation":"messages",null,"&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:"")):null,
       owner()&&"engineering_enabled" in session&&view==="engineering"?api("engineering",null,issues.before()):null,
-      owner()&&session.briefing&&view==="activity"?api("briefing"):null]);
+      owner()&&session.briefing&&view==="activity"?api("briefing",null,(filterRemote?"&kind="+chatKind:"")+(chatPage>1?"&page="+chatPage:"")):null]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
     session=user;currentUser=user.email;state=next;
@@ -595,34 +656,45 @@ $("stop").onclick=()=>{if(config&&!busy)control({action:"stop"});};
 $("send").onsubmit=e=>{
   e.preventDefault();
   if(!selected||busy||!owner()||!steering.ready())return;
-  const member=selected,body=$("draft").value;
-  const task=steering.selected();
-  if(!body.trim())return;
+  const member=selected,task=steering.selected(),draft=chat.capture();
+  if(!draft||e.submitter!==$("post"))return;
   if(thread&&(!audience||!$("audience").hidden||!audience.members.length))return;
-  if(pendingPost?.member_id!==member||pendingPost.body!==body||pendingPost.task_id!==task){
-    pendingPost={member_id:member,body,version:state.version,request_id:crypto.randomUUID(),
-                 ...(task?{task_id:task}:{})};
+  const op=thread?"group-message":task?"steer":"message";
+  const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member}),
+                ...(task?{task_id:task}:{})};
+  const signature=JSON.stringify(fields);
+  if(pendingPost?.signature!==signature){
+    pendingPost={signature,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
   }
   const request=pendingPost;
+  const valid=()=>!retired&&selected===member&&request===pendingPost;
   change(async()=>{
     try{
-      if(thread){
-        const {member_id,...post}=request;
-        await api("group-message",{...post,group_id:audience.id,revision:audience.revision});
-      }else await api(task?"steer":"message",request);
-    }
-    catch(e){
-      if(pendingPost!==request){
+      for(let attempt=0;;attempt++){
+        try{
+          if(!await draft.upload(valid)||!valid()){
+            if(valid())text("receipt","Attachment removed. Review your draft.");
+            return;
+          }
+          text("receipt","Sending…");
+          await api(op,request.payload);
+          break;
+        }catch(error){
+          if(error.code!=="expired"||attempt||!valid()||!draft.fields.media)throw error;
+          draft.restart();
+        }
+      }
+    }catch(e){
+      if(!valid()){
         if(!retired)notice("Could not confirm the message to "+(roster.get(member)?.name||"the previous member")+". Check that conversation before retrying.");
         return;
       }
       if(e.status===409)pendingPost=null;
+      if(!e.status&&draft.fields.media)text("receipt","Delivery unconfirmed. Retry to check.");
       throw e;
     }
-    if(pendingPost!==request)return;
-    pendingPost=null;
-    if(selected!==member)return;
-    if($("draft").value===body)$("draft").value="";
+    if(!valid())return;
+    pendingPost=null;draft.saved();
     if(messageCursor)openPage(null);
     text("receipt",task?"Queued for task #"+task+".":state.enabled?"Message saved.":"Saved. The team is stopped.");
   });

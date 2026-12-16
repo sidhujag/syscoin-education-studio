@@ -2,10 +2,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from tests.hosted_fixture import authorize
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import organization, org_brain as brain, org_knowledge as knowledge
+from studio import org_brain as brain, org_knowledge as knowledge
 from studio import org_runtime as runtime, org_store as store
 
 NOW = 1_800_000_000
@@ -32,7 +33,7 @@ class ManagementTests(TestCase):
         for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             self.enterContext(patch(target, side_effect=AssertionError("offline test")))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "organization.sqlite"
-        self.swarm = SimpleNamespace(db_path=self.path, model_provider="codex", catalog={},
+        self.swarm = SimpleNamespace(db_path=self.path, model_provider="api", catalog={},
                                      models={"worker": "local-a", "analyst": "local-b", "lead": "local-c"})
         store.init(self.path, NOW - 30)
         with store.database(self.path, write=True) as db:
@@ -60,9 +61,9 @@ class ManagementTests(TestCase):
                 result.update(team_lesson="", management=change or proposal(""))
             return result, (17, 9)
 
-        with patch.object(runtime.codex_runner, "request", side_effect=respond) as request:
-            self.assertTrue(runtime.process_one(self.swarm, clock=lambda: now))
-            request.assert_called_once()
+        request = authorize(self.swarm,now,respond)
+        self.assertTrue(runtime.process_one(self.swarm, clock=lambda: now))
+        request.assert_called_once()
 
     def test_managers_can_expand_their_own_teams_without_creating_activity(self):
         with store.database(self.path, write=True) as db:
@@ -142,27 +143,6 @@ class ManagementTests(TestCase):
             self.assertFalse(store.member(db, "rpc", active=False)["active"])
             self.assertTrue(store.member(db, "operations")["active"])
 
-    def test_owner_review_requests_feedback_without_waiving_coaching(self):
-        with store.database(self.path, write=True) as db:
-            name = store.member(db, "rpc")["name"]
-            for sender, kind in (("operations", "review"), ("owner", "message")):
-                store.event(db, NOW, sender, kind, "Review " + name, peer="engineering-team", notify=True)
-            with self.assertRaises(ValueError):
-                decide(db, "engineering-team", proposal("replace", "rpc"))
-            review = {"request_id": "review-rpc", "version": store.settings(db)["version"], "member_id": "rpc",
-                      "action": "review", "body": "Please review the RPC role before the next release."}
-        receipt = organization.act(self.swarm, review, now=NOW + 1)
-        with store.database(self.path, write=True) as db:
-            with self.assertRaises(ValueError):
-                decide(db, "engineering-team", proposal("replace", "operations"), NOW + 2)
-        self.turn("engineering-team", NOW + 10, proposal("replace", "rpc"))
-        self.assertEqual(organization.act(self.swarm, review, now=NOW + 20), receipt)
-        with store.database(self.path) as db:
-            reviews = db.execute("SELECT id FROM org_events WHERE kind='review' AND member_id='owner'").fetchall()
-            self.assertEqual([r["id"] for r in reviews], [receipt["event_id"]])
-            self.assertTrue(store.member(db, "rpc")["active"])
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='returned'").fetchone()[0],1)
-
     def test_successor_gets_only_current_group_memories_and_no_personal_history(self):
         self.turn("protocol", NOW)
         with store.database(self.path, write=True) as db:
@@ -234,8 +214,8 @@ class ManagementTests(TestCase):
                 ids = {m["id"] for m in visible(db, actor)}
                 self.assertNotIn(note, ids)
                 self.assertEqual(updated in ids, actor in readers)
-        item, = organization.read(self.swarm, "notes", {"q": "calibration"}, now=NOW + 5)["items"]
-        self.assertEqual(item["author"], manager["name"])
+            self.assertEqual(db.execute("SELECT author FROM org_authors WHERE note_id=?",(updated,)).fetchone()[0],
+                             manager["id"])
         with store.database(self.path, write=True) as db:
             knowledge.withdraw(db, updated, now=NOW + 6)
             for actor in readers:
@@ -272,13 +252,11 @@ class ManagementTests(TestCase):
         with store.database(self.path, write=True) as db:
             store.retire(db, NOW, store.member(db, "rpc"), "Combine the work.", False, owner=True)
             successor = store.retire(db, NOW + 1, store.member(db, "marketing"), "Change lead.", True, owner=True)
-        state = organization.read(self.swarm, now=NOW + 2)
-        notices = [e for e in state["activity"] if e["kind"] == "succession" and e["unread"]]
-        self.assertCountEqual([e["peer_id"] for e in notices], ["engineering-team", successor])
-        self.assertTrue(all(e["member_id"] == "studio" and e["name"] == "Studio" for e in notices))
-        self.assertEqual(state["metrics"]["exits"], 2)
-        for metric in ("handoffs", "turns", "work", "active"):
-            self.assertEqual(state["metrics"][metric], 0)
+        with store.database(self.path) as db:
+            notices = db.execute("SELECT peer_id,member_id FROM org_events WHERE kind='succession' AND unread=1")
+            self.assertCountEqual(list(map(tuple,notices)),[("engineering-team","studio"),(successor,"studio")])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=0").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
 
     def test_an_unrelated_turn_does_not_count_as_a_reply_to_coaching(self):
         self.turn("engineering-team", NOW, proposal("coach","rpc"))

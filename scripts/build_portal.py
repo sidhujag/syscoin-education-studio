@@ -1,0 +1,28 @@
+"""Ship one set of public assets. The encoder and code pack stay private."""
+from pathlib import Path
+import shutil
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts import setup_org_models
+from studio import cloud_snapshot
+
+ASSETS = {"index.html","app.js","chat.js","media.js","groups.js","ui.js","access.js","work.js","voice.js",
+          "engineering.js","resources.js","style.css","syscoin.svg","signin.html","signin.js"}
+
+
+def build():
+    output = ROOT / "public"
+    output.mkdir(exist_ok=True)
+    if output.is_symlink() or any(p.name not in ASSETS or p.is_symlink() or not p.is_file()
+                                  for p in output.iterdir()):
+        raise SystemExit("Use a clean public output directory.")
+    cloud_snapshot.package()
+    setup_org_models.main([])
+    for name in sorted(ASSETS):
+        shutil.copyfile(ROOT / "portal" / name, output / name)
+
+
+if __name__ == "__main__":
+    build()

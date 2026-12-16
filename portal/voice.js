@@ -2,7 +2,7 @@ import { $, text, citation } from "./ui.js";
 
 // WebRTC carries the sound. Only completed text fragments and local tool calls
 // cross the Studio API. A pending microphone permission may outlive this dialog.
-export function voicePanel(api) {
+export function voicePanel(api,speaker=()=>{}) {
   let member, active;
   const caller=$("call"), status=value=>text("call-status",value);
   const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";
@@ -33,6 +33,27 @@ export function voicePanel(api) {
     $("call-bar").classList.toggle("live",!!call?.ready);
     text("mute",call?.muted?"Unmute":"Mute");
   }
+  // WebRTC playout can lag transcript events. Only signal speech from
+  // received audio levels while the player is actually active.
+  function watchAudio(c){
+    if(!c.peer.getStats||c.meter)return;
+    let last=-Infinity,checking=false;
+    c.meter=setInterval(async()=>{
+      if(checking||c!==active)return;
+      checking=true;
+      try{
+        const reports=await c.peer.getStats();
+        if(c!==active)return;
+        for(const report of reports.values())if(report.type==="inbound-rtp"&&report.kind==="audio"&&report.audioLevel>.009)
+          last=Date.now();
+        const talking=Date.now()-last<650&&!c.audio.muted&&!c.audio.paused;
+        if(!!c.talking!==talking){
+          c.talking=talking;
+          speaker(talking?c.member.id:null);
+        }
+      }catch{}finally{checking=false;}
+    },250);
+  }
   function finish(c,confirmed=false){
     if(c.finished)return;
     c.finished=true;
@@ -57,7 +78,8 @@ export function voicePanel(api) {
     clearTimeout(c.deadline);
     clearTimeout(c.flush);
     clearTimeout(c.disconnect);
-    clearInterval(c.watch);
+    clearInterval(c.watch);clearInterval(c.meter);
+    speaker(null,c.member.id);
     c.mic?.getTracks().forEach(t=>t.stop());
     c.audio.muted=true;
     c.audio.pause();c.audio.srcObject=null;
@@ -80,6 +102,9 @@ export function voicePanel(api) {
     const batch=c.mail;
     if(!batch||batch.sending||c!==active)return;
     if(!batch.items.length){
+      // No transcript batch spans a DM acknowledgement. Earlier speech
+      // keeps the previous position even if its save waits in the queue.
+      if(c.words.length)flush(c);
       c.through=batch.through;
       c.mail=null;
       return;
@@ -92,11 +117,12 @@ export function voicePanel(api) {
     c.flush=0;
     const lines=c.words.splice(0).filter(line=>line.text.trim());
     if(!lines.length&&!tools.length&&!check)return;
-    const batch={lines,tools,seconds:c.seconds,responses:c.receipts};
+    const batch={lines,tools,seconds:c.seconds,responses:c.receipts,
+      ...(c.meter?{speaking:!!c.talking&&!c.ending}:{})};
     c.reported=c.seconds;
     c.receipts=[];
+    const through=c.through;
     c.queue=c.queue.then(async()=>{
-      const through=c.through;
       const request={action:"update",ticket:c.ticket,payload:JSON.stringify({...batch,through})};
       let data;
       try{data=await api("voice",request);}
@@ -207,6 +233,7 @@ export function voicePanel(api) {
       peer.ontrack=e=>{
         if(c!==active)return;
         c.audio.srcObject=e.streams[0]||new MediaStream([e.track]);
+        watchAudio(c);
         c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
       };
       const lost=()=>{if(c.ending)finish(c);else if(c===active)close("Voice disconnected. You can call again.");};

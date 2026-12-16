@@ -79,7 +79,7 @@ class Live(TestCase):
         return self.sent[-1]["session"]
 
     def dm(self,text):
-        self.f.action("message",member_id="coordinator",body=text,request_id=secrets.token_urlsafe(22),
+        self.f.action("message",member_id=self.actor,body=text,request_id=secrets.token_urlsafe(22),
                       version=self.f.owner.settings()["version"])
 
     def commands(self, **data):
@@ -87,6 +87,61 @@ class Live(TestCase):
 
     def end(self):
         self.f.action("voice",action="end",ticket=self.ticket)
+
+    def test_every_member_carries_their_own_habits_and_lessons_across_channels(self):
+        from studio import org_personality, cloud_memory
+        with store.database(self.path,write=True) as db:
+            actors=[r[0] for r in db.execute("SELECT id FROM org_members WHERE active ORDER BY id")]
+            self.assertTrue({"coordinator","marketing","protocol","spanish-glossary"}<=set(actors))
+            self.assertGreaterEqual(len(actors),42)
+            for i,actor in enumerate(actors):
+                who=store.member(db,actor)
+                turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                    VALUES(?,1,?,?,?,'completed')""",(actor,self.now,self.now+30,"test")).lastrowid
+                org_personality.apply(db,who,turn,self.now,dict(action="add",kind="habit",id=0,
+                    perspective="",text=f"Use example {i} first.",why="One private discussion."))
+                store.remember(db,self.now,actor,"personal",who,"lesson","Lantern",
+                               f"Lantern diagram number {i}.","Conversation")
+        cold=self.f.cold()
+        with store.database(cold.swarm.db_path) as db:
+            for i,actor in enumerate(actors):
+                with self.subTest(member=actor):
+                    who=store.member(db,actor)
+                    habit=f"Use example {i} first."
+                    self.assertIn(habit,cloud_memory.identity(db,who,self.now+60)["traits"])
+                    for shared in (False,True):
+                        profile=cloud_voice.setup(db,who,self.now+60,self.f.config.model,shared=shared)
+                        self.assertIn(habit,profile["instructions"])
+                        self.assertNotIn("One private discussion",profile["instructions"])
+                        self.assertNotIn(f"Use example {i-1} first.",profile["instructions"])
+                        self.assertEqual(profile["audio"]["output"]["voice"],cloud_voice.voice(actor))
+                        self.assertIn("search_studio",str(profile["delegation"]))
+                        self.assertEqual("Greet people when natural" in profile["instructions"],shared)
+                        recall=cloud_voice._memory(db,who,"Lantern",self.now+60,None,shared)
+                        self.assertEqual([r["body"] for r in recall["matches"]],
+                                         [f"Lantern diagram number {i}."])
+
+    def test_meet_reads_latest_habits_on_admission(self):
+        from studio import org_personality
+        def revise(db,change,previous=0):
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                    VALUES('protocol',1,?,?,?,'completed')""",(self.now,self.now+30,"test")).lastrowid
+            org_personality.apply(db,store.member(db,"protocol"),turn,self.now,dict(
+                action="change" if previous else "add",kind="habit",id=previous,perspective="",
+                text=change,why="Changed my mind."))
+            return turn
+        with store.database(self.path,write=True) as db:
+            earlier=revise(db,"Start with a summary.")
+        config,_=cloud_voice.reserve(self.f.owner,"protocol",self.ticket,room="lobby")
+        self.assertIsNone(config)
+        with store.database(self.path,write=True) as db:
+            revise(db,"Start with a question.",earlier)
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                    VALUES('protocol','email','agentmail','id','guest@example.invalid','agentmail',?)""",(self.now,))
+        ready=cloud_voice.preflight(self.f.cold(),self.ticket,address="guest@example.invalid",admitted=True)
+        self.assertIn("Start with a question.",ready["instructions"])
+        self.assertNotIn("Start with a summary.",ready["instructions"])
+        self.end()
 
     def test_studio_to_voice_to_cold_text_and_another_call(self):
         self.dm("For the Bogotá workshop, plan a lecture first.")
@@ -131,6 +186,53 @@ class Live(TestCase):
             self.commands(lines=[line("Arrived too late")])
         self.assertEqual(len(self.sent),1)
 
+    def test_one_persisted_index_across_worker_direct_call_and_meet(self):
+        import os
+        from studio import org_semantic
+        from tests.test_org_semantic import Vectors
+        real=bool(os.getenv('STUDIO_MEMORY_MODEL_DIR'))
+        def index():
+            result=org_semantic.hosted_index() if real else org_semantic.Index(Vectors())
+            self.assertIsNotNone(result)
+            return result
+        first=index()
+        with store.database(self.path,write=True) as db:
+            a=store.member(db,self.actor)
+            b=store.member(db,'engineering')
+            topic='Salida' if real else 'stronghit'
+            old=store.remember(db,self.now-86000,'owner','shared',a,'note',topic,
+                               'El taxi sale al aeropuerto a las seis.','Team')
+            mine=store.remember(db,self.now-74000,'owner','personal',a,'note',topic,
+                                'Necesito un taxi para ir al aeropuerto.','Private')
+            store.remember(db,self.now-72000,'owner','personal',b,'note',topic,
+                           'Otro taxi para el aeropuerto.','Private')
+            for n in range(12):
+                store.remember(db,self.now-100+n,'owner','personal',a,'note','Cooking',
+                               f'Preparar {n} pasteles de naranja.','Kitchen')
+        self.assertGreater(first.update(self.path,limit=100),0)
+        with store.database(self.path,write=True) as db:
+            org_knowledge.supersede(db,old,title=topic,body='El taxi sale al aeropuerto a las ocho.',
+                                          source='Team',now=self.now-1)
+        self.assertGreater(first.update(self.path,limit=100),0)
+        query='How can I get a ride to the airport?'
+        direct=index()
+        self.enterContext(patch.object(cloud_voice,'_voice_index',return_value=direct))
+        self.start()
+        response=str(self.commands(tools=[call(query=query)]))
+        self.assertIn('ocho',response)
+        self.assertIn('Necesito',response)
+        for stale in ['seis','Otro taxi','pasteles']:
+            self.assertNotIn(stale,response)
+        with store.database(self.f.cold().swarm.db_path) as db:
+            who=store.member(db,self.actor)
+            group=str(cloud_voice._memory(db,who,query,self.now,first,True))
+        self.assertIn('ocho',group)
+        for stale in ['seis','Necesito','Otro taxi']:
+            self.assertNotIn(stale,group)
+        with store.database(self.path,write=True) as db:
+            org_knowledge.withdraw(db,mine,now=self.now+1)
+        self.assertNotIn('Necesito',str(self.commands(tools=[call(query=query)])))
+
     def test_newest_memory_and_team_lesson_visible_excluding_unrelated_private_notes(self):
         with store.database(self.path,write=True) as db:
             a=store.member(db,self.actor)
@@ -168,6 +270,40 @@ class Live(TestCase):
         self.assertEqual(receipt,self.commands(tools=[tool]))
         self.assertEqual(self.f.rows(self.f.cold(),"SELECT count(*) FROM org_voice_tools"),[(1,)])
         self.assertFalse(self.f.owner.settings()["enabled"])
+
+    def test_speaking_fades_and_delayed_transcript_does_not_jump_a_new_dm(self):
+        from studio import cloud_presence
+        self.enterContext(patch.object(cloud_voice.time,"time",side_effect=lambda:self.f.now))
+        self.start()
+        self.commands(speaking=True)
+        self.dm("Use the red diagram instead.")
+        def label():
+            with store.database(self.path) as db:
+                return cloud_presence.read(db,self.f.now)[self.actor][0]["label"]
+        self.assertEqual(label(),"Speaking")
+        self.f.now+=12
+        self.commands(seconds=10,lines=[line("Use the blue diagram.",150)])
+        self.assertEqual(label(),"On a call")
+        with store.database(self.path) as db:
+            recalled=org_spoken.history(db,self.actor,self.f.now)
+        self.assertEqual([x["text"] for x in recalled],["Use the blue diagram.","Use the red diagram instead."])
+
+    def test_simultaneous_dm_ack_and_later_speech_preserve_both_orders(self):
+        from studio import org_episodes
+        self.enterContext(patch.object(cloud_voice.time,"time",side_effect=lambda:self.f.now))
+        self.start()
+        self.f.now+=2
+        self.dm("Use the blue diagram.")
+        batch=self.commands()
+        self.f.now+=2
+        payload=dict(through=batch["through"],lines=[line("Use the red diagram instead.",2700)])
+        self.assertEqual(self.commands(**payload)["saved"],1)
+        self.assertEqual(self.commands(**payload)["saved"],0)
+        with store.database(self.f.cold().swarm.db_path) as db:
+            recalled=org_spoken.history(db,self.actor,self.f.now)
+            matches=org_episodes.statements(db,"diagram",self.f.now,member=self.actor,direct=True)
+        self.assertEqual([x["text"] for x in recalled],["Use the blue diagram.","Use the red diagram instead."])
+        self.assertEqual(matches[0]["text"],"Use the red diagram instead.")
 
     def test_out_of_order_audio_preserves_who_said_what_through_restart_and_rejects_conflict(self):
         self.start()
@@ -230,6 +366,43 @@ class Live(TestCase):
         self.assertEqual(self.commands(),batch)
         self.assertEqual(self.commands(through=batch["through"])["events"],[])
         self.end()
+
+    def test_mid_call_unicode_message_is_complete_searchable_and_still_unread_for_work(self):
+        body="Café con música. "*22+"🪴 La lámpara se llama Violeta. "+("Luz cálida. "*36).strip()
+        self.actor="auxpow"
+        self.start()
+        self.dm(body)
+        mail=self.commands()
+        chunks=[event["content"] for event in mail["events"]]
+        self.assertGreater(len(chunks),1)
+        self.assertTrue(all(len(text.encode())<512 for text in chunks))
+        self.assertEqual("".join(text.split("wrote ",1)[1] for text in chunks),body)
+        self.assertEqual(mail,self.commands())
+        self.assertEqual(self.commands(through=mail["through"])["events"],[])
+        self.assertIn("Violeta",str(self.commands(tools=[call(query="Violeta")])))
+        self.assertEqual(self.f.rows(self.f.worker,"SELECT unread FROM org_events WHERE kind='message'"),[(1,)])
+        self.end()
+        self.ticket=secrets.token_urlsafe(24)
+        self.assertIn(body,str(self.start()["input"]))
+        self.end()
+
+    def test_reader_private_search_and_next_text_turn_share_personal_follow_up(self):
+        from studio import org_brain,org_semantic
+        from tests.test_org_semantic import Vectors
+        self.actor=self.f.rows(self.f.worker,
+            "SELECT id FROM org_members WHERE sector='community' AND rank='staff' LIMIT 1")[0][0]
+        self.start()
+        self.dm("stronghit · Recoger el paquete en la oficina.")
+        index=org_semantic.Index(Vectors())
+        self.enterContext(patch.object(cloud_voice,"_voice_index",return_value=index))
+        self.assertIn("paquete",str(self.commands(tools=[call(query="Where is the parcel?")])))
+        follow="Ask the designer to compare the two pictures."
+        self.commands(tools=[call("remember_next",thought=follow,feeling="curious")])
+        self.end()
+        with store.database(self.f.cold().swarm.db_path) as db:
+            member=store.member(db,self.actor)
+            ctx,_,_=org_brain.prepare(db,member,{},self.now+2)
+            self.assertEqual([row["text"] for row in ctx["recent_dialogue"]],[follow])
 
     def test_lost_update_replays_ordered_mail_without_skipping_a_burst(self):
         self.start()

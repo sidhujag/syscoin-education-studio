@@ -54,7 +54,9 @@ export function resourcePanel({api,visible,expires}){
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
     text("provider-state",p.configured?"Saved "+p.hint:"No key saved");
-    text("provider-help",provider==="runpod"?"Check access lists pods. A key with pods:read is enough.":
+    const mail=provider==="agentmail"||provider==="botsinbox";
+    text("provider-help",mail?"Members can request their own inbox on this account. While work runs, Studio creates and checks inboxes within your provider plan. Provider limits and charges apply.":
+      provider==="runpod"?"Check access lists pods. A key with pods:read is enough.":
       "Checking access lists orders. Rentals also need order creation permission.");
     const compute=inventory.compute;
     $("rent").hidden=provider!=="clore"||!p.configured||!compute;
@@ -69,7 +71,7 @@ export function resourcePanel({api,visible,expires}){
         "Existing rentals end after their one-hour term."+usage+" "+compute.issue:
         "The team reuses capacity before choosing a low-cost one-hour rental. No auto-renewal. Allowances include estimated fees."+usage);
     }
-    text("compute-save",p.configured?"Replace key":"Save key");
+    text("compute-save",mail?(p.configured?"Replace inbox key":"Save and enable inboxes"):(p.configured?"Replace key":"Save key"));
     for(const id of ["compute-show","compute-remove","compute-check"])$(id).hidden=!p.configured;
     resourceControls();
   }
@@ -109,7 +111,7 @@ export function resourcePanel({api,visible,expires}){
         remove:"Key removed.",reveal:"",check:""})[action]||"";
       if(action==="check"){
         const c=result.check;
-        message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+(slot==="runpod"?" pods":" orders"):
+        message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+(slot==="runpod"?" pods":slot==="clore"?" orders":" inboxes"):
           c.status==="denied"?" denied access. Check the key and its permissions.":" could not be reached. Try again later.");
       }
       if(action==="pair"||action==="reveal"){

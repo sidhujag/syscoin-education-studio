@@ -9,7 +9,8 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import cloud_provider as api, org_brain, org_runtime, org_store, organization
-from studio.swarm import StepError, Swarm
+from studio.model import StepError
+from tests.hosted_fixture import hosted
 
 
 RESULT = {"title": "Checked"}
@@ -33,8 +34,7 @@ def reply(value, status=200, **headers):
 
 class HostedProvider(TestCase):
     def setUp(self):
-        for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen",
-                       "studio.codex_runner.request", "studio.keypool.lease"):
+        for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             self.enterContext(patch(target, side_effect=AssertionError("Offline only")))
         self.connection = self.enterContext(patch.object(api, "HTTPSConnection"))
         self.http = self.connection.return_value
@@ -56,6 +56,24 @@ class HostedProvider(TestCase):
         self.assertIn(str(caught.exception), api.SAFE_ERRORS)
         self.assertNotIn("fixture", str(caught.exception))
         return caught.exception
+
+    def test_visible_media_survives_search_without_original_files_or_urls(self):
+        from studio.cloud_media import Preview
+        from studio.cloud_tools import Search
+        photos = [Preview(5,0,"image/png",b"abc"),Preview(6,2,"video/mp4",b"xyz")]
+        self.http.getresponse.side_effect = [reply(response()),reply(response())]
+        for extra in (dict(lookup=True),dict(continuation=(Search("query","c",[]),[]))):
+            self.call(images=photos,**extra)
+            data = json.loads(self.http.request.call_args.kwargs["body"])
+            self.assertFalse(data["store"])
+            parts=data["input"][0]["content"]
+            self.assertEqual(json.loads(parts[0]["text"]),self.settings["context"])
+            self.assertIn("message 5",parts[1]["text"])
+            self.assertEqual(parts[2],{"type":"input_image","image_url":"data:image/jpeg;base64,YWJj"})
+            self.assertIn("Video stills",parts[3]["text"])
+            self.assertIn("attachment 3",parts[3]["text"])
+            self.assertTrue(parts[4]["image_url"].endswith("eHl6"))
+        self.assertEqual(data["input"][-1]["type"],"function_call_output")
 
     def test_only_completed_final_after_progress_is_used(self):
         final=response()["output"][-1]
@@ -223,10 +241,10 @@ class HostedProvider(TestCase):
         self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER": "api"}, clear=True))
         self.now = 1_800_000_000
         path = Path(self.enterContext(TemporaryDirectory())) / "studio.sqlite"
-        swarm = Swarm(path, Path(__file__).resolve().parents[1] / "sources")
+        swarm = hosted(path, Path(__file__).resolve().parents[1] / "sources")
         swarm.org_api_model = "example-model.2"
         swarm.org_api_request = self.provider
-        organization.init(path, self.now)
+        org_store.init(path, self.now)
         with org_store.database(path) as db:
             version = org_store.settings(db)["version"]
         receipt = organization.act(swarm, dict(action="start", version=version,

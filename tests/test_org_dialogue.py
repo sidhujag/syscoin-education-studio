@@ -42,7 +42,8 @@ class Dialogue(TestCase):
         second = self.send("auxpow","protocol","That works for me.",reply_to=first)
         own, other = self.rows("auxpow")
         self.assertEqual(own,dict(id=second,at=self.now,via="member DM",sender="you",text="That works for me.",
-                                  peer_id="protocol",peer_name="Flint Ochoa"))
+                                  peer_id="protocol",peer_name="Flint Ochoa",reply_to=first,
+                                  reply=dict(at=self.now,sender="protocol",text="We chose Cedar.")))
         self.assertEqual(other["sender"],"protocol")
         self.assertEqual((other["peer_id"],other["peer_name"]),("protocol","Flint Ochoa"))
         self.assertEqual(self.rows("protocol")[0]["sender"],"auxpow")

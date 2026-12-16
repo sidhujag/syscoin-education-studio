@@ -1,7 +1,6 @@
 .studio/
 .env
 .env.*
-!.env.example
 __pycache__/
 *.pyc
 .DS_Store
@@ -11,3 +10,4 @@ artifacts/
 .vercel/
 /public/
 /studio/deployment.pack
+/studio/memory_model/

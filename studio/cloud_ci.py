@@ -20,7 +20,7 @@ _MAX_SOURCE = 128 * 1024**2
 _MAX_UPLOAD = 32 * 1024**2
 _PHASE_SECONDS = 75
 STUDIO_SCOPE=tuple(f"tests/test_org_{suite}.py" for suite in
-                   ("agenda","decisions","knowledge","management","personality","voice_outcomes"))
+                   ("agenda","reviews","knowledge","management","personality","semantic"))
 
 
 def configured():

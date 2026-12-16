@@ -1,14 +1,11 @@
 """Owner-approved checkouts and revision-bound engineering assignments.
 
-Registration is local. The web client can select a pinned repository, never
+The web client can select an owner-approved commit. It cannot
 supply paths, commands, credentials, Git remotes or a proposed patch.
 """
-import argparse
 from hashlib import sha256
-from pathlib import Path
 import json
 import re
-import time
 import uuid
 
 from . import org_engineering as eng, org_store as store
@@ -60,76 +57,6 @@ def upgrade(db):
             db.execute(f"ALTER TABLE org_coding ADD COLUMN {name} {definition}")
 
 
-def register(path, repo, name, *, target="main", allow_pr=False, native=None):
-    from . import org_pull
-    plan = ""
-    if native is not None:
-        from .org_native_ci import validate
-        plan = compact(validate(native))
-    repo = Path(repo).resolve(strict=True)
-    org_pull._check_repo(name)
-    if not org_pull._TARGET.fullmatch(target):
-        raise ValueError("Choose a Git branch to review against.")
-    identity = eng._repository(repo)
-    eng._git(repo, "check-ref-format", "--branch", target)
-    base = eng._head(repo)
-    if allow_pr:
-        org_pull.verify_origin(repo, name)
-        if len(base) != 40:
-            raise ValueError("GitHub PRs require SHA-1 Git repositories.")
-    with store.database(path,write=True) as db:
-        if not installed(db):
-            raise ValueError("Open the integrated Studio first.")
-        existing = db.execute("SELECT * FROM org_repositories WHERE name=?", (name,)).fetchone()
-        row = (name,str(repo),identity,base,target,int(allow_pr))
-        # Enabling submission alone must not orphan a local patch. Origin and
-        # the pinned checkout were checked above. No work is queued here:
-        # retry_pr still requires explicit approval of the exact tested head.
-        if (existing and allow_pr and not existing["can_submit"]
-                and tuple(existing)[:5] == row[:5] and existing["runner"]==plan):
-            db.execute("UPDATE org_repositories SET can_submit=1 WHERE name=?", (name,))
-        elif not existing or tuple(existing)[:6] != row or existing["runner"]!=plan:
-            db.execute("INSERT OR REPLACE INTO org_repositories VALUES(?,?,?,?,?,?,?,?)",(*row,uuid.uuid4().hex,plan))
-            expire(db,int(time.time()))
-        return dict(name=name, base=base, target=target, can_submit=bool(allow_pr))
-
-
-def main():
-    from . import credentials
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--db",type=Path,default=credentials.default_data()/"studio.sqlite")
-    actions = cli.add_subparsers(dest="action", required=True)
-    add = actions.add_parser("register",help="Allow isolated coding on the checkout's committed HEAD")
-    add.add_argument("--repo",type=Path,required=True)
-    add.add_argument("--name",required=True,help="owner/repository")
-    add.add_argument("--target",default="main")
-    add.add_argument("--allow-pr",action="store_true",help="Allow the owner to request a GitHub PR on a specific issue")
-    add.add_argument("--native",type=Path,help="Owner-provided build and test plan for a pinned local toolchain image")
-    remove = actions.add_parser("remove",help="Revoke a checkout and invalidate pending assignments")
-    remove.add_argument("--name",required=True)
-    actions.add_parser("list")
-    opt = cli.parse_args()
-    if not opt.db.is_file():
-        cli.error("Select the existing integrated Studio database with --db.")
-    try:
-        if opt.action=="register":
-            native = json.loads(eng._read(opt.native),object_pairs_hook=eng._unique) if opt.native else None
-            if opt.native and not isinstance(native,dict):
-                raise ValueError("Choose a valid native plan.")
-            result = register(opt.db,opt.repo,opt.name,target=opt.target,allow_pr=opt.allow_pr,native=native)
-        else:
-            with store.database(opt.db,write=opt.action=="remove") as db:
-                if not installed(db):
-                    raise ValueError("Open the integrated Studio first.")
-                if opt.action=="remove":
-                    db.execute("DELETE FROM org_repositories WHERE name=?",(opt.name,))
-                    expire(db,int(time.time()))
-                result = repositories(db)
-        print(json.dumps(result))
-    except (OSError, ValueError) as exc:
-        cli.error(str(exc))
-
-
 def repositories(db):
     return [dict(r,can_submit=bool(r["can_submit"])) for r in db.execute(
         "SELECT name,base,target,can_submit,registration,CASE WHEN runner='' THEN 'python' ELSE 'native' END AS runner FROM org_repositories ORDER BY name")]
@@ -178,15 +105,12 @@ def view(db, case_id, *, private=False):
         phase = db.execute("SELECT phase FROM org_briefs_workflow WHERE project_id=?", (project,)).fetchone() if project else None
         out.update(marketing_requested=bool(job["marketing_requested"]), marketing_project=project,
                    marketing_phase=phase[0] if phase else None)
-        filename = db.execute("PRAGMA database_list").fetchone()[2]
-        directory = Path(filename).parent
-        case_dir = directory / "coding" / job["branch"].split("/")[1] / str(job["attempt"])
         repo = db.execute("SELECT runner FROM org_repositories WHERE registration=?",(job["registration"],)).fetchone()
         review = db.execute("SELECT at,note FROM org_code_reviews WHERE job_id=?",(job["id"],)).fetchone()
         if not job["head"]:
             out["previous"] = previous(db,job)
         out.update(reviewed_at=review["at"] if review else None,review_note=review["note"] if review else "",
-                   description=job["description"], artifacts=str(case_dir) if filename and job["attempt"] else "",
+                   description=job["description"],
                    runner=("native" if repo[0] else "python") if repo else "",
                    summary=job["summary"], patch=job["patch"], drafts=json.loads(job["drafts"]),
                    submit_pr=bool(job["submit_pr"]), max_calls=MAX_CALLS,request_id=job["request_id"])
@@ -236,14 +160,14 @@ def _new_case(db, now, data, description, lead):
 
 
 def _engineer(db, lead):
-    from . import org_reviews
+    from . import org_growth, org_reviews
     skill=("(SELECT coalesce(max(level),0) FROM org_advances WHERE actor=m.id)"
            if org_reviews.installed(db) else "0+0")
     row = db.execute(f"""SELECT m.id FROM org_members m WHERE active AND sector='engineering'
         ORDER BY (m.id=? AND rank='staff') DESC,
         NOT EXISTS(SELECT 1 FROM org_coding WHERE engineer_id=m.id AND status IN ('working','testing','queued')) DESC,
         (rank='staff') DESC,{skill} DESC,
-        (SELECT count(*) FROM org_milestones WHERE member_id=m.id AND kind IN ('accepted','owner_accept','repair','verified')) DESC,
+        (SELECT count(*) FROM org_milestones WHERE member_id=m.id AND {org_growth.current(db)} AND kind IN ('accepted','owner_accept','repair','verified')) DESC,
         (m.id='engineering-tools') DESC,(m.id=?) DESC,m.id LIMIT 1""",(lead,lead)).fetchone()
     if not row:
         raise ValueError("Assign an active engineer first.")
@@ -319,23 +243,22 @@ def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None)
     action = data["action"]
     if "marketing" in data and type(data["marketing"]) is not bool:
         raise ValueError("Choose whether to request Marketing drafts.")
-    if hosted_model:
-        if assigned_by=="coordinator":
-            from . import cloud_maintenance, cloud_snapshot
-            if (action!="code_issue" or data.get("repo")!=cloud_snapshot.REPO
-                    or not cloud_maintenance.authorized(db,hosted_model)):
-                raise Conflict("No matching Studio maintenance permission.")
-        if provider!="api" or assigned_by not in ("owner","coordinator") or action not in ("code_issue","review_code","cancel_coding"):
-            raise Conflict("Choose an owner-approved cloud assignment.")
-        if action=="code_issue" and (
-                not ctl["enabled"] or data.get("model")!=hosted_model or data.get("confirm_source") is not True
-                or data.get("confirm_sandbox") is not True or data.get("submit_pr") is not False
-                or not db.execute("""SELECT 1 FROM org_repositories WHERE name=? AND registration=?
-                    AND path IN ('cloud','deployment') AND can_submit=0 AND runner=''""",
-                    (data.get("repo"),data.get("registration"))).fetchone()):
-            raise Conflict("Review the cloud repository, source access and test costs before assigning.")
-    elif action not in ("cancel_coding","review_code","brief_code") and (not ctl["enabled"] or provider!="codex"):
-        raise Conflict("Start the organization with Codex before assigning work.")
+    if not hosted_model:
+        raise Conflict("Configure a hosted model.")
+    if assigned_by=="coordinator":
+        from . import cloud_maintenance, cloud_snapshot
+        if (action!="code_issue" or data.get("repo")!=cloud_snapshot.REPO
+                or not cloud_maintenance.authorized(db,hosted_model)):
+            raise Conflict("No matching Studio maintenance permission.")
+    if provider!="api" or assigned_by not in ("owner","coordinator") or action not in ("code_issue","review_code","cancel_coding"):
+        raise Conflict("Choose an owner-approved cloud assignment.")
+    if action=="code_issue" and (
+            not ctl["enabled"] or data.get("model")!=hosted_model or data.get("confirm_source") is not True
+            or data.get("confirm_sandbox") is not True or data.get("submit_pr") is not False
+            or not db.execute("""SELECT 1 FROM org_repositories WHERE name=? AND registration=?
+                AND path IN ('cloud','deployment') AND can_submit=0 AND runner=''""",
+                (data.get("repo"),data.get("registration"))).fetchone()):
+        raise Conflict("Review the cloud repository, source access and test costs before assigning.")
     case = prior = None
     if action!="code_issue" or "case_id" in data:
         key = store.integer(data.get("case_id"),1,2**63-1,"case")
@@ -345,27 +268,20 @@ def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None)
         prior = _latest(db,key)
     if action=="code_issue":
         result = _start(db,now,ctl,data,case,prior,assigned_by=assigned_by)
-        if hosted_model:
-            db.execute("""CREATE TABLE IF NOT EXISTS org_cloud_jobs(
-                job_id INTEGER PRIMARY KEY, registration TEXT NOT NULL, repo TEXT NOT NULL,
-                base TEXT NOT NULL, prior_turn INTEGER NOT NULL, sandbox_starts INTEGER NOT NULL DEFAULT 0)""")
-            db.execute("""INSERT INTO org_cloud_jobs(job_id,registration,repo,base,prior_turn)
-                       VALUES(?,?,?,?,(SELECT coalesce(max(id),0) FROM org_turns))""",
-                       (result["job_id"],data["registration"],data["repo"],data["base"]))
-            if data.get("background") is True:
-                from . import cloud_background
-                cloud_background.enable(db,result["job_id"])
+        db.execute("""CREATE TABLE IF NOT EXISTS org_cloud_jobs(
+            job_id INTEGER PRIMARY KEY, registration TEXT NOT NULL, repo TEXT NOT NULL,
+            base TEXT NOT NULL, prior_turn INTEGER NOT NULL, sandbox_starts INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""INSERT INTO org_cloud_jobs(job_id,registration,repo,base,prior_turn)
+                   VALUES(?,?,?,?,(SELECT coalesce(max(id),0) FROM org_turns))""",
+                   (result["job_id"],data["registration"],data["repo"],data["base"]))
+        if data.get("background") is True:
+            from . import cloud_background
+            cloud_background.enable(db,result["job_id"])
         return result
     if not prior or prior["id"]!=store.integer(data.get("job_id"),1,2**63-1,"job"):
         raise Conflict("Review the latest job.")
     if action=="review_code":
         return _review(db,now,data,case,prior)
-    if action=="brief_code":
-        if data.get("approved") is not True or data.get("head")!=prior["head"]:
-            raise Conflict("Confirm the tested commit before briefing Marketing.")
-        key = brief_marketing(db,now,prior)
-        db.execute("UPDATE org_coding SET request_id=? WHERE id=?",(data["request_id"],prior["id"]))
-        return dict(case_id=case["id"],revision=case["revision"],job_id=prior["id"],project_id=key)
     if action=="cancel_coding":
         if prior["status"] not in ("queued","working","testing"):
             raise Conflict("This job is no longer cancellable.")
@@ -377,15 +293,6 @@ def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None)
                 updated_at=?,request_id=? WHERE id=?""",(now,data["request_id"],prior["id"]))
         from . import cloud_background
         cloud_background.clear(db)
-    elif action=="retry_pr":
-        if (data.get("approved") is not True or prior["head"]!=data.get("head") or
-                prior["status"] not in ("ready","uncertain") or not applicable(db,prior)
-                or not db.execute("SELECT 1 FROM org_repositories WHERE name=? AND can_submit",
-                                  (prior["repo"],)).fetchone()):
-            raise Conflict("Confirm a current tested change on an approved GitHub repository.")
-        db.execute("""UPDATE org_coding SET status='queued',epoch=?,submit_pr=1,detail='Waiting to check GitHub.',
-            updated_at=?,request_id=?,marketing_requested=max(marketing_requested,?) WHERE id=?""",
-            (ctl["epoch"],now,data["request_id"],int(data.get("marketing",False)),prior["id"]))
     return dict(case_id=case["id"],revision=case["revision"],job_id=prior["id"])
 
 
@@ -586,7 +493,3 @@ def _review(db,now,data,case,job):
     if job["lead"]!=job["engineer_id"]:
         store.event(db,now,"owner","case",f"Case #{case['id']} · {detail}",note,peer=job["engineer_id"])
     return dict(case_id=case["id"],revision=revision,job_id=job["id"])
-
-
-if __name__ == "__main__":
-    main()

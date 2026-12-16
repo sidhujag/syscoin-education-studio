@@ -93,9 +93,21 @@ def capture(db, who, now, context, work_id, project_id, read, observation):
                     "Received a source for an open question in the private exercise.")
 
 
+def current(db):
+    """Keep audit history but stop using a withdrawn result as experience."""
+    from . import org_quality, org_sessions
+    if not org_sessions.policy(db) or not org_quality.installed(db):
+        return "kind!='verified'"
+    return f"""(kind!='verified' OR EXISTS (
+        SELECT 1 FROM org_sessions JOIN org_quality q ON q.job=org_sessions.id
+        WHERE org_sessions.id=org_milestones.reference AND actor=org_milestones.member_id
+        AND org_sessions.note IS NOT NULL AND state='completed' AND cancel=0
+        AND q.status='met' AND q.reviewer!=actor AND {org_sessions._VISIBLE}))"""
+
+
 def _at_work(db, key):
-    return db.execute("""SELECT kind, count(*) AS n FROM org_milestones
-                         WHERE member_id=? GROUP BY kind""",(key,)).fetchall()
+    return db.execute(f"""SELECT kind, count(*) AS n FROM org_milestones
+                         WHERE member_id=? AND {current(db)} GROUP BY kind""",(key,)).fetchall()
 
 
 def baseline(db, who):
@@ -170,8 +182,8 @@ def choose(db, who):
 
 def history(db, who, *, model=MODEL):
     effort, reason = choose(db,who)
-    milestones = db.execute("""SELECT title,detail,created_at AS at,work_id FROM org_milestones
-                         WHERE member_id=? ORDER BY id DESC LIMIT 8""",(who["id"],))
+    milestones = db.execute(f"""SELECT title,detail,created_at AS at,work_id FROM org_milestones
+                         WHERE member_id=? AND {current(db)} ORDER BY id DESC LIMIT 8""",(who["id"],))
     turns = db.execute("""SELECT t.id,t.sent_at AS at,t.model,r.effort,r.reason,t.status
                         FROM org_turns t JOIN org_reasoning r ON r.turn_id=t.id
                         WHERE t.member_id=? AND t.charged=1 ORDER BY t.id DESC LIMIT 8""",(who["id"],))

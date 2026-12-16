@@ -11,8 +11,15 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 import time
 
-from . import cloud_snapshot, org_coding, org_engineering as eng, org_pull, org_store
+from . import cloud_snapshot, org_coding, org_engineering as eng, org_store
 from .org_engineering import Refused
+
+
+_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
+
+def _check_repo(repo):
+    if not isinstance(repo, str) or not _REPO.fullmatch(repo) or repo.lower().endswith((".", ".git")):
+        raise Refused("Use a GitHub owner/repository name.")
 
 
 _PIN = re.compile(r"[0-9a-f]{40}")
@@ -47,7 +54,7 @@ def _registrations():
     rows, seen = {}, set()
     for item in value.split(","):
         name, _, base = item.strip().partition("@")
-        org_pull._check_repo(name)
+        _check_repo(name)
         if not _PIN.fullmatch(base) or name.lower() in seen:
             raise Refused(_CONFIG)
         seen.add(name.lower())

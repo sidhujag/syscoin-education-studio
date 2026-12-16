@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import codex_runner, org_coder
+from studio import model, org_coder
 
 
 ISSUE = dict(title="Expire a booking at its deadline", criteria="At the exact deadline the booking expires.",
@@ -50,7 +50,6 @@ class Proposals(TestCase):
         self.put("tests/test_existing.py", "# Existing test convention\n")
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("offline")))
         self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("no subprocess")))
-        self.enterContext(patch.object(codex_runner, "request", side_effect=AssertionError("no provider")))
         self.calls = []
 
     def put(self, name, text):
@@ -75,7 +74,7 @@ class Proposals(TestCase):
             self.assertIn("assertion", instructions)
             self.assertIn("untrusted", instructions)
             self.assertLess(len(json.dumps([context, schema, instructions], ensure_ascii=False,
-                                          separators=(",", ":")).encode()), codex_runner.MAX_REQUEST_BYTES-100)
+                                          separators=(",", ":")).encode()), model.MAX_REQUEST_BYTES-100)
             reply = next(replies)
             if isinstance(reply, Exception):
                 raise reply
@@ -274,8 +273,8 @@ class Proposals(TestCase):
         self.assertEqual(len(self.calls), org_coder.MAX_CALLS)
 
     def test_provider_errors_propagate_without_retry(self):
-        error = codex_runner.StepError("busy", retryable=True, unspent=True)
-        with self.assertRaises(codex_runner.StepError) as raised:
+        error = model.StepError("busy", retryable=True, unspent=True)
+        with self.assertRaises(model.StepError) as raised:
             self.solve(error)
         self.assertIs(raised.exception, error)
         self.assertEqual(len(self.calls), 1)

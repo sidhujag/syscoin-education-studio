@@ -217,8 +217,20 @@ def check_followup(context,choice):
 def details(db, jobs):
     if not installed(db):
         return
+    visible={job["id"] for job in jobs}
     for job in jobs:
-        row=db.execute("""SELECT status,reviewer,reviewed,route,cents,followup FROM org_quality
-                          WHERE job=?""",(job["id"],)).fetchone()
-        if row:
-            job["quality"]=dict(row)
+        row=db.execute("""SELECT q.status,q.reviewer,q.reviewed,q.route,q.cents,q.followup,q.depth,
+                coalesce(m.parent_id,m.id) AS lead,m.active AND m.sector=s.sector AS active
+                FROM org_quality q JOIN org_sessions s ON s.id=q.job
+                JOIN org_members m ON m.id=s.actor WHERE q.job=?""",(job["id"],)).fetchone()
+        if not row:
+            continue
+        details={k:row[k] for k in ("status","reviewer","reviewed","route","cents","followup")}
+        if row["status"] in ("pending","revise") and not row["followup"]:
+            supervisor=_supervisor(db,row["lead"],row["depth"])
+            if not row["active"] or supervisor!=row["reviewer"]:
+                details.update(status="pending" if row["active"] else "archived",
+                               reviewer=supervisor if row["active"] else None,reviewed=None,route="",cents=0)
+        elif row["followup"] and row["followup"] not in visible:
+            details.update(status="archived",followup=None,route="",cents=0)
+        job["quality"]=details

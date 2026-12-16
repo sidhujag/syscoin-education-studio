@@ -19,11 +19,23 @@ export function citation(raw,title=""){
   }catch{return;}
 }
 
+function linkEnd(raw){
+  const pairs={")":"(","]":"[","}":"{"};
+  const balance={};
+  for(const c of raw)balance[c]=(balance[c]||0)+1;
+  while(raw){
+    const c=raw.at(-1),open=pairs[c];
+    if(!/[.,!?:;’”»'。，、！？]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
+    balance[c]--;raw=raw.slice(0,-1);
+  }
+  return raw;
+}
+
 export function answerWithSources(answer){
   const value=node("p","answer");
   let offset=0;
   for(const match of answer.matchAll(/https?:\/\/[^\s<>"\x60]+/gi)){
-    const raw=match[0].replace(/[.,!?:;)\]}]+$/,"");
+    const raw=linkEnd(match[0]);
     const a=citation(raw);
     if(a){
       value.append(answer.slice(offset,match.index),a);

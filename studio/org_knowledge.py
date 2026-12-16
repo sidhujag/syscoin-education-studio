@@ -351,7 +351,7 @@ def _scope(sector, member_id, group_ids, member_only, only_scope):
     groups = tuple(_identity(g) for g in group_ids)
     if "" in groups or type(member_only) is not bool:
         raise ValueError("Specify a valid member and manager scope.")
-    if only_scope not in ("", "personal", "team", "sector", "shared"):
+    if only_scope not in ("", "personal", "team", "sector", "shared", "lessons", "conversation"):
         raise ValueError("Choose a valid memory audience.")
     if member_only:
         if only_scope not in ("", "personal"):
@@ -363,6 +363,14 @@ def _scope(sector, member_id, group_ids, member_only, only_scope):
         return "n.shared=1", ()
     if sector not in SECTORS:
         raise ValueError("Specify the member's sector.")
+    if only_scope in ("lessons", "conversation"):
+        # A member can draw on their own lessons. Raw transcripts and work logs
+        # are observations, separate from learned core beliefs and lessons.
+        if not member:
+            raise ValueError("Choose a member to recall their lessons.")
+        own = """(n.sector=? AND n.member_id=? AND n.kind IN ('core','lesson')
+            AND EXISTS(SELECT 1 FROM org_authors a WHERE a.note_id=n.id AND a.author=n.member_id))"""
+        return ("(n.shared=1 OR "+own+")" if only_scope=="conversation" else own), (sector,member)
     if only_scope == "personal":
         if not member:
             raise ValueError("Choose a member to see personal memories.")

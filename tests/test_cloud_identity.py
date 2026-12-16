@@ -2,8 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from tests.pg_fixture import pg_pool
 from threading import Event
 import time
 import traceback
@@ -37,7 +36,8 @@ def claims(now, nonce, **extra):
 class IdentityTests(TestCase):
     def setUp(self):
         self.now = 1800000000
-        self.auth = auth.Identity(CLIENT, OWNER.upper(), [VIEWER], clock=lambda: self.now)
+        self.pool = self.enterContext(pg_pool())
+        self.auth = auth.Identity(CLIENT, OWNER.upper(), [VIEWER], pool=self.pool, clock=lambda: self.now)
         self.verify = self.enterContext(patch.object(auth, "_verify"))
 
     def login(self, *, service=None, current=None, viewer=False, **extra):
@@ -55,7 +55,7 @@ class IdentityTests(TestCase):
             (CLIENT, OWNER + "\n", []), (CLIENT, "", []),
         ]:
             with self.subTest(client=client, owner=owner), self.assertRaises(ValueError):
-                auth.Identity(client, owner, viewers)
+                auth.Identity(client, owner, viewers, pool=self.pool)
 
     def test_session_and_role_come_from_server_only(self):
         owner_token, owner = self.login(role="viewer")
@@ -82,7 +82,8 @@ class IdentityTests(TestCase):
                       {"iat": True}, {"exp": str(self.now + 30)}):
             with self.subTest(fields=extra), self.assertRaises(auth.Denied):
                 self.login(**extra)
-        self.assertFalse(self.auth._sessions)
+        with self.pool.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM studio_auth_sessions").fetchone()[0], 0)
 
     def test_nonce_is_required_once_even_on_verifier_failure_or_mismatch(self):
         cookie, other = self.auth.nonce(), self.auth.nonce()
@@ -116,7 +117,8 @@ class IdentityTests(TestCase):
         self.verify.side_effect = slow
         with self.assertRaises(auth.Denied):
             self.auth.login(CREDENTIAL, nonce)
-        self.assertFalse(self.auth._sessions)
+        with self.pool.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM studio_auth_sessions").fetchone()[0], 0)
 
     def test_expiry_and_freshness_do_not_slide_with_reads(self):
         start = self.now
@@ -187,7 +189,8 @@ class IdentityTests(TestCase):
             with self.assertRaises(auth.Denied):
                 result.result()
         self.assertEqual(self.verify.call_count, 2)
-        self.assertFalse(self.auth._sessions)
+        with self.pool.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM studio_auth_sessions").fetchone()[0], 0)
 
     def test_bounded_challenges_and_per_account_session_eviction(self):
         with patch.object(auth, "_MAX_CHALLENGES", 2):
@@ -205,38 +208,7 @@ class IdentityTests(TestCase):
         self.assertTrue(self.auth.validate(last))
         self.assertTrue(self.auth.validate(viewer))
 
-    def test_only_subject_bindings_survive_restart(self):
-        directory = self.enterContext(TemporaryDirectory())
-        path = Path(directory) / "identity.sqlite3"
-
-        def open_service():
-            return auth.Identity(CLIENT, OWNER, [VIEWER], bindings_path=path, clock=lambda: self.now)
-
-        original = open_service()
-        token, _ = self.login(service=original)
-        nonce = original.nonce()
-        for secret in (OWNER, SUB, token, CREDENTIAL, nonce):
-            self.assertNotIn(secret.encode(), path.read_bytes())
-        restarted = open_service()
-        self.assertIsNone(restarted.validate(token))
-        with self.assertRaises(auth.Denied):
-            restarted.login(CREDENTIAL, nonce)
-        with self.assertRaises(auth.Denied):
-            self.login(service=restarted, sub="different-owner")
-        with self.assertRaises(auth.Denied):
-            self.login(service=restarted, email=VIEWER, hd="example.org")
-        new, _ = self.login(service=restarted)
-        self.assertTrue(restarted.validate(new))
-
-    def test_binding_storage_failure_is_not_a_temporary_grant(self):
-        directory = self.enterContext(TemporaryDirectory())
-        broken = auth.Identity(CLIENT, OWNER, [], bindings_path=directory, clock=lambda: self.now)
-        with self.assertRaises(auth.Unavailable):
-            self.login(service=broken)
-        self.assertFalse(broken._sessions)
-
-
-@skipUnless(requests, "Hosted Google dependencies are optional in desktop Studio")
+@skipUnless(requests, "Requires Google sign-in dependencies")
 class GoogleVerificationTests(TestCase):
     """Exercise the official verifier, replacing only HTTP with a local fixture."""
 
@@ -249,7 +221,8 @@ class GoogleVerificationTests(TestCase):
 
     def setUp(self):
         self.now = int(time.time())
-        self.auth = auth.Identity(CLIENT, OWNER, [])
+        self.pool = self.enterContext(pg_pool())
+        self.auth = auth.Identity(CLIENT, OWNER, [], pool=self.pool)
         self.request = self.enterContext(patch.object(requests.Session, "request", autospec=True))
         response = requests.Response()
         response.status_code = 200
@@ -281,7 +254,8 @@ class GoogleVerificationTests(TestCase):
             assertion = jwt.encode(signer, claims(self.now, nonce, **fields)).decode()
             with self.assertRaises(auth.Denied):
                 self.auth.login(assertion, nonce)
-        self.assertFalse(self.auth._sessions)
+        with self.pool.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM studio_auth_sessions").fetchone()[0], 0)
 
     def test_no_credentials_in_errors_and_no_session_on_network_failure(self):
         for failure, expected in ((None, auth.Denied), (requests.Timeout(CREDENTIAL), auth.Unavailable)):
@@ -289,4 +263,5 @@ class GoogleVerificationTests(TestCase):
             with self.assertRaises(expected) as caught:
                 self.auth.login(CREDENTIAL, self.auth.nonce())
             self.assertNotIn(CREDENTIAL, "".join(traceback.format_exception(caught.exception)))
-        self.assertFalse(self.auth._sessions)
+        with self.pool.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM studio_auth_sessions").fetchone()[0], 0)

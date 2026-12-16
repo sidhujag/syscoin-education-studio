@@ -30,7 +30,7 @@
 <div><span>Team API calls · 24h</span><strong id="budget">–</strong></div>
 </div></div>
 <section id="team" aria-label="Organization">
-<div class="row team-chat" id="team-chat" hidden><span>Direct the team through Aster.</span><button class="primary" id="ask-aster">Message Aster</button></div>
+<div class="row team-chat" id="team-chat" hidden><button class="primary" id="ask-aster">Message Aster</button><button class="quiet" id="team-threads">All chats</button></div>
 <div class="map"><div id="root"></div><div id="branches"></div></div>
 <div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name or role" placeholder="Name or role"></label></div>
 <div id="filters" class="segments" aria-label="Teams"></div>
@@ -40,8 +40,12 @@
 <div class="columns" id="briefing" hidden>
 <section class="panel"><h2>Initiatives</h2>
 <div id="initiatives"></div><button class="quiet" id="show-more" hidden>Show more</button></section>
-<section class="panel"><h2>Conversations</h2>
-<div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section>
+<section class="panel chats"><div class="row"><h2>Conversations</h2><button type="button" id="new-group">New group</button></div>
+<div class="segments" id="chat-filter" aria-label="Filter conversations">
+<button data-kind="" aria-pressed="true">All</button><button data-kind="dm">Direct</button>
+<button data-kind="group">Groups</button><button data-kind="pair">Between agents</button>
+</div>
+<button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section>
 </div>
 <div class="columns" id="shared-activity">
 <div class="panel"><h2>Recent work</h2><p>Shared activity only. Private conversations stay with the owner.</p><div id="timeline"></div></div>
@@ -49,12 +53,13 @@
 </div>
 </section>
 <section id="engineering" hidden>
-<div class="panel" id="setup" hidden>
-<h2>Set up Engineering</h2>
-<p>For Studio itself, open <a href="#settings">Settings → Studio improvements</a> on a verified production build. For public Python projects, set <code>CLOUD_REPOSITORIES</code> in Vercel to <code>owner/repo@commit</code> using the full 40-character GitHub commit. Separate multiple entries with commas.</p>
-<p>Enable Vercel Sandbox access with OIDC, then redeploy. Check the worker and shared budget in <a href="#settings">Settings</a>.</p>
-</div>
 <div id="engineering-board" class="columns" hidden>
+<div class="panel">
+<h2>Engineering work</h2>
+<p>Accepted patches stay in Studio until you publish them.</p>
+<div id="job-list"></div>
+<div class="buttons"><button id="older-jobs" hidden>Earlier jobs</button><button id="latest-jobs" hidden>Latest jobs</button></div>
+</div>
 <div class="panel">
 <div class="row"><h2 id="assignment-title">Assign an issue</h2><span class="pill">Owner only</span></div>
 <p id="engineering-status"></p>
@@ -70,13 +75,13 @@
 <div class="buttons"><button type="submit" id="assign" class="primary" disabled>Assign issue</button><button type="button" id="reset-issue" hidden>New issue</button></div>
 </form>
 </div>
-<div class="panel">
-<h2>Jobs</h2>
-<p>Review the result here. Accepting a patch keeps it in Studio.</p>
-<div id="job-list"></div>
-<div class="buttons"><button id="older-jobs" hidden>Earlier jobs</button><button id="latest-jobs" hidden>Latest jobs</button></div>
 </div>
-</div>
+<div class="panel" id="setup" hidden>
+<h2 id="review-empty">Nothing to review yet</h2>
+<p>Let Aster request fixes in <a href="#settings">Settings → Studio improvements</a>. Tested changes will appear here.</p>
+<details><summary>Connect a public Python project</summary>
+<p>In Vercel, set <code>CLOUD_REPOSITORIES</code> to <code>owner/repo@commit</code> with the full 40-character commit. Separate entries with commas. Enable Vercel Sandbox access with OIDC and redeploy.</p>
+</details></div>
 </section>
 <section id="settings" hidden>
 <div class="row alert" id="reauth" hidden>Sign in again before managing keys or resources, or starting paid work.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
@@ -139,7 +144,7 @@
 </form>
 <button id="managed-disable" hidden>Stop managed sessions</button>
 <h3>Recorded usage · 24 hours</h3>
-<p id="measured-usage"></p>
+<p id="measured-usage"></p><p id="media-usage" hidden></p>
 </details>
 <details class="panel" id="maintenance" hidden>
 <summary>Studio improvements <span class="pill" id="maintenance-state"></span></summary>
@@ -150,7 +155,7 @@
 </details>
 <details class="panel" id="resources">
 <summary>Resources <span class="pill">Optional</span></summary>
-<p>The team shares servers and can rent GPUs on Clore when you enable it.</p>
+<p>Connect inboxes, share server capacity or enable GPU rentals.</p>
 <div class="row"><span id="resource-status" role="status"></span><button id="resource-refresh">Refresh</button></div>
 <div class="columns" id="resource-body" hidden>
 <div>
@@ -169,8 +174,8 @@
 <p>Add <code>--check</code> to preview the report offline or <code>--once</code> for a single report. For a service, use <code>--token-file</code> with a protected file.</p>
 </div>
 <div><form id="compute" autocomplete="off">
-<label for="provider">Compute provider</label>
-<select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option></select>
+<label for="provider">Service</label>
+<select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option><option value="agentmail">AgentMail</option><option value="botsinbox">BotsInbox</option></select>
 <p id="provider-state"></p>
 <p id="provider-help"></p>
 <label for="compute-key">Provider API key</label>
@@ -179,7 +184,7 @@
 <button id="compute-check" type="button" hidden>Check access</button>
 <button id="compute-show" type="button" hidden>Reveal for 15s</button>
 <button id="compute-remove" type="button" hidden>Remove key</button></div>
-<output id="compute-secret" aria-label="Saved compute key" hidden></output>
+<output id="compute-secret" aria-label="Saved provider key" hidden></output>
 <button id="compute-hide" type="button" hidden>Hide key</button>
 </form>
 <section id="rent" hidden>
@@ -208,13 +213,25 @@
 <div id="job-content"></div>
 </dialog>
 <dialog id="detail" aria-labelledby="person">
-<div class="row"><span class="eyebrow" id="sector"></span><button id="close" aria-label="Close member panel">Close</button></div>
-<div class="row member-heading">
-<h2 id="person"></h2>
-<button type="button" id="call" class="primary" title="Private Studio call" hidden>
-<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
-Call</button>
-</div><p id="description"></p>
+<div class="chat-head">
+<div id="chat-avatar" aria-hidden="true"></div>
+<div class="identity">
+<h2><button id="profile-toggle" type="button" aria-controls="person-more" aria-expanded="false">
+<span id="person"></span><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m4 7 6 6 6-6"/></svg>
+</button></h2>
+<small id="sector"></small>
+</div>
+<button type="button" id="manage-group" hidden>Members</button>
+<button type="button" id="call" aria-label="Call" title="Private Studio call" class="icon" hidden>
+<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
+</button>
+<button id="close" class="icon" aria-label="Close member panel" title="Close">×</button>
+</div>
+<section id="person-more" hidden>
+<p id="description"></p>
+<div id="reports"></div>
+<div id="recent"></div>
+</section>
 <div id="call-bar" class="row" hidden>
 <small id="call-status" role="status"></small>
 <button type="button" id="hear" hidden>Enable sound</button>
@@ -222,19 +239,49 @@ Call</button>
 <button type="button" class="danger" id="hangup" hidden>End call</button>
 </div>
 <div id="call-sources" class="row" aria-label="Sources for this call" hidden></div>
-<div id="reports"></div>
 <section id="chat" hidden>
-<div id="recent"></div>
-<div class="row"><h3 id="chat-label">Private messages</h3><span class="pill" id="chat-badge">Owner only</span></div>
+<div class="sr"><h3 id="chat-label">Private messages</h3><span id="chat-badge">Owner only</span></div>
 <div class="row" id="pages" hidden>
 <button id="older" type="button">Earlier messages</button>
 <button id="latest" type="button" hidden>Back to latest</button>
 </div>
-<div id="messages" aria-live="polite"></div>
+<div id="messages" role="log" aria-live="polite" aria-labelledby="chat-label"></div>
+<div id="typing" role="status" hidden></div>
 <button id="audience" hidden>Review group members</button>
 <div class="row" id="task-option" hidden><small id="target-task"></small><button type="button" id="steer">Steer task</button></div>
-<form id="send"><label id="composer" for="draft">Message</label><textarea id="draft" rows="3" maxlength="1200" required placeholder="Ask about a project…"></textarea>
-<div class="row"><small id="receipt" role="status"></small><button class="primary" id="post">Send</button></div></form>
+<form id="send">
+<div id="quote" class="quote" hidden></div>
+<div id="attachments" hidden></div>
+<div id="emoji-tray" role="group" aria-label="Choose an emoji" hidden></div>
+<div class="composer-bar">
+<input type="file" hidden multiple id="files" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm">
+<button class="icon" id="attach" type="button" aria-label="Attach photos or videos" title="Add photos or clips">+</button>
+<label class="sr" id="composer" for="draft">Message</label>
+<textarea id="draft" rows="1" maxlength="1200" placeholder="Message…" enterkeyhint="send"></textarea>
+<button type="button" class="icon" id="emoji" aria-expanded="false" aria-controls="emoji-tray" aria-label="Emoji" title="Emoji">
+<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5q3.5 4.5 7 0M9 9.4v.4M15 9.4v.4"/></svg>
+</button>
+<button class="primary" id="post" type="submit" title="Send">Send</button>
+</div>
+</form>
+<small id="receipt" role="status"></small>
 </section>
+</dialog>
+<dialog id="group-picker" aria-labelledby="group-title">
+<form id="group-form">
+<div class="row"><h2 id="group-title">New group</h2><button class="icon" type="button" aria-label="Close group settings" id="group-close">×</button></div>
+<label id="group-label">Group name<input id="group-name" required maxlength="72" placeholder="Project or topic"></label>
+<div id="group-modes" class="segments" hidden>
+<button id="group-add" type="button">Add</button><button id="group-remove" type="button">Remove</button>
+</div>
+<input id="group-find" type="search" aria-label="Find members" placeholder="Name or role">
+<div id="group-people"></div>
+<div class="row"><small id="group-total" aria-live="polite"></small><button id="group-save" class="primary">Create</button></div>
+<small id="group-notice" role="status"></small>
+</form>
+</dialog>
+<dialog id="photo-view" aria-label="Attached image">
+<button id="photo-close" class="icon" aria-label="Close image">×</button>
+<img id="photo-full" alt="Attached image">
 </dialog>
 </body></html>

@@ -18,8 +18,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import psycopg
 
-from studio.cloud_vault import Conflict, VaultError
-from studio.pg_vault import Vault
+from studio.cloud_vault import Conflict, VaultError, Vault
 from tests.pg_fixture import pg_pool
 
 
@@ -40,7 +39,7 @@ class PostgresVaultTest(TestCase):
         vault = Vault(self.pool, MASTER)
         self.assertEqual(vault.metadata(), dict(configured=False, revision=0, updated_at=0, hint=""))
         self.assertIsNone(vault.read())
-        with patch("studio.pg_vault.time.time", return_value=1798000000):
+        with patch("studio.cloud_vault.time.time", return_value=1798000000):
             saved = vault.write(SAMPLE, 0)
         self.assertEqual(saved, dict(configured=True, revision=1, updated_at=1798000000, hint="••••ABCD"))
         second = Vault(self.pool, MASTER.rstrip("="))

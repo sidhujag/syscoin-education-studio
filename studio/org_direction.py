@@ -112,8 +112,6 @@ def attach(db, who, context):
 
 
 def current(db, context):
-    """A spoken update must match the setup state the manager actually reviewed."""
-    if "email_followup" in context and org_inboxes.followup(db,context["you"]["id"]) != context["email_followup"]:
-        return False
-    coverage = context.get("markets",{}).get("coverage")
-    return coverage is None or coverage==org_inboxes.coverage(db)
+    """Recheck a lead's own follow-ups. Global coverage is a point-in-time count."""
+    return ("email_followup" not in context or
+            org_inboxes.followup(db,context["you"]["id"])==context["email_followup"])

@@ -3,7 +3,7 @@ import json
 import struct
 from unittest import TestCase
 
-from studio import codex_runner, organization, org_personality, org_runtime, org_store
+from studio import model, org_personality, org_runtime, org_store
 from tests import test_org_runtime as scripted
 from tests.test_org_readers import answer
 
@@ -23,7 +23,9 @@ class PersonalityTests(TestCase):
         self.f.update("UPDATE org_minds SET next_at=?, review_at=0", self.f.now + 7 * org_store.DAY)
 
     def view(self, actor=ACTOR):
-        return organization.read(self.f.swarm, "member", {"id": actor}, now=self.f.now)
+        with org_store.database(self.f.path) as db:
+            return dict(member=dict(org_store.member(db,actor,active=False)), traits=org_personality.active(db,actor),
+                        changes=org_personality.changes(db,actor))
 
     def turn(self, value, actor=ACTOR):
         self.f.ask(actor)
@@ -39,7 +41,7 @@ class PersonalityTests(TestCase):
         view = "The diagram needs labels."
         original = habit("Trace the indigo line.", perspective=view)
         for invalid in ({**original, "member_id": PEER}, {**original, "id": True}, {"action": "add"}):
-            self.assertFalse(codex_runner._matches(invalid, org_personality.schema()))
+            self.assertFalse(model._matches(invalid, org_personality.schema()))
         self.turn(original)
         first, = self.view()["traits"]
         self.assertIn(org_personality.INSTRUCTIONS, f.request.call_args.args[4])

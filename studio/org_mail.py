@@ -14,7 +14,7 @@ import re
 import unicodedata
 from urllib.parse import quote, urlencode
 
-from . import community, triage
+from . import text_rules
 
 HOST = "api.agentmail.to"
 _LIMIT = 25
@@ -167,7 +167,7 @@ def _private(row):
         if len(value) > (250_000 if "html" in key else 32768):
             return True
         field = _plain(value)
-        if (triage.SECRET.search(field) or community.INLINE_SECRET.search(field)
+        if (text_rules.SECRET.search(field) or text_rules.INLINE_SECRET.search(field)
                 or _PRIVATE.search(field) or _PRIVATE.search(field.replace("_", " "))):
             return True
         # Hidden markup and links never become excerpts. Ignore their numeric

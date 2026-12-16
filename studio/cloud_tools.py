@@ -55,10 +55,11 @@ def eligible(db, now, context):
     return used["calls"]+reserved+2<=ctl["budget"]
 
 
-def search(db, who, query, index, inputs, trace, now):
+def search(db, who, query, index, inputs, trace, now, *, vector=None):
     """The authenticated turn fixes the audience. No model-provided member IDs or scopes."""
     from . import org_coordination, org_perspective
-    vector=index.query(query) if index else None
+    if vector is None and index:
+        vector=index.query(query)
     notes=org_knowledge.search(db,query,sector=who["sector"],member_id=who["id"],
               group_ids=store.ancestors(db,who),vector=vector,limit=6)
     omitted=set()

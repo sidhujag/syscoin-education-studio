@@ -3,10 +3,11 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from tests.hosted_fixture import authorize
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import codex_runner, org_agenda as agenda, org_brain, org_runtime, org_store as store, organization
+from studio import model, org_agenda as agenda, org_brain, org_runtime, org_store as store
 
 
 NOW = 1_800_000_000
@@ -18,20 +19,20 @@ def decision(action="new", key=0, title="", minutes=0, repeat=0):
 
 class AgendaTests(TestCase):
     def setUp(self):
-        for name in ("socket.socket.connect", "subprocess.Popen", "studio.codex_runner.request"):
+        for name in ("socket.socket.connect", "subprocess.Popen"):
             self.enterContext(patch(name, side_effect=AssertionError("No external actions")))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "local.sqlite"
         store.init(self.path, NOW)
-        self.swarm = SimpleNamespace(db_path=self.path, model_provider="codex", models={"worker": "fixture"}, catalog={})
+        self.swarm = SimpleNamespace(db_path=self.path, model_provider="api", models={"worker": "fixture"}, catalog={})
         self.actor = {"id": "engineering"}
 
     def test_schema_is_strict_and_normal_revisits_are_backward_compatible(self):
         schema = agenda.schema()
         item = decision(title="Compare two examples", minutes=90)
         for value in (42, item, decision("complete", 8)):
-            self.assertTrue(codex_runner._matches(value, schema))
+            self.assertTrue(model._matches(value, schema))
         for value in (False, 3.5, {}, {**item, "to": "marketing"}, {**item, "action": "send"}):
-            self.assertFalse(codex_runner._matches(value, schema))
+            self.assertFalse(model._matches(value, schema))
         with store.database(self.path, write=True) as db:
             for delay, minutes in ((-1, 10), (45, 45), (99999, 10080)):
                 self.assertEqual(agenda.apply(db, self.actor, NOW, delay), NOW + minutes * 60)
@@ -184,9 +185,7 @@ class AgendaTests(TestCase):
                 self.assertEqual([row["title"] for row in context["agenda"]], [title])
                 for other in set(plans.values()) - {title}:
                     self.assertNotIn(other, json.dumps(context))
-        view = organization.read(self.swarm, "member", {"id": staff}, now=NOW)
-        self.assertEqual([row["title"] for row in view["agenda"]], [plans[staff]])
-        self.assertNotIn(plans[staff], json.dumps(organization.read(self.swarm, now=NOW)))
+            self.assertEqual([row["title"] for row in agenda.describe(db,staff,NOW)],[plans[staff]])
 
     def test_scheduled_reader_wakes_after_early_mail_then_passes(self):
         from tests.test_org_readers import answer
@@ -204,17 +203,17 @@ class AgendaTests(TestCase):
             seen.append(context["agenda"])
             return next(responses), (12, 6)
 
-        with patch.object(codex_runner, "request", side_effect=provider):
-            self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW))
-            store.init(self.path, NOW + 1)
-            with store.database(self.path, write=True) as db:
-                store.event(db, NOW + 60, "owner", "message", "Another idea", "What about this version?",
-                            peer=reader, notify=True)
-            self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW + 60))
-            with store.database(self.path) as db:
-                self.assertEqual(store.member(db, reader)["next_at"], NOW + 1800)
-            self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW + 1800))
-            self.assertFalse(org_runtime.process_one(self.swarm, clock=lambda: NOW + 5400))
+        authorize(self.swarm,NOW,provider)
+        self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW))
+        store.init(self.path, NOW + 1)
+        with store.database(self.path, write=True) as db:
+            store.event(db, NOW + 60, "owner", "message", "Another idea", "What about this version?",
+                        peer=reader, notify=True)
+        self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW + 60))
+        with store.database(self.path) as db:
+            self.assertEqual(store.member(db, reader)["next_at"], NOW + 1800)
+        self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW + 1800))
+        self.assertFalse(org_runtime.process_one(self.swarm, clock=lambda: NOW + 5400))
         self.assertEqual(seen[0], [])
         self.assertFalse(seen[1][0]["due"])
         self.assertTrue(seen[2][0]["due"])

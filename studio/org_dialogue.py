@@ -5,7 +5,7 @@ Keep the original rows for revalidation if an excerpt is used on a turn.
 """
 from itertools import islice
 
-from . import org_aster_context, org_chat, org_coordination, org_delivery, org_meet_history, org_readers, org_store
+from . import org_conversation, org_chat, org_coordination, org_delivery, org_meet_history, org_readers, org_store
 
 
 def _channel(row, actor):
@@ -21,7 +21,7 @@ def _channel(row, actor):
         return "member DM"
 
 
-def _read(db, actor, now, ids=None):
+def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
     who = db.execute("SELECT parent_id,sector,rank FROM org_members WHERE id=? AND active",(actor,)).fetchone()
     if not who:
         return
@@ -39,15 +39,16 @@ def _read(db, actor, now, ids=None):
         restrictions += " AND e.id IN (SELECT value FROM json_each(:ids))"
     records = db.execute(f"""WITH visible(id,group_id,revision) AS (
             SELECT id,NULL,NULL FROM org_events WHERE kind!='group'
-              AND (member_id=:actor OR (peer_id=:actor AND unread=0))
+              AND (member_id=:actor OR (peer_id=:actor AND (unread=0 OR
+                  (:direct AND member_id='owner' AND kind IN ('message','decision')))))
             UNION ALL
             SELECT l.event_id,g.id,g.revision FROM org_chat_members c
               JOIN org_chat_groups g ON g.id=c.group_id
               JOIN org_chat_log l ON l.thread='group:'||g.id
               JOIN org_events p ON p.id=l.event_id
               WHERE c.member_id=:actor AND l.event_id>c.joined_after AND p.created_at>=g.created_at
-                AND (l.event_id<=c.seen OR p.member_id=:actor))
-        SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,l.thread,v.group_id,v.revision,
+                AND (l.event_id<=c.seen OR p.member_id=:actor OR :pending))
+        SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,l.thread,v.group_id,v.revision,
                m.name AS author_name,recipient.name AS recipient_name,
                m.sector='community' AND m.rank='staff' AS simulated,
                EXISTS(SELECT 1 FROM org_chat_answers a JOIN org_events q ON q.id=a.message
@@ -58,11 +59,11 @@ def _read(db, actor, now, ids=None):
           LEFT JOIN org_members recipient ON recipient.id=e.peer_id
         WHERE l.inferred=0 AND e.work_id IS NULL AND (m.id IS NOT NULL OR e.member_id='owner')
           AND e.created_at BETWEEN 1 AND :now AND length(e.body) BETWEEN 1 AND 1200 {restrictions}
-        ORDER BY e.id DESC""",dict(actor=actor,now=now,ids=org_store.compact(ids)))
+        ORDER BY e.id DESC""",dict(actor=actor,now=now,ids=org_store.compact(ids),direct=direct,pending=pending))
     for row in records:
         via = _channel(row,actor)
         body = row["body"]
-        if (not via or org_delivery.REFERENCE.search(body) or org_aster_context.confidential(body)
+        if (not via or org_delivery.REFERENCE.search(body) or org_conversation.confidential(body)
                 or not org_meet_history._safe(body)):
             continue
         own = row["member_id"]==actor
@@ -76,6 +77,8 @@ def _read(db, actor, now, ids=None):
                 continue
         item = dict(id=row["id"],at=row["created_at"],via=via,text=body,
                     sender="you" if own else "participant" if reader else row["member_id"])
+        if row["reply_to"] and row["reply_to"]<row["id"]:
+            item["reply_to"]=row["reply_to"]
         if row["simulated"] and not reader:
             item["simulated"] = True
         if via=="member DM" and not reader:
@@ -90,9 +93,34 @@ def _read(db, actor, now, ids=None):
         yield item
 
 
-def rows(db, member_id, now):
+def _read(db, actor, now, ids=None, *, direct=False):
+    records=_eligible(db,actor,now,ids,direct=direct)
+    items=list(islice(records,64)) if ids is None else list(records)
+    # Fetch only original, visible sources in this member's current interval.
+    # Never copy a quote into another message, or recursively expand a chain.
+    targets={item["reply_to"] for item in items if item.get("reply_to")}
+    parents={row["id"]:row for row in _eligible(db,actor,now,sorted(targets),direct=direct)} if targets else {}
+    for item in items:
+        ref=parents.get(item.get("reply_to"))
+        if ref and all(ref.get(k)==item.get(k) for k in ("via","group_id","peer_id")):
+            item["reply"]={k:ref[k] for k in ("sender","sender_name","simulated","at") if k in ref}
+            item["reply"]["text"]=ref["text"][:260]
+        yield item
+
+
+def amended(db, actor, now, cursor, sources):
+    if not sources:
+        return False
+    rows=db.execute("""SELECT id FROM org_events WHERE id>? AND member_id!=?
+        AND reply_to IN (SELECT value FROM json_each(?))""",
+        (cursor,actor,org_store.compact(sorted(sources))))
+    ids=[r[0] for r in rows]
+    return bool(ids) and any(_eligible(db,actor,now,ids,direct=True,pending=True))
+
+
+def rows(db, member_id, now, *, direct=False):
     """Up to 64 most recent eligible events, newest first."""
-    return list(islice(_read(db,member_id,now),64))
+    return list(_read(db,member_id,now,direct=direct))
 
 
 def current(db, member_id, items, now):

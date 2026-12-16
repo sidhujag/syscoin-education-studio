@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from studio import cloud_ci, cloud_provider, cloud_source, org_builder
 from studio import org_engineering as eng, org_runtime, org_store, organization
-from studio.swarm import Swarm
+from tests.hosted_fixture import hosted
 from tests.test_cloud_ci import SimulatedSandbox
 from tests.test_cloud_provider import reply, response
 
@@ -33,9 +33,7 @@ class Double(unittest.TestCase):
 class BuilderFixture:
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {"STUDIO_MODEL_PROVIDER": "api"}, clear=True))
-        for target in ("socket.socket.connect", "socket.getaddrinfo", "studio.org_pull.submit",
-                       "studio.org_pull.verify_origin", "studio.codex_runner.request",
-                       "studio.org_native_ci.run", "studio.org_ci.run"):
+        for target in ("socket.socket.connect", "socket.getaddrinfo"):
             unused = self.enterContext(patch(target, side_effect=AssertionError(target)))
             self.addCleanup(unused.assert_not_called)
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -59,7 +57,7 @@ class BuilderFixture:
         self.before = self.during = self.during_ci = lambda: None
         self.sent = []
         self.fail_first = False
-        self.swarm = Swarm(self.home/"state.sqlite", SOURCES)
+        self.swarm = hosted(self.home/"state.sqlite", SOURCES)
         self.path = self.swarm.db_path = self.workspace()
         self.swarm.org_api_model = "hosted-issue-model"
         self.swarm.org_api_request = cloud_provider.Provider(self.fail, for_sector=self.load)

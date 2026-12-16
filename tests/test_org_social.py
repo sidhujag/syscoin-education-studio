@@ -25,7 +25,7 @@ class Reply(BytesIO):
 
 def post(number, *, at=NOW, **changes):
     return {"id": str(number), "text": "@StudioMember What does this mean?", "author_id": "77",
-            "created_at": social.community._iso(at), **changes}
+            "created_at": social._iso(at), **changes}
 
 
 def mentions(*posts, authors=()):
@@ -114,7 +114,7 @@ class OrgSocialTests(unittest.TestCase):
             "text": "@StudioMember What does this mean?", "url": "https://x.com/PublicReader/status/111", "at": NOW})
         me, page = self.requests("api.x.com")
         self.assertEqual((me[0], page[0]), ("/2/users/me", "/2/users/42/mentions"))
-        self.assertEqual(page[1]["start_time"], [social.community._iso(NOW-1)])
+        self.assertEqual(page[1]["start_time"], [social._iso(NOW-1)])
         self.assertEqual(page[1]["expansions"], ["author_id"])
         self.assertIn("protected", page[1]["user.fields"][0])
         self.assertEqual(page[1]["max_results"], ["25"])
@@ -217,7 +217,7 @@ class OrgSocialTests(unittest.TestCase):
 
     def test_no_redirects_error_body_leaks_or_transport_exception_context(self):
         for response in (Reply({}, 302, Location="https://unrelated.invalid/" + TOKEN),
-                         Reply({"error": TOKEN}), Reply(TOKEN.encode()), Reply(b"x"*(social.community.MAX_RESPONSE+1)),
+                         Reply({"error": TOKEN}), Reply(TOKEN.encode()), Reply(b"x"*(social.MAX_RESPONSE+1)),
                          OSError(TOKEN), TimeoutError(TOKEN)):
             self.respond(response)
             with self.assertRaises(social.SocialError) as failure:

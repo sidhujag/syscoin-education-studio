@@ -1,6 +1,7 @@
 """Cross-channel behaviour. Exercise the worker and its real SQLite history offline."""
 import unittest
 from tests import test_org_runtime as scripted
+from studio import cloud_voice, org_spoken, org_store as store
 
 
 class PersonalRecall(unittest.TestCase):
@@ -8,28 +9,65 @@ class PersonalRecall(unittest.TestCase):
         f = self.f = scripted.OrganizationRuntime()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.request.side_effect = self.answer
 
-    def answer(self, name, model, context, schema, instructions, **opts):
-        if name != "organization_reply":
-            return self.f.provider(name,model,context,schema,instructions,**opts)
-        if self.f.before:
-            self.f.before()
-        opts["before_send"]()
-        self.f.sent.append(context)
-        if self.f.during:
-            self.f.during()
-        return {"answer":self.f.answer.get("answer","Understood.")},scripted.USAGE
+    def speaking(self,actor,prompt,answer=None):
+        f=self.f
+        with store.database(f.path,write=True) as db:
+            org_spoken.install(db)
+            who=store.member(db,actor)
+            history=cloud_voice._memory(db,who,prompt,f.now,None,False).get("messages",[])
+            ticket="offline-"+str(f.now)
+            call=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,
+                status,revision,deployment) VALUES(?,?,'Studio call',?,?,?,'live',1,'offline') RETURNING *""",
+                (ticket,actor,who["sector"],f.now,f.now+1800)).fetchone()
+            fragments=[{"id":"one","role":"user","from":0,"to":500,"text":prompt}]
+            if answer:
+                fragments.append({"id":"two","role":"assistant","from":1200,"to":1800,"text":answer})
+            f.now+=2
+            org_spoken.write(db,call,who,fragments,f.now)
+            db.execute("UPDATE org_calls SET status='ended',finished=? WHERE ticket=?",(f.now,ticket))
+            return history
 
     def turn(self, actor, prompt, *, voice=False, **options):
         f = self.f
         f.now += 4
-        f.owner_action("ask" if voice else "message",member_id=actor,body=prompt)
+        if voice:
+            return self.speaking(actor,prompt,options.get("answer"))
+        f.owner_action("message",member_id=actor,body=prompt)
         self.assertTrue(f.tick(after=5,**options))
         ctx = f.sent[-1]
         self.assertEqual(ctx["you"]["id"],actor)
         self.assertNotIn("_episode_rows",ctx)
         return ctx.get("earlier_studio",[])
+
+    def test_a_reply_corrects_its_subject_across_a_restart_and_call(self):
+        f=self.f
+        actor="auxpow"
+        first=f.owner_action("message",member_id=actor,body="The Eucalyptus build runs on Friday.")
+        self.assertTrue(f.tick(after=10))
+        self.turn(actor,"The Lavender build runs on Thursday.")
+        f.owner_action("message",member_id=actor,body="Actually use Tuesday instead.",reply_to=first["event_id"])
+        self.assertTrue(f.tick(after=10))
+        f.restart()
+        for topic,day in [("Eucalyptus","Tuesday"),("Lavender","Thursday")]:
+            result=self.turn(actor,topic,voice=True)
+            self.assertIn(day,result[0]["text"])
+            if topic=="Eucalyptus":
+                self.assertIn(topic,result[0]["reply"]["text"])
+            else:
+                self.assertNotIn("Tuesday",str(result))
+
+    def test_owner_amendment_of_recalled_post_stops_inflight_answer(self):
+        f=self.f
+        actor="auxpow"
+        post=f.owner_action("message",member_id=actor,body="The Eucalyptus build runs on Friday.")
+        self.assertTrue(f.tick(after=10))
+        f.owner_action("message",member_id=actor,body="When is the Eucalyptus build?")
+        def amend():
+            f.owner_action("message",member_id=actor,body="Make that Tuesday instead.",reply_to=post["event_id"])
+        self.assertTrue(f.tick(after=10,during=amend,report="Friday",memory="Obsolete date."))
+        self.assertEqual(f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
+        self.assertFalse(f.rows("SELECT id FROM org_notes WHERE body='Obsolete date.'"))
 
     def test_same_topic_different_people_and_latest_correction(self):
         for actor,place in (("engineering","Maple Park"),("marketing","Clover Glen"),("auxpow","Eagle Bay")):
@@ -63,16 +101,8 @@ class PersonalRecall(unittest.TestCase):
         self.assertNotIn("hummingbird",str(result))
         self.assertIn("Willow Point",str(self.turn("coordinator","How do you know?",voice=True)))
 
-    def test_correction_during_reply_prevents_persisting_an_outdated_answer(self):
-        f = self.f
-        f.stop()
-        f.owner_action("message",member_id="coordinator",body="Our newsletter title is Orchard.")
-        item = f.owner_action("ask",member_id="coordinator",body="What is our newsletter title?")
-        def change():
-            f.owner_action("message",member_id="coordinator",body="Correction. Our newsletter title is Grove.")
-        self.assertTrue(f.tick(after=5,during=change,answer="Orchard."))
-        self.assertEqual(tuple(f.one("SELECT status,answer FROM org_questions WHERE id=?",item["item_id"])),
-                         ("cancelled",""))
-        self.assertEqual(f.usage()["calls"],1)
-        f.restart()
-        self.assertIn("Grove",self.turn("coordinator","What is the newsletter title?",voice=True)[0]["text"])
+    def test_correction_between_calls_follows_the_member_on_restart(self):
+        self.turn("protocol","Our newsletter title is Orchard.",voice=True)
+        self.turn("protocol","Correction. Our newsletter title is Grove.")
+        self.f.restart()
+        self.assertIn("Grove",self.turn("protocol","What is the newsletter title?",voice=True)[0]["text"])

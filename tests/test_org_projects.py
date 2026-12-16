@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import organization, org_delivery, org_projects as projects, org_readers, org_store as store, org_work
-from studio.capabilities import connect
+from studio import org_delivery, org_projects as projects, org_readers, org_store as store, org_work
+from studio.org_store import connect
 from tests import test_org_runtime
 
 
@@ -232,7 +232,8 @@ class OrganizationProjects(TestCase):
         swarm = SimpleNamespace(db_path=self.path)
 
         def page(actor="engineering", **query):
-            return organization.read(swarm,"projects",{"manager_id":actor,**query})
+            with store.database(swarm.db_path) as db:
+                return projects.board(db,actor,**query)
 
         first = page()
         self.assertEqual((first["total"],len(first["items"])),(len(ids),projects.BOARD_LIMIT))
@@ -243,15 +244,15 @@ class OrganizationProjects(TestCase):
         # A newer edit on the first page cannot shift either older boundary.
         self.decide("protocol",ids[-1],body="Another checkpoint.")
         self.db.commit()
-        more = page(before=str(first["next_before"]))
+        more = page(before=first["next_before"])
         self.assertEqual(more["total"],len(ids))
         self.assertEqual([p["id"] for p in first["items"]+more["items"]],ids[::-1])
         self.assertIsNone(more["next_before"])
         blocked = page(status="blocked")
         self.assertEqual((blocked["total"],blocked["counts"]),(3,first["counts"]))
         self.assertEqual([p["id"] for p in blocked["items"]],ids[2::-1])
-        target = str(card["id"])
-        earlier = page(project_id=target,before=str(card["next_update_before"]))
+        target = card["id"]
+        earlier = page(project_id=target,before=card["next_update_before"])
         self.assertEqual(earlier["total"],1)
         old, = earlier["items"]
         self.assertIsNone(old["next_update_before"])
@@ -259,7 +260,7 @@ class OrganizationProjects(TestCase):
         self.assertEqual(len({u["id"] for u in combined}),card["update_count"])
         self.assertEqual(combined[-1]["kind"],"create")
         self.assertEqual(page(project_id=target)["items"][0]["updates"][0]["body"],"Another checkpoint.")
-        self.assertEqual(page("marketing",project_id=target,before="1000")["items"],[])
+        self.assertEqual(page("marketing",project_id=target,before=1000)["items"],[])
         for fields in (dict(before="-1"),dict(project_id="0"),dict(status="finished")):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 page(**fields)
@@ -364,7 +365,8 @@ class OrganizationProjects(TestCase):
         runtime.ask("protocol")
         goal = dict(action="create",id=0,title="Finality guide",body="Make a diagram.",status="active",lead_id="auxpow")
         self.assertTrue(runtime.tick(project=goal))
-        card, = organization.read(runtime.swarm,"projects",{"manager_id":"engineering"})["items"]
+        with store.database(runtime.path) as db:
+            card, = projects.board(db,"engineering")["items"]
         progress = dict(action="update",id=card["id"],title="",body="Diagram ready.",status="",lead_id="")
         self.assertTrue(runtime.tick(after=5,project=progress,deliverable=test_org_runtime.BRIEF))
         lead = runtime.sent[-1]
@@ -373,7 +375,8 @@ class OrganizationProjects(TestCase):
         self.assertEqual(lead["projects"][0]["id"], card["id"])
         runtime.ask("protocol")
         self.assertTrue(runtime.tick(after=5,project={**progress,"status":"done","body":"Diagram reviewed."}))
-        done, = organization.read(runtime.swarm,"projects",{"manager_id":"protocol"})["items"]
+        with store.database(runtime.path) as db:
+            done, = projects.board(db,"protocol")["items"]
         self.assertEqual(done["status"],"done")
         self.assertEqual(done["work_title"],test_org_runtime.BRIEF["title"])
         self.assertEqual(done["updates"][1]["member_id"],"auxpow")

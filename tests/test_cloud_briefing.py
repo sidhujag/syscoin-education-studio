@@ -63,3 +63,127 @@ class Briefing(TestCase):
         last=self.client.get(web.API+"briefing").json()["threads"][0]
         self.assertEqual(last["title"],"Engineering review")
         self.assertEqual(last["revision"],group["revision"]+1)
+
+    def test_filter_crosses_the_first_page_and_includes_empty_groups(self):
+        self.login()
+        path=self.service.swarm.db_path
+        with org_store.database(path,write=True) as db:
+            org_store.event(db,1,"marketing","handoff","Reply","Wednesday",peer="engineering")
+            for n in range(131):
+                org_chat.change(db,n+2,dict(action="create_group",title=f"Test group {n}",members=["marketing","protocol"]))
+        self.assertTrue(self.client.get(web.API+"briefing").json()["more_threads"])
+        first=self.client.get(web.API+"briefing&kind=group").json()
+        last=self.client.get(web.API+"briefing&kind=group&page=2").json()
+        self.assertFalse(last["more_threads"])
+        self.assertEqual([r["title"] for r in first["threads"]+last["threads"]],
+                         [f"Test group {n}" for n in reversed(range(131))])
+        between=self.client.get(web.API+"briefing&kind=pair").json()
+        self.assertEqual([r["preview"] for r in between["threads"]],["Wednesday"])
+        for cursor in ("kind=agent","page=0","page=bad","page=2&page=3"):
+            self.assertEqual(self.client.get(web.API+"briefing&"+cursor).status_code,400)
+
+    def test_message_media_is_atomic_scoped_and_retryable_after_restart(self):
+        from base64 import b64encode
+        from uuid import uuid4
+        from studio import cloud_media, org_brain
+        self.login()
+        v=self.client.get(web.API+"settings").json()["version"]
+        key=str(uuid4())
+        jpeg=b"\xff\xd8\xfffixture\xff\xd9"
+        part=b"\x89PNG\r\n\x1a\n"+b"a"*(cloud_media.CHUNK-8)
+        def enc(b):
+            return b64encode(b).decode()
+        first=dict(id=key,part=0,mime="image/png",size=len(part)+5,preview=enc(jpeg),data=enc(part))
+        last=dict(id=key,part=1,data=enc(b"bytes"))
+        message=dict(member_id="coordinator",version=v,request_id="photo",body="Check this.",media=[key])
+        for wrong in [dict(first,mime="image/svg+xml"),dict(first,preview=enc(b"<p>"))]:
+            self.assertEqual(self.client.post(web.API+"upload",json=wrong).status_code,400)
+        for client in (self.client,self.cold(self.client)):
+            self.assertTrue(client.post(web.API+"upload",json=first).is_success)
+        self.assertFalse(self.client.post(web.API+"upload",json=dict(first,data=enc(part[:-1]+b"b"))).is_success)
+        self.assertEqual(self.client.post(web.API+"message",json=message).status_code,400)
+        self.assertFalse(self.client.get(web.DM).json()["items"])
+        self.assertTrue(self.client.post(web.API+"upload",json=last).is_success)
+        sent=self.client.post(web.API+"message",json=message)
+        self.assertTrue(sent.is_success,sent.text)
+        cold=self.cold(self.client)
+        self.assertEqual(cold.post(web.API+"message",json=message).json(),sent.json())
+        self.assertTrue(cold.post(web.API+"upload",json=last).is_success)
+        self.assertFalse(cold.post(web.API+"message",json=dict(message,request_id="reuse")).is_success)
+        rows=cold.get(web.DM).json()["items"]
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["media"],[dict(id=key,mime="image/png",size=len(part)+5)])
+        read=dict(id=key,event_id=rows[0]["id"],part=0)
+        for idx,p in enumerate((jpeg,part,b"bytes"),-1):
+            self.assertEqual(cold.post(web.API+"media",json=dict(read,part=idx)).json(),{"data":enc(p)})
+        self.assertFalse(cold.post(web.API+"media",json=dict(read,event_id=read["event_id"]+1)).is_success)
+        self.assertNotIn(key,cold.get(web.API+"snapshot").text+cold.get(web.API+"briefing").text)
+        path=self.service.swarm.db_path
+        with org_store.database(path) as db:
+            for who in ("coordinator","engineering"):
+                ctx=org_brain.prepare(db,org_store.member(db,who),[],int(time.time()))[0]
+                self.assertEqual([p.jpeg for p in cloud_media.previews(path,ctx)],
+                                 [jpeg] if who=="coordinator" else [])
+        reader=self.open()
+        self.login("reader",reader)
+        remove=dict(event_id=read["event_id"],id=key,confirm=True)
+        for op,body in (("upload",first),("media",read),("group",{}),("remove-media",remove)):
+            self.assertEqual(reader.post(web.API+op,json=body).status_code,403)
+
+        for wrong in [dict(remove,confirm=False),dict(remove,event_id=remove["event_id"]+2)]:
+            self.assertEqual(cold.post(web.API+"remove-media",json=wrong).status_code,400)
+        self.assertTrue(cold.get(web.API+"settings").json()["media"]["bytes"])
+        for _ in range(2):
+            self.assertTrue(cold.post(web.API+"remove-media",json=remove).is_success)
+        self.assertEqual(cold.post(web.API+"message",json=message).json(),sent.json())
+        self.assertFalse(cold.post(web.API+"upload",json=first).is_success)
+        self.assertFalse(cold.post(web.API+"media",json=read).is_success)
+        self.assertNotIn("media",cold.get(web.DM).json()["items"][0])
+        self.assertEqual(cold.get(web.API+"settings").json()["media"]["bytes"],0)
+        with self.service.pool.connection() as pg:
+            self.assertEqual(pg.execute("SELECT count(*) FROM studio_media_chunk").fetchone()[0],0)
+        # A dropped final chunk can be retried with the same ID after expiry.
+        other=str(uuid4())
+        self.assertTrue(cold.post(web.API+"upload",json=dict(first,id=other)).is_success)
+        with self.service.pool.connection() as pg:
+            pg.execute("UPDATE studio_media SET created=now()-interval '25 hours' WHERE id=%s",(other,))
+        self.assertEqual(cold.post(web.API+"upload",json=dict(last,id=other)).json()["code"],"expired")
+        for part in (first,last):
+            self.assertTrue(cold.post(web.API+"upload",json=dict(part,id=other)).is_success)
+
+    def test_groups_teams_versioned_replies_and_new_joiner_boundary(self):
+        from studio import org_brain
+        self.login()
+        def send(op, request, status=200, **fields):
+            version=self.client.get(web.API+"settings").json()["version"]
+            message=dict(request_id=request,version=version,**fields)
+            reply=self.client.post(web.API+op,json=message)
+            self.assertEqual(reply.status_code,status,reply.text)
+            if status==200:
+                self.assertEqual(self.cold(self.client).post(web.API+op,json=message).json(),reply.json())
+            return reply.json()
+        g=send("group","create",action="create_group",title="Design",members=[],teams=["engineering"])
+        key=g["group_id"]
+        url=web.API+"conversation&member=group:"+str(key)
+        roster=self.client.get(url).json()["group"]
+        self.assertIn("engineering",roster["members"])
+        self.assertIn("auxpow",roster["members"])
+        a=send("group-message","a",group_id=key,revision=1,body="Prior text 🙂")["event_id"]
+        dm=send("message","dm",member_id="coordinator",body="Different chat")["event_id"]
+        send("group-message","x",409,group_id=key,revision=1,body="No",reply_to=dm)
+        send("message","y",409,member_id="coordinator",body="No",reply_to=a)
+        send("group","add",action="add_group",group_id=key,revision=1,members=["marketing"],teams=[])
+        send("group","stale",409,action="remove_group",group_id=key,revision=1,members=["marketing"],teams=[])
+        send("group-message","b",group_id=key,revision=2,body="New text",reply_to=a)
+        items=self.client.get(url).json()["items"]
+        self.assertEqual(len(items),2)
+        self.assertEqual(items[1]["reply"],dict(id=a,member_id="owner",body="Prior text 🙂"))
+        send("message","dm2",member_id="coordinator",body="About this",reply_to=dm)
+        with org_store.database(self.service.swarm.db_path) as db:
+            def reads(who):
+                return org_brain.prepare(db,org_store.member(db,who),[],int(time.time()))[0]
+            self.assertIn("Different chat",reads("coordinator")["messages"][-1]["answers"]["body"])
+            self.assertNotIn("Prior text",str(reads("marketing")["group_chats"]))
+            self.assertEqual(reads("auxpow")["group_chats"][0]["posts"][-1]["reply"]["id"],a)
+        send("group","remove",action="remove_group",group_id=key,revision=2,members=["marketing"],teams=[])
+        self.assertNotIn("marketing",self.client.get(url).json()["group"]["members"])

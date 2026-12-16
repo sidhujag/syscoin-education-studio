@@ -121,19 +121,23 @@ def schema(manager, reads):
     return spec
 
 
-def _group_replies(db, who, context, spec, *, reader=False):
+def _group_replies(db, who, context, spec, *, reader=False, media=None):
     """Extend the role's private message choices only for groups included in this turn."""
-    org_chat.prepare(db,who,context,reader=reader)
+    org_chat.prepare(db,who,context,reader=reader,media=media)
     if not context.get("group_chats"):
         return ""
     messages = spec["properties"]["messages"]
     items = messages["items"]
     reply = _object(action=_choice("group_message"),body={"type":"string"},
                     group_id={"type":"integer","enum":[g["id"] for g in context["group_chats"]]})
-    messages["items"] = {"anyOf":[*items.get("anyOf",[items]),reply]}
+    choices = [*items.get("anyOf",[items]),reply]
+    targets = [p["id"] for g in context["group_chats"] for p in g.get("posts",[])+g.get("earlier",[]) if p.get("body")]
+    if targets:
+        choices.append(_object(**reply["properties"],reply_to={"type":"integer","enum":targets}))
+    messages["items"] = {"anyOf":choices}
     return """
 You can start a discussion or respond in any of your group_chats. In messages, use action group_message,
-group_id equal to that chat's id, and body. Answer group questions in that group when you can help.
+group_id equal to that chat's id, and body. Use reply_to with a visible post id from that group for a specific reply. Answer group questions in that group when you can help.
 Everyone in the group and the owner can read it. Keep private exchanges out of groups.
 Skip your own posts, posts without text and questions already answered."""
 
@@ -176,7 +180,7 @@ def _personal(db, who, context, now, index, trace):
             + (org_spoken.PROMPT if context.get("recent_dialogue") else ""))
 
 
-def _contacts(db, who):
+def _contacts(db, who, incoming=()):
     fields = "id,name,role,sector,rank"
     contacts = {}
     parent = who["parent_id"]
@@ -197,6 +201,17 @@ def _contacts(db, who):
                  FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.parent_id=? AND m.active""",
                  (who["id"],)):
             contacts[r["id"]] = dict(r,relation="direct report")
+        # A lead may reply on this turn to a manager who just contacted
+        # them. The same rule is rechecked at send and commit.
+        if parent=="coordinator" and who["sector"]!="studio":
+            for msg in incoming:
+                sender=msg.get("sender")
+                if sender in contacts or msg.get("kind")!="handoff":
+                    continue
+                source=db.execute(f"""SELECT {fields} FROM org_members
+                    WHERE id=? AND active AND rank='manager'""",(sender,)).fetchone()
+                if source:
+                    contacts[sender]=dict(source,relation="reply only")
     return contacts
 
 
@@ -208,12 +223,12 @@ def _overview(db, now):
             FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active GROUP BY m.sector""", (now-DAY,))]
 
 
-def prepare(db, who, catalog, now, *, index=None, trace=None):
+def prepare(db, who, catalog, now, *, index=None, trace=None, media=None):
     ctl = settings(db)
     manager = who["rank"] != "staff"
     from . import org_coordination, org_delivery, org_projects
-    incoming, attachments, projects = org_delivery.packet(db, who["id"], now=now)
-    contacts = _contacts(db, who)
+    incoming, attachments, projects = org_delivery.packet(db, who["id"], now=now,media=media)
+    contacts = _contacts(db, who, incoming)
     reads = {k:v for k,v in work.READS.items() if ctl["testnet"] or k not in work.TESTNET}
     context = {
         "at":datetime.fromtimestamp(now,timezone.utc).isoformat(), "purpose":PURPOSE,
@@ -227,8 +242,9 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
              ORDER BY id DESC LIMIT 4""",(who["id"],))],
         "last_moves":org_coordination.recent(db, who["id"]),
     }
-    context["practice"] = [dict(m) for m in db.execute("""SELECT id,title,detail,work_id FROM org_milestones
-        WHERE member_id=? ORDER BY id DESC LIMIT 4""",(who["id"],))]
+    from . import org_growth
+    context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones
+        WHERE member_id=? AND {org_growth.current(db)} ORDER BY id DESC LIMIT 4""",(who["id"],))]
     if manager:
         context.update(charter=CHARTER, direction=ctl["goal"], review_due=0<who["review_at"]<=now,
             staffing={"permitted":bool(ctl["staffing"]), "can_add_manager":roster.capacity(db,who["id"],"manager"),
@@ -242,7 +258,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
                                if p["lead_id"]==who["id"] and p["status"] in ("proposed","active","blocked")]
         spec = schema(False,reads)
         instruction = org_readers.prepare(context,spec) + WORK_GUIDANCE
-        instruction += _group_replies(db,who,context,spec,reader=True)
+        instruction += _group_replies(db,who,context,spec,reader=True,media=media)
         # Defer the signup question, while still delivering notifications for linked inboxes.
         occupied = (bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
                     or any(p.get("body") and not p.get("own") for g in context.get("group_chats",())
@@ -250,10 +266,8 @@ def prepare(db, who, catalog, now, *, index=None, trace=None):
         instruction += org_inboxes.prepare(db,who["id"],context,spec,now,allow_setup=not occupied)
         return context, spec, instruction + _personal(db,who,context,now,index,trace)
     org_direction.attach(db,who,context)
-    from . import org_room
-    context["voice_access"] = org_room.voice_access(db,who["id"],now)
     spec = schema(manager,reads)
-    chat = _group_replies(db,who,context,spec)
+    chat = _group_replies(db,who,context,spec,media=media)
     context["projects"] = projects
     from . import org_decisions
     guidance = org_decisions.attach(db,who,context,spec,now)

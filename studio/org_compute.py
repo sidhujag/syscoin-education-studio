@@ -5,9 +5,7 @@ the dispatcher sees hosts and billing. All transitions use the workspace writer.
 """
 from hashlib import sha256
 import json
-import math
 import re
-import secrets
 
 from . import cloud_tensor, org_store as store
 
@@ -232,6 +230,10 @@ def exchange(db,now,worker,device,data,*,accept=True):
         job=db.execute("SELECT * FROM org_compute WHERE id=? AND worker=?",(data["job"],worker)).fetchone()
         if not job:
             raise PermissionError()
+        if job["state"]=="unknown" and job["deadline"]<=now:
+            # A late delivery is still paired. Keep the expired receipt and
+            # discard the result without reassigning the task or losing the host.
+            return {"ok":True,"expired":True}
         output=data["output"]
         if output!="failed":
             numbers=json.loads(output)

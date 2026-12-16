@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import org_chat, org_lineage, org_store as store
+from . import org_chat, org_dialogue, org_lineage, org_readers, org_store as store
 
 KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
 PROMPT = """
@@ -39,7 +39,7 @@ def install(db):
         """CREATE TABLE org_spoken(
            call INTEGER NOT NULL REFERENCES org_calls(id), event TEXT NOT NULL, speaker TEXT NOT NULL,
            start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, note INTEGER UNIQUE REFERENCES org_notes(id),
-           digest TEXT NOT NULL, PRIMARY KEY(call,event)) WITHOUT ROWID""",
+           digest TEXT NOT NULL, after_event INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(call,event)) WITHOUT ROWID""",
         """CREATE TABLE org_voice_tools(
            call INTEGER NOT NULL REFERENCES org_calls(id), request TEXT NOT NULL,
            digest TEXT NOT NULL, result TEXT NOT NULL, seen_turn INTEGER REFERENCES org_turns(id),
@@ -71,36 +71,59 @@ def usage(db, call, now, payload):
         db.execute("INSERT OR IGNORE INTO org_voice_usage VALUES(?,?,?,?,?)",(call["id"],r["id"],*data))
 
 
+def _with_quotes(db, actor, now, items):
+    ids=[i["id"] for i in items if i["reply_to"]]
+    quoted={r["id"]:r["reply"] for r in org_dialogue._read(db,actor,now,ids,direct=True)
+            if r.get("reply")} if ids else {}
+    for item in items:
+        text=item["body"]
+        if ref:=quoted.get(item["id"]):
+            author="you" if ref["sender"]=="you" else "the owner"
+            text=f'In reply to {author} (“{ref["text"]}”) — {text}'
+        yield item,text
+
+
+def acknowledge_dm(db,call,through):
+    """Tie this batch's speech to the last message already acknowledged by Live."""
+    if call["room"] or through is None:
+        return call
+    store.integer(through,1,2**63-1,"message receipt")
+    if through<=call["dm_cursor"]:
+        return call
+    if not db.execute("SELECT 1 FROM org_chat_log WHERE thread=? AND event_id=?",
+                      ("dm:"+call["actor"],through)).fetchone():
+        raise ValueError("Unknown message receipt.")
+    db.execute("UPDATE org_calls SET dm_cursor=? WHERE id=?",(through,call["id"]))
+    return dict(call,dm_cursor=through)
+
+
 def incoming(db, call, now, acknowledged=None):
-    """Advance after the browser reports Live acknowledged the full ordered batch."""
+    """Offer the next private batch. A replay leaves the cursor unchanged."""
     if call["room"]:
         return [],None
     thread="dm:"+call["actor"]
-    cursor=call["dm_cursor"]
-    if acknowledged is not None:
-        store.integer(acknowledged,1,2**63-1,"message receipt")
-        if acknowledged>cursor:
-            if not db.execute("SELECT 1 FROM org_chat_log WHERE thread=? AND event_id=?",
-                              (thread,acknowledged)).fetchone():
-                raise ValueError("Unknown message receipt.")
-            cursor=acknowledged
-            db.execute("UPDATE org_calls SET dm_cursor=? WHERE id=?",(cursor,call["id"]))
-    items=list(db.execute("""SELECT e.id,e.member_id,e.body FROM org_chat_log l
+    cursor=acknowledge_dm(db,call,acknowledged)["dm_cursor"]
+    who=store.member(db,call["actor"])
+    items=list(db.execute("""SELECT e.id,e.member_id,e.title,e.body,e.reply_to FROM org_chat_log l
         JOIN org_events e ON e.id=l.event_id WHERE l.thread=? AND l.event_id>?
         ORDER BY l.event_id LIMIT 6""",(thread,cursor)))
     if not items:
         return [],None
     held=org_chat._held(db,now,[row["id"] for row in items])
     updates=[]
-    for item in items:
-        if item["id"] in held or not item["body"].strip():
+    for item,text in _with_quotes(db,call["actor"],now,items):
+        if item["id"] in held or not item["body"].strip() or not org_readers.visible(who,item["title"],item["body"]):
             continue
         speaker="Owner" if item["member_id"]=="owner" else "You"
-        body=item["body"]
-        if len(body.encode())>380:
-            body="A longer message arrived. Use search_studio to review it."
-        updates.append(dict(type="session.thinking.append",delegation_id=None,
-                            content=f"New Studio message for context. {speaker} wrote {body}"))
+        # The Live append limit is in bytes. Split only at character
+        # boundaries. The browser confirms the cursor after the entire batch.
+        raw=text.encode()
+        prefix=f"New Studio message for context. {speaker} wrote "
+        while raw:
+            chunk=raw[:380].decode(errors="ignore")
+            updates.append(dict(type="session.thinking.append",delegation_id=None,content=prefix+chunk))
+            raw=raw[len(chunk.encode()):]
+            prefix=f"Continued Studio message. {speaker} wrote "
     return updates,items[-1]["id"]
 
 
@@ -111,26 +134,32 @@ def _excerpt(text):
 def history(db, actor, now, *, include_text=True, limit=10):
     """The authenticated owner can resume an existing DM by voice and vice versa."""
     rows = []
+    who=store.member(db,actor)
     if include_text:
-        for msg in org_chat.history(db,now,"dm:"+actor)["items"][-limit:]:
-            if not msg.get("held") and msg["body"].strip() and msg["member_id"] in ("owner",actor):
+        for msg,text in _with_quotes(db,actor,now,org_chat.history(db,now,"dm:"+actor)["items"][-limit:]):
+            if (not msg.get("held") and msg["body"].strip() and msg["member_id"] in ("owner",actor)
+                    and org_readers.visible(who,msg["title"],msg["body"])):
                 rows.append(dict(source="Studio",at=msg["created_at"],
                                  role="user" if msg["member_id"]=="owner" else "assistant",
-                                 text=_excerpt(msg["body"])))
+                                 text=text,order=2*msg["id"]))
     if installed(db):
-        lines = list(db.execute("""SELECT c.channel,c.start,s.start_ms,s.end_ms,s.speaker,n.body,n.id
+        lines = list(db.execute("""SELECT c.channel,c.start,s.start_ms,s.end_ms,s.speaker,n.body,n.id,s.after_event
             FROM org_calls c JOIN org_spoken s ON c.id=s.call JOIN org_notes n ON s.note=n.id
             WHERE c.actor=? AND n.member_id=? AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
             ORDER BY c.start DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",(actor,actor,limit*2)))
         hidden=org_lineage.Inputs().filter(db,now,"note",[row["id"] for row in lines])
         for line in reversed(lines):
-            if line["id"] not in hidden:
+            if line["id"] not in hidden and org_readers.visible(who,line["body"]):
                 rows.append(dict(source=line["channel"],at=line["start"]+line["start_ms"]//1000,
-                                 role=line["speaker"],text=_excerpt(line["body"]),note=line["id"]))
-    return sorted(rows,key=lambda item:item["at"])[-limit:]
+                                 role=line["speaker"],text=_excerpt(line["body"]),note=line["id"],order=2*line["after_event"]+1))
+    rows.sort(key=lambda item:(item["at"],item["order"]))
+    for row in rows:
+        del row["order"]
+    return rows[-limit:]
 
 
 def _pending(db, actor, now):
+    who=store.member(db,actor)
     cursor = db.execute("""SELECT n.id,n.body,n.created_at FROM org_voice_tools t
         JOIN org_calls c ON c.id=t.call JOIN org_notes n ON n.id=json_extract(t.result,'$.note')
         WHERE c.actor=? AND n.member_id=c.actor AND t.seen_turn IS NULL AND n.withdrawn_at IS NULL
@@ -138,13 +167,13 @@ def _pending(db, actor, now):
     visible=[]
     while len(visible)<3 and (rows:=cursor.fetchmany(12)):
         held=org_lineage.Inputs().filter(db,now,"note",[r["id"] for r in rows])
-        visible.extend(r for r in rows if r["id"] not in held)
+        visible.extend(r for r in rows if r["id"] not in held and org_readers.visible(who,r["body"]))
     return visible[:3]
 
 
 def acknowledge(db, actor, now, context, turn):
     """A turn acknowledges only the commitments it actually received."""
-    if not installed(db) or context.get("simulation") or "huddle" in context:
+    if not installed(db) or "huddle" in context:
         return False
     delivered=[m["note"] for m in context.get("recent_dialogue",()) if m.get("source")=="Voice follow-up"]
     if delivered:
@@ -156,7 +185,7 @@ def acknowledge(db, actor, now, context, turn):
 
 
 def attach(db, who, now, context, trace):
-    if not installed(db) or context.get("simulation") or "huddle" in context:
+    if not installed(db) or "huddle" in context:
         return
     asked=any(m.get("sender")=="owner" and m.get("body") for m in context.get("messages",()))
     items=history(db,who["id"],now,include_text=False,limit=6) if asked else []
@@ -204,7 +233,9 @@ def write(db, call, who, payload, now):
         key=store.remember(db,min(now,call["start"]+start//1000),who["id"],"personal",who,
                            "note",f"{speaker[:70]} · {call['channel']}",text,
                            f"{call['channel']} · {call['id']} · {role} · {event}")
-        db.execute("INSERT INTO org_spoken VALUES(?,?,?,?,?,?,?)",
-                   (call["id"],event,role,start,end,key,digest))
+        # Use the last DM already seen by this call as the tie-break for
+        # same-second text, independent of when transcription finishes.
+        db.execute("INSERT INTO org_spoken VALUES(?,?,?,?,?,?,?,?)",
+                   (call["id"],event,role,start,end,key,digest,call["dm_cursor"]))
         count+=1
     return count

@@ -50,19 +50,20 @@ export function engineeringPanel({api,access,change,notice}){
       const stale=!currentJob();
       if(stale)text("job-alert","This job changed. Close it and reopen the latest version.");
       for(const b of $("job-content").querySelectorAll("button")){
-        b.disabled=stale||access.busy()||(b.id==="reassign"&&!ready)||
+        b.disabled=stale||access.busy()||(b.id==="reassign"&&!ready)||(b.id==="dismiss-job"&&!fresh())||
           (["accept","revise"].includes(b.id)&&(!fresh()||!access.enabled()));
       }
       if($("review-note"))$("review-note").disabled=access.busy();
     }
   }
   function drawEngineering(next){
-    $("setup").hidden=!!access.enabled();
+    $("setup").hidden=!!access.enabled()||!next;
     if(!next)return;
     const prior=pinned(),options=$("repository");
     const redraw=JSON.stringify(board?.jobs)!==JSON.stringify(next.jobs);
     board=next;$("engineering-board").hidden=!access.enabled()&&!next.jobs.length&&!beforeJob;
-    $("assignment").hidden=!access.enabled();
+    $("assignment").hidden=$("assignment-title").parentElement.hidden=!access.enabled();
+    $("review-empty").hidden=!$("engineering-board").hidden;
     if(JSON.stringify(next.repositories)!==options.dataset.entries){
       options.dataset.entries=JSON.stringify(next.repositories);
       options.replaceChildren(new Option("Choose a repository",""),...next.repositories.map(r=>new Option(r.name,r.registration)));
@@ -76,7 +77,7 @@ export function engineeringPanel({api,access,change,notice}){
     if(redraw){
       const rows=next.jobs.map(j=>{
         const b=node("button");
-        b.append(node("strong","","#"+j.id+" · "+j.title),node("small","",jobStatus(j)));
+        b.append(node("strong","","#"+j.id+" · "+j.title),node("small","",j.reviewable?"Ready for review · "+j.repo:jobStatus(j)));
         b.onclick=()=>openJob(j);
         return b;
       });
@@ -150,6 +151,9 @@ export function engineeringPanel({api,access,change,notice}){
         receipt.phase==="tested"&&receipt.patch_review==="pending"&&receipt.head===job.head&&
         receipt.base===job.base&&checks.every(k=>receipt[k]==="passed")){
         const note=node("textarea");note.id="review-note";note.maxLength=800;
+        note.oninput=()=>{
+          if(note.value.trim()&&$("job-alert").textContent==="Describe the changes first.")text("job-alert","");
+        };
         const label=node("label","","Review note (required for changes)");label.htmlFor=note.id;
         box.append(label,note);
         for(const decision of ["accept","revise"]){
@@ -176,7 +180,7 @@ export function engineeringPanel({api,access,change,notice}){
   }
   function submitAssignment(fields){
     if(!board||access.busy()||!access.owner()||!access.visible())return;
-    if(!access.enabled()&&fields.action!=="cancel_coding")return;
+    if(!access.enabled()&&!["cancel_coding","close_improvement"].includes(fields.action))return;
     if(fields.action!=="code_issue"&&!currentJob())return;
     if(fields.action!=="cancel_coding"&&!fresh()){updateEngineering();return;}
     const body={...fields,version:board.version},signature=JSON.stringify(body);

@@ -61,6 +61,19 @@ class Reviews(TestCase):
             self.assertEqual(result,at+reviews.INTERVAL)
             self.assertNotIn(actor,[r["manager"] for r in packet(db,"coordinator",at)["review_exceptions"]["oldest"]])
 
+    def test_manager_replacement_preserves_overdue_review_for_all_reports(self):
+        with store.database(self.path,write=True) as db:
+            previous=packet(db,"protocol",NOW)
+            submit(db,"protocol",NOW,previous,[])
+            successor=store.retire(db,NOW+3,store.member(db,"protocol"),"Transfer the team",True,owner=True)
+        with store.database(self.path,write=True) as db:
+            self.assertEqual(store.member(db,successor)["review_at"],NOW)
+            self.assertIn(successor,[g["manager"] for g in reviews._exceptions(db,"coordinator",NOW+4)])
+            fresh=packet(db,successor,NOW+4)["review_cycle"]
+            self.assertEqual(fresh["remaining"],4)
+            self.assertEqual(fresh["due"],NOW)
+            self.assertEqual(previous["review_cycle"]["remaining"],fresh["remaining"])
+
     def test_failed_turn_leaves_the_original_due_time(self):
         with store.database(self.path,write=True) as db:
             reviews.defer(db,"engineering",NOW,NOW+900)

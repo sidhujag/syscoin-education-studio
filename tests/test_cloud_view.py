@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_view, org_cases, org_coordination, org_projects, org_store, org_work
-from studio.swarm import Swarm
+from tests.hosted_fixture import hosted
 
 
 NOW = 1_800_000_000
@@ -18,10 +18,10 @@ PRIVATE = "Owner-only detail"
 class CloudView(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER": "codex"}, clear=True))
-        for method in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen", "studio.swarm.Swarm._request"):
+        for method in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             self.enterContext(patch(method, side_effect=AssertionError("Snapshot must stay offline.")))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "test.db"
-        self.swarm = Swarm(self.path, Path(__file__).resolve().parents[1] / "sources")
+        self.swarm = hosted(self.path, Path(__file__).resolve().parents[1] / "sources")
         org_store.init(self.path, NOW)
 
     def read(self):
@@ -124,9 +124,7 @@ class CloudView(TestCase):
             turn("rpc","Org worker 3",charged=0,deadline=NOW)
             spoken = turn("coordinator","")
             db.execute("INSERT INTO org_reasoning VALUES(?,'low','Live spoken reply')",(spoken,))
-            question = turn("marketing","Org voice")
-            db.execute("""INSERT INTO org_questions(member_id,at,question,status,turn_id)
-                          VALUES('marketing',?,?,'pending',?)""", (NOW, PRIVATE, question))
+            turn("marketing","Org voice")
         data = self.read()
         self.assertTrue(data["enabled"])
         self.assertEqual(data["version"], 3)

@@ -7,8 +7,8 @@ import json
 import math
 import re
 
-from . import codex_runner, keypool
-from .swarm import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, StepError
+from . import model as contract
+from .model import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, StepError
 
 
 _CONFIG = "Hosted API request settings are invalid."
@@ -82,7 +82,7 @@ def _unique(pairs):
 def _delay(headers):
     """Parse only published request/token windows with no capacity left."""
     values = {str(k).lower():str(v).strip() for k,v in (headers or {}).items()}
-    delay = keypool.retry_after(values) or 0
+    delay = contract.retry_after(values) or 0
     for name in ("requests","tokens","project-tokens","project-requests"):
         if values.get("x-ratelimit-remaining-"+name) != "0":
             continue
@@ -106,7 +106,7 @@ def _reply(status, headers, body, schema, limit, *, lookup=False):
         response = None
     if not isinstance(response, dict):
         response = {}
-    usage = codex_runner._usage(response.get("usage"))
+    usage = contract._usage(response.get("usage"))
     if usage and isinstance(response["usage"].get("input_tokens_details"),dict):
         from .cloud_usage import Usage
         usage = Usage(usage,response["usage"]["input_tokens_details"])
@@ -157,7 +157,7 @@ def _reply(status, headers, body, schema, limit, *, lookup=False):
             raise ValueError
         result = json.loads(piece["text"], object_pairs_hook=_unique)
         _json(result).encode("utf-8")  # Reject non-finite numbers and unpaired surrogates.
-        if not codex_runner._matches(result, schema):
+        if not contract._matches(result, schema):
             raise ValueError
     except (ValueError, KeyError, TypeError, RecursionError):
         raise StepError(_REPLY, usage=usage) from None
@@ -195,8 +195,12 @@ class Provider:
 
     def __call__(self, name, model, context, schema, instructions, *, output_tokens, timeout,
                  effort=None, images=(), before_send=None, lookup=False, continuation=None):
-        if (name not in ("organization_turn","engineering_issue") or images or not callable(before_send)
-                or not isinstance(model, str) or not codex_runner._MODEL_NAME.fullmatch(model)
+        from . import cloud_media
+        if (name not in ("organization_turn","engineering_issue") or not callable(before_send)
+                or not isinstance(images,(tuple,list)) or len(images)>cloud_media.MAX_PREVIEWS
+                or images and (name!="organization_turn" or any(not isinstance(p,cloud_media.Preview)
+                      or len(p.jpeg)>cloud_media.MAX_PREVIEW for p in images))
+                or not isinstance(model, str) or not contract._MODEL_NAME.fullmatch(model)
                 or type(output_tokens) is not int or not 16 <= output_tokens <= 32000
                 or type(timeout) not in (int, float) or not 1 <= timeout <= 600
                 or effort not in (None, "low", "medium", "high", "xhigh")
@@ -228,6 +232,17 @@ class Provider:
             raise StepError(_CONFIG, unspent=True) from None
         if len(body) > MAX_REQUEST_BYTES:
             raise StepError(_SIZE, unspent=True)
+        if images:
+            # Enforce the existing text envelope limit separately. A search
+            # continuation must preserve the original multimodal user item.
+            parts = [{"type":"input_text","text":_json(context)}]
+            for image in images:
+                parts.extend(image.content())
+            if continuation is not None:
+                payload["input"][0]["content"] = parts
+            else:
+                payload["input"] = [{"role":"user","content":parts}]
+            body = _json(payload).encode("utf-8")
         key = self.credential()
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         # A fresh direct connection never forwards the key to a redirect or

@@ -6,7 +6,7 @@ from threading import Barrier, Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import cloud_identity as google, pg_identity as auth
+from studio import cloud_identity as auth
 from tests.test_cloud_identity import CLIENT, OWNER, VIEWER, CREDENTIAL, SUB, claims
 
 
@@ -16,7 +16,7 @@ class SharedIdentity(TestCase):
         from tests.pg_fixture import pg_pool
         self.pool = self.enterContext(pg_pool())
         self.now = 1800000000
-        self.verify = self.enterContext(patch.object(google, "_verify"))
+        self.verify = self.enterContext(patch.object(auth, "_verify"))
 
     def service(self, client=CLIENT, owner=OWNER, viewers=(VIEWER,)):
         return auth.Identity(client, owner, viewers, pool=self.pool, clock=lambda: self.now)
@@ -38,7 +38,7 @@ class SharedIdentity(TestCase):
         self.assertEqual((user.email, user.role), (OWNER, "owner"))
         self.assertEqual(third.validate(token, fresh=True), user)
         self.assertEqual(self.service(owner=OWNER.upper()).validate(token), user)
-        with self.assertRaises(google.Denied):
+        with self.assertRaises(auth.Denied):
             first.login(CREDENTIAL, nonce)
         fourth.logout(token)
         self.assertIsNone(first.validate(token))
@@ -133,7 +133,7 @@ class SharedIdentity(TestCase):
                 with self.assertRaises(auth.Denied):
                     first.login(CREDENTIAL, nonce)
         nonce = first.nonce()
-        self.verify.side_effect = google.Unavailable()
+        self.verify.side_effect = auth.Unavailable()
         with self.assertRaises(auth.Unavailable):
             second.login(CREDENTIAL, nonce)
         with self.assertRaises(auth.Denied):
@@ -254,7 +254,7 @@ class SharedIdentity(TestCase):
 
     def test_nonce_limit_and_same_second_session_eviction_are_shared(self):
         first, second = self.service(), self.service()
-        with patch.object(google, "_MAX_CHALLENGES", 2):
+        with patch.object(auth, "_MAX_CHALLENGES", 2):
             first.nonce()
             second.nonce()
             with self.assertRaises(auth.Unavailable):
@@ -263,7 +263,7 @@ class SharedIdentity(TestCase):
             second.nonce()
         owner, _ = self.login(first)
         viewer, _ = self.login(first, viewer=True)
-        for _ in range(google._MAX_SESSIONS_PER_ACCOUNT):
+        for _ in range(auth._MAX_SESSIONS_PER_ACCOUNT):
             last, _ = self.login(second)
         self.assertIsNone(first.validate(owner))
         self.assertTrue(first.validate(last))

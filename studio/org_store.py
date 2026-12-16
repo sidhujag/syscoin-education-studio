@@ -5,9 +5,9 @@ import json
 import re
 import time
 
-from . import org_knowledge as knowledge, org_roster as roster, triage
-from .capabilities import connect
-from .community import CONTROLS, INLINE_SECRET
+import sqlite3
+from . import org_knowledge as knowledge, org_roster as roster, text_rules
+from .text_rules import CONTROLS, INLINE_SECRET
 
 
 DEFAULT_GOAL = ("Aster, help members earn through work they choose and put those earnings to use on Syscoin. "
@@ -95,7 +95,7 @@ def clean(value, limit, label="text", *, optional=False):
     value = value.strip()
     if (not optional and not value) or len(value) > limit:
         raise ValueError(f"Use up to {limit} characters for {label}.")
-    if triage.SECRET.search(value) or INLINE_SECRET.search(value):
+    if text_rules.SECRET.search(value) or INLINE_SECRET.search(value):
         raise ValueError("Keep credentials and keys out of the organization.")
     return value
 
@@ -120,33 +120,29 @@ def database(path, write=False):
         yield db
 
 
+def connect(db_path):
+    db = sqlite3.connect(db_path, timeout=15)
+    db.row_factory = sqlite3.Row
+    return db
+
+
 def init(path, now=None):
     now = int(time.time() if now is None else now)
     from . import org_chat, org_decisions
-    from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_room, org_inboxes
+    from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_inboxes
     with closing(connect(path)) as db, db:
         db.executescript(roster.SCHEMA + knowledge.SCHEMA + SCHEMA + org_readers.SCHEMA + org_projects.SCHEMA + org_growth.SCHEMA
                          + org_semantic.SCHEMA + org_personality.SCHEMA + org_agenda.SCHEMA
-                         + org_recall.SCHEMA + org_room.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA
+                         + org_recall.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA
                          + org_decisions.SCHEMA)
-        full = db.execute("SELECT 1 FROM sqlite_master WHERE name='runs' AND type='table'").fetchone()
-        if full:
-            from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
-            db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA + org_cases.SCHEMA
-                             + org_engineering.SCHEMA + org_weekly.SCHEMA + org_coding.SCHEMA + org_improve.SCHEMA)
+        from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
+        db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA + org_cases.SCHEMA
+                         + org_engineering.SCHEMA + org_weekly.SCHEMA + org_coding.SCHEMA + org_improve.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
-        if "reserve" not in {r[1] for r in db.execute("PRAGMA table_info(org_control)")}:
-            db.execute("ALTER TABLE org_control ADD COLUMN reserve INTEGER NOT NULL DEFAULT 0")
-        if full:
-            if "runner" not in {r[1] for r in db.execute("PRAGMA table_info(org_repositories)")}:
-                db.execute("ALTER TABLE org_repositories ADD COLUMN runner TEXT NOT NULL DEFAULT ''")
-            org_coordination.upgrade(db)
-            org_coding.upgrade(db)
-            org_improve.upgrade(db)
-            org_coding.reconcile_failures(db,now)
-            from . import org_sessions
-            if org_sessions.policy(db):
-                org_sessions.install(db)
+        org_coordination.upgrade(db)
+        org_coding.upgrade(db)
+        org_improve.upgrade(db)
+        org_coding.reconcile_failures(db,now)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
@@ -284,8 +280,6 @@ def retire(db, now, target, reason, replace, *, owner=False):
     key = target["id"]
     manager = member(db, target["parent_id"])
     reports = db.execute("SELECT id,rank FROM org_members WHERE parent_id=? AND active=1", (key,)).fetchall()
-    from . import org_room
-    org_room.cancel(db, now, actor=key)
     replacement = roster.retire(db, key, reason, now, replace=replace)
     # Leaving the active roster changes the audience even though the old
     # membership row remains available for conversation history.
@@ -293,7 +287,15 @@ def retire(db, now, target, reason, replace, *, owner=False):
                   (SELECT group_id FROM org_chat_members WHERE member_id=?)""", (key,))
     interrupt(db, now, key)
     if replacement:
-        db.execute("INSERT INTO org_minds(id) VALUES(?)", (replacement,))
+        # A team keeps its due date even if its manager changes during
+        # a review. The new manager must examine each report personally.
+        due=0
+        if reports:
+            from . import org_reviews
+            cycle=(db.execute("SELECT due FROM org_review_cycles WHERE manager=?",(key,)).fetchone()
+                   if org_reviews.installed(db) else None)
+            due=cycle[0] if cycle else member(db,key,active=False)["review_at"]
+        db.execute("INSERT INTO org_minds(id,review_at) VALUES(?,?)", (replacement,due))
         if db.execute("SELECT 1 FROM org_enrollment_policy WHERE id=1").fetchone():
             from . import org_inboxes
             org_inboxes.enroll(db, now, replacement)

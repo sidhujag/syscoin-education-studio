@@ -10,7 +10,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import cloud_source as source, org_coding, org_engineering as eng, org_patch, org_store
-from studio.swarm import Swarm
+from tests.hosted_fixture import hosted
 
 
 NAME = "example/hello-world"
@@ -30,7 +30,7 @@ def registry(swarm):
 class CloudRegistry(TestCase):
     def setUp(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "studio.sqlite"
-        self.swarm = Swarm(path, SOURCES)
+        self.swarm = hosted(path, SOURCES)
         org_store.init(path)
         self.enterContext(pins(f"{NAME}@{BASE}"))
         self.enterContext(patch.object(subprocess, "Popen", side_effect=AssertionError("No fetch at registration")))

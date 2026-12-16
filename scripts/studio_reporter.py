@@ -161,8 +161,9 @@ def main():
             try:
                 sample = metrics()
                 ready = bool(image and sample.get("ram_available_mib",0)>=1536 and
-                             sample["disk_free_mib"]>=4096 and sample["load100"]<sample["cores"]*80)
-                outcome = report(args.origin, token, {**data, **sample,"offer":ready or bool(pending)})
+                             sample["disk_free_mib"]>=4096 and sample.get("load100") is not None and
+                             sample["load100"]<sample["cores"]*80)
+                outcome = report(args.origin, token, {**data, **sample,"offer":ready})
                 if outcome=="accepted" and (ready or pending):
                     reply = exchange(args.origin,token,{"slot":args.slot,**pending},"batch")
                     if reply.get("ok"):

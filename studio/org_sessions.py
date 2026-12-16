@@ -157,17 +157,19 @@ def recall(db, who, now, context, inputs):
     if not eligible(who) or context.get("simulation") or not policy(db):
         return
     asked = set()
+    directed=False
     for message in context.get("messages", ()):
         if message.get("sender") == "owner" and message.get("kind") == "message":
+            directed=True
             asked.update(_numbers(message.get("body", "")))
     actor = who["id"]
     rows = list(db.execute(f"""SELECT id, actor, title, state, answer, updated, cents, spent, event_id,
         effort,verify,helper_count
         FROM org_sessions WHERE {_VISIBLE} AND
-        ((actor=? AND (state IN {OPEN} OR updated>?)) OR
+        ((actor=? AND ((NOT ? AND state IN {OPEN}) OR (state NOT IN {OPEN} AND updated>?))) OR
          ((actor=? OR ?='coordinator') AND id IN (SELECT value FROM json_each(?))))
         ORDER BY id IN (SELECT value FROM json_each(?)) DESC,id DESC LIMIT 8""",
-        (actor, who["last_at"] or 0, actor, actor, store.compact(sorted(asked)),store.compact(sorted(asked)))))
+        (actor, directed, who["last_at"] or 0, actor, actor, store.compact(sorted(asked)),store.compact(sorted(asked)))))
     hidden = inputs.filter(db, now, "event", (r["event_id"] for r in rows))
     for row in rows:
         if row["event_id"] in hidden:

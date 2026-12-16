@@ -64,6 +64,26 @@ class PostgresWorkspaceTest(TestCase):
             blocks = pg.execute("SELECT ordinal,revision,payload FROM studio_block ORDER BY ordinal").fetchall()
             return head, blocks
 
+    def test_mail_and_voice_upgrade_keeps_the_team_and_runs_once(self):
+        from studio import org_spoken
+        first=self.workspace()
+        with first.org_database(write=True) as db:
+            org_spoken.install(db)
+            db.execute("ALTER TABLE org_spoken DROP COLUMN after_event")
+            for table in ("org_mail_pool","org_mail_requests"):
+                db.execute("DROP TABLE "+table)
+            db.execute("UPDATE org_members SET name='Kept name' WHERE id='coordinator'")
+        with self.pool.connection() as pg:
+            pg.execute("UPDATE studio_workspace SET format=1")
+        with self.workspace().org_database() as db:
+            self.assertEqual(db.execute("SELECT name FROM org_members WHERE id='coordinator'").fetchone()[0],"Kept name")
+            for table in ("org_mail_pool","org_mail_requests"):
+                self.assertIsNone(db.execute("SELECT 1 FROM "+table).fetchone())
+            self.assertIsNone(db.execute("SELECT after_event FROM org_spoken").fetchone())
+        prior=self.snapshot()
+        self.workspace()
+        self.assertEqual(prior,self.snapshot())
+
     def test_simultaneous_start_seeds_one_complete_read_only_workspace(self):
         ready = Barrier(4)
 

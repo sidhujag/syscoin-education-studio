@@ -3,7 +3,7 @@ import time
 from . import org_chat, org_lineage, org_store
 
 
-def read(swarm, now=None):
+def read(swarm, now=None, *, kind="", page=1):
     now=int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
         cards=[]
@@ -33,13 +33,13 @@ def read(swarm, now=None):
         cards.extend(dict(r,category="Case") for r in cases)
         from . import org_sessions
         cards.extend(org_sessions.cards(db,now))
-        inbox=org_chat.index(db,now)
+        inbox=org_chat.index(db,now,kind=kind,page=page)
         threads=[{k:row[k] for k in ("thread","preview","created_at","title","revision","unread") if k in row}
-                 for row in inbox["items"][:80]]
+                 for row in inbox["items"]]
         cards.sort(key=lambda r:(not r.get("review"),r["status"]!="blocked",
                                 r["status"] in ("done","paused","answered","accepted","historical","cancelled","completed"),
                                 -r["updated_at"]))
-        return dict(items=cards,threads=threads,retired=inbox["retired"])
+        return dict(items=cards,threads=threads,retired=inbox["retired"],more_threads=inbox["more"])
 
 
 def conversation(swarm,thread,before):
@@ -47,7 +47,10 @@ def conversation(swarm,thread,before):
     with org_store.database(swarm.db_path) as db:
         page=org_chat.history(db,int(time.time()),thread,before)
         steering=org_steering.receipts(db,[m["id"] for m in page["items"] if not m.get("held")])
-        keys=("member_id","body","created_at","held","kind")
+        if pool := getattr(swarm.db_path,"pool",None):
+            from . import cloud_media
+            cloud_media.describe(pool,page["items"])
+        keys=("id","member_id","body","created_at","held","kind","reply","media")
         return dict(thread=thread,before=page["before"],group=page["group"],
                     items=[{**{k:item[k] for k in keys if k in item},
                             **({"direction":steering[item["id"]]} if item["id"] in steering else {})}

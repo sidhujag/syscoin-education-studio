@@ -1,9 +1,11 @@
 """Read the owner's invitations without modifying Calendar or accepting on anyone's behalf."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 import re
 from urllib.parse import quote
+
+from . import org_store
 
 
 @dataclass(frozen=True)
@@ -13,6 +15,7 @@ class Invitation:
     link: str
     start: int
     end: int
+    address: str = field(repr=False)
 
     @property
     def ticket(self):
@@ -48,17 +51,35 @@ def invitations(events, owner, accounts, now):
         for actor,email in accounts.items():
             matches=[a for a in event.get("attendees",()) if a.get("email","").casefold()==email.casefold()]
             if len(matches)==1 and matches[0].get("responseStatus") in ("accepted","needsAction","tentative"):
-                found.setdefault(actor,set()).add(Invitation(actor,room,link,start,end))
+                found.setdefault(actor,set()).add(Invitation(actor,room,link,start,end,email.casefold()))
     return {a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}
 
 
+def contacts(db):
+    """Use current verified addresses, including new hires, at every poll."""
+    owners={}
+    for actor,email in db.execute("""SELECT a.member_id,a.handle FROM org_accounts a
+            JOIN org_members m ON a.member_id=m.id
+            WHERE m.active AND a.channel='email' AND a.checked_at IS NOT NULL AND a.issue=''"""):
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+",email):
+            continue
+        key=email.casefold()
+        owners[key]=None if key in owners else actor
+    return {actor:email for email,actor in owners.items() if actor}
+
+
+def verify(db, actor, address):
+    if not address or contacts(db).get(actor)!=address:
+        raise org_store.Conflict("The invited address is no longer verified for this member.")
+
+
 class Calendar:
-    def __init__(self,owner,accounts,keyfile):
+    def __init__(self,owner,workspace,keyfile):
         from google.auth.transport.requests import AuthorizedSession
         from google.oauth2.service_account import Credentials
         scope="https://www.googleapis.com/auth/calendar.events.readonly"
         self.session=AuthorizedSession(Credentials.from_service_account_file(keyfile,scopes=[scope]))
-        self.owner,self.accounts=owner,accounts
+        self.owner,self.workspace=owner,workspace
 
     def poll(self, now):
         def stamp(t):
@@ -73,4 +94,6 @@ class Calendar:
         page=r.json()
         if page.get("nextPageToken"):
             raise RuntimeError("Invitation list is ambiguous.")
-        return invitations(page.get("items",[]),self.owner,self.accounts,now)
+        with org_store.database(self.workspace) as db:
+            accounts=contacts(db)
+        return invitations(page.get("items",[]),self.owner,accounts,now)

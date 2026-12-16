@@ -31,7 +31,7 @@ class SharedDispatch(TestCase):
         self.calls = []
         self.before = self.during = None
         self.enterContext(patch.object(cloud_provider, "HTTPSConnection", side_effect=self.transport))
-        for target in ("studio.codex_runner.request", "studio.swarm.Swarm._request", "urllib.request.urlopen"):
+        for target in ("urllib.request.urlopen",):
             guard = self.enterContext(patch(target, side_effect=AssertionError("Local fixtures only")))
             self.addCleanup(guard.assert_not_called)
         self.owner = cloud.Service(self.config, self.pool)

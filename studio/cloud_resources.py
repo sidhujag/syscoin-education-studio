@@ -15,7 +15,8 @@ from .cloud_vault import Conflict, VaultError, _cipher, _metadata
 
 
 SERVERS = ("sequencer", "faucet", "explorer")
-PROVIDERS = ("runpod", "clore")
+MAIL = ("agentmail", "botsinbox")
+PROVIDERS = ("runpod", "clore", *MAIL)
 _INVALID = "Cannot authenticate the saved resource inventory."
 _DENIED = "Invalid resource enrollment."
 _TOKEN = re.compile(r"sr_[A-Za-z0-9_-]{43}")
@@ -72,8 +73,14 @@ def _database(service, *, reporter=False):
                     nonce bytea NOT NULL, sealed bytea NOT NULL,
                     last_seen timestamptz, hostname text NOT NULL DEFAULT '',
                     metrics jsonb NOT NULL DEFAULT '{}')""")
-                for slot in SERVERS + PROVIDERS:
-                    db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
+                initialize = SERVERS + PROVIDERS
+            else:
+                initialize = ()
+                if not reporter and not db.execute(
+                        "SELECT 1 FROM studio_resources WHERE slot=ANY(%s)", (list(MAIL),)).fetchone():
+                    initialize = MAIL
+            for slot in initialize:
+                db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
                                   VALUES(%s,0,0,%s,%s) ON CONFLICT DO NOTHING""",
                                (slot, *_seal(cipher, slot, 0, 0, b"")))
             yield db, cipher
@@ -144,6 +151,16 @@ def capacity(service):
 
 def _probe(slot, key):
     # A single fixed read. Never relay account metadata, keys, headers, URLs or response bodies.
+    if slot in MAIL:
+        from . import org_botsinbox, org_mail
+        try:
+            if slot=="botsinbox":
+                accounts,_=org_botsinbox._inboxes(key)
+                return {"status":"ok","count":sum(bool(v) for v in accounts.values())}
+            page=org_mail._request(org_mail.HOST,key,"/v0/inboxes",params={"limit":50})
+            return {"status":"ok","count":len(page["inboxes"]),"more":bool(page.get("next_page_token"))}
+        except (ValueError, OSError, TypeError, KeyError):
+            return {"status":"unavailable"}
     if slot == "runpod":
         host, path, name = "api.runpod.io", "/v2/pods", "pods"
         headers = {"Authorization":"Bearer "+key}
@@ -213,6 +230,9 @@ def edit(service, data):
         sealed = _seal(cipher, slot, revision+1, updated, value)
         db.execute("""UPDATE studio_resources SET revision=revision+1, updated_at=%s, nonce=%s,
                       sealed=%s, last_seen=NULL, hostname='', metrics='{}' WHERE slot=%s""", (updated, *sealed, slot))
+        if slot in MAIL:
+            from . import cloud_mail
+            cloud_mail.configure(service.swarm.db_path,slot,revision+1,bool(value),updated)
         if slot=="clore":
             from . import cloud_rental
             cloud_rental.key_changed(service)
@@ -243,11 +263,13 @@ def heartbeat(service, data, token):
             raise PermissionError(_DENIED)
         db.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(), hostname=%s, metrics=%s
                       WHERE slot=%s""", (hostname, Jsonb(metrics), slot))
-        if offer:
-            from . import org_store, org_compute
-            with org_store.database(service.swarm.db_path,write=True) as org:
+        from . import org_store, org_compute
+        with org_store.database(service.swarm.db_path,write=True) as org:
+            if offer:
                 org_compute.install(org)
                 org.execute("INSERT OR REPLACE INTO org_compute_hosts VALUES(?,?,?)",(slot,row[1],int(time.time())))
+            elif org_compute.installed(org):
+                org.execute("DELETE FROM org_compute_hosts WHERE slot=?",(slot,))
     return {"ok": True}
 
 
@@ -262,8 +284,12 @@ def owned_batch(service, token, data):
             raise PermissionError()
         with org_store.database(service.swarm.db_path,write=True) as db:
             now = int(time.time())
-            if (not org_compute.installed(db) or not db.execute("""SELECT 1 FROM org_compute_hosts
-                 WHERE slot=? AND revision=? AND seen>?""",(slot,row[1],now-90)).fetchone()):
-                raise PermissionError()
+            # No offer means no new assignment. The same authenticated host
+            # can still return its own in-flight job after becoming busy.
+            if not org_compute.installed(db):
+                return {"stop":True}
+            if not data and not db.execute("""SELECT 1 FROM org_compute_hosts
+                 WHERE slot=? AND revision=? AND seen>?""",(slot,row[1],now-90)).fetchone():
+                return {"stop":True}
             return org_compute.exchange(db,now,f"{slot}:{row[1]}","cpu",data,
                                         accept=org_runtime.api_authorized(db,service.swarm))

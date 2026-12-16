@@ -1,20 +1,20 @@
-"""Google Identity Services for a single hosted Studio process.
+"""Shared Google sign-in state for short-lived Studio functions.
 
-The HTTP layer owns origin checks and cookies. It must supply the nonce from
-its HttpOnly challenge cookie, never a nonce or role asserted by the client.
-Only the first binding of an allowed email to a Google subject is durable.
-A process restart discards all browser sessions and outstanding challenges.
+Store only digests of challenges, browser tokens and Google identities.
+A worker's local configuration, never the browser or a saved role, decides
+which principal a session represents.
 """
 
-from contextlib import closing
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import re
+import secrets
+import time
+
 from dataclasses import dataclass
 from functools import partial
 import hashlib
-import re
-import secrets
-import sqlite3
-import threading
-import time
 
 
 NONCE_SECONDS = 300
@@ -68,7 +68,6 @@ def _key(token):
 
 
 def _verify(credential, client_id):
-    # Keep the optional cloud dependencies out of the local desktop service.
     try:
         import requests
         from google.auth import exceptions
@@ -91,8 +90,27 @@ def _verify(credential, client_id):
         raise Denied() from None
 
 
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS studio_auth_accounts(
+           address BYTEA PRIMARY KEY, subject BYTEA UNIQUE NOT NULL,
+           revoked BIGINT NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS studio_auth_challenges(
+           nonce BYTEA PRIMARY KEY, scope BYTEA NOT NULL,
+           issued BIGINT NOT NULL, generation BIGINT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS studio_auth_sessions(
+           id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+           token BYTEA UNIQUE NOT NULL, scope BYTEA NOT NULL,
+           address BYTEA NOT NULL REFERENCES studio_auth_accounts(address),
+           expires_at BIGINT NOT NULL, fresh_until BIGINT NOT NULL)""",
+)
+
+
+def _digest(value):
+    return sha256(value.encode("ascii")).digest()
+
+
 class Identity:
-    def __init__(self, client_id, owner, viewers, *, bindings_path=None, clock=time.time):
+    def __init__(self, client_id, owner, viewers, *, pool, clock=time.time):
         if not isinstance(client_id, str) or not _CLIENT.fullmatch(client_id):
             raise ValueError("Configure one Google Web client ID.")
         self.client_id = client_id
@@ -103,64 +121,67 @@ class Identity:
         if not owner or "" in allowed or owner in allowed:
             raise ValueError("Configure a single owner and distinct viewer addresses.")
         self._roles = {owner: "owner", **dict.fromkeys(allowed, "viewer")}
-        self._clock = clock
-        self._lock = threading.Lock()
-        self._challenges = {}
-        self._sessions = {}
-        self._generation = 0
-        self._revoked = {}
-        self._bindings_path = bindings_path
-        self._bindings = {}
+        self._names = {_digest(address): address for address in self._roles}
+        # A different OAuth audience or permission set requires a new sign-in.
+        self._scope = _digest(json.dumps([client_id, self._roles], sort_keys=True))
+        self._pool, self._clock = pool, clock
+        with self._db(write=True) as db:
+            for statement in _SCHEMA:
+                db.execute(statement)
 
-    def _bind(self, email, subject):
-        """Refuse a reassigned address or a subject changing to another allowed role."""
-        address = hashlib.sha256(email.encode("ascii")).digest()
-        account = hashlib.sha256(subject.encode("ascii")).digest()
-        if address in self._bindings:
-            if self._bindings[address] != account:
-                raise Denied()
-            return
-        if account in self._bindings.values():
-            raise Denied()
-        if self._bindings_path is not None:
-            try:
-                with closing(sqlite3.connect(self._bindings_path, timeout=2)) as db, db:
-                    db.execute("""CREATE TABLE IF NOT EXISTS cloud_google_accounts(
-                        address BLOB PRIMARY KEY NOT NULL, account BLOB UNIQUE NOT NULL)""")
-                    db.execute("INSERT INTO cloud_google_accounts VALUES (?, ?) ON CONFLICT DO NOTHING",
-                               (address, account))
-                    if not db.execute("SELECT 1 FROM cloud_google_accounts WHERE address=? AND account=?",
-                                      (address, account)).fetchone():
-                        raise Denied()
-            except sqlite3.Error:
-                raise Unavailable() from None
-        self._bindings[address] = account
+    @contextmanager
+    def _db(self, *, write=False):
+        from psycopg import Error
+        try:
+            with self._pool.connection() as db:
+                if write:
+                    # Serialize the small auth mutations, including concurrent cold
+                    # starts and cap checks. Normal session reads need no lock.
+                    db.execute("""SELECT pg_advisory_xact_lock(
+                        hashtext(current_schema()::text), hashtext('studio_auth'))""")
+                yield db
+        except (Error, OSError):
+            raise Unavailable() from None
 
     def nonce(self):
-        """Return a single-use challenge for both the GIS widget and its browser cookie."""
-        with self._lock:
+        """Issue a one-time GIS challenge shared by all instances."""
+        with self._db(write=True) as db:
             now = int(self._clock())
-            self._challenges = {k: v for k, v in self._challenges.items() if v[0] + NONCE_SECONDS > now}
-            if len(self._challenges) >= _MAX_CHALLENGES:
+            db.execute("DELETE FROM studio_auth_challenges WHERE issued<=%s", (now - NONCE_SECONDS,))
+            if db.execute("SELECT count(*) FROM studio_auth_challenges").fetchone()[0] >= _MAX_CHALLENGES:
                 raise Unavailable()
             nonce = secrets.token_urlsafe(32)
-            self._challenges[_key(nonce)] = (now, self._generation)
-            return nonce
+            db.execute("""INSERT INTO studio_auth_challenges(nonce,scope,issued,generation)
+                          SELECT %s,%s,%s,coalesce(max(revoked),0) FROM studio_auth_accounts""",
+                       (_key(nonce), self._scope, now))
+        return nonce
 
-    def login(self, credential, nonce, *, current=None):
-        """Consume a challenge once, including on failure. Rotate a current session in place."""
-        previous = _key(current)
-        with self._lock:
-            now = int(self._clock())
-            challenge = self._challenges.pop(_key(nonce), None)
-            if not challenge or not challenge[0] <= now < challenge[0] + NONCE_SECONDS:
-                raise Denied()
-            original = self._sessions.get(previous)
-            if original and now >= original.expires_at:
-                original = None
+    def _session(self, db, key):
+        if key is None:
+            return None
+        row = db.execute("""SELECT address, expires_at, fresh_until FROM studio_auth_sessions
+                            WHERE token=%s AND scope=%s""", (key, self._scope)).fetchone()
+        if row and row[0] in self._names and row[1] - SESSION_SECONDS <= int(self._clock()) < row[1]:
+            return row
+        return None
+
+    def _consume(self, nonce, previous):
+        key = _key(nonce)
+        if key is None:
+            raise Denied()
+        # Commit the deletion even if a later claim fails, and never hold a
+        # connection or an auth lock while fetching Google's certificates.
+        with self._db(write=True) as db:
+            challenge = db.execute("""DELETE FROM studio_auth_challenges WHERE nonce=%s AND scope=%s
+                                      RETURNING issued,generation""", (key, self._scope)).fetchone()
+            original = self._session(db, previous) if challenge else None
+        if not challenge or not challenge[0] <= int(self._clock()) < challenge[0] + NONCE_SECONDS:
+            raise Denied()
+        return challenge, original
+
+    def _claims(self, credential, nonce):
         if not isinstance(credential, str) or not 0 < len(credential) <= 16384 or not credential.isascii():
             raise Denied()
-        # No session lock while the verifier fetches public certificates.
         claims = _verify(credential, self.client_id)
         if (not isinstance(claims, dict) or claims.get("iss") not in _ISSUERS
                 or claims.get("aud") != self.client_id or claims.get("azp", self.client_id) != self.client_id
@@ -169,51 +190,76 @@ class Identity:
         email = _email(claims.get("email"))
         subject = claims.get("sub")
         domain = claims.get("hd")
-        # Google is authoritative for Gmail and managed Workspace accounts.
-        # A verified external mailbox alone may have changed owners.
         if (email not in self._roles or not isinstance(subject, str) or not re.fullmatch(r"[!-~]{1,255}", subject)
                 or (not email.endswith("@gmail.com") and
                     not (isinstance(domain, str) and domain.isascii() and _DOMAIN.fullmatch(domain.lower())))):
             raise Denied()
-        issued, expires = claims.get("iat"), claims.get("exp")
-        with self._lock:
+        return email, _digest(subject), claims.get("iat"), claims.get("exp")
+
+    def login(self, credential, nonce, *, current=None):
+        previous = _key(current)
+        challenge, original = self._consume(nonce, previous)
+        email, subject, issued, expires = self._claims(credential, nonce)
+        address = _digest(email)
+        with self._db(write=True) as db:
             now = int(self._clock())
             if (type(issued) is not int or type(expires) is not int
                     or not issued <= now < min(expires, issued + FRESH_SECONDS)
-                    or not challenge[0] <= now < challenge[0] + NONCE_SECONDS
-                    or challenge[1] < self._revoked.get(email, 0)):
+                    or not challenge[0] <= now < challenge[0] + NONCE_SECONDS):
                 raise Denied()
-            if original and (original.email != email or original.expires_at <= now
-                             or self._sessions.get(previous) is not original):
+            if original:
+                if original[0] != address or self._session(db, previous) != original:
+                    raise Denied()
+                db.execute("DELETE FROM studio_auth_sessions WHERE token=%s", (previous,))
+
+            # The first approved login pins both directions. Never update the
+            # binding on a disagreement or when an address has been reassigned.
+            db.execute("""INSERT INTO studio_auth_accounts(address,subject)
+                          VALUES (%s,%s) ON CONFLICT DO NOTHING""", (address, subject))
+            if not db.execute("""SELECT 1 FROM studio_auth_accounts
+                                 WHERE address=%s AND subject=%s AND revoked<=%s""",
+                              (address, subject, challenge[1])).fetchone():
                 raise Denied()
-            self._bind(email, subject)
-            self._sessions.pop(previous, None)
-            self._sessions = {k: v for k, v in self._sessions.items() if v.expires_at > now}
-            same = [k for k, v in self._sessions.items() if v.email == email]
-            if len(same) >= _MAX_SESSIONS_PER_ACCOUNT:
-                del self._sessions[same[0]]
+
+            # The serial ID gives deterministic eviction even within a second.
+            db.execute("DELETE FROM studio_auth_sessions WHERE expires_at<=%s", (now,))
+            db.execute("""DELETE FROM studio_auth_sessions WHERE id IN (
+                            SELECT id FROM studio_auth_sessions WHERE address=%s ORDER BY id DESC OFFSET %s
+                          )""", (address, _MAX_SESSIONS_PER_ACCOUNT - 1))
             token = secrets.token_urlsafe(32)
-            principal = Principal(email, self._roles[email], now + SESSION_SECONDS,
-                                  min(expires, issued + FRESH_SECONDS))
-            self._sessions[_key(token)] = principal
-            return token, principal
+            user = Principal(email, self._roles[email], now + SESSION_SECONDS,
+                             min(expires, issued + FRESH_SECONDS))
+            db.execute("""INSERT INTO studio_auth_sessions(token,scope,address,expires_at,fresh_until)
+                          VALUES (%s,%s,%s,%s,%s)""",
+                       (_key(token), self._scope, address, user.expires_at, user.fresh_until))
+        return token, user
 
     def validate(self, token, *, fresh=False):
-        """A fresh session requires a recent Google assertion, never just recent activity."""
-        with self._lock:
-            key = _key(token)
-            user = self._sessions.get(key)
-            now = int(self._clock())
-            if not user or not user.expires_at - SESSION_SECONDS <= now < user.expires_at:
-                self._sessions.pop(key, None)
-                return None
-            return user if not fresh or now < user.fresh_until else None
+        key = _key(token)
+        if key is None:
+            return None
+        with self._db() as db:
+            row = self._session(db, key)
+        if not row or (fresh and int(self._clock()) >= row[2]):
+            return None
+        email = self._names[row[0]]
+        return Principal(email, self._roles[email], row[1], row[2])
 
     def logout(self, token, *, all_sessions=False):
-        """Revoke only this browser, or this account's sessions and pending logins."""
-        with self._lock:
-            user = self._sessions.pop(_key(token), None)
-            if all_sessions and user and int(self._clock()) < user.expires_at:
-                self._generation += 1
-                self._revoked[user.email] = self._generation
-                self._sessions = {k: v for k, v in self._sessions.items() if v.email != user.email}
+        key = _key(token)
+        if key is None:
+            return
+        with self._db(write=True) as db:
+            user = self._session(db, key)
+            if not user:
+                return
+            if all_sessions:
+                # A challenge doesn't yet identify the user. Increment a shared
+                # generation, but apply the cutoff only to this account. This
+                # also fences in-flight logins, even with identical timestamps.
+                db.execute("""UPDATE studio_auth_accounts SET revoked=(
+                                SELECT max(revoked)+1 FROM studio_auth_accounts
+                              ) WHERE address=%s""", (user[0],))
+                db.execute("DELETE FROM studio_auth_sessions WHERE address=%s", (user[0],))
+            else:
+                db.execute("DELETE FROM studio_auth_sessions WHERE token=%s", (key,))

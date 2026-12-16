@@ -99,6 +99,12 @@ def _neutral(value):
                    for sentence in part.split(". ") if len(sentence) >= 25)
 
 
+def visible(who, *parts):
+    """Keep the same neutral reading exercise across text and voice."""
+    return (who["sector"]!="community" or who["rank"]!="staff"
+            or all(_neutral(part) for part in parts if part))
+
+
 def _inbox(incoming, contacts, invitations):
     messages, attached = [], set()
     for item in incoming:
@@ -123,6 +129,8 @@ def _inbox(incoming, contacts, invitations):
         if not eligible or not _neutral(item.get("body")) or (item.get("title") and not _neutral(item["title"])):
             continue
         msg["body"] = item["body"]
+        if item.get("answers") and _neutral(item["answers"]["body"]):
+            msg["answers"] = {"id":item["answers"]["id"],"body":item["answers"]["body"]}
         if sender in contacts:
             msg["sender"] = sender
             if item.get("simulated") is True:

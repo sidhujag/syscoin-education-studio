@@ -15,8 +15,7 @@ if not os.getenv("STUDIO_TEST_PG_URL") or not all(find_spec(name) for name in
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from studio.cloud_vault import Conflict, VaultError
-from studio.pg_vault import Vault
+from studio.cloud_vault import Conflict, VaultError, Vault
 from tests.pg_fixture import pg_pool
 
 
@@ -63,7 +62,7 @@ class SectorRoutes(TestCase):
         vault = Vault(self.pool, MASTER)
         values = {slot: "sk-synthetic-" + slot + f"-{i:04d}" for i, slot in enumerate(SLOTS)}
         for i, (slot, key) in enumerate(values.items()):
-            with patch("studio.pg_vault.time.time", return_value=1000 + i):
+            with patch("studio.cloud_vault.time.time", return_value=1000 + i):
                 receipt = vault.write(key, i, slot=slot)
             self.assertEqual(receipt, dict(configured=True, revision=i+1, updated_at=1000+i, hint=f"••••{i:04d}"))
         reopened = Vault(self.pool, MASTER)
@@ -79,7 +78,7 @@ class SectorRoutes(TestCase):
         reopened.write(DEFAULT, 5)
         self.assertEqual(vault.for_sector("studio"), DEFAULT)
         self.assertEqual(vault.for_sector("developers"), values["developers"])
-        with patch("studio.pg_vault.time.time", return_value=2000):
+        with patch("studio.cloud_vault.time.time", return_value=2000):
             receipt = vault.write(None, 6, "engineering")
         self.assertEqual(receipt, dict(configured=False, revision=7, updated_at=2000, hint=""))
         self.assertEqual(reopened.routes()["engineering"], receipt)

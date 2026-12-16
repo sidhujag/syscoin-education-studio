@@ -14,11 +14,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import cloud_identity, cloud_provider, cloud_vault, cloud_view
-from . import org_capacity, org_chat, org_runtime, org_store, organization, pg_identity, pg_vault
+from . import cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
+from . import org_capacity, org_chat, org_runtime, org_store, organization
 from .pg_store import Pool
 from .pg_workspace import Workspace
-from .swarm import DEFAULT_MODELS, _load_catalog
+from .catalog import _load_catalog
 
 LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
@@ -26,7 +26,7 @@ NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation"}
 WRITES = {"nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "assignment",
-          "resource", "heartbeat", "compute", "batch", "group-message", "sessions", "voice", "steer", "maintenance"}
+          "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance"}
 
 
 @dataclass(frozen=True)
@@ -65,11 +65,11 @@ class Service:
     def __init__(self, config, pool):
         config.check()
         self.config, self.pool = config,pool
-        self.identity = pg_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
-        self.vault = pg_vault.Vault(pool,config.encryption)
+        self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
+        self.vault = cloud_vault.Vault(pool,config.encryption)
         self.swarm = SimpleNamespace(
             db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
-            model_provider="api", models=dict(DEFAULT_MODELS),
+            model_provider="api",
             org_api_request=cloud_provider.Provider(self.vault.read, for_sector=self.vault.for_sector),
             org_api_model=config.model, org_deployment=config.deployment,
             org_parallelism=config.workers, org_shutdown=threading.Event(), org_cloud_engineering=True,
@@ -111,9 +111,11 @@ class Service:
             sessions = org_sessions.overview(db,now)
             usage = cloud_usage.summary(db,now)
             maintenance=cloud_maintenance.view(self,db,now)
+        with self.pool.connection() as pg:
+            media=cloud_media.usage(pg)
         last_seen, online = self.presence()
         routes = self.vault.routes()
-        return dict(key=routes["openai"],routes=routes,capacity=capacity,enabled=running,authorized=authorized,
+        return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
                     last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active,
                     staffing=bool(ctl["staffing"]),maintenance=maintenance,
@@ -127,7 +129,8 @@ class Service:
         if op in ("briefing","conversation"):
             from . import cloud_briefing
             if op=="briefing":
-                return response(cloud_briefing.read(self.swarm))
+                return response(cloud_briefing.read(self.swarm,kind=data.get("kind",""),
+                    page=organization._cursor(data,"page") or 1))
             return response(cloud_briefing.conversation(self.swarm,member,organization._cursor(data,"before")))
         if op == "settings":
             return response(self.settings())
@@ -147,6 +150,8 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before)
+                from . import cloud_calendar
+                address = cloud_calendar.contacts(db).get(member)
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
                 task = org_steering.active(db,now,member)
@@ -160,8 +165,9 @@ class Service:
                 for report in reports:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
-            keys = ("id","member_id","body","created_at","unread","held","kind")
-            return response({"member":member, "items":[{k:item[k] for k in keys if k in item}
+            cloud_media.describe(self.pool,history["items"])
+            keys = ("id","member_id","body","created_at","unread","held","kind","reply","media")
+            return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
@@ -181,7 +187,7 @@ class Service:
                 return response(cloud_engineering.act(self,data))
             if op in ("save-key","reveal-key"):
                 slot = data.get("slot","openai")
-                if slot not in pg_vault.SLOTS:
+                if slot not in cloud_vault.SLOTS:
                     return error(400, "Choose a team or the default.")
             if op == "reveal-key":
                 if data:
@@ -210,11 +216,23 @@ class Service:
                         org_sessions.configure(db,int(time.time()),dict(revision=grant["revision"],daily=0),
                                                model=self.config.model,key_revision=result["revision"])
                 return response(result)
+            if op=="remove-media":
+                return response(cloud_media.remove(pg,data))
+            if op in ("media","upload"):
+                return response(cloud_media.transfer(self,pg,data,upload=op=="upload"))
             fields = {"version","request_id"}
+            if op in ("message","group-message"):
+                fields.update(k for k in ("reply_to","media") if k in data)
             if op in ("message","steer"):
                 fields |= {"member_id","body"}
                 if op=="steer":
                     fields.add("task_id")
+            elif op=="group":
+                action = data.get("action")
+                if action not in ("create_group","add_group","remove_group"):
+                    return error(400, "Select a group action.")
+                fields |= {"action","members","teams"}
+                fields |= {"title"} if action=="create_group" else {"group_id","revision"}
             elif op=="group-message":
                 fields |= {"group_id","revision","body"}
             elif op == "control":
@@ -252,7 +270,11 @@ class Service:
                 if data.pop("confirm_spend") is not True:
                     return error(400, "Confirm paid API calls before starting.")
                 data.update(reserve=0, testnet=False)
+            # Receipt and file ownership commit together, including when a retry
+            # finds the previous event through organization.act.
             result = organization.act(self.swarm, data)
+            if op in ("message","group-message") and "media" in data:
+                cloud_media.bind(pg,data["media"],result["event_id"])
             return response(result)
 
     def handle(self, op, data, session, nonce, member):
@@ -286,7 +308,7 @@ class Service:
                 info["voice"] = True
             return response(info)
         if op == "snapshot":
-            return response(cloud_view.snapshot(self.swarm))
+            return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if user.role != "owner":
             return error(403, "Owner permission required.")
         if (op in ("save-key","reveal-key","resource") or (op=="compute" and data.get("action")!="disable")
@@ -360,7 +382,8 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before"} if op in ("messages","conversation") else
-                   {"op","job","before"} if op=="engineering" else {"op"})
+                   {"op","job","before"} if op=="engineering" else
+                   {"op","kind","page"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
             return error(400, "Invalid query.")
         if any(sum(part.strip().split("=",1)[0] == name for line in header.getlist("cookie")
@@ -382,15 +405,21 @@ def routes(service=None):
                 return error(415, "Use a JSON request.")
             raw = bytearray()
             async for chunk in request.stream():
-                if len(raw)+len(chunk)>12288:
+                if len(raw)+len(chunk)>(462000 if op=="upload" else 12288):
                     return error(413, "Request too large.")
                 raw.extend(chunk)
             try:
                 data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique)
             except (RecursionError,ValueError):
                 return error(400, "Invalid request.")
-            if not isinstance(data,dict) or any(type(v) not in (str, int, bool, type(None)) for v in data.values()):
+            lists = {"members","teams"} if op=="group" else {"media"} if op in ("message","group-message") else set()
+            if not isinstance(data,dict) or any(
+                    type(v) not in (str,int,bool,type(None)) and not (
+                        k in lists and isinstance(v,list) and all(isinstance(i,str) for i in v))
+                    for k,v in data.items()):
                 return error(400, "Invalid request.")
+        elif op == "briefing":
+            data = {k:query[k] for k in ("kind","page") if k in query}
         elif op == "engineering":
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:
@@ -418,6 +447,10 @@ def routes(service=None):
                                            request.cookies.get(NONCE), request.query_params.get("member",""))
         except cloud_identity.Denied:
             return error(403, "This account could not be verified for this workspace.")
+        except cloud_media.UploadExpired:
+            return response({"error":"The temporary upload expired. Send again to restart it.","code":"expired"},400)
+        except cloud_media.StorageFull:
+            return error(400,"Chat storage is full. Remove an earlier attachment or wait up to a day for unfinished uploads to expire.")
         except (org_store.Conflict, cloud_vault.Conflict):
             return error(409, "The workspace changed. Refresh before trying again.")
         except (ValueError, TypeError, KeyError):

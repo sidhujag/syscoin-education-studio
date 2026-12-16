@@ -272,6 +272,9 @@ class Inputs:
             for post in recent:
                 if post["id"] in held:
                     post.pop("body",None)
+                    post.pop("reply",None)
+                elif post.get("reply") and self.filter(db,now,"event",[post["reply"]["id"]]):
+                    post.pop("reply",None)
         for family,container,key in (("work",work,"mine"),("milestone",context,"practice"),
                                      ("event",context,"direct_history"),
                                      ("question",context,"earlier"),("event",context,"earlier_owner_messages"),

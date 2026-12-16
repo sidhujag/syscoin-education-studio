@@ -7,9 +7,10 @@ from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import codex_runner, organization, org_coding, org_improve, org_room
+from studio import model as contract, organization, org_growth, org_capacity, org_improve
 from studio import org_runtime as runtime, org_store as store
-from studio.swarm import StepError, Swarm
+from studio.model import StepError
+from tests.hosted_fixture import hosted
 
 NOW = 1_800_000_000
 MODEL = "hosted-test-model"
@@ -19,7 +20,6 @@ class HostedRuntime(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER": "api"}, clear=True))
         for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen",
-                       "studio.swarm.Swarm._request", "studio.codex_runner.request",
                        "studio.org_builder.process", "studio.org_lab.run"):
             guard = self.enterContext(patch(target, side_effect=AssertionError(target)))
             self.addCleanup(guard.assert_not_called)
@@ -30,7 +30,7 @@ class HostedRuntime(TestCase):
         self.restart()
 
     def restart(self):
-        self.swarm = Swarm(self.path, Path(__file__).resolve().parents[1] / "sources")
+        self.swarm = hosted(self.path, Path(__file__).resolve().parents[1] / "sources")
         self.swarm.org_api_request = self.respond
         self.swarm.org_api_model = MODEL
         store.init(self.path, self.now)
@@ -77,7 +77,7 @@ class HostedRuntime(TestCase):
                           role="", region="", reason=""))
         if context["you"]["id"] == "coordinator":
             result["messages"] = [dict(to="engineering", subject="Diagram", body="Check both scales.")]
-        self.assertTrue(codex_runner._matches(result, schema))
+        self.assertTrue(contract._matches(result, schema))
         return result, (23, 11)
 
     def test_bounded_start_and_durable_handoff_with_actual_model_and_effort(self):
@@ -94,11 +94,11 @@ class HostedRuntime(TestCase):
         self.assertEqual(context["you"]["id"], "coordinator")
         self.restart()
         self.assertTrue(self.authorized())
-        state = organization.read(self.swarm, now=self.now)
-        self.assertEqual((state["provider"], state["model"]), ("api", MODEL))
-        used = state["usage"]
-        self.assertEqual((used["calls"], used["input_tokens"], used["output_tokens"]), (1, 23, 11))
-        history = organization.read(self.swarm, "member", {"id": "coordinator"}, now=self.now)["development"]
+        with store.database(self.path) as db:
+            self.assertEqual((self.swarm.model_provider,runtime.api_model(self.swarm)),("api",MODEL))
+            used=runtime.allowance(db,self.now)
+            self.assertEqual((used["calls"], used["input_tokens"], used["output_tokens"]), (1, 23, 11))
+            history=org_growth.history(db,store.member(db,"coordinator"),model=MODEL)
         turn, = history["turns"]
         self.assertEqual((history["model"], turn["model"], turn["status"], turn["effort"]),
                          (MODEL, MODEL, "completed", effort))
@@ -111,10 +111,13 @@ class HostedRuntime(TestCase):
         for model, request in ((MODEL, None), ("", self.respond), ("bad/model", self.respond)):
             self.swarm.org_api_model, self.swarm.org_api_request = model, request
             self.assertIsNone(runtime.api_model(self.swarm))
-            with self.assertRaisesRegex(ValueError, "Choose the Studio Codex"):
+            with self.assertRaisesRegex(store.Conflict, "hosted provider"):
                 self.act("start", budget=5)
         self.swarm.model_provider = "codex"
-        self.act("start", budget=5)
+        with self.assertRaises(store.Conflict):
+            self.act("start",budget=5)
+        with store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1,budget=5")
         self.restart()
         self.assertFalse(self.authorized())
         self.assertFalse(self.tick())
@@ -222,8 +225,8 @@ class HostedRuntime(TestCase):
         self.act("start", budget=2)
         with store.database(self.path, write=True) as db:
             ctl = store.settings(db)
-            runtime._reserve(db, ctl, "protocol", NOW-runtime.LEASE, slot=runtime.WORKER_SLOTS[0], model=MODEL)
-            runtime._reserve(db, ctl, "marketing", NOW, slot=runtime.WORKER_SLOTS[1], model=MODEL)
+            runtime._reserve(db, ctl, "protocol", NOW-runtime.LEASE, slot=org_capacity.SLOTS[0], model=MODEL)
+            runtime._reserve(db, ctl, "marketing", NOW, slot=org_capacity.SLOTS[1], model=MODEL)
         self.assertTrue(self.tick())
         self.assertEqual(self.row("SELECT status FROM org_turns WHERE member_id='protocol'"), ("expired",))
         self.assertFalse(self.tick(5))
@@ -286,27 +289,15 @@ class HostedRuntime(TestCase):
         self.assertEqual(self.row("SELECT result FROM org_turns ORDER BY id DESC LIMIT 1"),
                          ("Hosted API reported a service error.",))
 
-    def test_voice_and_coding_stay_local_including_inherited_queue(self):
-        self.act("start", budget=10)
-        for action in ("ask", "voice_invite", "open_huddle", "code_issue", "retry_pr", "improve_studio"):
-            with self.subTest(action=action), self.assertRaisesRegex(store.Conflict, "hosted worker"):
+    def test_no_desktop_surface_or_inherited_charges(self):
+        self.act("start",budget=10)
+        for action in ("ask","voice_invite","open_huddle","code_issue","retry_pr","improve_studio"):
+            with self.subTest(action=action), self.assertRaises((ValueError,store.Conflict)):
                 self.act(action)
-        for page in ("room", "stage", "voice", "replay"):
-            with self.subTest(page=page), self.assertRaisesRegex(store.Conflict, "hosted worker"):
-                organization.read(self.swarm, page, now=self.now)
-        with store.database(self.path, write=True) as db:
-            org_room.ask(db, store.member(db, "coordinator"), "Private question", "codex", self.now)
-        self.assertFalse(self.tick())
-        self.assertFalse(self.tick(org_room.MAX_QUEUE))
-        self.assertEqual(self.row("SELECT status FROM org_questions"), ("cancelled",))
-        with store.database(self.path, write=True) as db:
-            db.execute("""INSERT INTO org_repositories(name,path,identity,base,target,can_submit,registration,runner)
-                       VALUES(?, 'offline','fixture', ?, 'main', 0, 'approvalA','')""",
-                       (org_improve.REPO, "a"*40))
-            org_coding.act(db, store.settings(db), dict(action="code_issue", request_id="fixture",
-                           approved=True, repo=org_improve.REPO, base="a"*40, submit_pr=False,
-                           description="Check a local export."), "codex", self.now)
+        with store.database(self.path) as db:
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertTrue({"org_coding","org_cases","org_briefs_workflow","org_members"} <= tables)
+            self.assertFalse({"org_questions","org_huddles","runs"} & tables)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_coding").fetchone()[0],0)
         self.assertTrue(self.tick())
-        self.assertEqual(self.row("SELECT status FROM org_coding"), ("queued",))
-        self.assertEqual(len(self.sent), 1)
-        self.assertNotIn("Private question", str(self.sent[0][0]))
+        self.assertEqual(len(self.sent),1)

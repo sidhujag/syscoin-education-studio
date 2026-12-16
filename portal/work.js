@@ -23,7 +23,7 @@ function receipt(item){
   if(item.quality){
     const q=item.quality;
     const label={pending:"Awaiting assessment",met:"Criterion met",uncertain:"Evidence inconclusive",
-      revise:"Another check requested",escalate:"Escalated"}[q.status];
+      revise:"Another check requested",escalate:"Escalated",archived:"Review archived"}[q.status];
     const scope=q.route?" · "+q.route+" up to $"+(q.cents/100).toFixed(2):"";
     detail.append(node("p","",label+scope+(q.followup?" · Task #"+q.followup:"")));
   }
@@ -67,7 +67,7 @@ export function drawWork(items,actions){
     const detail=card.querySelector("details");
     if(detail&&keep.has(card.dataset.key))detail.open=true;
   }
-  $("initiatives").replaceChildren(...(cards.length?cards:[node("p","empty","No initiatives yet. Message Aster to get started.")]));
+  $("initiatives").replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
 }
 
 const delivery={queued:"Queued",sending:"Sending",accepted:"Received by session",

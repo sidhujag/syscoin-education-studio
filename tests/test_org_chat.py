@@ -2,8 +2,8 @@
 import json
 from unittest import TestCase
 
-from studio import codex_runner, org_brain, org_chat, org_store, organization
-from tests import test_org_readers, test_org_runtime as scripted, test_org_standalone as standalone
+from studio import model as contract, org_brain, org_chat, org_store, organization
+from tests import test_org_readers, test_org_runtime as scripted
 
 
 class Chats(TestCase):
@@ -23,10 +23,12 @@ class Chats(TestCase):
         return first
 
     def page(self, thread, before=None):
-        query = {"thread":thread}
-        if before:
-            query.update(before=str(before))
-        return organization.read(self.f.swarm,"chat",query,now=self.f.now)
+        with org_store.database(self.f.path) as db:
+            return org_chat.history(db,self.f.now,thread,before)
+
+    def unseen(self):
+        with org_store.database(self.f.path) as db:
+            return org_chat.unseen(db)
 
     def items(self, thread):
         return self.page(thread)["items"]
@@ -34,6 +36,16 @@ class Chats(TestCase):
     def context(self, actor):
         with org_store.database(self.f.path) as db:
             return org_brain.prepare(db,org_store.member(db,actor),[],self.f.now)[0]
+
+    def test_manager_can_reply_to_an_active_sender_beyond_their_direct_reports(self):
+        f=self.f
+        self.assertNotIn("protocol",{c["id"] for c in self.context("marketing")["contacts"]})
+        with org_store.database(f.path,write=True) as db:
+            event=org_store.event(db,f.now,"protocol","handoff","Review","Please review.",peer="marketing",notify=True)
+        roles={c["id"]:c["relation"] for c in self.context("marketing")["contacts"]}
+        self.assertEqual(roles["protocol"],"reply only")
+        f.update("UPDATE org_events SET unread=0 WHERE id=?",event)
+        self.assertNotIn("protocol",{c["id"] for c in self.context("marketing")["contacts"]})
 
     def test_reply_ids_and_conversation_survive_concurrent_mail_retry_and_restart(self):
         messages = [self.send("message",member_id="coordinator",body=text)["event_id"]
@@ -46,9 +58,9 @@ class Chats(TestCase):
         self.assertEqual(items[-1]["answers"],messages)
         self.assertFalse(items[-1]["inferred"])
         self.assertIn("calendar invite",json.dumps(self.context("coordinator")["direct_history"]))
-        self.assertEqual(organization.read(self.f.swarm)["chat_unread"],1)
+        self.assertEqual(self.unseen(),1)
         self.send("chat_seen",thread="dm:coordinator",through=items[-1]["id"])
-        self.assertEqual(organization.read(self.f.swarm)["chat_unread"],0)
+        self.assertEqual(self.unseen(),0)
         self.assertEqual(self.items("dm:coordinator")[2]["unread"],1)
         self.assertTrue(self.f.tick(after=5,report="We need a participant."))
         self.assertEqual(self.items("dm:coordinator")[-1]["answers"],[items[2]["id"]])
@@ -118,13 +130,13 @@ class Chats(TestCase):
             message = dict(action="group_message",group_id=1,body="Review complete")
             choices = spec["properties"]["messages"]["items"]
             self.assertIn("group_message",instructions)
-            self.assertTrue(codex_runner._matches(message,choices))
+            self.assertTrue(contract._matches(message,choices))
             for invalid in (dict(message,group_id=2),
                             dict(action="create_group",title="New",members=["protocol"],teams=[],body="Hello"),
                             dict(action="add_group",group_id=1,members=["protocol"],teams=[]),
                             dict(action="remove_group",group_id=1,members=["marketing"],teams=[])):
                 with self.subTest(invalid=invalid):
-                    self.assertFalse(codex_runner._matches(invalid,choices))
+                    self.assertFalse(contract._matches(invalid,choices))
                     with self.assertRaises(ValueError):
                         org_chat.dispatch(db,self.f.now,who,invalid,context)
         self.f.ask("auxpow")
@@ -151,8 +163,8 @@ class Chats(TestCase):
             self.assertNotIn("sender",room["posts"][1])
             self.assertIn("group_message",instructions)
             choices = spec["properties"]["messages"]["items"]
-            self.assertFalse(codex_runner._matches(scripted.mail("auxpow"),choices))
-            self.assertTrue(codex_runner._matches(scripted.mail("community-spanish"),choices))
+            self.assertFalse(contract._matches(scripted.mail("auxpow"),choices))
+            self.assertTrue(contract._matches(scripted.mail("community-spanish"),choices))
             before_send()
             return test_org_readers.answer(messages=[reply]), scripted.USAGE
         self.f.request.side_effect = provider
@@ -273,53 +285,3 @@ class Chats(TestCase):
         for key in ("pair:protocol:auxpow","dm:","dm:nobody","group:-1","pair:a:b:c","group:1001"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.items(key)
-
-
-class ChatRoute(TestCase):
-    def test_private_http_read_and_write_while_stopped(self):
-        f = standalone.StandaloneOrganization()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        url,auth = standalone.ORG,dict(bearer=f.app.owner_token)
-        for page in ("/chats","/chat?thread=dm:coordinator"):
-            self.assertIn(f.request(url+page)[0],(401,403))
-        command = dict(action="message",version=1,member_id="coordinator",body="A private question",request_id="q")
-        self.assertEqual(f.request(url,command,**auth)[0],200)
-        self.assertEqual(f.request(url+"/chats",**auth)[0],200)
-        status,body,_ = f.request(url+"/chat?thread=dm:coordinator",**auth)
-        self.assertEqual(status,200)
-        self.assertEqual(body["items"][0]["body"],"A private question")
-        f.model.assert_not_called()
-
-
-def browser_fixture(*, exchange=False):
-    """Drive the normal private request handlers without listening on a port."""
-    import sys
-    import time
-    f = standalone.StandaloneOrganization()
-    try:
-        f.setUp()
-        now = int(time.time())
-        with org_store.database(f.app.swarm.db_path,write=True) as db:
-            question = org_store.event(db,now-62,"owner","message","Owner direction",
-                                       "What do we need for standup?",peer="coordinator")
-            answer = org_store.event(db,now-38,"coordinator","progress","Standup",
-                                      "A decision on the test window. Should I ask Mika for a time?")
-            org_chat.answer(db,"coordinator",answer,[{"id":question,"body":"Question"}])
-            org_store.event(db,now-60,"protocol","handoff","Test window",
-                            "Can we run the check tomorrow?",peer="auxpow")
-            org_store.event(db,now-20,"auxpow","handoff","Test window",
-                            "Yes. I’ll send the results here.",peer="protocol")
-            if exchange:
-                db.execute("UPDATE org_control SET enabled=1")
-                group = org_chat.change(db,now-18,dict(action="create_group",title="Receipt check",
-                                                       members=["auxpow","wallet-dev"]))
-                for actor, text in (("auxpow","Which proof should I look for?"),
-                                    ("wallet-dev","Check the ChainLock on the block.")):
-                    org_chat.post(db,now-10,dict(group_id=group["group_id"],revision=1,body=text),actor=actor)
-        for line in sys.stdin:
-            path,data = json.loads(line)
-            status,body,_ = f.request(path,data,bearer=f.app.owner_token)
-            print(json.dumps([status,body]),flush=True)
-    finally:
-        f.doCleanups()

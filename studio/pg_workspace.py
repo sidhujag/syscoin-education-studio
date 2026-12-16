@@ -13,11 +13,10 @@ from tempfile import TemporaryDirectory
 import sqlite3
 import zlib
 
-from . import organization
-from .swarm import Swarm
+from . import org_store
 
 BLOCK = 16384
-FORMAT = 1
+FORMAT = 2
 
 
 def _bootstrap(sources):
@@ -25,8 +24,7 @@ def _bootstrap(sources):
     # state touch the filesystem, even at cold start.
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "empty.sqlite"
-        Swarm(path, sources)
-        organization.init(path)
+        org_store.init(path)
         with closing(sqlite3.connect(path)) as db:
             if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
                 raise RuntimeError("Cannot initialize Studio.")
@@ -61,6 +59,8 @@ class Workspace:
         self._cache = None
         with pool.connection() as pg:
             pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_workspace'))")
+            from . import cloud_media
+            cloud_media.install(pg)
             if pg.execute("SELECT to_regclass('studio_workspace') IS NULL").fetchone()[0]:
                 pg.execute("""CREATE TABLE studio_workspace (
                     id integer PRIMARY KEY CHECK(id=1), format integer NOT NULL,
@@ -73,7 +73,20 @@ class Workspace:
                 pg.execute("INSERT INTO studio_workspace VALUES (1,%s,0,0,''::bytea)",(FORMAT,))
                 _persist(pg, (), _bootstrap(sources), 1)
             row = pg.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()
-            if not row or row[0] != FORMAT:
+            if row and row[0]==1:
+                # Upgrade the serialized workspace under the same transaction
+                # and advisory lock as first start. No writer can use a partial schema.
+                from . import org_inboxes, org_spoken
+                pg.execute("UPDATE studio_workspace SET format=%s WHERE id=1", (FORMAT,))
+                revision, _, blocks, image = self._load(pg, True, False)
+                with closing(sqlite3.connect(":memory:")) as db:
+                    db.deserialize(image)
+                    db.executescript(org_inboxes.SCHEMA)
+                    if org_spoken.installed(db) and not any(
+                            col[1]=="after_event" for col in db.execute("PRAGMA table_info(org_spoken)")):
+                        db.execute("ALTER TABLE org_spoken ADD COLUMN after_event INTEGER NOT NULL DEFAULT 0")
+                    _persist(pg, blocks, db.serialize(), revision+1)
+            elif not row or row[0] != FORMAT:
                 raise RuntimeError("Unsupported or missing Studio workspace. Restore before starting.")
 
     def _load(self, pg, write, publish):

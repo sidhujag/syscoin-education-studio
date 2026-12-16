@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from studio import operations, org_store, org_work, research_feed
 from studio.pg_workspace import Workspace
-from studio.swarm import _load_catalog
+from studio.catalog import _load_catalog
 
 
 SOURCES = Path(__file__).resolve().parents[1] / "sources"
@@ -23,7 +23,7 @@ class CloudReadings(TestCase):
         self.pool = self.enterContext(pg_pool())
         self.enterContext(patch.dict(os.environ, STUDIO_MONITOR="1"))
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline fixture only")))
-        self.enterContext(patch("studio.codex_runner.request", side_effect=AssertionError("No model calls")))
+        self.enterContext(patch("studio.cloud_provider.Provider.__call__", side_effect=AssertionError("No model calls")))
         self.rpc = self.enterContext(patch.object(operations, "_request", side_effect=self.reply))
         self.block = {"number": "0x2a", "timestamp": hex(int(time.time())), "hash": "0x" + "ab" * 32}
         self.swarm = SimpleNamespace(db_path=Workspace(self.pool, SOURCES), catalog=_load_catalog(SOURCES))

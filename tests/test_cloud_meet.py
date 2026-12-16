@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
-import time
 from unittest import TestCase, IsolatedAsyncioTestCase, SkipTest
 from unittest.mock import Mock
 
@@ -103,9 +102,46 @@ class Stream(IsolatedAsyncioTestCase):
         self.service=f.worker
         self.invites=cloud_calendar.invitations([event(f.now)],OWNER,NAMES,f.now)
         self.invite=self.invites["coordinator"]
+        with store.database(self.service.swarm.db_path,write=True) as db:
+            db.executemany("""INSERT INTO org_accounts
+                (member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES(?,'email','agentmail',?,?,'agentmail',?)""",
+                [(actor,actor,email,f.now) for actor,email in NAMES.items()])
         self.frames=[]
         self.errors=[]
         self.addCleanup(self.assertEqual,self.errors,[])
+
+    def test_connector_rechecks_active_addresses_on_every_poll(self):
+        service=self.service
+        calendar=object.__new__(cloud_calendar.Calendar)
+        calendar.workspace=service.swarm.db_path
+        calendar.owner=OWNER
+        calendar.session=Mock()
+        reply=calendar.session.get.return_value
+        reply.status_code=200
+        now=self.f.now
+        reply.json.return_value={"items":[event(now,attendees=[
+            dict(email="ETHEL@EXAMPLE.INVALID",responseStatus="accepted"),
+            dict(email="engineering@example.invalid",responseStatus="needsAction")])]}
+        with store.database(calendar.workspace,write=True) as db:
+            db.execute("DELETE FROM org_accounts")
+        self.assertEqual(calendar.poll(now),{})
+        with store.database(calendar.workspace,write=True) as db:
+            db.executemany("""INSERT INTO org_accounts
+                (member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES(?,'email','agentmail',?,?,'agentmail',?)""",[
+                     ("auxpow","one","ethel@example.invalid",now),
+                     ("engineering","two","engineering@example.invalid",None)])
+        self.assertEqual(set(calendar.poll(now+20)),{"auxpow"})
+        with store.database(calendar.workspace,write=True) as db:
+            db.execute("UPDATE org_accounts SET checked_at=?",(now+30,))
+        self.assertEqual(set(calendar.poll(now+40)),{"engineering","auxpow"})
+        with store.database(calendar.workspace,write=True) as db:
+            db.execute("UPDATE org_accounts SET issue='Invalid address' WHERE member_id='engineering'")
+            store.retire(db,now+50,store.member(db,"auxpow"),"Role ended",False,owner=True)
+        self.assertEqual(calendar.poll(now+60),{})
+        self.assertEqual(calendar.session.get.call_count,4)
+        self.assertNotIn("ethel",str(calendar.session.mock_calls))
 
     def test_competing_audio_and_wrong_participant(self):
         voice=base64.b64encode(b"\1\2"*480).decode()
@@ -118,6 +154,22 @@ class Stream(IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 cloud_meet.audio(dict(bot_id=key,trigger="realtime_audio.mixed",
                                 data=dict(chunk=voice,sample_rate=rate)),"bot_one")
+
+    async def test_stale_address_prevents_attendee_and_late_reassignment_stops_voice(self):
+        with store.database(self.service.swarm.db_path,write=True) as db:
+            db.execute("UPDATE org_accounts SET issue='Address unavailable' WHERE member_id='engineering'")
+        api=Mock()
+        with self.assertRaises(store.Conflict):
+            await cloud_meet.visit(self.service,api,cloud_meet.Lobby("ws://127.0.0.1:8164"),
+                                   self.invites["engineering"],cloud_meet.Floor())
+        api.assert_not_called()
+        invite=self.invite
+        cloud_voice.reserve(self.service,invite.actor,invite.ticket,room=invite.room)
+        cloud_voice.preflight(self.service,invite.ticket,address=invite.address)
+        with store.database(self.service.swarm.db_path,write=True) as db:
+            db.execute("UPDATE org_accounts SET handle='changed@example.invalid' WHERE member_id='coordinator'")
+        with self.assertRaises(store.Conflict):
+            cloud_voice.preflight(self.service,invite.ticket,address=invite.address,admitted=True)
 
     async def test_admission_before_inference_and_distinct_attendees(self):
         sent=[]

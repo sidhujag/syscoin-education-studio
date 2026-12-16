@@ -14,7 +14,7 @@ import uuid
 
 from . import cloud_agents, cloud_provider as api, org_capacity, org_coding, org_runtime, org_store as store
 from .org_engineering import Refused
-from .swarm import StepError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
+from .model import StepError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
 
 
 WINDOW = 30 * 60

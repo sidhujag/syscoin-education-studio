@@ -16,7 +16,7 @@ import signal
 import time
 
 from . import cloud_calendar, cloud_voice, org_store as store
-from .org_meet import Attendee
+from .attendee import Attendee
 
 LOG=logging.getLogger(__name__)
 _JOINED=("joined_recording","joined_not_recording")
@@ -117,6 +117,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
     seen=set()
     draining=False
     terminal_usage=False
+    last_output=None
+    announced=False
     async def input_audio():
         async for raw in socket:
             chunk=audio(json.loads(raw),bot)
@@ -126,8 +128,14 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
             await live.send({"type":"session.input_audio.append","audio":chunk})
 
     def submit(tools=None,**usage):
+        nonlocal announced
         batch=[r for r in lines if r["text"].strip()]
         lines.clear()
+        if last_output is not None and not draining:
+            talking=time.monotonic()-last_output<1.5
+            if talking or announced:
+                usage["speaking"]=talking
+                announced=talking
         if batch or tools or usage:
             queue.put_nowait(dict(lines=batch,tools=tools or [],**usage))
 
@@ -142,12 +150,16 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
                 submit()
 
     async def output_audio():
-        nonlocal terminal_usage
+        nonlocal terminal_usage,last_output,announced
         async for event in live:
             if event.type=="session.output_audio.delta":
                 if not draining and floor.claim(actor,event.delta):
                     await socket.send(json.dumps(dict(bot_id=bot,trigger="realtime_audio.bot_output",
                         data=dict(chunk=event.delta,sample_rate=24000)),separators=(",",":")))
+                    last_output=time.monotonic()
+                    if not announced and not queue.full():
+                        queue.put_nowait(dict(lines=[],tools=[],speaking=True))
+                        announced=True
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
                 if event.event_id in seen or not event.delta:
                     continue
@@ -261,7 +273,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
     claim=asyncio.create_task(asyncio.to_thread(cloud_voice.reserve,service,invite.actor,invite.ticket,
                                               room=invite.room,expiry=invite.end))
     try:
-        profile,sector=await asyncio.shield(claim)
+        _,sector=await asyncio.shield(claim)
     except asyncio.CancelledError:
         await asyncio.gather(claim,return_exceptions=True)
         if not claim.cancelled() and claim.exception() is None:
@@ -272,7 +284,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
             remaining=invite.end-int(time.time())
             if remaining<=0:
                 return
-            plan=dict(meeting_url=invite.link,bot_name=await asyncio.to_thread(_name,service,invite.actor),
+            plan=dict(meeting_url=invite.link,bot_name=await asyncio.to_thread(_name,service,invite),
                       deduplication_key="studio-"+invite.ticket,
                       recording_settings={"format":"none"},
                       websocket_settings={"audio":{"url":address,"sample_rate":24000}},
@@ -303,9 +315,10 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                 if time.time()>=invite.end:
                     return
                 key=await asyncio.to_thread(service.vault.for_sector,sector)
-                await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket)
+                await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,address=invite.address)
                 async with connect(key) as live:
-                    await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket)
+                    profile=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,
+                                                    address=invite.address,admitted=True)
                     async with asyncio.timeout(10):
                         await live.send(dict(type="session.start",session=profile))
                         first=await live.recv()
@@ -332,9 +345,10 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
             await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal)
 
 
-def _name(service,actor):
+def _name(service,invite):
     with store.database(service.swarm.db_path) as db:
-        return store.member(db,actor)["name"]
+        cloud_calendar.verify(db,invite.actor,invite.address)
+        return store.member(db,invite.actor)["name"]
 
 
 async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
@@ -382,15 +396,8 @@ async def main():
     try:
         from .cloud_daemon import _memory_index
         service.swarm.org_index=_memory_index()
-        accounts=json.loads(os.environ["CLOUD_MEET_ACCOUNTS"])
-        if (not accounts or not isinstance(accounts,dict)
-                or not all(isinstance(address,str) and re.fullmatch(r"[^@\s]+@[^@\s]+",address)
-                           for address in accounts.values())
-                or len(set(addr.casefold() for addr in accounts.values()))!=len(accounts)):
-            raise ValueError("Choose distinct member addresses.")
-        for actor in accounts:
-            _name(service,actor)
-        calendar=cloud_calendar.Calendar(service.config.owner,accounts,os.environ["CLOUD_CALENDAR_KEYFILE"])
+        calendar=cloud_calendar.Calendar(service.config.owner,service.swarm.db_path,
+                                         os.environ["CLOUD_CALENDAR_KEYFILE"])
         api=Attendee(int(os.getenv("STUDIO_ATTENDEE_PORT","8000")),os.environ["STUDIO_ATTENDEE_KEY"])
         port=int(os.getenv("CLOUD_MEET_PORT","8164"))
         lobby=Lobby(os.getenv("CLOUD_MEET_SOCKET_ORIGIN",f"ws://127.0.0.1:{port}"))

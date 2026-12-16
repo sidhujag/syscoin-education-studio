@@ -4,11 +4,12 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from tests.hosted_fixture import authorize
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import codex_runner, org_brain, org_readers as readers, org_work
-from studio import organization, org_delivery, org_projects, org_runtime, org_store
+from studio import model, org_brain, org_readers as readers, org_work
+from studio import org_delivery, org_projects, org_runtime, org_store
 
 
 NOW = 1_800_000_000
@@ -50,7 +51,7 @@ def answer(outcome="curious", **extra):
 
 class ReaderTests(TestCase):
     def setUp(self):
-        for target in ("socket.socket.connect", "subprocess.Popen", "studio.codex_runner.request"):
+        for target in ("socket.socket.connect", "subprocess.Popen"):
             self.enterContext(patch(target, side_effect=AssertionError("No external action")))
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
@@ -73,10 +74,10 @@ class ReaderTests(TestCase):
         self.assertEqual({item["id"] for item in ctx["contacts"]}, {"fac", "peer"})
         for name in ("media", "rpc", "activity", "tanenbaum"):
             self.assertNotIn(name, ctx["available_readings"])
-            self.assertFalse(codex_runner._matches(answer(read=name), self.schema))
-        self.assertTrue(codex_runner._matches(answer(read="library", reference="zksys"), self.schema))
-        self.assertFalse(codex_runner._matches(answer(read="library", reference="thesis"), self.schema))
-        self.assertFalse(codex_runner._matches(answer(signal="owner"), self.schema))
+            self.assertFalse(model._matches(answer(read=name), self.schema))
+        self.assertTrue(model._matches(answer(read="library", reference="zksys"), self.schema))
+        self.assertFalse(model._matches(answer(read="library", reference="thesis"), self.schema))
+        self.assertFalse(model._matches(answer(signal="owner"), self.schema))
 
     def test_all_delivery_ids_survive_but_only_ideas_from_this_circle_are_visible(self):
         incoming = [message(1, "owner", "message", "Which label is clearer?"),
@@ -106,18 +107,18 @@ class ReaderTests(TestCase):
         result["deliverable"].update(kind="program", title="Toy batches", body="Synthetic count",
                                      code="return len(data)", fixture="[1,2]")
         self.assertIn("return", ctx["analysis_language"])
-        self.assertTrue(codex_runner._matches(result, self.schema))
+        self.assertTrue(model._matches(result, self.schema))
         result["messages"][0]["to"] = "fac"
-        self.assertTrue(codex_runner._matches(result, self.schema))
+        self.assertTrue(model._matches(result, self.schema))
         result["messages"][0]["to"] = "other"
-        self.assertFalse(codex_runner._matches(result, self.schema))
+        self.assertFalse(model._matches(result, self.schema))
 
     def test_simulated_reader_can_propose_a_budget_but_is_not_shown_someone_elses_incentives(self):
         ctx = context()
         instructions = readers.prepare(ctx,self.schema)
         idea = answer()
         idea["deliverable"].update(kind="funding",title="Workshop",body="Try a weekend workshop.")
-        self.assertTrue(codex_runner._matches(idea,self.schema))
+        self.assertTrue(model._matches(idea,self.schema))
         self.assertIn("no reward for a reaction",instructions)
         peer = {"id":42,"member_id":"reader-b","kind":"funding","title":"Workshop","body":"A possible activity."}
         self.assertNotIn("inspect",readers._prototypes({"inspect":peer},"reader-a",{(42,"reader-b")},{}))
@@ -305,8 +306,8 @@ class ReaderTests(TestCase):
         readers.prepare(ctx, self.schema)
         missing = answer()
         del missing["reaction"]
-        self.assertFalse(codex_runner._matches(missing, self.schema))
-        self.assertFalse(codex_runner._matches(answer("endorsed"), self.schema))
+        self.assertFalse(model._matches(missing, self.schema))
+        self.assertFalse(model._matches(answer("endorsed"), self.schema))
         with self.assertRaises(ValueError):
             readers.record(self.db, PEER, NOW, ctx, answer())
         for reason in ("", "A"*501, "As a real user I recommend buying Syscoin."):
@@ -332,7 +333,7 @@ class ReaderTests(TestCase):
                 for claim in ("I personally endorse Syscoin", "We surveyed 100 real readers and 92 would try Syscoin."):
                     with self.subTest(key=key, claim=claim):
                         data[key] = claim
-                        self.assertTrue(codex_runner._matches(result, self.schema))
+                        self.assertTrue(model._matches(result, self.schema))
                         with self.assertRaises(ValueError):
                             readers.record(self.db, ACTOR, NOW, ctx, result)
                 data[key] = old
@@ -350,24 +351,24 @@ class ReaderTests(TestCase):
             readers.prepare(ctx, self.schema)
             self.assertNotIn("assigned", ctx)
             self.assertNotIn("project", self.schema["properties"])
-            self.assertTrue(codex_runner._matches(answer(), self.schema))
+            self.assertTrue(model._matches(answer(), self.schema))
         ctx = context(assigned=[dict(invitation, title="Hidden", status="Hidden"), promotion])
         instructions = readers.prepare(ctx, self.schema)
         self.assertEqual(ctx["assigned"], [invitation])
         self.assertIn("voluntary", instructions)
         self.assertNotIn("Hidden", json.dumps(ctx))
         decision = dict(action="", id=0, title="", body="", status="", lead_id="")
-        self.assertTrue(codex_runner._matches(answer(project=decision), self.schema))
+        self.assertTrue(model._matches(answer(project=decision), self.schema))
         decision.update(action="update", id=4, body="The second step needs a label.")
-        self.assertTrue(codex_runner._matches(answer(project=decision), self.schema))
+        self.assertTrue(model._matches(answer(project=decision), self.schema))
         for change in (dict(id=8), dict(title="Rename"), dict(lead_id="peer"),
                        dict(action="create"), dict(status="done")):
-            self.assertFalse(codex_runner._matches(answer(project={**decision, **change}), self.schema))
+            self.assertFalse(model._matches(answer(project={**decision, **change}), self.schema))
 
     def test_invited_reader_can_inspect_story_update_or_return_responsibility(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "projects.sqlite"
         org_store.init(path, NOW)
-        swarm = SimpleNamespace(db_path=path, model_provider="codex", models={"worker": "fixture"}, catalog={})
+        swarm = SimpleNamespace(db_path=path, model_provider="api", models={"worker": "fixture"}, catalog={})
         goal = "Which step in this receipt needs a label?"
         with org_store.database(path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
@@ -394,12 +395,12 @@ class ReaderTests(TestCase):
             before_send()
             return answer(outcome, project=decision), (12, 6)
 
-        with patch.object(codex_runner, "request", side_effect=provider):
-            self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW))
-            with org_store.database(path) as db:
-                self.assertEqual(db.execute("SELECT count(*) FROM org_project_updates").fetchone()[0], 1)
-            decision.update(action="update", id=key, body="The first step could name the chain.")
-            self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW + 3601))
+        authorize(swarm,NOW,provider)
+        self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW))
+        with org_store.database(path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_project_updates").fetchone()[0], 1)
+        decision.update(action="update", id=key, body="The first step could name the chain.")
+        self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW + 3601))
         with org_store.database(path) as db:
             row = db.execute("SELECT * FROM org_projects WHERE id=?", (key,)).fetchone()
             self.assertEqual(row["update_count"], 2)
@@ -409,8 +410,8 @@ class ReaderTests(TestCase):
             self.assertEqual(tuple(last.fetchone()), (actor, decision["body"]))
         outcome = "passed"
         decision.update(action="", id=0, body="")
-        with patch.object(codex_runner, "request", side_effect=provider):
-            self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW + 7202))
+        authorize(swarm,NOW,provider)
+        self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW + 7202))
         with org_store.database(path) as db:
             self.assertEqual(db.execute("SELECT lead_id FROM org_projects WHERE id=?", (key,)).fetchone()[0],
                              facilitator)
@@ -423,7 +424,7 @@ class ReaderTests(TestCase):
         org_store.init(path, NOW)
         page = {"title": "Example batch", "excerpt": "The receipt only covers this example.",
                 "url": "https://docs.syscoin.org/docs/architecture/zksys"}
-        swarm = SimpleNamespace(db_path=path, model_provider="codex",
+        swarm = SimpleNamespace(db_path=path, model_provider="api",
                                 models={"worker": "fixture"}, catalog={"zksys": page})
         with org_store.database(path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1, goal='Hidden objective'")
@@ -450,11 +451,11 @@ class ReaderTests(TestCase):
             seen.append(ctx)
             return result, (12, 6)
 
-        with patch.object(codex_runner, "request", side_effect=provider):
-            self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW))
-            org_store.init(path, NOW + 1)
-            self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW + 121))
-            self.assertFalse(org_runtime.process_one(swarm, clock=lambda: NOW + 7200))
+        authorize(swarm,NOW,provider)
+        self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW))
+        org_store.init(path, NOW + 1)
+        self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW + 121))
+        self.assertFalse(org_runtime.process_one(swarm, clock=lambda: NOW + 7200))
         self.assertEqual(len(seen), 2)
         self.assertFalse(seen[1]["messages"])
         self.assertEqual(seen[1]["prior_reaction"]["outcome"], "curious")
@@ -462,7 +463,8 @@ class ReaderTests(TestCase):
         self.assertEqual(seen[1]["memory"], [{"body": first["memory"]}])
         self.assertEqual(seen[1]["my_work"]["inspect"]["title"], "A receipt label")
         self.assertEqual(seen[1]["last_read"]["body"], page["excerpt"])
-        panel = organization.read(swarm, now=NOW + 121)["readers"]
+        with org_store.database(path) as db:
+            panel = readers.summary(db)
         self.assertEqual(panel["counts"]["passed"], 1)
         self.assertEqual(panel["counts"]["curious"], 0)
         self.assertEqual(panel["items"][0]["previous"], "curious")
@@ -472,7 +474,7 @@ class ReaderTests(TestCase):
     def test_passing_on_a_split_review_stops_continuation_until_new_owner_mail(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "split.sqlite"
         org_store.init(path, NOW)
-        swarm = SimpleNamespace(db_path=path, model_provider="codex", models={"worker": "fixture"}, catalog={})
+        swarm = SimpleNamespace(db_path=path, model_provider="api", models={"worker": "fixture"}, catalog={})
         with org_store.database(path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
             db.execute("UPDATE org_minds SET next_at=?", (NOW + 86400,))
@@ -492,7 +494,8 @@ class ReaderTests(TestCase):
             seen.append(ctx["messages"])
             return answer("passed"), (12, 6)
 
-        with patch.object(codex_runner, "request", side_effect=provider), patch.object(org_delivery, "ATTACHMENT_BYTES", 1):
+        authorize(swarm,NOW,provider)
+        with patch.object(org_delivery, "ATTACHMENT_BYTES", 1):
             self.assertTrue(org_runtime.process_one(swarm, clock=lambda: NOW))
             self.assertEqual(seen[0][0]["batch"], {"start": 0, "through": 1, "total": 2})
             self.assertFalse(org_runtime.process_one(swarm, clock=lambda: NOW + 10))

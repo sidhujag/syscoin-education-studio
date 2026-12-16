@@ -5,15 +5,12 @@ change the address book. There is no path from an inbound message to a send.
 """
 
 from hashlib import sha256
-import os
-from pathlib import Path
 import re
 import secrets
-import stat
 import time
 
 from . import org_botsinbox, org_mail, org_social
-from .org_store import Conflict, DAY, clean, database, event, member, settings
+from .org_store import Conflict, DAY, database, event, member, settings
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_enrollment(
@@ -24,6 +21,13 @@ CREATE TABLE IF NOT EXISTS org_enrollment_policy(
  id INTEGER PRIMARY KEY CHECK(id=1)
 );
 INSERT OR IGNORE INTO org_enrollment_policy SELECT 1 WHERE EXISTS(SELECT 1 FROM org_enrollment);
+CREATE TABLE IF NOT EXISTS org_mail_pool(
+ provider TEXT PRIMARY KEY, revision INTEGER NOT NULL, enabled INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS org_mail_requests(
+ member_id TEXT PRIMARY KEY REFERENCES org_members(id), provider TEXT NOT NULL, client_id TEXT UNIQUE NOT NULL,
+ name TEXT NOT NULL, attempt TEXT NOT NULL, next_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS org_connections(
  member_id TEXT NOT NULL REFERENCES org_members(id), channel TEXT NOT NULL, attempt TEXT NOT NULL,
  PRIMARY KEY(member_id,channel)
@@ -49,46 +53,21 @@ CREATE INDEX IF NOT EXISTS org_mailbox ON org_notifications(member_id,id DESC);
 """
 _PROVIDERS = {"botsinbox":org_botsinbox, "agentmail":org_mail}
 _CHANNELS = ("email","x","reddit")
-_KEY = re.compile(r"[a-z0-9_-]{1,120}\.token")
 _MEET = re.compile(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}")
-EMAIL_POLICY = ("Choose a personal inbox and your own alias without a Syscoin or Studio prefix. "
-                "Use an eligible existing account or choose a provider such as Gmail, Outlook (Hotmail) "
-                "or Yahoo Mail. Different domains are fine. Ask your manager for help if needed. "
-                "Share only the provider choice. Keep addresses and sign-in details private.")
+EMAIL_POLICY = ("Choose an individual inbox from the connected providers when offered. "
+                "You can wait or ask your manager for help. Keep addresses and sign-in details private.")
 _MANAGER_HELP = "Manager help requested."
 
 
-def vault(path):
-    parent = Path(path).absolute().parent
-    return parent.with_name(parent.name + "-accounts")
-
-
-def _private(info):
-    return info.st_uid == os.getuid() and not info.st_mode & 0o077
-
-
-def _credential(path, key_ref):
-    """Only a local setup command can add a reference, never a worker or HTTP request."""
-    base = vault(path)
-    info = base.lstat()
-    if not _KEY.fullmatch(key_ref) or not stat.S_ISDIR(info.st_mode) or not _private(info):
-        raise ValueError("Check the private account directory.")
-    with os.fdopen(os.open(base/key_ref,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),"rb") as src:
-        info = os.fstat(src.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not _private(info) or info.st_size>4098:
-            raise ValueError("Check the private account file.")
-        return src.read(4098).decode("ascii").strip()
-
-
-def _read(path, row):
+def _read(credentials, row):
     provider = row["provider"]
-    token = _credential(path,row["key_ref"])
+    token = credentials(provider)
     if row["channel"] == "email":
         data = _PROVIDERS[provider].read(token,row["account_id"],since=row["cursor"])
     else:
         data = org_social.read(provider,token,since=max(0,row["cursor"]-1))
     if data["account_id"] != row["account_id"] or data["handle"].casefold()!=row["handle"].casefold():
-        raise Conflict("The account identity has changed. Verify the connection locally.")
+        raise Conflict("The account identity has changed. Recheck the connected account.")
     return data["items"]
 
 
@@ -103,8 +82,8 @@ def reconnecting(db, actor, channel, now):
     return bool(sep and deadline.isdecimal() and int(deadline)>now)
 
 
-def connect(path, actor, provider, account, handle, key_ref, *, clock=time.time):
-    """Local command only. Confirm both ID and address remotely, including on a retry."""
+def connect(path, actor, provider, account, handle, key_ref, *, credentials=None, clock=time.time):
+    """Confirm both ID and address remotely, including on a retry."""
     channel = "email" if provider in _PROVIDERS else provider
     if channel not in _CHANNELS or (channel=="email" and provider not in _PROVIDERS):
         raise ValueError("Choose an inbox provider.")
@@ -125,7 +104,7 @@ def connect(path, actor, provider, account, handle, key_ref, *, clock=time.time)
     row = dict(member_id=actor,channel=channel,provider=provider,account_id=account,
                handle=handle,key_ref=key_ref,cursor=old["cursor"] if old else 0)
     try:
-        items = _read(path,row)
+        items = _read(credentials,row)
         now = int(clock())
         if now >= deadline:
             raise Conflict("Account verification expired. Try again.")
@@ -260,10 +239,12 @@ def _save(db, row, items, now):
                (now,key,key))
 
 
-def refresh(path, *, actor=None, clock=time.time):
+def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None):
     """One provider read, outside the transaction. A stale receipt cannot change the member."""
     now = int(clock())
+    from .org_store import compact
     manual = actor is not None
+    available = compact(list(providers)) if providers is not None else None
     if not manual:
         with database(path) as db:
             if not settings(db)["enabled"] or not db.execute(
@@ -282,18 +263,25 @@ def refresh(path, *, actor=None, clock=time.time):
                 raise Conflict("Inbox check already running.")
         elif ctl["enabled"]:
             row = db.execute("""SELECT a.* FROM org_accounts a JOIN org_members m ON m.id=a.member_id
-                         WHERE m.active AND a.deadline<=? AND a.next_at<=? ORDER BY a.next_at,a.rowid LIMIT 1""",
-                         (now,now)).fetchone()
+                         WHERE m.active AND a.deadline<=? AND a.next_at<=?
+                         AND (? IS NULL OR a.provider IN (SELECT value FROM json_each(?)))
+                         ORDER BY a.next_at,a.rowid LIMIT 1""",
+                         (now,now,available,available)).fetchone()
             if not row:
                 return False
         else:
             return False
+        if providers is not None:
+            revision=db.execute("SELECT revision FROM org_mail_pool WHERE enabled AND provider=?",
+                                (row["provider"],)).fetchone()
+            if not revision or revision[0]!=providers.get(row["provider"]):
+                return False
         actor, channel = row["member_id"], row["channel"]
         db.execute("UPDATE org_accounts SET lease=?,deadline=? WHERE member_id=? AND channel=?",
                    (lease,now+180,actor,channel))
     wait = 600
     try:
-        items = _read(path,row)
+        items = _read(credentials,row)
     except (ValueError, OSError, org_social.SocialError, KeyError, TypeError) as exc:
         items = None
         wait = max(wait, min(86400, getattr(exc,"retry_after",0) or 0))
@@ -325,13 +313,6 @@ def refresh(path, *, actor=None, clock=time.time):
     return not stale
 
 
-def check(path, actor):
-    refresh(path,actor=actor)
-    with database(path) as db:
-        member(db,actor)
-        return {"inbox":view(db,actor,int(time.time()))}
-
-
 def _email_states(db, *, manager=None, actor=None):
     # A prior project address can continue to receive invitations while its
     # owner chooses a personal provider. Only expose the classification.
@@ -346,6 +327,8 @@ def _email_states(db, *, manager=None, actor=None):
         coalesce(a.issue!='',0) AS attention,
         CASE WHEN a.member_id IS NOT NULL AND lower(a.handle) NOT LIKE 'syscoin-%'
              AND lower(a.handle) NOT LIKE 'studio-%' THEN 'personal'
+             WHEN EXISTS(SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
+                   WHERE r.member_id=m.id AND (NOT p.enabled OR p.retry_at>0 AND r.attempt='')) THEN 'needs_manager'
              WHEN e.member_id IS NULL THEN 'unassigned'
              WHEN e.decided_at IS NULL THEN 'choosing'
              WHEN e.plan=? THEN 'needs_manager'
@@ -428,19 +411,34 @@ def view(db, actor, now):
     return {"accounts":accounts,"items":items,"unread":unread}
 
 
+def _choices(db,actor,now):
+    """Revisit a deferred or unsupported choice on a later ordinary turn.
+    Preserve a pending creation until its original provider can reconcile it.
+    """
+    row = db.execute("""SELECT plan,decided_at FROM org_enrollment e
+        WHERE member_id=? AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=e.member_id
+        AND a.channel='email') AND NOT EXISTS(SELECT 1 FROM org_mail_requests r
+        WHERE r.member_id=e.member_id)""",(actor,)).fetchone()
+    if not row:
+        return []
+    available=[r[0] for r in db.execute("SELECT provider FROM org_mail_pool WHERE enabled ORDER BY provider")]
+    if row["decided_at"] is not None and (row["plan"].casefold() in available or row["decided_at"]>now-DAY):
+        return []
+    return available
+
+
 def prepare(db, actor, context, schema, now, *, allow_setup=True):
     """Separate untrusted messages and private account details from all inference."""
     accounts = [dict(r) for r in db.execute("""SELECT channel,checked_at,issue!='' AS unavailable
                                             FROM org_accounts WHERE member_id=?""",(actor,))]
-    task = _email_state(db,actor) if allow_setup else None
+    available = _choices(db,actor,now) if allow_setup else []
     instruction = ""
-    if task and task["state"]=="choosing":
-        schema["properties"]["email_plan"] = {"type":"string"}
+    if available:
+        schema["properties"]["email_plan"] = {"type":"string","enum":[*available,"manager","defer"]}
         schema["required"].append("email_plan")
-        context["email_setup"] = (("Keep your work inbox for existing invitations. " if task["linked"] else "")
-                                  + EMAIL_POLICY)
-        instruction = ("\nIn email_plan, give only a provider name (up to 80 characters) or write manager for help. "
-                       "It is a request only. Nothing is registered, paid or connected by a reply.")
+        context["email_setup"] = EMAIL_POLICY + " Available now: " + ", ".join(available) + "."
+        instruction = ("\nFor email_plan choose a connected provider to request setup, manager for help or defer "
+                       "to reconsider later. Check your inbox status before using it.")
     if accounts:
         items = db.execute("""SELECT id,channel,at,calendar FROM org_notifications
                               WHERE member_id=? AND seen_at IS NULL
@@ -461,17 +459,11 @@ def acknowledge(db, actor, now, context, result):
                       AND channel=? AND at=? AND calendar=? AND seen_at IS NULL""",
                    (now,actor,item["id"],item["channel"],item["at"],item["kind"]=="calendar invitation"))
     if "email_setup" in context:
-        task = _email_state(db,actor)
-        had_link = any(a["channel"]=="email" for a in context.get("inbox",{}).get("accounts",()))
-        if not task or task["state"]!="choosing" or bool(task["linked"])!=had_link:
+        available = _choices(db,actor,now)
+        if not available:
             return
-        # Setup must never strand an unrelated assignment. Invalid responses
-        # become a request for help, without storing the supplied text.
-        try:
-            choice = clean(result.get("email_plan"),80,"email provider")
-        except ValueError:
-            choice = ""
-        if not choice or choice.casefold()=="manager" or "@" in choice or "://" in choice:
+        choice = result.get("email_plan")
+        choice = choice.strip().casefold() if isinstance(choice,str) else ""
+        if choice not in (*available,"defer"):
             choice = _MANAGER_HELP
-        db.execute("""UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=? AND decided_at IS NULL""",
-                   (choice,now,actor))
+        db.execute("UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=?", (choice,now,actor))

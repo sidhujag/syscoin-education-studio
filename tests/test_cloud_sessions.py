@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from tests import test_pg_dispatch as dispatch
 from tests.test_cloud_provider import reply
-from studio import cloud_sessions, cloud_briefing, org_store, org_sessions, org_runtime
+from studio import cloud_sessions, cloud_briefing, org_store, org_sessions
 
 try:
     import openai
@@ -830,6 +830,12 @@ class Sessions(TestCase):
             note=db.execute("SELECT note FROM org_sessions WHERE id=1").fetchone()[0]
             org_knowledge.withdraw(db,note,now=self.now+1)
             self.assertIsNone(org_reviews._evidence(db,actor)["milestone"])
+            from studio import org_growth, org_brain
+            person=org_store.member(db,actor)
+            self.assertNotIn("verified",dict(org_growth._at_work(db,actor)))
+            self.assertNotIn("Manager checked a task",str(org_growth.history(db,person)["milestones"]))
+            prompt,_,_=org_brain.prepare(db,person,{},self.now+2)
+            self.assertNotIn("Manager checked a task",str(prompt.get("practice")))
             self.assertFalse(org_reviews._advance(db,org_store.member(db,actor),boss,self.now+2,
                                                   before["milestone"],"This proof was withdrawn."))
 

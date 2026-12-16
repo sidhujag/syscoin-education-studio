@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from tests import test_pg_dispatch as dispatch
 from tests.test_cloud_provider import reply
-from studio import cloud_rental as rental, cloud_resources, cloud_tensor, org_compute as pool, org_store, org_runtime
+from studio import cloud_rental as rental, cloud_resources, cloud_tensor, org_compute as pool, org_store
 
 
 MARKET=dict(code=0,my_servers=[10],servers=[
@@ -206,6 +206,26 @@ class Compute(TestCase):
         self.f.action("resource",action="revoke",slot="faucet",revision=1)
         with self.assertRaises(PermissionError):
             batch(job=1,output="499500")
+
+    def test_offer_withdrawal_stops_new_work_and_late_receipt_preserves_pair(self):
+        def offer(value):
+            cloud_resources.heartbeat(self.owner,{"slot":"faucet","offer":value},self.pair)
+        def batch(**more):
+            return cloud_resources.owned_batch(self.worker,self.pair,{"slot":"faucet",**more})
+        offer(True)
+        self.choice=CPU
+        self.run_agent()
+        offer(False)
+        self.assertEqual(self.state()["hosts"],0)
+        self.assertEqual(batch(),{"stop":True})
+        offer(True)
+        self.assertEqual(batch()["job"],1)
+        offer(False)
+        with patch.object(cloud_resources.time,"time",return_value=int(cloud_resources.time.time())+151):
+            self.assertEqual(batch(job=1,output="499500"),{"ok":True,"expired":True})
+        self.assertEqual(self.state()["jobs"][0]["state"],"unknown")
+        offer(True)
+        self.assertEqual(batch(),{"ok":True})
 
     def test_graph_data_only(self):
         for steps in ([["range",100000001]], [["call","evil"]], [["sum","$0"]],

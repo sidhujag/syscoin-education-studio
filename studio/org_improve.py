@@ -120,8 +120,7 @@ def _causes():
     from . import org_runtime
     # Only exact fixed diagnostics can be shown. A missing token count does
     # not turn one known cause into another. Unknown prose never becomes a label.
-    causes = {label+suffix:label for label in org_runtime._PROVIDER_CAUSES.values()
-              for suffix in ("", " Token usage was not reported.")}
+    causes = {}
     causes.update({f"Turn rejected. {label} No changes applied.":"field: "+label
                    for label in (*org_runtime._REJECTIONS.values(), *org_runtime._OLD_WORK_ERRORS)})
     from . import cloud_provider
@@ -155,9 +154,7 @@ def _opportunities(db, now, causes, used, reserved):
             LEFT JOIN json_each(?) p ON p.key=t.result
             WHERE t.status='failed' AND t.charged=1 AND t.finished_at>? AND t.finished_at<=?
               AND t.sent_at<=t.finished_at AND NOT (m.sector='community' AND m.rank='staff')
-              AND coalesce(r.reason,'') NOT IN ('Engineering issue','Live spoken reply',
-                  'Private Meet rehearsal','Spoken public lookup')
-              AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id))
+              AND coalesce(r.reason,'') != 'Engineering issue')
         SELECT category,count(*),max(finished_at),max(incidents.id)
           FROM incidents LEFT JOIN json_each(?) consumed ON consumed.key='turn:'||category
           WHERE finished_at>coalesce(consumed.value,0)
@@ -520,15 +517,12 @@ def apply(db, who, now, decision, context):
     db.execute("SAVEPOINT studio_improvement")
     try:
         hosted=cloud_maintenance.grant(db)
-        if hosted:
-            if not cloud_maintenance.authorized(db,hosted["model"]):
-                raise ValueError("Review the current Studio permission.")
-            data.update(confirm_sandbox=True,confirm_source=True,model=hosted["model"],submit_pr=False)
-            if hosted["background"]:
-                data["background"]=True
-            receipt=org_coding.act(db,ctl,data,"api",now,assigned_by="coordinator",hosted_model=hosted["model"])
-        else:
-            receipt = org_coding.act(db,ctl,data,"codex",now,assigned_by="coordinator")
+        if not hosted or not cloud_maintenance.authorized(db,hosted["model"]):
+            raise ValueError("Review the current Studio permission.")
+        data.update(confirm_sandbox=True,confirm_source=True,model=hosted["model"],submit_pr=False)
+        if hosted["background"]:
+            data["background"]=True
+        receipt=org_coding.act(db,ctl,data,"api",now,assigned_by="coordinator",hosted_model=hosted["model"])
         case = receipt["case_id"]
         db.execute("UPDATE org_cases SET criteria=? WHERE id=?", (criteria,case))
         db.execute("""UPDATE org_case_history SET details=json_set(details,'$.criteria',?),

@@ -1,7 +1,6 @@
 """Background organization worker on Vercel. No HTTP listener or local state."""
 from concurrent.futures import ThreadPoolExecutor
 import logging
-import os
 import signal
 import time
 
@@ -11,15 +10,7 @@ from . import cloud_source, org_capacity, org_runtime, org_store
 LOG = logging.getLogger(__name__)
 
 
-def _memory_index():
-    """Only the worker image carries the encoder. No network calls at runtime."""
-    if os.getenv("STUDIO_MEMORY_MODEL_DIR"):
-        from . import org_multilingual, org_semantic
-        try:
-            encoder = org_multilingual.Multilingual(org_multilingual.location(), compact=True)
-            return org_semantic.Index(encoder)
-        except (ImportError, OSError, RuntimeError, ValueError):
-            LOG.warning("Worker memory model unavailable. Using the concept index.")
+from .org_semantic import hosted_index as _memory_index
 
 
 def run(service, *, interval=5, heartbeat=30):
@@ -43,9 +34,9 @@ def _schedule(service, interval, heartbeat):
     stop = swarm.org_shutdown
     active = set()
     due = 0
-    from . import cloud_background, cloud_rental,cloud_sessions
+    from . import cloud_background, cloud_rental, cloud_sessions, cloud_mail
     dispatchers = {}
-    with ThreadPoolExecutor(max_workers=service.config.workers+3,thread_name_prefix="organization") as workers:
+    with ThreadPoolExecutor(max_workers=service.config.workers+4,thread_name_prefix="organization") as workers:
         while not stop.is_set():
             try:
                 for job in tuple(active):
@@ -57,7 +48,7 @@ def _schedule(service, interval, heartbeat):
                     service.heartbeat()
                     due = time.monotonic()+heartbeat
                 if getattr(swarm,"org_server_capacity",None):
-                    for task in (cloud_sessions.tick, cloud_rental.tick, cloud_background.tick):
+                    for task in (cloud_sessions.tick, cloud_rental.tick, cloud_background.tick, cloud_mail.tick):
                         if task is cloud_rental.tick and not pulse:
                             continue
                         prior=dispatchers.get(task)

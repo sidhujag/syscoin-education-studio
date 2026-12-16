@@ -58,7 +58,7 @@ async function portal(t,{role="owner",width=1150}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|ui\.js|access\.js|work\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
@@ -71,6 +71,10 @@ async function portal(t,{role="owner",width=1150}={}){
       }else if(op==="engineering"&&url.searchParams.has("job")){
         expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
       }
+      if(op==="briefing"){
+        if(url.searchParams.has("kind"))expected.push("kind");
+        if(url.searchParams.has("page"))expected.push("page");
+      }
       assert.deepEqual([...url.searchParams.keys()],expected);
       assert.equal(req.method(),read?"GET":"POST");
       assert.equal(req.headers()["x-studio-request"],"1");
@@ -82,9 +86,9 @@ async function portal(t,{role="owner",width=1150}={}){
         posts.push({op,body});
       }
       assert.ok(Object.hasOwn(handlers,op),"Unexpected op "+op);
-      const reply=await handlers[op](read?member:body,url.searchParams.get("before"),url.searchParams.get("job"));
+      const reply=await handlers[op](read?member:body,url.searchParams.get("before"),url.searchParams.get("job"),url.searchParams);
       if(reply==="drop")return route.abort();
-      return route.fulfill({json:reply.error?{error:reply.error}:reply,status:reply.error?reply.status:200});
+      return route.fulfill({json:reply.error?{error:reply.error,code:reply.code}:reply,status:reply.error?reply.status:200});
     }catch(e){errors.push(e.message);return route.abort();}
   });
   async function open(page="/"){
@@ -717,6 +721,7 @@ test("Older private history preserves the draft and resets the cursor for anothe
   await p.click("#older");
   await p.waitForSelector("#messages :text('Before 42 from eng')");
   await p.clock.fastForward(3600);
+  await p.click("#profile-toggle");
   await p.waitForSelector("#recent :text('Fresh report for eng')");
   assert.equal(await p.inputValue("#draft"),"Question");
   await p.click("#latest");
@@ -758,6 +763,7 @@ test("A delayed failure stays with the original conversation after changing memb
   await p.fill("#draft","Question for Sam");
   await p.click("#post");
   await p.fill("#draft","");
+  await p.click("#profile-toggle");
   await p.click("#reports button");
   await p.waitForSelector("#messages :text('Private note for dev-1')");
   await p.fill("#draft","Question for Alex");
@@ -821,6 +827,21 @@ test("Viewer cannot open the engineering tab or trigger any engineering request"
   assert.equal(await p.isVisible("#engineering-tab"),false);
   assert.equal(await p.isVisible("#engineering"),false);
   assert.deepEqual([...requests,...posts],[]);
+});
+
+test("Review opens with work first and keeps repository instructions optional on mobile",async t=>{
+  const {p,open,user,data}=await engineering(t,{width:390});
+  await open("/#engineering");
+  const job=await p.waitForSelector("#job-list button");
+  assert.match(await job.textContent(),/Ready for review/);
+  assert.ok((await job.boundingBox()).y<(await p.locator("#issue").boundingBox()).y);
+  user.engineering_enabled=false;
+  Object.assign(data,{jobs:[],repositories:[],ready:false});
+  await p.clock.fastForward(5500);
+  await p.waitForSelector("#review-empty:visible");
+  assert.equal(await p.isVisible("#setup code"),false);
+  await p.click("#setup summary");
+  assert.equal(await p.isVisible("#setup code"),true);
 });
 
 test("Unconfigured owners get setup steps. A previously queued job can be cancelled without a new grant",async t=>{
@@ -907,8 +928,9 @@ test("A rotated key, replaced repository pin or unavailable worker invalidates t
   assert.deepEqual(posts,[]);
 });
 
-test("Previous Studio patch keeps its status and is closable without approval or a new run",async t=>{
-  const {p,open,job,extra,posts}=await engineering(t,{width:390});
+for(const enabled of [true,false])test("Previous Studio patch can close without approval, engineering="+enabled,async t=>{
+  const {p,open,job,extra,posts,user}=await engineering(t,{width:390});
+  user.engineering_enabled=enabled;
   Object.assign(job,{current:false,historical:true,dismissible:true,reviewable:false});
   extra.receipt.current=false;
   await open("/#engineering");
@@ -1080,7 +1102,7 @@ async function resourcesPage(t,options={}){
   const {handlers,p,open,reads}=scope;
   const info={revision:0,configured:false}, token="sr_"+"w".repeat(43), code="cloudTest-"+"K".repeat(20);
   const inventory={servers:{sequencer:{...info},explorer:{...info},faucet:{...info}},
-    providers:{clore:{...info},runpod:{...info}}};
+    providers:{clore:{...info},runpod:{...info},agentmail:{...info},botsinbox:{...info}}};
   handlers.resources=()=>inventory;
   handlers.resource=({slot,revision,action,value})=>{
     const row=inventory.servers[slot]||inventory.providers[slot];
@@ -1391,6 +1413,31 @@ test("Live confirms ordered private context before the cursor advances, even acr
   }
 });
 
+test("The transcript is split at a DM acknowledgement even when speech alone would batch",async t=>{
+  const {p,handlers}=await liveCall(t);
+  await p.waitForSelector("#mute");
+  const lines=[],original=handlers.voice;
+  handlers.voice=body=>{
+    if(body.action!=="update")return original(body);
+    const req=JSON.parse(body.payload);
+    for(const item of req.lines)lines.push([item.text,req.through]);
+    return req.through===11?{events:[]}:{through:11,events:[{type:"session.thinking.append",content:"A DM."}]};
+  };
+  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"r1"}}}));
+  await p.waitForFunction(()=>audioTrace.sent.length===1);
+  await p.evaluate(()=>{
+    const say=(delta,start_ms)=>emitLive({type:"session.input_transcript.delta",event_id:"s-"+start_ms,
+       delta,start_ms,end_ms:start_ms+90});
+    say("Earlier",810);
+    emitLive({type:"session.thinking.appended",client_event_id:audioTrace.sent[0].event_id});
+    say("Later",940);
+    emitLive({type:"response.event",event:{type:"response.completed",response:{id:"r2"}}});
+  });
+  for(let i=0;i<100&&lines.length<2;i++)await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(lines,[["Earlier",undefined],["Later",11]]);
+  await p.click("#hangup");
+});
+
 test("Closing the member before microphone consent cannot make a paid call",async t=>{
   const {p,posts}=await liveCall(t,390,true);
   await p.waitForFunction(()=>window.allowMic!==undefined);
@@ -1617,4 +1664,250 @@ test("An unverified private build does not expose an active ongoing grant",async
   assert.equal(await p.isDisabled("#maintenance-enable"),true);
   assert.ok(await p.isVisible("#maintenance-disable"));
   assert.match(await p.textContent("#maintenance-state"),/Review required/);
+});
+
+
+test("A provider key enables member inbox requests without showing rental controls",async t=>{
+  const {p,code}=await resourcesPage(t,{width:390});
+  for (const slot of ["agentmail","botsinbox"]){
+    await p.selectOption("#provider",slot);
+    assert.equal(await p.textContent("#compute-save"),"Save and enable inboxes");
+    assert.equal(await p.isVisible("#rent"),false);
+    await p.fill("#compute-key",code);
+    await p.click("#compute-save");
+    await p.waitForSelector("#compute-check");
+    assert.equal(await p.inputValue("#compute-key"),"");
+    assert.equal(await p.textContent("#compute-secret"),"");
+    await p.click("#compute-check");
+    await p.waitForSelector("#resource-status:has-text('3 inboxes')");
+  }
+});
+test("A member's invite address appears in their private chat only",async t=>{
+  const {p,handlers,open,posts}=await portal(t,{width:390});
+  handlers.messages=member=>({member,email:member+"@example.invalid",items:[]});
+  await open();
+  await p.click("#root button");
+  await p.click("#profile-toggle");
+  await p.waitForSelector("#recent .member-email");
+  assert.equal(await p.textContent("#recent .member-email"),"coordinator@example.invalid");
+  assert.equal(await p.inputValue("#draft"),"");
+  await p.keyboard.press("Escape");
+  await p.waitForSelector("#recent .member-email",{state:"detached"});
+  assert.equal(posts.length,0);
+});
+
+for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji and exact replies at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const messages=[{id:3,member_id:"eng",body:"See https://syscoin.org/docs/quick-start. <test>",created_at:now-20}];
+  const snapshot=handlers.snapshot;
+  let phase={label:"Coding"};
+  handlers.snapshot=()=>{
+    const s=snapshot();s.members.find(m=>m.id==="eng").live=[phase];return s;
+  };
+  handlers.messages=member=>({member,items:messages});
+  handlers.message=body=>{
+    messages.push({id:4,member_id:"owner",body:body.body,reply:messages[0],created_at:now});
+    return {event_id:4};
+  };
+  await open();await p.click("#branches button");
+  await p.waitForSelector("#messages article");
+  assert.equal(await p.textContent("#sector"),"Coding");
+  assert.equal(await p.isVisible("#typing"),false);
+  assert.equal(await p.getAttribute("#messages .link-card","href"),"https://syscoin.org/docs/quick-start");
+  assert.equal(await p.locator("#messages test").count(),0);
+  assert.ok((await p.locator("#draft").boundingBox()).height<=44);
+  phase={label:"Reading messages",threads:["dm:eng"]};
+  await p.clock.fastForward(3600);await p.waitForSelector("#typing");
+  assert.match(await p.textContent("#typing"),/Sam is thinking/);
+  await p.click("#messages .reply-action");
+  await p.fill("#draft","OK !");
+  await p.locator("#draft").evaluate(el=>el.setSelectionRange(3,3));
+  await p.click("#emoji");await p.click("#emoji-tray :text('👍')");
+  assert.equal(await p.inputValue("#draft"),"OK 👍!");
+  await p.locator("#draft").evaluate(el=>el.setSelectionRange(el.value.length,el.value.length));
+  await p.locator("#draft").press("Shift+Enter");
+  assert.ok((await p.locator("#draft").boundingBox()).height>=55);
+  await p.keyboard.type("Thanks");
+  assert.equal(posts.length,0);
+  await p.locator("#draft").press("Enter");
+  await p.waitForSelector("#messages .mine .quote");
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.deepEqual(posts,[{op:"message",body:{request_id:posts[0].body.request_id,member_id:"eng",version:7,reply_to:3,body:"OK 👍!\nThanks"}}]);
+  assert.equal(await p.isVisible("#quote"),false);
+  assert.equal(await p.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+});
+
+test("Create with reports, edit membership, read an exchange and message either participant",async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width:390});
+  user.briefing=true;
+  const next={id:4,title:"Wallet project",revision:1,members:["eng","dev-1"]};
+  const discussion={thread:"group:4",title:next.title,preview:"Ready",created_at:now};
+  handlers.briefing=()=>({threads:[{thread:"pair:dev-1:eng",preview:"Ready",created_at:now},discussion],items:[],retired:[]});
+  handlers.conversation=thread=>thread==="group:4"?{thread,group:next,items:[]}:
+    {thread,group:{},items:[{id:11,member_id:"dev-1",body:"Is this ready?",created_at:now-3},
+        {id:12,member_id:"eng",body:"Yes",created_at:now,reply:{member_id:"dev-1",id:11,body:"Is this ready?"}}]};
+  handlers.group=b=>{
+    if(b.action==="remove_group"){next.revision++;next.members=["eng"];}
+    if(b.action==="add_group"){next.revision++;next.members=["eng","coordinator"];}
+    return {group_id:4};
+  };
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name",next.title);
+  await p.check('input[aria-label="Include Sam’s team"]');
+  assert.match(await p.textContent("#group-total"),/2 people/);
+  await p.click("#group-save");await p.waitForSelector("#manage-group");
+  assert.deepEqual(posts[0].body.teams,["eng"]);
+  assert.equal(await p.textContent("#person"),next.title);
+  await p.click("#manage-group");await p.click("#group-remove");await p.check('input[aria-label="Alex Reed"]');
+  await p.click("#group-save");await p.waitForSelector("#sector:has-text('1 member')");
+  await p.click("#manage-group");await p.fill("#group-find","Aster");
+  await p.check('input[aria-label="Aster"]');await p.click("#group-save");
+  await p.waitForSelector("#sector:has-text('2 members')");await p.click("#close");
+  assert.deepEqual(posts.map(r=>r.body.action),["create_group","remove_group","add_group"]);
+  assert.deepEqual(posts.slice(1).map(r=>r.body.revision),[1,2]);
+  await p.click('[data-kind="pair"]');await p.click("#conversations button");
+  await p.waitForSelector("#messages .quote");
+  assert.equal(await p.isVisible("#send"),false);
+  assert.equal(await p.locator("#messages .reply-action").count(),0);
+  await p.click("#reports :text('Message Alex')");
+  await p.waitForSelector("#person:has-text('Alex Reed')");
+  assert.equal(await p.isVisible("#send"),true);
+  assert.equal(posts.length,3);
+});
+
+async function pasteMedia(p,video=false){
+  await p.evaluate(async video=>{
+    const canvas=document.createElement("canvas");canvas.width=160;canvas.height=90;
+    const ctx=canvas.getContext("2d");ctx.fillStyle="#043";ctx.fillRect(0,0,160,90);
+    let file;
+    if(video){
+      const stream=canvas.captureStream(20),rec=new MediaRecorder(stream,{mimeType:"video/webm"});
+      const clips=[];rec.ondataavailable=e=>clips.push(e.data);
+      const ended=new Promise(resolve=>rec.onstop=resolve);
+      rec.start();
+      for(let i=0;i<12;i++){
+        ctx.fillStyle=i%2?"#fd7":"#3af";ctx.fillRect(i*10,0,10,90);
+        await new Promise(resolve=>setTimeout(resolve,45));
+      }
+      rec.stop();await ended;stream.getTracks().forEach(t=>t.stop());
+      file=new File(clips,"sample.webm",{type:"video/webm"});
+    }else file=new File([await new Promise(r=>canvas.toBlob(r))],"paste.png",{type:"image/png"});
+    const dt=new DataTransfer();dt.items.add(file);
+    const draft=document.getElementById("draft");
+    draft.dispatchEvent(video?new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true}):
+        new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}));
+  },video);
+}
+
+for(const video of [false,true])test("Media in chat · "+(video?"drop video":"paste photo")+" · lost reply, reopen and playback",async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width:390});
+  const uploads=new Map(),rows=[];
+  handlers.messages=member=>({member,items:rows});
+  handlers.upload=req=>{uploads.set(req.id,req);return {ok:true};};
+  handlers.media=req=>({data:uploads.get(req.id)[req.part===-1?"preview":"data"]});
+  handlers.message=req=>{
+    if(!rows.length){
+      const {id,mime,size}=uploads.get(req.media[0]);
+      rows.push({id:15,member_id:"owner",body:req.body,created_at:now,media:[{id,mime,size}]});
+      return "drop";
+    }
+    return {event_id:15};
+  };
+  await open();await p.click("#branches button");
+  await pasteMedia(p,video);await p.waitForSelector(".thumb img[src]");
+  assert.equal(posts.length,0);
+  await p.click("#post");await p.waitForSelector("#receipt:has-text('confirmation')");
+  assert.equal(await p.locator("#attachments .thumb").count(),1);
+  await p.click("#post");await p.waitForSelector("#receipt:has-text('Saved')");
+  const sends=posts.filter(r=>r.op==="message");
+  assert.equal(sends.length,2);
+  assert.deepEqual(sends[0],sends[1]);
+  assert.equal(posts.filter(r=>r.op==="upload").length,1);
+  assert.equal(await p.isVisible("#attachments"),false);
+  await p.click("#close");await p.click("#branches button");
+  await p.waitForSelector(".preview img[src]");
+  await p.click(".preview");
+  if(video){
+    await p.waitForSelector(".frames video");
+    await p.waitForFunction(()=>document.querySelector(".frames video").readyState>=2);
+    await p.evaluate(()=>{window.playback=document.querySelector(".frames video");});
+    rows.push({id:16,member_id:"eng",body:"I see the clip.",created_at:now+1});
+    await p.clock.fastForward(4000);await p.waitForSelector("#messages :text('I see the clip.')");
+    assert.equal(await p.evaluate(()=>document.querySelector(".frames video")===window.playback),true);
+  }else{
+    await p.waitForSelector("#photo-view[open]");
+    await p.waitForFunction(()=>document.querySelector("#photo-full").naturalWidth===160);
+    await p.click("#photo-close");
+  }
+  await p.click("#close");
+  assert.equal(await p.locator("#messages img,#messages video,#attachments img,#photo-full[src]").count(),0);
+});
+
+test("A changed whole-team selection has to be opened and checked again",async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width:390});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  handlers.group=()=>({error:"Changed",status:409});
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name","Design");
+  await p.check('input[aria-label="Include Sam’s team"]');
+  await p.click("#group-save");
+  await p.waitForSelector("#group-notice:has-text('reopen')");
+  assert.equal(await p.isDisabled("#group-save"),true);
+  await p.locator("#group-form").evaluate(f=>f.requestSubmit(document.querySelector("#group-save")));
+  assert.equal(posts.length,1);
+  await p.click("#group-close");await p.click("#new-group");
+  assert.equal(await p.isEnabled("#group-name"),true);
+  assert.equal(await p.locator("#group-people input:checked").count(),0);
+});
+
+test("All chats discovers older pages, pairs, empty groups and restored replies",async t=>{
+  const {p,open,handlers,user}=await portal(t,{width:320});
+  user.briefing=true;
+  const group={id:7,title:"Discussion",revision:2,members:[]};
+  const groupRow={thread:"group:7",title:group.title,preview:"See the link",created_at:now};
+  handlers.briefing=(_,before,job,params)=>({
+    items:[],retired:[],more_threads:!params.has("kind")&&!params.has("page"),
+    threads:params.get("page")==="2"?[groupRow]:params.get("kind")==="pair"?
+      [{thread:"pair:dev-1:eng",preview:"Prepare the example",created_at:now}]:
+      [{thread:"dm:eng",preview:"Launch",created_at:now}]
+  });
+  handlers.conversation=thread=>({thread,group,items:[{id:50,member_id:"owner",created_at:now,
+    body:"Read “https://example.org/wiki/Concept_(name)” and (https://example.org/extra)."}]});
+  await open();await p.click("#team-threads");await p.click("#chat-more");
+  await p.click("#conversations button:has-text('Discussion')");
+  await p.waitForSelector("#messages .citation");
+  assert.deepEqual(await p.locator("#messages .citation").evaluateAll(links=>links.map(a=>a.href)),
+     ["https://example.org/wiki/Concept_(name)","https://example.org/extra"]);
+  assert.equal(await p.locator("#messages .reply-action").count(),0);
+  group.members=["eng"];group.revision++;
+  await p.clock.fastForward(4000);await p.waitForSelector("#messages .reply-action");
+  assert.equal(await p.textContent("#sector"),"1 member");
+  await p.click("#close");await p.click('[data-kind="pair"]');
+  await p.waitForSelector("#conversations :text('Prepare the example')");
+});
+
+test("An expired upload restarts once, deletion keeps the original message",async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width:390});
+  const rows=[];let file,first=true;
+  handlers.messages=member=>({member,items:rows});
+  handlers.upload=req=>{file=req;return {ok:true};};
+  handlers.media=()=>({data:file.preview});
+  handlers.message=req=>{
+    if(first){first=false;return {error:"Upload expired",code:"expired",status:400};}
+    rows.push({id:8,member_id:"owner",body:req.body,created_at:now,media:[{id:file.id,mime:file.mime,size:file.size}]});
+    return {event_id:8};
+  };
+  handlers["remove-media"]=()=>{delete rows[0].media;return {ok:true};};
+  await open();await p.click("#branches button");await p.fill("#draft","Keep this caption.");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.click("#post");await p.waitForSelector(".delete-file");
+  const sent=posts.filter(p=>p.op==="message");
+  assert.equal(sent.length,2);assert.deepEqual(sent[0].body,sent[1].body);
+  assert.equal(posts.filter(p=>p.op==="upload").length,2);
+  await p.hover(".chat-file");
+  p.once("dialog",d=>d.dismiss());await p.click(".delete-file");
+  assert.equal(posts.filter(p=>p.op==="remove-media").length,0);
+  p.once("dialog",d=>d.accept());await p.click(".delete-file");
+  await p.waitForSelector(".chat-file",{state:"detached"});
+  assert.deepEqual(posts.filter(p=>p.op==="remove-media").map(p=>p.body),[{id:file.id,event_id:8,confirm:true}]);
+  assert.equal(await p.textContent("#messages .answer"),"Keep this caption.");
 });

@@ -11,6 +11,9 @@
 /portal/*
 !/portal/index.html
 !/portal/app.js
+!/portal/chat.js
+!/portal/media.js
+!/portal/groups.js
 !/portal/access.js
 !/portal/ui.js
 !/portal/work.js
@@ -27,6 +30,7 @@
 !/scripts
 /scripts/*
 !/scripts/setup_org_models.py
+!/scripts/build_portal.py
 !/sources
 /sources/*
 !/sources/catalog.json

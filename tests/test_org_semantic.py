@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_knowledge as knowledge, org_semantic as semantic, org_store as store
-from studio.capabilities import connect
+from studio.org_store import connect
 
 
 class Vectors:

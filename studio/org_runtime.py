@@ -149,7 +149,7 @@ def _paced(ctl, used):
     return ctl["budget"] and used["recent"] >= max(6,(ctl["budget"]+11)//12)
 
 
-def _reserve_hold(db, ctl, now, used):
+def _reserve_hold(db, ctl, now, used, *, pending=0):
     """Keep rolling headroom and pace the rest in roughly hourly batches."""
     capacity = ctl["budget"] - ctl["reserve"]
     if capacity <= 0:
@@ -159,12 +159,14 @@ def _reserve_hold(db, ctl, now, used):
     batch = (capacity+23)//24
     period = (batch*DAY+capacity-1)//capacity
     def resume(count, window):
-        if used["calls"] < count:
+        if count<=pending:
+            return now+window
+        if used["calls"]+pending < count:
             return now
         # Extra direct calls may have crossed the threshold. Wait until
         # enough, not just the oldest, leave the rolling window.
         row = db.execute("""SELECT sent_at FROM org_turns WHERE charged=1 AND sent_at>?
-                            ORDER BY sent_at DESC LIMIT 1 OFFSET ?""",(now-window,count-1)).fetchone()
+                            ORDER BY sent_at DESC LIMIT 1 OFFSET ?""",(now-window,count-1-pending)).fetchone()
         return row[0]+window if row else now
     daily = resume(capacity,DAY)
     hourly = resume(batch,period)
@@ -299,7 +301,7 @@ def _claim(db, now, *, swarm, hosted_model):
         WHERE status IN ('working','testing','submitting') AND deadline>?""",(now,))] if org_coding.installed(db) else []
     unavailable = sorted(org_dispatch.blocked(db).union(coding))
     decision = org_decisions.pending(db,now)
-    from . import org_improve
+    from . import org_improve, org_spoken
     from . import cloud_maintenance
     coordinator_due = decision is not None or (not priority_only
             and cloud_maintenance.authorized(db,hosted_model) and org_improve.due(db,now))
@@ -319,6 +321,7 @@ def _claim(db, now, *, swarm, hosted_model):
           AND (? IS NULL OR m.id IN (SELECT value FROM json_each(?)))
           AND NOT EXISTS(SELECT 1 FROM org_turns t WHERE t.member_id=m.id AND t.status IN ('preparing','working'))
         ORDER BY coalesce(p.direct,0) DESC,
+          CASE WHEN m.id IN (SELECT value FROM json_each(?)) THEN 0 ELSE 1 END,
           CASE WHEN ? AND m.id='coordinator' THEN 0 ELSE 1 END,
           CASE WHEN m.id IN (SELECT member_id FROM recent) THEN 1 ELSE 0 END,
           CASE WHEN p.oldest IS NOT NULL THEN p.oldest-7200
@@ -327,7 +330,7 @@ def _claim(db, now, *, swarm, hosted_model):
           CASE WHEN m.rank='coordinator' THEN 0 WHEN m.parent_id='coordinator' THEN 1
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
                (now-900,now,now,coordinator_due,compact(unavailable),recipients,recipients,
-                coordinator_due,now)).fetchone()
+                compact(org_spoken.requested(db,now)),coordinator_due,now)).fetchone()
     if not chosen:
         if priority_only and not active:
             db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
@@ -374,9 +377,34 @@ def _check_context(db, now, context, revisions):
         raise Interrupted()
 
 
+def _offer_search(db,ctl,now,key,swarm,used,*,reserved,priority,held):
+    # Leave one call for each concurrent preparation and each waiting
+    # owner conversation which can start in a free slot. A preparing search
+    # continuation is already covered by its answer reservation.
+    preparing=db.execute("""SELECT count(*) FROM org_turns t WHERE t.epoch=? AND t.status='preparing'
+        AND t.id!=? AND t.deadline>? AND NOT EXISTS
+        (SELECT 1 FROM org_pending_sends s WHERE s.turn_id=t.id AND s.follows_lookup)""",
+        (ctl["epoch"],key,now)).fetchone()[0]
+    free=org_capacity.available(db,now,getattr(swarm,"org_parallelism",1))
+    waiting=0
+    if free:
+        others=set(_priority_recipients(db,now,private_only=bool(ctl["reserve"])))
+        waiting=min(free,len(others-set(_active_slots(db).values())))
+    if used["calls"]+reserved+preparing+waiting+2>ctl["budget"]:
+        return False
+    if priority:
+        return True
+    # Keep the initial hourly burst usable by every approved worker, even
+    # when one worker reaches the transport before its siblings claim.
+    pending=held+preparing+free+1
+    if ctl["reserve"]:
+        return _reserve_hold(db,ctl,now,used,pending=pending)[0]<=now
+    return not _paced(ctl,dict(used,recent=used["recent"]+pending))
+
+
 def _sending(path, key, now, *, brief_context=None, inputs=None,
              swarm=None, revisions=None, early_improvement=False,
-             hosted_model=None, coding=False, lookup=False):
+             hosted_model=None, coding=False, lookup=False, offer_lookup=False):
     with database(path,write=True) as db:
         if callable(now):
             now = int(now())
@@ -399,14 +427,23 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
             raise Interrupted()
         if brief_context is not None and provider_hold(ctl,now):
             raise Interrupted()
-        if not coding and used["calls"] + org_capacity.reserved_calls(
-                db,now=now,turn=key) >= ctl["budget"]:
-            raise Interrupted()
-        if brief_context is not None and used:
-            private_only = bool(ctl["reserve"])
-            paced = _reserve_hold(db,ctl,now,used)[0]>now if private_only else _paced(ctl,used)
-            if paced and not _owner_request(db,actor,brief_context,private_only=private_only):
+        offered=False
+        if brief_context is not None:
+            reserved=org_capacity.reserved_calls(db,now=now,turn=key)
+            if used["calls"]+reserved>=ctl["budget"]:
                 raise Interrupted()
+            private_only = bool(ctl["reserve"])
+            priority=_owner_request(db,actor,brief_context,private_only=private_only)
+            held=org_dispatch.answers(db,now,turn=key)
+            paced=(_reserve_hold(db,ctl,now,used,pending=held)[0]>now if private_only
+                   else _paced(ctl,dict(used,recent=used["recent"]+held)))
+            # The first send already reserved this answer against the pace.
+            # A new urgent DM can use its exception between the two sends.
+            if paced and not priority and not lookup:
+                raise Interrupted()
+            if offer_lookup:
+                urgent=priority and _owner_request(db,actor,brief_context,private_only=True)
+                offered=_offer_search(db,ctl,now,key,swarm,used,reserved=reserved,priority=urgent,held=held)
         if brief_context and (decision := brief_context.get("decision_request")):
             db.execute("UPDATE org_decision_queue SET attempt_id=? WHERE event_id=?",(key,decision["event_id"]))
         elif brief_context is not None and actor=="coordinator":
@@ -415,10 +452,13 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
                 raise Interrupted()
         if brief_context is not None:
             from . import cloud_presence
-            if not org_dispatch.bind(db,actor,key):
+            if not org_dispatch.bind(db,actor,key,lookup=offered):
                 raise Interrupted()
             cloud_presence.turn(db,actor,key,brief_context,lookup=lookup)
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
+        if offer_lookup and not offered:
+            from .cloud_provider import WITHOUT_LOOKUP
+            return WITHOUT_LOOKUP
 
 
 def _receipt(db, key, now, usage, status, result="", unspent=False, *, uncertain=False):
@@ -834,7 +874,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # Group cursors cover only posts actually supplied. Preserve a manager's
     # owner wake across both a full page and a post arriving during inference.
     from . import org_spoken
-    voice_waiting = not reader and org_spoken.acknowledge(db,actor,now,context,key)
+    voice_waiting = org_spoken.acknowledge(db,actor,now,context,key,report_id)
     if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1 AND id>?", (actor,cutoff)).fetchone()
             or (manager and db.execute("""SELECT 1 FROM org_chat_members c JOIN org_chat_log l
                     ON l.thread='group:'||c.group_id AND l.event_id>c.seen
@@ -941,7 +981,8 @@ def process_one(swarm, *, clock=time.time):
                                  "without sound. Say when you need more detail.")
         phase = "checking the reply format"
         def before_send():
-            _sending(path,key,clock,brief_context=context,inputs=inputs,lookup=looked_up,
+            return _sending(path,key,clock,brief_context=context,inputs=inputs,lookup=looked_up,
+                     offer_lookup=offer_lookup and not looked_up,
                      swarm=swarm,revisions=revisions,early_improvement=early_improvement,
                      hosted_model=hosted_model)
         request = api_request(swarm,who["sector"],key=key,clock=clock)

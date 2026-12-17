@@ -51,9 +51,16 @@ def _packet(db, swarm, actor, message, now, *, identity_at=None):
         raise store.Conflict("Review the latest message.")
     # Use the same private identity, quote handling, voice history and scoped
     # retrieval as a call. Retrieval runs locally, never as another model turn.
-    text=next(org_spoken._with_quotes(db,actor,now,[item]))[1]
+    # The private UI already resolved the quote in this exact thread and
+    # checked the source hold. Keep the same context in a one-off reply.
+    text=item["body"]
+    quote=item.get("reply")
+    if (quote and quote["member_id"] in ("owner",actor)
+            and org_readers.visible(who,quote["body"])):
+        author="you" if quote["member_id"]==actor else "the owner"
+        text=f'In reply to {author} (“{quote["body"]}”) — {text}'
     history=org_spoken.history(db,actor,now)
-    if history and history[-1]["role"]=="user" and history[-1]["source"]=="Studio" and history[-1]["text"]==text:
+    if history and history[-1]["role"]=="user" and history[-1]["source"]=="Studio" and history[-1]["text"] in (text,item["body"]):
         history.pop()
     memory=cloud_voice._memory(db,who,item["body"][:300],now,getattr(swarm,"org_index",None),False)
     # Freeze the age of the member's mood, but re-read the underlying data.
@@ -72,6 +79,15 @@ def _space(db, swarm, now, *, before=None):
         if org_runtime.allowance(db,now)["calls"]+pending>=ctl["budget"]:
             return "The rolling 24-hour call limit has been reached."
     return ""
+
+
+def _answered(db,actor,message):
+    if _installed(db):
+        row=db.execute("""SELECT a.report FROM org_direct_replies d
+               JOIN org_chat_answers a ON a.message=d.message JOIN org_events e ON e.id=d.message
+               WHERE d.message=? AND e.peer_id=? AND e.member_id='owner'""",(message,actor)).fetchone()
+        if row:
+            return dict(id=message,state="answered",report=row[0])
 
 
 def reply(service, data, *, clock=time.time):
@@ -93,12 +109,8 @@ def reply(service, data, *, clock=time.time):
         with store.database(swarm.db_path,write=True) as db:
             now=int(clock())
             ctl=store.settings(db)
-            if _installed(db):
-                answer=db.execute("""SELECT a.report FROM org_direct_replies d
-                       JOIN org_chat_answers a ON a.message=d.message JOIN org_events e ON e.id=d.message
-                       WHERE d.message=? AND e.peer_id=? AND e.member_id='owner'""",(message,actor)).fetchone()
-                if answer:
-                    return dict(id=message,state="answered",report=answer[0])
+            if answer:=_answered(db,actor,message):
+                return answer
             ticket=latest(db,actor,now)
             if not ticket or ticket["id"]!=message or ctl["enabled"] or data["version"]!=ctl["version"]:
                 raise store.Conflict("Review the current conversation.")
@@ -172,5 +184,9 @@ def reply(service, data, *, clock=time.time):
             report=store.event(db,at,actor,"owner","Private reply",answer,reply_to=message)
             org_chat.answer(db,actor,report,context["messages"])
             return dict(id=message,state="answered",report=report)
+        if successor:=_answered(db,actor,message):
+            return successor
+        if (ticket:=latest(db,actor,at)) and ticket["id"]==message and ticket["state"]=="pending":
+            return ticket
         sent=db.execute("SELECT sent_at FROM org_turns WHERE id=?",(key,)).fetchone()[0]
         return dict(id=message,state="unconfirmed" if sent is not None else "saved",notice=notice)

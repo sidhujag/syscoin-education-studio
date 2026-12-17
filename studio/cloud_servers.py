@@ -69,6 +69,11 @@ def _check_unique(pg,cipher,slot,info):
 
 def _sample(db, slot, rev, info, now, result):
     metrics, status, image=result
+    reason=("" if not info["jobs"] else
+            "Docker access or local python:3.12-slim image unconfirmed" if not image else
+            "Insufficient spare capacity" if not cloud_machine.idle(metrics) else "")
+    if reason:
+        metrics=dict(metrics,cpu_reason=reason)
     org_fleet.sample(db,slot,rev,info["label"],now,metrics,service=status,jobs=info["jobs"],
                      offer=bool(info["jobs"] and image and cloud_machine.idle(metrics)))
 
@@ -120,13 +125,13 @@ def edit(service, data):
         return {**vault._report(service,pg,cipher),"selected":slot}
 
 
-def _probe(service, slot, revision, info):
+def _probe(service, slot, revision, info, *, monitor_only=False):
     from . import cloud_ssh
     swarm=service.swarm
     if swarm.org_shutdown.is_set():
         return
     try:
-        result=cloud_ssh.call(info)
+        result=cloud_ssh.call(info,timeout=8) if monitor_only else cloud_ssh.call(info)
     except ValueError:
         # The last good timestamp ages normally. Withdraw the CPU offer immediately.
         with org_store.database(swarm.db_path,write=True) as db:
@@ -140,6 +145,8 @@ def _probe(service, slot, revision, info):
         with org_store.database(swarm.db_path,write=True) as db:
             now=int(time.time())
             _sample(db,slot,revision,info,now,result)
+            if monitor_only:
+                return True
             if not info["jobs"] or swarm.org_shutdown.is_set() or not org_runtime.api_authorized(db,swarm):
                 return
             if not db.execute("SELECT 1 FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision)).fetchone():
@@ -179,19 +186,34 @@ def _execute(service, slot, revision, info, task):
         return
 
 
-def tick(service, runners):
-    """Sample registered servers in parallel. Long batches never block monitoring."""
+def _configs(service):
     try:
         with vault._database(service,reporter=True) as (pg,cipher):
             rows=pg.execute("""SELECT slot,revision,updated_at,nonce,sealed FROM studio_resources
-                   WHERE slot=ANY(%s) OR slot LIKE 'server-%%'""",(list(vault.SERVERS),)).fetchall()
+                   WHERE slot=ANY(%s) OR slot LIKE 'server-%%'
+                   ORDER BY last_seen ASC NULLS FIRST,slot""",(list(vault.SERVERS),)).fetchall()
             configs=[]
             for row in rows:
                 info=profile(row[0],vault._open(cipher,row))
                 if "private" in info:
                     configs.append((row[0],row[1],info))
+            return configs
     except PermissionError:
-        return
+        return []
+
+
+def refresh(service):
+    """One bounded monitoring pass. No job claim, runner, arbitrary command or host input."""
+    configs=_configs(service)
+    batch=configs[:8]
+    with ThreadPoolExecutor(max_workers=8) as probes:
+        samples=list(probes.map(lambda cfg:_probe(service,*cfg,monitor_only=True),batch))
+    return dict(checked=len(batch),refreshed=samples.count(True),remaining=len(configs)-len(batch))
+
+
+def tick(service, runners):
+    """Sample registered servers in parallel. Long batches never block monitoring."""
+    configs=_configs(service)
     if configs:
         with ThreadPoolExecutor(max_workers=8) as probes:
             for task in probes.map(lambda cfg:_probe(service,*cfg),configs):

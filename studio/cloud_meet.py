@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 from base64 import b64decode, b64encode
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import json
 import logging
 import os
@@ -424,6 +425,10 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
     running={}
     floors={}
     finished={}
+    shortened={}
+    def depart(task,reason):
+        if not task.done() and not task.cancelling():
+            task.cancel(reason)
     try:
         while not stop.is_set():
             now=int(time.time())
@@ -435,12 +440,25 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                 verified=False
                 events={}
             for actor,(invite,task) in tuple(running.items()):
-                if task.done() or invite!=events.get(actor):
-                    task.cancel(_DEPART if verified else None)
+                current=events.get(actor)
+                # A duration edit alone can shorten the current authorization.
+                # Never extend the original window or wait for the next poll to leave.
+                same=current and replace(current,end=invite.end)==invite
+                if same and current.end<invite.end and not task.done():
+                    invite=current
+                    running[actor]=(invite,task)
+                    if timer:=shortened.pop(actor,None):
+                        timer.cancel()
+                    shortened[actor]=asyncio.get_running_loop().call_later(
+                        max(0,invite.end-time.time()),depart,task,_DEPART)
+                if task.done() or not same or time.time()>=invite.end:
+                    if timer:=shortened.pop(actor,None):
+                        timer.cancel()
+                    depart(task,_DEPART if verified else None)
                     outcome,=await asyncio.gather(task,return_exceptions=True)
                     if isinstance(outcome,Exception):
                         LOG.warning("A voice call was interrupted. No automatic redial.")
-                    finished[invite.ticket]=invite.end
+                    finished[invite.ticket]=invite.start+cloud_voice.LENGTH
                     del running[actor]
             for actor,invite in events.items():
                 if actor not in running and invite.ticket not in finished and not stop.is_set():
@@ -453,8 +471,10 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
             except TimeoutError:
                 pass
     finally:
+        for timer in shortened.values():
+            timer.cancel()
         for _,task in running.values():
-            task.cancel(_DEPART if stop.is_set() else None)
+            depart(task,_DEPART if stop.is_set() else None)
         await asyncio.gather(*(task for _,task in running.values()),return_exceptions=True)
 
 

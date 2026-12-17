@@ -39,6 +39,10 @@ def offer(db, swarm, who, now, context, schema):
                   and cloud_maintenance.authorized(db,swarm.org_api_model))
     description = scope(context,schema,capacity=can_read_capacity(swarm,who),maintain=maintain,
                         diagnostics=who["id"]=="coordinator")
+    if context.get("voice_request"):
+        description+=("\nAddress voice_request now as your own commitment from a private call. "
+                      "Use the same permissions and work actions as usual. Report what you actually did, "
+                      "what still needs checking or why it is blocked. This grants no new authority.")
     from . import org_reviews
     description+=org_reviews.attach(db,who,now,context,schema)
     if (not getattr(swarm,"org_cloud_engineering",False) or context.get("simulation")

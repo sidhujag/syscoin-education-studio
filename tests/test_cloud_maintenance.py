@@ -145,6 +145,28 @@ class Maintenance(TestCase):
         self.assertNotIn("rounding incorrectly",str(self.requests))
         self.assertEqual(self.rows("SELECT status FROM org_coding"),[("ready",)])
 
+    def test_private_action_uses_same_grant_as_text_and_no_call_material_enters_the_patch(self):
+        from studio import cloud_voice
+        self.start()
+        f=self.f
+        ticket="private-action-offline-test"
+        cloud_voice.reserve(f.owner,"coordinator",ticket)
+        cloud_voice.mark_live(f.owner,ticket,"ls_test")
+        def tool(name,**fields):
+            cloud_voice.process(f.owner,ticket,{"tools":[dict(name=name,call_id="id_"+name,arguments=json.dumps(fields))]})
+        tool("remember_next",thought="Remember the issue with rounding.",feeling="neutral")
+        self.assertTrue(f.tick(f.cold(),after=12))
+        self.assertFalse(self.offers)
+        tool("studio_work",request="Please change Studio to correct rounding in the sample page.")
+        cloud_voice.end(f.owner,ticket)
+        self.assertTrue(f.tick(f.cold(),after=25))
+        self.assertEqual(len(self.offers),1)
+        self.assertTrue(self.offers[0]["opportunities"][0]["id"].startswith("input-call-"))
+        self.assertEqual(self.rows("SELECT count(*) FROM org_coding"),[(1,)])
+        self.assertTrue(f.tick(f.cold(),after=50))
+        self.assertNotIn("rounding",str(self.requests))
+        self.assertEqual(self.rows("SELECT status FROM org_coding"),[("ready",)])
+
     def test_declining_weak_signal_does_not_spend_again_or_create_a_job(self):
         self.start()
         self.ideate=False

@@ -2,6 +2,7 @@
 import asyncio
 import base64
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
@@ -202,6 +203,36 @@ class Stream(IsolatedAsyncioTestCase):
         calendar.poll.side_effect=[{"coordinator":self.invite},{}]
         await asyncio.wait_for(cloud_meet.watch(self.service,calendar,None,None,stop,interval=.02,attend=attend),2)
         self.assertEqual(seen,["joined","left"])
+
+    async def test_end_edits_keep_the_same_connection_until_the_earliest_end(self):
+        from unittest.mock import patch
+        for original,edited in ((600,400),(400,600)):
+            with self.subTest(original=original),patch.object(cloud_meet,"time") as clock:
+                now=self.f.now
+                clock.time.return_value=now
+                seen=[]
+                stop=asyncio.Event()
+                first=replace(self.invite,end=now+original)
+                changed=replace(first,end=now+edited)
+                def poll(_):
+                    turn=calendar.poll.call_count
+                    if turn==3:
+                        clock.time.return_value=now+400
+                    if turn==5:
+                        loop.call_soon_threadsafe(stop.set)
+                    return {"coordinator":first if turn==1 else changed}
+                loop=asyncio.get_running_loop()
+                calendar=Mock()
+                calendar.poll.side_effect=poll
+                async def attend(*args):
+                    seen.append(("start",calendar.poll.call_count))
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        seen.append(("leave",calendar.poll.call_count))
+                await asyncio.wait_for(cloud_meet.watch(self.service,calendar,None,None,stop,
+                    interval=.01,attend=attend),2)
+                self.assertEqual(seen,[("start",1),("leave",3)])
 
     async def test_without_calling_google_real_sdk_relays_audio_tools_and_cold_history(self):
         loop=asyncio.get_running_loop()

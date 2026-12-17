@@ -52,6 +52,10 @@ The private phone button opens one [Live conversation](https://developers.openai
 
 Direct calls start with recent context and have access to memory lookup. In Meet the same member draws on their own identity, preferences, current priorities and learned lessons. Private transcripts and raw task files stay outside the group call. The same member can use spoken history in later text turns. A private chat arriving during the call is sent as context. The browser waits for Live’s acknowledgment. That establishes delivery to the timeline, without guaranteeing the model uses the update in its very next sentence. A conversation is evidence of what was said. It cannot, by itself, award a verified result or change a spending permission.
 
+The call ends early if your eight-hour sign-in is about to expire. Studio shows the shorter duration before you connect. With less than 90 seconds left it offers a new sign-in first. After hanging up, wait for the phone button to become available while Studio saves the last words and usage.
+
+On a private call, ask any member to take action or check progress. A work request goes to that member’s regular queue under the current team permissions and budget. You can ask for their report on this call or a later one. A stopped team keeps the request until Start. If the worker is offline, queued work waits for it. Aster can consider a Studio change under the same improvement grant as a written request. Meeting participants have no access to these private controls.
+
 ## Engineering
 
 For a public Python repository, configure a full GitHub commit in `CLOUD_REPOSITORIES`. Open **Review**, choose the repository and describe a reproducible issue. For Studio itself, **Settings → Studio improvements** authorizes Aster to commission changes against the exact deployment. This requires a verified production Git snapshot, the configured model and key, and an available worker with Vercel Sandbox access. Renew permission after a new release or a key change.
@@ -70,7 +74,7 @@ Use **Settings → Resources** to add capacity. Members choose from the same ava
 - **Share spare CPU** allows one offline Docker job at a time on an idle server with Docker access and the python:3.12-slim image already present. An alternative to SSH is the [reporter](../scripts/studio_reporter.py). Use the command under **Pair without SSH** from the checkout and add the optional `--jobs` flag to share compute. The worker sends no member chat or login information with the job.
 - **Runpod** and **Clore** each require a provider key and separate rental permission. Studio checks the balance and price before requesting capacity for up to an hour. A blank allowance permits the full usable balance. Rentals currently run numeric calculations. Runpod also offers a large CPU option. Check active orders with the provider when disabling new rentals.
 
-Engineering receives an alert if a monitored service stays unhealthy, the machine is under sustained pressure or reports go missing. The worker must be running for SSH checks and alerts.
+Engineering receives an alert if a monitored service stays unhealthy, the machine is under sustained pressure or reports go missing. Scheduled checks and alerts require the worker. On a private call, a member with infrastructure access can refresh capacity even when the team is stopped. Each pass checks up to eight paired SSH servers, oldest report first. It uses the saved host identities and runs only the normal monitoring check. It never dispatches jobs or pulls images. A failed check leaves the previous report to age and withdraws the CPU offer. Reporter-only machines send their own readings.
 
 ## Inboxes
 

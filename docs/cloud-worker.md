@@ -8,6 +8,8 @@ PostgreSQL stores the workspace, encrypted API keys and sign-in sessions. The or
 
 ## Control calls across teams
 
+Searching memory during a worker turn can require a second model call for the answer. Studio reserves room for that answer before offering the search. If only one call fits, the member answers with the context already supplied. The reservation ends on a direct answer, cancellation or lease expiry. Stop, provider pauses, changed evidence and the daily limit still apply.
+
 Each time you start work, choose how many turns can run at once. The initial selection is 2, capped by `CLOUD_WORKERS`. You can choose 1 to 8 within that ceiling. One daemon can handle concurrent turns with a single key. Ordinary team and engineering requests share a rolling 24-hour call budget. [Managed sessions](cloud-members.md#longer-tasks) have a separate dollar allowance and reserve slots in the same pool, including one per requested helper. OpenAI bills separately from Codex, and cost depends on token usage.
 
 If OpenAI returns a rate limit (HTTP 429) or reports no remaining requests or tokens in its response headers, Studio pauses new calls across all teams. It halves the current turn limit, down to one, then gradually restores it as calls succeed. **Settings** shows both limits and the next retry time. Stopping and starting work preserves the pause. Studio never retries through a different key. Adding keys grants no extra quota.

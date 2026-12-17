@@ -199,7 +199,7 @@ class Direct(TestCase):
                 self.assertEqual(receipt["state"],"answered")
             finally:
                 release.set()
-            first.result()
+            self.assertEqual(first.result(),receipt)
         self.assertEqual(self.ask(data),receipt)
         self.assertEqual(len(self.sent),1)
         with store.database(self.path) as db:
@@ -350,6 +350,15 @@ class Direct(TestCase):
         self.assertIn("limit",self.ask(self.post())["notice"])
         self.assertEqual(len(self.sent),1)
 
+    def test_old_private_quote_survives_a_url_or_project_number(self):
+        for subject in ("Review Project #41", "Check https://example.invalid/guide"):
+            first=self.post(subject)
+            for _ in range(12):
+                self.post("Other discussion.")
+            data=self.post("Please explain this.",reply_to=first["event_id"])
+            self.assertEqual(self.ask(data)["state"],"answered")
+            self.assertIn(subject,json.loads(self.sent[-1]["input"])["messages"][0]["body"])
+
     def test_preview_quoted_correction_and_same_member_history(self):
         first=self.post("Use the blue file.")
         self.ask(first)
@@ -377,7 +386,10 @@ class Direct(TestCase):
                 with self.subTest(role=role,op=op):
                     self.assertEqual(self.s.handle(op,body,"","","").status_code,code)
         self.assertEqual(len(self.sent),1)
-        voice.assert_called_once_with(self.s,start)
+        voice.assert_called_once_with(self.s,start,session_end=user.expires_at)
+        with patch.object(cloud.time,"time",return_value=user.expires_at-2):
+            self.assertEqual(self.s.handle("voice",start,"","","").status_code,428)
+        self.assertEqual(voice.call_count,1)
         for op in ("save-key","reveal-key","resource","browser","control","maintenance","assignment","sessions"):
             with self.subTest(op=op):
                 self.assertEqual(self.s.handle(op,{"action":"start"},"","","").status_code,428)

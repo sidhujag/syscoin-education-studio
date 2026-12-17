@@ -118,11 +118,11 @@ async def _call(config, job):
             return json.loads(response)
 
 
-def call(config, job=None):
+def call(config, job=None, *, timeout=21):
     """Bound the exchange and suppress remote errors, banners and untrusted output."""
     from .cloud_resources import _metrics
     try:
-        result = asyncio.run(_bounded(_call(config, job),132 if job else 21))
+        result = asyncio.run(_bounded(_call(config, job),132 if job else timeout))
         if job:
             if isinstance(result["output"],str) and len(result["output"])<=2200:
                 return result["output"]

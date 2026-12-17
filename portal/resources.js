@@ -150,6 +150,7 @@ export function resourcePanel({api,visible,expires}){
     if(s.service)detail.push("Service "+s.service);
     if(s.issue)detail.push(s.issue);
     if(ssh)detail.push(!s.jobs?"Monitor only":s.available?"CPU available":"CPU unavailable");
+    if(ssh&&s.online&&s.jobs&&!s.available&&s.cpu_reason)detail.push(s.cpu_reason);
     const badge=target==="new"?"Add a labeled machine for monitoring or shared compute.":!s.configured?"Unpaired":!s.last_seen?"Waiting for first report":
       (s.online?"Reporting":"Report overdue")+" · "+new Date(s.last_seen*1000).toLocaleTimeString();
     text("server-state",label+[badge,...detail].join(" · "));

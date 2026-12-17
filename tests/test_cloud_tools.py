@@ -1,5 +1,7 @@
 """The real hosted turn, fake HTTPS. No Studio notes are sent to a real API."""
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -72,6 +74,62 @@ class MemoryTools(TestCase):
     def withdraw(self):
         with org_store.database(self.path,write=True) as db:
             org_knowledge.withdraw(db,self.note,now=self.f.now)
+
+    def _parallel(self,budget,*,stagger=False):
+        f=self.f
+        for actor in ("coordinator","engineering"):
+            f.action("message",member_id=actor,request_id="ask-"+actor,
+                     version=f.owner.settings()["version"],body="Check both scales.")
+        f.start(budget)
+        admitted=Event()
+        barrier=Barrier(2,timeout=6)
+        def overlap():
+            if len(self.outputs)<=2:
+                admitted.set()
+                barrier.wait()
+        f.during=overlap
+        second=f.cold()
+        with ThreadPoolExecutor(2) as pool:
+            first=pool.submit(f.tick,f.worker)
+            if stagger:
+                self.assertTrue(admitted.wait(5))
+            other=pool.submit(f.tick,second)
+            self.assertTrue(first.result() and other.result())
+        self.assertEqual(len(self.outputs),budget)
+        self.assertEqual(sum(p.get("tool_choice")=="none" for p in self.outputs),budget-2)
+        cold=f.cold()
+        self.assertEqual(f.rows(cold,"SELECT count(*) FROM org_chat_answers"),[(2,)])
+        self.assertFalse(cold.settings()["held_turns"])
+
+    def test_last_two_calls_go_to_two_answers(self):
+        self._parallel(2)
+
+    def test_waiting_conversation_gets_the_other_slot_before_dispatch(self):
+        self._parallel(2,stagger=True)
+
+    def test_three_calls_fund_one_lookup_and_two_answers(self):
+        self._parallel(3)
+
+    def test_four_calls_fund_two_lookups_and_two_answers(self):
+        self._parallel(4)
+
+    def test_pacing_leaves_an_answer_in_the_last_ordinary_slot(self):
+        f=self.f
+        f.start(36)
+        # Two searches consume four calls. Use a direct answer in slot five.
+        self.assertTrue(f.tick(f.worker,5))
+        self.assertTrue(f.tick(f.worker,10))
+        with patch("studio.cloud_tools.eligible",return_value=False):
+            self.assertTrue(f.tick(f.worker,15))
+        self.assertTrue(f.tick(f.worker,20))
+        self.assertEqual(len(self.outputs),6)
+        self.assertNotIn("tools",self.outputs[-1])
+        self.assertFalse(f.cold().settings()["held_turns"])
+        f.action("message",member_id="coordinator",request_id="priority",
+                 version=f.owner.settings()["version"],body="Which scale did you pick?")
+        self.assertTrue(f.tick(f.worker,25))
+        self.assertEqual(self.outputs[-1].get("tool_choice"),"none")
+        self.assertFalse(f.cold().settings()["held_turns"])
 
     def test_search_uses_decoded_length_for_escaped_unicode(self):
         self.query={"query":"🛠"*200}

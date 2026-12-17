@@ -35,7 +35,7 @@ const voice=voicePanel(api,(id,ended)=>{
   }
   chat.speaker(id);
   if(selected)chat.presence(roster,selected,thread);
-});
+},()=>session?.expires_at);
 const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
@@ -95,7 +95,7 @@ function personCard(p,cls=""){
   const body=node("span","copy");
   body.append(node("strong","",p.name),node("small","",p.role));
   const reports=cls?state.members.filter(m=>m.manager_id===p.id).length:0;
-  const detail=p.live?.map(a=>a.label).join(" · ")||(p.working?"Working now":(reports?reports+" direct reports":elapsed(p.last_at)));
+  const detail=p.live?.map(a=>a.label).join(" · ")||(p.working?"Working now":(reports?reports+" direct report"+(reports===1?"":"s"):elapsed(p.last_at)));
   body.append(node("span","time"+(p.working?" active":""),detail));
   if(p.live?.length)b.dataset.phase=p.live[0].label;
   b.append(avatar(p),body);
@@ -527,6 +527,7 @@ $("steer").addEventListener("click",()=>queueMicrotask(drawDirect));
 async function requestReply(member,id,revision,model){
   if(retired||!owner()||replying.has(member)||!id)return;
   const here=()=>!retired&&selected===member&&!thread;
+  $("receipt").dataset.reply=String(id);
   replying.set(member,id);
   if(here()){
     text("receipt","Waiting for "+memberName(member)+"…");
@@ -590,9 +591,13 @@ function drawMessages(list){
   }
   chat.draw(list);
   if(!thread&&!messageCursor&&!replying.has(selected)&&!busy){
-    if(direct?.state==="unconfirmed"&&!$("receipt").textContent)
-      text("receipt","Reply unconfirmed. An API call may have been billed.");
-    if(list.items.at(-1)?.member_id===selected&&/^(Reply in progress|Message saved\. Checking)/.test($("receipt").textContent))
+    const receipt=$("receipt"),id=Number(receipt.dataset.reply);
+    const waiting=/^(Reply in progress|Message saved\. Checking)/.test(receipt.textContent);
+    if(direct?.state==="unconfirmed"&&(!receipt.textContent||(waiting&&direct.id===id)))
+      text("receipt","Reply unconfirmed. An API call may have been billed. No automatic retry.");
+    else if(waiting&&direct?.id===id&&direct.state==="saved")
+      text("receipt","Saved privately. Choose Get reply to try again.");
+    else if(waiting&&list.items.some(item=>item.member_id===selected&&(item.reply?.id===id||item.answers?.includes(id))))
       text("receipt","");
   }
 }

@@ -21,6 +21,8 @@ from .cloud_tools import MAX_ARGUMENTS
 class Access:
     search: Callable[[str], dict]
     remember: Callable[[str, str], dict] | None = None
+    work: Callable[[str], dict] | None = None
+    status: Callable[[bool], dict] | None = None
 
 
 Feeling = Literal[org_affect.FEELINGS]
@@ -44,6 +46,20 @@ async def remember_next(ctx: ToolContext[Access], thought: str, feeling: Feeling
     return ctx.context.remember(thought, feeling)
 
 
+@function_tool(failure_error_function=None)
+async def studio_work(ctx: ToolContext[Access], request: str):
+    """Queue a concrete action you agree to take in your normal role, with success criteria. Submit once. The result confirms queuing only. Check studio_status for progress."""
+    if not 1<=len(request.strip())<=650:
+        return {"saved":False,"error":"Use a work request of 1 to 650 characters."}
+    return ctx.context.work(request.strip())
+
+
+@function_tool(failure_error_function=None)
+async def studio_status(ctx: ToolContext[Access], refresh_servers: bool):
+    """Check your voice requests, worker and current server capacity. Use refresh_servers only to get a fresh reading of paired servers."""
+    return ctx.context.status(refresh_servers)
+
+
 def schema(tool=search_studio, *, managed=False):
     spec = dict(type="function", name=tool.name, parameters=tool.params_json_schema,
                 description=tool.description)
@@ -61,6 +77,10 @@ def invoke(access, call_id, name, arguments):
     tools = {search_studio.name: search_studio}
     if access.remember is not None:
         tools[remember_next.name] = remember_next
+    if access.work is not None:
+        tools[studio_work.name] = studio_work
+    if access.status is not None:
+        tools[studio_status.name] = studio_status
     tool = tools.get(name) if isinstance(name, str) else None
     if not tool or not isinstance(arguments, str):
         raise ValueError("Unknown tool or invalid input.")
@@ -69,6 +89,8 @@ def invoke(access, call_id, name, arguments):
     fields = json.loads(arguments, object_pairs_hook=_unique)
     if not isinstance(fields, dict) or set(fields) != set(tool.params_json_schema["required"]):
         raise ValueError("Invalid tool fields.")
+    if tool is studio_status and type(fields["refresh_servers"]) is not bool:
+        raise ValueError("Choose whether to refresh.")
     context = ToolContext.from_agent_context(
         RunContextWrapper(access), call_id, tool_name=name, tool_arguments=arguments)
     try:

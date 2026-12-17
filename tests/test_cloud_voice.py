@@ -344,12 +344,112 @@ class Live(TestCase):
         config=self.start()
         schemas=config["delegation"]["responses"]["tools"]
         self.assertEqual([t["name"] for t in schemas if t["type"]=="function"],
-                         ["search_studio","remember_next"])
+                         ["search_studio","remember_next","studio_work","studio_status"])
         for name,args in (("search_studio",'{"query":"a","query":"b"}'),
                           ("search_studio",'{"query":"private","member":"engineering"}'),
                           ("remember_next",'{"thought":"draft","feeling":"unrecognized"}')):
             with self.assertRaises(ValueError):
                 self.commands(tools=[{"name":name,"arguments":args,"call_id":"invalid_1"}])
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT count(*) FROM org_voice_tools"),[(0,)])
+
+    def tool_output(self,tool):
+        reply=self.commands(tools=[tool])
+        return json.loads(next(e["item"]["output"] for e in reply["events"]
+                               if e.get("item",{}).get("call_id")==tool["call_id"]))
+
+    def test_private_work_uses_one_normal_turn_after_start_and_links_to_its_report(self):
+        self.start()
+        work=call("studio_work",request="Compare both scales in the diagram and report the difference.")
+        read=call("studio_status",refresh_servers=False)
+        first=self.tool_output(work)
+        self.assertEqual(first,self.tool_output(work))
+        self.assertIn("stopped",first["status"])
+        self.assertFalse(self.f.tick(self.f.worker))
+        queued=self.tool_output(read)
+        self.assertTrue(queued["worker_online"])
+        self.assertFalse(queued["enabled"])
+        self.assertEqual(queued["requests"][0]["state"],"queued")
+        self.assertNotIn("report",queued["requests"][0])
+        self.f.start(36)
+        self.assertTrue(self.f.tick(self.f.cold(),after=5))
+        self.assertEqual(self.packet["voice_request"]["note"],first["note"])
+        self.assertEqual(self.packet["you"]["id"],self.actor)
+        self.assertEqual(first,self.tool_output(work))
+        report=self.tool_output(read)["requests"][0]
+        self.assertEqual((report["state"],report["report"]),("reviewed","Review the second scale."))
+        self.assertEqual(self.f.rows(self.f.cold(),"SELECT count(*) FROM org_chat_log"),[(0,)])
+        self.end()
+        self.actor="engineering"
+        self.ticket=secrets.token_urlsafe(24)
+        self.start()
+        self.assertEqual(self.tool_output(read)["requests"],[])
+
+    def test_private_work_is_per_member_and_arrival_during_a_turn_waits_for_the_next(self):
+        self.actor="engineering"
+        self.start()
+        self.f.start(36)
+        self.assertTrue(self.f.tick(self.f.worker,after=5))
+        first=self.tool_output(call("studio_work",request="Check the test plan."))
+        second=dict(call("studio_work",request="Ask the team for a second check."),call_id="next_job")
+        self.f.during=lambda: self.tool_output(second)
+        self.assertTrue(self.f.tick(self.f.worker,after=10))
+        self.assertEqual(self.packet["you"]["id"],"engineering")
+        self.assertEqual(self.packet["voice_request"]["note"],first["note"])
+        self.f.during=None
+        status=call("studio_status",refresh_servers=False)
+        self.assertEqual([r["state"] for r in self.tool_output(status)["requests"]],["queued","reviewed"])
+        self.assertTrue(self.f.tick(self.f.cold(),after=15))
+        self.assertEqual(self.packet["voice_request"]["request"],"Ask the team for a second check.")
+        self.assertEqual([r["state"] for r in self.tool_output(status)["requests"]],["reviewed","reviewed"])
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT count(DISTINCT seen_turn) FROM org_voice_tools"),[(2,)])
+
+    def test_private_voice_refresh_reads_paired_capacity_once_without_dispatch(self):
+        from studio import cloud_resources,cloud_ssh,org_compute
+        self.actor="engineering"
+        self.start()
+        # Synthetic inventory only. Never open a server connection or start a job.
+        with cloud_resources._database(self.f.owner) as (pg,cipher):
+            for slot in cloud_resources.SERVERS:
+                raw=store.compact(dict(private="fixture-only",label=slot.title(),host="local.invalid",
+                                      username="fixture-user",unit="",jobs=True)).encode()
+                nonce,sealed=cloud_resources._seal(cipher,slot,1,self.now,raw)
+                pg.execute("UPDATE studio_resources SET revision=1,updated_at=%s,nonce=%s,sealed=%s WHERE slot=%s",
+                           (self.now,nonce,sealed,slot))
+        metrics=dict(cores=8,load100=10,ram_available_mib=16000,disk_free_mib=50000,disk_total_mib=90000)
+        def check(info,*,timeout):
+            self.assertEqual(timeout,8)
+            if info["label"]=="Explorer":
+                raise ValueError("Do not expose internal diagnostics")
+            return metrics,"","sha256:"+"a"*64 if info["label"]=="Faucet" else ""
+        with patch.object(cloud_ssh,"call",side_effect=check) as sample,patch.object(org_compute,"exchange") as dispatch:
+            tool=call("studio_status",refresh_servers=True)
+            status=self.tool_output(tool)
+            self.assertEqual(status["refresh"],dict(checked=3,refreshed=2,remaining=0))
+            servers={item["label"]:item for item in status["servers"]}
+            self.assertTrue(servers["Faucet"]["available"])
+            self.assertFalse(servers["Sequencer"]["available"])
+            self.assertIn("python:3.12-slim",servers["Sequencer"]["cpu_reason"])
+            for private in ("fixture-only","local.invalid","fixture-user","internal diagnostics","sha256:"):
+                self.assertNotIn(private,str(status))
+            self.assertNotIn("refresh",self.tool_output(tool))
+            self.assertNotIn("refresh",self.tool_output(dict(tool,call_id="another")))
+            self.assertEqual(sample.call_count,3)
+            dispatch.assert_not_called()
+        self.assertFalse(self.f.owner.settings()["enabled"])
+
+    def test_meet_has_no_private_work_or_server_refresh_and_no_model_selected_member(self):
+        from studio import cloud_servers
+        with store.database(self.path) as db:
+            config=cloud_voice.setup(db,store.member(db,self.actor),self.now,self.f.config.model,shared=True)
+        names={t.get("name") for t in config["delegation"]["responses"]["tools"]}
+        self.assertFalse(names.intersection({"studio_work","studio_status"}))
+        self.start()
+        with patch.object(cloud_servers,"refresh") as refresh:
+            for item in [call("studio_status",refresh_servers="true"),
+                         call("studio_work",request="Compare drafts",member_id="marketing")]:
+                with self.assertRaises(ValueError):
+                    self.tool_output(item)
+            refresh.assert_not_called()
         self.assertEqual(self.f.rows(self.f.owner,"SELECT count(*) FROM org_voice_tools"),[(0,)])
 
 
@@ -431,7 +531,10 @@ class Live(TestCase):
         expires=self.f.rows(self.f.owner,"SELECT expires FROM org_calls")[0][0]
         with patch.object(cloud_voice.time,"time",return_value=expires):
             last=line("A final observation",1799400)
-            self.assertEqual(self.commands(seconds=1800,lines=[last]),{"events":[],"saved":1})
+            over=line("Outside the call",1799501)
+            self.assertEqual(self.commands(seconds=1800,lines=[last,over]),{"events":[],"saved":1})
+            self.assertEqual(self.commands(seconds=1800,lines=[over]),{"events":[],"saved":0})
+            self.assertEqual(self.f.rows(self.f.owner,"SELECT count(*) FROM org_spoken"),[(1,)])
             with self.assertRaises(store.Conflict):
                 self.commands(tools=[call(query="last response")])
             with self.assertRaises(store.Conflict):

@@ -473,7 +473,7 @@ def _proposal(decision, context):
     words = " " + " ".join(re.findall(r"\w+", proposal)) + " "
     for field in ("direction", "messages", "memory", "earlier_owner_messages", "direct_history",
                   "earlier_studio", "group_chats", "contacts", "personal_history", "inbox",
-                  "earlier_view", "my_work", "projects", "private_recollection"):
+                  "earlier_view", "my_work", "projects", "private_recollection", "voice_request", "recent_dialogue"):
         for text in strings(context.get(field)):
             parts = re.findall(r"\w+", text.casefold())
             if len(parts) > 1 or (len(parts) == 1 and len(parts[0]) >= 10):

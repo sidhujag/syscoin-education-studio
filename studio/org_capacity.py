@@ -89,10 +89,12 @@ def reserved_calls(db, *, now, before=None, turn=None):
     A preparing model request already occupies one reservation. Preserve priority
     for unrelated requests that were already preparing at assignment time.
     """
+    from . import org_dispatch
+    held=org_dispatch.answers(db,now,turn=turn)
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_cloud_jobs'").fetchone():
-        return 0
+        return held
     from .org_coding import MAX_CALLS
-    return db.execute("""SELECT coalesce(sum(max(0,?-j.calls-
+    return held + db.execute("""SELECT coalesce(sum(max(0,?-j.calls-
                   CASE WHEN t.status='preparing' AND t.charged=0 AND t.deadline>? THEN 1 ELSE 0 END)),0)
         FROM org_coding j JOIN org_cloud_jobs a ON j.id=a.job_id
         LEFT JOIN org_turns t ON j.turn_id=t.id

@@ -1365,6 +1365,46 @@ for(const width of [390,1240])test("Private calls can cross the five-minute sett
   await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:1}}));
 });
 
+for(const width of [320,390,1180])test("Voice sources leave the composer usable and redial waits for closure at "+width,async t=>{
+  const {p,handlers,posts}=await liveCall(t,width);
+  await p.waitForSelector("#mute");
+  const voice=handlers.voice;
+  let release;
+  handlers.voice=data=>data.action==="end"?new Promise(resolve=>{release=()=>resolve({ended:true});}):voice(data);
+  await p.fill("#draft","Question for after the call");
+  await p.evaluate(()=>{
+    const annotations=Array.from({length:24},(_,i)=>({type:"url_citation",url:"https://guide.example/"+i,title:"A".repeat(65)}));
+    emitLive({type:"response.event",event:{type:"response.output_item.done",
+      item:{type:"message",role:"assistant",content:[{type:"output_text",annotations}]}}});
+  });
+  assert.equal(await p.locator("#call-sources a").count(),24);
+  const hit=()=>p.locator("#post").evaluate(button=>{
+    const r=button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  assert.ok(await hit());
+  await p.click("#hangup");
+  assert.ok(await hit());
+  assert.ok(await p.isDisabled("#call"));
+  await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:4}}));
+  await p.waitForTimeout(80);
+  assert.ok(await p.isDisabled("#call"));
+  release();
+  await p.waitForSelector("#call:enabled");
+  assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["start","end"]);
+  assert.equal(await p.inputValue("#draft"),"Question for after the call");
+});
+
+test("Private voice offers renewal before the owner session runs out",async t=>{
+  const {p,open,user,posts}=await portal(t);
+  user.voice=true;user.expires_at=now+60;
+  await open();await p.click("#ask-aster");
+  await p.click("#call");
+  assert.ok(await p.isVisible("#call-renew"));
+  assert.match(await p.textContent("#call-status"),/session is ending/);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [390,1240])test("Voice keeps both speakers across interruption and sends one result at "+width,async t=>{
   const {p,posts}=await liveCall(t,width);
   await p.waitForSelector("#mute");
@@ -1796,6 +1836,23 @@ test("A saved private DM offers a reply after five minutes and a lost receipt ne
   assert.equal(await p.isVisible("#direct-ask"),false);
   await open();await p.click("#ask-aster");
   await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("may have been billed"));
+  assert.deepEqual(posts.map(i=>i.op),["reply"]);
+});
+
+for(const result of ["pending","drop"])test("An unconfirmed one-off receipt replaces "+result+" without replay",async t=>{
+  const {p,open,user,config,handlers,posts}=await portal(t);
+  user.direct_model=config.model;
+  const direct={id:3,state:"saved"},items=[{id:3,member_id:"owner",body:"Any updates?",created_at:now}];
+  handlers.messages=member=>({member,items,direct});
+  handlers.reply=()=>{direct.state="pending";return result==="drop"?"drop":{state:"pending"};};
+  await open();await p.click("#ask-aster");
+  await p.click("#direct-ask");
+  await p.waitForFunction(()=>/Reply in progress|Checking/.test(document.querySelector("#receipt").textContent));
+  await p.fill("#draft","Next thought");
+  direct.state="unconfirmed";
+  await p.clock.fastForward(6500);
+  await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("may have been billed"));
+  assert.equal(await p.inputValue("#draft"),"Next thought");
   assert.deepEqual(posts.map(i=>i.op),["reply"]);
 });
 

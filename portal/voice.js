@@ -2,8 +2,9 @@ import { $, text, citation } from "./ui.js";
 
 // WebRTC carries the sound. Only completed text fragments and local tool calls
 // cross the Studio API. A pending microphone permission may outlive this dialog.
-export function voicePanel(api,speaker=()=>{}) {
+export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
   let member, active;
+  const finishing=new Set();
   const caller=$("call"), status=value=>text("call-status",value);
   const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";
   function clearSources(){
@@ -28,6 +29,7 @@ export function voicePanel(api,speaker=()=>{}) {
   }
   function view(call) {
     caller.hidden=!!call||!member;
+    caller.disabled=finishing.has(member?.id);
     $("hangup").hidden=!call;
     $("mute").hidden=!call?.ready;
     $("call-bar").classList.toggle("live",!!call?.ready);
@@ -66,7 +68,7 @@ export function voicePanel(api,speaker=()=>{}) {
         status("Call ended. Final usage unconfirmed.");
       c.queue.finally(()=>end(c,confirmed&&!c.unsaved)).catch(()=>{
         if(!active&&member===c.member)status("Call ended. Studio could not confirm the final update.");
-      });
+      }).finally(()=>{finishing.delete(c.member.id);view(active);});
     }
   }
   function close(message="Call ended.",confirmed=false){
@@ -84,6 +86,7 @@ export function voicePanel(api,speaker=()=>{}) {
     c.audio.muted=true;
     c.audio.pause();c.audio.srcObject=null;
     $("hear").hidden=true;
+    if(c.started)finishing.add(c.member.id);
     view(null);status(message);
     if(c.ready&&!confirmed&&!c.remoteClosed&&c.events?.readyState==="open"){
       // The mic and sound are off. Give final transcript and cumulative usage
@@ -248,9 +251,13 @@ export function voicePanel(api,speaker=()=>{}) {
       await peer.setLocalDescription(await peer.createOffer());
       if(c!==active||!$("detail").open)return;
       c.started=true;
-      const res=await api("voice",{action:"start",ticket:c.ticket,member:c.member.id,
-                                  sdp:peer.localDescription.sdp,confirm:true});
-      if(c!==active){await end(c);return;}
+      const opening=api("voice",{action:"start",ticket:c.ticket,member:c.member.id,
+                                 sdp:peer.localDescription.sdp,confirm:true});
+      // A hangup during admission must close this ticket exactly once,
+      // after Studio has had a chance to record the opening request.
+      c.queue=opening.then(()=>{},()=>{});
+      const res=await opening;
+      if(c!==active)return;
       await peer.setRemoteDescription({type:"answer",sdp:res.sdp});
       if(c!==active)return;
       c.deadline=setTimeout(()=>{
@@ -261,14 +268,21 @@ export function voicePanel(api,speaker=()=>{}) {
         else flush(c,[],true);
       },12000);
     }catch(e){
+      if(active===c&&e.status===428)$("call-renew").hidden=false;
       if(active===c)close(!c.mic?"Microphone unavailable. Check site permissions.":
+        e.status===428?"Your Studio session is ending.":
         e.status===401?"Session expired. Sign in to call again.":
         e.status===409?"That member is already on a call or the settings changed.":
         "Couldn’t connect. Check your API key and Live model access.");
     }
   }
   caller.onclick=()=>{
-    if(member&&confirm("Call "+member.name+"? This uses paid OpenAI Live, transcription, tools and web search as needed for up to 30 minutes. Studio saves the transcript in this member’s history. Audio is not saved by Studio."))open();
+    if(!member||active||finishing.has(member.id))return;
+    const remaining=(sessionEnd()??Infinity)-Date.now()/1000;
+    $("call-renew").hidden=remaining>=90;
+    if(remaining<90){status("Your Studio session is ending.");return;}
+    const duration=remaining>=1830?"up to 30 minutes":"about "+Math.floor((remaining-30)/60)+" min before sign-in expires";
+    if(confirm("Call "+member.name+"? This uses paid OpenAI Live, transcription, tools and web search as needed for "+duration+". Studio saves the transcript in this member’s history. Audio is not saved by Studio."))open();
   };
   $("hangup").onclick=()=>close();
   $("mute").onclick=()=>{
@@ -281,7 +295,7 @@ export function voicePanel(api,speaker=()=>{}) {
   window.addEventListener("pagehide",()=>close());
   return {
     select(person){
-      if(member?.id!==person?.id){close();clearSources();status("");}
+      if(member?.id!==person?.id){close();clearSources();status("");$("call-renew").hidden=true;}
       member=person;
       view(active);
       $("call-bar").hidden=!person;

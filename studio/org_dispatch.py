@@ -25,16 +25,18 @@ def retire(db, actor):
 
 def install(db):
     if _installed(db):
+        if not _has_lookup(db):
+            db.execute("ALTER TABLE org_pending_sends ADD COLUMN lookup INTEGER NOT NULL DEFAULT 0")
         return
     db.execute("""CREATE TABLE org_pending_sends(
         member_id TEXT PRIMARY KEY REFERENCES org_members(id),
         turn_id INTEGER NOT NULL UNIQUE REFERENCES org_turns(id),
-        follows_lookup INTEGER NOT NULL)""")
+        follows_lookup INTEGER NOT NULL, lookup INTEGER NOT NULL DEFAULT 0)""")
     # The preceding hosted version marked the latest ordinary send atomically
     # for presence. Adopt only that exact unfinished attempt, never a past
     # failure, retired member, voice call or engineering job.
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_activity_now'").fetchone():
-        db.execute("""INSERT INTO org_pending_sends
+        db.execute("""INSERT INTO org_pending_sends(member_id,turn_id,follows_lookup)
             SELECT a.actor,t.id,0 FROM org_activity_now a JOIN org_turns t ON t.id=a.ref
             JOIN org_members m ON m.id=a.actor WHERE a.source='turn' AND t.member_id=m.id
             AND m.active AND t.charged AND t.finished_at IS NULL
@@ -42,7 +44,7 @@ def install(db):
         # The previous worker reserved the follow-up in the lookup receipt
         # transaction. Presence still points at the first call until the next
         # send, so match the adjacent reservation as well as member and epoch.
-        db.execute("""INSERT INTO org_pending_sends
+        db.execute("""INSERT INTO org_pending_sends(member_id,turn_id,follows_lookup)
             SELECT m.id,n.id,1 FROM org_activity_now a JOIN org_members m ON m.id=a.actor
             JOIN org_turns t ON t.id=a.ref AND t.member_id=m.id
             JOIN org_turns n ON n.id=t.id+1 AND n.member_id=m.id AND n.epoch=t.epoch
@@ -52,10 +54,30 @@ def install(db):
               AND n.status IN ('preparing','interrupted','expired')""")
 
 
-def bind(db, actor, key, *, follows_lookup=False):
+def _has_lookup(db):
+    return db.execute("SELECT 1 FROM pragma_table_info('org_pending_sends') WHERE name='lookup'").fetchone()
+
+
+def answers(db, now, *, turn=None):
+    """A tool offer reserves one answer until receipt, cancellation or expiry.
+
+    After a search, the preparing continuation already counts as a preparation.
+    Only count it here for send checks, which ignore ordinary preparations.
+    """
+    if not _has_lookup(db):
+        return 0
+    return db.execute("""SELECT count(*) FROM org_pending_sends s JOIN org_turns t ON t.id=s.turn_id
+        WHERE t.epoch=(SELECT epoch FROM org_control WHERE id=1) AND t.deadline>?
+        AND ((s.lookup AND t.status='working') OR
+             (? IS NOT NULL AND t.id!=? AND s.follows_lookup AND t.status='preparing'))""",
+        (now,turn,turn)).fetchone()[0]
+
+
+def bind(db, actor, key, *, follows_lookup=False, lookup=False):
     # A paid lookup transfers its guard to the follow-up before it can send.
-    db.execute("INSERT INTO org_pending_sends VALUES(?,?,?) ON CONFLICT(member_id) DO NOTHING",
-               (actor,key,int(follows_lookup)))
+    db.execute("""INSERT INTO org_pending_sends(member_id,turn_id,follows_lookup,lookup)
+                  VALUES(?,?,?,?) ON CONFLICT(member_id) DO NOTHING""",
+               (actor,key,int(follows_lookup),int(lookup)))
     return db.execute("SELECT 1 FROM org_pending_sends WHERE member_id=? AND turn_id=?",
                       (actor,key)).fetchone() is not None
 

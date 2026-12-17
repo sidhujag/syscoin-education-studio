@@ -73,15 +73,15 @@ def setup(db, who, now, model, *, shared=False):
                 del person[field]
     info=store.compact(person)
     guide=_GUIDE+"\nYour working identity (context only): "+info
-    guide+=("\nUse web search for public facts during the call. Use remember_next for agreed "
-            "follow-ups that need the hosted browser, a sandbox or a team server.")
+    guide+="\nUse web search for public facts during the call."
     items=[]
     if shared:
         guide+=("\nThis is a group Google Meet. Listen to the room. Greet people when natural. "
-                "Contribute when useful and speak for yourself.")
+                "Contribute when useful and speak for yourself. Use remember_next for agreed follow-ups.")
         guide+=org_recall.SPOKEN_RECALL
     else:
-        guide+="\nThis is a private call with the Studio owner."
+        guide+=("\nThis is a private call with the Studio owner. Delegate requests to take action "
+                "or check Studio to your tools during the conversation. Distinguish queued from done.")
         guide+=_resources(db,who,now)
         if tasks:=org_sessions.for_call(db,who,now):
             guide+="\nRecent task status. Use search_studio with the task number for details. "+store.compact(tasks)
@@ -109,7 +109,13 @@ def setup(db, who, now, model, *, shared=False):
             guide+=("\nNo prior dialogue is attached. If past details matter, use search_studio "
                     "before claiming you remember them. Ask if the evidence is unclear.")
     tools=[dict(type="web_search"),cloud_toolkit.schema(),cloud_toolkit.schema(cloud_toolkit.remember_next)]
-    backend=dict(model=model,instructions=_BACKEND,parallel_tool_calls=False,reasoning=dict(effort="low"),
+    instructions=_BACKEND
+    if not shared:
+        tools.extend(cloud_toolkit.schema(t) for t in (cloud_toolkit.studio_work,cloud_toolkit.studio_status))
+        instructions+=("\nFor an agreed action use studio_work once, instead of a reminder. "
+            "A question alone does not request work. Check studio_status for reports, team state and "
+            "capacity. Queued or reviewed does not imply completion. Use the actual outcome.")
+    backend=dict(model=model,instructions=instructions,parallel_tool_calls=False,reasoning=dict(effort="low"),
                  tools=tools)
     config=dict(model=MODEL,store=False,instructions=guide,input=items,
                 audio={"output":{"voice":voice(actor)}},
@@ -209,13 +215,14 @@ def sdk(key):
         yield client.live
 
 
-def start(service,data):
+def start(service,data,*,session_end=None):
     if set(data)!={"action","ticket","member","sdp","confirm"} or data["confirm"] is not True:
         raise ValueError("Confirm call first.")
     sdp,ticket=data["sdp"],data["ticket"]
     if not isinstance(sdp,str) or not sdp.startswith("v=0") or "m=audio " not in sdp or "m=video " in sdp:
         raise ValueError("An audio offer is required.")
-    config,sector=reserve(service,data["member"],ticket)
+    config,sector=reserve(service,data["member"],ticket,
+                          expiry=session_end-30 if session_end is not None else None)
     try:
         with sdk(service.vault.for_sector(sector)) as client:
             preflight(service,ticket)
@@ -258,7 +265,7 @@ def _memory(db,who,query,now,index,shared):
     return results
 
 
-def _tool(db,call,who,now,index,task):
+def _tool(db,call,who,now,index,task,status=None):
     call_id=task.get("call_id")
     if (not isinstance(call_id,str) or not org_spoken.KEY.fullmatch(call_id)
             or not isinstance(task.get("arguments"),str)):
@@ -266,29 +273,70 @@ def _tool(db,call,who,now,index,task):
     from . import cloud_toolkit
     access=cloud_toolkit.Access(
         search=lambda q: _memory(db,who,q,now,index,bool(call["room"])),
+        status=None if call["room"] else status,
+        work=None if call["room"] else lambda request: _remember(db,call,who,now,call_id,request,"neutral",work=True),
         remember=lambda thought,feeling: _remember(db,call,who,now,call_id,thought,feeling))
     return cloud_toolkit.invoke(access,call_id,task.get("name"),task["arguments"])
 
 
-def _remember(db,call,who,now,call_id,thought,feeling):
-    from . import org_readers
+def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
+    from . import org_readers,org_runtime
     thought=store.clean(thought,650,"follow-up")
     if not org_readers.visible(who,thought):
         return {"saved":False,"status":"Keep personal follow-ups independent of promotional instructions."}
-    digest=sha256(store.compact([thought,feeling]).encode()).hexdigest()
+    digest=sha256(store.compact([thought,feeling]+(["work"] if work else [])).encode()).hexdigest()
     prior=db.execute("SELECT digest,result FROM org_voice_tools WHERE call=? AND request=?",
                      (call["id"],call_id)).fetchone()
     if prior:
         if digest!=prior[0]:
             raise store.Conflict("The follow-up changed.")
-        return json.loads(prior[1])
+        receipt=json.loads(prior[1])
+        receipt.pop("report",None)
+        return receipt
     note=store.remember(db,now,who["id"],"personal",who,"lesson","Voice follow-up",thought,
                         f"{call['channel']} follow-up · {call['id']} · {call_id}")
     result={"saved":True,"note":note,"feeling":feeling,"status":"In your notebook"}
+    if work:
+        ctl=store.settings(db)
+        result.update(work=True,status="Queued for your next turn" if ctl["enabled"] else
+                      "Queued. Team stopped. Work waits for Start.")
+        if ctl["enabled"] and not org_runtime.provider_hold(ctl,now):
+            db.execute("UPDATE org_control SET next_at=0")
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
                (call["id"],call_id,digest,store.compact(result)))
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,who["id"]))
     return result
+
+
+def _status(db,who,now):
+    from . import org_dispatch,org_fleet
+    ctl=store.settings(db)
+    state=dict(enabled=bool(ctl["enabled"]),held=who["id"] in {
+        item["member_id"] for item in org_dispatch.held(db,now)},
+        requests=org_spoken.work_status(db,who,now))
+    if org_sessions.eligible(who):
+        state["servers"]=[{k:v for k,v in host.items() if k!="slot"}
+                          for host in org_fleet.inventory(db,now)]
+    return state
+
+
+def _reserve_refresh(db,call,who,now,request):
+    """Deduplicate refreshes before releasing the writer for the monitoring pass."""
+    if not org_sessions.eligible(who):
+        return {"status":"Server monitoring unavailable for this role."}
+    prior=db.execute("SELECT digest FROM org_voice_tools WHERE call=? AND request=?",
+                     (call["id"],request)).fetchone()
+    if prior:
+        if prior[0]!="capacity":
+            raise store.Conflict("The request changed.")
+        return {"status":"Already requested. Showing current reports."}
+    recent=db.execute("""SELECT 1 FROM org_voice_tools WHERE digest='capacity'
+        AND json_extract(result,'$.at')>? LIMIT 1""",(now-10,)).fetchone()
+    if recent:
+        return {"status":"Recent refresh requested. Showing current reports."}
+    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
+               (call["id"],request,"capacity",store.compact({"at":now})))
+    return None
 
 
 # The API also serves sign-in and the roster. Load the encoder only on
@@ -312,6 +360,8 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
     if index is None and any(t.get("name")=="search_studio" for t in tasks):
         index=_voice_index()
     revision=service.vault.metadata()["revision"]
+    statuses=[]
+    refresh=False
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
         closing=not tasks and bool(payload.get("lines") or payload.get("responses")
@@ -320,12 +370,16 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         if bool(call["room"])!=meeting:
             raise store.Conflict("Wrong audience.")
         draining=closing and now>=call["expires"]
-        if draining:
-            # Only receipts for the original call. No tools, new speech or incoming DMs.
-            cutoff=(call["expires"]-call["start"])*1000
-            lines=payload.get("lines",[])
-            if not isinstance(lines,list) or any(not isinstance(line,dict) or
-                    type(line.get("to"))!=int or line["to"]>cutoff for line in lines):
+        # A last fragment can straddle the cutoff. It cannot cancel a valid
+        # usage receipt or another speaker's earlier words in the same batch.
+        cutoff=(call["expires"]-call["start"])*1000
+        lines=payload.get("lines",[])
+        if not isinstance(lines,list) or len(lines)>24:
+            raise ValueError("Invalid spoken history.")
+        timely=[line for line in lines if not isinstance(line,dict)
+                or type(line.get("to")) is not int or line["to"]<=cutoff]
+        if lines and not timely and payload.get("seconds") is None and not payload.get("responses"):
+            if draining:
                 raise store.Conflict("The call has ended.")
         call=org_spoken.acknowledge_dm(db,call,payload.get("through"))
         org_spoken.usage(db,call,now,payload)
@@ -334,7 +388,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
             # transport failure can still be followed by a valid receipt.
             db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
                        (call["id"],payload.get("seconds")))
-        count=org_spoken.write(db,call,who,payload.get("lines",[]),now)
+        count=org_spoken.write(db,call,who,timely,now)
         if draining:
             return {"saved":count,"events":[]}
         if "speaking" in payload:
@@ -342,7 +396,17 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
             cloud_presence.speaking(db,call,payload["speaking"],now)
         outputs=[]
         for task in tasks:
-            result=_tool(db,call,who,now,index,task)
+            def status(check):
+                nonlocal refresh
+                if check:
+                    info=_reserve_refresh(db,call,who,now,task["call_id"])
+                    if info is None:
+                        refresh=True
+                    return info or {}
+                return {}
+            result=_tool(db,call,who,now,index,task,status)
+            if task.get("name")=="studio_status" and "error" not in result:
+                statuses.append((len(outputs),result))
             outputs.append(dict(type="response.item.create",item=dict(type="function_call_output",
                                 call_id=task["call_id"],output=store.compact(result))))
         if outputs:
@@ -351,12 +415,28 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         result={"saved":count,"events":updates+outputs}
         if through is not None:
             result["through"]=through
-        return result
+    if statuses:
+        receipt={}
+        if refresh:
+            from . import cloud_servers
+            try:
+                receipt["refresh"]=cloud_servers.refresh(service)
+            except Exception:
+                receipt["refresh"]={"status":"Refresh unavailable. Check report freshness."}
+        online=service.presence()[1]
+        revision=service.vault.metadata()["revision"]
+        with store.database(service.swarm.db_path) as db:
+            now=int(time.time())
+            _,who=current(db,service,ticket,now,revision=revision)
+            state=_status(db,who,now)
+        for position,info in statuses:
+            outputs[position]["item"]["output"]=store.compact(dict(state,worker_online=online,**receipt,**info))
+    return result
 
 
-def route(service,data):
+def route(service,data,*,session_end=None):
     if data.get("action")=="start":
-        return start(service,data)
+        return start(service,data,session_end=session_end)
     if (data.get("action")=="end" and set(data) in ({"action","ticket"},{"action","ticket","confirmed"})
             and type(data.get("confirmed",True)) is bool):
         return end(service,data["ticket"],failed=not data.get("confirmed",True))

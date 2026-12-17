@@ -163,10 +163,11 @@ def history(db, actor, now, *, include_text=True, limit=10):
 
 def _pending(db, actor, now):
     who=store.member(db,actor)
-    cursor = db.execute("""SELECT n.id,n.body,n.created_at FROM org_voice_tools t
+    cursor = db.execute("""SELECT n.id,n.body,n.created_at,
+        coalesce(json_extract(t.result,'$.work'),0) AS requested FROM org_voice_tools t
         JOIN org_calls c ON c.id=t.call JOIN org_notes n ON n.id=json_extract(t.result,'$.note')
         WHERE c.actor=? AND n.member_id=c.actor AND t.seen_turn IS NULL AND n.withdrawn_at IS NULL
-        AND n.superseded_by IS NULL ORDER BY n.id""",(actor,))
+        AND n.superseded_by IS NULL ORDER BY requested DESC,n.id""",(actor,))
     visible=[]
     while len(visible)<3 and (rows:=cursor.fetchmany(12)):
         held=org_lineage.Inputs().filter(db,now,"note",[r["id"] for r in rows])
@@ -174,16 +175,49 @@ def _pending(db, actor, now):
     return visible[:3]
 
 
-def acknowledge(db, actor, now, context, turn):
+def requested(db,now):
+    if not installed(db):
+        return []
+    rows=db.execute("""SELECT DISTINCT c.actor FROM org_voice_tools t JOIN org_calls c ON t.call=c.id
+        JOIN org_members m ON m.id=c.actor WHERE m.active AND t.seen_turn IS NULL AND c.room=''
+        AND json_extract(t.result,'$.work')=1""")
+    return [actor for actor, in rows if any(r["requested"] for r in _pending(db,actor,now))]
+
+
+def work_status(db,who,now):
+    """Read this member's own commitments and the same report saved by their worker."""
+    rows=db.execute("""SELECT n.id,n.body,t.seen_turn,e.id AS event,e.title,e.kind,e.body AS report
+        FROM org_voice_tools t JOIN org_calls c ON c.id=t.call
+        JOIN org_notes n ON n.id=json_extract(t.result,'$.note') AND n.member_id=c.actor
+        LEFT JOIN org_events e ON e.id=json_extract(t.result,'$.report') AND e.member_id=c.actor
+        WHERE c.actor=? AND c.room='' AND json_extract(t.result,'$.work')=1
+        AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
+        ORDER BY (t.seen_turn IS NULL) DESC,n.id DESC LIMIT 8""",(who["id"],)).fetchall()
+    hidden=org_lineage.Inputs().filter(db,now,"note",[r["id"] for r in rows])
+    withheld=org_chat._held(db,now,[r["event"] for r in rows if r["event"]])
+    items=[]
+    for row in rows:
+        if row["id"] in hidden or not org_readers.visible(who,row["body"]):
+            continue
+        item=dict(id=row["id"],request=row["body"],state="reviewed" if row["seen_turn"] else "queued")
+        if row["event"] and row["event"] not in withheld and org_readers.visible(who,row["title"],row["report"]):
+            item.update(title=row["title"],signal=row["kind"],report=row["report"][:650])
+        items.append(item)
+    return items
+
+
+def acknowledge(db, actor, now, context, turn, report_id=None):
     """A turn acknowledges only the commitments it actually received."""
-    if not installed(db) or "huddle" in context:
+    if not installed(db) or "huddle" in context or context.get("reading_project"):
         return False
     delivered=[m["note"] for m in context.get("recent_dialogue",()) if m.get("source")=="Voice follow-up"]
     if delivered:
-        db.execute("""UPDATE org_voice_tools SET seen_turn=? WHERE seen_turn IS NULL
+        db.execute("""UPDATE org_voice_tools SET seen_turn=?,
+            result=CASE WHEN json_extract(result,'$.work') THEN json_set(result,'$.report',?) ELSE result END
+            WHERE seen_turn IS NULL
             AND call IN (SELECT id FROM org_calls WHERE actor=?)
             AND json_extract(result,'$.note') IN (SELECT value FROM json_each(?))""",
-            (turn,actor,store.compact(delivered)))
+            (turn,report_id,actor,store.compact(delivered)))
     return bool(_pending(db,actor,now))
 
 
@@ -195,6 +229,10 @@ def attach(db, who, now, context, trace):
     # A spoken commitment should reach the next ordinary turn even when
     # nothing was typed. Reading it never turns it into an owner instruction.
     for row in _pending(db,who["id"],now):
+        if row["requested"]:
+            if "voice_request" in context:
+                continue
+            context["voice_request"]={"note":row["id"],"request":row["body"]}
         items.append(dict(source="Voice follow-up",at=row["created_at"],role="assistant",
                           text=row["body"],note=row["id"]))
     if not items:

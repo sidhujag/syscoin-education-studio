@@ -11,6 +11,7 @@ from . import model as contract
 from .model import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, StepError
 
 
+WITHOUT_LOOKUP = object()
 _CONFIG = "Hosted API request settings are invalid."
 _SIZE = "Hosted API request exceeded the local size limit."
 _KEY = "Hosted API credential is unavailable."
@@ -255,8 +256,16 @@ class Provider:
         except (HTTPException, OSError, ValueError):
             raise StepError(_NETWORK, unspent=True) from None
         with closing(connection):
-            if before_send() is False:
+            decision=before_send()
+            if decision is False:
                 raise StepError(_STOP, unspent=True)
+            if lookup and decision is WITHOUT_LOOKUP:
+                # A sibling took the last spare call while we prepared. The
+                # same validated request can still answer in one round trip.
+                lookup=False
+                for field in ("tools","parallel_tool_calls","include"):
+                    payload.pop(field,None)
+                body=_json(payload).encode("utf-8")
             try:
                 connection.request("POST", "/v1/responses", body=body, headers=headers)
                 with connection.getresponse() as reply:

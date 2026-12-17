@@ -124,14 +124,14 @@ class Service:
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
-    def owner_action(self, op, data, member):
+    def owner_action(self, op, data, member, *, session_end=None):
         if op=="reply":
             from . import cloud_direct
             # The provider call must run outside the save transaction.
             return response(cloud_direct.reply(self,data))
         if op=="voice":
             from . import cloud_voice
-            return response(cloud_voice.route(self,data))
+            return response(cloud_voice.route(self,data,session_end=session_end))
         if op in ("briefing","conversation"):
             from . import cloud_briefing
             if op=="briefing":
@@ -330,6 +330,11 @@ class Service:
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if user.role != "owner":
             return error(403, "Owner permission required.")
+        if op=="voice" and data.get("action")=="start":
+            # Leave time for the final WebRTC transcript, usage and end receipts.
+            if user.expires_at-int(time.time())<90:
+                return error(428, "Your Studio session is ending. Sign in to call again.")
+            return self.owner_action(op,data,member,session_end=user.expires_at)
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
         if (op in ("save-key","reveal-key","resource","browser") or (op=="compute" and data.get("action")!="disable")

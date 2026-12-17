@@ -114,6 +114,18 @@ def suggestions(db,state,context,now):
         return
     if state["reason"] and state["reason"]!="No fresh repeated failures or measured weekly gaps.":
         return
+    # Only a specific commitment from a private call can enter the existing
+    # improvement review. A transcript or reminder alone never qualifies.
+    if request:=context.get("voice_request"):
+        from . import org_spoken
+        ident=f"input-call-{request['note']}"
+        note=next((r for r in org_spoken._pending(db,"coordinator",now)
+                   if r["requested"] and r["id"]==request["note"] and r["body"]==request["request"]),None)
+        if note and not db.execute("SELECT 1 FROM org_improve_jobs WHERE issue=?",(ident,)).fetchone():
+            state["opportunities"].append(dict(id=ident,signal=f"input:call-{note['id']}",
+                title="Private call request for assessment",count=1,latest_at=note["created_at"],
+                criteria="Check the intended behavior with an isolated regression."))
+            state["reason"]=""
     for item in context.get("messages",()):
         if not item.get("body") or item.get("held_event") or item["kind"] not in ("message","handoff"):
             continue

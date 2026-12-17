@@ -286,9 +286,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None):
     if manager:
         guidance += org_coordination.attach(db,who,now,context)
     if manager and org_coordination.integrated(db):
-        from . import org_adoption, org_improve, org_signals
-        if who["id"]=="coordinator" and "decision_request" not in context:
-            guidance += org_improve.attach(db,who,now,context,spec)
+        from . import org_adoption, org_signals
         common = context.get("studio",{}).get("signals",{}).get("weekly",{}).get("adoption")
         if common is None:
             common = org_signals._read(org_adoption.snapshot,db,now)
@@ -312,7 +310,11 @@ and posts alone do not demonstrate adoption. Keep private context out of public 
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
     account = org_inboxes.prepare(db,who["id"],context,spec,now)
-    return context, spec, COMMON + WORK_GUIDANCE + chat + ("\n"+MANAGE+GROUPS if manager else "") + guidance + account + _personal(db,who,context,now,index,trace)
+    personal = _personal(db,who,context,now,index,trace)
+    if who["id"]=="coordinator" and "decision_request" not in context and org_coordination.integrated(db):
+        from . import org_improve
+        guidance += org_improve.attach(db,who,now,context,spec)
+    return context, spec, COMMON + WORK_GUIDANCE + chat + ("\n"+MANAGE+GROUPS if manager else "") + guidance + account + personal
 
 
 GROUPS = """

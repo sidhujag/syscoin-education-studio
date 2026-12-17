@@ -2005,6 +2005,7 @@ test("A dedicated mail connection stays scoped across service switches and refre
   await p.selectOption("#mail-member","dev-1");
   await p.click("#compute-check");
   await p.waitForSelector("#resource-status:has-text('3 inboxes')");
+  assert.doesNotMatch(await p.textContent("#resource-status"), / · Saved/);
   assert.equal(posts[1].body.revision,1);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });

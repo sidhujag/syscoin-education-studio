@@ -224,6 +224,39 @@ class Attendance(TestCase):
         self.events[ACTOR]=replace(original,room="tomorrow",start=original.end,end=original.end+300)
         self.assertIn(ACTOR,self.sync())
 
+    def test_declined_return_persists_on_calendar_reissue_until_invited_back(self):
+        first=self.join()
+        cloud_voice.end(self.service,first,disrupted=True,departed=True)
+        f=self.f
+        self.assertTrue(f.tick(meet_action="none"))
+        self.assertEqual(self.view()["state"],"out")
+        f.restart()
+        self.events[ACTOR]=replace(self.events[ACTOR],room="new-id")
+        self.assertNotIn(ACTOR,self.sync())
+        self.action("join")
+        self.assertIn(ACTOR,self.sync())
+
+    def test_new_calendar_id_while_processing_leave_outlives_first_invitation(self):
+        f=self.f
+        self.events[ACTOR]=original=replace(self.events[ACTOR],end=f.now+5)
+        first=self.join()
+        q=f.ask(ACTOR,"Please leave and stay out for privacy.")
+        f.ask(ACTOR,"Who do you report to?")
+        def replace_item():
+            f.now+=1
+            cloud_voice.end(self.service,first,departed=True)
+            self.events[ACTOR]=replace(original,room="replacement",start=f.now,end=f.now+600)
+            self.assertNotIn(ACTOR,self.sync())
+            f.now=original.end+1
+            self.assertNotIn(ACTOR,self.sync())
+        self.assertTrue(f.tick(meet_action="leave",meet_request=q,during=replace_item,
+                               other_answer="I report to Sol."))
+        f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"staying out")
+        self.action("join")
+        self.assertIn(ACTOR,self.sync())
+
     def test_calendar_replacement_during_the_owner_leave_turn_cannot_allow_readmission(self):
         self.f.ask(ACTOR,"Please leave the standup and stay out.")
         def replace_calendar_item():
@@ -327,6 +360,37 @@ class Attendance(TestCase):
             body=org_chat.history(db,self.f.now,"pair:coordinator:engineering")["items"][-1]["body"]
             self.assertIn("staying out",body)
             self.assertNotIn("Yes, connected.",body)
+
+    def test_distinct_attendance_checks_accept_the_same_current_status(self):
+        f=self.f
+        self.join(PEER)
+        for text in ("Are you there?", "Can you confirm again?"):
+            f.ask("coordinator","Please ask Engineering. "+text)
+            self.assertTrue(f.tick(after=5,messages=[dict(to=PEER,subject="Meet",body=text)]))
+            check=f.one("SELECT max(id) FROM org_events WHERE kind='handoff' AND peer_id=?",PEER)[0]
+            self.assertTrue(f.tick(after=5,meet_action="none",meet_status=False,
+                messages=[dict(to="coordinator",subject="Status",attendance_for=check,body="")]))
+            f.restart()
+            self.assertTrue(f.tick(after=5,report="Engineering is connected."))
+            self.assertIn("is connected",f.sent[-1]["owner_followups"][0]["result"])
+            self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE reply_to=? AND kind='handoff'",check)[0],1)
+
+    def test_shortened_authorization_does_not_confirm_departure(self):
+        from studio import cloud_meet
+        i=self.sync()[ACTOR]
+        cloud_voice.reserve(self.service,ACTOR,i.ticket,room=i.room,expiry=i.end,invitation=i)
+        cloud_meet._name(self.service,i)
+        cloud_voice.end(self.service,i.ticket,failed=True)
+        self.events[ACTOR]=replace(i,end=self.f.now+60)
+        self.sync()
+        self.f.restart()
+        self.f.now+=63
+        self.events[ACTOR]=replace(i,room="replacement",start=self.f.now-3)
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"prior departure unconfirmed")
+        self.f.now=i.end+1
+        self.events[ACTOR]=replace(i,room="tomorrow",start=i.end,end=i.end+600)
+        self.assertIn(ACTOR,self.sync())
 
     def test_unknown_admission_blocks_changed_start_and_renamed_invitee_in_same_meeting(self):
         from studio import cloud_meet

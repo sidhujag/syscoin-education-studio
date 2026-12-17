@@ -922,8 +922,12 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             continue
         if work_id:
             text = f"Work #{work_id}\n"+text
+        # Independent checks can have identical automatically generated
+        # answers. The attendance ID was validated against the recipient above.
+        check=mail.get("attendance_for")
         if not work_id and db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=?
-                 AND kind='handoff' AND body=? AND created_at>? LIMIT 1""",(actor,recipient,text,now-3600)).fetchone():
+                 AND kind='handoff' AND body=? AND (? IS NULL OR reply_to=?) AND created_at>? LIMIT 1""",
+                 (actor,recipient,text,check,check,now-3600)).fetchone():
             failed_message("Already sent","This colleague already received that message. Add new information before following up.")
             continue
         # A ping-pong loop cannot take over another member's mailbox.
@@ -942,6 +946,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             matches=[c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient
                      and c["id"] in mail["answering"]]
             reply=matches[-1] if matches else None
+        if check is not None:
+            reply=check
         sent=event(db,now,actor,"handoff",subject,text,
                    peer=recipient,notify=True,work_id=work_id,reply_to=reply)
         org_inboxes.record_support(db,context,recipient,sent)

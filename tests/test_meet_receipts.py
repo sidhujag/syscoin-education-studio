@@ -348,13 +348,19 @@ class Departures(IsolatedAsyncioTestCase):
             else:
                 self.assertEqual([w["text"] for w in org_spoken.history(db,actor,int(time.time()),
                                   include_text=False)],["Last words"])
-            status,=db.execute("SELECT status FROM org_calls").fetchone()
-            usage=cloud_usage.summary(db,now)
-            failures=org_improve.voice_signals(db,now)["recent"]["counts"].get("delivery_failed",0)
+            status,finished=db.execute("SELECT status,finished FROM org_calls").fetchone()
+            # The simulated withdrawal advances nine seconds and can cross
+            # a UTC hour boundary. Report the bucket containing the outcome.
+            usage=cloud_usage.summary(db,finished)
+            failures=org_improve.voice_signals(db,finished)["recent"]["counts"].get("delivery_failed",0)
             return status,usage["voice_seconds"],usage["voice_unreported"],failures
 
     async def test_cancellation_waits_for_final_database_commit(self):
         self.assertEqual(await self.simulate("settling",seconds=11),("ended",11,0,0))
+
+    async def test_delivery_failure_over_an_hour_boundary(self):
+        self.enterContext(patch("time.time",return_value=1800003599))
+        self.assertEqual(await self.simulate("calendar outage"),("interrupted",13,0,1))
 
     async def test_retiring_an_active_member_closes_the_relay_and_only_settles_usage(self):
         self.assertEqual(await self.simulate("retire",seconds=11),("ended",11,0,0))

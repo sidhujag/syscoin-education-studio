@@ -101,6 +101,30 @@ class Direct(TestCase):
         with store.database(self.path) as db:
             self.assertEqual(org_attendance.view(db,actor,self.now)["state"],"return")
 
+    def test_stopped_leave_blocks_replacement_during_reply_and_after_old_end(self):
+        from dataclasses import replace
+        from studio import cloud_calendar, org_attendance
+        actor="spanish-examples"
+        item=cloud_calendar.Invitation(actor,"first","https://meet.google.com/abc-defg-hij",
+                                      self.now-10,self.now+21,"test@example.invalid")
+        with store.database(self.path,write=True) as db:
+            org_attendance.sync(db,{actor:item},self.now)
+        new=replace(item,room="second",end=self.now+300)
+        def replace_invite():
+            self.now+=3
+            with store.database(self.path,write=True) as db:
+                self.assertNotIn(actor,org_attendance.sync(db,{actor:new},self.now))
+                with self.assertRaises(store.Conflict):
+                    org_attendance.claim(db,new,self.now)
+            self.now=item.end+1
+            return reply(response({"answer":"Leaving.","meet_action":"leave"}))
+        self.transport.getresponse.side_effect=replace_invite
+        receipt=self.ask(self.post("Please step out for privacy.",actor))
+        self.assertEqual(receipt["state"],"answered")
+        with store.database(self.path,write=True) as db:
+            self.assertNotIn(actor,org_attendance.sync(db,{actor:new},self.now))
+            self.assertEqual(org_attendance.view(db,actor,self.now)["state"],"staying out")
+
     def test_one_paid_answer_includes_an_optional_cached_draft_never_a_new_message(self):
         hint="Could you show me that example?"
         self.transport.getresponse.side_effect=lambda:reply(response({"answer":"I have one example.","follow_up":hint}))

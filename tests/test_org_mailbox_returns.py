@@ -228,6 +228,75 @@ class MailReturns(TestCase):
         self.assertIsNone(self.answer(second))
         self.assertIn("not yet verified",self.answer(self.check))
 
+    def ask_with_meet(self):
+        from studio import org_attendance
+        from tests.test_org_attendance import event
+        f=self.f
+        visit=event("engineering",f.now)
+        with store.database(f.path,write=True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES('engineering','email','agentmail','visit',?,'fixture',?)""",(visit.address,f.now))
+            org_attendance.sync(db,{"engineering":visit},f.now)
+        self.question=f.ask("coordinator","Have Mika get an inbox for Bina.")
+        self.meeting=f.ask("coordinator","Ask Mika if she's on Meet.")
+        self.tick("coordinator",messages=[
+            dict(scripted.mail("engineering","Arrange Bina's inbox."),for_owner=self.question),
+            dict(scripted.mail("engineering","Are you on Meet?"),for_owner=self.meeting)])
+        self.check=f.one("SELECT event FROM org_chat_routes WHERE question=?",self.question)[0]
+        self.attendance=f.one("SELECT event FROM org_chat_routes WHERE question=?",self.meeting)[0]
+
+    def test_generated_attendance_and_inbox_both_return_after_restart(self):
+        self.ask_with_meet()
+        self.tick("engineering",inbox_for="auxpow",inbox_question=self.check,meet_action="none",
+                  messages=[dict(scripted.mail("coordinator",STATUS),attendance_for=self.attendance,
+                                 answering=[self.attendance,self.check])])
+        body=self.answer(self.check)
+        self.assertEqual(body,self.answer(self.attendance))
+        self.assertIn("Meet status",body)
+        self.assertIn("not yet verified",body)
+        self.assertNotIn(ADDRESS,body)
+        self.verify()
+        packet=self.tick("coordinator",other_answer="Mika is ready for Meet.")
+        self.assertCountEqual([q["id"] for q in packet["owner_followups"]],[self.question,self.meeting])
+        report,=[m for m in self.history() if ADDRESS in m["body"]]
+        self.assertCountEqual(report["answers"],[self.question,self.meeting])
+        self.assertIn("Mika is ready for Meet.",report["body"])
+
+    def combined_with_third_check(self,body):
+        other=self.f.ask("coordinator","Ask Mika who covers Protocol.")
+        self.tick("coordinator",messages=[scripted.mail("engineering","Who covers Protocol?")])
+        self.tick("engineering",revisit_minutes=10)
+        prior=self.f.one("SELECT event FROM org_chat_routes WHERE question=?",other)[0]
+        self.ask_with_meet()
+        self.tick("engineering",inbox_for="auxpow",inbox_question=self.check,meet_action="none",
+                  messages=[dict(scripted.mail("coordinator",body),attendance_for=self.attendance,
+                                 answering=[self.check,prior,self.attendance])])
+        self.assertIn("Meet status",self.answer(self.attendance))
+        self.assertIn("not yet verified",self.answer(self.check))
+        return self.answer(prior)
+
+    def test_two_generated_statuses_leave_unanswered_third_check_open(self):
+        self.assertIsNone(self.combined_with_third_check(STATUS))
+
+    def test_long_third_answer_cannot_truncate_the_mailbox_result(self):
+        body="Protocol coverage "+"details "*140+"confirmed. "+STATUS
+        self.assertLess(len(body),1200)
+        self.assertIsNone(self.combined_with_third_check(body))
+
+    def test_independent_answer_survives_both_generated_statuses(self):
+        answer=self.combined_with_third_check("Flint covers Protocol. "+STATUS)
+        self.assertIn("Flint covers Protocol.",answer)
+
+    def test_attendance_selector_cannot_add_an_omitted_check(self):
+        self.ask_with_meet()
+        self.tick("engineering",inbox_for="auxpow",inbox_question=self.check,meet_action="none",
+                  messages=[dict(scripted.mail("coordinator",STATUS),attendance_for=self.attendance,
+                                 answering=[self.check])])
+        self.assertIsNone(self.answer(self.attendance))
+        self.assertIsNone(self.answer(self.check))
+        self.verify()
+        self.confirmed()
+
     def test_product_copy_is_not_rewritten_as_account_status(self):
         self.ask()
         body="The inbox status API returns 200. The badge copy should say ‘Bina’s inbox is ready.’"

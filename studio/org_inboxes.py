@@ -669,12 +669,21 @@ def _status_reply(db,now,context,result,mail,text):
         return
     state="verified" if ident in cloud_calendar.contacts(db) else "not yet verified"
     current=f"Check #{source}. {member(db,ident)['name']}’s inbox is {state}."
+    limit=1200
+    attendance=mail.get("attendance_for")
+    if attendance and context.get("meet"):
+        # Delivery prepends the Meet status. A simultaneous join or leave
+        # can still change it, so allow for the longer unavailable notice.
+        from . import org_attendance
+        prefix=org_attendance._status(db,context["you"]["id"],now,context["meet"])
+        limit-=len(prefix)+2 if result.get("meet_action","none")=="none" else 100
     combined="\n".join(filter(None,(before,current,after)))
-    if len(combined)>1200 or not (before or after):
-        # Never mark a different question answered with an inbox status alone.
+    if len(combined)>limit or not (before or after):
+        # Attendance is added at delivery, so its answer need not be in the
+        # model's text. Keep only these two explicitly addressed private checks.
         combined=current
         if "answering" in mail:
-            mail=dict(mail,answering=[source])
+            mail=dict(mail,answering=[key for key in checks if key in (source,attendance)])
     return dict(mail,subject="Inbox update",body=combined)
 
 

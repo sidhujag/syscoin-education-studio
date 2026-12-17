@@ -90,9 +90,12 @@ def _another_visit(db,row):
         return db.execute("""SELECT 1 FROM org_attendance WHERE actor=? AND room<>?
                            AND binding=? AND bot<>'' LIMIT 1""",
                           (row["actor"],row["room"],row["binding"])).fetchone()
+    # A shorter Calendar window stops audio, but does not change the
+    # maximum uptime already sent to the participant service. cleanup_until
+    # covers that original window and one final reconciliation interval.
     return db.execute("""SELECT 1 FROM org_attendance WHERE actor=? AND room<>? AND bot<>''
-        AND (binding=? OR (physical=? AND physical<>'' AND begins<? AND expires>?)) LIMIT 1""",
-        (row["actor"],row["room"],row["binding"],row["physical"],row["expires"],row["begins"])).fetchone()
+        AND (binding=? OR (physical=? AND physical<>'' AND begins<? AND cleanup_until>?)) LIMIT 1""",
+        (row["actor"],row["room"],row["binding"],row["physical"],row["expires"],row["begins"]+FRESH)).fetchone()
 
 
 def _change(db, ticket, state, *, through=None):
@@ -101,12 +104,20 @@ def _change(db, ticket, state, *, through=None):
         WHERE ticket=?""",(state,state,_last(db) if through is None else through,ticket))
 
 
-def _pending(db,actor,after,seen=(),*,through=None):
+def _pending(db,actor,after,now,seen=(),*,through=None):
     """Outstanding instructions to this same member, across conversations."""
     params=(actor,after,through if through is not None else 2**63-1,store.compact(seen))
     if db.execute("""SELECT 1 FROM org_events WHERE member_id='owner' AND peer_id=?
             AND kind='message' AND unread AND id>? AND id<=?
             AND id NOT IN (SELECT value FROM json_each(?))""",params).fetchone():
+        return True
+    # "Reply now" is explicit even while the team is stopped. A saved DM
+    # without an active reply lease must not postpone attendance indefinitely.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_direct_replies'").fetchone() and db.execute("""
+            SELECT 1 FROM org_direct_replies d JOIN org_turns t ON t.id=d.turn_id
+            WHERE t.member_id=? AND d.message>? AND d.message<=?
+            AND d.message NOT IN (SELECT value FROM json_each(?))
+            AND t.status IN ('preparing','working') AND t.deadline>?""",(*params,now)).fetchone():
         return True
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_routes'").fetchone()
         and db.execute("""SELECT 1 FROM org_chat_routes r JOIN org_events e ON r.event=e.id
@@ -118,9 +129,9 @@ def _leave_after(row):
     return row["leave_after"] if "leave_after" in row.keys() else row["after_event"]
 
 
-def _awaiting_instruction(db,row):
+def _awaiting_instruction(db,row,now):
     return (_leave_after(row)<row["after_event"] and
-            _pending(db,row["actor"],_leave_after(row),through=row["after_event"]))
+            _pending(db,row["actor"],_leave_after(row),now,through=row["after_event"]))
 
 
 def sync(db, events, now):
@@ -153,10 +164,10 @@ def sync(db, events, now):
         if row["state"]=="active":
             current[actor]=invite
             continue
-        if row["state"]=="waiting" and _pending(db,actor,row["after_event"]):
+        if row["state"]=="waiting" and _pending(db,actor,row["after_event"],now):
             continue
         if (row["state"] not in ("ready","return","waiting") or row["bot"]
-                or _another_visit(db,row) or _awaiting_instruction(db,row)):
+                or _another_visit(db,row) or _awaiting_instruction(db,row,now)):
             continue
         if db.execute("""SELECT 1 FROM org_calls WHERE actor=? AND status IN ('opening','live')
                 AND ((channel='Meet' AND expires>?) OR
@@ -178,7 +189,7 @@ def claim(db, invite, now):
         raise store.Conflict("The invitation is not current.")
     _register(db,invite,now)
     row=_row(db,invite.ticket)
-    if not row or _another_visit(db,row) or _awaiting_instruction(db,row):
+    if not row or _another_visit(db,row) or _awaiting_instruction(db,row,now):
         raise store.Conflict("The invitation is not current.")
     if not db.execute("""UPDATE org_attendance SET state='active',revision=revision+1
               WHERE ticket=? AND state='ready' AND bot='' AND binding=?
@@ -363,7 +374,7 @@ def offer(db,actor,now,context,schema):
     # Unlike the short-lived action reference, this opaque identifier
     # survives admission and a reconnect to the same invitation.
     info["occurrence"]=_occurrence(row)
-    if owner and _pending(db,actor,sources[0],sources):
+    if owner and _pending(db,actor,sources[0],now,sources):
         info["pending_through"]=_last(db)
     if row["state"]=="decide":
         peers=db.execute("""SELECT m.name,a.attempt FROM org_attendance a
@@ -526,8 +537,16 @@ def apply(db,actor,now,context,result):
         return "I couldn’t match the attendance change to a current request."
     if action=="leave":
         if source and not row and installed(db):
-            for candidate in db.execute("SELECT * FROM org_attendance WHERE actor=? AND expires>?",(actor,now)):
+            for candidate in db.execute("""SELECT * FROM org_attendance WHERE actor=?
+                                        AND cleanup_until>=? ORDER BY expires DESC""",
+                                        (actor,info.get("ends",now))):
                 if _occurrence(candidate)==info.get("occurrence") and source>_leave_after(candidate):
+                    # The original invitation can end during inference. Keep
+                    # this authenticated hold for overlapping replacements,
+                    # including one discovered only after a calendar outage.
+                    if candidate["expires"]<=now:
+                        _intent(db,candidate,now,stay_out=True,through=source)
+                        return "I’ll stay out of this Meet until the owner asks me back."
                     row=candidate
                     break
         # A later authenticated return can arrive while a chat leave is being
@@ -545,12 +564,12 @@ def apply(db,actor,now,context,result):
         # Don't let an older turn race a newer request to stay out. The next
         # turn has the full conversation, including same-second corrections.
         after=source or (row["after_event"] if row else 0)
-        if _pending(db,actor,after,sources):
+        if _pending(db,actor,after,now,sources):
             # A different thread can already have a newer question queued.
             # Preserve the owner's order, but wait for that question before
             # admission. A later leave cancels the pending return on its own.
             if (source and row and row["state"]!="ready" and info.get("pending_through")
-                    and not _pending(db,actor,info["pending_through"])
+                    and not _pending(db,actor,info["pending_through"],now)
                     and request(db,actor,now,info["reference"],action,owner=True,through=source)["accepted"]):
                 _change(db,row["ticket"],"waiting")
                 return "I’ll check the newer message before rejoining. Admission is pending."
@@ -560,4 +579,8 @@ def apply(db,actor,now,context,result):
         # A completed decision consumes its wake even if the calendar went
         # stale during inference. A later poll cannot bill the same turn again.
         if row and row["state"]=="decide" and _row(db,row["ticket"])["state"]=="decide":
+            if action=="none":
+                # Declining a return is a completed decision for this
+                # physical visit. Reissuing the event must not undo it.
+                db.execute("UPDATE org_attendance SET stay_out=1 WHERE ticket=?",(row["ticket"],))
             _change(db,row["ticket"],"out")

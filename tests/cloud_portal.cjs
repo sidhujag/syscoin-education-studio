@@ -1407,6 +1407,22 @@ test("Member outcomes remain open on refresh, private details never enter a pref
 });
 
 
+for(const width of [320,1180])test("Meet controls keep Leave apart from Join after a privacy request at "+width,async t=>{
+  const {p,user,handlers,posts,open}=await portal(t,{width});
+  user.voice=true;
+  let meet={reference:"initial",state:"ready",actions:["leave","join"]};
+  handlers.messages=member=>({member,items:[],meet});
+  handlers.voice=()=>({meet:meet={reference:"held",state:"staying out",actions:["join"]}});
+  await open();
+  await p.click('[data-member="coordinator"]');
+  await p.waitForSelector("#meet-leave");
+  const {x,y,width:w,height:h}=await p.locator("#meet-leave").boundingBox();
+  await p.mouse.click(x+w/2,y+h/2);
+  await p.waitForSelector('#meet-return:text-is("Join")');
+  assert.equal(await p.evaluate(([x,y])=>document.elementFromPoint(x,y)?.id,[x+w/2,y+h/2])==="meet-return",false);
+  await p.mouse.click(x+w/2,y+h/2);
+  assert.deepEqual(posts.map(x=>x.body.intent),["leave"]);
+});
 for(const width of [320,1180])test("Meet controls are scoped to the member, preserve drafts and never retry at "+width,async t=>{
   const {p,user,handlers,posts,open}=await portal(t,{width});
   user.voice=true;

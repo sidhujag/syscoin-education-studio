@@ -625,7 +625,7 @@ $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("d
 function inspect(id){
   const p=roster.get(id);if(!p)return;
   resetThread();
-  if(owner()&&session.voice)voice.select(p);
+  if(owner()&&session.voice){voice.select(p);voice.meeting("loading");}
   selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
   chat.begin({title:p.name,sub:p.role,person:true,owner:owner()});
   chat.presence(roster,selected,thread);
@@ -717,8 +717,16 @@ $("direct-ask").onclick=()=>{
     requestReply(selected,direct.id,state.version,session.direct_model);
   }
 };
-const meetRequests=new Set();
+let meetRequest=null;
 function drawMeet(meet){
+  // A fresh server observation supersedes the operation on the old visit.
+  // A late response must neither redraw it nor unlock the next operation.
+  const person=selected;
+  if(!meet||meetRequest?.person!==person)meetRequest=null;
+  if(meetRequest&&meetRequest.reference!==meet.reference){
+    if(meetRequest.choice!=="leave"||!meet.actions.includes("leave"))meetRequest=null;
+    else meetRequest={person,reference:meet.reference,choice:"leave",failed:true};
+  }
   voice.meeting(meet?.state);
   const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
   if(!meet){
@@ -727,31 +735,34 @@ function drawMeet(meet){
     text("meet-status","");
     return;
   }
-  const person=selected;
   bar.hidden=false;
-  const label={ready:"waiting to join",active:"connecting",return:"rejoining",decide:"disconnected",
+  const waiting=voice.active()&&["ready","return"].includes(meet.state);
+  const label=waiting?"waiting for your call to end":{ready:"waiting to join",active:"connecting",return:"rejoining",decide:"disconnected",
     dropped:"checking connection",out:"out of call"}[meet.state]||meet.state;
-  text("meet-status","Meet · "+label);
+  const warning=meetRequest?.failed?" · "+(meetRequest.choice==="leave"?"Leave unconfirmed. Try again.":"Change unconfirmed. Try again."):"";
+  text("meet-status","Meet · "+label+warning);
   leave.hidden=!meet.actions.includes("leave");
   const intent=meet.actions.includes("rejoin")?"rejoin":"join";
   back.hidden=!meet.actions.includes(intent)||meet.state==="ready";
   text("meet-return",intent==="join"?"Join":"Rejoin");
-  leave.disabled=back.disabled=meetRequests.has(person);
+  leave.disabled=back.disabled=!!meetRequest&&!meetRequest.failed;
   async function send(choice){
-    if(retired||!owner()||thread||person!==selected||meetRequests.has(person))return;
-    meetRequests.add(person);leave.disabled=back.disabled=true;
+    if(retired||!owner()||thread||person!==selected||meetRequest&&!meetRequest.failed)return;
+    if(choice!=="leave")voice.prepareTransfer();
+    const request=meetRequest={person,reference:meet.reference,choice};
+    leave.disabled=back.disabled=true;
+    if(choice!=="leave")voice.meeting("return");
     try{
       const result=await api("voice",{action:"meet",member:person,reference:meet.reference,intent:choice});
-      if(!retired&&owner()&&person===selected&&!thread)drawMeet(result.meet);
+      if(meetRequest!==request||retired||!owner()||person!==selected||thread)return;
+      meetRequest=null;
+      drawMeet(result.meet);
     }catch{
-      if(!retired&&person===selected&&!thread)text("meet-status","Meet · change unconfirmed");
-    }finally{
-      meetRequests.delete(person);
-      if(person===selected&&!retired){
-        leave.disabled=back.disabled=false;
-        version++;refresh();
-      }
+      if(meetRequest!==request||retired||!owner()||person!==selected||thread)return;
+      request.failed=true;
+      drawMeet(meet);
     }
+    version++;refresh();
   }
   leave.onclick=()=>send("leave");
   back.onclick=()=>send(intent);

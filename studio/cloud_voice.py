@@ -10,7 +10,7 @@ from . import (cloud_memory, cloud_tools, org_attendance, org_recall, org_episod
 
 MODEL = "gpt-live-1.1"
 LENGTH = 30*60
-FINAL_RECEIPT_GRACE = 8
+FINAL_RECEIPT_GRACE = org_attendance.RECEIPT_GRACE
 _VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
            "coral","delta","willow","echo","alloy","shida","ripple","beacon","sage","cedar")
 _GUIDE = """Speak as this member of the Syscoin team. This is a new call.
@@ -209,10 +209,11 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None):
         # calls after several missed pings. Admission can take longer for Meet.
         db.execute("""UPDATE org_calls SET status='interrupted',finished=?
             WHERE actor=? AND status IN ('opening','live') AND
-            (expires<=? OR (channel='Studio call' AND coalesce(last_ping,start)<?))""",
-            (now,actor,now,now-120))
+            ((channel='Meet' AND expires<=?) OR
+             (channel='Studio call' AND (expires<=? OR coalesce(last_ping,start)<?)))""",
+            (now,actor,now-FINAL_RECEIPT_GRACE,now,now-120))
         if ends<=now or db.execute("""SELECT 1 FROM org_calls WHERE ticket=? OR
-            (actor=? AND status IN ('opening','live') AND expires>?)""",(ticket,actor,now)).fetchone():
+            (actor=? AND status IN ('opening','live'))""",(ticket,actor)).fetchone():
             raise store.Conflict("A call is already in progress or has ended.")
         if invitation:
             org_attendance.claim(db,invitation,now)
@@ -260,7 +261,7 @@ def mark_live(service,ticket,remote):
 def preflight(service,ticket,*,address=None,admitted=False):
     """Admission may take minutes. Recheck the grant before opening paid audio."""
     revision=service.vault.metadata()["revision"]
-    with store.database(service.swarm.db_path) as db:
+    with store.database(service.swarm.db_path,write=admitted) as db:
         now=int(time.time())
         call,who=current(db,service,ticket,now,revision=revision,status="opening")
         if call["room"]:
@@ -268,7 +269,22 @@ def preflight(service,ticket,*,address=None,admitted=False):
             org_attendance.check(db,ticket,now)
             cloud_calendar.verify(db,who["id"],address)
             if admitted:
-                return setup(db,who,now,service.config.model,shared=True)
+                profile=setup(db,who,now,service.config.model,shared=True)
+                # A connection lost while waiting for session.started can
+                # still cost money. Keep it unconfirmed until a final receipt.
+                db.execute("UPDATE org_calls SET remote='pending' WHERE id=?",(call["id"],))
+                return profile
+
+
+def declined_start(service,ticket,remote,seconds):
+    """An attempted Live start lost its authority before passing any audio."""
+    with store.database(service.swarm.db_path,write=True) as db:
+        call=db.execute("""SELECT * FROM org_calls WHERE ticket=? AND channel='Meet'
+                        AND remote='pending'""",(ticket,)).fetchone()
+        if call:
+            org_spoken.usage(db,call,int(time.time()),{"seconds":seconds})
+            db.execute("UPDATE org_calls SET remote=?,usage_final=? WHERE id=?",
+                       (remote or "pending",int(seconds is not None),call["id"]))
 
 
 def end(service,ticket,*,failed=False,disrupted=False,departed=False):
@@ -549,8 +565,12 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
     refresh=False
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
-        closing=not tasks and bool(payload.get("lines") or payload.get("responses")
-                                   or payload.get("seconds") is not None)
+        # During departure an already queued media/tool batch may arrive
+        # before the final receipt. Ignore its actions without killing the
+        # recorder that still owns the terminal usage and earlier speech.
+        withdrawn=meeting and not org_attendance.allowed(db,ticket,now)
+        closing=withdrawn or (not tasks and bool(payload.get("lines") or payload.get("responses")
+                                   or payload.get("seconds") is not None))
         call,who=current(db,service,ticket,now,revision=revision,closing=closing)
         if bool(call["room"])!=meeting:
             raise store.Conflict("Wrong audience.")
@@ -564,7 +584,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         timely=[line for line in lines if not isinstance(line,dict)
                 or type(line.get("to")) is not int or line["to"]<=cutoff]
         if lines and not timely and payload.get("seconds") is None and not payload.get("responses"):
-            if draining:
+            if draining and not withdrawn:
                 raise store.Conflict("The call has ended.")
         call=org_spoken.acknowledge_dm(db,call,payload.get("through"))
         org_spoken.usage(db,call,now,payload)
@@ -574,12 +594,13 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
             db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
                        (call["id"],payload.get("seconds")))
         count=org_spoken.write(db,call,who,timely,now)
+        if withdrawn:
+            return {"saved":count,"events":[],"leaving":True}
         if draining:
             return {"saved":count,"events":[]}
         # A member can leave only this connection. Keep the terminal transcript
         # and duration path live, including after a lost browser acknowledgment.
-        if ((meeting and not org_attendance.allowed(db,ticket,now)) or
-                db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone()):
+        if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone():
             return {"saved":count,"events":[],"leaving":True}
         if "speaking" in payload:
             from . import cloud_presence

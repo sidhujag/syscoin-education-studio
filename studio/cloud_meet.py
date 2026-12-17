@@ -181,6 +181,16 @@ class _ForwardedAudio:
         return False
 
 
+async def _finish(action):
+    """A second cancellation must not tear down a bounded receipt drain."""
+    task=asyncio.ensure_future(action)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task,return_exceptions=True)
+        raise
+
+
 async def _first(*actions):
     jobs=[asyncio.create_task(f) for f in actions]
     try:
@@ -190,7 +200,7 @@ async def _first(*actions):
     finally:
         for task in jobs:
             task.cancel()
-        await asyncio.gather(*jobs,return_exceptions=True)
+        await _finish(asyncio.gather(*jobs,return_exceptions=True))
 
 
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
@@ -368,6 +378,32 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     await live.send(dict(type="session.thinking.append",delegation_id=None,
                         content="Meet speaker update (display label only): "+store.compact(update)))
 
+    async def drain():
+        try:
+            if not reader.done() and not recorder.done():
+                with contextlib.suppress(TimeoutError,ConnectionError,RuntimeError):
+                    async with asyncio.timeout(1.5):
+                        await live.send(dict(type="session.close"))
+                        await asyncio.shield(reader)
+            reader.cancel()
+            await asyncio.gather(reader,*sources,return_exceptions=True)
+            submit()
+            if not recorder.done():
+                async with asyncio.timeout(4):
+                    await queue.join()
+            if recorder.done() and not recorder.cancelled():
+                recorder.result()
+            if clean_close and confirmed is not None:
+                confirmed.set()
+            if captions:
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(1.6):
+                        await captions()
+        finally:
+            reader.cancel()
+            recorder.cancel()
+            await asyncio.gather(recorder,reader,*sources,return_exceptions=True)
+
     recorder=asyncio.create_task(persist())
     reader=asyncio.create_task(output_audio())
     sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
@@ -395,30 +431,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             task.cancel()
         if on_exit:
             on_exit(disruption)
-        try:
-            if not reader.done() and not recorder.done():
-                with contextlib.suppress(TimeoutError,ConnectionError,RuntimeError):
-                    async with asyncio.timeout(1.5):
-                        await live.send(dict(type="session.close"))
-                        await asyncio.shield(reader)
-            reader.cancel()
-            await asyncio.gather(reader,*sources,return_exceptions=True)
-            submit()
-            if not recorder.done():
-                async with asyncio.timeout(4):
-                    await queue.join()
-            if recorder.done() and not recorder.cancelled():
-                recorder.result()
-            if clean_close and confirmed is not None:
-                confirmed.set()
-            if captions:
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(1.6):
-                        await captions()
-        finally:
-            reader.cancel()
-            recorder.cancel()
-            await asyncio.gather(recorder,reader,*sources,return_exceptions=True)
+        await _finish(drain())
 
 
 async def _status(api,path,joined):
@@ -462,6 +475,20 @@ async def _control(service,ticket):
             return org_attendance.allowed(db,ticket,int(time.time()))
     while await asyncio.to_thread(active):
         await asyncio.sleep(1)
+
+
+async def _close_start(live,service,ticket,remote):
+    # A change during the paid handshake forbids all media and tools. Read
+    # only the closing receipt, just as we would after a normal departure.
+    seconds=None
+    with contextlib.suppress(Exception):
+        async with asyncio.timeout(1.5):
+            await live.send(dict(type="session.close"))
+            async for event in live:
+                if event.type=="session.closed":
+                    seconds=getattr(getattr(event,"usage",None),"seconds",None)
+                    break
+    await asyncio.to_thread(cloud_voice.declined_start,service,ticket,remote,seconds)
 
 
 async def visit(service, api, lobby, invite, floor, *, connect=sdk):
@@ -534,12 +561,18 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                 async with connect(key) as live:
                     profile=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,
                                                     address=invite.address,admitted=True)
-                    async with asyncio.timeout(10):
-                        await live.send(dict(type="session.start",session=profile))
-                        first=await live.recv()
-                    if first.type!="session.started":
-                        raise RuntimeError("Missing Live acknowledgement.")
-                    await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,first.session.id)
+                    remote=None
+                    try:
+                        async with asyncio.timeout(10):
+                            await live.send(dict(type="session.start",session=profile))
+                            first=await live.recv()
+                        if first.type!="session.started":
+                            raise RuntimeError("Missing Live acknowledgement.")
+                        remote=first.session.id
+                        await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,remote)
+                    except (Exception,asyncio.CancelledError):
+                        await _finish(_close_start(live,service,invite.ticket,remote))
+                        raise
                     opened=True
                     revisions=0
                     def record(batch):
@@ -617,14 +650,15 @@ def _reconcile(service,api,now,running):
     with store.database(workspace) as db:
         if not org_attendance.installed(db):
             return False
-        waiting=db.execute("""SELECT a.ticket,a.bot,a.state,c.status,coalesce(c.last_ping,c.start)
+        waiting=db.execute("""SELECT a.ticket,a.bot,a.state,c.status,coalesce(c.last_ping,c.start),c.expires
                       FROM org_attendance a JOIN org_calls c ON c.ticket=a.ticket
-                      WHERE a.expires>? AND a.bot!=''""",(now,)).fetchall()
-    for ticket,bot,intent,status,seen in waiting:
+                      WHERE a.cleanup_until>? AND a.bot!=''""",(now,)).fetchall()
+    for ticket,bot,intent,status,seen,expires in waiting:
         if ticket in running or bot=="?":
             continue
         active=status in ("opening","live")
-        if active and intent=="active" and now-seen<(325 if status=="opening" else 45):
+        if active and now<expires+cloud_voice.FINAL_RECEIPT_GRACE and (
+                intent!="active" or now-seen<(325 if status=="opening" else 45)):
             continue
         # A second watcher leaves healthy connections alone. A stopped one
         # may have left its participant in the room without an audio relay.
@@ -647,10 +681,16 @@ def _reconcile(service,api,now,running):
 
 def _poll(service,calendar,api,now,running):
     tracking=_reconcile(service,api,now,running)
-    events=calendar.poll(now)
+    workspace=service.swarm.db_path
+    try:
+        events=calendar.poll(now)
+    except Exception:
+        if running or tracking:
+            with store.database(workspace,write=True) as db:
+                org_attendance.sync(db,{},now)
+        raise
     if not events and not tracking:
         return {}
-    workspace=service.swarm.db_path
     with store.database(workspace,write=True) as db:
         choices=org_attendance.sync(db,events,now)
         # Never schedule an active ticket belonging to a different watcher.
@@ -703,6 +743,10 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
             if departing:
                 outcomes=await asyncio.gather(*(t for _,t in departing),return_exceptions=True)
                 for (actor,_),outcome in zip(departing,outcomes):
+                    if isinstance(outcome,store.Conflict):
+                        # A private reservation may have won before claim().
+                        # The durable ticket itself excludes a repeated POST.
+                        finished.pop(running[actor][0].ticket,None)
                     if isinstance(outcome,Exception):
                         LOG.warning("A voice call was interrupted. Return requires a separate decision.")
                     del running[actor]

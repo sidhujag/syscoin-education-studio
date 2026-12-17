@@ -9,6 +9,7 @@ from hashlib import sha256
 from . import org_spoken, org_store as store
 
 FRESH = 60
+RECEIPT_GRACE = 8
 MAX_RECOVERIES = 2
 MAX_RETURNS = 5
 GUIDE = """
@@ -32,7 +33,7 @@ def _install(db):
     org_spoken.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_attendance(
         actor TEXT NOT NULL REFERENCES org_members(id), room TEXT NOT NULL,
-        binding TEXT NOT NULL, expires INTEGER NOT NULL, checked INTEGER NOT NULL,
+        binding TEXT NOT NULL, expires INTEGER NOT NULL, cleanup_until INTEGER NOT NULL, checked INTEGER NOT NULL,
         state TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, after_event INTEGER NOT NULL,
         attempt INTEGER NOT NULL DEFAULT 0, ticket TEXT UNIQUE NOT NULL,
         bot TEXT NOT NULL DEFAULT '', recoveries INTEGER NOT NULL DEFAULT 0,
@@ -49,8 +50,9 @@ def _register(db, invite, now):
     if invite.attempt or db.execute("SELECT 1 FROM org_calls WHERE ticket=?",(invite.ticket,)).fetchone():
         return
     db.execute("""INSERT OR IGNORE INTO org_attendance(
-        actor,room,binding,expires,checked,state,after_event,ticket) VALUES(?,?,?,?,?,'ready',?,?)""",
-        (invite.actor,invite.room,invite.binding,invite.end,now,_last(db),invite.ticket))
+        actor,room,binding,expires,cleanup_until,checked,state,after_event,ticket)
+        VALUES(?,?,?,?,?,?,'ready',?,?)""",
+        (invite.actor,invite.room,invite.binding,invite.end,invite.end+FRESH,now,_last(db),invite.ticket))
 
 
 def _row(db, ticket):
@@ -78,7 +80,7 @@ def sync(db, events, now):
         if (not invite or row["room"]!=invite.room or row["binding"]!=invite.binding
                 or not invite.start<=now<invite.end):
             if row["checked"]:
-                _change(db,ticket,"held")
+                leaving(db,ticket,now)
                 db.execute("UPDATE org_attendance SET checked=0 WHERE ticket=?",(ticket,))
             continue
         invite=replace(invite,end=min(invite.end,row["expires"]),attempt=row["attempt"])
@@ -89,8 +91,9 @@ def sync(db, events, now):
         if row["state"] not in ("ready","return") or row["bot"]:
             continue
         if db.execute("""SELECT 1 FROM org_calls WHERE actor=? AND status IN ('opening','live')
-                AND expires>? AND (channel='Meet' OR coalesce(last_ping,start)>=?)""",
-                (actor,now,now-120)).fetchone():
+                AND ((channel='Meet' AND expires>?) OR
+                    (channel='Studio call' AND expires>? AND coalesce(last_ping,start)>=?))""",
+                (actor,now-RECEIPT_GRACE,now,now-120)).fetchone():
             continue
         if row["state"]=="return":
             invite=replace(invite,attempt=invite.attempt+1)
@@ -125,9 +128,9 @@ def check(db, ticket, now):
         raise store.Conflict("Meet attendance changed.")
 
 
-def leaving(db,ticket,now):
+def leaving(db,ticket,now,*,returning=False):
     if installed(db) and _row(db,ticket):
-        _change(db,ticket,"held")
+        _change(db,ticket,"return" if returning else "held")
         # Keep the final usage drain, but exclude speech captured after the
         # privacy request even if the connector is still closing its socket.
         db.execute("""UPDATE org_calls SET expires=min(expires,?) WHERE ticket=?
@@ -149,11 +152,9 @@ def finished(db,ticket,now,*,disrupted=False,departed=False):
 def cleared(db,ticket,now):
     """A named participant has actually left. Wake only this member, at normal pace."""
     db.execute("UPDATE org_attendance SET bot='' WHERE ticket=?",(ticket,))
-    if db.execute("""UPDATE org_attendance SET state='decide',revision=revision+1
+    db.execute("""UPDATE org_attendance SET state='decide',revision=revision+1
             WHERE ticket=? AND state='dropped' AND expires>? AND checked>?""",
-            (ticket,now+15,now-FRESH)).rowcount:
-        db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=(SELECT actor FROM org_attendance WHERE ticket=?)",
-                   (now,ticket))
+            (ticket,now+15,now-FRESH))
 
 
 def _current(db,actor,now):
@@ -220,9 +221,20 @@ def _source(db,actor,context):
             ((kind='message' AND peer_id=?) OR kind='group')""",(store.compact(ids),actor)).fetchone()[0]
 
 
-def pending(db,actor,now):
+def due(db,now):
+    # A short-lived invitation is an independent reason to wake. It must
+    # never pull an unrelated work turn forward after a leave or timeout.
+    if not installed(db):
+        return set()
+    return {a for a, in db.execute("""SELECT actor FROM org_attendance
+            WHERE expires>? AND checked>? GROUP BY actor HAVING count(*)=1
+            AND max(state)='decide' AND max(expires)>?""",(now,now-FRESH,now+15))}
+
+
+def current_decision(db,actor,now,info):
     row=_current(db,actor,now)
-    return bool(row and row["state"]=="decide")
+    return bool(row and row["state"]=="decide" and row["expires"]>now+15
+                and _reference(row)==info["reference"])
 
 
 def offer(db,actor,now,context,schema):
@@ -267,7 +279,7 @@ def request(db,actor,now,reference,action,*,owner):
     else:
         if not owner:
             db.execute("UPDATE org_attendance SET recoveries=recoveries+1 WHERE ticket=?",(row["ticket"],))
-        _change(db,row["ticket"],"return")
+        leaving(db,row["ticket"],now,returning=True)
         text="I’ve requested to "+action+" this Meet. Admission is pending."
     return {"accepted":True,"status":text}
 
@@ -293,6 +305,6 @@ def apply(db,actor,now,context,result):
                 and db.execute("""SELECT 1 FROM org_chat_routes r JOIN org_events e ON r.event=e.id
                     WHERE r.member=? AND e.member_id='owner' AND e.id>? AND r.answer IS NULL""",
                     (actor,after)).fetchone()):
-            return "I’ll wait for the latest instruction before joining."
+            return "A newer message arrived. I haven’t requested admission. Ask me again if I should join."
     return request(db,actor,now,info["reference"],action,
                    owner=bool(row and source and source>row["after_event"]))["status"]

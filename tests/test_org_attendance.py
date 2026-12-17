@@ -149,6 +149,56 @@ class Attendance(TestCase):
         with self.assertRaises(store.Conflict):
             self.action("join",reference=before)
 
+    def test_cancelled_or_stale_return_does_not_accelerate_unrelated_work(self):
+        for actor in (ACTOR,PEER):
+            ticket=self.join(actor)
+            cloud_voice.end(self.service,ticket,disrupted=True,departed=True)
+        self.action("leave")
+        self.f.restart()
+        self.assertFalse(self.f.tick(after=65))
+        self.assertEqual(self.f.usage()["calls"],0)
+        self.sync()
+        self.assertTrue(self.f.tick(meet_action="none"))
+        self.assertEqual(self.view(PEER)["state"],"out")
+        self.assertFalse(self.f.tick(after=10))
+
+    def test_closing_slot_protects_final_usage_during_redial_and_second_watcher(self):
+        from studio import cloud_meet
+        ticket=self.join()
+        self.f.update("UPDATE org_attendance SET bot='bot_waiting' WHERE ticket=?",ticket)
+        self.f.now+=8
+        self.action("leave")
+        with self.assertRaises(store.Conflict):
+            cloud_voice.reserve(self.service,ACTOR,"p"*32)
+        requests=[]
+        cloud_meet._reconcile(self.service,requests.append,self.f.now,set())
+        self.assertFalse(requests)
+        cloud_voice.process(self.service,ticket,dict(seconds=9),meeting=True,terminal=True)
+        cloud_voice.end(self.service,ticket,departed=True)
+        cloud_voice.reserve(self.service,ACTOR,"p"*32)
+        with self.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT status,live_seconds,usage_final FROM org_calls WHERE ticket=?",
+                                            (ticket,)).fetchone()),("ended",9,1))
+
+    def test_cleanup_of_a_named_bot_after_early_calendar_end_cannot_readmit_it(self):
+        from studio import cloud_meet
+        ticket=self.join()
+        self.f.update("UPDATE org_attendance SET bot='bot_expired' WHERE ticket=?",ticket)
+        self.events[ACTOR]=replace(self.events[ACTOR],end=self.f.now+12)
+        self.sync()
+        self.f.now+=12
+        cloud_voice.end(self.service,ticket,failed=True)
+        self.f.restart()
+        requests=[]
+        def api(path,body=None):
+            requests.append(path)
+            return {"state":"joined_not_recording" if body is None else "ended"}
+        for _ in range(3):
+            cloud_meet._reconcile(self.service,api,self.f.now,set())
+            self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(requests,["/bot_expired","/bot_expired/leave"])
+        self.assertIsNone(self.view())
+
     def test_no_status_or_command_can_borrow_another_members_invitation(self):
         with self.assertRaises(store.Conflict):
             self.action("leave",reference=self.view(PEER)["reference"])
@@ -219,6 +269,21 @@ class Attendance(TestCase):
         self.assertNotIn(ACTOR,self.sync())
         self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
         self.assertEqual(self.f.one("SELECT live_seconds FROM org_calls WHERE ticket=?",second)[0],6)
+
+    def test_withdrawal_drops_queued_work_without_losing_terminal_receipt(self):
+        ticket=self.join()
+        self.f.now+=9
+        del self.events[ACTOR]
+        self.sync()
+        task=dict(name="studio_work",call_id="late",arguments='{"request":"Start a work item"}')
+        for payload in ({"tools":[task]}, {"speaking":True}, {"lines":[],"responses":[]}):
+            self.assertTrue(cloud_voice.process(self.service,ticket,payload,meeting=True)["leaving"])
+        early={"id":"before","role":"user","text":"Test launch","from":8000,"to":8900}
+        late={"id":"after","role":"user","text":"Secret","from":8920,"to":9080}
+        saved=cloud_voice.process(self.service,ticket,dict(lines=[early,late],seconds=10),meeting=True,terminal=True)
+        self.assertEqual(saved["saved"],1)
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_voice_tools")[0],0)
+        self.assertEqual(tuple(self.f.one("SELECT live_seconds,usage_final FROM org_calls")),(10,1))
 
     def test_private_voice_transfers_after_hangup_and_cannot_reuse_the_old_offer(self):
         self.action("leave")

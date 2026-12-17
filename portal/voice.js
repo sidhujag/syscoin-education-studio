@@ -318,8 +318,12 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   });
   return {
     active:()=>!!active,
+    prepareTransfer(){
+      // A delayed permission result cannot start a private call over Meet.
+      if(active&&!active.started)close("Private call cancelled.");
+    },
     meeting(state){
-      inMeet=["connected","connecting","leaving","return"].includes(state);
+      inMeet=["loading","connected","connecting","leaving","return"].includes(state);
       view(active);
     },
     sent(id){

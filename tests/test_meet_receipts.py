@@ -272,9 +272,12 @@ class Departures(IsolatedAsyncioTestCase):
                 stop.set()
 
         events={actor:invite}
-        def poll(_):
-            if exit_kind=="calendar outage" and started.is_set():
-                raise OSError("fixture")
+        def poll(stamp):
+            if not events:
+                if stamp<at:
+                    return {actor:invite}  # poll started before the simulated edit
+                if exit_kind=="calendar outage":
+                    raise OSError("fixture")
             return dict(events)
         async with asyncio.timeout(5):
             watcher=asyncio.create_task(meet.watch(service,Item(poll=poll),api,
@@ -283,7 +286,12 @@ class Departures(IsolatedAsyncioTestCase):
                 await started.wait()
                 if exit_kind=="stop":
                     stop.set()
-                elif exit_kind=="withdraw":
+                elif exit_kind in ("withdraw","calendar outage"):
+                    # The buffered 500–800 ms words precede a withdrawal at
+                    # nine seconds. A real withdrawal at t=0 keeps no speech.
+                    with org_store.database(path) as db:
+                        at=db.execute("SELECT start+9 FROM org_calls").fetchone()[0]
+                    self.enterContext(patch("time.time",return_value=at))
                     events.clear()
                 elif exit_kind=="shorten":
                     from dataclasses import replace
@@ -298,7 +306,7 @@ class Departures(IsolatedAsyncioTestCase):
                     stop.set()
                 elif exit_kind=="watcher lost":
                     watcher.cancel()
-                elif exit_kind!="calendar outage":
+                else:
                     peer.bad_audio=exit_kind=="wrong bot"
                     peer.done.set()
                 if exit_kind=="watcher lost":
@@ -457,9 +465,12 @@ class ReturnWatch(IsolatedAsyncioTestCase):
         q=asyncio.Queue()
         class Live:
             async def recv(inner):
+                if getattr(self,"withdraw_start",False):
+                    self.change(await self.wait("connecting"),"leave")
                 return Item(type="session.started",session=Item(id="live_test"))
             async def send(inner,event):
                 if event["type"]=="session.close":
+                    await asyncio.sleep(getattr(self,"close_delay",0))
                     await q.put(Item(type="session.closed",reason="close_requested",usage=Item(seconds=7)))
             async def __aiter__(inner):
                 self.started.put_nowait(q)
@@ -493,6 +504,27 @@ class ReturnWatch(IsolatedAsyncioTestCase):
     def change(self,reference,intent):
         return cloud_voice.route(self.service,dict(action="meet",member=self.actor,
                                   reference=reference,intent=intent))
+
+    async def test_start_acknowledged_during_withdrawal_only_keeps_receipts(self):
+        self.withdraw_start=True
+        async with self.worker():
+            await self.wait("staying out")
+        with org_store.database(self.path) as db:
+            row=db.execute("SELECT remote,live_seconds,usage_final,status FROM org_calls").fetchone()
+            self.assertEqual(tuple(row),("live_test",7,1,"interrupted"))
+            self.assertEqual(cloud_usage.summary(db,self.now)["voice_seconds"],7)
+        self.assertEqual(self.leaves,["/bot_1/leave"])
+
+    async def test_poll_during_member_departure_does_not_cancel_final_usage(self):
+        self.close_delay=.15
+        async with self.worker():
+            q=await self.started.get()
+            await q.put(Item(type="response.event",event={"type":"response.output_item.done",
+                              "item":dict(type="function_call",name="leave_call",call_id="bye",arguments="{}")}))
+            await self.wait("staying out")
+        with org_store.database(self.path) as db:
+            row=db.execute("SELECT status,live_seconds,usage_final FROM org_calls").fetchone()
+            self.assertEqual(tuple(row),("ended",7,1))
 
     async def test_link_drop_choices_delayed_bot_exit_and_intentional_voice_exit(self):
         async with self.worker():

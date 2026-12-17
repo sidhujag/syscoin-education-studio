@@ -127,6 +127,7 @@ def inbox(db,now):
           LEFT JOIN org_events q ON q.id=e.reply_to LEFT JOIN org_chat_log ql ON ql.event_id=q.id
           LEFT JOIN org_chat_seen s ON s.thread=l.thread
           WHERE e.member_id!='owner' AND l.inferred=0 AND l.event_id>coalesce(s.through,0)
+            AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action='escalate')
             AND (l.thread='dm:'||e.member_id OR (l.thread LIKE 'group:%'
                  AND (e.body LIKE '%@owner%' OR q.member_id='owner')))
           ORDER BY l.event_id DESC"""))
@@ -144,13 +145,22 @@ def inbox(db,now):
             if row["room"]:
                 threads[key]["title"]=row["room"]
         threads[key]["count"]+=1
-    return dict(unread=sum(t["count"] for t in threads.values()),latest=list(threads.values())[:64])
+    # An escalation has its own identity and stays actionable even after the
+    # owner reads the chat. Never merge two decisions into a DM read cursor.
+    from . import org_decisions, org_group_sources
+    org_group_sources.mask(db,{int(k[6:]):r for k,r in threads.items() if k.startswith("group:")})
+    decisions=[dict(kind="decision",thread="decision:"+str(item["id"]),id=item["revision"],
+                    sender=item["lead_id"],title=item["title"],count=1)
+               for item in org_decisions.owner_requests(db,now)]
+    latest=sorted(list(threads.values())[:64]+decisions,key=lambda row:row["id"],reverse=True)
+    return dict(unread=sum(t["count"] for t in threads.values())+len(decisions),latest=latest)
 
 
 def unseen(db):
     return db.execute("""SELECT count(*) FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         LEFT JOIN org_chat_seen s ON s.thread=l.thread
         WHERE l.event_id>coalesce(s.through,0) AND e.member_id!='owner'
+          AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action='escalate')
           AND (l.thread LIKE 'dm:%' OR l.thread LIKE 'group:%')""").fetchone()[0]
 
 
@@ -176,7 +186,8 @@ def index(db, now, *, kind="", page=1):
     per_page=128
     items = [dict(row) for row in db.execute("""WITH threads AS (
           SELECT l.thread,max(l.event_id) AS last,
-            sum(l.event_id>coalesce(s.through,0) AND e.member_id!='owner') AS unread
+            sum(l.event_id>coalesce(s.through,0) AND e.member_id!='owner'
+                AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action='escalate')) AS unread
           FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
           LEFT JOIN org_chat_seen s ON s.thread=l.thread WHERE l.thread NOT LIKE 'trash:%' GROUP BY l.thread)
         SELECT t.*,e.created_at,e.member_id,substr(e.body,1,140) AS preview
@@ -268,7 +279,9 @@ def history(db, now, thread, before=None):
     if meta:
         from . import org_groups
         first=items[-1]["id"] if more else 0
-        meta["status"]=org_groups.groups(db,now,[meta["id"]])[meta["id"]]["status"]
+        room=org_groups.groups(db,now,[meta["id"]])[meta["id"]]
+        original=meta["title"]
+        meta.update(title=room["title"],status=room["status"])
         changes=_changes(db,meta["id"],first,before)+org_groups.markers(db,meta["id"],first,before)
         meta["changes"]=sorted(changes,key=lambda c:(c["after_event"],c["revision"],c["created_at"]))
     held = _held(db,now,[i["id"] for i in items])
@@ -276,8 +289,11 @@ def history(db, now, thread, before=None):
         item["answers"] = [int(i) for i in item["answers"].split(",")] if item["answers"] else []
         if item["id"] in held:
             item.update(title="Source on hold",body="This message is awaiting source review.",work_id=None,held=True)
-        elif meta and item["title"]!=meta["title"]:
-            item["subject"]=item["title"]
+        elif meta:
+            if item["title"]==original:
+                item["title"]=meta["title"]
+            else:
+                item["subject"]=item["title"]
     targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in items if not i.get("held")}
     quotes = _quotes(db,now,thread,{v for v in targets.values() if v})
     for item in items:
@@ -580,12 +596,13 @@ def dispatch(db, now, who, mail, context):
         if "reply_to" in data and not any(p.get("body") and p["id"]==data["reply_to"]
                                          for p in group["posts"]+group.get("earlier",[])):
             raise ValueError("Reply to a visible message in this group.")
-        post(db,now,data,actor=actor,question=org_replies.origin(db,context,mail))
+        return post(db,now,data,actor=actor,question=org_replies.origin(db,context,mail))
     else:
         if action=="create_group" and (key:=org_groups.updates_room(db,now,actor,data,allowed)):
             return post(db,now,dict(group_id=key,revision=1,body=data["body"]),actor=actor,
                         opening=True,subject=store.clean(data["title"],72,"group name"))
         receipt = change(db,now,data,actor=actor,allowed=allowed)
         if action=="create_group":
-            post(db,now,dict(group_id=receipt["group_id"],revision=1,body=data["body"]),
+            opening=post(db,now,dict(group_id=receipt["group_id"],revision=1,body=data["body"]),
                  actor=actor,question=org_replies.origin(db,context,mail),opening=True)
+            return dict(opening,created_room=receipt["group_id"])

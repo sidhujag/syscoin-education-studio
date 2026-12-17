@@ -1,6 +1,8 @@
 import { $, node, text, answerWithSources } from "./ui.js";
+import { storyboardPanel } from "./storyboard.js";
 
 const labels={
+  needs_decision:"Your decision needed",
   active:"In progress",proposed:"Proposed",done:"Done",accepted:"Reviewed",
   blocked:"Blocked",paused:"Paused",answered:"Answered",unanswered:"In progress",waiting_release:"Awaiting release",
   draft:"Draft",drafted:"Drafted",uncertain:"Needs a check",queued:"Queued",working:"In progress",
@@ -22,10 +24,11 @@ function receipt(item){
   if(item.helper_count)facts.push(item.helper_count+(item.helper_count===1?" helper answered":" helpers answered"));
   if(item.quality){
     const q=item.quality;
-    const label={pending:"Awaiting assessment",met:"Criterion met",uncertain:"Evidence inconclusive",
+    const label={unscored:"Unscored",pending:"Awaiting assessment",met:"Criterion met",uncertain:"Evidence inconclusive",
       revise:"Another check requested",escalate:"Escalated",archived:"Review archived"}[q.status];
     const scope=q.route?" · "+q.route+" up to $"+(q.cents/100).toFixed(2):"";
-    detail.append(node("p","",label+scope+(q.followup?" · Task #"+q.followup:"")));
+    const coverage=q.targets?" · "+(q.targets-q.unknown)+" of "+q.targets+" assessed":"";
+    detail.append(node("p","",label+coverage+scope+(q.followup?" · Task #"+q.followup:"")));
   }
   if(item.searches)facts.push(item.searches+(item.searches===1?" search":" searches"));
   if(item.commands)facts.push(item.commands+(item.commands===1?" command":" commands"));
@@ -36,7 +39,7 @@ function receipt(item){
   return detail;
 }
 
-function brief(item,load,memberName){
+function brief(item,load,memberName,storyboard,ask,available){
   const detail=node("details","trace"),body=node("div");
   detail.append(node("summary","","Details · "+item.category+" #"+item.id),body);
   let serial=0;
@@ -48,7 +51,8 @@ function brief(item,load,memberName){
       const data=await load(item);
       if(!detail.isConnected||serial!==request||!detail.open)return;
       if(data.id!==item.id||data.revision!==item.revision||data.updated_at!==item.updated_at||data.lead_id!==item.lead_id||
-         data.status!==item.status||data.title!==item.title)throw Error("This item changed. Refresh Work.");
+         data.status!==item.status||data.title!==item.title||
+         JSON.stringify(data.held_fields)!==JSON.stringify(item.held_fields))throw Error("This item changed. Refresh Work.");
       const parts=[];
       const section=(heading,content)=>{
         if(content)parts.push(node("small","",heading),node("p","",content));
@@ -58,7 +62,22 @@ function brief(item,load,memberName){
         if(data.latest&&data.latest!==data.body&&data.latest!==data.blocker)
           section("Latest update"+(data.updated_by?" · "+memberName(data.updated_by):""),data.latest);
         section("Blocked by",data.blocker);
-        if(data.work) section("Work #"+data.work.id+" · "+data.work.title,data.work.body);
+        if(data.work) section((data.unconfirmed_work?"Earlier link · unconfirmed · ":"")+
+          "Work #"+data.work.id+" · "+data.work.title,data.work.body);
+        if(data.work_notice)parts.push(node("small","",data.work_notice));
+        if(data.work?.media&&storyboard){
+          const m=data.work.media;
+          if(m.project_id!==item.id||m.work_id!==data.work.id||
+             JSON.stringify([m.pin,m.review_id])!==JSON.stringify(item.media_revision))
+            throw Error("This storyboard changed. Refresh Work.");
+          const lead=data.lead_id,original=lead===m.author;
+          const prompt=original?"Please revise Work #"+m.work_id+" and attach the correction to Project #"+item.id+". ":
+            "Please create your own corrected storyboard from Work #"+m.work_id+
+            " and attach it to Project #"+item.id+". Keep the original citations. ";
+          const revise=available(lead)&&(original||!data.unconfirmed_work)?
+            ()=>ask(lead,"work #"+m.work_id,item.title,prompt):null;
+          parts.push(storyboardPanel(data.work,storyboard,revise));
+        }
         if(data.manager_id!==data.lead_id)parts.push(node("small","","Managed by "+memberName(data.manager_id)));
       }else{
         section("What needs checking",data.criteria);
@@ -75,15 +94,23 @@ function brief(item,load,memberName){
   return detail;
 }
 
-export function initiative(item,{memberName,elapsed,review,ask,available,browser,details}){
+export function initiative(item,{memberName,elapsed,review,ask,available,browser,details,decide,storyboard}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   card.append(node("small",item.review?"needed":"",item.review?"Ready for your review":
       (labels[item.status]||item.status.replaceAll("_"," "))),
     node("strong","",item.title),node("small","",memberName(item.lead_id)+" · "+elapsed(item.updated_at)));
+  if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(item.category==="Task")card.append(receipt(item));
-  if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName));
+  if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
   const buttons=node("div","buttons");
+  if(item.category==="Decision"){
+    const answer=node("button","primary","Answer");
+    answer.onclick=()=>decide(item);
+    buttons.append(answer);
+    card.append(buttons);
+    return card;
+  }
   if(item.browser){
     const auth=item.browser.kind==="browser_authentication";
     if(item.browser.stage==="pending"){
@@ -114,7 +141,7 @@ export function drawWork(items,actions){
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){
-      const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision]);
+      const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
       detail.dataset.version=key;
       if(old&&old.dataset.version===key&&item.category!=="Task")detail.replaceWith(old);
       else if(old)detail.open=true;
@@ -122,6 +149,123 @@ export function drawWork(items,actions){
     return card;
   });
   $("initiatives").replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+}
+
+// Inbox and Work open the same question. No ordinary chat or read receipt
+// can resolve it. Keep text and the request ID across a lost response.
+export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
+  let current;
+  const validId=value=>Number.isSafeInteger(value)&&value>0;
+  function close(){
+    if(current){
+      current.dialog.close();current.dialog.remove();current=null;
+    }
+  }
+  function matches(source,card){
+    return card?.category==="Decision"&&card.status==="needs_decision"&&
+      ["id","revision","lead_id","title","work_id","work_version","question","recommendation"]
+        .every(key=>!(key in source)||source[key]===card[key]);
+  }
+  function check(inbox,cards){
+    if(!current||current.changed)return;
+    const source=current.source;
+    if(inbox&&!inbox.latest.some(row=>row.kind==="decision"&&row.thread==="decision:"+source.id&&
+       row.id===source.revision&&row.sender===source.lead_id&&row.title===source.title))return current.stale();
+    if(cards){
+      const card=cards.find(row=>matches(source,row));
+      if(!card)return current.stale();
+      current.source=card;
+    }
+  }
+  async function open(source,inbox,cards){
+    if(!ready()||current)return;
+    const {id,revision}=source,who=memberName(source.lead_id);
+    let data,request,unconfirmed=false;
+    const dialog=node("dialog","site-request"),content=node("div"),status=node("p","","Loading…");
+    const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
+    const send=node("button","primary","Send decision"),input=node("textarea");
+    const item=current={source,dialog,stale(){
+      item.changed=true;
+      content.replaceChildren();
+      input.value="";input.disabled=true;
+      if(item.sending)return;
+      // A successful write also removes its source. Only replay the exact
+      // original request, on demand, to retrieve its idempotent receipt.
+      send.disabled=!unconfirmed;
+      send.textContent=unconfirmed?"Retry same answer":"Send decision";
+      later.textContent=unconfirmed?"Close":"Later";
+      status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
+        "This request is no longer current. Check Work before answering.";
+    }};
+    const live=()=>item===current;
+    const pinned=version();
+    function dismiss(){
+      if(item.sending)return;
+      close();
+      if(unconfirmed)notice("Answer unconfirmed. Check "+who+"’s private chat.");
+    }
+    dialog.setAttribute("aria-label","Owner decision");
+    dialog.oncancel=e=>{e.preventDefault();dismiss();};
+    later.type="button";later.onclick=dismiss;
+    send.type="submit";send.disabled=true;
+    input.required=true;input.rows=3;input.maxLength=1200;
+    input.oninput=()=>{send.disabled=item.changed||!input.value.trim();};
+    status.setAttribute("role","status");
+    buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
+    document.body.append(dialog);dialog.showModal();later.focus();
+    check(inbox,cards);
+    if(item.changed)return;
+    try{data=await api("briefing",null,"&item=decision:"+id);}
+    catch(e){if(live()&&!item.changed)status.textContent=e.message||"Reopen this request to try again.";return;}
+    if(!live()||item.changed)return;
+    if(!matches(item.source,data)||!validId(id)||!validId(revision)||revision<=id||!data.lead_id)return item.stale();
+    const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
+    if(!linked)return item.stale();
+    item.source=data;
+    content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
+       node("p","",data.question),node("strong","","Aster’s recommendation"),node("p","",data.recommendation));
+    if(data.work){
+      const work=node("details","trace");
+      work.append(node("summary","","Work #"+data.work_id+" · Revision "+data.work_version+" · "+data.work.title),
+                  node("p","answer",data.work.body));
+      content.append(work);
+    }
+    const label=node("label","","Your answer to "+who);
+    label.append(input);
+    content.append(label,node("small","","Private direction only. Permissions and external systems stay unchanged."));
+    status.textContent="";
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(!live()||!ready()||item.sending||(item.changed&&!unconfirmed))return;
+      const body=item.changed?request.body:input.value.trim();
+      if(!body)return;
+      if(request?.body!==body){
+        unconfirmed=false;
+        request={request_id:crypto.randomUUID(),version:pinned,event_id:id,
+          revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body};
+      }
+      item.sending=send.disabled=later.disabled=input.disabled=true;
+      status.textContent="Sending…";
+      try{
+        const receipt=await api("decision",request);
+        if(receipt?.ok!==true||receipt.version!==request.version||receipt.question_id!==id||
+           receipt.member_id!==request.member_id||!validId(receipt.event_id)||
+           receipt.event_id<=revision||("request_id" in receipt&&receipt.request_id!==request.request_id))
+          throw Error("No matching decision receipt.");
+        if(live()){close();notice("Decision sent to "+who+".");}
+      }catch(e){
+        if(!live())return;
+        item.sending=later.disabled=false;
+        unconfirmed=e.status!==409&&(unconfirmed||!e.status||e.status>=500);
+        if(e.status===409||item.changed)item.stale();
+        else{
+          send.disabled=input.disabled=false;
+          status.textContent=unconfirmed?"No confirmation received. Retry the same answer to check.":e.message;
+        }
+      }finally{refresh();}
+    };
+  }
+  return {open,close,check};
 }
 
 const delivery={queued:"Queued",sending:"Sending",accepted:"Received by session",

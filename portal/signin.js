@@ -27,7 +27,8 @@ async function setup() {
         try {
           await send("login", {credential});
           const member=confirmOwner&&new URLSearchParams(location.hash.slice(1)).get("member");
-          location.replace(member ? "/#member="+encodeURIComponent(member) : confirmOwner ? "/#settings" : "/");
+          const back=location.hash==="#activity"?"/#activity":"/#settings";
+          location.replace(member ? "/#member="+encodeURIComponent(member) : confirmOwner ? back : "/");
         } catch (e) { failed(e.message); }
       }
     });

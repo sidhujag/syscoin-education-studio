@@ -272,26 +272,35 @@ def _existing(db, note_id):
     return row
 
 
+def install_inputs(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_note_inputs(
+          source INTEGER REFERENCES org_notes(id), result INTEGER REFERENCES org_notes(id),
+          PRIMARY KEY(source,result)) WITHOUT ROWID""")
+
+
 def depends_on(db, note, sources):
     """Track derived results so withdrawing their source removes stale answers too."""
     if not sources:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_note_inputs(
-          source INTEGER REFERENCES org_notes(id), result INTEGER REFERENCES org_notes(id),
-          PRIMARY KEY(source,result)) WITHOUT ROWID""")
+    install_inputs(db)
     db.executemany("INSERT OR IGNORE INTO org_note_inputs VALUES(?,?)",
                    ((key,note) for key in sources if key!=note))
+
+
+# Follow only current derivatives. A manual correction has a new ID. The
+# source is a fixed SELECT supplied by the writer or its invalidation trigger.
+DEPENDENTS = """WITH RECURSIVE stale(id) AS (
+    {source} UNION SELECT i.result FROM stale s JOIN org_note_inputs i ON s.id=i.source
+    JOIN org_notes n ON n.id=i.result WHERE n.superseded_by IS NULL AND n.withdrawn_at IS NULL
+    ) SELECT id FROM stale"""
 
 
 def _invalidate(db, note, now):
     db.execute("DELETE FROM org_note_terms WHERE note_id=?", (note,))
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
         return
-    # Follow chains of still-current derivatives. A manual correction has a new ID.
-    db.execute("""WITH RECURSIVE stale(id) AS (
-        SELECT ? UNION SELECT i.result FROM stale s JOIN org_note_inputs i ON s.id=i.source
-        JOIN org_notes n ON n.id=i.result WHERE n.superseded_by IS NULL AND n.withdrawn_at IS NULL
-        ) UPDATE org_notes SET withdrawn_at=? WHERE id IN stale AND id!=?""",(note,now,note))
+    linked=DEPENDENTS.format(source="SELECT ?")
+    db.execute(f"UPDATE org_notes SET withdrawn_at=? WHERE id IN ({linked}) AND id!=?",(now,note,note))
     db.execute("""DELETE FROM org_note_terms WHERE note_id IN
                (SELECT id FROM org_notes WHERE withdrawn_at=?)""",(now,))
 

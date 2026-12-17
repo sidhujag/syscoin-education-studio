@@ -37,6 +37,47 @@ CREATE INDEX IF NOT EXISTS org_project_evidence ON org_project_updates(project_i
 """
 
 
+def pin(db, kind, ref, work_id):
+    """Record the chosen revision in the same transaction as its destination.
+
+    Earlier workers attached everything produced in the same turn. A work_id
+    from one of those turns, even with matching prose, is not proof of intent.
+    Install lazily so existing hosted workspace images need no offline rewrite.
+    """
+    db.execute("""CREATE TABLE IF NOT EXISTS org_attachment_pins(
+        kind TEXT NOT NULL CHECK(kind IN ('handoff','update')),
+        ref INTEGER NOT NULL, work_id INTEGER NOT NULL REFERENCES org_work(id),
+        version INTEGER NOT NULL, PRIMARY KEY(kind,ref)) WITHOUT ROWID""")
+    db.execute("""INSERT INTO org_attachment_pins(kind,ref,work_id,version)
+                  SELECT ?,?,id,version FROM org_work WHERE id=?""",(kind,ref,work_id))
+
+
+def pinned(db, kind, ref, work_id):
+    if not work_id or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_attachment_pins'").fetchone():
+        return False
+    return bool(db.execute("""SELECT 1 FROM org_attachment_pins a JOIN org_work w
+        ON w.id=a.work_id AND w.version=a.version WHERE a.kind=? AND a.ref=? AND a.work_id=?""",
+        (kind,ref,work_id)).fetchone())
+
+
+def confirmed(db, key, work_id):
+    """Only the latest explicit submission, never a newer private edit or a guessed ID."""
+    if not work_id:
+        return False
+    row = db.execute("""SELECT u.id,u.work_id FROM org_project_updates u
+        JOIN org_projects p ON p.id=u.project_id WHERE p.id=? AND p.work_id=?
+        AND u.work_id IS NOT NULL ORDER BY u.id DESC LIMIT 1""",(key,work_id)).fetchone()
+    if not row or row["work_id"]!=work_id:
+        return False
+    if pinned(db,"update",row["id"],work_id):
+        return True
+    # Versioned Studio briefs already recorded an exact assignment separately.
+    from . import org_coordination
+    brief = org_coordination.brief(db,key)
+    return bool(brief and work_id in (brief["engineering_work"],brief["marketing_work"]))
+
+
 def _lead(db, manager_id, lead_id, *, assigning=False):
     lead = store.member(db, lead_id)
     if lead_id != manager_id and lead["parent_id"] != manager_id:
@@ -57,9 +98,15 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
             db.execute("UPDATE org_events SET unread=0 WHERE id=?", (notification,))
             notification = None
         if assigned and (lead != manager or notify_manager) and status != "done":
+            attachment = work_id
+            if not attachment and confirmed(db,key,project["work_id"]):
+                attachment = project["work_id"]
             notification = store.event(db, now, actor or "studio", "project", title,
                                        f"Project #{key} ({status})\n{body}", peer=lead,
-                                       notify=True, work_id=work_id or project["work_id"])
+                                       notify=True, work_id=attachment)
+            if kind!="create":
+                from . import org_project_sources
+                org_project_sources.notice(db,key,notification,title)
             # A roster change may create this notification outside a model
             # turn. Carry the source restrictions on the original child task.
             from . import org_coordination
@@ -76,6 +123,8 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
         (project_id,member_id,kind,title,body,status,manager_id,lead_id,created_at,work_id)
         VALUES(?,?,?,?,?,?,?,?,?,?)""",
         (key,actor,kind,title,body,status,manager,lead,now,work_id)).lastrowid
+    if work_id:
+        pin(db,"update",entry,work_id)
     db.execute("""UPDATE org_projects SET manager_id=?,lead_id=?,title=?,status=?,blocker=?,
                   updated_at=?,assignment_id=?,work_id=coalesce(?,work_id),last_update=?,
                   update_count=update_count+1 WHERE id=?""",
@@ -111,7 +160,11 @@ def apply(db, who, now, decision, work_id=None, *, context=None):
                    SELECT 1 FROM org_project_updates u JOIN org_brief_links l
                    ON l.family='update' AND l.ref=u.id WHERE u.project_id=? LIMIT 1""",(key,)).fetchone():
                 raise ValueError("Review the available project before updating this assignment.")
-    return _apply(db, who, now, decision, work_id)
+    project_id = _apply(db, who, now, decision, work_id)
+    if project_id and decision["status"]=="done":
+        from . import org_storyboard
+        org_storyboard.manager_review(db,now,who,project_id,decision,context)
+    return project_id
 
 
 def _apply(db, who, now, decision, work_id=None, *, inviting=False):
@@ -165,7 +218,8 @@ def _apply(db, who, now, decision, work_id=None, *, inviting=False):
 
     if status == "done":
         evidence = work_id or project["work_id"]
-        if not db.execute("SELECT 1 FROM org_work WHERE id=? AND ok IS NOT 0", (evidence,)).fetchone():
+        if ((not work_id and not confirmed(db,key,evidence)) or
+                not db.execute("SELECT 1 FROM org_work WHERE id=? AND ok IS NOT 0", (evidence,)).fetchone()):
             raise ValueError("Attach completed work before marking a project done.")
     if title != project["title"]:
         duplicate = db.execute("""SELECT * FROM org_projects
@@ -312,9 +366,61 @@ def board(db, manager_id, *, before=None, project_id=None, status=""):
         WHERE {scope} ORDER BY p.last_update DESC LIMIT :cap""",params).fetchall()
     items = [_item(row) for row in rows[:BOARD_LIMIT]]
     for item in items:
+        if item["work_id"] and not confirmed(db,item["id"],item["work_id"]):
+            item["unconfirmed_work"] = True
         _history(db,item,before if project_id is not None else None)
     return {"items":items, "total":total, "counts":counts,
             "next_before":items[-1]["activity_id"] if len(rows)>BOARD_LIMIT else None}
+
+
+def _rotation(db, actor):
+    """Reserve one slot only when direct open assignments no longer fit."""
+    if not db.execute("""SELECT 1 FROM org_projects WHERE (manager_id=? OR lead_id=?)
+            AND status IN ('proposed','active','blocked') LIMIT 1 OFFSET 4""",(actor,actor)).fetchone():
+        return []
+    previous = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_project_cursor'").fetchone():
+        previous = db.execute("SELECT shown FROM org_project_cursor WHERE member_id=?",(actor,)).fetchone()
+    # Walk backwards by immutable ID. New arrivals and updates to popular cards
+    # cannot move ahead of the remainder of this pass. Studio briefs and their
+    # dependent work retain their own invitation and permission checks.
+    row = db.execute("""SELECT p.id,p.manager_id FROM org_projects p
+        WHERE (p.manager_id=:actor OR p.lead_id=:actor)
+        AND p.status IN ('proposed','active','blocked')
+        AND NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=p.work_id)
+        AND NOT EXISTS (SELECT 1 FROM org_project_updates u JOIN org_brief_links l
+            ON l.family='update' AND l.ref=u.id WHERE u.project_id=p.id)
+        ORDER BY p.id<:previous DESC,p.id DESC LIMIT 1""",
+        dict(actor=actor,previous=previous[0] if previous else 0)).fetchone()
+    if not row:
+        return []
+    if row["manager_id"]==actor:
+        # Keep a manager's own assignment ahead of team work, even if
+        # delegating to many people or keeping a large personal backlog.
+        first = db.execute("""SELECT id FROM org_projects WHERE lead_id=? AND manager_id!=?
+            AND status IN ('proposed','active','blocked') ORDER BY last_update DESC LIMIT 1""",
+            (actor,actor)).fetchone()
+        if first:
+            return [first[0],row[0]]
+    return [row[0]]
+
+
+def offered(db, actor, cards):
+    """Match the visible card before this turn changes the project list."""
+    if len(cards)>4:  # Expanded reference or invitation batch, no rotating slot.
+        return
+    selection = _rotation(db,actor)
+    if selection and any(card["id"]==selection[-1] for card in cards):
+        return selection[-1]
+
+
+def presented(db, actor, key):
+    """Advance only on a committed turn. No new invitations, tasks or wakes."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_project_cursor(
+        member_id TEXT PRIMARY KEY REFERENCES org_members(id), shown INTEGER NOT NULL
+    ) WITHOUT ROWID""")
+    db.execute("INSERT OR REPLACE INTO org_project_cursor VALUES(?,?)",(actor,key))
 
 
 def context(db, who, requested_id=None):
@@ -328,13 +434,16 @@ def context(db, who, requested_id=None):
             wanted.append(key)
             if len(wanted)==6:
                 break
-    params = {f"ref{i}":key for i,key in enumerate(wanted)}
+    # A recurring check-in or a single new invitation should not keep
+    # crowding older work out of the other slots.
+    order = wanted + (_rotation(db,actor) if len(wanted)<4 else [])
+    params = {f"ref{i}":key for i,key in enumerate(order)}
     priority = "".join(f"(p.id=:{name}) DESC," for name in params)
     params.update(who=actor,cap=max(4,len(wanted)))
     rows = db.execute(_BRANCH + f"""
         SELECT p.id,p.title,p.manager_id,p.lead_id,p.status,p.work_id,p.body,p.blocker,
                u.body AS last_update,u.member_id AS updated_by,p.updated_at,w.ok AS work_ok,
-               w.version AS work_version
+               w.version AS work_version,w.kind AS attached_kind
         FROM org_projects p JOIN org_project_updates u ON u.id=(
             SELECT id FROM org_project_updates WHERE project_id=p.id AND kind!='reassign'
             ORDER BY id DESC LIMIT 1)
@@ -345,6 +454,12 @@ def context(db, who, requested_id=None):
     items = []
     for row in rows:
         item = dict(_item(row),can_manage=row["manager_id"]==actor)
+        item.pop("attached_kind",None)
+        if item["work_id"] and not confirmed(db,item["id"],item["work_id"]):
+            item.update(work_id=None,work_version=None,work_ok=None,unconfirmed_work=True)
+        elif row["attached_kind"]=="storyboard":
+            from . import org_storyboard
+            item.update(org_storyboard.review_flags(db,item["work_id"]))
         if item["lead_id"]!=actor and not item["can_manage"] and item["id"] not in wanted:
             item["body"] = item["body"][:300]
             item["blocker"] = item["blocker"][:220]

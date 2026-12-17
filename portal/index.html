@@ -38,7 +38,8 @@
 </section>
 <section id="activity" hidden>
 <div class="columns" id="briefing" hidden>
-<section class="panel"><h2>Initiatives</h2>
+<section class="panel"><h2 id="initiatives-title">Initiatives</h2>
+<button class="quiet" id="project-back" hidden>Previous page</button>
 <div id="initiatives"></div><button class="quiet" id="show-more" hidden>Show more</button></section>
 <section class="panel chats"><div class="row chat-heading"><h2>Conversations</h2><button type="button" class="quiet" id="open-inbox" hidden>Inbox<span class="count" id="inbox-count" aria-hidden="true" hidden></span></button><button type="button" id="new-group">New group</button></div>
 <div class="segments" id="chat-filter" aria-label="Filter conversations">
@@ -242,6 +243,11 @@
 </section>
 </div>
 </div>
+<details id="compute-receipts" hidden>
+<summary>Recent compute results</summary>
+<p>Worker observations are unverified. A reused result refers to the original run.</p>
+<div id="compute-results"></div>
+</details>
 </details>
 </section>
 </div>

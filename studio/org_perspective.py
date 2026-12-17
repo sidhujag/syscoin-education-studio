@@ -48,6 +48,66 @@ def installed(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_perspectives'").fetchone())
 
 
+def _task_ids(context):
+    """Only completed results actually visible on this turn."""
+    returned={item["id"] for name in ("my_tasks","requested_tasks") for item in context.get(name,())
+              if item.get("status")=="completed" and item.get("result")}
+    offered={item["task_id"] for name in ("quality_inbox","quality_followup") for item in context.get(name,())
+             if item.get("result")}
+    return returned,offered
+
+
+def _task_origin(db,origin):
+    """Follow only an explicitly credited note, never all the notes in recall."""
+    from . import org_sessions
+    if not origin or not org_sessions.policy(db):
+        return False
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
+        return db.execute("SELECT 1 FROM org_sessions WHERE note=?",(origin,)).fetchone()
+    return db.execute("""WITH RECURSIVE ancestors(id) AS (
+            SELECT ? UNION SELECT i.source FROM org_note_inputs i JOIN ancestors a ON i.result=a.id)
+        SELECT 1 FROM org_sessions WHERE note IN ancestors LIMIT 1""",(origin,)).fetchone()
+
+
+def link_results(db,context,result,after,reflection,lesson,origin):
+    """Give new, unqualified lessons the dependencies of the result being handled."""
+    from . import org_review_links, org_sessions
+    memory=result.get("memory")
+    cited=reflection if isinstance(memory,dict) and memory.get("evidence") else None
+    notes=[key for key in (reflection,lesson) if key and key>after]
+    if not notes:
+        return
+    returned,offered=_task_ids(context)
+    selected=offered & {(result.get("quality") or {}).get("task_id"),(result.get("task") or {}).get("followup")}
+    asked={key for m in context.get("messages",()) if m.get("sender")=="owner" and m.get("body")
+           for key in org_sessions._numbers(m["body"])}
+    # An open review queue is not evidence for every note. Prefer a specific
+    # reference over an incidental return, and never infer from pending jobs.
+    messages=org_review_links.received(context)
+    links=list(org_review_links.links(db,messages))
+    shared={job for _,job,_ in links}
+    # Mixed assignments need attribution. An unrelated agenda on the same turn
+    # should not disappear with a reviewed check.
+    implicit=shared if messages=={event for event,_,_ in links} else set()
+    defaults=selected or (asked & (returned|offered|shared)) or (returned|implicit)
+    inspiration=origin if _task_origin(db,origin) else None
+    for key,title,body in db.execute("SELECT id,title,body FROM org_notes WHERE id IN (SELECT value FROM json_each(?))",
+                               (store.compact(notes),)):
+        jobs=set(org_review_links.copied(db,context,body))
+        jobs.update(org_review_links.copied(db,context,title))
+        # record() already linked an explicit citation. A different finding
+        # copied verbatim still has its own source, even in a mixed note.
+        if key!=cited:
+            jobs.update(set(org_sessions._numbers(body)) & (returned|offered|shared))
+            jobs=jobs or defaults
+        sources=[inspiration] if inspiration and key!=cited else []
+        if jobs:
+            sources.extend(r[0] for r in db.execute("""SELECT note FROM org_sessions WHERE state='completed'
+                       AND note IS NOT NULL AND id IN (SELECT value FROM json_each(?))""",
+                       (store.compact(sorted(jobs)),)))
+        org_knowledge.depends_on(db,key,sources)
+
+
 def _evidence(context, value):
     if value == "":
         return ""
@@ -58,6 +118,9 @@ def _evidence(context, value):
     if kind=="voice":
         return value if any(m.get("note")==ident and m.get("text")
                             for m in context.get("recent_dialogue",())) else None
+    if kind=="task":
+        returned,offered=_task_ids(context)
+        return value if ident in returned or ident in offered else None
     work = context.get("my_work",{})
     groups = context.get("group_chats",())
     choices = {
@@ -65,14 +128,11 @@ def _evidence(context, value):
         "post": [p for group in groups for k in ("posts","earlier") for p in group[k]],
         "work": [*work.get("mine",()),*work.get("also_attached",()),work.get("inspect")],
         "milestone": context.get("practice",()),
-        "task": [*context.get("my_tasks",()),*context.get("requested_tasks",())],
     }
     for item in choices[kind]:
         if not item or item.get("id") != ident:
             continue
         if kind in ("post","message") and not item.get("body"):
-            continue
-        if kind == "task" and item.get("status") != "completed":
             continue
         return value
     return None
@@ -98,10 +158,25 @@ def record(db, who, turn, now, value, context, trace, *, reader=False):
                     AND withdrawn_at IS NULL AND superseded_by IS NULL""",(ident,member)).fetchone()):
             return None
         source_ids.append(ident)
-    elif evidence.startswith("task:"):
-        row=db.execute("""SELECT note FROM org_sessions WHERE id=? AND state='completed'""",
-                       (int(evidence.split(":")[1]),)).fetchone()
-        if row and row[0]:
+    elif evidence.startswith("work:"):
+        from . import org_review_links
+        events=org_review_links.work_events(db,[int(evidence.split(":")[1])])
+        source_ids.extend(source for _,_,source in org_review_links.links(db,events))
+    elif evidence.startswith(("message:","post:")):
+        from . import org_review_links
+        source_ids.extend(source for _,_,source in org_review_links.links(db,[int(evidence.split(":")[1])]))
+    elif evidence.startswith(("task:","milestone:")):
+        task=int(evidence.split(":")[1])
+        if evidence.startswith("milestone:"):
+            row=db.execute("SELECT reference FROM org_milestones WHERE id=? AND member_id=? AND kind='verified'",
+                           (task,member)).fetchone()
+            task=row[0] if row else None
+        if task:
+            row=db.execute("""SELECT n.id FROM org_sessions s JOIN org_notes n ON n.id=s.note
+                WHERE s.id=? AND s.state='completed' AND n.superseded_by IS NULL AND n.withdrawn_at IS NULL""",
+                (task,)).fetchone()
+            if not row:
+                return None
             source_ids.append(row[0])
     if reader:
         from .org_readers import _neutral
@@ -216,6 +291,7 @@ def influence(db, actor, turn, now, focus, trace, *, team_lesson=None, work=None
     db.execute("CREATE INDEX IF NOT EXISTS org_influence_origin ON org_influences(origin,turn_id DESC)")
     db.execute("INSERT INTO org_influences VALUES(?,?,?,?,?,?,?)",
                (turn,actor,now,origin,focus["step"].strip(),team_lesson,work))
+    return origin
 
 
 def _influence(db, member, note, now):

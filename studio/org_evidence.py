@@ -1,0 +1,442 @@
+"""Evidence for managed assignments. Only public execution facts cross the task boundary."""
+
+from hashlib import sha256
+import json
+import re
+from unicodedata import normalize
+from urllib.parse import urlsplit
+
+from . import org_compute, org_knowledge, org_store as store
+
+
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_task_provenance(
+        job INTEGER PRIMARY KEY REFERENCES org_task_tests(job), declared INTEGER NOT NULL,
+        observed TEXT NOT NULL DEFAULT '{}', credit TEXT NOT NULL DEFAULT '',
+        trial_rule TEXT NOT NULL DEFAULT '{}')""")
+    if "trial_rule" not in {col[1] for col in db.execute("PRAGMA table_info(org_task_provenance)")}:
+        db.execute("ALTER TABLE org_task_provenance ADD COLUMN trial_rule TEXT NOT NULL DEFAULT '{}'")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_task_runs(
+        job INTEGER NOT NULL REFERENCES org_task_tests(job), request INTEGER NOT NULL,
+        execution INTEGER NOT NULL, source_note INTEGER NOT NULL, digest TEXT NOT NULL,
+        PRIMARY KEY(job,request), UNIQUE(job,execution)) WITHOUT ROWID""")
+    # An execution correction bypasses ordinary notebook withdrawal. Retire
+    # just the affected answer and its live derivatives in that same write.
+    # Corrections to evidence after approval cannot inherit that approval.
+    # Recording the first vote also populates the previously empty coverage.
+    approved="EXISTS(SELECT 1 FROM org_quality WHERE job=NEW.job AND status='met')"
+    triggers=(
+            ("checks","UPDATE OF checks ON org_quality WHEN OLD.status='met' AND OLD.checks IS NOT NEW.checks"),
+            ("trial","UPDATE OF digest ON org_task_runs WHEN NEW.digest=''"),
+            ("review","""UPDATE OF reviewed,reviewer ON org_quality WHEN OLD.status='met'
+                         AND (NEW.reviewed IS NOT OLD.reviewed OR NEW.reviewer IS NOT OLD.reviewer)"""),
+            ("coverage",f"""UPDATE OF targets,evidence ON org_task_tests WHEN OLD.evidence!='[]'
+                         AND (NEW.evidence IS NOT OLD.evidence OR NEW.targets IS NOT OLD.targets) AND {approved}"""),
+            ("answer","""UPDATE OF answer,helper_count ON org_sessions
+                         WHEN (NEW.answer IS NOT OLD.answer OR NEW.helper_count IS NOT OLD.helper_count)
+                         AND EXISTS(SELECT 1 FROM org_quality WHERE job=NEW.id AND status='met')"""),
+            ("observation",f"""UPDATE OF observed ON org_task_provenance
+                         WHEN NEW.observed IS NOT OLD.observed AND {approved}"""))
+    existing={r[0] for r in db.execute("""SELECT name FROM sqlite_master
+                         WHERE type='trigger' AND name GLOB 'org_retire_*_result'""")}
+    if all(f"org_retire_{name}_result" in existing for name,_ in triggers):
+        return
+    org_knowledge.install_inputs(db)
+    for name,event in triggers:
+        ident="NEW.id" if name=="answer" else "NEW.job"
+        linked=org_knowledge.DEPENDENTS.format(source=f"SELECT note FROM org_sessions WHERE id={ident}")
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_retire_{name}_result AFTER {event}
+            BEGIN
+                DELETE FROM org_note_terms WHERE note_id IN ({linked});
+                UPDATE org_notes SET withdrawn_at=max(created_at,unixepoch())
+                WHERE id IN ({linked}) AND withdrawn_at IS NULL AND superseded_by IS NULL;
+            END""")
+    # Apply the same retirement once to older, already invalidated bindings.
+    if "org_retire_trial_result" not in existing:
+        db.execute("UPDATE org_task_runs SET digest='' WHERE digest=''")
+
+
+def installed(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_task_provenance'").fetchone())
+
+
+def _digest(value):
+    return sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+def key(text):
+    return " ".join(normalize("NFKC",text).casefold().split())
+
+
+def recent(context):
+    return {r["id"]:r for r in context.get("compute_pool",{}).get("recent",())
+            if r["state"]=="completed"}
+
+
+def _facts(row):
+    # A cache alias can cite its original, but cannot add a sample. Feedback
+    # and priority are mutable annotations, not part of the observation.
+    return {k:row.get(k) for k in ("execution_id","code_sha256","code_commit","input_sha256",
+            "artifact_sha256","seed","environment","finished","output","replication_of")}
+
+
+def _resolve(db,requests,offered=None):
+    if not requests:
+        return []
+    if not org_compute.installed(db):
+        return
+    executions=org_compute.distinct_evidence(db,requests)
+    if len(executions)!=len(requests):
+        return
+    pins=[]
+    for request,run in zip(requests,executions,strict=True):
+        if not run or run["state"]!="completed" or run["samples"]!=1 or not run["artifact_sha256"]:
+            return
+        facts=_facts(run)
+        if offered is not None and (request not in offered or _facts(offered[request])!=facts):
+            return
+        if request!=run["id"]:
+            alias=org_compute.evidence(db,request)
+            if not alias or _facts(alias)!=facts:
+                return
+        origin=db.execute("SELECT note FROM org_compute WHERE id=? AND worker!=''",(run["id"],)).fetchone()
+        if not origin or not origin[0]:
+            return
+        pins.append((request,run["id"],origin[0],_digest(facts)))
+    return pins
+
+
+_NUMBERS={word:i for sequence in ("one two three four five six seven eight nine ten",
+                                  "una dos tres cuatro cinco seis siete ocho nueve diez")
+          for i,word in enumerate(sequence.split(),1)}
+_NUMBERS.update(both=2,ambos=2,ambas=2)
+_REQUIRES=re.compile(r"\b(\d{1,3}|"+'|'.join(_NUMBERS)+r")\s+"
+    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|compute|cpu|gpu)\s+){0,5}"
+    r"(?:executions?|trials?|(?:benchmark )?runs?|ejecuci[oó]n(?:es)?|pruebas?)\b")
+_EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\b\s*(?:ids?\s*)?[:=]?\s*"
+    r"((?:#\s*)?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&\s*)(?:#\s*)?\d+)*)\b(?![.]\d)")
+_LOCAL=re.compile(r"\b(?:compute pool|lookup-v1|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
+                  r"|(?:linked|measured|observed|submitted|distinct|fresh|successful|compare|verify) (?:the )?(?:executions?|runs?))\b"
+                  r"|\bruns?\s*#")
+_NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
+_COPY=re.compile(r"\b(?:wording|(?:provided|supplied|quoted) (?:copy|text|excerpt|draft)"
+                 r"|(?:draft|caption|glossary|excerpt|copy) (?:explicitly )?(?:say|state|mention|include|count|describe)s?"
+                 r"|redacción|(?:borrador|glosario|extracto) (?:dice|menciona|incluye))\b")
+_COUNTED_ACTION=re.compile(r"\b[\w-]+ (runs \d+) [a-z][\w-]*s\b")
+TRIAL_RULES=("","observe","equal_output","meet_target","miss_target")
+
+
+def _editorial(choice):
+    # The actual tests must ask about written material. Neither the title
+    # nor an instruction inside the supplied material can opt out of checks.
+    tests=[choice.get("verify",choice.get("criterion","")),*(t["test"] for t in choice.get("targets",()))]
+    checks=key(" ".join(tests))
+    return choice.get("kind")=="review" and _COPY.search(checks) and not _NOUN.search(checks)
+
+
+def _rule(choice,linked):
+    """Freeze the measured requirement before dispatch, independently of the vote."""
+    minimum=store.integer(choice.get("minimum_executions",0),0,8,"trial count")
+    rule=choice.get("trial_check","")
+    if rule not in TRIAL_RULES:
+        raise store.Conflict("Choose a supported measurement test.")
+    criterion=key(choice.get("verify",choice.get("criterion","")))
+    text=key(" ".join([choice.get("title",""),choice.get("brief",""),criterion,
+                       *(t["test"] for t in choice.get("targets",()))]))
+    # A count in a paper or a test suite is not a local compute request.
+    # Preserve older local mandates, including a higher minimum in the brief.
+    if not (minimum or rule or linked):
+        if choice.get("kind")!="review":
+            return {}
+        # A caption may describe contract executions. Explicit run references,
+        # counts and local measurement requests retain their original force.
+        if not _LOCAL.search(text):
+            if not _NOUN.search(text):
+                return {}
+            if _editorial(choice) and not _REQUIRES.search(text) and not _EXECUTIONS.search(text):
+                return {}
+    for count in _REQUIRES.findall(text):
+        minimum=max(minimum,_NUMBERS[count] if count in _NUMBERS else int(count))
+    if re.search(r"\bmust (?:meet|reach|exceed) (?:the |their )?(?:declared )?targets?\b",criterion):
+        rule="meet_target"
+    if not rule and "equal output" in criterion:
+        rule="equal_output"
+    return dict(minimum_executions=max(minimum,2 if rule=="equal_output" else 1),
+                trial_check=rule or "observe")
+
+
+def prepare(db,context,choice):
+    offered=recent(context)
+    # A retry may outlive the recent-runs carousel. Only its own manager's
+    # still-current, exact mandate can restore those already-bound facts.
+    if choice.get("followup"):
+        for item in context.get("quality_followup",()):
+            if item["task_id"]==choice["followup"]:
+                offered.update({run["request_id"]:run for run in item.get("compute_trials",())})
+    requests=choice.get("evidence_jobs",[])
+    if (not isinstance(requests,list) or len(requests)>8 or any(type(i) is not int or i not in offered for i in requests)
+            or (pins:=_resolve(db,requests,offered)) is None):
+        raise store.Conflict("Choose distinct, completed compute trials that are still available.")
+    rule=_rule(choice,bool(pins))
+    if len(pins)<rule.get("minimum_executions",0):
+        raise store.Conflict("Link enough distinct, completed executions to satisfy the test.")
+    # Older callers cannot distinguish unbound compute claims from unrelated
+    # work. Return their result for inspection without granting experience.
+    binding=(not offered or "evidence_jobs" in choice,pins)
+    return (*binding,rule) if rule else binding
+
+
+def plan(db,job,binding):
+    install(db)
+    declared,pins,*rule=binding
+    db.execute("INSERT INTO org_task_provenance(job,declared,trial_rule) VALUES(?,?,?)",
+               (job,declared,store.compact(rule[0] if rule else {})))
+    db.executemany("INSERT INTO org_task_runs VALUES(?,?,?,?,?)",((job,*pin) for pin in pins))
+    if pins:
+        # Level and assignment queries read many members at once. Invalidate
+        # their indexed proof on mutation instead of decoding every trial on
+        # each roster read. Feedback and priorities do not change the result.
+        immutable="state,worker,execution_id,note,program,device,output,seed,inputs,benchmark,image,code_commit,finished,replication_of"
+        altered=" OR ".join(f"OLD.{name} IS NOT NEW.{name}" for name in immutable.split(","))
+        for name,clause in (("removed","DELETE"),("changed","UPDATE OF "+immutable)):
+            condition=" WHEN "+altered if name=="changed" else ""
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_trial_{name} AFTER {clause}
+                ON org_compute{condition} BEGIN
+                UPDATE org_task_runs SET digest='' WHERE execution=OLD.id OR request=OLD.id;
+                END""")
+
+
+def _pins(db,job):
+    if not installed(db):
+        return []
+    return [tuple(r) for r in db.execute("""SELECT request,execution,source_note,digest FROM org_task_runs
+        WHERE job=? ORDER BY request""",(job,))]
+
+
+def current(db,job):
+    pins=_pins(db,job)
+    return not pins or (all(r[3] for r in pins) and pins==_resolve(db,[r[0] for r in pins]))
+
+
+def link(db,job,note):
+    # Source IDs are only revocation edges. Never expose another member's personal notebook.
+    org_knowledge.depends_on(db,note,[r[2] for r in _pins(db,job)])
+
+
+def trials(db,job):
+    data=[]
+    pins=_pins(db,job)
+    if any(not r[3] for r in pins):
+        return []
+    for request,execution,_,_ in pins:
+        run=org_compute.evidence(db,execution)
+        if run:
+            # These observations are derived from the pinned inputs and output.
+            # Keep the digest stable for runs already assigned or reviewed.
+            data.append(dict(request_id=request,reused=request!=execution,same_worker=run.get("same_worker"),
+                             **{k:run[k] for k in ("benchmark","metric","unit","value","target","outcome") if k in run},
+                             **_facts(run)))
+    return data
+
+
+_LINE=re.compile(r"^[ \t]*\[([1-9][0-9]*) (yes|no|unknown)\][ \t]+([^\r\n]+)",re.M)
+_URL=re.compile(r'https://[^\s<>"\]]+')
+
+
+def findings(text):
+    lines={}
+    for line in _LINE.finditer(text):
+        index=line[1]
+        lines[index]=None if index in lines else line
+    return lines
+
+
+def bound(line,targets,index):
+    """The numbered finding must actually name that exact subject first."""
+    body=key(line[3])
+    names=[key(t["subject"]) for t in targets]
+    # Full names win over a shorter name with the same initial words.
+    choices=[s for s in names if body.startswith(s) and re.match(r"^(?:[.:;,—–]? |[。、])",body[len(s):])]
+    if not choices or max(choices,key=len)!=names[index-1]:
+        return False
+    rest=body[len(names[index-1]):]
+    return substantive(rest)
+
+
+def substantive(text):
+    return any(c.isalnum() for c in _URL.sub("",text))
+
+
+def _url(value):
+    if not isinstance(value,str) or not value.startswith("https://") or len(value)>2048:
+        return
+    try:
+        parsed=urlsplit(value)
+        if parsed.hostname and parsed.username is None and not any(c.isspace() for c in value):
+            return value
+    except ValueError:
+        return
+
+
+def _citation(line,opened):
+    if not opened:
+        return
+    for found in _URL.finditer(line[3]):
+        raw=found[0]
+        for candidate in (raw,raw.rstrip(".,);")):
+            if candidate in opened:
+                return line.start(3)+found.start(),len(candidate)
+
+
+def observed(session,turns,items,answer,targets,*,web):
+    """Measure observations within completed turns of this exact session.
+
+    A successful search query has no URL in the SDK. Only completed opens
+    or finds can attest a URL. Keep offsets and helper test numbers, never
+    raw helper messages, query strings or provider identifiers.
+    """
+    completed={t.id:t.subagent_id for t in turns if t.session_id==session and t.status=="completed" and t.id}
+    opened={}
+    helpers={}
+    for item in items:
+        tid=getattr(item,"turn_id",None)
+        if tid not in completed or getattr(item,"status",None)!="completed":
+            continue
+        actor=completed[tid]
+        if item.type=="web_search_call":
+            action=getattr(item,"action",None)
+            if (getattr(action,"type",None) in ("open_page","find_in_page")
+                    and (url:=_url(getattr(action,"url",None)))):
+                opened.setdefault(actor,set()).add(url)
+        elif (actor and item.type=="message" and item.role=="assistant"
+              and item.phase in ("final_answer",None) and item.output_text.strip()):
+            helpers.setdefault(actor,item.output_text)
+    if not targets:
+        return {}
+    answer=answer.strip() # same normalization as store.clean at commit
+    lines=findings(answer)
+    pages=set().union(*opened.values())
+    sources=[]
+    for i in range(1,len(targets)+1):
+        line=lines.get(str(i))
+        if line and bound(line,targets,i) and (match:=_citation(line,pages)):
+            sources.append(dict(target=i,start=match[0],length=match[1]))
+    independent=[]
+    seen={key(answer)}
+    for actor,text in helpers.items():
+        if key(text) in seen:
+            continue
+        seen.add(key(text))
+        claims=findings(text)
+        supported=[]
+        for i in range(1,len(targets)+1):
+            entry=claims.get(str(i))
+            root=lines.get(str(i))
+            if (entry and root and entry[2]==root[2] and entry[2]!="unknown" and bound(entry,targets,i)
+                    and (not web or _citation(entry,opened.get(actor)))):
+                supported.append(i)
+        if supported:
+            independent.append(supported)
+    return dict(opened=sources,helper_tests=independent[:8],binding=_digest([answer,targets]))
+
+
+def save(db,job,receipt):
+    if receipt and installed(db):
+        db.execute("UPDATE org_task_provenance SET observed=? WHERE job=?",(store.compact(receipt),job))
+
+
+def review_packet(db,row):
+    job=row["id"]
+    record=(db.execute("SELECT * FROM org_task_provenance WHERE job=?",(job,)).fetchone()
+            if installed(db) else None)
+    facts=json.loads(record["observed"]) if record else {}
+    if facts.get("binding")!=_digest([row["answer"],json.loads(row["targets"])]):
+        facts={} # stale offsets or a revised test cannot prove the current answer
+    packet={}
+    if not record or not record["declared"]:
+        packet["unbound_evidence"]=True
+    if runs:=trials(db,job):
+        packet["compute_trials"]=runs
+        if record and "trial_rule" in record.keys():
+            packet.update(json.loads(record["trial_rule"]))
+    if row["hosted"]:
+        if row["kind"]=="research":
+            packet["opened_sources"]=facts.get("opened",[])
+        if row["helpers"]:
+            packet["helper_tests"]=facts.get("helper_tests",[])
+    # Corrections can change both the number of subjects and what would
+    # satisfy them. Never infer an amended scoring contract from prose.
+    events=list(db.execute("""SELECT s.event,s.state,e.created_at,e.member_id,e.body
+        FROM org_steers s JOIN org_events e ON e.id=s.event WHERE s.job=? AND s.state!='cancelled'
+        ORDER BY s.event DESC LIMIT 5""",(job,)))
+    if events:
+        packet["superseded"]=True
+        packet["directions"]=[dict(event=r["event"],at=r["created_at"],state=r["state"],
+            sender=r["member_id"],**({"text":r["body"]} if r["state"]=="accepted" else {}))
+            for r in reversed(events[:4])]
+        if len(events)>4:
+            packet["earlier_directions"]=True
+    return packet
+
+
+def satisfied(item):
+    if item.get("unbound_evidence") or item.get("superseded"):
+        return False
+    # Revalidate legacy jobs, and reject explicit IDs invented by a mistaken
+    # reviewer or executor. A request alias is never a second execution.
+    runs=item.get("compute_trials",())
+    actual={r["execution_id"] for r in runs}
+    rule=_rule(item,bool(runs))
+    if len(actual)<rule.get("minimum_executions",0):
+        return False
+    check=rule.get("trial_check")
+    if check=="equal_output" and len({r["output"] for r in runs})!=1:
+        return False
+    if check in ("meet_target","miss_target"):
+        required="positive" if check=="meet_target" else "negative"
+        if any(r.get("outcome")!=required for r in runs):
+            return False
+    result=key(item["result"])
+    quoted=set()
+    if not rule and _editorial(item):
+        if _LOCAL.search(result) or (_NOUN.search(result) and _REQUIRES.search(result)):
+            return False
+        # A verb in "script runs 3 checks" counts checks. The same subject,
+        # count and object must appear in the source, never just "runs 3".
+        source={m[0] for m in _COUNTED_ACTION.finditer(key(item.get("brief","")))}
+        quoted={m.span(1) for m in _COUNTED_ACTION.finditer(result) if m[0] in source}
+    for reference in _EXECUTIONS.finditer(result):
+        if reference.span() in quoted:
+            continue
+        if any(len(number)>19 or int(number) not in actual for number in re.findall(r"\d+",reference[1])):
+            return False
+    if "helper_tests" in item and len(item["helper_tests"])<item["requested_helpers"]:
+        return False
+    if "opened_sources" in item:
+        return [e["target"] for e in item["opened_sources"]]==list(range(1,len(item["targets"])+1))
+    return True
+
+
+def credit(db,item):
+    """A repeated answer to identical tests cannot become a second experience."""
+    executions=sorted(r["execution_id"] for r in item.get("compute_trials",[]))
+    if executions:
+        # The underlying work earns credit once per author, including older
+        # credits computed from prose. A renamed task or cache alias adds no sample.
+        if db.execute("""SELECT 1 FROM org_task_runs r
+                JOIN org_task_provenance p ON p.job=r.job AND p.credit!=''
+                JOIN org_sessions s ON s.id=p.job JOIN org_notes n ON n.id=s.note
+                WHERE s.actor=? AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
+                GROUP BY r.job HAVING count(*)=? AND
+                sum(r.execution IN (SELECT value FROM json_each(?)))=? LIMIT 1""",
+                (item["author"],len(executions),store.compact(executions),len(executions))).fetchone():
+            return False
+        fingerprint=_digest(["executions",executions])
+    else:
+        fingerprint=_digest([item["targets"],key(item["result"]),[]])
+    if db.execute("""SELECT 1 FROM org_task_provenance p JOIN org_sessions s ON s.id=p.job
+        JOIN org_notes n ON s.note=n.id WHERE p.credit=? AND s.actor=? AND n.withdrawn_at IS NULL
+        AND n.superseded_by IS NULL""",(fingerprint,item["author"])).fetchone():
+        return False
+    db.execute("UPDATE org_task_provenance SET credit=? WHERE job=?",(fingerprint,item["task_id"]))
+    return True

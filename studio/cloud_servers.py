@@ -67,15 +67,15 @@ def _check_unique(pg,cipher,slot,info):
         raise Conflict("All 32 server slots are occupied.")
 
 
-def _sample(db, slot, rev, info, now, result):
+def _sample(db, slot, rev, info, now, result, *, probe=None):
     metrics, status, image=result
     reason=("" if not info["jobs"] else
             "Docker access or local python:3.12-slim image unconfirmed" if not image else
             "Insufficient spare capacity" if not cloud_machine.idle(metrics) else "")
     if reason:
         metrics=dict(metrics,cpu_reason=reason)
-    org_fleet.sample(db,slot,rev,info["label"],now,metrics,service=status,jobs=info["jobs"],
-                     offer=bool(info["jobs"] and image and cloud_machine.idle(metrics)))
+    return org_fleet.sample(db,slot,rev,info["label"],now,metrics,service=status,jobs=info["jobs"],
+                            offer=bool(info["jobs"] and image and cloud_machine.idle(metrics)),probe=probe)
 
 
 def edit(service, data):
@@ -130,21 +130,30 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
     swarm=service.swarm
     if swarm.org_shutdown.is_set():
         return
+    with org_store.database(swarm.db_path,write=True) as db:
+        probe=org_fleet.begin_probe(db,slot,revision)
+    if probe is None:
+        return
     try:
         result=cloud_ssh.call(info,timeout=8) if monitor_only else cloud_ssh.call(info)
     except ValueError:
         # The last good timestamp ages normally. Withdraw the CPU offer immediately.
         with org_store.database(swarm.db_path,write=True) as db:
-            if org_compute.installed(db):
+            if org_fleet.current_probe(db,slot,revision,probe):
                 db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
         return
     with vault._database(service,reporter=True) as (pg,cipher):
-        if not pg.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(),metrics=%s
-                 WHERE slot=%s AND revision=%s""",(Jsonb(result[0]),slot,revision)).rowcount:
+        # Match the settings writer's lock order. Only a current observation
+        # may refresh the inventory, change availability or claim work.
+        if not pg.execute("SELECT 1 FROM studio_resources WHERE slot=%s AND revision=%s FOR UPDATE",
+                          (slot,revision)).fetchone():
             return
         with org_store.database(swarm.db_path,write=True) as db:
             now=int(time.time())
-            _sample(db,slot,revision,info,now,result)
+            if not _sample(db,slot,revision,info,now,result,probe=probe):
+                return
+            pg.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(),metrics=%s
+                         WHERE slot=%s AND revision=%s""",(Jsonb(result[0]),slot,revision))
             if monitor_only:
                 return True
             if not info["jobs"] or swarm.org_shutdown.is_set() or not org_runtime.api_authorized(db,swarm):
@@ -152,7 +161,7 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
             if not db.execute("SELECT 1 FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision)).fetchone():
                 return
             worker=f"{slot}:{revision}"
-            task=org_compute.exchange(db,now,worker,"cpu",{})
+            task=org_compute.exchange(db,now,worker,"cpu",{},image=result[2])
             if "job" not in task:
                 return
     return slot, revision, info, {**task,"image":result[2]}

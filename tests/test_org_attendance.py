@@ -61,6 +61,155 @@ class Attendance(TestCase):
     def say(self,ticket,task,meeting=True):
         return cloud_voice.process(self.service,ticket,{"tools":[task]},meeting=meeting)
 
+    def mixed_leave(self,*,split=False,group=False,replace=False,review=False):
+        from tests.test_org_management import proposal
+        f=self.f
+        ticket=self.join(PEER)
+        f.update("UPDATE org_control SET staffing=1")
+        role,region=f.one("SELECT role,region FROM org_members WHERE parent_id=? AND active ORDER BY id LIMIT 1",PEER)
+        change=(proposal("replace","engineering-team") if replace else
+                proposal("hire",rank="staff",role=role,region=region))
+        meeting="Please leave the call for privacy. When's the workshop?"
+        staffing="Replace the lead." if replace else "Hire another "+role+"."
+        fields=dict(meet_action="leave",meet_status=False,management=change,report="Handled both.",
+                    other_answer="The workshop starts at 10.")
+        if review:
+            from studio import org_sessions
+            f.swarm.org_cloud_engineering=True
+            model=f.swarm.org_api_model
+            with self.db(True) as db:
+                org_sessions.configure(db,f.now,dict(revision=0,daily=100,model=model,key_revision=1,
+                    confirm_spend=True),model=model,key_revision=1)
+            staffing+=" Start a separate copy review as well."
+            fields.update(signal="progress",task=dict(kind="review",title="Copy",brief="Review the two examples.",
+                         helpers=0,cents=5,verify="",targets=[]))
+        if group:
+            room=f.owner_action("create_group",title="Pali",members=[ACTOR,PEER])["group_id"]
+            leave=f.owner_action("group_message",group_id=room,revision=1,
+                                 body="@Mika "+meeting+" "+staffing)["event_id"]
+            thread="group:"+str(room)
+        else:
+            thread="dm:"+PEER
+            leave=f.ask(PEER,meeting if split else meeting+" "+staffing)
+            if split:
+                target=f.ask(PEER,staffing)
+                fields["meet_request"]=leave
+                change["for_owner"]=target
+        self.assertTrue(f.tick(after=5,**fields))
+        self.assertEqual(f.sent[-1]["you"]["id"],PEER)
+        self.assertIn("leave",f.sent[-1]["meet"]["actions"])
+        f.restart()
+        self.assertEqual(self.view(PEER)["state"],"leaving")
+        with self.db() as db:
+            items=org_chat.history(db,f.now,thread)["items"]
+            answers=[i["body"] for i in items if leave in i["answers"]]
+            self.assertEqual(len(answers),1)
+            self.assertIn("stay out",answers[0])
+            self.assertIn("workshop starts at 10",answers[0])
+            if split:
+                self.assertNotIn("team is unchanged",answers[0])
+                other,=[i["body"] for i in items if target in i["answers"]]
+                self.assertNotIn("workshop",other)
+                self.assertIn("team is unchanged",other)
+            else:
+                self.assertIn("team is unchanged",answers[0])
+                if review:
+                    self.assertFalse(db.execute("SELECT 1 FROM org_sessions").fetchone())
+                    if group:
+                        private=org_chat.history(db,f.now,"dm:"+PEER)["items"]
+                        notice,=[i["body"] for i in private if i["member_id"]==PEER]
+                        self.assertIn("check-in",notice)
+                        self.assertIn("not sent",notice)
+                        self.assertNotIn("workshop",notice)
+                        self.assertNotIn("not sent",answers[0])
+                    else:
+                        self.assertIn("not sent",answers[0])
+            if group:
+                self.assertNotIn("check-in",answers[0])
+        cloud_voice.end(self.service,ticket,departed=True,disrupted=True)
+        f.restart()
+        self.assertNotIn(PEER,self.sync())
+        self.assertEqual(self.view(PEER)["state"],"staying out")
+        self.assertFalse(f.tick(after=5))
+
+    def test_duplicate_hire_cannot_roll_back_a_private_departure(self):
+        self.mixed_leave()
+
+    def test_held_replacement_cannot_roll_back_a_private_departure(self):
+        self.mixed_leave(replace=True)
+
+    def test_split_owner_requests_get_separate_receipts_in_one_turn(self):
+        self.mixed_leave(split=True)
+
+    def test_group_leave_survives_a_separate_hold_without_private_staffing_details(self):
+        self.mixed_leave(group=True,replace=True)
+
+    def test_unlaunched_review_is_disclosed_without_a_separate_approval_signal(self):
+        self.mixed_leave(replace=True,review=True)
+
+    def test_group_hold_discloses_unlaunched_work_without_personnel_details(self):
+        self.mixed_leave(group=True,replace=True,review=True)
+
+    def test_a_manager_following_up_for_the_owner_does_not_create_a_private_alert(self):
+        from tests.test_org_management import proposal
+        f=self.f
+        f.update("UPDATE org_control SET staffing=1")
+        f.ask("coordinator","Check the staffing plan with Engineering.")
+        self.assertTrue(f.tick(after=5,messages=[dict(action="create_group",title="Plan",teams=[],
+            members=[PEER],body="@Mika can you replace the team lead?")]))
+        f.restart()
+        self.assertTrue(f.tick(after=5,management=proposal("replace","engineering-team"),
+                               meet_action="none",meet_status=False))
+        self.assertEqual(f.sent[-1]["you"]["id"],PEER)
+        self.assertTrue(f.sent[-1]["group_request"]["owner"])
+        f.restart()
+        with self.db() as db:
+            self.assertFalse(org_chat.history(db,f.now,"dm:"+PEER)["items"])
+            answer=org_chat.history(db,f.now,"group:1")["items"][-1]
+            self.assertIn("team is unchanged",answer["body"])
+            self.assertNotIn("check-in",answer["body"])
+
+    def late_request(self,group,*,queued=False):
+        from tests.test_org_management import proposal
+        f=self.f
+        self.join(PEER)
+        f.update("UPDATE org_control SET staffing=1")
+        room=f.owner_action("create_group",title="Planning",members=[ACTOR,PEER])["group_id"]
+        def tag(body):
+            return f.owner_action("group_message",group_id=room,revision=1,body="@Mika "+body)["event_id"]
+        tag("Replace the team lead.")
+        questions=[]
+        def arrive():
+            text="Leave the meeting now for privacy and stay out."
+            questions.append(tag(text) if group else f.ask(PEER,text))
+        if queued:
+            room=f.owner_action("create_group",title="Scheduling",members=["marketing",PEER])["group_id"]
+            arrive()
+        self.assertTrue(f.tick(after=5,during=None if queued else arrive,management=proposal("replace","engineering-team"),
+            report="Team request",group_reply="Checking.",meet_action="none",meet_status=False))
+        self.assertEqual(f.sent[-1]["you"]["id"],PEER)
+        f.restart()
+        self.assertTrue(f.tick(after=5,meet_action="leave",meet_status=False,report="Leaving.",
+                               **({"group_reply":"Leaving."} if group else {})))
+        self.assertEqual(f.sent[-1]["you"]["id"],PEER)
+        f.restart()
+        self.assertEqual(self.view(PEER)["state"],"leaving")
+        with self.db() as db:
+            thread="group:"+str(room) if group else "dm:"+PEER
+            items=org_chat.history(db,f.now,thread)["items"]
+            answer,=[i["body"] for i in items if questions[0] in i["answers"]]
+            self.assertIn("stay out",answer)
+        self.assertEqual(f.usage()["calls"],2)
+
+    def test_private_arrival_during_a_rejected_group_proposal_wakes_immediately(self):
+        self.late_request(False)
+
+    def test_tag_during_a_rejected_group_proposal_wakes_immediately(self):
+        self.late_request(True)
+
+    def test_a_second_room_already_waiting_keeps_its_wake_after_a_hold(self):
+        self.late_request(True,queued=True)
+
     def test_privacy_survives_admission_and_speaker_return_but_not_later_owner_reversal(self):
         f=self.f
         f.ask(ACTOR,"Stay out for privacy.")

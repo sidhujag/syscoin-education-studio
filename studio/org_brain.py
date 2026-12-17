@@ -58,6 +58,15 @@ must return {type:'line' or 'bars', labels:[strings], values:[numbers], unit:str
 and improve them after seeing the actual outputs.
 For a fictional storyboard, fixture is a JSON string with frames, each {caption,scene,member_ids}. Use 2–6
 frames, captions <=240, 0–3 current team IDs, scenes conversation/workshop/outdoors/studio. Keep fiction clear.
+For educational media, attach the storyboard to its project and use an original title, artwork and words.
+Read evidence one turn first. Add a stage (educational, proposed, testnet or released) and source (1-based
+index into last_read.sources) on every frame. Released needs a tagged project release URL. Include language
+(e.g. en), rights (original, licensed with license_source number, or unknown) and optional subtitles
+(e.g. {"es":["Uno.","Dos."]}, one line per frame). Studio renders the scenes locally. Never assert publication.
+Correct your own latest storyboard using revision_of and project.attach_work=-1. If assigned another
+author's storyboard, make your own correction with revision_of=0 and attach_work=-1. Both preserve
+the original numbered sources. To replace them explicitly set citation_source="last_read" inside
+fixture after reading the new evidence and checking all source numbers.
 The optional project action is empty unless managing a new goal or updating one you own or lead. A new project
 needs a manager, id=0, title, body (<1200) and optional direct lead_id. Update with id and a concrete result
 and next step in body. Only the manager changes status, title or lead. Done requires a work item.
@@ -70,7 +79,13 @@ unknown amounts unknown. Revise your own plan as evidence changes and share the 
 A plan is never a balance, a paid job, a payment request to sign, or proof of adoption. Do not include wallet
 addresses or payment details. There is no requirement to spend, solicit, or come back with income every turn.
 Date your sources. Attribute reports from others to them and distinguish them from your own observations."""
-MANAGE = """You can originate new projects. Look for concrete workload, feedback or gaps before changing the team.
+MANAGE = """When reviewing an original storyboard from a direct report, check all stages and every caption
+and translation against media_evidence in source order. For supported educational or proposed work only,
+mark that project done and put "Approve media #123" alone on line one using the exact attached work ID.
+Explain your evidence checks on the next line. This reviews content only. Refer releases, testnet claims,
+licensed content and absent passages to the owner. Never treat a release tag as evidence of deployment.
+Do not sign off stale_media or media_review="held". Ask for a current submission or owner clearance.
+You can originate new projects. Look for concrete workload, feedback or gaps before changing the team.
 Coordinate, share evidence and request expert review. Use team_lesson (<=1000) for a reusable conclusion your managed
 group can see, empty otherwise. When review is due, consider who needs a conversation, clearer goals or different work.
 Make a decision for a direct report via management. Use coach or recognize with a specific reason. Only replace or
@@ -167,13 +182,36 @@ def revision_choices(db, actor, context, spec):
         ORDER BY w.id DESC""", (actor, json.dumps(sorted(visible))))] if visible else []
     spec["properties"]["deliverable"]["properties"]["revision_of"]["enum"] = [0, *choices]
     packet["revisable_ids"] = choices
+    # The work saved by a turn need not belong to any of its other actions.
+    # Each destination chooses independently. Never offer forwarding an
+    # incoming work item that belongs to a colleague.
+    simulated = {r[0] for r in db.execute(
+        "SELECT id FROM org_simulated_work WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(choices),))} if choices else set()
+    field = {"type":"integer","enum":[0,-1,*(w for w in choices if w not in simulated)]}
+    props = spec["properties"]
+    decision = ""
+    if "owner" in props["signal"]["enum"]:
+        props["decision_work"] = field
+        decision = ("\nFor an owner or delegate signal, set decision_work to the exact draft the question "
+                    "concerns using the same choices as attach_work. Use 0 otherwise.")
+    if "project" in props:
+        props["project"]["properties"]["attach_work"] = field
+    private = props["messages"]["items"]
+    for item in private.get("anyOf",[private]):
+        if "to" in item["properties"]:
+            item["properties"]["attach_work"] = field
     return """
 Use revision_of=0 for new work, for comments on another person's work or when returning no work.
 Only my_work.revisable_ids are your own current revisions. An item in inspect can belong to someone else.
+Set attach_work separately on the project and each private message. Use 0 for no attachment (the
+project keeps its previous submission), -1 to submit this turn's deliverable, or an exact ID from
+my_work.revisable_ids to share your existing work. Choose only work this recipient or project needs.
+Mentioning work in the text does not attach it. Use 0 for unrelated actions and unused fields.
 Use at most three message actions total. Return messages=[] if you have none.
 For a private message supply a short subject (1–100 characters) and body (1–900).
 Keep the report under 1000 characters, focus under 300 and memory under 900. Pick one concrete step.
-Prefer a short complete result. Leave optional changes empty unless needed."""
+Prefer a short complete result. Leave optional changes empty unless needed.""" + decision
 
 
 def _personal(db, who, context, now, index, trace):

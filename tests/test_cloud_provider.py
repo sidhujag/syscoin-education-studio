@@ -319,6 +319,12 @@ class HostedProvider(TestCase):
         self.http.request.assert_called_once()
         data = json.loads(self.http.request.call_args.kwargs["body"])
         self.assertEqual(data["model"], swarm.org_api_model)
+        fields = data["text"]["format"]["schema"]["properties"]
+        self.assertIn("decision_work",data["text"]["format"]["schema"]["required"])
+        private = next(item for item in fields["messages"]["items"]["anyOf"] if "to" in item["properties"])
+        for destination in (private,fields["project"]):
+            self.assertIn("attach_work",destination["required"])
+            self.assertEqual(destination["properties"]["attach_work"]["enum"],[0,-1])
         self.assertIn(data["reasoning"]["effort"], ("high", "xhigh"))
         with org_store.database(swarm.db_path) as db:
             turn, = db.execute("SELECT * FROM org_turns")

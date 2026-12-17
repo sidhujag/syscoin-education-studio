@@ -78,7 +78,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         if(row.id<=previous)break;
         if(reading()===row.thread||row.id<=(reads.get(row.thread)||0)||
            active?.held.some(lock=>lock.name==="studio-reading-"+row.thread))continue;
-        const message=row.kind==="dm"?"New direct message":row.kind==="mention"?"You were mentioned":"New reply to you";
+        const message=row.kind==="decision"?"Your decision is needed":
+          row.kind==="dm"?"New direct message":row.kind==="mention"?"You were mentioned":"New reply to you";
         let alert;
         try{alert=new Notification("Syscoin Studio",{body:message,tag:"studio-"+row.thread});}
         catch{unavailable=true;permissions();release();return;}
@@ -107,7 +108,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       button.dataset.thread=row.thread;
       const group=row.title||"group #"+row.thread.slice(6);
       copy.append(node("strong","",name(row.sender)),node("small","",
-        row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
+        row.kind==="decision"?"Decision needed · "+row.title:
+          row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
       button.append(copy,node("small","count",row.count));
       button.onclick=()=>jump(row);
       return button;

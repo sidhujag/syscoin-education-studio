@@ -401,8 +401,11 @@ def recent(db, actor, *, standup=False):
     The owner still has the complete, original event history.
     """
     from . import org_chat_cleanup
+    # A group event can inherit the opening title even on a later, unrelated
+    # post. Only group_chats has a checked current heading and its source.
     fields = "kind,title,substr(body,1,520) AS detail,created_at" if standup else (
-              "kind,title,substr(body,1,400) AS body,peer_id,created_at")
+              "kind,CASE WHEN kind='group' THEN coalesce(c.thread,'Group message') ELSE title END AS title,"
+              "substr(body,1,400) AS body,peer_id,created_at")
     kinds = "kind IN ('progress','blocked','reading','waiting','owner')" if standup else "kind!='standup'"
     exclude = ""
     if integrated(db):
@@ -412,9 +415,13 @@ def recent(db, actor, *, standup=False):
             SELECT 1 FROM org_project_updates u JOIN org_briefs_workflow b ON u.project_id=b.project_id
             WHERE u.work_id=e.work_id AND b.source_id IS NOT NULL
         )"""
+    from . import org_review_links
+    if org_review_links.installed(db):
+        exclude+=" AND NOT EXISTS (SELECT 1 FROM org_review_events WHERE event=e.id)"
     return [dict(r) for r in db.execute(f"""SELECT {fields} FROM org_events e
+            LEFT JOIN org_chat_log c ON c.event_id=e.id
             WHERE e.member_id=? AND {kinds} {exclude}
-            AND NOT EXISTS (SELECT 1 FROM org_chat_log WHERE event_id=e.id AND thread LIKE 'trash:%')
+            AND (c.thread IS NULL OR c.thread NOT LIKE 'trash:%')
             AND e.id NOT IN (SELECT value FROM json_each(?))
             ORDER BY e.id DESC LIMIT ?""",
             (actor,store.compact(org_chat_cleanup.suppressed(db,"progress")),6 if standup else 5))]
@@ -533,7 +540,8 @@ also pause or block it. Never supply your own deliverable on these reviews. Leav
 A local_accepted brief is ready for private use under Aster's review. Do not request that approval again.
 Only the owner can separately sign off for export or editions. No brief approval authorizes publication.
 Assigned lead: on your active engineering or marketing stage, ask specialists for input as needed.
-Submit your own deliverable together with an update (empty status and lead_id). Engineering should give
+Submit your own deliverable together with an update (attach_work=-1, empty status and lead_id).
+For progress without submission use attach_work=0. Engineering should give
 reproducible evidence and remaining uncertainty. Marketing should create an accurate, reviewable local
 draft drawing on the technical findings, never an announcement that something shipped. Respect any
 platforms the owner specifies. Otherwise choose channels and formats for the intended audience. You may report

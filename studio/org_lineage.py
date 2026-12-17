@@ -5,7 +5,7 @@ again before saving its result. The owner's original audit records remain intact
 """
 from contextlib import contextmanager
 
-from . import org_store as store
+from . import org_group_sources, org_project_sources, org_review_links, org_store as store
 
 
 SCHEMA = """
@@ -70,11 +70,14 @@ def supersede(db, project, now, assignment=None):
     refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=?
               UNION SELECT ?"""
     params = (project,assignment)
-    # Aster must not answer a question against the owner's old brief. Keep the
-    # original report and any escalation that already reached the owner.
+    # A replacement brief supersedes the original question, even when Aster
+    # has already sent a recommendation. Retain both events for history.
     db.execute(f"""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
-                AND id IN ({refs}) AND id IN
-                (SELECT event_id FROM org_decision_queue WHERE action IS NULL)""",(now,*params))
+                AND id IN (SELECT event_id FROM org_decision_queue WHERE action IS NULL OR action='escalate')
+                AND (id IN ({refs}) OR work_id IN
+                    (SELECT ref FROM org_brief_links WHERE family='work' AND project_id=?)
+                    OR id IN (SELECT event_id FROM org_decision_queue WHERE answer_id IN ({refs})))""",
+               (now,*params,project,*params))
     # Keep still-open human questions visible, but never forward an old
     # question against a replacement assignment.
     db.execute(f"""INSERT OR IGNORE INTO org_decision_queue(event_id,queued_at,action)
@@ -96,6 +99,7 @@ def supersede(db, project, now, assignment=None):
 
 def resume(db, now):
     """Reoffer a withheld expert message only after its inputs are usable."""
+    org_review_links.retire(db)
     rows = db.execute("""SELECT h.event_id,e.peer_id,m.active,
                     (SELECT outcome FROM org_reactions r WHERE r.member_id=m.id
                      ORDER BY r.id DESC LIMIT 1) AS reaction
@@ -131,6 +135,12 @@ def team_focus(db, people):
     return people
 
 
+def _alerts(db, ids):
+    keys = ",".join("?" for _ in ids)
+    return tuple(tuple(row) for row in db.execute(f"""SELECT id,title,unread,resolved_at,peer_id
+        FROM org_events WHERE kind='infrastructure' AND id IN ({keys}) ORDER BY id""", ids))
+
+
 class Inputs:
     """A turn can consult several records without mixing separate assignments."""
 
@@ -141,11 +151,24 @@ class Inputs:
         self.batches = set()
         self.episodes = None
         self.speakers = None
+        self.alerts = None
         self.note_ids = ()
         self.sessions = []
+        self.review_events = set()
+        self.group_titles = set()
+        self.project_fields = set()
+        self.verified = ()
         self.people = {}
 
     def current(self, db, now):
+        if not org_group_sources.current(db,self.group_titles) or not org_project_sources.current(db,self.project_fields):
+            return False
+        if self.review_events and org_review_links.hidden(db,self.review_events):
+            return False
+        if self.alerts:
+            ids,prior = self.alerts
+            if _alerts(db,ids) != prior:
+                return False
         if self.speakers:
             from . import org_spoken
             ids,prior=self.speakers
@@ -158,6 +181,12 @@ class Inputs:
         if self.sessions:
             from . import org_sessions
             if not org_sessions.current(db,self.sessions):
+                return False
+        if self.verified:
+            from . import org_growth
+            sql=f"""SELECT 1 FROM org_milestones WHERE id=? AND member_id=? AND reference=?
+                    AND kind='verified' AND {org_growth.current(db)}"""
+            if not all(db.execute(sql,key).fetchone() for key in self.verified):
                 return False
         for ident in self.note_ids:
             if not db.execute("""SELECT 1 FROM org_notes WHERE id=? AND withdrawn_at IS NULL
@@ -190,9 +219,14 @@ class Inputs:
         for ref, projects in links.items():
             if ref not in hidden:
                 self.used.update(projects)
+        if family=="event":
+            hidden.update(org_review_links.hidden(db,set(keys)-hidden,watch=self.review_events))
+        elif family=="work":
+            events=org_review_links.work_events(db,set(keys)-hidden)
+            hidden.update(events[e] for e in org_review_links.hidden(db,events,watch=self.review_events))
         return hidden
 
-    def projects(self, db, now, items):
+    def projects(self, db, now, items, *, summary=False):
         """Child projects retain the original instructions alongside later updates."""
         from . import org_coordination
         if not items or not org_coordination.integrated(db):
@@ -211,7 +245,16 @@ class Inputs:
                 self.used = previous
                 continue
             visible.append(item)
-        return visible
+        return org_project_sources.visible(db,visible,self.project_fields,summary=summary)
+
+    def _practice(self, db, context):
+        # The four recent milestones can outlive the one-time task delivery.
+        # Bind only the verified receipts actually shown, after project filtering.
+        if items:=context.get("practice"):
+            ids=store.compact([item["id"] for item in items])
+            self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference
+                FROM json_each(?) shown CROSS JOIN org_milestones m ON m.id=shown.value
+                WHERE m.member_id=? AND m.kind='verified'""",(ids,context["you"]["id"])))
 
     def prepare(self, db, now, context, trace):
         from . import org_coordination, org_spoken
@@ -221,8 +264,12 @@ class Inputs:
             self.speakers=ids,org_spoken.attribution(db,ids)
         self.episodes = context.pop("_episode_rows",None)
         if not org_coordination.integrated(db):
+            self._practice(db,context)
             return
         messages = context["messages"]
+        alerts = [m["id"] for m in messages if m.get("kind") == "infrastructure"]
+        if alerts:
+            self.alerts = alerts, _alerts(db,alerts)
         actor = context["you"]["id"]
         if request := context.get("decision_request"):
             self.filter(db,now,"event",[request["event_id"]])
@@ -256,7 +303,10 @@ class Inputs:
                     refs = refs[batch["start"]:batch["through"]]
                 self.filter(db,now,"work",(k for kind,k in refs if kind=="work" and k in attached))
         hidden = self.filter(db,now,"event",(m.get("id") for m in messages))
+        quotes = self.filter(db,now,"event",(m["answers"]["id"] for m in messages if m.get("answers")))
         for msg in messages:
+            if msg.get("answers",{}).get("id") in quotes:
+                msg.pop("answers")
             if msg.get("id") in hidden:
                 msg.update(title="Source on hold",body="This handoff is unavailable until reviewed.")
                 for key in ("work_id","answers"):
@@ -281,12 +331,15 @@ class Inputs:
                 work["inspect"] = kept[0]
                 if kept[1:]:
                     work["also_attached"] = kept[1:]
-        for chat in context.get("group_chats", ()):
+        chats=context.get("group_chats", ())
+        self.group_titles=org_group_sources.mask(db,{g["id"]:g for g in chats if g.get("title")})
+        for chat in chats:
             recent = chat["posts"]+chat.get("earlier",[])
             held = self.filter(db,now,"event",(p["id"] for p in recent))
             for post in recent:
                 if post["id"] in held:
                     post.pop("body",None)
+                    post.pop("subject",None)
                     post.pop("reply",None)
                 elif post.get("reply") and self.filter(db,now,"event",[post["reply"]["id"]]):
                     post.pop("reply",None)
@@ -297,6 +350,7 @@ class Inputs:
             if key in container:
                 hidden = self.filter(db,now,family,(item["id"] for item in container[key]))
                 container[key] = [item for item in container[key] if item["id"] not in hidden]
+        self._practice(db,context)
         if "focus" in context["you"] and self.filter(db,now,"focus:"+actor,[1]):
             context["you"]["focus"] = ""
         if context["you"].get("outlook"):

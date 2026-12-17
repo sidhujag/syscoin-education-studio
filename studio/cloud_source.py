@@ -84,11 +84,46 @@ def allowed(repo):
         return False
 
 
-def configure(swarm):
-    """Synchronize the hosted registry atomically, without any network activity."""
-    desired = _registrations()
+def _retire_assignments(db, changed):
+    """Revoke the old leases without moving an approval onto a different commit."""
+    from . import cloud_background
+    now = int(time.time())
+    for job in db.execute("""SELECT * FROM org_coding
+            WHERE status IN ('queued','working','testing','submitting')""").fetchall():
+        if job["repo"] not in changed:
+            continue
+        uncertain = org_coding.unconfirmed(job)
+        status = "uncertain" if uncertain else "stale"
+        detail = ("Repository registration changed. Verify the previous handoff before retrying."
+                  if uncertain else "Repository registration changed. Review the original assignment before restarting.")
+        db.execute("""UPDATE org_coding SET status=?,detail=?,updated_at=?,lease=?,deadline=? WHERE id=?""",
+                   (status, detail, now, job["lease"] if uncertain else "",
+                    job["deadline"] if uncertain else 0, job["id"]))
+        # Leave paid turns and their response IDs available for late accounting.
+        # The old lease can no longer start a request or apply its result.
+        db.execute("""UPDATE org_turns SET status='interrupted',finished_at=?,result=?
+                      WHERE id=? AND member_id=? AND status='preparing' AND charged=0""",
+                   (now,detail,job["turn_id"],job["engineer_id"]))
+        org_store.event(db, now, "studio", "case", f"Engineering job #{job['id']} needs review",
+                        detail, peer=job["lead"], notify=True, attention=True)
+    cloud_background.clear(db)
+
+
+def configure(swarm, *, epoch=None):
+    """Return None if a worker lost authority before its registry write."""
+    from . import org_capacity, org_runtime
     with org_store.database(swarm.db_path, write=True) as db:
         current = {row["name"]: dict(row) for row in db.execute("SELECT * FROM org_repositories")}
+        # Check the exact Start inside the writer lock. During a rolling deploy
+        # either worker can still be alive, including after an owner Stop.
+        if epoch is not None and epoch != org_store.settings(db)["epoch"]:
+            return None
+        pin = org_capacity._row(db)
+        if epoch is not None or (pin and pin["deployment"]):
+            # Only a never-started, empty registry can bootstrap before Start.
+            if not org_runtime.api_authorized(db, swarm) and (current or org_runtime._api_pin(db)):
+                return None
+        desired = _registrations()
         # The owner imports a private deployment pin separately. Keep it
         # through rolling restarts so pending work cannot be silently retargeted.
         if (source:=current.get(cloud_snapshot.REPO)) and source["path"]=="deployment":
@@ -99,9 +134,8 @@ def configure(swarm):
         if source and source["path"]=="deployment":
             current[cloud_snapshot.REPO]=source
         changed = {name for name in current.keys() | desired.keys() if current.get(name) != desired.get(name)}
-        for name, status in db.execute("SELECT repo,status FROM org_coding"):
-            if name in changed and status in org_coding.ACTIVE:
-                raise Refused("Finish or cancel the active coding assignment before changing its source.")
+        if changed:
+            _retire_assignments(db, changed)
         for name in sorted(changed):
             if name in desired:
                 db.execute("""INSERT OR REPLACE INTO org_repositories

@@ -106,18 +106,49 @@ def chart(data):
 
 
 def _story(raw):
-    frames = json.loads(clean(raw,4800,"storyboard")).get("frames") if raw.strip().startswith("{") else None
-    if not isinstance(frames,list) or not 2<=len(frames)<=6:
-        raise ValueError("Use two to six frames.")
-    story = []
-    for frame in frames:
-        if not isinstance(frame,dict) or frame.get("scene") not in ("conversation","workshop","outdoors","studio"):
-            raise ValueError("Choose an illustrated scene.")
-        cast = frame.get("member_ids",[])
-        if not isinstance(cast,list) or len(cast)>3 or not all(isinstance(p,str) and 0<len(p)<=100 for p in cast):
-            raise ValueError("Choose up to three characters.")
-        story.append({"member_ids":cast,"scene":frame["scene"],"caption":clean(frame.get("caption"),240,"caption")})
-    return {"frames":story}
+    from . import org_storyboard
+    data = json.loads(clean(raw,4800,"storyboard"))
+    story = org_storyboard.normalize(data)
+    selection = data.get("citation_source","prior")
+    if selection not in ("prior","last_read"):
+        raise ValueError("Keep prior storyboard citations or select last_read.")
+    return story,selection
+
+
+def story_sources(db, actor, spec, context, project, attachment, links):
+    """Numbered sources follow the work unless the author chooses a new reading."""
+    from . import org_projects, org_storyboard
+    if spec["citation_source"] == "last_read":
+        indexes = [frame.get("source",0) for frame in spec["story"]["frames"]]
+        indexes.append(spec["story"].get("license_source",0))
+        if (not links or max(indexes)>len(links)
+                or org_storyboard._sources(compact(links))!=links):
+            raise ValueError("Read the replacement sources first and check the frame references.")
+        return links
+    prior = None
+    if spec["revision_of"]:
+        prior = db.execute("""SELECT sources FROM org_work WHERE id=? AND member_id=?
+                           AND kind='storyboard'""",(spec["revision_of"],actor)).fetchone()
+    elif project.get("action")=="update" and attachment==-1:
+        # A successor can create their own corrected version from an assigned,
+        # delivered attachment. They cannot edit another author's private work.
+        key = project["id"]
+        prior = db.execute("""SELECT w.sources,w.id FROM org_projects p JOIN org_work w ON p.work_id=w.id
+                           WHERE p.id=? AND p.lead_id=? AND w.member_id!=? AND w.kind='storyboard'""",
+                           (key,actor,actor)).fetchone()
+        if prior:
+            packet = context.get("my_work",{})
+            items = [packet.get("inspect"),*packet.get("also_attached",[])]
+            if not org_projects.confirmed(db,key,prior["id"]) or not any(
+                    item and item["id"]==prior["id"] and not item.get("simulated")
+                    and key in item.get("current_for",()) for item in items):
+                raise ValueError("Review the current storyboard before replacing it.")
+    if prior is None:
+        return links
+    saved = org_storyboard._sources(prior["sources"])
+    if not saved and prior["sources"]!="[]":
+        raise ValueError("Read the evidence again and select last_read to replace invalid citations.")
+    return saved
 
 
 def _required_text(value, limit, label):
@@ -144,7 +175,7 @@ def prepare(spec, observation):
     if kind == "funding" and (result["source_code"] or spec.get("fixture","").strip()):
         raise ValueError("Use plain text for a funding plan.")
     if kind == "storyboard":
-        result["story"] = _story(spec["fixture"])
+        result["story"],result["citation_source"] = _story(spec["fixture"])
     if kind in ("program", "chart"):
         from . import org_lab
         if not result["source_code"]:
@@ -193,14 +224,35 @@ def save(db, now, who, spec, links, reader=""):
     if not root:
         db.execute("UPDATE org_work SET root=id WHERE id=?", (key,))
     else:
-        # A manager's old request cannot decide a replacement draft. Human
-        # review requests remain visible, with forwarding of stale work disabled.
+        # Retain the original request and recommendation for history, but
+        # neither Aster nor the owner can answer for the replacement revision.
         db.execute("""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
-                      AND work_id=? AND kind='delegate' AND id IN
-                      (SELECT event_id FROM org_decision_queue WHERE action IS NULL)""",
+                      AND work_id=? AND id IN (SELECT event_id FROM org_decision_queue
+                      WHERE action='escalate' OR (action IS NULL AND org_events.kind='delegate'))""",
                    (now,spec["revision_of"]))
+    if story:
+        from . import story_render
+        story_render.record(db,key,story)
     event(db,now,who["id"],"work",spec["title"],spec["body"],work_id=key,sources=links)
     return key
+
+
+def attachment(db, context, choice, produced):
+    """Resolve one explicit destination against the exact revisions shown to this author."""
+    integer(choice,-1,2**63-1,"attachment")
+    if not choice:
+        return None
+    if choice == -1:
+        if not produced:
+            raise ValueError("Save a deliverable before attaching it.")
+        return produced
+    if choice not in context["my_work"]["revisable_ids"] or not db.execute("""
+            SELECT 1 FROM org_work w WHERE w.id=? AND w.member_id=?
+            AND NOT EXISTS (SELECT 1 FROM org_work newer WHERE newer.root=w.root AND newer.version>w.version)
+            AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
+            (choice,context["you"]["id"])).fetchone():
+        raise ValueError("Choose one of your own current, available revisions.")
+    return choice
 
 
 def gallery(db, *, sector="engineering", kind="", history=None, before=None):

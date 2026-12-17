@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from dataclasses import replace
 from hashlib import sha256
 import json
 import os
@@ -101,7 +102,7 @@ class HostedEngineering(TestCase):
         self.post(self.assign, 409)
         self.sandbox.return_value = True
         with self.f.pool.connection() as pg:
-            pg.execute("UPDATE studio_presence SET deployment='another-build'")
+            pg.execute("UPDATE studio_presence_workers SET deployment='another-build'")
         self.post(self.assign, 409)
         self.f.service.heartbeat()
         self.run_sql("UPDATE org_api_start SET budget=3")
@@ -113,6 +114,32 @@ class HostedEngineering(TestCase):
             self.post(self.assign, 409)
             self.run_sql(f"UPDATE org_repositories SET {field}=?", original)
         self.assertEqual(self.get()["jobs"], [])
+
+    def test_overlapping_workers_do_not_hide_or_renew_the_approved_worker(self):
+        self.f.post("control",dict(action="stop",request_id="pause",version=2))
+        self.f.post("control",self.f.start(1,version=3,request_id="restart",budget=12))
+        first=dict(self.assign,version=4)
+        self.post(first)
+        prior=self.f.service.presence()
+        others=[cloud.Service(replace(self.f.config,**change),self.f.pool)
+                for change in (dict(deployment="previous"),dict(model="other"),dict(workers=1))]
+        for worker in others:
+            worker.heartbeat()
+            self.assertEqual(self.f.service.presence(),prior)
+        cold=self.f.cold()
+        self.assertTrue(self.get(client=cold)["ready"])
+        self.post(dict(first,request_id="second",description="Show the decimal separator."),client=cold)
+        self.assertEqual(len(self.get()["jobs"]),2)
+        with self.f.pool.connection() as db:
+            expired,=db.execute("""UPDATE studio_presence_workers SET seen=clock_timestamp()-interval '2 minutes'
+                WHERE deployment=%s AND model=%s AND capacity=%s RETURNING floor(extract(epoch FROM seen))::bigint""",
+                (self.f.config.deployment,self.f.config.model,self.f.config.workers)).fetchone()
+        for worker in others:
+            worker.heartbeat()
+            self.assertEqual(self.f.service.presence(),(expired,False))
+        self.assertFalse(self.get(client=cold)["online"])
+        self.f.service.heartbeat()
+        self.assertTrue(self.get(client=cold)["online"])
 
     def test_reject_unapproved_destinations_and_stale_assignment(self):
         for extra in (dict(approved=1), dict(confirm_source=False), dict(confirm_sandbox=1), dict(path="x"),

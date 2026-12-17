@@ -201,6 +201,7 @@ class Monitoring(TestCase):
         self.assertEqual(calls.count(True),1)
         with store.database(self.path) as db:
             self.assertEqual(org_compute.overview(db,self.now)["jobs"][0]["output"],"[42]")
+            self.assertEqual(org_compute.evidence(db,1)["environment"]["image"],IMAGE)
         self.f.stop()
         with store.database(self.path,write=True) as db:
             for sec in (10,40,70):

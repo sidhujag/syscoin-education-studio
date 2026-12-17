@@ -25,6 +25,10 @@ def install(db):
            id INTEGER PRIMARY KEY,actor TEXT NOT NULL, reviewer TEXT NOT NULL,at INTEGER NOT NULL,
            level INTEGER NOT NULL, milestone INTEGER UNIQUE REFERENCES org_milestones(id), reason TEXT NOT NULL,
            UNIQUE(actor,level))""",
+        """CREATE TABLE IF NOT EXISTS org_advance_history(
+           milestone INTEGER PRIMARY KEY REFERENCES org_milestones(id),
+           advance_id INTEGER NOT NULL REFERENCES org_advances(id),
+           reviewer TEXT NOT NULL,at INTEGER NOT NULL,reason TEXT NOT NULL)""",
         "CREATE INDEX IF NOT EXISTS org_review_recency ON org_assessments(manager,at)"):
         db.execute(ddl)
 
@@ -43,27 +47,37 @@ def defer(db,actor,now,retry):
         (retry,now,retry,actor))
 
 
+def supported(db):
+    """Only current awards contribute to effort and engineer selection. Hires have no milestone."""
+    return f"""(milestone IS NULL OR EXISTS(SELECT 1 FROM org_milestones
+        WHERE id=org_advances.milestone AND member_id=org_advances.actor AND {org_growth.current(db)}))"""
+
+
 def level(db,actor):
     if not installed(db):
         return 0
-    return db.execute("SELECT coalesce(max(level),0) FROM org_advances WHERE actor=?",(actor,)).fetchone()[0]
+    return db.execute(f"SELECT coalesce(max(level),0) FROM org_advances WHERE actor=? AND {supported(db)}",
+                      (actor,)).fetchone()[0]
+
+
+def _reassess(db,actor):
+    return [dict(row) for row in db.execute(f"""SELECT id,level,at FROM org_advances
+        WHERE actor=? AND NOT {supported(db)} ORDER BY level""",(actor,))]
 
 
 def _proof(db,actor,now=None,proof=None):
     """An award must still have a current source at assessment and commit."""
-    from . import org_quality, org_sessions, org_lineage
-    for item in db.execute("""SELECT id,kind,reference,created_at FROM org_milestones WHERE member_id=?
+    from . import org_sessions, org_lineage
+    history=("AND id NOT IN (SELECT milestone FROM org_advance_history)"
+             if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_advance_history'").fetchone() else "")
+    for item in db.execute(f"""SELECT id,kind,reference,created_at FROM org_milestones WHERE member_id=?
             AND kind IN ('accepted','repair','review','verified','owner_accept')
-            AND (? IS NULL OR id=?) AND NOT EXISTS
+            AND {org_growth.current(db)} {history} AND (? IS NULL OR id=?) AND NOT EXISTS
             (SELECT 1 FROM org_advances a WHERE a.milestone=org_milestones.id)
             ORDER BY id DESC""",(actor,proof,proof)):
         if item["kind"]=="verified":
-            if not org_quality.installed(db):
-                continue
-            result=db.execute(f"""SELECT * FROM org_sessions WHERE actor=? AND id=? AND note IS NOT NULL
-                AND state='completed' AND cancel=0 AND {org_sessions._VISIBLE} AND EXISTS
-                (SELECT 1 FROM org_quality WHERE job=org_sessions.id AND status='met' AND reviewer!=?)""",
-                (actor,item["reference"],actor)).fetchone()
+            result=db.execute("SELECT * FROM org_sessions WHERE actor=? AND id=?",
+                              (actor,item["reference"])).fetchone()
             if (not result or not org_sessions.sources_current(db,result,now or item["created_at"],
                                                                org_lineage.Inputs())):
                 continue
@@ -71,12 +85,24 @@ def _proof(db,actor,now=None,proof=None):
 
 
 def _advance(db,who,reviewer,now,proof,reason):
-    if who["id"]==reviewer or db.execute("SELECT 1 FROM org_reading WHERE member_id=?",(who["id"],)).fetchone():
+    who=store.member(db,who["id"],active=False)
+    if (not who["active"] or reviewer!=(who["parent_id"] or "owner") or who["id"]==reviewer
+            or who["reading_project"] is not None):
         return False
     floor=level(db,who["id"])
-    if proof:
+    if proof is not None:
         if not _proof(db,who["id"],now,proof):
             return False
+        if held:=_reassess(db,who["id"]):
+            # A new independent milestone restores one unsupported award. Preserve
+            # its original receipt without counting the replacement as a second raise.
+            install(db)
+            prior=held[0]["id"]
+            db.execute("""INSERT INTO org_advance_history(milestone,advance_id,reviewer,at,reason)
+                SELECT milestone,id,reviewer,at,reason FROM org_advances WHERE id=?""",(prior,))
+            db.execute("UPDATE org_advances SET milestone=?,reviewer=?,at=?,reason=? WHERE id=?",
+                       (proof,reviewer,now,reason,prior))
+            return True
         grade=min(len(org_growth.LEVELS)-1,max(floor,org_growth.baseline(db,who)[0])+1)
     else:
         grade=2  # An expressly commissioned specialist, never inferred from a title.
@@ -126,9 +152,19 @@ def _evidence(db,actor,now=None):
         data["delivery"]=dict(db.execute("SELECT version,kind,ok,created_at FROM org_work WHERE id=?",
                                          (data["recent_work"],)).fetchone())
     proof=data["milestone"]=_proof(db,actor,now)
+    if held:=_reassess(db,actor):
+        data["reassessment"]=held
     if proof:
         data["proof"]=dict(db.execute("SELECT kind,created_at,work_id,title FROM org_milestones WHERE id=?",
                                       (proof,)).fetchone())
+        if data["proof"]["kind"]=="verified":
+            # A performance assessment can follow a change of manager. Include a
+            # verifiable receipt without recirculating the private notebook entry.
+            data["proof"]["task"]=dict(db.execute("""SELECT q.job,q.reviewer,q.reviewed,
+                json_array_length(t.evidence) AS assessed,s.helper_count,s.commands
+                FROM org_milestones m JOIN org_quality q ON q.job=m.reference
+                JOIN org_task_tests t ON t.job=q.job JOIN org_sessions s ON s.id=q.job
+                WHERE m.id=?""",(proof,)).fetchone())
     person=store.member(db,actor)
     if person["rank"]!="staff":
         cycle=db.execute("SELECT due FROM org_review_cycles WHERE manager=?",(actor,)).fetchone()
@@ -201,6 +237,9 @@ For each listed report in review_cycle, evaluate the available evidence. Include
 receipt, a specific reason and next step in at most 350 characters. Continue or waiting may be correct.
 Use support for coaching, escalate for unresolved needs, and advance below xhigh only for demonstrated ability
 with a new milestone. Don't penalize lack of opportunities or a participant choosing to disengage.
+Reassessment means prior evidence is unavailable. The corresponding level is on hold. With fresh
+independent proof, advance restores one such award instead of adding a new one. Otherwise identify
+what needs checking. Keep private task content out of the reason.
 Omit a decision if evidence is missing. The review stays open. Never claim a promotion in advance."""
     return guide
 
@@ -232,6 +271,10 @@ def record(db,who,now,key,context,result,next_review):
             (actor,ident,due,key,now,data["receipt"],outcome,reason))
         if saved.rowcount and outcome in ("support","advance","escalate"):
             target=who["parent_id"] if outcome=="escalate" else ident
+            if outcome=="advance" and data.get("proof",{}).get("kind")=="verified":
+                reason="A manager reviewed the member's task evidence."
+            if outcome=="advance" and data.get("reassessment"):
+                reason="A fresh milestone supports the earlier level."
             store.event(db,now,actor,"review",f"Review of {store.member(db,ident)['name']} · {outcome}",
                         reason,peer=target or actor,notify=bool(target))
     missing=_reports(db,actor,due)

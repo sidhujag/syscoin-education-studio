@@ -45,6 +45,8 @@ def _claim(swarm, clock):
         if not row:
             return
         job=dict(row)
+        from . import org_quality
+        job.update(org_quality.assignment(db,row))
         job["expected"]=org_steering.expected(db,job)
         job["directions"]=len(job["expected"])
         job["cancel"]=bool(job["cancel"] or not tasks.valid(db,job,now,swarm))
@@ -190,6 +192,9 @@ def _record(swarm, job, report, clock):
             org_steering.confirm(db,job,report.messages)
             org_steering.finish(db,job["id"],cancel or state=="cancelled")
             tasks.finish(db,job,now,"cancelled" if cancel else state,answer)
+            if answer and getattr(report,"evidence",None):
+                from . import org_evidence
+                org_evidence.save(db,job["id"],report.evidence)
             if answer and report.checks:
                 from . import org_quality
                 org_quality.checks(db,job["id"],report.checks)

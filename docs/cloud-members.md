@@ -58,7 +58,9 @@ With Astra, a member can choose maximum effort for a difficult pass or persisten
 
 From an active task, open its member and select **Steer** to send a correction to that task. A manager can also steer a direct report. A normal chat stays in the conversation. The provider can start a successor turn if the original finished during delivery. Studio checks the direction and subsequent answer together before using the result. An ambiguous session creation is reconciled by lookup. A missing final receipt keeps the cost reservation open and eventually releases the worker slots.
 
-Completion and quality are separate decisions. Managers compare the result with the requested test, the helpers’ completed answers and recorded command exits. A check with mixed or missing exits needs a clean verification before it earns credit. The manager can escalate, or request one different attempt within the original allowance. Reviewers and authors see deferred items in rotation.
+Completion and quality are separate decisions. A scored assignment starts with a public brief, a success criterion and a test for each subject. For example, a comparison of four clients needs four findings. A documented negative can answer a research question. An unknown stays open. Routine tasks and earlier assignments without these checks remain unscored.
+
+Managers see the full approved brief and check the evidence for each finding. They also check the helpers’ completed answers and recorded command exits. A check with mixed or missing exits needs a clean verification before it earns credit. The manager can escalate or request one different attempt with the same criteria within the original allowance. Reviewers and authors see deferred items in rotation. If the supporting evidence is withdrawn, Studio puts the affected promotion on hold. The current manager can restore that level with a fresh, independent milestone at a performance review.
 
 ## One member across channels
 
@@ -95,6 +97,8 @@ Use **Settings → Resources** to add capacity. Members choose from the same ava
 - **Runpod** and **Clore** each require a provider key and separate rental permission. Studio checks the balance and price before requesting capacity for up to an hour. A blank allowance permits the full usable balance. Rentals currently run numeric calculations. Runpod also offers a large CPU option. Check active orders with the provider when disabling new rentals.
 
 Engineering receives an alert if a monitored service stays unhealthy, the machine is under sustained pressure or reports go missing. Scheduled checks and alerts require the worker. On a private call, a member with infrastructure access can refresh capacity even when the team is stopped. Each pass checks up to eight paired SSH servers, oldest report first. It uses the saved host identities and runs only the normal monitoring check. It never dispatches jobs or pulls images. A failed check leaves the previous report to age and withdraws the CPU offer. Reporter-only machines send their own readings.
+
+Open **Settings → Resources → Recent compute results** to see complete numeric results and identify cache hits. See [Repeating a numeric experiment](compute.md) for a seeded benchmark, independent rerun and interpretation of negative findings.
 
 ## Inboxes
 

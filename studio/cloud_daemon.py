@@ -46,7 +46,7 @@ def _wait(stop, interval, workspace, revision):
 
 def _schedule(service, interval, heartbeat):
     swarm = service.swarm
-    cloud_source.configure(swarm)
+    first, registered = True, None
     stop = swarm.org_shutdown
     active = set()
     due = 0
@@ -90,16 +90,25 @@ def _schedule(service, interval, heartbeat):
                             pass  # A hint failure does not prevent a normal scheduling attempt.
                     with org_store.database(swarm.db_path) as db:
                         now = int(time.time())
+                        ctl = org_store.settings(db)
                         enabled = org_runtime.api_authorized(db,swarm)
-                        ready = (enabled
-                                 and org_runtime._ready(db,org_store.settings(db),now))
+                        ready = enabled and org_runtime._ready(db,ctl,now)
                         if ready:
                             free = min(free,org_capacity.available(db,now,service.config.workers))
+                    # Keep heartbeating while another deployment owns the workspace.
+                    # A fresh Start synchronizes before this worker dispatches a turn.
+                    if first or (enabled and registered != ctl["epoch"]):
+                        first = False
+                        if cloud_source.configure(swarm, epoch=ctl["epoch"]) is None:
+                            ready = False
+                        elif enabled:
+                            registered = ctl["epoch"]
                     if ready:
                         for _ in range(free):
                             if not stop.is_set():
                                 active.add(workers.submit(org_runtime.process_one,swarm))
                     if not enabled:
+                        registered = None
                         revision=None
             except Exception:
                 # No provider retries here. Persisted receipts and leases decide

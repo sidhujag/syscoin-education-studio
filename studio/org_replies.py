@@ -31,7 +31,7 @@ def _save(db, event, member, group, question):
 
 def questions(context):
     return [m["id"] for m in context.get("messages",()) if m.get("sender")=="owner"
-            and m.get("kind")=="message" and m.get("body") and not m.get("held_event")]
+            and m.get("kind") in ("message","decision") and m.get("body") and not m.get("held_event")]
 
 
 def origin(db, context, mail):
@@ -186,18 +186,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     return assigned
 
 
-def reply_target(context,mail):
-    recipient=mail["to"]
-    if "answering" in mail:
-        matches=[c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient
-                 and c["id"] in mail["answering"]]
-        if len(set(mail["answering"]))!=len(matches):
-            raise ValueError("Answer only this recipient’s open checks.")
-        return matches[-1] if matches else None
-    incoming=[m for m in context["messages"] if m.get("sender")==recipient and m.get("body")
-              and not m.get("held_event") and m.get("kind") in ("handoff","coach")]
-    received=[m["id"] for m in incoming if m["kind"]=="coach"] or [m["id"] for m in incoming]
-    return received[0] if len(received)==1 else None
 
 
 def answering_check(db,actor,recipient,mail,reply):
@@ -241,17 +229,33 @@ def repeated_check(db,recipient,context,mail,prior):
 
 
 def handoff(db, now, event, sender, recipient, reply, context, mail):
+    if reply and reply==context.get("coaching_request",{}).get("id"):
+        # Trash and source holds can both clear unread without delivery.
+        # A committed manager turn supplies the separate receipt below.
+        db.execute("""CREATE TABLE IF NOT EXISTS org_coaching_replies(
+                   event_id INTEGER PRIMARY KEY REFERENCES org_events(id), read_at INTEGER)""")
+        db.execute("INSERT INTO org_coaching_replies(event_id) VALUES(?)",(event,))
+        return  # A check-in is neither a private check nor a new owner request.
     if "answering" in mail:
         sources={r["id"] for r in context.get("open_checks",()) if r["sender"]==recipient}
         for source in sources.intersection(mail["answering"]):
             _answered(db,now,source,sender,event)
-    elif reply and (_answered(db,now,reply,sender,event) or db.execute(
-            "SELECT 1 FROM org_events WHERE id=? AND kind='coach'",(reply,)).fetchone()):
+    elif reply and _answered(db,now,reply,sender,event):
         # This already resolved a colleague's request. It cannot also start
         # a new check on an unrelated owner DM in the same packet.
         return
     if question:=origin(db,context,mail):
         _save(db,event,recipient,None,question)
+
+
+def coaching_read(db, event, *, at=None):
+    """Preserve prior explicitly linked replies. New ones require a positive delivery receipt."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_coaching_replies'").fetchone():
+        return True
+    if at is not None:
+        db.execute("UPDATE org_coaching_replies SET read_at=? WHERE event_id=? AND read_at IS NULL",(at,event))
+    return not db.execute("SELECT 1 FROM org_coaching_replies WHERE event_id=? AND read_at IS NULL",
+                          (event,)).fetchone()
 
 
 def _answered(db,now,event,member,answer):
@@ -364,11 +368,59 @@ def due(db, *, owner_only=False, actor=None, now=None):
                                        actor=actor,owner_only=owner_only)}
 
 
+def _coaching(db,who,now,context,inputs):
+    """A direct manager's latest check-in stays answerable after the initial turn."""
+    manager=who["parent_id"]
+    if not manager or context.get("simulation"):
+        return
+    row=db.execute("""SELECT c.id,c.body,c.unread FROM org_events c
+        WHERE c.id=(SELECT max(id) FROM org_events WHERE member_id=? AND peer_id=? AND kind='coach')
+          AND NOT EXISTS(SELECT 1 FROM org_events r WHERE r.member_id=c.peer_id AND r.peer_id=c.member_id
+                         AND r.kind='handoff' AND r.reply_to=c.id)
+          AND NOT EXISTS(SELECT 1 FROM org_held_events h WHERE h.event_id=c.id)""",(manager,who["id"])).fetchone()
+    if not row:
+        return
+    if row["unread"] and not any(m["id"]==row["id"] and m.get("body") and not m.get("held_event")
+                                 for m in context["messages"]):
+        return
+    if not inputs.filter(db,now,"event",[row["id"]]):
+        return dict(id=row["id"],sender=manager,body=row["body"])
+
+
+def reply_target(context,mail):
+    """Resolve private check IDs only for their sender, separately from coaching."""
+    recipient=mail["to"]
+    coach=context.get("coaching_request")
+    incoming=[m for m in context["messages"] if m.get("sender")==recipient and m.get("body")
+              and not m.get("held_event") and m.get("kind") in ("coach","handoff")]
+    if mail.get("check_in"):
+        if (not coach or coach["sender"]!=recipient or coach["id"]!=mail["check_in"]
+                or mail.get("answering") or mail.get("for_owner") or mail.get("needs_reply")):
+            raise ValueError("Answer the manager’s check-in in a separate private message.")
+        return coach["id"]
+    if mail.get("answering"):
+        matches=[c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient
+                 and c["id"] in mail["answering"]]
+        if len(set(mail["answering"]))!=len(matches):
+            raise ValueError("Answer only this recipient’s open checks.")
+        return matches[-1]
+    # Older packets had no separate check_in field. Only the single newly
+    # delivered coach can be inferred, never a prior or ambiguous conversation.
+    if ("check_in" not in mail and coach and len(incoming)==1 and incoming[0]["id"]==coach["id"]
+            and not mail.get("for_owner") and not mail.get("needs_reply")):
+        return coach["id"]
+    if "answering" not in mail:
+        checks=[m["id"] for m in incoming if m["kind"]=="handoff"]
+        if len(checks)==1:
+            return checks[0]
+
+
 def _references(db,who,now,context,schema,inputs):
     """Keep the origin of checks across turns, including a colleague's own delegation."""
     ids=questions(context)
     guidance=""
     private=[]
+    coach=_coaching(db,who,now,context,inputs)
     if _installed(db) and not context.get("simulation"):
         rows=list(db.execute("""SELECT e.id,e.member_id AS sender,e.body,e.unread
             FROM org_chat_routes r JOIN org_events e ON e.id=r.event JOIN org_members m ON m.id=e.member_id
@@ -379,9 +431,9 @@ def _references(db,who,now,context,schema,inputs):
         contacts={c["id"] for c in context["contacts"]}
         private=[dict(id=r["id"],sender=r["sender"],body=r["body"]) for r in rows
                  if r["sender"] in contacts and (not r["unread"] or r["id"] in visible) and r["id"] not in hidden]
-        if len(private)==1 and private[0]["id"] in visible:
+        if not coach and len(private)==1 and private[0]["id"] in visible:
             private=[]
-    if not private and len(ids)<2:
+    if not private and len(ids)<2 and not coach:
         return ""
     messages=schema["properties"]["messages"]["items"]
     for spec in messages.get("anyOf",[messages]):
@@ -394,12 +446,27 @@ def _references(db,who,now,context,schema,inputs):
         if private and "to" in fields:
             fields["answering"]={"type":"array","items":{"type":"integer","enum":[p["id"] for p in private]}}
             spec["required"].append("answering")
+        if coach and "to" in fields:
+            fields["check_in"]={"type":"integer","enum":[0,coach["id"]]}
     if len(ids)>1:
         guidance+="\nFor each outgoing check, set for_owner to the owner message ID it concerns, or 0 if unrelated."
+        management=schema["properties"].get("management")
+        if management:
+            management["properties"]["for_owner"]={"type":"integer","enum":[0,*ids]}
+            guidance+=("\nSet management.for_owner to the exact owner message or decision requesting the "
+                       "staffing action, or 0 for an independent change or no action. A replacement, retirement "
+                       "or held staffing action substitutes a roster receipt for your report. Only the selected "
+                       "request gets that receipt. Other questions return separately. Otherwise use your report "
+                       "to answer all the owner's questions in this batch.")
     if private:
         context["open_checks"]=private
         guidance+=("\nOpen checks are requests from colleagues still awaiting a reply. In a private message, "
                    "list in answering just the check IDs you are answering for that recipient, otherwise [].")
+    if coach:
+        context["coaching_request"]=coach
+        guidance+=("\nSend your manager a separate private reply to coaching_request. Set check_in to its ID "
+                   "only on that reply, otherwise 0. Keep answering empty, for_owner 0 and needs_reply false "
+                   "on the check-in reply when those fields are offered.")
     return guidance
 
 
@@ -537,12 +604,12 @@ def _defer_checks(db,actor,context,result):
         saved=db.execute("""INSERT OR IGNORE INTO org_chat_deferred
             SELECT r.event FROM org_chat_routes r JOIN org_events q ON q.id=r.question
             WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NULL
-              AND q.member_id='owner' AND q.kind='message'""",(key,actor))
+              AND q.member_id='owner' AND q.kind IN ('message','decision')""",(key,actor))
         if saved.rowcount:
             db.execute("UPDATE org_events SET unread=1 WHERE id=? AND peer_id=?",(key,actor))
 
 
-def finish(db,now,who,context,result,report,*,held=False):
+def finish(db,now,who,context,result,report,*,held=False,correction=""):
     actor=who["id"]
     posted=None
     hint=None
@@ -574,7 +641,7 @@ def finish(db,now,who,context,result,report,*,held=False):
             if not org_readers.visible(who,text):
                 raise ValueError()
         except ValueError:
-            text=("Studio held this change. It hasn’t been applied." if held else
+            text=(correction or "Studio held this change. It hasn’t been applied." if held else
                   "I couldn’t share that answer here. Please check with me in private.")
         event=org_chat.post(db,now,dict(group_id=group["id"],revision=group["revision"],
             body=text,reply_to=request["posts"][-1]),actor=actor,answer=True)["event_id"]

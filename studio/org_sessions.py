@@ -3,7 +3,7 @@
 import re
 import secrets
 
-from . import org_brain as brain, org_knowledge, org_lineage, org_store as store
+from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_store as store
 
 OPEN = "('queued','starting','unknown','running','stopping')"
 ACTIVE = "('starting','unknown','running','stopping')"
@@ -39,6 +39,7 @@ def install(db):
         job INTEGER REFERENCES org_sessions(id), call_id TEXT, digest TEXT NOT NULL,
         note_ids TEXT NOT NULL, PRIMARY KEY(job,call_id)) WITHOUT ROWID""")
     if policy(db):
+        db.execute("CREATE INDEX IF NOT EXISTS org_session_note ON org_sessions(note) WHERE note IS NOT NULL")
         if "first_job" not in {r[1] for r in db.execute("PRAGMA table_info(org_member_stores)")}:
             db.execute("ALTER TABLE org_member_stores ADD COLUMN first_job INTEGER NOT NULL DEFAULT 0")
         columns = {r[1] for r in db.execute("PRAGMA table_info(org_sessions)")}
@@ -69,6 +70,7 @@ def install(db):
            searches INTEGER DEFAULT 0, commands INTEGER DEFAULT 0,
            effort TEXT NOT NULL DEFAULT '', verify TEXT NOT NULL DEFAULT '')""",
         "CREATE INDEX org_session_due ON org_sessions(state,due)",
+        "CREATE INDEX org_session_note ON org_sessions(note) WHERE note IS NOT NULL",
         "CREATE UNIQUE INDEX org_session_remote ON org_sessions(session) WHERE session!=''",
         f"CREATE UNIQUE INDEX org_session_pending ON org_sessions(actor) WHERE state IN {OPEN}",
     ):
@@ -117,8 +119,16 @@ def configure(db, now, data, *, model, key_revision):
     return overview(db,now)
 
 
-_VISIBLE = """(note IS NULL OR EXISTS (SELECT 1 FROM org_notes n WHERE n.id=org_sessions.note
+_VISIBLE = """(org_sessions.note IS NULL OR EXISTS (SELECT 1 FROM org_notes n WHERE n.id=org_sessions.note
                AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL))"""
+
+
+def visible_sql(db):
+    """Read the indexed invalidation marker, even for pre-upgrade workspaces."""
+    if not org_evidence.installed(db):
+        return _VISIBLE
+    return _VISIBLE+""" AND (org_sessions.state!='completed' OR NOT EXISTS(
+        SELECT 1 FROM org_task_runs r WHERE r.job=org_sessions.id AND r.digest=''))"""
 
 
 def _numbers(text):
@@ -148,7 +158,7 @@ def for_call(db, who, now, query=None, *, turns=()):
         criteria=f"actor=? AND (state IN {OPEN} OR updated>?)"
         args=(actor,now-store.DAY)
     rows=list(db.execute(f"""SELECT id,title,state,answer,actor,updated,event_id,turn
-        FROM org_sessions WHERE {_VISIBLE} AND {criteria}
+        FROM org_sessions WHERE {visible_sql(db)} AND {criteria}
         ORDER BY state IN {OPEN} DESC,updated DESC,id DESC LIMIT 8""",args))
     held=org_lineage.Inputs().filter(db,now,"event",[r["event_id"] for r in rows])
     if turns:
@@ -172,7 +182,7 @@ def recall(db, who, now, context, inputs):
     actor = who["id"]
     rows = list(db.execute(f"""SELECT id, actor, title, state, answer, updated, cents, spent, event_id,
         effort,verify,helper_count
-        FROM org_sessions WHERE {_VISIBLE} AND
+        FROM org_sessions WHERE {visible_sql(db)} AND
         ((actor=? AND ((NOT ? AND state IN {OPEN}) OR (state NOT IN {OPEN} AND updated>?))) OR
          ((actor=? OR ?='coordinator') AND id IN (SELECT value FROM json_each(?))))
         ORDER BY id IN (SELECT value FROM json_each(?)) DESC,id DESC LIMIT 8""",
@@ -191,7 +201,8 @@ def recall(db, who, now, context, inputs):
 
 
 def current(db, references):
-    return all(db.execute(f"SELECT 1 FROM org_sessions WHERE id=? AND state=? AND {_VISIBLE}",
+    predicate=visible_sql(db)
+    return all(db.execute(f"SELECT 1 FROM org_sessions WHERE id=? AND state=? AND {predicate}",
                           ref).fetchone() for ref in references)
 
 
@@ -208,13 +219,26 @@ def attach(db, who, now, context, schema):
     context["session_offer"]=dict(revision=plan["revision"],remaining_cents=remaining,
                                     helpers=max(0,limit-1),efforts=efforts)
     text={"type":"string"}
-    options = dict(effort=brain._choice(*efforts),verify=text) if len(efforts)>1 else {}
+    options = dict(effort=brain._choice(*efforts)) if len(efforts)>1 else {}
+    target=brain._object(subject=text,test=text,accept=brain._choice("yes","no","either"))
     schema["properties"]["task"]=brain._object(kind=brain._choice("",*KINDS), title=text, brief=text,
-                     helpers={"type":"integer"},cents={"type":"integer"},**options)
+                     helpers={"type":"integer"},cents={"type":"integer"},verify=text,
+                     targets={"type":"array","items":target},**options)
     schema["required"].append("task")
+    trial_guide=""
+    if org_evidence.recent(context) or any(i.get("compute_trials") for i in context.get("quality_followup",())):
+        schema["properties"]["task"]["properties"]["evidence_jobs"]={"type":"array","items":{"type":"integer"}}
+        schema["properties"]["task"]["properties"]["minimum_executions"]={"type":"integer","minimum":0,"maximum":8}
+        schema["properties"]["task"]["properties"]["trial_check"]=brain._choice(*org_evidence.TRIAL_RULES)
+        trial_guide=("For scored work using compute_pool.recent, declare every supporting request ID in "
+                     "task.evidence_jobs (up to 8). Use one request per distinct completed execution. "
+                     "Set task.minimum_executions to the number of distinct executions the criterion requires. "
+                     "Choose trial_check equal_output to compare results, meet_target or miss_target to require "
+                     "every benchmark to pass or miss, observe for an open investigation. Copy these requirements "
+                     "on a retry. Without local trials leave IDs and trial_check empty and minimum_executions=0. ")
     return (
         "\nOwn your agenda. Work directly by default. Request a task only for additional work worth "
-        "the expense. Otherwise return task with empty strings and zeros. Use a named teammate for "
+        "the expense. Otherwise return task with empty strings, zeros and targets=[]. Use a named teammate for "
         "ongoing responsibilities. Choose research for public web research, review for independent "
         "analysis, check for an offline OpenAI Linux sandbox or browser for interactive work in "
         "OpenAI’s hosted browser. New sites and sign-in prompt the owner in Work. "
@@ -224,9 +248,16 @@ def attach(db, who, now, context, schema):
         "positive USD cents within session_offer. Include no private material, account details or messages. "
         "Set helpers=0 unless independent parallel checks would improve the result. Otherwise specify their "
         "distinct checks in the brief and request up to session_offer.helpers. "
-        + ("Leave effort and verify empty for routine tasks. Use max for a difficult single pass or "
-           "persistent for a hard problem with feedback that can change the next attempt. For either, "
-           "give a specific falsifiable success test in verify (300 characters). Persistent work can run "
+        "For scored work, including helper assignments, state a public, falsifiable overall success "
+        "criterion in verify (300 characters). List every required subject separately in targets "
+        "(1–8). Give each a unique subject (60 characters), a test expressed as a concrete yes/no "
+        "question (160 characters), and accept yes, no or either. Use either for investigations where "
+        "a decisive negative result is useful. Never combine different cases under one subject. "
+        "For unscored routine work leave verify empty and targets=[]. "
+        + trial_guide
+        + ("Leave effort empty for routine tasks. Use max for a difficult single pass or "
+           "persistent for a hard problem with feedback that can change the next attempt. Both require "
+           "verify and targets. Persistent work can run "
            "up to 24 hours. Prefer leaving capacity for other work. Helpers may question each other. "
            if options else "") +
         "my_tasks contains previous "
@@ -238,7 +269,7 @@ def attach(db, who, now, context, schema):
     )
 
 
-def stage(db, who, key, now, context, choice):
+def stage(db, who, key, now, context, choice, *, trace=()):
     offer=context.get("session_offer")
     plan=policy(db)
     if (not eligible(who) or context.get("simulation") or not offer or not plan or plan["revision"]!=offer["revision"]
@@ -252,9 +283,11 @@ def stage(db, who, key, now, context, choice):
     if effort not in _efforts(plan["model"]):
         raise store.Conflict("The selected model cannot use that effort.")
     from . import org_quality
-    verify=store.clean(choice.get("verify",""),300,"success test") if (
-        effort or (helpers and choice.get("verify"))) else ""
-    followup=org_quality.check_followup(context,choice)
+    verify=store.clean(choice.get("verify",""),300,"success test",optional=not effort)
+    targets=org_quality.targets(choice.get("targets",[]),verify)
+    followup=org_quality.check_followup(db,who,now,context,choice,targets)
+    if targets:
+        binding=org_evidence.prepare(db,context,choice)
     if db.execute(f"SELECT 1 FROM org_sessions WHERE actor=? AND state IN {OPEN}",(who["id"],)).fetchone():
         raise store.Conflict("Another task is in progress.")
     if cents+reserved(db,now)>plan["daily"]:
@@ -265,8 +298,19 @@ def stage(db, who, key, now, context, choice):
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)""",
         (key,who["id"],who["sector"],plan["model"],secrets.token_hex(16),store.settings(db)["epoch"],
          plan["revision"],title,choice["kind"],brief,helpers,cents,now,now,event,effort,verify)).lastrowid
-    if followup:
-        db.execute("UPDATE org_quality SET followup=? WHERE job=? AND followup IS NULL",(job,followup))
+    # Only the filtered note IDs actually shown to the assigning member.
+    # Keep this revocation edge local. Never attach their private notebook
+    # text or an unrelated member's memories to a managed session.
+    # On-demand lookup extends the private trace after the original context
+    # has been prepared. Store the union once, with no note text.
+    notes=sorted({n["id"] for n in context.get("memory",()) if type(n.get("id")) is int}
+                 | {ref for family,ref,*_ in trace if family=="note" and type(ref) is int})
+    if notes:
+        db.execute("INSERT INTO org_session_lookups VALUES(?,?,?,?)",
+                   (job,"@brief","",store.compact(notes)))
+    if targets:
+        org_quality.plan(db,job,targets,followup)
+        org_evidence.plan(db,job,binding)
 
 
 def cards(db, now):
@@ -275,7 +319,7 @@ def cards(db, now):
     rows=list(db.execute(f"""SELECT id,title,actor AS lead_id,state AS status,kind,updated AS updated_at,
         event_id,session,answer,spent,cents,inputs,outputs,cached,helper_count,turn_count,searches,commands,
         effort,verify,helpers
-        FROM org_sessions WHERE {_VISIBLE} ORDER BY state IN {OPEN} DESC,id DESC LIMIT 50"""))
+        FROM org_sessions WHERE {visible_sql(db)} ORDER BY state IN {OPEN} DESC,id DESC LIMIT 50"""))
     hidden=org_lineage.Inputs().filter(db,now,"event",[r["event_id"] for r in rows])
     visible=[dict(row,category="Task") for row in rows if row["event_id"] not in hidden]
     from . import org_quality
@@ -293,7 +337,7 @@ def references(db, job):
 
 def sources_current(db,job,now,inputs):
     from . import org_steering
-    if not org_steering.sources(db,now,job,inputs):
+    if not org_evidence.current(db,job["id"]) or not org_steering.sources(db,now,job,inputs):
         return False
     if inputs.filter(db,now,"event",[job["event_id"]]):
         return False
@@ -340,6 +384,7 @@ def finish(db, job, now, outcome, answer):
                                     f"Task #{job['id']} • "+job["kind"])
                 db.execute("UPDATE org_sessions SET note=? WHERE id=?",(note,job["id"]))
                 org_knowledge.depends_on(db,note,references(db,job))
+                org_evidence.link(db,job["id"],note)
                 from . import org_quality
                 org_quality.returned(db,actor,job,now)
             db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,actor["id"]))

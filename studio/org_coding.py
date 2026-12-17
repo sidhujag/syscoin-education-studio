@@ -161,7 +161,7 @@ def _new_case(db, now, data, description, lead):
 
 def _engineer(db, lead):
     from . import org_growth, org_reviews
-    skill=("(SELECT coalesce(max(level),0) FROM org_advances WHERE actor=m.id)"
+    skill=(f"(SELECT coalesce(max(level),0) FROM org_advances WHERE actor=m.id AND {org_reviews.supported(db)})"
            if org_reviews.installed(db) else "0+0")
     row = db.execute(f"""SELECT m.id FROM org_members m WHERE active AND sector='engineering'
         ORDER BY (m.id=? AND rank='staff') DESC,

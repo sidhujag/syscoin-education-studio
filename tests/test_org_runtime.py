@@ -107,6 +107,73 @@ class OrganizationRuntime(TestCase):
         self.before, self.during, self.answer = before, during, answer
         return self.process()
 
+    def test_rejected_session_cannot_broadcast_or_learn_a_launch(self):
+        from studio import org_sessions
+        self.swarm.org_cloud_engineering=True
+        model=self.swarm.org_api_model
+        with store.database(self.path,write=True) as db:
+            org_sessions.configure(db,self.now,dict(revision=0,daily=100,model=model,key_revision=1,
+                confirm_spend=True),model=model,key_revision=1)
+        self.ask("coordinator","Please start this review and tell Engineering.")
+        claim="The separate review is running."
+        self.assertTrue(self.tick(task=dict(kind="review",title="Review",brief="Compare both samples.",
+            helpers=0,cents=101,verify="",targets=[]),report=claim,team_lesson=claim,memory=claim,focus=claim,
+            messages=[mail("engineering",claim)]))
+        self.assertFalse(self.rows("SELECT id FROM org_sessions"))
+        self.assertFalse(self.rows("SELECT id FROM org_notes WHERE body=?",claim))
+        self.assertFalse(self.rows("SELECT id FROM org_events WHERE body=?",claim))
+        self.assertFalse(self.rows("SELECT id FROM org_minds WHERE focus=?",claim))
+        self.assertIn("No task started",self.one("SELECT body FROM org_events WHERE kind='blocked'")[0])
+
+    def test_new_heartbeat_between_claim_and_preparation_is_available_to_the_same_turn(self):
+        from studio import org_compute,org_fleet
+        self.swarm.org_cloud_engineering=True
+        self.ask("coordinator","Run the public counter on our available CPU.")
+        claim=runtime._claim
+        def refresh(db,*args,**kw):
+            receipt=claim(db,*args,**kw)
+            self.now+=1
+            org_fleet.sample(db,"script",1,"Synthetic CPU",self.now,{},offer=True)
+            return receipt
+        with store.database(self.path,write=True) as db:
+            org_compute.install(db)
+            org_fleet.sample(db,"script",1,"Synthetic CPU",self.now,{},offer=True)
+        with patch.object(runtime,"_claim",side_effect=refresh):
+            self.assertTrue(self.tick(compute=dict(action="cpu",job=0,purpose="Counter",program="print(4)")))
+        self.assertEqual(self.one("SELECT state FROM org_compute")[0],"queued")
+
+    def test_compute_receipt_corrects_group_success_when_not_launched(self):
+        from studio import org_compute,org_fleet
+        self.swarm.org_cloud_engineering=True
+        room=self.owner_action("create_group",title="Run",members=["coordinator","marketing"])["group_id"]
+        plan=dict(action="cpu",job=0,purpose="Public sample",program="print(4)")
+        claim="I started a fresh sample."
+        def attempt(detail,**options):
+            self.owner_action("group_message",group_id=room,revision=1,body="@Aster Please run the sample.")
+            self.assertTrue(self.tick(after=5,compute=plan,report=claim,group_reply=claim,memory=claim,
+                team_lesson=claim,messages=[mail("engineering",claim)],**options))
+            body=self.one("SELECT body FROM org_events WHERE member_id='coordinator' AND kind='group' ORDER BY id DESC LIMIT 1")[0]
+            self.assertIn(detail,body)
+            self.assertFalse(self.rows("SELECT id FROM org_notes WHERE body=?",claim))
+            self.assertFalse(self.rows("SELECT id FROM org_events WHERE body=?",claim))
+        with store.database(self.path,write=True) as db:
+            org_fleet.sample(db,"fixture",1,"Fixture CPU",self.now,{},offer=True)
+            org_compute.install(db)
+        attempt("settings changed",during=lambda:self.update("UPDATE org_compute_policy SET revision=revision+1"))
+        self.assertFalse(self.rows("SELECT id FROM org_compute"))
+        with store.database(self.path,write=True) as db:
+            who=store.member(db,"marketing")
+            ctx={}
+            org_compute.attach(db,who,self.now,ctx,dict(properties={},required=[]))
+            job=org_compute.stage(db,who,100,self.now,ctx,plan)
+            self.assertIsNotNone(job)
+        attempt("already underway")
+        with store.database(self.path,write=True) as db:
+            self.assertEqual(org_compute.exchange(db,self.now,"worker","cpu",{})["job"],job)
+            org_compute.exchange(db,self.now+1,"worker","cpu",dict(job=job,output="4"))
+        attempt("reused execution")
+        self.assertEqual(self.one("SELECT count(DISTINCT execution_id) FROM org_compute")[0],1)
+
     def test_reporting_line_memory_boundaries_and_work_handoff_survive_restart(self):
         with store.database(self.path, write=True) as db:
             for target, audience, title in (("auxpow","personal","My own note"),
@@ -121,7 +188,7 @@ class OrganizationRuntime(TestCase):
         self.assertIn("project", self.sent[-1])
         self.assertTrue(self.tick(after=5, messages=[mail("protocol")]))
         self.assertIn("charter", self.sent[-1])
-        self.assertTrue(self.tick(after=5, messages=[mail("auxpow")], deliverable=BRIEF,
+        self.assertTrue(self.tick(after=5, messages=[dict(mail("auxpow"),attach_work=-1)], deliverable=BRIEF,
                                   team_lesson="Ask which check rules out the proposed example."))
         self.restart()
         self.assertTrue(self.tick(after=5, during=lambda: self.ask("auxpow","A new question."),

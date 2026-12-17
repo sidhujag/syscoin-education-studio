@@ -23,8 +23,11 @@ _GOALS = {
 _TOPIC = re.compile(r"\b(?:stud(?:y|ies)|experiments?|hypothes[ie]s|controlled trial|cohort|experimentos?|estudios?)\b",re.I)
 _STUDY = r"\b(?:stud(?:y|ies)|experiments?|estudios?|experimentos?)\b"
 _LABEL = r"(?:(?:(?:number|no|n[úu]m(?:ero)?|id)\.?|n\.?[º°])\s*[:#]?|[:#])\s*"
-_UNIT = (r"(?:[.,]\d+|\s*/\s*\d+|\s*[%‰]|\s+(?:of|de)\s+\d+|"
-         r"\s*(?:ms|seconds?|minutes?|hours?|days?|weeks?|d[ií]as?|semanas?|percent|por\s+ciento)\b)")
+_DURATION = (r"ms|s|secs?|segs?|mins?|h|hrs?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|"
+             r"segundos?|minutos?|horas?|d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?")
+_AMOUNT = r"usd|cad|eur|gbp|sys|btc|eth|usdt|usdc|cents?|dollars?|d[oó]lar(?:es)?|euros?|centavos?|pesos?"
+_UNIT = (r"(?:[.,]\d+|\s*/\s*\d+|\s*[%‰$€£]|\s+(?:of|de)\s+\d+|"
+         r"\s*(?:"+_DURATION+"|"+_AMOUNT+r"|percent|por\s+ciento)\b)")
 _MEASURE = re.compile(r"[$€£]\s*\d+(?:[.,]\d+)?|\b\d+"+_UNIT,re.I)
 # A marked ID is explicit. A bare number in “study 3 days” is a measurement.
 _NUMBER = re.compile(_STUDY+r"\s*(?:"+_LABEL+r"|(?!\d+"+_UNIT+r"))(\d{1,16})\b(?![.,/]\d|%)",re.I)

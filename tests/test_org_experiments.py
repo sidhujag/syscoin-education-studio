@@ -362,7 +362,9 @@ class AgentStudies(TestCase):
 
     def test_study_measurement_is_not_a_scheduled_assignment(self):
         studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
-        for unit in ("1 day","1 %","1 percent","1\u00a0%","1 / 5","1 of 6","1 día","1 por ciento"):
+        for unit in ("1 day","1 %","1 percent","1\u00a0%","1 / 5","1 of 6","1 día","1 por ciento",
+                     "1 segundo","1 minuto","1 hora","1 hr","1 seg","1 mes","1 año",
+                     "1 month","1 year","1 USD","1 SYS","1 euro","1 dólar","1 €"):
             with self.subTest(unit=unit):
                 ctx,schema,_=self.offer("coordinator",messages=[dict(body=f"Study {unit} of the results.")])
                 self.assertNotIn("task",ctx.get("experiments",{}))
@@ -372,6 +374,31 @@ class AgentStudies(TestCase):
                 self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
         ctx=self.offer("coordinator",messages=[dict(body="Stop study #1 after release #7.")])[0]
         self.assertEqual(ctx["experiments"]["task"]["id"],1)
+        for sentence in ("Revisa el experimento 1 hora después del lanzamiento.",
+                         "Check study 1 hour after launch."):
+            ctx=self.offer("coordinator",voice_request=dict(source="Studio call",request=sentence))[0]
+            self.assertNotIn("task",ctx.get("experiments",{}))
+        # A marked ID is unambiguous even when a time unit follows it.
+        ctx=self.offer("coordinator",messages=[dict(body="Revisa el estudio #1 horas después.")])[0]
+        self.assertEqual(ctx["experiments"]["task"]["id"],1)
+
+    def test_time_and_cost_questions_leave_the_numbered_proposal_due(self):
+        self.start("rpc",subject="CLI")
+        self.start("protocol",subject="SDK")
+        studies.act(self.db,self.now,"engineering",dict(DESIGN,subject="Release",consequential=True))
+        questions=[f"¿Puedes revisar el experimento 3 {unit} después del lanzamiento?"
+                   for unit in ("segundos","minutos","horas","semanas","meses","años")]
+        questions.extend(("Can we review the study 3 hours after launch?", "Check the study 3 seconds later.",
+                          "Did we allocate the study 3 SYS per participant?", "Did we charge the study 3 cents?",
+                          "¿Asignamos al estudio 3 euros por informe?", "¿Costó el estudio 3 dólares?"))
+        for question in questions:
+            with self.subTest(question=question):
+                ctx,schema,_=self.offer("coordinator",messages=[dict(body=question)])
+                self.assertNotIn("task",ctx.get("experiments",{}))
+                self.assertNotIn("stop_study",str(schema))
+                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
+                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
+        self.assertEqual(self.action("coordinator","start")["id"],3)
 
     def test_conflicting_reason_holds_scheduled_single_and_mixed_stops(self):
         self.start("rpc",subject="CLI")

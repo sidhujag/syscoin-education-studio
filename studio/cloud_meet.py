@@ -17,12 +17,13 @@ import secrets
 import signal
 import time
 
-from . import cloud_calendar, cloud_voice, org_store as store
+from . import cloud_calendar, cloud_voice, org_attendance, org_store as store
 from .attendee import Attendee
 
 LOG=logging.getLogger(__name__)
 _JOINED=("joined_recording","joined_not_recording")
-_DONE=("leaving","post_processing","ended","data_deleted")
+_GONE=("post_processing","ended","data_deleted")
+_DONE=("leaving",*_GONE)
 _DEPART=object()
 
 
@@ -192,7 +193,8 @@ async def _first(*actions):
         await asyncio.gather(*jobs,return_exceptions=True)
 
 
-async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None):
+async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
+                on_exit=None):
     """Forward audio immediately. Database and tool I/O run off the media path."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
@@ -371,10 +373,18 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
     if captions:
         sources.append(asyncio.create_task(identify()))
+    disruption=False
     try:
         done,_=await asyncio.wait([reader,recorder,*sources],return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
+        disruption=not leaving.is_set() and (sources[0] in done or reader in done and not clean_close)
+    except Exception as error:
+        # WebSocket closure is separate from invalid PCM, bad identity or a
+        # failed tool. The latter do not justify a fresh paid session.
+        from websockets.exceptions import ConnectionClosed
+        disruption=isinstance(error,(ConnectionClosed,ConnectionError,EOFError,TimeoutError))
+        raise
     finally:
         # Stop transmitting audio immediately, even on cancellation by the
         # invitation watcher. Keep the reader alive for the last receipt.
@@ -383,6 +393,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         floor.admitted.pop(actor,None)
         for task in sources:
             task.cancel()
+        if on_exit:
+            on_exit(disruption)
         try:
             if not reader.done() and not recorder.done():
                 with contextlib.suppress(TimeoutError,ConnectionError,RuntimeError):
@@ -424,14 +436,47 @@ async def _status(api,path,joined):
         await asyncio.sleep(2 if joined.is_set() else .6)
 
 
+def _bot(service,ticket,bot):
+    with store.database(service.swarm.db_path,write=True) as db:
+        db.execute("UPDATE org_attendance SET bot=? WHERE ticket=?",(bot,ticket))
+        active=org_attendance.allowed(db,ticket,int(time.time()))
+    if not active:
+        raise store.Conflict("Meet attendance changed.")
+
+
+def _leave(api,path,disruption):
+    # A media stream going quiet alone says nothing about host removal.
+    # Only a still-admitted participant can offer an agent a recovery choice.
+    dropped=False
+    if disruption:
+        with contextlib.suppress(Exception):
+            dropped=api(path)["state"] in _JOINED
+    receipt=api(path+"/leave",{}) or {}
+    return dropped,receipt.get("state") in _GONE
+
+
+async def _control(service,ticket):
+    """Listen for a privacy stop even in the lobby or during a quiet call."""
+    def active():
+        with store.database(service.swarm.db_path) as db:
+            return org_attendance.allowed(db,ticket,int(time.time()))
+    while await asyncio.to_thread(active):
+        await asyncio.sleep(1)
+
+
 async def visit(service, api, lobby, invite, floor, *, connect=sdk):
     """Wait for real admission before opening a paid Live session."""
     path=None
     normal=False
     opened=False
     confirmed=asyncio.Event()
+    departure=None
+    def leave(disruption):
+        nonlocal departure
+        if path and not departure:
+            departure=asyncio.create_task(asyncio.to_thread(_leave,api,path,disruption))
     claim=asyncio.create_task(asyncio.to_thread(cloud_voice.reserve,service,invite.actor,invite.ticket,
-                                              room=invite.room,expiry=invite.end))
+                                              room=invite.room,expiry=invite.end,invitation=invite))
     try:
         _,sector=await asyncio.shield(claim)
     except asyncio.CancelledError as exc:
@@ -466,6 +511,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                 if not re.fullmatch(r"bot_[a-zA-Z0-9_-]+",bot):
                     raise ValueError("Missing participant ID.")
                 path="/"+bot
+                await asyncio.to_thread(_bot,service,invite.ticket,bot)
                 return bot
             # A cancelled coroutine cannot undo an in-flight HTTP POST. Recover
             # the issued participant ID before the outer cleanup runs.
@@ -505,7 +551,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                         if result.get("saved") and any(line["role"]=="user" for line in batch["lines"]):
                             revisions+=1
                         return result
-                    if time.time()-invite.start>45:
+                    if invite.attempt or time.time()-invite.start>45:
                         floor.opened=True
                     if track:
                         from .cloud_captions import Captions
@@ -530,11 +576,11 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                         return []
                     await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
                                 name=plan["bot_name"],captions=identify if track else None,
-                                boundary=speakers.boundary if track else None)
+                                boundary=speakers.boundary if track else None,on_exit=leave)
             deadline=asyncio.timeout(max(.01,invite.end-time.time()))
             try:
                 async with deadline:
-                    await _first(_status(api,path,joined),media())
+                    await _first(_status(api,path,joined),media(),_control(service,invite.ticket))
             except TimeoutError:
                 if not deadline.expired():
                     raise
@@ -545,18 +591,71 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
         normal=exc.args==(_DEPART,) and (not opened or confirmed.is_set())
         raise
     finally:
+        dropped=departed=False
         try:
-            if path:
-                await asyncio.to_thread(api,path+"/leave",{})
+            leave(False)
+            if departure:
+                dropped,departed=await asyncio.shield(departure)
         finally:
             floor.reserved.discard(invite.ticket)
-            await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal)
+            await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal,
+                                    disrupted=dropped,departed=departed)
 
 
 def _name(service,invite):
-    with store.database(service.swarm.db_path) as db:
+    with store.database(service.swarm.db_path,write=True) as db:
         cloud_calendar.verify(db,invite.actor,invite.address)
+        org_attendance.check(db,invite.ticket,int(time.time()))
+        # A lost create receipt has an unknown outcome. Never POST again.
+        db.execute("UPDATE org_attendance SET bot='?' WHERE ticket=?",(invite.ticket,))
         return store.member(db,invite.actor)["name"]
+
+
+def _reconcile(service,api,now,running):
+    """Finish a named participant after a delayed exit or a connector restart."""
+    workspace=service.swarm.db_path
+    with store.database(workspace) as db:
+        if not org_attendance.installed(db):
+            return False
+        waiting=db.execute("""SELECT a.ticket,a.bot,a.state,c.status,coalesce(c.last_ping,c.start)
+                      FROM org_attendance a JOIN org_calls c ON c.ticket=a.ticket
+                      WHERE a.expires>? AND a.bot!=''""",(now,)).fetchall()
+    for ticket,bot,intent,status,seen in waiting:
+        if ticket in running or bot=="?":
+            continue
+        active=status in ("opening","live")
+        if active and intent=="active" and now-seen<(325 if status=="opening" else 45):
+            continue
+        # A second watcher leaves healthy connections alone. A stopped one
+        # may have left its participant in the room without an audio relay.
+        try:
+            path="/"+bot
+            state=api(path)["state"]
+            dropped=False
+            if state not in _DONE:
+                dropped=status=="live" and state in _JOINED
+                state=(api(path+"/leave",{}) or {}).get("state")
+            if active:
+                cloud_voice.end(service,ticket,failed=True,disrupted=dropped,departed=state in _GONE)
+            elif state in _GONE:
+                with store.database(workspace,write=True) as db:
+                    org_attendance.cleared(db,ticket,now)
+        except Exception:
+            LOG.warning("Could not confirm a prior Meet exit. Return remains on hold.")
+    return True
+
+
+def _poll(service,calendar,api,now,running):
+    tracking=_reconcile(service,api,now,running)
+    events=calendar.poll(now)
+    if not events and not tracking:
+        return {}
+    workspace=service.swarm.db_path
+    with store.database(workspace,write=True) as db:
+        choices=org_attendance.sync(db,events,now)
+        # Never schedule an active ticket belonging to a different watcher.
+        return {a:i for a,i in choices.items() if i.ticket in running or not db.execute(
+            "SELECT 1 FROM org_calls WHERE ticket=?",(i.ticket,)).fetchone()}
 
 
 async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
@@ -572,11 +671,13 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
             now=int(time.time())
             verified=True
             try:
-                events=await asyncio.to_thread(calendar.poll,now)
+                attached={i.ticket for i,t in running.values() if not t.done()}
+                events=await asyncio.to_thread(_poll,service,calendar,api,now,attached)
             except Exception:
                 LOG.warning("Could not verify current invitations. Suspending participation.")
                 verified=False
                 events={}
+            departing=[]
             for actor,(invite,task) in tuple(running.items()):
                 current=events.get(actor)
                 # A duration edit alone can shorten the current authorization.
@@ -597,10 +698,13 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                     if timer:=shortened.pop(actor,None):
                         timer.cancel()
                     depart(task,_DEPART if verified else None)
-                    outcome,=await asyncio.gather(task,return_exceptions=True)
-                    if isinstance(outcome,Exception):
-                        LOG.warning("A voice call was interrupted. No automatic redial.")
+                    departing.append((actor,task))
                     finished[invite.ticket]=invite.start+cloud_voice.LENGTH
+            if departing:
+                outcomes=await asyncio.gather(*(t for _,t in departing),return_exceptions=True)
+                for (actor,_),outcome in zip(departing,outcomes):
+                    if isinstance(outcome,Exception):
+                        LOG.warning("A voice call was interrupted. Return requires a separate decision.")
                     del running[actor]
             for actor,invite in events.items():
                 if actor not in running and invite.ticket not in finished and not stop.is_set():
@@ -608,10 +712,15 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                     running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
             finished={k:v for k,v in finished.items() if v>now}
             floors={e.room:floors[e.room] for e,_ in running.values()}
+            halted=asyncio.create_task(stop.wait())
             try:
-                await asyncio.wait_for(stop.wait(),interval)
-            except TimeoutError:
-                pass
+                # A finished connection can have a pending transfer. Refresh
+                # Calendar on departure instead of sleeping a full poll cycle.
+                await asyncio.wait([halted,*(t for _,t in running.values())],
+                                   timeout=interval,return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                halted.cancel()
+                await asyncio.gather(halted,return_exceptions=True)
     finally:
         for timer in shortened.values():
             timer.cancel()

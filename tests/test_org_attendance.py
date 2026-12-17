@@ -1,0 +1,238 @@
+"""Attendance decisions across real scheduler, DM, group, tool and restart boundaries."""
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import cloud_calendar, cloud_voice, org_attendance as attendance, org_chat, org_store as store
+from tests import test_org_runtime as scripted
+
+ACTOR="spanish-examples"
+PEER="engineering"
+
+
+def event(actor, now):
+    return cloud_calendar.Invitation(actor,"room","https://meet.google.com/abc-defg-hij",now-30,now+900,
+                                     actor+"@example.invalid")
+
+
+def tool(action,reference="here",name="meet_attendance"):
+    return dict(name=name,call_id="request_"+action,arguments=json.dumps(
+        dict(action=action,reference=reference) if name=="meet_attendance" else {}))
+
+
+class Attendance(TestCase):
+    def setUp(self):
+        self.f=f=scripted.OrganizationRuntime()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        self.enterContext(patch("time.time",side_effect=lambda:f.now))
+        self.service=SimpleNamespace(swarm=f.swarm,vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1)),
+                                     config=SimpleNamespace(deployment="test",model="test"),presence=lambda:(f.now,True))
+        self.events={a:event(a,f.now) for a in (ACTOR,PEER)}
+        with self.db(True) as db:
+            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+               VALUES(?,'email','agentmail',?,?,'test',?)""",[(a,a,i.address,f.now) for a,i in self.events.items()])
+        self.sync()
+
+    def db(self, write=False):
+        return store.database(self.f.path,write=write)
+
+    def sync(self):
+        with self.db(True) as db:
+            return attendance.sync(db,self.events,self.f.now)
+
+    def view(self,actor=ACTOR):
+        with self.db() as db:
+            return attendance.view(db,actor,self.f.now)
+
+    def action(self,action,actor=ACTOR,reference=None):
+        return cloud_voice.route(self.service,dict(action="meet",member=actor,intent=action,
+            reference=reference or self.view(actor)["reference"]))["meet"]
+
+    def join(self,actor=ACTOR):
+        i=self.sync()[actor]
+        cloud_voice.reserve(self.service,actor,i.ticket,room=i.room,expiry=i.end,invitation=i)
+        cloud_voice.mark_live(self.service,i.ticket,"test")
+        return i.ticket
+
+    def say(self,ticket,task,meeting=True):
+        return cloud_voice.process(self.service,ticket,{"tools":[task]},meeting=meeting)
+
+    def test_all_active_roles_have_the_same_choices_and_no_calendar_link(self):
+        self.events={a:event(a,self.f.now) for a, in self.f.rows("SELECT id FROM org_members WHERE active")}
+        self.sync()
+        with self.db(True) as db:
+            self.assertGreater(len(self.events),40)
+            for actor in self.events:
+                message=store.event(db,self.f.now,"owner","message","Owner","Join",peer=actor,notify=True)
+                context={"messages":[{"id":message,"sender":"owner","body":"Join","kind":"message"}]}
+                schema={"properties":{},"required":[]}
+                self.assertTrue(attendance.offer(db,actor,self.f.now,context,schema))
+                self.assertEqual(schema["properties"]["meet_action"]["enum"],["none","leave","join"])
+                row=attendance.view(db,actor,self.f.now)
+                self.assertCountEqual(row["actions"],["join","leave"])
+                self.assertNotIn("example.invalid",str(row))
+                self.assertNotIn("google.com",str(row))
+
+    def test_private_request_then_rejoin_uses_new_ticket_and_keeps_original_cutoff(self):
+        f=self.f
+        first=self.join()
+        other=self.join(PEER)
+        f.ask(ACTOR,"I can't hear you, please reconnect.")
+        self.assertTrue(f.tick(meet_action="rejoin",report="Already back!"))
+        self.assertEqual(f.sent[-1]["you"]["id"],ACTOR)
+        self.assertEqual(self.view()["state"],"return")
+        self.assertNotIn(ACTOR,self.sync())
+        f.restart()
+        with self.db() as db:
+            text=org_chat.history(db,f.now,"dm:"+ACTOR)["items"][-1]["body"]
+            self.assertIn("pending",text)
+            self.assertNotIn("Already back",text)
+        cloud_voice.end(self.service,first,departed=True)
+        self.events[ACTOR]=replace(self.events[ACTOR],end=f.now+1600)
+        second=self.join()
+        self.assertNotEqual(first,second)
+        self.assertEqual(self.view()["ends"],f.now+900)
+        self.assertEqual(self.view(PEER)["state"],"connected")
+        self.assertEqual(self.sync()[PEER].ticket,other)
+        self.assertEqual(f.one("SELECT count(*) FROM org_calls WHERE actor=?",ACTOR)[0],2)
+
+    def test_group_leave_then_late_disconnect_and_restart(self):
+        f=self.f
+        first=self.join()
+        self.join(PEER)
+        group=f.owner_action("create_group",title="Pali",members=[ACTOR,PEER])["group_id"]
+        f.owner_action("group_message",group_id=group,revision=1,body="@Kiko please step out for privacy")
+        self.assertTrue(f.tick(meet_action="leave",group_reply="I have left."))
+        self.assertEqual(self.view()["state"],"leaving")
+        f.restart()
+        cloud_voice.end(self.service,first,failed=True,disrupted=True,departed=True)
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"staying out")
+        self.assertEqual(self.view(PEER)["state"],"connected")
+        with self.db() as db:
+            self.assertIn("stay out",org_chat.history(db,f.now,"group:"+str(group))["items"][-1]["body"])
+        self.assertFalse(f.tick(after=6))
+        f.ask(ACTOR,"We're ready, come back.")
+        self.assertTrue(f.tick(meet_action="join"))
+        self.assertNotEqual(first,self.join())
+
+    def test_disruption_is_a_choice_on_one_paced_turn_and_peers_are_visible(self):
+        f=self.f
+        self.join(PEER)
+        first=self.join()
+        cloud_voice.end(self.service,first,failed=True,disrupted=True,departed=True)
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"decide")
+        f.restart()
+        self.assertTrue(f.tick(meet_action="rejoin"))
+        self.assertEqual(f.sent[-1]["meet"]["connected_peers"],["Mika Soren"])
+        second=self.join()
+        cloud_voice.end(self.service,second,failed=True,disrupted=True,departed=True)
+        self.assertTrue(f.tick(after=6,meet_action="none"))
+        self.assertEqual(self.view()["state"],"out")
+        f.restart()
+        self.assertFalse(f.tick(after=7))
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(f.usage()["calls"],2)
+
+    def test_privacy_request_wins_during_agent_decision(self):
+        first=self.join()
+        cloud_voice.end(self.service,first,disrupted=True,departed=True)
+        before=self.view()["reference"]
+        self.assertTrue(self.f.tick(meet_action="rejoin",during=lambda:self.action("leave")))
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"staying out")
+        with self.assertRaises(store.Conflict):
+            self.action("join",reference=before)
+
+    def test_no_status_or_command_can_borrow_another_members_invitation(self):
+        with self.assertRaises(store.Conflict):
+            self.action("leave",reference=self.view(PEER)["reference"])
+        self.assertIsNone(self.view("coordinator"))
+        self.f.ask("coordinator","Join the meeting")
+        self.assertTrue(self.f.tick())
+        self.assertNotIn("meet",self.f.sent[-1])
+
+    def test_no_return_if_address_link_or_invitation_changes_or_if_calendar_goes_stale(self):
+        first=self.join()
+        old=self.view()["reference"]
+        self.f.now+=61
+        self.assertIsNone(self.view())
+        with self.assertRaises(store.Conflict):
+            self.action("rejoin",reference=old)
+        self.sync()
+        self.action("rejoin")
+        cloud_voice.end(self.service,first,departed=True)
+        original=self.events[ACTOR]
+        for edit in (dict(address="new@example.invalid"),dict(link="https://meet.google.com/xyz-abcd-efg"),
+                     dict(start=original.start+5)):
+            self.events[ACTOR]=replace(original,**edit)
+            self.assertNotIn(ACTOR,self.sync())
+        self.events[ACTOR]=original
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"staying out")
+        self.events[ACTOR]=replace(original,room="next-occurrence")
+        self.assertIn(ACTOR,self.sync())
+
+    def test_legacy_ticket_never_opens_again_and_private_call_blocks_admission(self):
+        t="t"*32
+        cloud_voice.reserve(self.service,ACTOR,t)
+        self.assertNotIn(ACTOR,self.sync())
+        cloud_voice.end(self.service,t)
+        first=self.join()
+        cloud_voice.end(self.service,first,departed=True)
+        self.f.update("DROP TABLE org_attendance")
+        self.assertNotIn(ACTOR,self.sync())
+
+    def test_no_return_before_departure_confirmation_and_with_ambiguous_admission(self):
+        first=self.join()
+        self.f.update("UPDATE org_attendance SET bot='bot_previous' WHERE ticket=?",first)
+        self.action("rejoin")
+        cloud_voice.end(self.service,first)
+        self.f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        with self.db(True) as db:
+            attendance.cleared(db,first,self.f.now)
+        second=self.join()
+        self.f.update("UPDATE org_attendance SET bot='?' WHERE ticket=?",second)
+        cloud_voice.end(self.service,second,failed=True)
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertNotIn("join",self.view()["actions"])
+
+    def test_voice_reconnect_then_leave_holds_through_lost_receipt_and_removes_late_words(self):
+        first=self.join()
+        answer=self.say(first,tool("rejoin"))
+        self.assertTrue(answer["leaving"])
+        self.assertTrue(self.say(first,tool("rejoin"))["leaving"])
+        cloud_voice.end(self.service,first,departed=True)
+        second=self.join()
+        self.f.now+=5
+        self.assertTrue(self.say(second,tool("bye",name="leave_call"))["leaving"])
+        late={"id":"after","role":"user","text":"Private","from":5050,"to":6000}
+        saved=cloud_voice.process(self.service,second,dict(lines=[late],seconds=6),meeting=True,terminal=True)
+        self.assertEqual(saved["saved"],0)
+        cloud_voice.end(self.service,second,failed=True,departed=True,disrupted=True)
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
+        self.assertEqual(self.f.one("SELECT live_seconds FROM org_calls WHERE ticket=?",second)[0],6)
+
+    def test_private_voice_transfers_after_hangup_and_cannot_reuse_the_old_offer(self):
+        self.action("leave")
+        t="private"*4
+        profile,_=cloud_voice.reserve(self.service,ACTOR,t)
+        self.assertIn("meet_attendance",str(profile))
+        cloud_voice.mark_live(self.service,t,"test")
+        tools=profile["delegation"]["responses"]["tools"]
+        self.assertIn("meet_attendance",[x.get("name") for x in tools])
+        status=self.say(t,tool("check",name="studio_status")|{"arguments":'{"refresh_servers":false}'},False)
+        ref=json.loads(status["events"][0]["item"]["output"])["meet"]["reference"]
+        self.assertTrue(self.say(t,tool("join",ref),False)["leaving"])
+        self.assertNotIn(ACTOR,self.sync())
+        cloud_voice.end(self.service,t)
+        self.join()
+        with self.assertRaises(store.Conflict):
+            self.action("join",reference=ref)

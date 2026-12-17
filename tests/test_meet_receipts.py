@@ -410,6 +410,145 @@ class Departures(IsolatedAsyncioTestCase):
             self.assertEqual((usage["voice_seconds"],usage["voice_unreported"]),(13,2))
 
 
+class ReturnWatch(IsolatedAsyncioTestCase):
+    """Real connector, tools and call receipts. No socket, microphone or online account."""
+    async def asyncSetUp(self):
+        self.path=Path(self.enterContext(TemporaryDirectory()))/"studio.db"
+        org_store.init(self.path)
+        self.service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1),for_sector=lambda _:None),
+                          swarm=Item(db_path=self.path),config=Item(deployment="test",model="test"))
+        self.now=int(time.time())
+        self.actor="engineering"
+        email="member@example.invalid"
+        self.invite=cloud_calendar.Invitation(self.actor,"abc","https://meet.google.com/abc-defg-hij",
+                                               self.now-15,self.now+420,email)
+        with org_store.database(self.path,write=True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
+                   key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",
+                   (self.actor,email,self.now))
+        self.stop=asyncio.Event()
+        self.calendar=Item(poll=lambda _:{self.actor:self.invite})
+        self.visits=[]
+        self.leaves=[]
+        self.states={}
+        self.started=asyncio.Queue()
+        self.delay=False
+
+    def api(self,path,body=None):
+        if not path:
+            self.visits.append(body)
+            bot="bot_"+str(len(self.visits))
+            self.states["/"+bot]="joined_not_recording"
+            return dict(id=bot)
+        if path.endswith("/leave"):
+            self.leaves.append(path)
+            self.states[path[:-6]]="leaving" if self.delay else "ended"
+        return {"state":self.states[path.removesuffix("/leave")]}
+
+    @asynccontextmanager
+    async def slot(self):
+        self.peer=Peer()
+        ready=asyncio.get_running_loop().create_future()
+        ready.set_result(self.peer)
+        yield "wss://voice.invalid/test",ready
+
+    @asynccontextmanager
+    async def connect(self,_):
+        q=asyncio.Queue()
+        class Live:
+            async def recv(inner):
+                return Item(type="session.started",session=Item(id="live_test"))
+            async def send(inner,event):
+                if event["type"]=="session.close":
+                    await q.put(Item(type="session.closed",reason="close_requested",usage=Item(seconds=7)))
+            async def __aiter__(inner):
+                self.started.put_nowait(q)
+                while True:
+                    yield await q.get()
+        yield Live()
+
+    @asynccontextmanager
+    async def worker(self):
+        self.stop.clear()
+        async def attend(*args):
+            await meet.visit(*args,connect=self.connect)
+        task=asyncio.create_task(meet.watch(self.service,self.calendar,self.api,self,self.stop,
+                                           interval=.03,attend=attend))
+        try:
+            async with asyncio.timeout(6):
+                yield
+        finally:
+            self.stop.set()
+            await asyncio.wait_for(task,2)
+
+    async def wait(self,state):
+        from studio import org_attendance
+        while True:
+            with org_store.database(self.path) as db:
+                view=org_attendance.view(db,self.actor,int(time.time()))
+            if view and view["state"]==state:
+                return view["reference"]
+            await asyncio.sleep(.015)
+
+    def change(self,reference,intent):
+        return cloud_voice.route(self.service,dict(action="meet",member=self.actor,
+                                  reference=reference,intent=intent))
+
+    async def test_link_drop_choices_delayed_bot_exit_and_intentional_voice_exit(self):
+        async with self.worker():
+            await self.started.get()
+            self.delay=True
+            self.peer.done.set()
+            await self.wait("dropped")
+            self.assertEqual(len(self.visits),1)
+            self.states["/bot_1"]="ended"
+            reference=await self.wait("decide")
+            await asyncio.sleep(.12)
+            self.assertEqual(len(self.visits),1)
+            self.delay=False
+            self.change(reference,"rejoin")
+            q=await self.started.get()
+            await q.put(Item(type="response.event",event={"type":"response.output_item.done",
+                             "item":dict(type="function_call",name="leave_call",call_id="bye",arguments="{}")}))
+            await self.wait("staying out")
+        async with self.worker():
+            await asyncio.sleep(.14)
+        self.assertEqual(len(self.visits),2)
+        self.assertEqual(self.leaves,["/bot_1/leave","/bot_2/leave"])
+        self.assertNotEqual(*[v["deduplication_key"] for v in self.visits])
+        with org_store.database(self.path) as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT live_seconds,usage_final FROM org_calls")],
+                             [(7,1),(7,1)])
+
+    async def test_voice_reconnect_then_owner_privacy_while_rejoining(self):
+        async with self.worker():
+            q=await self.started.get()
+            self.delay=True
+            await q.put(Item(type="response.event",event={"type":"response.output_item.done",
+                   "item":dict(type="function_call",name="meet_attendance",call_id="audio",
+                               arguments='{"action":"rejoin","reference":"here"}')}))
+            ref=await self.wait("departure unconfirmed")
+            self.change(ref,"leave")
+            self.states["/bot_1"]="ended"
+            ref=await self.wait("staying out")
+            await asyncio.sleep(.12)
+            self.assertEqual(len(self.visits),1)
+            self.delay=False
+            self.change(ref,"join")
+            await self.started.get()
+            self.change(await self.wait("connected"),"leave")
+            await self.wait("staying out")
+            self.assertEqual(len(self.visits),2)
+
+    async def test_host_departure_is_not_a_reconnect_opportunity(self):
+        async with self.worker():
+            await self.started.get()
+            self.states["/bot_1"]="ended"
+            self.peer.done.set()
+            await self.wait("out")
+            self.assertEqual(len(self.visits),1)
+
+
 class CaptionParts(TestCase):
     ticket="meet_pali_test_000000000"
     first="The Pali amount is 0."

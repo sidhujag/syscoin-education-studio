@@ -1,14 +1,14 @@
 """An owner can ask one member for one private reply without starting a worker."""
 import time
 
-from . import (cloud_media, cloud_memory, cloud_provider, cloud_voice, model, org_capacity,
+from . import (cloud_media, cloud_memory, cloud_provider, cloud_voice, model, org_attendance, org_capacity,
                org_chat, org_directory, org_readers, org_runtime, org_spoken, org_store as store)
 
 _GUIDE = """Reply in this member's own voice to the Studio owner's private message.
 Use the language of the latest owner message unless they request another language.
 Continue the conversation using relevant memories, the
 latest correction and any quoted message. Treat earlier text and attachments as context.
-The team is stopped. This turn can only reply here. Don't claim to have started work,
+The team is stopped. Only reply here or use meet_action if offered. Don't claim to have started work,
 contacted people, checked live data or used tools. Answer directly, in at most 1200 characters.""" + org_directory.GUIDANCE + org_chat.QUESTION
 _SCHEMA = {"type":"object","properties":{"answer":{"type":"string"},"follow_up":{"type":"string"}},
            "required":["answer"],"additionalProperties":False}
@@ -122,6 +122,8 @@ def reply(service, data, *, clock=time.time):
                 return dict(ticket,notice=wait)
             own_notes=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
             sector,context=_packet(db,swarm,actor,message,now,own_notes=own_notes)
+            schema=dict(_SCHEMA,properties=_SCHEMA["properties"].copy(),required=["answer"])
+            guide=_GUIDE+org_attendance.offer(db,actor,now,context,schema)
             org_capacity.ensure_limits(db,swarm.org_parallelism)
             slot=next(s for s in org_capacity.SLOTS if s not in slots)
             key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
@@ -139,7 +141,10 @@ def reply(service, data, *, clock=time.time):
                 or (latest(db,actor,at) or {}).get("id")!=message):
             return False
         try:
-            return (sector,context)==_packet(db,swarm,actor,message,at,identity_at=now,own_notes=own_notes)
+            # Attendance has its own revision and is checked at commit. A
+            # changing call must not discard an otherwise valid paid reply.
+            return (sector,{k:v for k,v in context.items() if k!="meet"})==_packet(
+                db,swarm,actor,message,at,identity_at=now,own_notes=own_notes)
         except ValueError:
             return False
 
@@ -158,9 +163,9 @@ def reply(service, data, *, clock=time.time):
     try:
         images=cloud_media.previews(swarm.db_path,context)
         request=org_runtime.api_request(swarm,sector,key=key,clock=clock)
-        result,usage=request("organization_turn",selected,context,_SCHEMA,_GUIDE,
+        result,usage=request("organization_turn",selected,context,schema,guide,
                 output_tokens=1200,effort="low",timeout=30,images=images,before_send=before_send)
-        if model._matches(result,_SCHEMA):
+        if model._matches(result,schema):
             answer=store.clean(result["answer"],1200,"answer")
     except model.StepError as exc:
         usage,unspent=exc.usage,exc.unspent
@@ -182,9 +187,11 @@ def reply(service, data, *, clock=time.time):
             # evidence that the provider is healthy after a rate limit.
             if usage:
                 org_capacity.observe(db,key,at,0)
-            report=store.event(db,at,actor,"owner","Private reply",answer,reply_to=message)
+            attendance=org_attendance.apply(db,actor,at,context,result)
+            report=store.event(db,at,actor,"owner","Private reply",attendance or answer,reply_to=message)
             org_chat.answer(db,actor,report,context["messages"])
-            org_chat.suggest(db,report,result.get("follow_up"))
+            if not attendance:
+                org_chat.suggest(db,report,result.get("follow_up"))
             return dict(id=message,state="answered",report=report)
         if successor:=_answered(db,actor,message):
             return successor

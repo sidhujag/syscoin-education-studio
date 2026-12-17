@@ -16,11 +16,18 @@ class Invitation:
     start: int
     end: int
     address: str = field(repr=False)
+    attempt: int = 0
 
     @property
     def ticket(self):
-        # Stable across a restart and separate for each invited member.
-        return sha256(f"{self.room}:{self.actor}".encode()).hexdigest()
+        # Keep existing first-attempt receipts valid across upgrades.
+        suffix=f":{self.attempt}" if self.attempt else ""
+        return sha256(f"{self.room}:{self.actor}{suffix}".encode()).hexdigest()
+
+    @property
+    def binding(self):
+        # Never persist the Meet URL. Duration edits can only shorten a visit.
+        return sha256(f"{self.start}\n{self.address}\n{self.link}".encode()).hexdigest()
 
 
 def _time(value):

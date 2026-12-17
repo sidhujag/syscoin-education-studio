@@ -390,6 +390,7 @@ function memberName(id){
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
 function resetThread(){
+  drawMeet();
   $("group-status").hidden=true;$("group-status").replaceChildren();
   inboxTarget=null;inbox.release();
   stopWatching();
@@ -716,9 +717,49 @@ $("direct-ask").onclick=()=>{
     requestReply(selected,direct.id,state.version,session.direct_model);
   }
 };
+const meetRequests=new Set();
+function drawMeet(meet){
+  voice.meeting(meet?.state);
+  const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
+  if(!meet){
+    bar.hidden=true;
+    leave.onclick=back.onclick=null;
+    text("meet-status","");
+    return;
+  }
+  const person=selected;
+  bar.hidden=false;
+  const label={ready:"waiting to join",active:"connecting",return:"rejoining",decide:"disconnected",
+    dropped:"checking connection",out:"out of call"}[meet.state]||meet.state;
+  text("meet-status","Meet · "+label);
+  leave.hidden=!meet.actions.includes("leave");
+  const intent=meet.actions.includes("rejoin")?"rejoin":"join";
+  back.hidden=!meet.actions.includes(intent)||meet.state==="ready";
+  text("meet-return",intent==="join"?"Join":"Rejoin");
+  leave.disabled=back.disabled=meetRequests.has(person);
+  async function send(choice){
+    if(retired||!owner()||thread||person!==selected||meetRequests.has(person))return;
+    meetRequests.add(person);leave.disabled=back.disabled=true;
+    try{
+      const result=await api("voice",{action:"meet",member:person,reference:meet.reference,intent:choice});
+      if(!retired&&owner()&&person===selected&&!thread)drawMeet(result.meet);
+    }catch{
+      if(!retired&&person===selected&&!thread)text("meet-status","Meet · change unconfirmed");
+    }finally{
+      meetRequests.delete(person);
+      if(person===selected&&!retired){
+        leave.disabled=back.disabled=false;
+        version++;refresh();
+      }
+    }
+  }
+  leave.onclick=()=>send("leave");
+  back.onclick=()=>send(intent);
+}
 function drawMessages(list){
   if((thread?list.thread:list.member)!==selected)return;
   if(thread)drawAudience(list);
+  if(!thread)drawMeet(list.meet);
   if(!thread)steering.draw(list.task);
   direct=list.direct||null;
   drawDirect();

@@ -177,7 +177,8 @@ class Service:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before)
                 suggestion=org_chat.suggestion(db,history,before)
-                from . import cloud_direct
+                from . import cloud_direct, org_attendance
+                meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar
                 address = cloud_calendar.contacts(db).get(member)
@@ -200,6 +201,7 @@ class Service:
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**suggestion,
                              **({"direct":direct} if direct else {}),
+                             **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
         with self.pool.connection() as pg:

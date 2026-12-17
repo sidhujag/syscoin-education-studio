@@ -438,7 +438,8 @@ class Live(TestCase):
         config=self.start()
         schemas=config["delegation"]["responses"]["tools"]
         self.assertEqual([t["name"] for t in schemas if t["type"]=="function"],
-                         ["search_studio","remember_next","studio_work","studio_status","leave_call","send_studio_message"])
+                         ["search_studio","remember_next","studio_work","studio_status","leave_call",
+                          "meet_attendance","send_studio_message"])
         for name,args in (("search_studio",'{"query":"a","query":"b"}'),
                           ("search_studio",'{"query":"private","member":"engineering"}'),
                           ("remember_next",'{"thought":"draft","feeling":"unrecognized"}')):

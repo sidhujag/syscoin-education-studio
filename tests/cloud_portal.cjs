@@ -1407,6 +1407,47 @@ test("Member outcomes remain open on refresh, private details never enter a pref
 });
 
 
+for(const width of [320,1180])test("Meet controls are scoped to the member, preserve drafts and never retry at "+width,async t=>{
+  const {p,user,handlers,posts,open}=await portal(t,{width});
+  user.voice=true;
+  let meet={reference:"original",state:"connected",actions:["leave","rejoin"]};
+  handlers.messages=member=>({member,items:[],meet:member==="coordinator"?meet:null});
+  handlers.voice=body=>{
+    assert.equal(body.action,"meet");assert.equal(body.member,"coordinator");
+    assert.equal(body.reference,meet.reference);
+    if(body.intent==="leave"){
+      meet={reference:"private",state:"staying out",actions:["join"]};
+      return "drop";
+    }
+    if(body.intent==="join")return {meet:meet={reference:"new",state:"connected",actions:["leave","rejoin"]}};
+    return {meet:meet={reference:"reconnecting",state:"return",actions:["leave"]}};
+  };
+  await open();
+  await p.click('[data-member="coordinator"]');
+  await p.waitForSelector("#meet-leave");
+  assert.ok(await p.isDisabled("#call"));
+  assert.equal(await p.innerText("#meet-return"),"Rejoin");
+  assert.equal(await p.evaluate(()=>document.querySelector("#meet-bar").scrollWidth<=document.querySelector("#meet-bar").clientWidth),true);
+  await p.fill("#draft","Keep this draft");
+  await p.click("#meet-leave");
+  await p.waitForSelector('#meet-return:text-is("Join")');
+  assert.ok(await p.isHidden("#meet-leave"));
+  assert.ok(await p.isEnabled("#call"));
+  assert.equal(posts.length,1);
+  await p.click("#meet-return");
+  await p.waitForSelector('#meet-return:text-is("Rejoin")');
+  await p.click("#meet-return");
+  await p.waitForSelector('#meet-status:text("rejoining")');
+  assert.ok(await p.isHidden("#meet-return"));
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");
+  assert.deepEqual(posts.map(x=>x.body.intent),["leave","join","rejoin"]);
+  await p.fill("#draft","");
+  await p.click("#close");
+  await p.click('[data-member="eng"]');
+  await p.waitForSelector("#draft");
+  assert.ok(await p.isHidden("#meet-bar"));
+});
+
 async function liveCall(t,width=390,pending=false){
   const fixture=await portal(t,{width});
   const {p,handlers,user,open}=fixture;

@@ -74,6 +74,33 @@ class Direct(TestCase):
     def ask(self, data):
         return cloud_direct.reply(self.s,data,clock=lambda:self.now)
 
+    def test_private_reply_changes_only_own_meet_intent_once_while_stopped(self):
+        from studio import cloud_calendar, org_attendance
+        actor="spanish-examples"
+        invite=cloud_calendar.Invitation(actor,"test","https://meet.google.com/abc-defg-hij",
+                                          self.now-10,self.now+600,"test@example.invalid")
+        with store.database(self.path,write=True) as db:
+            org_attendance.sync(db,{actor:invite},self.now)
+        self.transport.getresponse.side_effect=lambda:reply(response({
+            "answer":"I have left.","meet_action":"leave","follow_up":"What's next?"}))
+        question=self.post("Please stay out of this call for privacy.",actor)
+        receipt=self.ask(question)
+        self.assertEqual(receipt["state"],"answered")
+        self.assertEqual(self.ask(question),receipt)
+        self.assertEqual(len(self.sent),1)
+        self.assertIn("leave",json.loads(self.sent[0]["input"])["meet"]["actions"])
+        with store.database(self.path) as db:
+            self.assertFalse(store.settings(db)["enabled"])
+            self.assertEqual(org_attendance.view(db,actor,self.now)["state"],"staying out")
+            page=org_chat.history(db,self.now,"dm:"+actor)
+            self.assertIn("stay out",page["items"][-1]["body"])
+            self.assertFalse(org_chat.suggestion(db,page,None))
+        self.transport.getresponse.side_effect=lambda:reply(response({"answer":"Requesting.","meet_action":"join"}))
+        self.assertEqual(self.ask(self.post("You can come back now.",actor))["state"],"answered")
+        self.assertEqual(len(self.sent),2)
+        with store.database(self.path) as db:
+            self.assertEqual(org_attendance.view(db,actor,self.now)["state"],"return")
+
     def test_one_paid_answer_includes_an_optional_cached_draft_never_a_new_message(self):
         hint="Could you show me that example?"
         self.transport.getresponse.side_effect=lambda:reply(response({"answer":"I have one example.","follow_up":hint}))

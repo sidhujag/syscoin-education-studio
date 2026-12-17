@@ -221,7 +221,10 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .view-only #person-more{max-height:63dvh}
 #person-more h3{font-size:15px;margin-top:8px}
 #recent:empty,#description:empty{display:none}
-#detail #call-bar,#detail #call-sources{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
+#detail #call-bar,#detail #call-sources,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
+#meet-bar{gap:6px;flex-wrap:wrap}
+#meet-status{flex:1;min-width:95px;color:var(--mint)}
+#meet-bar button{font-size:13px;padding:6px 10px}
 #chat{display:flex;flex:1;flex-direction:column;min-height:0;padding:0 18px 14px;gap:6px}
 #pages{justify-content:center;padding-top:8px}
 #pages button{font-size:12px}

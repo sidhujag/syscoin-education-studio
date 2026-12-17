@@ -25,6 +25,7 @@ class Access:
     status: Callable[[bool], dict] | None = None
     message: Callable[[str], dict] | None = None
     leave: Callable[[], dict] | None = None
+    attend: Callable[[str, str], dict] | None = None
 
 
 Feeling = Literal[org_affect.FEELINGS]
@@ -74,6 +75,12 @@ async def leave_call(ctx: ToolContext[Access]):
     return ctx.context.leave()
 
 
+@function_tool(failure_error_function=None)
+async def meet_attendance(ctx: ToolContext[Access], action: Literal["join","leave","rejoin"], reference: str):
+    """Change only your own Meet attendance. Use the current meet.reference from studio_status. In Meet use 'here' to reconnect or leave. Joining ends a private call. Finish speaking first."""
+    return ctx.context.attend(action,reference)
+
+
 def schema(tool=search_studio, *, managed=False):
     spec = dict(type="function", name=tool.name, parameters=tool.params_json_schema,
                 description=tool.description)
@@ -99,6 +106,8 @@ def invoke(access, call_id, name, arguments):
         tools[send_studio_message.name] = send_studio_message
     if access.leave is not None:
         tools[leave_call.name] = leave_call
+    if access.attend is not None:
+        tools[meet_attendance.name] = meet_attendance
     tool = tools.get(name) if isinstance(name, str) else None
     if not tool or not isinstance(arguments, str):
         raise ValueError("Unknown tool or invalid input.")

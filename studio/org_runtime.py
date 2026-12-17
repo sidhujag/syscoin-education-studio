@@ -843,6 +843,12 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                               AND kind='blocked' AND title='Project change held'""",(actor,retry)).fetchone()[0]
         if repeats == 1:
             report += " Check the current assignment and send a correction or return the brief."
+    from . import org_attendance
+    if not held and (attendance:=org_attendance.apply(db,actor,now,context,result)):
+        title,report,memory="Meet attendance",attendance,""
+        result=dict(result,follow_up="",team_lesson="")
+        if context.get("group_request"):
+            result["group_reply"]=attendance
     report_id = event(db,now,actor,signal,title,report,
                       attention=signal in ("owner","delegate") or repeats == 1,
                       sources=links,work_id=work_id,reply_to=retry)
@@ -991,7 +997,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if reply_at is not None:
         next_at = min(next_at,reply_at)
     if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1 AND id>?", (actor,cutoff)).fetchone()
-            or voice_waiting or (not reader and org_inboxes.pending_invite(db,actor,now))):
+            or voice_waiting or org_attendance.pending(db,actor,now)
+            or (not reader and org_inboxes.pending_invite(db,actor,now))):
         next_at = now
     review_at = now+REVIEW if manager and not declined and who["review_at"]<=now else who["review_at"]
     if manager and "review_cycle" in context:
@@ -1088,6 +1095,8 @@ def process_one(swarm, *, clock=time.time):
             inputs = org_lineage.Inputs()
             inputs.prepare(db,now,context,trace)
             instructions+=org_replies.offer(db,who,now,context,schema,inputs)
+            from . import org_attendance
+            instructions+=org_attendance.offer(db,actor,now,context,schema)
             if (context.get("group_request",{}).get("owner") if context.get("group_request") else
                     context.get("owner_followups") or any(m.get("sender")=="owner" and m.get("body")
                     and m.get("kind")=="message" for m in context["messages"])):

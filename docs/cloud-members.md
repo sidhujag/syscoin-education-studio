@@ -118,6 +118,16 @@ A group call uses a separate service on a host with a working [Attendee audio co
 
 Start with a dedicated test event. Check the names in the participant list, ask a different follow-up of each member and verify departure. A successful local audio test alone cannot verify real Meet admission or playback.
 
+### Leaving and returning
+
+Ask an invited member directly in chat, tag them in a group, or speak to them in Meet. For example, “I can’t hear you. Please rejoin.” A private voice call can hand off to the member’s current invitation. Studio closes the private call before requesting admission. No command can supply a new meeting link.
+
+The member’s chat shows Meet controls while the connector sees a current invitation. **Leave** works independently of team turns. It keeps the member out for the rest of this occurrence, even across restarts, until the owner explicitly asks them back. Check the actual Meet participant list before discussing anything private. A request or a pending departure does not confirm that the participant has left.
+
+If an admitted member loses their audio connection while their participant is still in the room, the connector closes that participant first. A running worker then lets the member decide whether to return using the time left and recent connections of other Studio members. The decision uses the normal turn allowance. A stopped team can still use the chat buttons. Studio never treats a speaker label as owner permission.
+
+Every return requires fresh Calendar eligibility, confirmed departure of the previous participant and new host admission. Each has a separate paid Live receipt and shares the earliest confirmed end. To bound repeated failures, a member gets up to two self-directed returns and five returns total per occurrence. An uncertain participant creation stays blocked. If the host ends the meeting or removes a member, Studio does not interpret that as a dropped audio stream.
+
 When the connector has matching timed captions, members can use speaker labels to follow a discussion across languages. Unclear or overlapping speech can remain unattributed. The labels are display names and grant no control over the owner's account. A member may finish and leave their own call early.
 
 Studio matches each member’s transcript to audio forwarded to that participant. A transcript can arrive after another member starts speaking. Timestamped audio gives precise ranges. With untimed primary audio, Studio estimates transitions from the intervening question, frame lengths and arrival times. Very late or overlapping fragments can still be ambiguous. Forwarding audio does not confirm that someone heard it.

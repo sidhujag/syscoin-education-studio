@@ -234,16 +234,18 @@ def shorten(service,ticket,expiry):
                    (expiry,ticket))
 
 
-def current(db, service, ticket, now, *, revision=None, status="live", closing=False):
+def current(db, service, ticket, now, *, revision=None, status="live", closing=False, settling=False):
     call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone() if org_spoken.installed(db) else None
-    grace=FINAL_RECEIPT_GRACE if closing and status=="live" else 0
-    if (not call or call["status"]!=status or now>=call["expires"]+grace
+    if (not call or call["status"]!=status
             or call["deployment"]!=service.config.deployment or revision is not None and call["revision"]!=revision):
         raise store.Conflict("The call has ended or settings changed.")
-    who=store.member(db,call["actor"])
+    who=store.member(db,call["actor"],active=not settling)
+    grace=FINAL_RECEIPT_GRACE if status=="live" and (closing or not who["active"]) else 0
+    if now>=call["expires"]+grace:
+        raise store.Conflict("The call has ended or settings changed.")
     if call["sector"]!=who["sector"]:
         raise store.Conflict("The member's role changed.")
-    return call,who
+    return call,who if who["active"] else None
 
 
 def mark_live(service,ticket,remote):
@@ -571,9 +573,19 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         withdrawn=meeting and not org_attendance.allowed(db,ticket,now)
         closing=withdrawn or (not tasks and bool(payload.get("lines") or payload.get("responses")
                                    or payload.get("seconds") is not None))
-        call,who=current(db,service,ticket,now,revision=revision,closing=closing)
+        call,who=current(db,service,ticket,now,revision=revision,closing=closing,settling=True)
         if bool(call["room"])!=meeting:
             raise store.Conflict("Wrong audience.")
+        org_spoken.usage(db,call,now,payload)
+        if meeting and terminal:
+            # Only a final cumulative duration can confirm the amount. A
+            # transport failure can still be followed by a valid receipt.
+            db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
+                       (call["id"],payload.get("seconds")))
+        if who is None:
+            # A retired member may settle this ticket only. Never write
+            # speech, advance message cursors or run tools for a successor.
+            return {"saved":0,"events":[],"leaving":True}
         draining=closing and now>=call["expires"]
         # A last fragment can straddle the cutoff. It cannot cancel a valid
         # usage receipt or another speaker's earlier words in the same batch.
@@ -587,12 +599,6 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
             if draining and not withdrawn:
                 raise store.Conflict("The call has ended.")
         call=org_spoken.acknowledge_dm(db,call,payload.get("through"))
-        org_spoken.usage(db,call,now,payload)
-        if meeting and terminal:
-            # Only a final cumulative duration can confirm the amount. A
-            # transport failure can still be followed by a valid receipt.
-            db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
-                       (call["id"],payload.get("seconds")))
         count=org_spoken.write(db,call,who,timely,now)
         if withdrawn:
             return {"saved":count,"events":[],"leaving":True}

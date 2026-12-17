@@ -81,9 +81,15 @@ def request(db,actor,now,context,result):
     if private:
         db.execute("""CREATE TABLE IF NOT EXISTS org_inbox_receipts(
             member_id TEXT NOT NULL, requester TEXT NOT NULL, question INTEGER, waiting INTEGER DEFAULT 0,
+            voice_notes TEXT NOT NULL DEFAULT '[]',
             PRIMARY KEY(member_id,requester))""")
         db.execute("""INSERT INTO org_inbox_receipts(member_id,requester,question) VALUES(?,?,?)
-            ON CONFLICT(member_id,requester) DO UPDATE SET question=excluded.question""",(ident,actor,question))
+            ON CONFLICT(member_id,requester) DO UPDATE SET question=coalesce(excluded.question,question)""",
+            (ident,actor,question))
+        voice=context.get("voice_request") or context.get("voice_followup")
+        if voice and voice.get("note"):
+            db.execute("""UPDATE org_inbox_receipts SET voice_notes=json_insert(voice_notes,'$[#]',?)
+                          WHERE member_id=? AND requester=?""",(voice["note"],ident,actor))
     paused=db.execute("SELECT retry_at>? FROM org_mail_pool WHERE provider=?",(now,slot)).fetchone()[0]
     return subject+(" inbox request is waiting for the provider." if paused else
                     " inbox request is queued for verification.")+(" I’ll follow up here." if private else "")
@@ -115,6 +121,14 @@ def receipt(db,ident,now,*,address=None,problem=None,waiting=False):
             subject="My" if actor==ident else target["name"]+"’s"
             text=subject+" verified email address is "+address+"."
         report=store.event(db,now,actor,"owner","Inbox update",text,reply_to=row["question"])
+        if row["voice_notes"]!="[]":
+            # The original request can outlive the private call. Keep status
+            # synchronized after acknowledgment, handoff and redial.
+            db.execute("""UPDATE org_voice_tools SET result=json_set(result,'$.report',?)
+                WHERE call IN (SELECT id FROM org_calls WHERE actor=? AND channel='Studio call')
+                AND json_extract(result,'$.work')=1
+                AND json_extract(result,'$.note') IN (SELECT value FROM json_each(?))""",
+                (report,actor,row["voice_notes"]))
         if row["question"]:
             org_chat.answer(db,actor,report,[{"id":row["question"],"body":text}])
     if waiting:

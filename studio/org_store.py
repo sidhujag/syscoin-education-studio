@@ -292,7 +292,8 @@ def retire(db, now, target, reason, replace, *, owner=False):
     manager = member(db, target["parent_id"])
     reports = db.execute("SELECT id,rank FROM org_members WHERE parent_id=? AND active=1", (key,)).fetchall()
     replacement = roster.retire(db, key, reason, now, replace=replace)
-    from . import org_mailbox
+    from . import org_attendance, org_mailbox
+    org_attendance.retired(db,key,now)
     org_mailbox.retired(db,key,now)
     # Leaving the active roster changes the audience even though the old
     # membership row remains available for conversation history.

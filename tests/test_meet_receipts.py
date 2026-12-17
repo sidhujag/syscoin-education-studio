@@ -219,7 +219,7 @@ class Departures(IsolatedAsyncioTestCase):
         path=Path(root)/"studio.db"
         org_store.init(path)
         now=int(time.time())
-        actor="coordinator"
+        actor="auxpow" if exit_kind=="retire" else "coordinator"
         email="invited@example.invalid"
         with org_store.database(path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
@@ -286,6 +286,10 @@ class Departures(IsolatedAsyncioTestCase):
                 await started.wait()
                 if exit_kind=="stop":
                     stop.set()
+                elif exit_kind=="retire":
+                    with org_store.database(path,write=True) as db:
+                        org_store.retire(db,int(time.time()),org_store.member(db,actor),"Seat changed.",True,owner=True)
+                        self.assertEqual(db.execute("SELECT state FROM org_attendance").fetchone()[0],"held")
                 elif exit_kind in ("withdraw","calendar outage"):
                     # The buffered 500–800 ms words precede a withdrawal at
                     # nine seconds. A real withdrawal at t=0 keeps no speech.
@@ -322,12 +326,18 @@ class Departures(IsolatedAsyncioTestCase):
         self.assertTrue(closed.is_set())
         self.assertEqual(peer.frames,[])
         with org_store.database(path) as db:
-            self.assertEqual([w["text"] for w in org_spoken.history(db,actor,int(time.time()),
-                              include_text=False)],["Last words"])
+            if exit_kind=="retire":
+                self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            else:
+                self.assertEqual([w["text"] for w in org_spoken.history(db,actor,int(time.time()),
+                                  include_text=False)],["Last words"])
             status,=db.execute("SELECT status FROM org_calls").fetchone()
             usage=cloud_usage.summary(db,now)
             failures=org_improve.voice_signals(db,now)["recent"]["counts"].get("delivery_failed",0)
             return status,usage["voice_seconds"],usage["voice_unreported"],failures
+
+    async def test_retiring_an_active_member_closes_the_relay_and_only_settles_usage(self):
+        self.assertEqual(await self.simulate("retire",seconds=11),("ended",11,0,0))
 
     async def test_calendar_shortening_limits_buffered_words_but_keeps_receipt(self):
         self.assertEqual(await self.simulate("shorten",seconds=12),("ended",12,0,0))

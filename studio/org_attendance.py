@@ -137,6 +137,17 @@ def leaving(db,ticket,now,*,returning=False,through=None):
                    AND status IN ('opening','live')""",(now,ticket))
 
 
+def retired(db,actor,now):
+    """Stop the old identity as part of the roster change, without waiting for Calendar."""
+    if installed(db):
+        for ticket, in db.execute("SELECT ticket FROM org_attendance WHERE actor=? AND expires>?",
+                                  (actor,now)).fetchall():
+            _change(db,ticket,"held")
+    if org_spoken.installed(db):
+        db.execute("""UPDATE org_calls SET expires=min(expires,?) WHERE actor=?
+                   AND status IN ('opening','live')""",(now,actor))
+
+
 def finished(db,ticket,now,*,disrupted=False,departed=False):
     """Keep a pending return behind both a closed call and a confirmed bot exit."""
     if not installed(db) or not (row:=_row(db,ticket)):

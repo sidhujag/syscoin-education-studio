@@ -749,12 +749,22 @@ def _staffing_target(context,result):
 
 
 def _separate_attendance(db,actor,now,context,result,receipt,marked):
-    """A privacy request in a different DM has its own answer and acknowledgement."""
+    """Keep attendance for a separate owner DM out of a staffing receipt."""
     source=result.get("meet_request")
-    if not receipt or not source or context.get("group_request") or any(m["id"]==source for m in marked):
+    if not receipt or context.get("group_request"):
         return False
-    selected=[m for m in context["messages"] if m["id"]==source and m.get("kind")=="message"
+    reserved={m["id"] for m in marked}
+    selected=[m for m in context["messages"] if m["id"] not in reserved and m.get("kind")=="message"
               and m.get("sender")=="owner" and m.get("body") and not m.get("held_event")]
+    if source:
+        selected=[m for m in selected if m["id"]==source]
+    elif result.get("meet_action")=="none" and result.get("meet_status"):
+        # Earlier packets requested zero for status. If several questions
+        # remain, leave them unread for their own turn instead of guessing.
+        if len(selected)>1:
+            return True
+    else:
+        return False
     if not selected:
         return False
     from . import org_attendance, org_delivery, org_review_links
@@ -1121,8 +1131,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             report += " Check the current assignment and send a correction or return the brief."
     from . import org_mailbox
     attendance=departure or (None if held and not correction else org_attendance.apply(db,actor,now,context,result))
-    if _separate_attendance(db,actor,now,context,result,attendance,delivery["messages"]):
+    # A task refusal replaces other_answer for the task receipt only.
+    separate=dict(result,other_answer=task_answer) if correction else result
+    if _separate_attendance(db,actor,now,context,separate,attendance,delivery["messages"]):
         attendance=None
+        task_answer=""
         result=dict(result,other_answer="")
     settled=set()
     mailbox=None if held else org_mailbox.request(db,actor,now,context,result,settled=settled)
@@ -1185,6 +1198,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             result["group_reply"]=report
             # Independent answers to the group stay on its post.
             report=prefix
+            if correction:
+                # Held turns publish only this verified fallback. Retain the
+                # execution outcome without sharing private task details.
+                report+=" "+_decision_status(result,correction,guide,skill,contribution)
     elif decision_notice:
         report+=" "+decision_notice
     from . import org_review_links
@@ -1240,7 +1257,6 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if retry:
         org_chat.answer(db,actor,report_id,followups)
     elif not pending_answer:
-        org_chat.answer(db,actor,chat_report,delivery["messages"]+followups)
         org_chat.mark_received(db,actor,context)
     failures=[]
     def failed_message(title,reason):
@@ -1328,6 +1344,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # wording and revision intact. The linked return records the failure.
         if signal not in ("owner","delegate") or chat_report!=report_id:
             db.execute("UPDATE org_events SET title=?,body=? WHERE id=?",(title,report[:2000],chat_report))
+        elif private_decision and len(org_replies.questions(delivery))>1:
+            # A decision by itself cannot confirm another DM's handoff.
+            # Keep the reason private and the original decision intact.
+            chat_report=event(db,now,actor,"progress",title,report[:2000],sources=links,work_id=report_work)
+            org_lineage.inherit(db,"event",report_id,chat_report)
         if group_answer:
             # All linked follow-ups read this same event. Keep the delivery
             # details in the private receipt, even if the sender left the room.
@@ -1337,6 +1358,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         focus,outlook=who["focus"],who["outlook"]
         memory=None
         result=dict(result,team_lesson="")
+    if not retry and not pending_answer:
+        # Bind once, after the outgoing messages have their final outcomes.
+        org_chat.answer(db,actor,chat_report,delivery["messages"]+followups)
     if task_answer and (not action_receipt or correction or failures or decision_held):
         _append_task_answer(db,chat_report,group_answer,task_answer)
     elif not failures and group_answer:
@@ -1547,6 +1571,7 @@ def process_one(swarm, *, clock=time.time):
             org_sessions.recall(db,who,now,context,inputs)
             instructions+=org_quality.offer(db,who,now,context,schema,inputs)
             from . import org_reference_sources
+            inputs.observe_skills(context)
             for source in ("skills","skill_review","my_skills","skill_measurements"):
                 org_reference_sources.observe(db,inputs,"skill",context.get(source,()))
             # The filtered trace includes recalled notes whose IDs stay out of the prompt.

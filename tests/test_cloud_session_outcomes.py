@@ -244,6 +244,28 @@ class ManagedOutcomes(TestCase):
         self.receipts=[evaluation(1,"needs_revision"),evaluation(2,last)]
         self.remote["outcome"]["remaining_iterations"]=0
 
+    def test_idle_root_cannot_finish_before_a_helper_only_turn(self):
+        self.tick()
+        handle=self.handle
+        def pending(request):
+            response=handle(request)
+            if request.url.path.endswith("/subagents/second/turns"):
+                data=response.json()
+                data["data"].insert(0,dict(data["data"][0],id="later",status=status))
+                return httpx2.Response(200,json=data)
+            return response
+        with patch.object(self,"handle",side_effect=pending):
+            for status in ("queued","in_progress","waiting"):
+                with self.subTest(status=status):
+                    task=self.tick()
+                    self.assertEqual((task["state"],task["answer"]),("running",""))
+                    self.assertEqual(self.receipt()["status"],"pending")
+        self.f.restart()
+        self.worker()
+        self.assertEqual(self.tick()["state"],"completed")
+        self.assertEqual(self.receipt()["status"],"pass")
+        self.assertEqual(len(self.plans),1)
+
     def test_session_usage_survives_lost_helper_history_and_unknown_final_cost(self):
         self.tick()
         self.spent=21

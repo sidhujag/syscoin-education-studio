@@ -77,14 +77,18 @@ def adapted(adapter,sector,call,model,effort,notes,before_send):
     try:
         text,counts=adapter.infer(sector=sector,model=model,system=call.system,input=call.input,
                                   notes=notes,effort=effort,max_output_tokens=LIMIT,timeout=90)
+    except TimeoutError:
+        raise contract.StepError(api.PrivateIssue.TIMEOUT.value,uncertain=True) from None
     except Exception:
         # No diagnostic, private text or credential may escape from an adapter.
         raise contract.StepError(api._NETWORK,uncertain=True) from None
     usage=contract._usage(counts)
+    if usage is not None and isinstance(counts.get("input_tokens_details"),dict):
+        usage=cloud_usage.Usage(usage,counts["input_tokens_details"])
+    if type(text) is api.PrivateIssue:
+        raise contract.StepError(text.value,usage=usage,uncertain=usage is None)
     if usage is None:
         raise contract.StepError(api._USAGE,uncertain=True)
-    if isinstance(counts.get("input_tokens_details"),dict):
-        usage=cloud_usage.Usage(usage,counts["input_tokens_details"])
     if usage[1]>LIMIT:
         raise contract.StepError(api._LIMIT,usage=usage)
     try:

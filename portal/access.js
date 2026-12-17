@@ -166,7 +166,8 @@ export function managedAccess(save){
       return "Let members choose longer tasks and helpers. Chat and voice memory work without managed sessions."+reason;
     }
     const limit=dollars(plan.daily)+" per rolling 24 hours. ";
-    return limit+(!config.enabled?"Team stopped. Applies on the next start.":
+    return limit+(plan.model&&plan.model!==config.model?"Model changed. Stop managed sessions and approve an allowance for the new model.":
+      !config.enabled?"Team stopped. Applies on the next start.":
       !config.authorized?"Team authorization changed. Review Remote work.":
       !config.worker_online?"The worker is offline.":!config.key.configured?"Check the default key.":
       plan.reserved>=plan.daily?"The allowance is fully reserved.":

@@ -245,7 +245,8 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
     if not complete:
         return {"state":"failed"}
     mine = [t for t in turns if t.session_id==session and t.subagent_id is None]
-    if not mine or any(t.status in ("queued","waiting","in_progress") for t in turns):
+    unfinished = ("queued","waiting","in_progress")
+    if not mine or any(t.status in unfinished for t in turns):
         return {}
     # Additional roots need a matching direction or a verified revision below.
     revisions=int(bool(assessment and any(e["verdict"]=="needs_revision"
@@ -305,6 +306,10 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
                 extra,complete=pages(collection,agent.id,session_id=session,order="desc")
                 if not complete:
                     return {"state":"failed"}
+                # A parent can go idle before its helpers. Their newest
+                # turns may only be visible on the helper-specific endpoint.
+                if dest is turns and any(t.status in unfinished for t in extra):
+                    return {}
                 dest.extend(extra)
     # A provisioned helper is not evidence of a second opinion. Count a
     # helper only for a completed turn with an actual returned answer.

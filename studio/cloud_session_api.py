@@ -45,8 +45,7 @@ def tasks(db,who,query,inputs,now):
             or not org_sessions.policy(db)):
         return {"tasks":[]}
     ident=int(match[1]) if match[1] else None
-    rows=list(db.execute(f"""SELECT id,kind,state,created,cents,spent,helpers,helper_count,note,event_id,
-        (state IN {org_sessions.OPEN} OR state='unresolved') AS pending
+    rows=list(db.execute(f"""SELECT id,kind,state,created,cents,helpers,note,event_id,{org_sessions.RECEIPT}
         FROM org_sessions WHERE actor=? AND sector=? AND (? IS NULL OR id=?) AND {org_sessions.visible_sql(db)}
         ORDER BY state IN {org_sessions.OPEN} DESC,updated DESC,id DESC LIMIT ?""",
         (member["id"],member["sector"],ident,ident,LIMIT)))
@@ -59,8 +58,8 @@ def tasks(db,who,query,inputs,now):
     # A live poll can change provisional usage or timestamps during delivery.
     # Keep the same lookup stable and count only confirmed receipts.
     return {"tasks":[dict(id=r["id"],kind=r["kind"],status=r["state"],created_at=r["created"],
-                          requested_cents=r["cents"],reported_cents=None if r["pending"] else r["spent"],
-                          helper_limit=r["helpers"],helpers_used=None if r["pending"] else r["helper_count"])
+                          requested_cents=r["cents"],reported_cents=r["spent"],
+                          helper_limit=r["helpers"],helpers_used=r["helper_count"])
                      for r in visible]}
 
 

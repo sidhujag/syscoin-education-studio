@@ -296,6 +296,20 @@ def history(db, now, thread, before=None, *, owner=False):
                 item["title"]=meta["title"]
             else:
                 item["subject"]=item["title"]
+    if parts[0]=="dm":
+        # A decision may itself be the DM answer. Keep the actionable question
+        # intact and display any linked delivery failure on that same bubble.
+        decisions={i["id"]:i for i in items if i["kind"] in ("owner","delegate")
+                   and i["answers"] and not i.get("held")}
+        if decisions:
+            failures={}
+            for key,reason in db.execute("""SELECT reply_to,body FROM org_events
+                    WHERE member_id=? AND id>? AND kind='returned'
+                    AND reply_to IN (SELECT value FROM json_each(?)) ORDER BY id""",
+                    (parts[1],min(decisions),store.compact(list(decisions)))):
+                failures.setdefault(key,[]).append(reason)
+            for key,reasons in failures.items():
+                decisions[key]["body"]+="\n\nI couldn't deliver every message. "+" ".join(dict.fromkeys(reasons))
     targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in items if not i.get("held")}
     quotes = _quotes(db,now,thread,{v for v in targets.values() if v})
     for item in items:

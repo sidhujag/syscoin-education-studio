@@ -85,18 +85,36 @@ def adapter(routes,env):
             with client.getresponse() as reply:
                 status=reply.status
                 raw=reply.read(limits.MAX_RESPONSE_BYTES+1)
-        if len(raw)>limits.MAX_RESPONSE_BYTES:
-            raise ValueError("Private inference response too large.")
-        doc=json.loads(raw.decode("utf-8"),object_pairs_hook=cloud_provider._unique)
-        counts=_usage(doc.get("usage"))
+        issue=cloud_provider.PrivateIssue
+        try:
+            doc=(json.loads(raw.decode("utf-8"),object_pairs_hook=cloud_provider._unique)
+                 if len(raw)<=limits.MAX_RESPONSE_BYTES else None)
+        except (ValueError,RecursionError):
+            doc=None
+        counts=_usage(doc.get("usage")) if isinstance(doc,dict) else None
         # Keep valid token receipts even for a refusal, truncation or unexpected tool.
-        if (status!=200 or not counts or counts["output_tokens"]>max_output_tokens or monotonic()>deadline):
-            return None,counts
+        if status==429:
+            return issue.RATE,counts
+        if status!=200:
+            return issue.SERVICE,counts
+        if not isinstance(doc,dict):
+            return issue.INVALID,counts
+        if monotonic()>deadline:
+            return issue.LATE,counts
+        if (doc.get("model")==model and doc.get("role")=="assistant" and doc.get("type")=="message"):
+            if doc.get("stop_reason")=="refusal":
+                return issue.DECLINED,counts
+            if doc.get("stop_reason")=="max_tokens":
+                return issue.LIMIT,counts
+        if not counts:
+            return None,None
+        if counts["output_tokens"]>max_output_tokens:
+            return issue.LIMIT,counts
         try:
             text=store.clean(_answer(doc,model),8192)
         except ValueError:
-            return None,counts
-        return (text if key not in text else None),counts
+            return issue.INVALID,counts
+        return (text if key not in text else issue.INVALID),counts
 
     return org_routes.Adapter(revision,lambda model,sector:bool(credential(model,sector)),infer)
 

@@ -334,7 +334,9 @@ function drawHeld(next){
   box.append(node("p","","Studio couldn't save a confirmed result. Queued messages are safe. Resuming a member may repeat a paid call."));
   for(const item of held){
     const line=node("div","row"), button=node("button","","Resume member");
-    line.append(node("span","",item.name+" · Turn #"+item.turn_id),button);
+    const label=node("span","",item.name+" · Turn #"+item.turn_id);
+    if(item.detail)label.append(node("br"),node("small","",item.detail));
+    line.append(label,button);
     button.disabled=busy||!next.authorized||!$("reauth").hidden||next.worker_online===false;
     button.onclick=()=>{
       if(busy||view!=="settings"||config!==next||button.disabled||Date.now()>=expires())return;

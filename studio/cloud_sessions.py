@@ -129,15 +129,7 @@ def _begin(service, job, clock):
         return True
 
 
-def _late_cost(db,job,session,spent):
-    # A previous lease cannot publish work or overwrite a later provider receipt.
-    if spent and session:
-        db.execute("""UPDATE org_sessions SET peak_cents=? WHERE id=? AND nonce=?
-                    AND session IN ('',?) AND started>0 AND peak_cents<?""",
-                   (spent,job["id"],job["nonce"],session,spent))
-
-
-def _meter(swarm,job,session,usage):
+def _meter(swarm,job,session,usage,clock):
     """Save the authenticated session totals before retrieving outcomes, history or helpers."""
     if job["session"]==session and all(job[k]==v for k,v in usage.items()):
         return
@@ -148,7 +140,7 @@ def _meter(swarm,job,session,usage):
                 (session,usage["spent"],usage["inputs"],usage["outputs"],usage["cached"],usage["spent"],
                  job["id"],job["nonce"],job["token"],session)).rowcount:
             return
-        _late_cost(db,job,session,usage["spent"])
+        tasks.record_peak(db,int(clock()),job,session,usage["spent"])
     raise ValueError("Session lease changed.")
 
 
@@ -158,7 +150,7 @@ def _record(swarm, job, report, clock):
         row=db.execute("SELECT * FROM org_sessions WHERE id=? AND token=?",(job["id"],job["token"])).fetchone()
         if not row or row["state"] not in ("queued","starting","running","unknown","stopping"):
             if report:
-                _late_cost(db,job,report.session,report.spent)
+                tasks.record_peak(db,now,job,report.session,report.spent)
             return
         if job.get("pause"):
             org_capacity.signal(db,now,job["observed_at"],job["pause"])
@@ -446,7 +438,7 @@ def tick(service, clock=time.time, *, hint=None):
                     if not authorized_key():
                         raise ValueError("Session authorization changed.")
                     report=cloud_agents.observe(api,job,cancel=job["cancel"],
-                        meter=lambda session,usage: _meter(swarm,job,session,usage),
+                        meter=lambda session,usage: _meter(swarm,job,session,usage,clock),
                         steer=lambda session: _steer(swarm,job,api,session,clock) if authorized_key() else None,
                         lookup=lambda calls: _lookup(swarm,job,clock,calls,api=api,authorized=authorized_key)
                             if authorized_key() else None)

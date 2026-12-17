@@ -537,8 +537,9 @@ class IndividualWork(TestCase):
         f.swarm.org_cloud_engineering=True
         f.swarm.org_server_capacity=lambda: {}
         with org_store.database(f.path,write=True) as db:
-            org_sessions.install(db)
-            db.execute("""UPDATE org_session_policy SET revision=1,daily=100,model='gpt-6-astra',key_revision=1""")
+            model=f.swarm.org_api_model
+            org_sessions.configure(db,NOW,dict(revision=0,daily=100,model=model,key_revision=1,
+                                   confirm_spend=True),model=model,key_revision=1)
             org_fleet.sample(db,"explorer",1,"Team VPN",NOW,{"cores":8},service="active",offer=True)
             db.execute("UPDATE org_compute_policy SET runpod_key=1,clore_key=1")
             roster=list(db.execute("SELECT id FROM org_members WHERE active"))

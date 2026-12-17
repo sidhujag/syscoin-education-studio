@@ -410,8 +410,9 @@ def offer(db,actor,now,context,schema):
         if info["leave_only"]:
             guide+="\nA request listed in leave_only can only ask you to leave the overlapping Meet."
         schema["properties"]["meet_request"]={"type":"integer","enum":[0,*sources]}
-        return guide+("\nSet meet_request to the exact message ID asking for the change. Only current_requests "
-                      "can change attendance. Use 0 for no change. Later unrelated questions never renew an old instruction.")
+        return guide+("\nSet meet_request to the exact message ID asking for the change or attendance status. "
+                      "Use 0 for neither. Only current_requests can change attendance. "
+                      "Later unrelated questions never renew an old instruction.")
     return guide
 
 

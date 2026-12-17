@@ -162,9 +162,13 @@ def continuation(swarm, key, clock, result, usage, who, context, revisions, inpu
             inputs.skills.extend((actor,r) for r in results if r["artifact_sha256"])
             summary="Checked Studio skills"
         else:
+            from . import org_review_links
             from .cloud_toolkit import lookup
             results=lookup(result.call_id,result.query,
                 lambda q: search(db,current,q,getattr(swarm,"org_index",None),inputs,trace,now))
+            # The first packet's memory does not include on-demand results. Keep
+            # their exact visible spans private until the reply is committed.
+            inputs.reference_sources.update(org_review_links.note_sources(db,results.get("matches",())))
             summary="Searched Studio memory"
         runtime._receipt(db,key,now,usage,"completed",summary)
         ctl=store.settings(db)

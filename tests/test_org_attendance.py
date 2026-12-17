@@ -141,6 +141,124 @@ class Attendance(TestCase):
     def test_split_owner_requests_get_separate_receipts_in_one_turn(self):
         self.mixed_leave(split=True)
 
+    def test_status_with_zero_change_id_answers_the_other_dm_once(self):
+        from tests.test_org_management import proposal
+        f=self.f
+        f.update("UPDATE org_control SET staffing=1")
+        question=f.ask(PEER,"Are you in Meet? When is the workshop?")
+        target=f.ask(PEER,"Replace the team lead.")
+        extra="Workshop at 3:20."
+        self.assertTrue(f.tick(meet_action="none",meet_status=True,meet_request=0,other_answer=extra,
+                               management=proposal("replace","engineering-team",for_owner=target)))
+        f.restart()
+        with self.db() as db:
+            posts=org_chat.history(db,f.now,"dm:"+PEER)["items"]
+            first,=[i["body"] for i in posts if i["answers"]==[question]]
+            second,=[i["body"] for i in posts if i["answers"]==[target]]
+            self.assertEqual(first.count(extra),1)
+            self.assertIn("Meet status",first)
+            self.assertNotIn("team is unchanged",first)
+            self.assertIn("team is unchanged",second)
+            self.assertNotIn("Meet status",second)
+            self.assertNotIn(extra,second)
+        self.assertFalse(f.tick(after=5))
+
+    def test_unmatched_status_with_multiple_questions_defers_instead_of_guessing(self):
+        from tests.test_org_management import proposal
+        f=self.f
+        target=f.ask(PEER,"Replace the team lead.")
+        first=f.ask(PEER,"Are you attending Meet?")
+        second=f.ask(PEER,"When is the workshop?")
+        self.assertTrue(f.tick(meet_action="none",meet_status=True,meet_request=0,other_answer="Workshop at 3:20.",
+                               management=proposal("replace","engineering-team",for_owner=target)))
+        f.restart()
+        with self.db() as db:
+            posts=org_chat.history(db,f.now,"dm:"+PEER)["items"]
+            self.assertEqual([i["answers"] for i in posts if i["answers"]],[[target]])
+            self.assertEqual({i["id"] for i in posts if i["unread"]},{first,second})
+            self.assertNotIn("Meet status",posts[-1]["body"])
+            self.assertNotIn("3:20",posts[-1]["body"])
+        self.assertTrue(f.tick(after=5,meet_action="none",meet_status=True,meet_request=first,
+                               management=dict(for_owner=0),other_answer="Workshop at 3:20."))
+        self.assertFalse(f.tick(after=5))
+
+    def offer_reviews(self):
+        from studio import org_sessions
+        f=self.f
+        f.swarm.org_cloud_engineering=True
+        model=f.swarm.org_api_model
+        with self.db(True) as db:
+            org_sessions.configure(db,f.now,dict(revision=0,daily=100,model=model,key_revision=1,
+                confirm_spend=True),model=model,key_revision=1)
+
+    def test_refused_task_after_succession_stays_off_separate_status_reply(self):
+        from tests.test_org_management import proposal
+        from tests.test_org_paired_answers import TASK
+        f=self.f
+        f.update("UPDATE org_control SET staffing=1")
+        f.update("UPDATE org_minds SET next_at=?",f.now+2*store.DAY)
+        lead="engineering-team"
+        f.ask(PEER,"Check in with the lead.")
+        self.assertTrue(f.tick(management=proposal("coach",lead),meet_action="none"))
+        coach=f.one("SELECT id FROM org_events WHERE kind='coach'")[0]
+        self.assertTrue(f.tick(after=5,messages=[dict(scripted.mail(PEER,"I need help."),check_in=coach)]))
+        self.assertTrue(f.tick(after=5,meet_action="none"))
+        f.now+=store.DAY+5
+        self.events[PEER]=replace(event(PEER,f.now),room="next-day")
+        self.sync()
+        self.offer_reviews()
+        target=f.ask(PEER,"Replace the lead and start a review.")
+        status=f.ask(PEER,"Are you in Meet? When is the demo?")
+        self.assertTrue(f.tick(after=5,management=proposal("replace",lead,for_owner=target),
+            task=dict(TASK,cents=101),meet_action="none",meet_status=True,meet_request=status,
+            other_answer="Demo at 3:20."))
+        f.restart()
+        with self.db() as db:
+            posts=org_chat.history(db,f.now,"dm:"+PEER)["items"]
+            team,=[i["body"] for i in posts if i["answers"]==[target]]
+            meeting,=[i["body"] for i in posts if i["answers"]==[status]]
+            self.assertIn("took over from",team)
+            self.assertIn("No task started",team)
+            self.assertNotIn("3:20",team)
+            self.assertIn("Meet status",meeting)
+            self.assertIn("3:20",meeting)
+            self.assertNotIn("No task started",meeting)
+
+    def refused_group_review(self,leave):
+        from tests.test_org_management import proposal
+        from tests.test_org_paired_answers import TASK
+        f=self.f
+        self.join(PEER)
+        self.offer_reviews()
+        room=f.owner_action("create_group",title="Review",members=[PEER,ACTOR])["group_id"]
+        request="Leave Meet." if leave else "Are you in Meet? Check in with your team lead."
+        source=f.owner_action("group_message",group_id=room,revision=1,
+            body="@Mika "+request+" Start a review. When is the demo?")["event_id"]
+        extra="Demo at 3:20."
+        self.assertTrue(f.tick(after=5,task=dict(TASK,cents=101),meet_status=not leave,
+            meet_action="leave" if leave else "none",other_answer=extra,group_reply="Review started.",
+            management={} if leave else proposal("coach","engineering-team")))
+        f.restart()
+        with self.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_sessions").fetchone())
+            posts=org_chat.history(db,f.now,"group:"+str(room))["items"]
+            answer,=[i["body"] for i in posts if i["answers"]==[source]]
+            for part in ("stay out" if leave else "Meet status","No task started.",extra):
+                self.assertEqual(answer.count(part),1)
+            self.assertNotIn("Review started.",answer)
+            self.assertNotIn("Manager check-in",answer)
+            self.assertFalse(org_chat.history(db,f.now,"dm:"+PEER)["items"])
+        if leave:
+            self.assertEqual(self.view(PEER)["state"],"leaving")
+        else:
+            self.assertIn("Team action recorded.",answer)
+
+    def test_group_leave_keeps_the_refused_task_and_demo_answer(self):
+        self.refused_group_review(True)
+
+    def test_group_status_and_coaching_keep_the_refused_task_and_demo_answer(self):
+        self.refused_group_review(False)
+
     def test_group_leave_survives_a_separate_hold_without_private_staffing_details(self):
         self.mixed_leave(group=True,replace=True)
 

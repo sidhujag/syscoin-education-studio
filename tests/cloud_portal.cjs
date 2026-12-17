@@ -571,6 +571,24 @@ test("A failed settings refresh clears the last heartbeat and approval until a f
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Held checks show the affected model and usage before Resume at "+width,async t=>{
+  const {p,open,config,posts}=await portal(t,{width});
+  config.enabled=config.authorized=true;
+  config.held_turns=[
+    {turn_id:2,member_id:"coordinator",name:"Aster",
+     detail:"Private check was rate limited. anthropic:claude-sonnet-5-5 · Token usage unknown."},
+    {turn_id:7,member_id:"eng",name:"Sam",
+     detail:"Final reply · openai:test-model · Interrupted. Reported 27 input and 13 output tokens."}];
+  await open("/#settings");
+  const held=p.locator("#held-turns");
+  await held.locator("small").first().waitFor();
+  assert.deepEqual(await held.locator("small").allTextContents(),config.held_turns.map(item=>item.detail));
+  assert.equal(await held.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  p.once("dialog",d=>d.dismiss());
+  await held.getByRole("button",{name:"Resume member"}).first().click();
+  assert.deepEqual(posts,[]);
+});
+
 test("A held turn waits for explicit confirmation and resumes only that attempt",async t=>{
   const {p,open,config,handlers,posts}=await portal(t,{width:320});
   config.enabled=config.authorized=true;
@@ -3819,6 +3837,11 @@ for(const width of [320,1180])test("Saved allowance survives team Stop and expos
   config.enabled=true;config.authorized=true;config.version++;
   await p.clock.fastForward(6000);
   await p.getByText(/Members decide when to request/).waitFor();
+  config.sessions.model="old-model";config.version++;
+  await p.clock.fastForward(6000);
+  await p.getByText(/Model changed.*Stop managed sessions.*new model/).waitFor();
+  assert.ok(await p.isEnabled("#managed-disable"));
+  config.sessions.model=config.model;config.version++;
   assert.equal(posts.length,0);
   config.sessions.reserved=575;
   config.sessions.teams.studio.reserved=575;

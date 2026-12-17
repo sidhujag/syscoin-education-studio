@@ -2,6 +2,7 @@
 
 from contextlib import closing, nullcontext
 from copy import deepcopy
+from enum import Enum
 from http.client import HTTPSConnection, HTTPException
 import json
 import math
@@ -34,10 +35,22 @@ QUOTA_CODES = frozenset(("insufficient_quota","billing_hard_limit_reached","cred
                          "project_spend_limit_exceeded","organization_spend_limit_exceeded",
                          "api_key_spend_limit_exceeded","organization_usage_limit_exceeded"))
 
+class PrivateIssue(Enum):
+    """A withheld adapter result. Never use the primary provider's retry signal."""
+    RATE = "Private check was rate limited."
+    LATE = "Private check arrived after the deadline."
+    DECLINED = "Private check was declined."
+    LIMIT = "Private check reached the output token limit."
+    TIMEOUT = "Private check timed out."
+    INVALID = "Private check returned an unusable reply."
+    SERVICE = "Private check provider reported a service error."
+
+
 # The runtime may show these fixed strings. Never include transport exceptions,
 # API error bodies, credentials, or model-generated diagnostics.
 SAFE_ERRORS = frozenset({cloud_understand.ERROR,_CONFIG, _SIZE, _KEY, _STOP, _AUTH, _QUOTA, _RATE, _INVALID,
-                         _SERVICE, _NETWORK, _TIMEOUT, _LARGE, _DECLINED, _LIMIT, _REPLY, _USAGE, _CAPACITY})
+                         _SERVICE, _NETWORK, _TIMEOUT, _LARGE, _DECLINED, _LIMIT, _REPLY, _USAGE, _CAPACITY,
+                         *(issue.value for issue in PrivateIssue)})
 
 
 def _strict(spec):

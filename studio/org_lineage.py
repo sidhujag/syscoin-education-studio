@@ -4,6 +4,7 @@ A reference is never a grant. Recheck the source before sending the turn and
 again before saving its result. The owner's original audit records remain intact.
 """
 from contextlib import contextmanager
+from copy import deepcopy
 
 from . import org_group_sources, org_project_sources, org_review_links, org_store as store
 
@@ -159,6 +160,7 @@ class Inputs:
         self.project_fields = set()
         self.verified = ()
         self.skills = []
+        self.skill_offer = None
         self.guides = set()
         self.reference_sources = set()
         self.people = {}
@@ -187,9 +189,11 @@ class Inputs:
             from . import org_guides
             if not org_guides.current(db,self.guides,now):
                 return False
-        if self.skills:
+        if self.skills or self.skill_offer:
             from . import org_skills
             if not all(org_skills.current(db,actor,out) for actor,out in self.skills):
+                return False
+            if self.skill_offer and not org_skills.offer_current(db,now,*self.skill_offer):
                 return False
         if not org_group_sources.current(db,self.group_titles) or not org_project_sources.current(db,self.project_fields):
             return False
@@ -285,6 +289,13 @@ class Inputs:
             self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference
                 FROM json_each(?) shown CROSS JOIN org_milestones m ON m.id=shown.value
                 WHERE m.member_id=? AND m.kind='verified'""",(ids,context["you"]["id"])))
+
+    def observe_skills(self,context):
+        """Capture only the final selection visible on this turn."""
+        shown = {key:context[key] for key in ("skills","skill_review","my_skills","skill_measurements")
+                 if context.get(key)}
+        if shown:
+            self.skill_offer = context["you"]["id"], deepcopy(shown)
 
     def prepare(self, db, now, context, trace):
         from . import org_coordination, org_spoken

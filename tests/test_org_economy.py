@@ -330,22 +330,26 @@ class Economy(TestCase):
             self.assertIn("held",eco.apply(db,who,context,{"economy":forged},NOW))
             self.assertFalse(eco.evidence(db,NOW))
 
+    def benchmark(self,db,at,turn_id):
+        from studio import org_compute, org_fleet
+        org_fleet.sample(db,"fixture",1,"Fixture CPU",at,{},offer=True)
+        who=store.member(db,"rpc")
+        ctx={}
+        org_compute.attach(db,who,at,ctx,dict(required=[],properties={}))
+        job=org_compute.stage(db,who,turn_id,at,ctx,dict(action="cpu",program="lookup-v1",job=0,
+            purpose="Study local batch lookup performance",seed=42,inputs=[3],fresh=True))
+        self.assertEqual(org_compute.exchange(db,at,"fixture","cpu",{})["job"],job)
+        numbers=[42,4096,256,7660639,7660639,3,12,0,1]+[turn_id+4,2]*5
+        org_compute.exchange(db,at+1,"fixture","cpu",dict(job=job,output=json.dumps(numbers)))
+        return job
+
     def test_live_compute_withdrawal_removes_credit_and_preference(self):
-        from studio import org_compute, org_fleet, org_knowledge
+        from studio import org_compute, org_knowledge
         if not hasattr(org_compute,"evidence"):
             self.skipTest("The lookup-v1 worker is not included in this build.")
         with store.database(self.path,write=True) as db:
             ident = tool(db,"operations","bench_peak",["max"],field="lookup_speedup")
-            org_fleet.sample(db,"fixture",1,"Fixture CPU",NOW,{},offer=True)
-            who = store.member(db,"rpc")
-            ctx = {}
-            org_compute.attach(db,who,NOW,ctx,dict(required=[],properties={}))
-            job = org_compute.stage(db,who,1,NOW,ctx,dict(action="cpu",program="lookup-v1",job=0,
-                  purpose="Study local batch lookup performance",seed=42,inputs=[3],fresh=True))
-            task = org_compute.exchange(db,NOW,"fixture","cpu",{})
-            self.assertEqual(task["job"],job)
-            numbers = [42,4096,256,7660639,7660639,3,12,0,1]+[4,2]*5
-            org_compute.exchange(db,NOW+1,"fixture","cpu",dict(job=job,output=json.dumps(numbers)))
+            job = self.benchmark(db,NOW,1)
             contribution = adopt(db,ident,now=NOW+2,refs=[str(job)])
             self.assertTrue(contribution["earned"])
             allocate(db,contribution,now=NOW+2)
@@ -355,3 +359,80 @@ class Economy(TestCase):
             self.assertIsNone(eco.preferred(db,NOW+5,["rpc","operations"],1))
             self.assertEqual(eco.summary(db,"operations",NOW+5)["reputation"],0)
             self.assertEqual(eco.receipt(db,NOW+5,contribution["id"])["status"],"invalidated")
+        with store.database(self.path,write=True) as db:
+            fresh=self.benchmark(db,NOW+60,2)
+            trial=run(db,ident,now=NOW+62,refs=[str(fresh)])
+            self.assertEqual([r["trial_id"] for r in eco._uses(db,"rpc")],[trial])
+            with self.assertRaises(ValueError):
+                eco.adopt(db,"rpc",NOW+63,trial,"mean","Different objective.")
+            restored=eco.adopt(db,"rpc",NOW+63,trial,"max","A new batch.")
+            self.assertTrue(restored["earned"])
+            self.assertFalse(restored["allocated"])
+            self.assertEqual(eco.receipt(db,NOW+64,contribution["id"])["status"],"invalidated")
+            self.assertEqual(eco.adopt(db,"rpc",NOW+64,trial,"max","Replay."),restored)
+            self.assertEqual(len(eco.evidence(db,NOW+64)),2)
+            allocate(db,restored,now=NOW+65)
+            self.assertEqual(eco.preferred(db,NOW+66,["rpc","operations"],1),"operations")
+
+    def test_superseded_inputs_cannot_recycle_old_runs_or_spent_priority(self):
+        from studio import org_knowledge
+        with store.database(self.path,write=True) as db:
+            ident=tool(db,"operations","bench_peak",["max"],field="lookup_speedup")
+            job=self.benchmark(db,NOW,1)
+            legacy=eco._RECEIPTS[:-1]+", UNIQUE(consumer,code))"
+            with patch.object(eco,"_SCHEMA",tuple(legacy if s==eco._RECEIPTS else s for s in eco._SCHEMA)):
+                initial=adopt(db,ident,now=NOW+2,refs=[str(job)])
+            original=tuple(db.execute("SELECT * FROM org_contributions").fetchone())
+            allocate(db,initial,now=NOW+2)
+            ticket=turn(db,"operations",NOW+3)
+            self.assertTrue(eco.consume(db,"operations",NOW+3,ticket))
+            db.execute("UPDATE org_turns SET charged=1,status='completed',sent_at=?,finished_at=? WHERE id=?",
+                       (NOW+3,NOW+4,ticket))
+            stale=self.benchmark(db,NOW+60,2)
+            note=db.execute("SELECT note FROM org_compute WHERE id=?",(job,)).fetchone()[0]
+            org_knowledge.supersede(db,note,now=NOW+80,title="Updated run",body="Remeasure.",
+                                    source="Independent check.")
+            self.assertEqual(adopt(db,ident,now=NOW+90,refs=[str(stale)])["id"],initial["id"])
+            self.assertEqual(tuple(db.execute("SELECT * FROM org_contributions").fetchone()),original)
+            self.assertEqual(eco._uses(db,"rpc"),[])
+            fresh=self.benchmark(db,NOW+120,3)
+            revised=adopt(db,ident,now=NOW+122,refs=[str(fresh)])
+            self.assertTrue(revised["earned"] and revised["spent"])
+            with self.assertRaises(ValueError):
+                allocate(db,revised,now=NOW+123)
+            eco.withdraw(db,"rpc",NOW+124,revised["id"],"No longer using this.")
+            org_knowledge.withdraw(db,db.execute("SELECT note FROM org_compute WHERE id=?",(fresh,)).fetchone()[0],
+                                   now=NOW+125)
+            latest=self.benchmark(db,NOW+180,4)
+            self.assertEqual(adopt(db,ident,now=NOW+182,refs=[str(latest)])["status"],"withdrawn")
+            self.assertEqual(eco._uses(db,"rpc"),[])
+            self.assertEqual(len(eco.evidence(db,NOW+183)),2)
+
+    def test_rollback_can_refresh_the_restored_revisions_own_evidence(self):
+        from studio import org_knowledge
+        with store.database(self.path,write=True) as db:
+            ident=tool(db,"operations","bench_peak",["max"],field="lookup_speedup")
+            first=self.benchmark(db,NOW,1)
+            initial=adopt(db,ident,now=NOW+2,refs=[str(first)])
+            allocate(db,initial,now=NOW+2)
+            proposal=dict(action="propose",id=ident,revision=1,name="bench_peak",
+                          intent="Compare local benchmark speedups",field="lookup_speedup",
+                          steps=["max"],example=[2,4,9],expected=9)
+            self.assertIn("awaits",apply(db,"operations",now=NOW+3,**proposal))
+            self.assertIn("passed",apply(db,"engineering-team",now=NOW+4,action="test",id=ident,
+                                        revision=2,example=[3,5,8],expected=8))
+            skills.adopt(db,"engineering-team",NOW+5,ident,2,"promote","Independent review.")
+            second=self.benchmark(db,NOW+60,2)
+            skills.call(db,"rpc",NOW+62,ident,2,[str(second)])
+            use,=eco._uses(db,"rpc")
+            v2=eco.adopt(db,"rpc",NOW+63,use["trial_id"],"max","New measurement.")
+            self.assertTrue(v2["earned"])
+            skills.adopt(db,"engineering-team",NOW+65,ident,2,"rollback","Restore the prior version.")
+            self.assertTrue(eco.receipt(db,NOW+66,initial["id"])["earned"])
+            note=db.execute("SELECT note FROM org_compute WHERE id=?",(first,)).fetchone()[0]
+            org_knowledge.withdraw(db,note,now=NOW+67)
+        with store.database(self.path,write=True) as db:
+            third=self.benchmark(db,NOW+120,3)
+            revised=adopt(db,ident,now=NOW+122,refs=[str(third)])
+            self.assertEqual((revised["revision"],revised["earned"],revised["allocated"]),(1,True,False))
+            self.assertEqual(eco.summary(db,"operations",NOW+123)["earned"],1)

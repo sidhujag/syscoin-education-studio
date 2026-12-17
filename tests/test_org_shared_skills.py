@@ -159,6 +159,47 @@ class SharedSkills(TestCase):
             self.assertFalse(skills.discover(db,"marketing",TOPIC,NOW))
             self.assertTrue(skills.call(db,"rpc",NOW,1,1,PUBLIC)["ok"])
 
+    def test_same_calculation_needs_independent_revalidation_after_reapproval(self):
+        with store.database(self.f.path,write=True) as db:
+            approved(db)
+            trial=run(db,1,"marketing")
+            initial=eco.adopt(db,"marketing",NOW,trial,"largest_gap","Compare working notes.")
+            allocate(db,initial)
+            proposal=dict(SHARE,id=1,revision=1,intent="Measure spacing in the updated tutorial.")
+            self.assertIn("awaits",apply(db,"operations",now=NOW+1,**proposal))
+            self.assertIn("passed",apply(db,"engineering-team",now=NOW+2,**dict(CHECK,revision=2)))
+            self.assertIn("approved",apply(db,"engineering-team",now=NOW+3,**dict(APPROVE,revision=2)))
+        self.f.restart()
+        with store.database(self.f.path,write=True) as db:
+            self.assertEqual(eco.receipt(db,NOW+4,initial["id"])["status"],"invalidated")
+            skills.call(db,"marketing",NOW+5,1,2,PUBLIC)
+            self.assertEqual(eco._uses(db,"marketing"),[])
+            skills.call(db,"marketing",NOW+6,1,2,[*PUBLIC,"comparison"])
+            current,=eco._uses(db,"marketing")
+            new=eco.adopt(db,"marketing",NOW+7,current["trial_id"],"largest_gap","Three pages.")
+            self.assertTrue(new["earned"])
+            self.assertFalse(new["allocated"])
+            self.assertNotEqual(initial["id"],new["id"])
+            self.assertEqual(eco.summary(db,"operations",NOW+7)["earned"],1)
+            self.assertEqual(eco._uses(db,"marketing"),[])
+            self.assertEqual(len(eco.evidence(db,NOW+7)),2)
+
+    def test_unused_successor_cannot_restore_an_old_priority_on_rollback(self):
+        with store.database(self.f.path,write=True) as db:
+            approved(db)
+            initial=eco.adopt(db,"marketing",NOW,run(db,1,"marketing"),"largest_gap","Spacing.")
+            allocate(db,initial)
+            self.assertIn("awaits",apply(db,"operations",now=NOW+1,
+                          **dict(SHARE,id=1,revision=1,intent="Compare adjacent guide lengths.")))
+            self.assertIn("passed",apply(db,"engineering-team",now=NOW+2,**dict(CHECK,revision=2)))
+            self.assertIn("approved",apply(db,"engineering-team",now=NOW+3,**dict(APPROVE,revision=2)))
+            skills.adopt(db,"engineering-team",NOW+4,1,2,"rollback","Restore the prior version.")
+            restored=eco.receipt(db,NOW+5,initial["id"])
+            self.assertTrue(restored["earned"] and restored["available"])
+            self.assertFalse(restored["allocated"])
+            allocate(db,restored,NOW+6)
+            self.assertTrue(eco.receipt(db,NOW+6,initial["id"])["allocated"])
+
     def test_withdrawal_cancels_pending_review_and_stale_actions(self):
         with store.database(self.f.path,write=True) as db:
             self.assertIn("awaits",apply(db,"operations",**SHARE))

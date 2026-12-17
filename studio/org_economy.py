@@ -7,16 +7,18 @@ import json
 
 from . import org_skill_ops as ops, org_skill_comparison as checks, org_skills as skills, org_store as store
 
-_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS org_economy(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)""",
-    "INSERT OR IGNORE INTO org_economy VALUES(1,0)",
-    """CREATE TABLE IF NOT EXISTS org_contributions(
+_RECEIPTS = """CREATE TABLE IF NOT EXISTS org_contributions(
         id INTEGER PRIMARY KEY, trial INTEGER UNIQUE NOT NULL, consumer TEXT NOT NULL,
         author TEXT NOT NULL, reviewer TEXT NOT NULL, sector TEXT NOT NULL,
         skill INTEGER NOT NULL, revision INTEGER NOT NULL, name TEXT NOT NULL,
         field TEXT NOT NULL, code TEXT NOT NULL, artifact TEXT NOT NULL,
         task TEXT NOT NULL, baseline INTEGER, measurement TEXT NOT NULL, proof TEXT NOT NULL,
-        created INTEGER NOT NULL, withdrawn INTEGER, UNIQUE(consumer,code))""",
+        created INTEGER NOT NULL, withdrawn INTEGER)"""
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS org_economy(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)""",
+    "INSERT OR IGNORE INTO org_economy VALUES(1,0)",
+    _RECEIPTS,
+    "CREATE INDEX IF NOT EXISTS org_contributions_use ON org_contributions(consumer,code,id)",
     "CREATE INDEX IF NOT EXISTS org_contributions_task ON org_contributions(task,id)",
     """CREATE TABLE IF NOT EXISTS org_priority_grants(
         id INTEGER PRIMARY KEY, contribution INTEGER NOT NULL, task TEXT NOT NULL,
@@ -38,6 +40,15 @@ def installed(db):
 
 
 def install(db):
+    # An earlier workspace allowed only one receipt per adopter and digest.
+    # Rebuild that exact layout under the workspace write transaction. Trial
+    # IDs stay unique and existing references, signatures and debits survive.
+    old=db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='org_contributions'").fetchone()
+    if old and "UNIQUE(consumer,code)" in old[0]:
+        db.execute("ALTER TABLE org_contributions RENAME TO org_prior_receipts")
+        db.execute(_RECEIPTS)
+        db.execute("INSERT INTO org_contributions SELECT * FROM org_prior_receipts")
+        db.execute("DROP TABLE org_prior_receipts")
     for sql in _SCHEMA:
         db.execute(sql)
 
@@ -175,6 +186,49 @@ def receipt(db,now,ident):
                  valid=valid,detail=True,allocated=any(r["contribution"]==ident for r in _active(db,now,spent)))
 
 
+def _prior(db,trial,objective=None):
+    """A new proof may replace lost inputs, never an active or withdrawn endorsement."""
+    if not installed(db):
+        return None
+    # A rollback can reactivate a revision older than the latest receipt.
+    previous = db.execute("""SELECT * FROM org_contributions WHERE consumer=? AND code=?
+                     ORDER BY withdrawn IS NOT NULL DESC,revision=? DESC,id DESC LIMIT 1""",
+                     (trial["actor"],trial["digest"],trial["revision"])).fetchone()
+    if not previous:
+        return None
+    measured = json.loads(previous["measurement"])
+    if objective is not None and measured["objective"]!=objective:
+        raise ValueError("This use was already evaluated for a different objective.")
+    if (previous["withdrawn"] is not None or previous["trial"]>=trial["trial_id"]
+            or previous["skill"]!=trial["id"] or previous["revision"]>trial["revision"]
+            or previous["created"]>trial["at"] or previous["field"]!=trial["field"]
+            or measured["outcome"] not in _WIN):
+        return previous
+    old = db.execute("SELECT * FROM org_skill_trials WHERE id=?",(previous["trial"],)).fetchone()
+    if not old or old["artifact"]!=previous["artifact"] or not skills._intact(old,dict(digest=previous["code"])):
+        return previous
+    refs = json.loads(old["inputs"])[0]
+    if set(refs)==set(trial["refs"]):
+        return previous
+    # A separately approved successor with the same calculation still
+    # needs a new independent use. A clone under another name never counts.
+    if previous["revision"]<trial["revision"]:
+        return None
+    if not trial["field"].startswith("lookup_"):
+        return previous
+    # For the same revision require a retired benchmark and newly started
+    # executions. Retrying another old sample cannot restore the credit.
+    retired = db.execute("""SELECT max(coalesce(n.withdrawn_at,s.created_at))
+          FROM org_compute j JOIN org_notes n ON n.id=j.note
+          LEFT JOIN org_notes s ON s.id=n.superseded_by
+          WHERE j.id IN (SELECT value FROM json_each(?))""",(store.compact(refs),)).fetchone()[0]
+    if retired is None:
+        return previous
+    fresh = db.execute("""SELECT count(*) FROM org_compute WHERE started>=?
+           AND id IN (SELECT value FROM json_each(?))""",(retired,store.compact(trial["refs"]))).fetchone()[0]
+    return None if fresh==len(trial["refs"]) else previous
+
+
 def adopt(db,actor,now,trial_id,objective,reason):
     """Endorse one completed use. All quality and performance claims are derived locally."""
     if not store.settings(db)["enabled"]:
@@ -186,11 +240,8 @@ def adopt(db,actor,now,trial_id,objective,reason):
     if trial["at"]>now:
         raise ValueError("The trial is not available yet.")
     install(db)
-    prior = db.execute("SELECT * FROM org_contributions WHERE consumer=? AND code=?",
-                       (actor,trial["digest"])).fetchone()
+    prior = _prior(db,trial,objective)
     if prior:
-        if json.loads(prior["measurement"])["objective"]!=objective:
-            raise ValueError("This use was already evaluated for a different objective.")
         return receipt(db,now,prior["id"])
     task = ops.digest([actor,version["field"],objective])
     leader = _winners(db,tasks={task}).get(task)
@@ -229,6 +280,17 @@ def withdraw(db,actor,now,ident,reason):
     db.execute("UPDATE org_priority_grants SET closed=? WHERE contribution=? AND closed IS NULL",(now,ident))
     _log(db,actor,now,"withdraw",ident,reason)
     return receipt(db,now,ident)
+
+
+def retire_version(db,actor,now,skill,revision):
+    """Restoring a tool can restore its evidence, never a prior allocation."""
+    if revision and installed(db):
+        closed=db.execute("""UPDATE org_priority_grants SET closed=?
+             WHERE closed IS NULL AND contribution IN
+               (SELECT id FROM org_contributions WHERE skill=? AND revision=?)""",
+             (now,skill,revision)).rowcount
+        if closed:
+            _log(db,actor,now,"retire_version",skill,"The approved tool revision changed.")
 
 
 def _limit(ctl):
@@ -459,7 +521,8 @@ def _uses(db,actor):
     if not skills.installed(db):
         return []
     seen = """AND NOT EXISTS(SELECT 1 FROM org_contributions c WHERE c.consumer=t.actor
-              AND c.code=t.digest)""" if installed(db) else ""
+              AND c.code=t.digest AND (c.trial>=t.id OR c.withdrawn IS NOT NULL OR c.skill!=t.skill
+                OR (c.revision>=t.revision AND c.field NOT LIKE 'lookup_%')))""" if installed(db) else ""
     candidates = db.execute(f"""SELECT max(t.id) FROM org_skill_trials t JOIN org_skills s ON s.id=t.skill
          WHERE s.active=t.revision AND t.actor=? AND t.phase='run' AND s.author!=t.actor {seen}
          GROUP BY t.digest ORDER BY max(t.id) DESC LIMIT 12""",(actor,))
@@ -468,6 +531,8 @@ def _uses(db,actor):
         try:
             trial,_,_ = _use(db,actor,row[0])
         except ValueError:
+            continue
+        if _prior(db,trial):
             continue
         uses.append(dict(trial_id=row[0],skill=trial["id"],revision=trial["revision"],name=trial["name"],
                          field=trial["field"],steps=trial["steps"],ok=trial["ok"],observed=trial["observed"]))

@@ -5,8 +5,8 @@ from types import SimpleNamespace as NS
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_agents, cloud_browser, cloud_sessions as worker, cloud_voice
-from studio import org_capacity, org_sessions as tasks, org_steering, org_store as store
+from studio import cloud_agents, cloud_browser, cloud_session_api, cloud_sessions as worker, cloud_voice
+from studio import org_capacity, org_lineage, org_sessions as tasks, org_steering, org_store as store
 from tests import test_org_runtime as scripted
 
 
@@ -147,6 +147,86 @@ class TeamLimits(TestCase):
         self.assertFalse(self.offer("marketing"))
         with self.assertRaises(store.Conflict):
             self.stage(cents=5,ctx=second)
+
+    def test_changed_model_needs_new_managed_approval_at_offer_and_stage(self):
+        self.configure()
+        ctx=self.offer("rpc")
+        old=self.model
+        self.model=self.service.config.model=self.f.swarm.org_api_model="next-hosted"
+        self.f.update("UPDATE org_api_start SET model=?",self.model)
+        self.assertEqual(self.overview()["model"],old)
+        self.assertFalse(self.offer("rpc"))
+        with self.assertRaises(store.Conflict):
+            self.stage(ctx=ctx)
+        with self.db() as db:
+            self.assertIn('"browser_and_sandbox_enabled":false',
+                          cloud_voice._resources(db,store.member(db,"rpc"),self.f.now))
+        self.assertFalse(self.tick())
+        self.assertEqual((self.overview()["reserved"],self.requests),(0,[]))
+        self.configure(0)
+        self.assertEqual(self.configure()["model"],self.model)
+        self.stage()
+        self.assertEqual(self.f.one("SELECT model FROM org_sessions")[0],self.model)
+
+    def test_pending_task_cost_and_helpers_match_for_chat_search_and_work(self):
+        self.configure()
+        self.stage()
+        self.tick()
+        self.f.ask("rpc","What did task #1 cost? Did anyone help?")
+        self.assertTrue(self.f.tick(after=3,steer=dict(task_id=0,body="")))
+        chat,=self.f.sent[-1]["my_tasks"]
+        self.assertEqual((chat["reported_cents"],chat["helpers_used"]),(None,None))
+        with self.db() as db:
+            for state,spent,helpers in (("queued",None,0),("starting",0,0),("running",11,1),
+                    ("unknown",8,0),("stopping",7,1),("unresolved",9,0),
+                    ("completed",0,0),("completed",13,2),("failed",None,0)):
+                with self.subTest(state=state,spent=spent):
+                    db.execute("UPDATE org_sessions SET state=?,spent=?,helper_count=?",(state,spent,helpers))
+                    expected=(spent,helpers) if state in ("completed","failed") else (None,None)
+                    context=dict(messages=[dict(kind="message",sender="owner",body="Report on task #1.")])
+                    tasks.recall(db,store.member(db,"coordinator"),self.f.now,context,org_lineage.Inputs())
+                    local=cloud_session_api.tasks(db,store.member(db,"rpc"),"@tasks:1",org_lineage.Inputs(),self.f.now)
+                    for card in (context["requested_tasks"][0],local["tasks"][0]):
+                        self.assertEqual((card["reported_cents"],card["helpers_used"]),expected)
+                    work,=tasks.cards(db,self.f.now)
+                    self.assertEqual((work["spent"],work["helper_count"]),expected)
+
+    def test_late_peak_survives_stop_restart_without_moving_the_answer_or_extending_on_echo(self):
+        self.configure(40,team_caps={"engineering":20})
+        self.stage()
+        self.tick()
+        f=self.f
+        f.update("ALTER TABLE org_sessions DROP COLUMN peak_at") # Already running before upgrade.
+        def suspended(session):
+            self.api.retrieve=lambda sid:self.remote
+            f.owner_action("stop")
+            self.remote.status="failed"
+            self.remote.spend_control.consumed=None
+            self.assertTrue(self.tick(121))
+            f.now+=15
+            self.remote.spend_control.consumed=28
+            return self.remote
+        self.api.retrieve=suspended
+        self.assertTrue(self.tick())
+        receipt=f.now
+        row=dict(f.one("SELECT * FROM org_sessions"))
+        self.assertEqual((row["peak_cents"],row["spent"],row["peak_at"],row["updated"]),(28,None,receipt,receipt-15))
+        self.assertEqual(self.overview()["reserved"],28)
+        f.restart()
+        self.assertFalse(self.offer("operations"))
+        f.owner_action("start",budget=96,reserve=0,goal="Check an example.",staffing=False,concurrency=1)
+        self.assertFalse(self.offer("operations"))
+        f.now+=store.DAY-1
+        for change,session,spent in (({},row["session"],28),({},row["session"],27),
+                                    ({},"other",35),({"nonce":"wrong"},row["session"],40)):
+            report=cloud_agents.Observation("completed",session=session,spent=spent,text="Superseded answer.")
+            worker._record(f.swarm,dict(row,token="expired",**change),report,lambda:f.now)
+        self.assertEqual(dict(f.one("SELECT * FROM org_sessions")),row)
+        self.assertFalse(self.offer("operations"))
+        self.assertEqual(self.offer("marketing")["session_offer"]["remaining_cents"],12)
+        f.now+=1
+        self.assertEqual(self.offer("operations")["session_offer"]["remaining_cents"],20)
+        self.assertEqual((self.overview()["reserved"],len(self.requests)),(0,1))
 
     def test_member_move_and_retirement_at_three_boundaries(self):
         self.configure(team_caps={"marketing":0})
@@ -379,6 +459,27 @@ class TeamLimits(TestCase):
         self.assertFalse(self.events)
         self.tick(0)
         self.assertEqual(self.events,["agent.session.input.cancel"])
+
+    def test_late_site_receipt_extends_only_the_cost_hold(self):
+        data=self.site_request()
+        def delayed(session):
+            self.api.retrieve=lambda sid:self.remote
+            self.remote.status="failed"
+            self.remote.spend_control.consumed=5
+            self.assertTrue(self.tick())
+            self.f.now+=12
+            self.remote.spend_control.consumed=25
+            return self.remote
+        self.api.retrieve=delayed
+        with self.assertRaises(store.Conflict):
+            cloud_browser.respond(self.service,data)
+        row=self.f.one("SELECT spent,peak_cents,updated,peak_at FROM org_sessions WHERE id=?",data["job"])
+        self.assertEqual(tuple(row),(5,25,self.f.now-12,self.f.now))
+        self.assertFalse(self.events)
+        self.f.now+=store.DAY-1
+        self.assertEqual(self.overview()["reserved"],25)
+        self.f.now+=1
+        self.assertEqual(self.overview()["reserved"],0)
 
     def test_browser_rechecks_team_after_site_validation(self):
         data=self.site_request()

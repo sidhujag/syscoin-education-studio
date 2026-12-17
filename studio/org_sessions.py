@@ -9,6 +9,10 @@ from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_
 TEAMS = ("studio", *org_roster.SECTORS)
 OPEN = "('queued','starting','unknown','running','stopping')"
 ACTIVE = "('starting','unknown','running','stopping')"
+# Keep provisional spend for enforcement, never as a final cost or helper count.
+RECEIPT = ", ".join(f"CASE WHEN state NOT IN {OPEN} AND state!='unresolved' THEN {key} END AS {key}"
+                    for key in ("spent","helper_count"))
+_ADD_PEAK_TIME = "ALTER TABLE org_sessions ADD COLUMN peak_at INTEGER NOT NULL DEFAULT 0"
 KINDS = ("research", "review", "check", "browser")
 QUICK_WINDOW = 30 * 60
 PERSISTENT_WINDOW = store.DAY
@@ -50,6 +54,8 @@ def install(db):
         if "peak_cents" not in columns:
             db.execute("ALTER TABLE org_sessions ADD COLUMN peak_cents INTEGER NOT NULL DEFAULT 0")
             db.execute("UPDATE org_sessions SET peak_cents=spent WHERE spent>0")
+        if "peak_at" not in columns:
+            db.execute(_ADD_PEAK_TIME)
         for name in ("effort","verify"):
             if name not in columns:
                 db.execute(f"ALTER TABLE org_sessions ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
@@ -69,7 +75,8 @@ def install(db):
            event_id INTEGER NOT NULL, session TEXT DEFAULT '', token TEXT DEFAULT '', due INTEGER DEFAULT 0,
            started INTEGER DEFAULT 0, cancel INTEGER DEFAULT 0, answer TEXT DEFAULT '', note INTEGER,
            lookup_count INTEGER DEFAULT 0,
-           spent INTEGER, peak_cents INTEGER NOT NULL DEFAULT 0, inputs INTEGER, outputs INTEGER, cached INTEGER,
+           spent INTEGER, peak_cents INTEGER NOT NULL DEFAULT 0, peak_at INTEGER NOT NULL DEFAULT 0,
+           inputs INTEGER, outputs INTEGER, cached INTEGER,
            helper_count INTEGER DEFAULT 0, turn_count INTEGER DEFAULT 0,
            searches INTEGER DEFAULT 0, commands INTEGER DEFAULT 0,
            effort TEXT NOT NULL DEFAULT '', verify TEXT NOT NULL DEFAULT '')""",
@@ -118,18 +125,36 @@ def _caps(plan):
         return dict.fromkeys(TEAMS,0)
 
 
+def _has_peak_time(db):
+    return db.execute("SELECT 1 FROM pragma_table_info('org_sessions') WHERE name='peak_at'").fetchone()
+
+
 def _window(db, now, through=None):
     # Attribute by the immutable assignment, including after a move, key change
     # or retirement. A provisional zero isn't a refund. Unresolved stays held.
+    latest="max(updated,peak_at)" if _has_peak_time(db) else "updated"
     return db.execute(f"""SELECT sector,model,state,spent,inputs,outputs,cached,
             max(cents,peak_cents,coalesce(spent,0)) AS held FROM org_sessions
          WHERE state IN {ACTIVE} OR state='unresolved'
-         OR (state='queued' AND (? IS NULL OR id<=?)) OR (started>0 AND updated>?)""",
+         OR (state='queued' AND (? IS NULL OR id<=?)) OR (started>0 AND {latest}>?)""",
          (through,through,now-store.DAY))
 
 
 def reserved(db, now, *, through=None):
     return sum(row["held"] for row in _window(db,now,through))
+
+
+def record_peak(db,now,job,session,spent):
+    """A late cost increase extends the hold without replacing the newer result or its usage."""
+    if session and spent:
+        # A suspended worker can return before the owner next opens the
+        # allowance. Upgrade an older workspace here without redating answers.
+        if not _has_peak_time(db):
+            db.execute(_ADD_PEAK_TIME)
+        db.execute("""UPDATE org_sessions SET peak_cents=?,peak_at=max(peak_at,?)
+                    WHERE id=? AND nonce=? AND session IN ('',?) AND started>0
+                    AND max(peak_cents,coalesce(spent,0))<?""",
+                   (spent,now,job["id"],job["nonce"],session,spent))
 
 
 def remaining(db, now, plan, team, *, through=None):
@@ -187,7 +212,7 @@ def overview(db, now):
             _add(team["models"].setdefault(row["model"],_totals()),row)
     for key,team in teams.items():
         team["remaining"]=max(0,min(daily-total,caps.get(key,daily)-team["reserved"]))
-    return dict(revision=plan["revision"] if plan else 0,daily=daily,reserved=total,
+    return dict(revision=plan["revision"] if plan else 0,daily=daily,reserved=total,model=plan["model"] if daily else "",
                 active=active(db),team_caps=caps,teams=teams)
 
 
@@ -276,8 +301,8 @@ def recall(db, who, now, context, inputs):
             directed=True
             asked.update(_numbers(message.get("body", "")))
     actor = who["id"]
-    rows = list(db.execute(f"""SELECT id, actor, title, state, answer, updated, cents, spent, event_id,
-        effort,verify,helper_count
+    rows = list(db.execute(f"""SELECT id, actor, title, state, answer, updated, cents, event_id,
+        effort,verify,{RECEIPT}
         FROM org_sessions WHERE {visible_sql(db)} AND
         ((actor=? AND ((NOT ? AND state IN {OPEN}) OR (state NOT IN {OPEN} AND updated>?))) OR
          ((actor=? OR ?='coordinator') AND id IN (SELECT value FROM json_each(?))))
@@ -302,13 +327,13 @@ def current(db, references):
                           ref).fetchone() for ref in references)
 
 
-def _member_current(db,who):
+def member_current(db,who,plan):
     # Standalone planners have no API authorization. Once installed, a
     # stopped or superseded hosted epoch cannot offer or queue new work.
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_api_start'").fetchone():
         if not db.execute("""SELECT 1 FROM org_control c JOIN org_api_start p
                 ON p.id=c.id AND p.epoch=c.epoch AND p.budget=c.budget
-                WHERE c.id=1 AND c.enabled""").fetchone():
+                WHERE c.id=1 AND c.enabled AND p.model=?""",(plan["model"],)).fetchone():
             return False
     live=store.member(db,who["id"],active=False)
     return live["active"] and live["sector"]==who["sector"] and eligible(live)
@@ -316,7 +341,7 @@ def _member_current(db,who):
 
 def attach(db, who, now, context, schema):
     plan=policy(db)
-    if not plan or not plan["daily"] or context.get("simulation") or not _member_current(db,who) or db.execute(
+    if not plan or not plan["daily"] or context.get("simulation") or not member_current(db,who,plan) or db.execute(
             f"SELECT 1 FROM org_sessions WHERE actor=? AND state IN {OPEN}", (who["id"],)).fetchone():
         return ""
     available=remaining(db,now,plan,who["sector"])
@@ -383,7 +408,7 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
     offer=context.get("session_offer")
     plan=policy(db)
     if (not eligible(who) or context.get("simulation") or not offer or not plan or plan["revision"]!=offer["revision"]
-            or not _member_current(db,who) or offer.get("actor")!=who["id"] or offer.get("sector")!=who["sector"]
+            or not member_current(db,who,plan) or offer.get("actor")!=who["id"] or offer.get("sector")!=who["sector"]
             or offer.get("epoch")!=store.settings(db)["epoch"] or choice["kind"] not in KINDS):
         raise store.Conflict("The available tools changed.")
     helpers=store.integer(choice["helpers"],0,offer["helpers"],"helper count")
@@ -435,7 +460,7 @@ def cards(db, now):
     if not policy(db):
         return []
     rows=list(db.execute(f"""SELECT id,title,actor AS lead_id,state AS status,kind,updated AS updated_at,
-        event_id,session,answer,spent,cents,inputs,outputs,cached,helper_count,turn_count,searches,commands,
+        event_id,session,answer,{RECEIPT},cents,inputs,outputs,cached,turn_count,searches,commands,
         effort,verify,helpers
         FROM org_sessions WHERE {visible_sql(db)} ORDER BY state IN {OPEN} DESC,id DESC LIMIT 50"""))
     hidden=org_lineage.Inputs().filter(db,now,"event",[r["event_id"] for r in rows])

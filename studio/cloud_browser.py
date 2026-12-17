@@ -150,10 +150,11 @@ def respond(service,data):
                 # The owner may observe an overrun before the worker. Persist
                 # the high-water mark without claiming a final cost or result.
                 with store.database(path,write=True) as db:
-                    db.execute("""UPDATE org_sessions SET peak_cents=max(peak_cents,?),
-                        due=CASE WHEN state='running' AND token='' THEN min(due,?) ELSE due END
-                        WHERE id=? AND session=? AND nonce=?""",
-                        (spent,int(time.time()),job,row["session"],row["nonce"]))
+                    now=int(time.time())
+                    tasks.record_peak(db,now,row,row["session"],spent)
+                    db.execute("""UPDATE org_sessions SET due=min(due,?)
+                        WHERE id=? AND session=? AND nonce=? AND state='running' AND token=''""",
+                        (now,job,row["session"],row["nonce"]))
                 raise store.Conflict(_STALE)
             if (service.vault.metadata()["revision"]!=row["key_revision"]
                     or remote.status!="requires_action" or not cloud_agents._capped(remote,row)

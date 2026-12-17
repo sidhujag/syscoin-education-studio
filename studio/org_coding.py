@@ -123,11 +123,13 @@ def unconfirmed(job):
     return bool(job["submit_pr"] and job["head"] and not job["pr_url"])
 
 
-def expire(db, now):
+def expire(db, now, *, retired=None):
     if not installed(db):
         return
     ctl = store.settings(db)
     for job in db.execute("SELECT * FROM org_coding WHERE status IN ('queued','working','testing','submitting')").fetchall():
+        if retired is not None and retired not in (job["engineer_id"],job["lead"]):
+            continue
         valid = ctl["enabled"] and ctl["epoch"]==job["epoch"] and applicable(db,job)
         if valid and (job["status"]=="queued" or job["deadline"]>now):
             continue
@@ -143,6 +145,11 @@ def expire(db, now):
                    (status,detail,now,job["lease"] if status=="uncertain" else "",job["id"]))
         from . import cloud_background
         cloud_background.clear(db)
+        if retired is not None and cloud_background.installed(db):
+            # A known response can be cancelled on the next worker tick.
+            # Leave leased polls and ambiguous creates with their original worker.
+            db.execute("""UPDATE org_response_steps SET due=min(due,?)
+                          WHERE job=? AND status='poll' AND token=''""",(now,job["id"]))
 
 
 def _new_case(db, now, data, description, lead):

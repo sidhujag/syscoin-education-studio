@@ -1,17 +1,18 @@
 """One hosted organization turn. No CLI, shared key pool, redirects or retries."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from copy import deepcopy
 from http.client import HTTPSConnection, HTTPException
 import json
 import math
 import re
 
-from . import model as contract
+from . import cloud_understand, model as contract
 from .model import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, StepError
 
 
 WITHOUT_LOOKUP = object()
+WITHOUT_INFER = object()
 _CONFIG = "Hosted API request settings are invalid."
 _SIZE = "Hosted API request exceeded the local size limit."
 _KEY = "Hosted API credential is unavailable."
@@ -35,7 +36,7 @@ QUOTA_CODES = frozenset(("insufficient_quota","billing_hard_limit_reached","cred
 
 # The runtime may show these fixed strings. Never include transport exceptions,
 # API error bodies, credentials, or model-generated diagnostics.
-SAFE_ERRORS = frozenset({_CONFIG, _SIZE, _KEY, _STOP, _AUTH, _QUOTA, _RATE, _INVALID,
+SAFE_ERRORS = frozenset({cloud_understand.ERROR,_CONFIG, _SIZE, _KEY, _STOP, _AUTH, _QUOTA, _RATE, _INVALID,
                          _SERVICE, _NETWORK, _TIMEOUT, _LARGE, _DECLINED, _LIMIT, _REPLY, _USAGE, _CAPACITY})
 
 
@@ -111,8 +112,8 @@ def _delay(headers):
     return min(86400,math.ceil(delay))
 
 
-def _reply(status, headers, body, schema, limit, *, lookup=False):
-    if len(body) > MAX_RESPONSE_BYTES:
+def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), continuation=None, more=False, recording=None, infer=False, plain=False, routes=()):
+    if len(body) > (cloud_understand.LIMIT if recording else MAX_RESPONSE_BYTES):
         raise StepError(_LARGE, uncertain=True)
     try:
         response = json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
@@ -147,6 +148,16 @@ def _reply(status, headers, body, schema, limit, *, lookup=False):
         output = response["output"]
         if not isinstance(output, list) or not output or not all(isinstance(item,dict) for item in output):
             raise ValueError
+        if recording:
+            output=recording.receive(output)
+        original = output
+        if skills:
+            from .cloud_skill_tools import SkillCalls, parse
+            output = parse(output,skills,_unique,continuation=continuation,allow=lookup or more)
+            if isinstance(output,SkillCalls):
+                if usage is None:
+                    raise StepError(_USAGE, uncertain=True)
+                return output,usage
         # Interim assistant updates can precede either a final or a tool.
         # Preserve them in order for the stateless continuation.
         message, = [item for item in output if item["type"] != "reasoning" and not (
@@ -161,7 +172,11 @@ def _reply(status, headers, body, schema, limit, *, lookup=False):
             from .cloud_tools import Search
             if usage is None:
                 raise StepError(_USAGE, uncertain=True)
-            return Search.parse(message,output,_unique),usage
+            if infer and message.get("name")=="infer":
+                from .cloud_infer import Inference
+                return Inference.parse(message,output,_unique,original,routes),usage
+            search = Search.parse(message,output,_unique)
+            return Search(search.query,search.call_id,original),usage
         if (message["type"] != "message" or message.get("role", "assistant") != "assistant"
                 or message.get("phase") not in (None, "final_answer")
                 or message.get("status", "completed") != "completed"):
@@ -171,10 +186,16 @@ def _reply(status, headers, body, schema, limit, *, lookup=False):
             raise StepError(_DECLINED, usage=usage, fatal=True)
         if piece["type"] != "output_text" or not isinstance(piece["text"], str):
             raise ValueError
-        result = json.loads(piece["text"], object_pairs_hook=_unique)
-        _json(result).encode("utf-8")  # Reject non-finite numbers and unpaired surrogates.
-        if not contract._matches(result, schema):
-            raise ValueError
+        if plain:
+            from .org_store import clean
+            result=clean(piece["text"],8192)
+        else:
+            result = json.loads(piece["text"], object_pairs_hook=_unique)
+            _json(result).encode("utf-8")  # Reject non-finite numbers and unpaired surrogates.
+            if recording and recording.file_id and recording.file_id in _json(result):
+                raise ValueError
+            if not contract._matches(result, schema):
+                raise ValueError
     except (ValueError, KeyError, TypeError, RecursionError):
         raise StepError(_REPLY, usage=usage, uncertain=usage is None) from None
     if usage is None:
@@ -210,7 +231,7 @@ class Provider:
                 raise StepError(_CAPACITY, usage=usage, wait=delay, fatal=True, uncertain=True) from None
 
     def __call__(self, name, model, context, schema, instructions, *, output_tokens, timeout,
-                 effort=None, images=(), before_send=None, lookup=False, continuation=None):
+                 effort=None, images=(), before_send=None, lookup=False, continuation=None, recording=None, infer=False, routes=()):
         from . import cloud_media
         if (name not in ("organization_turn","engineering_issue") or not callable(before_send)
                 or not isinstance(images,(tuple,list)) or len(images)>cloud_media.MAX_PREVIEWS
@@ -221,8 +242,15 @@ class Provider:
                 or type(timeout) not in (int, float) or not 1 <= timeout <= 600
                 or effort not in (None, "low", "medium", "high", "xhigh")
                 or not isinstance(context, dict) or not isinstance(instructions, str)
+                or (infer and (not lookup or context.get("simulation") or context.get("decision_request")))
                 or not isinstance(schema, dict) or schema.get("type") != "object" or "anyOf" in schema):
             raise StepError(_CONFIG, unspent=True)
+        if recording is not None:
+            if (not isinstance(recording,cloud_understand.Recording) or lookup or continuation is not None
+                    or name!="organization_turn" or not cloud_understand.supported(model) or model!=recording.model
+                    or not any(i.event==recording.event and i.mime==recording.mime and not i.slot for i in images)):
+                raise StepError(_CONFIG, unspent=True)
+            instructions+=cloud_understand.GUIDANCE
         try:
             spec = deepcopy(schema)
             for field in ("meet_status","meet_request","other_answer","inbox_question"):
@@ -231,7 +259,7 @@ class Provider:
             # Strict output requires all keys on the wire. An absent optional
             # choice in a saved reply must not invalidate the completed work.
             if name=="organization_turn":
-                for field in ("follow_up","inbox_for","decision_work"):
+                for field in ("follow_up","inbox_for","decision_work","skill","economy","guide"):
                     if field in spec.get("properties",{}) and field not in spec["required"]:
                         spec["required"].append(field)
                 # Older compute choices omit the optional trial parameters.
@@ -258,16 +286,29 @@ class Provider:
                                            "name": name, "schema": spec}}}
             if effort:
                 payload["reasoning"] = {"effort": effort}
+            skills,more = [],False
             if lookup or continuation is not None:
-                from . import cloud_toolkit
+                from . import cloud_toolkit, cloud_skill_tools, cloud_infer
                 if name != "organization_turn" or (lookup and continuation is not None):
                     raise ValueError()
-                payload.update(tools=[cloud_toolkit.schema()],parallel_tool_calls=False)
+                skills = cloud_skill_tools.offered(context,model)
+                tools=[cloud_toolkit.schema(),*cloud_skill_tools.tools(skills)]
+                if infer or (continuation and isinstance(continuation[0],cloud_infer.Inference)):
+                    tools.append(cloud_infer.schema(routes))
+                payload.update(tools=tools,parallel_tool_calls=False)
+                if skills:
+                    payload["instructions"] += ("\nUse studio_skills for checked local calculations. Load tools "
+                        "before using them. In a hosted program batch at most four calls together, return JSON "
+                        "with values, units and evidence digests, and report failed checks as unknown.")
                 if lookup:
                     payload["include"]=["reasoning.encrypted_content"]
                 else:
                     call,matches=continuation
-                    payload["tool_choice"]="none"
+                    more = isinstance(call,cloud_skill_tools.SkillCalls) and call.another_batch
+                    if more:
+                        payload["include"]=["reasoning.encrypted_content"]
+                    else:
+                        payload["tool_choice"]="none"
                     payload["input"]=call.follow_up(payload["input"],matches)
             _cache_guidance(payload)
             body = _json(payload).encode("utf-8")
@@ -287,6 +328,34 @@ class Provider:
                 user=next(item for item in payload["input"] if item.get("role")=="user")
                 user["content"]=parts
             body = _json(payload).encode("utf-8")
+        return self._send(payload,body,schema,output_tokens,timeout,before_send,lookup=lookup,
+                          skills=skills,continuation=continuation,more=more,infer=infer,recording=recording,routes=routes)
+
+    def infer(self, call, *, model, effort, notes, before_send, adapter=None, sector=None):
+        """Keep the member's chosen prompt apart from Studio's structured turn."""
+        from . import cloud_infer
+        if (not isinstance(call,cloud_infer.Inference) or not callable(before_send)
+                or not isinstance(model,str) or not contract._MODEL_NAME.fullmatch(model)):
+            raise StepError(_CONFIG,unspent=True)
+        try:
+            payload=call.payload(model,effort,notes)
+            body=_json(payload).encode("utf-8")
+        except (ValueError,TypeError,RecursionError):
+            raise StepError(_CONFIG,unspent=True) from None
+        if len(body)>MAX_REQUEST_BYTES:
+            raise StepError(_SIZE,unspent=True)
+        if call.route and call.route!="openai:"+model:
+            from .org_routes import Adapter
+            if (not isinstance(adapter,Adapter) or not sector or call.route.startswith("openai:")
+                    or call.route.partition(":")[2]!=model):
+                raise StepError(_CONFIG,unspent=True)
+            return cloud_infer.adapted(adapter,sector,call,model,effort,notes,before_send)
+        if adapter is not None:
+            raise StepError(_CONFIG,unspent=True)
+        return self._send(payload,body,None,cloud_infer.LIMIT,90,before_send,plain=True)
+
+    def _send(self,payload,body,schema,output_tokens,timeout,before_send,*,lookup=False,
+              skills=(),continuation=None,more=False,infer=False,plain=False,recording=None, routes=()):
         key = self.credential()
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         # A fresh direct connection never forwards the key to a redirect or
@@ -304,25 +373,44 @@ class Provider:
                 # A sibling took the last spare call while we prepared. The
                 # same validated request can still answer in one round trip.
                 lookup=False
+                infer=False
+                skills=[]
                 for field in ("tools","parallel_tool_calls","include"):
                     payload.pop(field,None)
                 body=_json(payload).encode("utf-8")
+            elif infer and decision is WITHOUT_INFER:
+                infer=False
+                payload["tools"]=[t for t in payload["tools"] if t.get("name")!="infer"]
+                body=_json(payload).encode("utf-8")
+            elif more and decision is WITHOUT_LOOKUP:
+                more=False
+                payload.pop("include",None)
+                payload["tool_choice"]="none"
+                body=_json(payload).encode("utf-8")
+            response_headers=None
+            incoming=(recording.attach(HTTPSConnection,headers["Authorization"],payload)
+                      if recording else nullcontext(body))
             try:
-                connection.request("POST", "/v1/responses", body=body, headers=headers)
-                with connection.getresponse() as reply:
-                    raw = reply.read(MAX_RESPONSE_BYTES + 1)
-                    status, response_headers = reply.status, reply.headers
-            except TimeoutError:
-                raise StepError(_TIMEOUT, uncertain=True) from None
-            except (HTTPException, OSError, ValueError):
-                raise StepError(_NETWORK, uncertain=True) from None
-        try:
-            result = _reply(status, response_headers, raw, schema, output_tokens, lookup=lookup)
-        except StepError as exc:
-            if self._block and str(exc) in (_AUTH,_QUOTA):
-                self._block(str(exc))
-            delay = exc.wait if str(exc)==_RATE else _delay(response_headers)
-            self._cooldown(delay,exc.usage)
-            raise
-        self._cooldown(_delay(response_headers),result[1])
-        return result
+                with incoming as wire:
+                    try:
+                        connection.request("POST", "/v1/responses", body=wire, headers=headers)
+                        with connection.getresponse() as reply:
+                            cap=cloud_understand.LIMIT if recording else MAX_RESPONSE_BYTES
+                            raw = reply.read(cap + 1)
+                            status, response_headers = reply.status, reply.headers
+                    except TimeoutError:
+                        raise StepError(_TIMEOUT, uncertain=True) from None
+                    except (HTTPException, OSError, ValueError):
+                        raise StepError(_NETWORK, uncertain=True) from None
+                    result = _reply(status,response_headers,raw,schema,output_tokens,
+                                    lookup=lookup,recording=recording,skills=skills,continuation=continuation,more=more,infer=infer,plain=plain,routes=routes)
+            except StepError as exc:
+                if response_headers is None:
+                    raise
+                if self._block and str(exc) in (_AUTH,_QUOTA):
+                    self._block(str(exc))
+                delay = exc.wait if str(exc)==_RATE else _delay(response_headers)
+                self._cooldown(delay,exc.usage)
+                raise
+            self._cooldown(_delay(response_headers),result[1])
+            return result

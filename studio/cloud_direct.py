@@ -188,14 +188,20 @@ def reply(service, data, *, clock=time.time):
             db.execute("UPDATE org_turns SET status='working',sent_at=?,charged=1 WHERE id=?",(at,key))
         return True
 
-    usage=answer=None
+    usage=answer=recording=None
     unspent=False
     notice="No reply was saved."
     try:
         images=cloud_media.previews(swarm.db_path,context)
+        from . import cloud_understand
+        if images:
+            with store.database(swarm.db_path) as db:
+                recording=cloud_understand.plan(db,swarm,actor,key,clock,images,selected,
+                    lambda db,at: current(db,at,"working") and swarm.org_route_revision()==route["revision"])
         request=org_runtime.api_request(swarm,sector,key=key,clock=clock)
         result,usage=request("organization_turn",selected,context,schema,guide,
-                output_tokens=1200,effort="low",timeout=30,images=images,before_send=before_send)
+                output_tokens=1200,effort="low",timeout=30,images=images,before_send=before_send,
+                **(dict(recording=recording) if recording else {}))
         if model._matches(result,schema):
             answer=store.clean(result["answer"],1200,"answer")
     except model.StepError as exc:
@@ -208,6 +214,9 @@ def reply(service, data, *, clock=time.time):
     with store.database(swarm.db_path,write=True) as db:
         at=int(clock())
         accepted=answer and current(db,at,"working")
+        if accepted and recording and not recording.available(db,at):
+            accepted=False
+            notice="The recording changed. No answer was saved."
         if accepted and not org_readers.visible(store.member(db,actor),answer):
             accepted=False
             notice="The simulated reader could not use that reply."

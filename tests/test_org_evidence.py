@@ -1,17 +1,15 @@
 """Independent hosted records and cross-member compute provenance. No live services."""
 from contextlib import contextmanager
 from copy import deepcopy
-from types import SimpleNamespace as N
+import json
 from unittest import TestCase
 
-from studio import cloud_agents, org_compute, org_evidence, org_fleet, org_growth, org_knowledge
+from studio import org_compute, org_evidence, org_fleet, org_growth, org_knowledge
 from studio import org_lineage, org_quality, org_reviews, org_sessions, org_store as store
 from tests import test_org_quality as f
+from tests.test_org_quality import PAGES, REPORT, observed
 
 
-PAGES=[f"https://{t['subject'].lower()}.example/guide" for t in f.TARGETS]
-REPORT="\n".join(line+" "+url for line,url in zip(f.RESULT.splitlines(),PAGES,strict=True))
-HELPER="[1 yes] Red independently documented method X against v12. "+PAGES[0]
 DIRECTION="Only v23 is current. Add Violet as the fifth client."
 LOCAL=dict(f.TASK,kind="review",helpers=0)
 TRIAL=dict(kind="review",title="Review the two submitted trials",helpers=0,cents=12,
@@ -24,31 +22,6 @@ TRIAL_RESULT="Replication had distinct execution IDs 1 and 3. Both returned 0.37
 def trial_vote(job):
     return f.vote(job,reason="The execution IDs differ. The measured numbers match.",
                   evidence=[dict(target=1,disposition="yes",quote=TRIAL_RESULT)])
-
-
-def observed(text=REPORT,*,pages=PAGES,helper=HELPER,child_url=PAGES[0],child_status="completed",
-             root_type="open_page",phase="final_answer",child_turn="child",web=True):
-    """Drive the real SDK-shaped turn, item and helper collector."""
-    def listing(records):
-        return N(list=lambda *a,**kw:N(data=records,has_more=False))
-    def turn(name,agent=None):
-        return N(id=name,session_id="fixture",subagent_id=agent,status="completed",created_at=1)
-    def message(tid,content,stage):
-        return N(id=tid,type="message",turn_id=tid,role="assistant",phase=stage,status="completed",
-                 output_text=content)
-    def page(name,tid,url,action,state="completed"):
-        return N(type="web_search_call",id=name,turn_id=tid,status=state,action=N(type=action,url=url))
-    root=[message("parent",text,"final_answer")]
-    root.extend(page(str(i),"parent",url,root_type) for i,url in enumerate(pages))
-    agents=listing([N(id="guest",session_id="fixture")])
-    agents.turns=listing([turn("child","guest")])
-    agents.items=listing([message("child",helper,phase),page("guest_page",child_turn,child_url,"find_in_page",child_status)])
-    session=N(id="fixture",metadata={"studio_request":"receipt"},status="idle",
-              spend_control=N(limit=20,consumed=7),
-              agent=N(tools=[N(type=k,store_id="local-"+k) for k in ("memory","history")]))
-    api=N(retrieve=lambda _:session,turns=listing([turn("parent")]),items=listing(root),subagents=agents)
-    return cloud_agents.observe(api,dict(f.TASK,session="fixture",nonce="receipt",memory="",history="",
-                                 kind="research" if web else "review"),cancel=False)
 
 
 class Evidence(TestCase):
@@ -66,9 +39,8 @@ class Evidence(TestCase):
 
     def hosted(self,db,observation,choice=f.TASK):
         job=self.fixture.launch(db,choice=choice)
-        db.execute("UPDATE org_sessions SET started=?,session=? WHERE id=?",(f.NOW,"sess_"+str(job),job))
-        self.fixture.finish(db,job,observation.text,observation.helpers)
-        org_evidence.save(db,job,observation.evidence)
+        db.execute("UPDATE org_sessions SET started=? WHERE id=?",(f.NOW,job))
+        self.fixture.finish(db,job,history=observation)
         return job
 
     def test_web_links_need_actual_opened_pages_and_correct_targets(self):
@@ -86,6 +58,26 @@ class Evidence(TestCase):
             proof=db.execute("SELECT observed FROM org_task_provenance WHERE job=?",(job,)).fetchone()[0]
             self.assertNotIn("https:",proof)
             self.assertNotIn("Red",proof)
+
+    def test_identical_text_cannot_borrow_public_checks_from_another_session(self):
+        with self.write() as db:
+            elsewhere=observed(session_id="prior")
+            job=self.hosted(db,observed(session_id="current",pages=[],child_url=""))
+            self.assertEqual(self.fixture.review(db,f.vote(job)),"pending")
+            org_evidence.save(db,job,elsewhere.evidence)
+            self.assertEqual(self.fixture.review(db,f.vote(job)),"pending")
+            self.assertIsNone(org_reviews._proof(db,f.AUTHOR))
+
+    def test_provider_pass_on_another_turn_invalidates_the_offered_findings(self):
+        with self.write() as db:
+            job=self.hosted(db,observed(session_id="current"))
+            context=self.fixture.offer(db,self.boss)[0]
+            receipt=f.passed("current")
+            receipt["turn_id"]=receipt["evaluations"][0]["turn_id"]="other"
+            db.execute("UPDATE org_task_outcomes SET receipt=? WHERE job=?",(json.dumps(receipt),job))
+            self.assertFalse(org_quality.current(db,context,f.NOW+5))
+            self.assertEqual(self.fixture.review(db,f.vote(job)),"pending")
+            self.assertIsNone(org_reviews._proof(db,f.AUTHOR))
 
     def test_completed_helper_needs_evidence_in_its_own_turn(self):
         controls=(dict(helper="I could not check these manuals."),dict(helper=REPORT),

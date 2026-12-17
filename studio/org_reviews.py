@@ -161,9 +161,12 @@ def _evidence(db,actor,now=None):
             # A performance assessment can follow a change of manager. Include a
             # verifiable receipt without recirculating the private notebook entry.
             data["proof"]["task"]=dict(db.execute("""SELECT q.job,q.reviewer,q.reviewed,
-                json_array_length(t.evidence) AS assessed,s.helper_count,s.commands
+                json_array_length(t.evidence) AS assessed,s.helper_count,s.commands,
+                json_extract(o.receipt,'$.status') AS assessment,
+                json_array_length(o.receipt,'$.evaluations') AS evaluations
                 FROM org_milestones m JOIN org_quality q ON q.job=m.reference
                 JOIN org_task_tests t ON t.job=q.job JOIN org_sessions s ON s.id=q.job
+                JOIN org_task_outcomes o ON o.job=q.job
                 WHERE m.id=?""",(proof,)).fetchone())
     person=store.member(db,actor)
     if person["rank"]!="staff":

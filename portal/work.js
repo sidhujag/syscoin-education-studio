@@ -12,6 +12,19 @@ const labels={
   unknown:"Checking provider receipt",limit:"Session budget reached",rejected:"Provider declined"
 };
 
+function workStatus(item){
+  if(item.review)return "Ready for your review";
+  if(item.category==="Task"&&item.status==="completed"){
+    const check=item.assessment?.status;
+    if(check==="needs_revision")return "Check found gaps";
+    if(check&&check!=="pass")return check==="pending"?"Check pending":"Check not confirmed";
+    const review={unscored:"Unscored",pending:"Review pending",met:"Verified",uncertain:"Inconclusive",
+      revise:"Follow-up requested",escalate:"Escalated",archived:"Review archived"}[item.quality?.status];
+    if(review)return review;
+  }
+  return labels[item.status]||item.status.replaceAll("_"," ");
+}
+
 function receipt(item){
   const detail=node("details","trace");
   detail.append(node("summary","",item.answer?"Read result":"Execution details"));
@@ -22,9 +35,15 @@ function receipt(item){
   if(item.helpers&&!item.helper_count)facts.push("Up to "+item.helpers+" helpers requested");
   if(item.turn_count)facts.push(item.turn_count+(item.turn_count===1?" turn":" turns"));
   if(item.helper_count)facts.push(item.helper_count+(item.helper_count===1?" helper answered":" helpers answered"));
+  if(item.assessment){
+    const a=item.assessment;
+    const verdict={pending:"Independent check pending",pass:"Independent check passed",
+      needs_revision:"Independent check found gaps",cancelled:"Independent check cancelled"}[a.status];
+    detail.append(node("p","",(verdict||"Independent check unconfirmed")+(a.revised?" · Revised once":"")));
+  }
   if(item.quality){
     const q=item.quality;
-    const label={unscored:"Unscored",pending:"Awaiting assessment",met:"Criterion met",uncertain:"Evidence inconclusive",
+    const label={unscored:"Unscored",pending:"Awaiting manager review",met:"Criterion met",uncertain:"Evidence inconclusive",
       revise:"Another check requested",escalate:"Escalated",archived:"Review archived"}[q.status];
     const scope=q.route?" · "+q.route+" up to $"+(q.cents/100).toFixed(2):"";
     const coverage=q.targets?" · "+(q.targets-q.unknown)+" of "+q.targets+" assessed":"";
@@ -97,8 +116,7 @@ function brief(item,load,memberName,storyboard,ask,available){
 export function initiative(item,{memberName,elapsed,review,ask,available,browser,details,decide,storyboard}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
-  card.append(node("small",item.review?"needed":"",item.review?"Ready for your review":
-      (labels[item.status]||item.status.replaceAll("_"," "))),
+  card.append(node("small",item.review?"needed":"",workStatus(item)),
     node("strong","",item.title),node("small","",memberName(item.lead_id)+" · "+elapsed(item.updated_at)));
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(item.category==="Task")card.append(receipt(item));

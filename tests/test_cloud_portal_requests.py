@@ -1,0 +1,149 @@
+"""Portal payloads through the hosted HTTP boundary, using local data and no provider calls."""
+from importlib.util import find_spec
+import json
+from types import SimpleNamespace
+from unittest import SkipTest, TestCase
+from unittest.mock import Mock, patch
+
+if (not all(find_spec(name) for name in ("fastapi","cryptography","psycopg","psycopg_pool"))
+        or not any(find_spec(name) for name in ("httpx","httpx2"))):
+    raise SkipTest("Requires the hosted API and test client dependencies.")
+
+from fastapi.testclient import TestClient
+from studio import cloud, cloud_identity, org_routes, org_sessions, org_store
+from tests import test_cloud_direct as local
+
+
+API="/api/studio?op="
+ORIGIN="https://studio.example.invalid"
+
+
+class PortalRequests(TestCase):
+    def setUp(self):
+        for target in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(target,side_effect=AssertionError("offline")))
+        fixture=local.Direct()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.service=service=fixture.s
+        service.config=SimpleNamespace(origin=ORIGIN,alias="",model="test-chat",workers=2)
+        service.presence=lambda:(fixture.now,True)
+        service.swarm.org_deployment="test-build"
+        service.swarm.org_routes=(org_routes.Route("openai","test-plus",sectors=("engineering",)),)
+        service.identity=Mock()
+        self.owner=cloud_identity.Principal("owner@example.invalid","owner",fixture.now+900,fixture.now+300)
+        service.identity.validate.return_value=self.owner
+        self.client=self.open()
+        with org_store.database(fixture.path) as db:
+            plan=org_routes.settings(db,service.swarm)
+        self.grant=dict(revision=plan["revision"],routes=[plan["choices"][0]["id"]])
+        self.start=dict(action="start",request_id="start-1",version=1,goal="Compare the two examples.",
+                        budget=12,model="test-chat",key_revision=7,staffing=True,concurrency=2,
+                        confirm_spend=True,inference_routes=self.grant)
+        self.allow=dict(revision=0,model="test-chat",key_revision=7,daily=405,confirm_spend=True,
+                        team_caps={"marketing":0,"engineering":201})
+        self.site=dict(job=1,ticket="a"*64,decision="submit",method="form",fields={"label":"synthetic"})
+
+    def open(self):
+        return self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN,
+            headers={"X-Studio-Request":"1","Origin":ORIGIN}))
+
+    def post(self,op,data,status=200):
+        result=self.client.post(API+op,json=data)
+        self.assertEqual(result.status_code,status,result.text)
+        return result.json()
+
+    def state(self):
+        with org_store.database(self.service.swarm.db_path) as db:
+            return (org_store.settings(db)["version"],org_routes.settings(db,self.service.swarm)["active"],
+                    org_sessions.overview(db,0)["revision"])
+
+    def test_portal_start_is_pinned_and_replays_once(self):
+        first=self.post("control",self.start)
+        self.client=self.open()
+        self.assertEqual(self.post("control",self.start),first)
+        self.post("control",dict(self.start,inference_routes=dict(self.grant,routes=[])),409)
+        self.assertEqual(self.state(),(2,self.grant["routes"],0))
+        self.post("control",dict(action="stop",request_id="stop-1",version=2))
+        self.assertEqual(self.state(),(3,[],0))
+
+    def test_allowance_preserves_zero_and_shared_and_cannot_reuse_a_revision(self):
+        saved=self.post("sessions",self.allow)
+        self.assertEqual(saved["team_caps"],self.allow["team_caps"])
+        self.assertEqual([saved["teams"][team]["remaining"] for team in ("marketing","engineering","studio")],
+                         [0,201,405])
+        self.client=self.open()
+        self.post("sessions",self.allow,409)
+        self.post("sessions",dict(self.allow,team_caps={"marketing":10}),409)
+        self.assertEqual(self.state(),(1,[],1))
+        self.service.identity.validate.side_effect=lambda session,fresh=False:None if fresh else self.owner
+        self.assertEqual(self.post("sessions",dict(daily=0,revision=1))["daily"],0)
+
+    def test_nested_values_do_not_replace_owner_or_confirmation_checks(self):
+        for role,status in (("viewer",403),("stale",428)):
+            self.service.identity.validate.side_effect=lambda session,fresh=False:(
+                None if fresh else self.owner if role=="stale" else SimpleNamespace(role=role))
+            for op,data in (("control",self.start),("sessions",self.allow),("browser",self.site)):
+                self.post(op,data,status)
+        self.service.identity.validate.side_effect=None
+        for op,data in (("control",self.start),("sessions",self.allow)):
+            self.post(op,dict(data,confirm_spend=False),400 if op=="control" else 409)
+            self.post(op,dict(data,key_revision=8),409)
+            self.post(op,dict(data,model="different-model"),409)
+        self.assertEqual(self.state(),(1,[],0))
+
+    def test_invalid_grants_do_not_start_the_team_or_change_limits(self):
+        for value in (None,[],{"revision":"a"},{"routes":[{}],"revision":"b"},
+                      dict(self.grant,extra=True),dict(self.grant,routes=self.grant["routes"]*2)):
+            with self.subTest(grant=value):
+                self.post("control",dict(self.start,inference_routes=value),400)
+        for value in (dict(self.grant,revision="0"*64),dict(self.grant,routes=["openai:other"])):
+            self.post("control",dict(self.start,inference_routes=value),409)
+        for value in (None,[],{"marketing":True},{"engineering":406},{"studio":-1},
+                      {"unknown":1},{"marketing":"0"},{"developers":{}},{"community":[1]}):
+            with self.subTest(caps=value):
+                self.post("sessions",dict(self.allow,team_caps=value),400)
+        self.assertEqual(self.state(),(1,[],0))
+
+    def test_nested_duplicates_and_cross_operation_objects_stay_invalid(self):
+        for op,data,key,part in (("control",self.start,"inference_routes",'"routes":[]'),
+                                 ("sessions",self.allow,"team_caps",'"marketing":1'),
+                                 ("browser",self.site,"fields",'"label":"other"')):
+            raw=json.dumps(data).replace('"'+key+'": {','"'+key+'": {'+part+',')
+            result=self.client.post(API+op,content=raw,headers={"Content-Type":"application/json"})
+            self.assertEqual(result.status_code,400)
+        with patch.object(self.service,"handle",side_effect=AssertionError("Unexpected dispatch")) as handle:
+            for op,data in (("control",dict(self.start,action="stop")),("sessions",dict(self.start)),
+                            ("message",self.site),("browser",dict(self.site,decision="approve")),
+                            ("browser",dict(self.site,fields={"label":{}})),("sessions",dict(self.allow,other={}))):
+                self.post(op,data,400)
+            handle.assert_not_called()
+        self.assertEqual(self.state(),(1,[],0))
+
+    def test_browser_submission_reaches_only_the_bound_prompt(self):
+        from tests.test_session_budgets import TeamLimits
+        session=TeamLimits()
+        self.addCleanup(session.doCleanups)
+        session.setUp()
+        session.configure()
+        job=session.stage(kind="browser")
+        session.tick()
+        session.remote.status="requires_action"
+        session.remote.required_actions=[SimpleNamespace(
+            type="computer_use_approval_request",request_id="r1",turn_id="t1",request=SimpleNamespace(
+                type="browser_authentication",credential_origin=ORIGIN,reason="Synthetic prompt",
+                fields=[SimpleNamespace(id="label",label="Test label",type="text",required=True)],
+                options=[SimpleNamespace(id="form",label="Test method",field_ids=["label"])]))]
+        session.tick()
+        self.service.swarm=session.service.swarm
+        self.service.vault=session.service.vault
+        with session.db() as db:
+            card,=org_sessions.cards(db,session.f.now)
+        data=dict(self.site,job=job,ticket=card["browser"]["ticket"])
+        self.post("browser",dict(data,fields={"other":"synthetic"}),400)
+        self.post("browser",dict(data,method="other"),400)
+        self.post("browser",dict(data,ticket="0"*64),409)
+        self.assertEqual(session.events,[])
+        self.assertEqual(self.post("browser",data),{"accepted":True})
+        self.post("browser",data,409)
+        self.assertEqual(session.events,["agent.session.input.computer_use_approval_request_result"])

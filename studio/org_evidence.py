@@ -288,7 +288,7 @@ def _citation(line,opened):
                 return line.start(3)+found.start(),len(candidate)
 
 
-def observed(session,turns,items,answer,targets,*,web):
+def observed(session,turns,items,final,targets,*,web):
     """Measure observations within completed turns of this exact session.
 
     A successful search query has no URL in the SDK. Only completed opens
@@ -313,7 +313,7 @@ def observed(session,turns,items,answer,targets,*,web):
             helpers.setdefault(actor,item.output_text)
     if not targets:
         return {}
-    answer=answer.strip() # same normalization as store.clean at commit
+    answer=final.output_text.strip() # same normalization as store.clean at commit
     lines=findings(answer)
     pages=set().union(*opened.values())
     sources=[]
@@ -337,7 +337,10 @@ def observed(session,turns,items,answer,targets,*,web):
                 supported.append(i)
         if supported:
             independent.append(supported)
-    return dict(opened=sources,helper_tests=independent[:8],binding=_digest([answer,targets]))
+    # The same text can be returned by a different attempt. Only the assessed
+    # final can claim these observations, including any earlier work it used.
+    return dict(opened=sources,helper_tests=independent[:8],
+                binding=_digest([session,final.turn_id,answer,targets]))
 
 
 def save(db,job,receipt):
@@ -350,8 +353,9 @@ def review_packet(db,row):
     record=(db.execute("SELECT * FROM org_task_provenance WHERE job=?",(job,)).fetchone()
             if installed(db) else None)
     facts=json.loads(record["observed"]) if record else {}
-    if facts.get("binding")!=_digest([row["answer"],json.loads(row["targets"])]):
-        facts={} # stale offsets or a revised test cannot prove the current answer
+    assessed=json.loads(row["receipt"]).get("turn_id")
+    if not assessed or facts.get("binding")!=_digest([row["session"],assessed,row["answer"],json.loads(row["targets"])]):
+        facts={}
     packet={}
     if not record or not record["declared"]:
         packet["unbound_evidence"]=True

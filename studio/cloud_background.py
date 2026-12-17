@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 
-from . import cloud_agents, cloud_provider as api, org_capacity, org_coding, org_runtime, org_store as store
+from . import cloud_agents, cloud_events, cloud_provider as api, org_capacity, org_coding, org_runtime, org_store as store
 from .org_engineering import Refused
 from .model import StepError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
 
@@ -163,6 +163,7 @@ def _live(db,step,now):
 
 def _close(db,step,now,*,answer=None,usage=None,error=None):
     turn=step["turn"]
+    cloud_events.claim(db,cloud_events.RESPONSE,turn)
     job=db.execute("SELECT * FROM org_coding WHERE id=?",(step["job"],)).fetchone()
     live=_live(db,step,now)
     if error:
@@ -190,15 +191,22 @@ def _close(db,step,now,*,answer=None,usage=None,error=None):
     clear(db)
 
 
-def _claim(service,clock):
+def _claim(service,clock,hint=None):
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(clock())
         if not installed(db):
             return
-        row=db.execute("""SELECT * FROM org_response_steps WHERE status IN ('creating','poll')
-                       AND due<=? ORDER BY due,turn LIMIT 1""",(now,)).fetchone()
+        if hint is not None:
+            if cloud_events.ready(db,now).get(cloud_events.RESPONSE)!=hint:
+                return
+            row=db.execute("""SELECT * FROM org_response_steps WHERE status='poll' AND turn=?
+                              AND token='' AND due<=?""",(hint,now)).fetchone()
+        else:
+            row=db.execute("""SELECT * FROM org_response_steps WHERE status IN ('creating','poll')
+                           AND due<=? ORDER BY due,turn LIMIT 1""",(now,)).fetchone()
         if not row:
             return
+        cloud_events.claim(db,cloud_events.RESPONSE,row["turn"])
         if row["status"]=="creating":
             _close(db,row,now)
             return
@@ -210,27 +218,37 @@ def _claim(service,clock):
             _close(db,row,now)
             return
         cancel=not _live(db,row,now)
+        if not cancel:
+            # Another dispatcher may have observed a shared provider hold
+            # after the notification arrived but before this claim.
+            retry=org_capacity.status(db,now,service.swarm.org_parallelism)["retry_at"]
+            if retry:
+                db.execute("UPDATE org_response_steps SET due=?,token='' WHERE turn=?",
+                           (min(retry,row["deadline"]),row["turn"]))
+                return
         token=uuid.uuid4().hex
         db.execute("UPDATE org_response_steps SET due=?,token=?,cancels=cancels+? WHERE turn=?",
                    (now+45,token,int(cancel),row["turn"]))
         return row,token,cancel
 
 
-def tick(service,clock=time.time):
+def tick(service,clock=time.time,*,hint=None):
     """An ordinary dispatcher tick performs at most one idempotent GET or cancel."""
     path=service.swarm.db_path
     with store.database(path) as db:
         if not installed(db) or not db.execute("""SELECT 1 FROM org_response_steps
                  WHERE status IN ('creating','poll') AND due<=?""",(int(clock()),)).fetchone():
             return False
-    claimed=_claim(service,clock)
+    claimed=_claim(service,clock,hint)
     if not claimed:
         return False
     step,token,cancel=claimed
     raw=None
+    active=False
     try:
         from openai import APIStatusError
-        if service.vault.metadata()["revision"]==step["route_revision"]:
+        revision,active=cloud_events.route(service.vault,"engineering")
+        if revision==step["route_revision"]:
             key=service.vault.for_sector("engineering")
             with cloud_agents.client_for(key) as client:
                 api_call=client.responses.with_raw_response
@@ -260,22 +278,26 @@ def tick(service,clock=time.time):
                 org_capacity.observe(db,step["turn"],now,hold)
             delay=max(delay,hold)
             if raw.status_code<500 and raw.status_code not in (408,429):
-                _receive(db,step,now,raw,delay)
+                _receive(db,step,now,raw,delay,routine=active if not hold and not cancel else None)
                 return True
         db.execute("UPDATE org_response_steps SET token='',due=? WHERE turn=?",
                    (now+delay,step["turn"]))
     return True
 
 
-def _receive(db,step,now,raw,delay):
+def _receive(db,step,now,raw,delay,*,routine=None):
     if raw.status_code==200:
         try:
             body=_body(raw)
             if body["id"]!=step["remote"]:
                 raise ValueError
             if body["status"] in ("queued","in_progress"):
+                due=now+delay
+                if routine is not None:
+                    due=cloud_events.poll(db,cloud_events.RESPONSE,step["turn"],now,delay,
+                                          step["deadline"]-WINDOW,step["deadline"],routine)
                 db.execute("UPDATE org_response_steps SET token='',due=? WHERE turn=?",
-                    (now+delay,step["turn"]))
+                    (due,step["turn"]))
                 return
         except (ValueError,KeyError,TypeError,RecursionError):
             _close(db,step,now)

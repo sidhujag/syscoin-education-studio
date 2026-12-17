@@ -5,10 +5,31 @@ import json
 import re
 
 from . import org_capacity, org_dispatch, org_knowledge, org_store as store
+from .cloud_skill_tools import SkillCalls
+from .cloud_infer import Inference
 
 # A JSON-escaped Unicode scalar can occupy twelve characters. Limit each
 # decoded field independently from the envelope used by all transports.
 MAX_ARGUMENTS = 8192
+
+
+def arguments(call,output,unique,name,*,limit=MAX_ARGUMENTS):
+    if (call.get("name")!=name or call.get("status","completed")!="completed"
+            or call.get("caller") not in (None,{"type":"direct"}) or call.get("namespace")
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,180}",call["call_id"])
+            or not isinstance(call["arguments"],str) or len(call["arguments"])>limit):
+        raise ValueError()
+    # Keep the provider's reasoning state in memory only, for this continuation.
+    for item in output:
+        if item["type"]=="reasoning":
+            if (not isinstance(item.get("encrypted_content"),str) or not item["encrypted_content"]
+                    or not isinstance(item.get("id"),str) or not item["id"]):
+                raise ValueError()
+            if not isinstance(item.get("summary",[]),list):
+                raise ValueError()
+        elif item is not call and not (item["type"]=="message" and item.get("phase")=="commentary"):
+            raise ValueError()
+    return json.loads(call["arguments"],object_pairs_hook=unique)
 
 
 @dataclass(frozen=True)
@@ -19,24 +40,10 @@ class Search:
 
     @classmethod
     def parse(cls, call, output, unique):
-        if (call.get("name")!="search_studio" or call.get("status","completed")!="completed"
-                or not re.fullmatch(r"[a-zA-Z0-9_-]{1,180}",call["call_id"])
-                or not isinstance(call["arguments"],str) or len(call["arguments"])>MAX_ARGUMENTS):
-            raise ValueError()
-        args=json.loads(call["arguments"],object_pairs_hook=unique)
+        args=arguments(call,output,unique,"search_studio")
         if (not isinstance(args,dict) or set(args)!={"query"} or not isinstance(args["query"],str)
                 or not 1<=len(args["query"].strip())<=300):
             raise ValueError()
-        # Keep the provider's reasoning state in memory only, for this continuation.
-        for item in output:
-            if item["type"]=="reasoning":
-                if (not isinstance(item.get("encrypted_content"),str) or not item["encrypted_content"]
-                        or not isinstance(item.get("id"),str) or not item["id"]):
-                    raise ValueError()
-                if not isinstance(item.get("summary",[]),list):
-                    raise ValueError()
-            elif item is not call and not (item["type"]=="message" and item.get("phase")=="commentary"):
-                raise ValueError()
         return cls(args["query"].strip(),call["call_id"],output)
 
     def follow_up(self, context, results):
@@ -55,45 +62,68 @@ def eligible(db, now, context):
     return used["calls"]+reserved+2<=ctl["budget"]
 
 
-def search(db, who, query, index, inputs, trace, now, *, vector=None):
+def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only=False):
     """The authenticated turn fixes the audience. No model-provided member IDs or scopes."""
-    from . import org_coordination, org_perspective
-    if vector is None and index:
-        vector=index.query(query)
-    notes=org_knowledge.search(db,query,sector=who["sector"],member_id=who["id"],
-              group_ids=store.ancestors(db,who),vector=vector,limit=6)
+    from . import cloud_context, org_coordination, org_perspective, org_readers
+    if org_readers.reading(who):
+        return {"matches":[]}
+    if query=="@tasks" or query.startswith("@tasks:"):
+        from . import cloud_session_api
+        return [] if notes_only else {"matches":[],**cloud_session_api.tasks(db,who,query,inputs,now)}
+    selected=cloud_context.select(db,who,query)
+    if selected is None:
+        if vector is None and index:
+            vector=index.query(query)
+        notes=org_knowledge.search(db,query,sector=who["sector"],member_id=who["id"],
+                  group_ids=store.ancestors(db,who),vector=vector,limit=6)
+        extra={}
+    else:
+        notes,extra=selected
     omitted=set()
     if org_coordination.integrated(db):
         omitted=inputs.filter(db,now,"note",[r["id"] for r in notes])
-    seen={item[1] for item in trace if item[0]=="note"}
+    seen={item[1]:i for i,item in enumerate(trace) if item[0]=="note"}
     views = org_perspective.describe(db,who["id"],[r["id"] for r in notes])
     matches=[]
     for note in notes:
         if note["id"] in omitted:
             continue
-        body=note["body"][:1200]
+        body=note["body"] if selected is not None else note["body"][:1200]
         scope=("personal" if note["member_id"] else "team" if note["group_id"] else
                "shared" if note["shared"] else "sector")
         item={k:note[k] for k in ("id","title","created_at","source")}
+        if len(body)<len(note["body"]):
+            item["truncated"]=True
         if note["id"] in views:
             item["perspective"] = views[note["id"]]
         matches.append(dict(item,body=body,scope=scope))
-        if note["id"] not in seen:
-            trace.append(("note",note["id"],"full" if len(body)==len(note["body"]) else "gist",
-                          body,"Requested during this turn."))
+        entry=("note",note["id"],"full" if len(body)==len(note["body"]) else "gist",
+               body,"Requested during this turn.")
+        prior=seen.get(note["id"])
+        if prior is None:
+            trace.append(entry)
+        elif entry[2]=="full" and trace[prior][2]=="gist":
+            trace[prior]=entry
     # A correction or withdrawal invalidates the answer both before the follow-up and at commit.
     inputs.note_ids=tuple(t[1] for t in trace if t[0]=="note")
+    if notes_only:
+        return [dict(title=m["title"],body=m["body"]) for m in matches]
     from . import org_directory
-    results={"matches":matches}
-    people=org_directory.lookup(db,query)
+    results={"matches":matches,**extra}
+    if selected is None or query=="@guides" or query.startswith("@guides:"):
+        from . import org_guides
+        results.update(org_guides.discover(db,who,query,inputs,now))
+    if selected is not None and query!="@roster":
+        return results
+    people=org_directory.search(db,query)
     inputs.people[query]=people
     if people:
         results["people"]=people
     return results
 
 
-def continuation(swarm, key, clock, result, usage, who, context, revisions, inputs, trace):
-    """Receipt one lookup, then atomically keep the same member and slot for the answer."""
+def continuation(swarm, key, clock, result, usage, who, context, revisions, inputs, trace, *, reply=None):
+    """Receipt one step, then atomically transfer the same member and slot to the next."""
     from . import org_runtime as runtime
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
@@ -106,17 +136,49 @@ def continuation(swarm, key, clock, result, usage, who, context, revisions, inpu
         if any(current[k]!=who[k] for k in ("rank","sector","parent_id")):
             raise runtime.Interrupted()
         slot,model=db.execute("SELECT result,model FROM org_turns WHERE id=?",(key,)).fetchone()
-        from .cloud_toolkit import lookup
-        results=lookup(result.call_id,result.query,
-            lambda q: search(db,current,q,getattr(swarm,"org_index",None),inputs,trace,now))
-        runtime._receipt(db,key,now,usage,"completed","Searched Studio memory")
+        private=isinstance(result,Inference) and reply is None
+        if isinstance(result,Inference):
+            from . import org_routes
+            reservation=db.execute("SELECT lookup,follows_lookup FROM org_pending_sends WHERE turn_id=?",
+                                   (key,)).fetchone()
+            if not reservation or tuple(reservation)!=((2,0) if private else (1,1)):
+                raise runtime.Interrupted()
+            if private:
+                inputs.inference=(actor,current["rank"],current["sector"],current["parent_id"])
+                notes=search(db,current,result.query,getattr(swarm,"org_index",None),inputs,trace,now,
+                             notes_only=True) if result.query else []
+                effort=result.effort or db.execute("SELECT effort FROM org_reasoning WHERE turn_id=?",
+                                                  (key,)).fetchone()[0]
+                results=dict(model=model,effort=effort,notes=notes)
+                summary="Requested private inference"
+            else:
+                if result.route:
+                    model=org_routes.original_model(db,key)
+                results=reply
+                summary="Completed private inference"
+        elif isinstance(result,SkillCalls):
+            from .cloud_skill_tools import execute
+            results=[execute(db,actor,now,args,key,call["call_id"]) for call,args in result.calls]
+            inputs.skills.extend((actor,r) for r in results if r["artifact_sha256"])
+            summary="Checked Studio skills"
+        else:
+            from .cloud_toolkit import lookup
+            results=lookup(result.call_id,result.query,
+                lambda q: search(db,current,q,getattr(swarm,"org_index",None),inputs,trace,now))
+            summary="Searched Studio memory"
+        runtime._receipt(db,key,now,usage,"completed",summary)
         ctl=store.settings(db)
         step=runtime._reserve(db,ctl,actor,now,slot=slot,model=model)[0]
+        if private:
+            if result.route:
+                org_routes.bind(db,swarm,current,inputs,step,key,result,results)
+            db.execute("UPDATE org_reasoning SET effort=?,reason=? WHERE turn_id=?",
+                       (results["effort"],"Private inference via "+(result.route or "the member's model")+".",step))
         from . import org_checkins
         if org_checkins.early(db,key):
             # The answer still belongs to the same operational check.
             db.execute("UPDATE org_checkins SET turn=? WHERE turn=?",(step,key))
         # Losing the worker between calls would otherwise repeat the paid lookup.
-        if not org_dispatch.bind(db,actor,step,follows_lookup=True):
+        if not org_dispatch.bind(db,actor,step,follows_lookup=True,lookup=private):
             raise runtime.Interrupted()
         return step,results

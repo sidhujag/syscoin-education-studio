@@ -134,7 +134,7 @@ def _relevance(db, member, item, thread, now):
     return rank - int(dormant), why, dormant
 
 
-def _notes(db, who, context, query, vector, now, trace, thread):
+def _notes(db, who, context, query, vector, now, trace, thread, *, browse=False):
     from . import org_perspective
     reader = context.get("simulation")
     scope = dict(sector=who["sector"],member_id=who["id"],group_ids=ancestors(db,who))
@@ -150,7 +150,9 @@ def _notes(db, who, context, query, vector, now, trace, thread):
         for row in db.execute("""SELECT * FROM org_notes WHERE member_id=? AND id IN
                 (SELECT value FROM json_each(?)) ORDER BY id DESC""",(who["id"],compact(front))):
             selected[row["id"]] = dict(row,score=0,reason="Current personal priority.")
-    for extra,limit in recent:
+    # On a searchable turn retain priorities, pins and ranked matches. Never
+    # count an unseen notebook entry as recalled or as evidence for a change.
+    for extra,limit in ([] if browse and not reader else recent):
         for item in knowledge.search(db,"",**scope,limit=limit,**extra):
             if not item["source"].startswith(("Personal reflection · ", "Task #")):
                 selected[item["id"]] = item
@@ -266,13 +268,13 @@ def _personality(db, who, context, query, vector, trace):
         trace.append(("outlook",ident,"full",body,why))
 
 
-def prepare(db, who, context, index, now, trace):
+def prepare(db, who, context, index, now, trace, *, browse=False):
     from . import org_affect
     org_affect.attach(db,who["id"],now,context)
     thread = _thread(context)
     query = _prompt(db,now,context,thread[1])
     vector = index.query(query) if index and query else None
-    context["memory"] = _notes(db,who,context,query,vector,now,trace,thread)
+    context["memory"] = _notes(db,who,context,query,vector,now,trace,thread,browse=browse)
     from . import org_episodes
     org_episodes.prepare(db,context,now,index,vector)
     _personality(db,who,context,query,vector,trace)

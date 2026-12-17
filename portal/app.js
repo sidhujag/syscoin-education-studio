@@ -3,7 +3,7 @@ import { chatPanel } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { groups } from "./groups.js";
 import { drawWork, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
-import { managedAccess } from "./access.js";
+import { managedAccess, modelAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
 import { resourcePanel } from "./resources.js";
 import { engineeringPanel } from "./engineering.js";
@@ -12,6 +12,7 @@ const teamNames={studio:"Coordination",engineering:"Engineering",marketing:"Mark
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
+let checkingSetting=null;
 let roster=new Map();
 let messageCursor=null;
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
@@ -30,7 +31,7 @@ const site=sitePrompt(body=>change(async()=>{
   await api("browser",body);
   notice("Sent to the browser. Check the task for the outcome.");
 }));
-const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,
+const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,model:()=>session?.direct_model,
   ready:()=>!waitingRoster,
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,opened:showConversation});
@@ -108,13 +109,14 @@ function clean(){
   retired=true; version++; hideKey(); clearTimeout(tick);
   pool.reset();
   managed.reset();
+  models.reset();
   picker.close();clearBriefing();
   issues.clear();
   clearKeyEdit(); $("draft").value=$("goal").value="";
   $("workspace").hidden=$("profile").hidden=$("nav").hidden=true;
   $("detail").close(); $("messages").replaceChildren(); $("recent").replaceChildren();
   replying.clear();
-  pendingPost=pendingControl=state=config=session=null;
+  pendingPost=pendingControl=checkingSetting=state=config=session=null;
 }
 function signedOut(){
   clean(); location.replace("/signin.html");
@@ -126,7 +128,7 @@ async function api(op, body, query="", keepalive=false){
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(op==="reply"?50000:18000)});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
-    hideKey();managed.lock();pool.reset();$("reauth").hidden=false;
+    hideKey();managed.lock();models.reset();pool.reset();$("reauth").hidden=false;
     notice("You’re signed in. Confirm with Google for this change.");
   }
   const item=await res.json();
@@ -206,14 +208,16 @@ function render(){
   }
   if(active && !$("detail").open) [...document.querySelectorAll("[data-member]")].find(b=>b.dataset.member===active)?.focus({preventScroll:true});
 }
+const models=modelAccess(id=>roster.get(id)?.name||id,teamNames);
 const managed=managedAccess(payload=>change(async()=>{
-  await api("sessions",payload);
-  if(!retired)notice(payload.daily?"Managed sessions enabled.":"Session access removed. Outstanding work may still incur usage.");
+  if(await saveSetting("sessions",payload))
+    notice(payload.daily?"Session allowance saved.":"Managed sessions off. Work already in progress may still incur charges.");
 }));
 function waitForSettings(){
   text("mail-health","Inbox status unavailable.");
   text("calendar-health","Calendar status unavailable.");
   managed.lock();
+  models.reset();
   $("held-turns").hidden=true;
   $("maintenance").hidden=true;
   $("maintenance-enable").disabled=$("maintenance-disable").disabled=true;
@@ -340,7 +344,46 @@ function drawHeld(next){
     box.append(line);
   }
 }
+// A lost response can be followed by a successful read. Report only the
+// state we can verify, without replaying a write or crediting another edit.
+const unconfirmedSetting="No confirmation received. Check the current settings before retrying.";
+function settingResult(next,request){
+  const keyMatches=next.key.configured&&next.key.revision===request.key_revision&&next.model===request.model;
+  if(!request.action){
+    const plan=next.sessions,actual=plan?.team_caps||{},expected=request.team_caps||{};
+    if(plan?.revision!==request.revision+1||plan.daily!==request.daily||
+       Object.keys(actual).length!==Object.keys(expected).length||
+       Object.keys(expected).some(team=>actual[team]!==expected[team]))return;
+    if(!request.daily)return "Managed sessions are off. Work already in progress may still incur charges.";
+    if(keyMatches)return "The saved session allowance matches your limits.";
+  }else if(request.action==="resume_turn"){
+    if(next.version===request.version&&next.enabled&&next.authorized&&next.held_turns&&
+       !next.held_turns.some(item=>item.turn_id===request.turn_id))
+      return "Turn #"+request.turn_id+" is no longer on hold.";
+  }else if(next.version===request.version+1){
+    if(request.action==="stop"&&!next.enabled)return "Work is stopped. Outstanding calls may still incur usage.";
+    const plan=next.inference_routes,grant=request.inference_routes;
+    if(request.action==="start"&&next.enabled&&next.authorized&&keyMatches&&
+       next.goal===request.goal.trim()&&next.budget===request.budget&&
+       next.staffing===request.staffing&&next.capacity?.limit===request.concurrency&&
+       (!grant||plan?.revision===grant.revision)&&JSON.stringify(plan?.active||[])===JSON.stringify(grant?.routes||[]))
+      return "Work is enabled with the settings you selected.";
+  }
+}
 function drawSettings(next){
+  if(checkingSetting&&!busy){
+    const request=checkingSetting, result=settingResult(next,request);
+    const changed=request.action?next.version!==request.version:next.sessions?.revision!==request.revision;
+    if(result){
+      if(request.action==="start")edited.clear();
+      if(request.request_id&&request.request_id===pendingControl?.id)pendingControl=null;
+      notice(result);
+    }else if(changed){
+      notice(request.action?"Work settings changed. Check the current state before retrying.":
+        "The session allowance changed. Check the current limits before retrying.");
+    }else if($("alert").hidden)notice(unconfirmedSetting);
+    if(result||changed)checkingSetting=null;
+  }
   $("media-usage").hidden=!next.media?.bytes;
   if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
   const changed=config && (config.key.revision!==next.key.revision||config.version!==next.version||config.model!==next.model||
@@ -348,7 +391,8 @@ function drawSettings(next){
   if(changed) {
     hideKey(); $("confirm").checked=false;
     if(editingRevision!==null&&editingRevision!==next.key.revision)notice("Saved keys changed. Review your entry before saving.");
-    else if(edited.size)notice("Settings changed. Review your edits before starting work.");
+    else if(edited.size)notice(next.enabled?"Work is running with different settings. Your edits are still here.":
+      "Settings changed. Review your edits before starting work.");
   }
   if(!edited.has("goal"))$("goal").value=next.goal;
   if(!edited.has("limit"))$("limit").value=next.budget||"";
@@ -366,6 +410,7 @@ function drawSettings(next){
   drawCapacity(next);
   drawWorker(next);
   drawHeld(next);
+  models.draw(next,busy,$("reauth").hidden);
   managed.draw(next,busy,$("reauth").hidden);
   drawMaintenance(next);
 }
@@ -424,6 +469,7 @@ function resetThread(){
   drawMeet();
   $("group-status").hidden=true;$("group-status").replaceChildren();
   inboxTarget=null;inbox.release();
+  text("reply-hold","");
   stopWatching();
   waitingRoster=null;
   steering.reset();chat.reset();
@@ -458,7 +504,7 @@ function showConversation(row){
 }
 const groupReceipts={restore:"Back in Groups.",archive:"Archived. A new message will bring it back.",
   done:"Concluded.",vote:"Your agreement was recorded."};
-function groupStatus(group){
+function groupStatus(group,paused){
   const box=$("group-status"),s=group.status;
   box.hidden=!s;
   if(!s)return;
@@ -468,7 +514,7 @@ function groupStatus(group){
      (receipt===groupReceipts.vote&&(!s.agreed||s.can_agree||s.concluded)))text("receipt","");
   const labels=[s.concluded?"Concluded":s.stale?"Stale":"",s.archived?"Archived":""].filter(Boolean);
   if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
-  const waiting=s.waiting?.map(memberName).join(", ");
+  const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberName).join(", ");
   const info=[waiting?"Waiting for "+waiting+".":"",s.reason,
     !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to conclude.":""].filter(Boolean).join(" ");
   const signature=JSON.stringify([s,info,!!messageCursor]);
@@ -530,7 +576,7 @@ function drawAudience(list){
   const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
   const review=changed&&!!(chat.hasDraft()||pendingPost);
   text("sector",next.members.length+(next.members.length===1?" member":" members"));
-  groupStatus(next);
+  groupStatus(next,list.reply_holds||[]);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
   text("description",next.members.map(memberName).join(" · ")||"No current members");
@@ -572,7 +618,8 @@ function drawAudience(list){
       return;
     }
     if(!confirm("Use this audience?\n"+next.members.map(memberName).join(", ")))return;
-    audience=next;pendingPost=null;$("audience").hidden=true;$("post").disabled=false;text("receipt","");
+    audience=next;pendingPost=null;$("audience").hidden=true;$("post").disabled=false;
+    text("receipt",chat.resetAnalysis()?"Recording analysis reset. Select it again to share with this group.":"");
   };
 }
 function openDecision(source){
@@ -871,6 +918,10 @@ function drawMeet(meet,stale=false){
 function drawMessages(list){
   if((thread?list.thread:list.member)!==selected)return;
   if(thread)drawAudience(list);
+  const paused=list.reply_holds||[];
+  const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
+  const note=paused.length?"Chat replies from "+people+" are paused. Review in Settings → Remote work.":"";
+  if($("reply-hold").textContent!==note)text("reply-hold",note);
   if(!thread)drawMeet(list.meet);
   if(!thread)steering.draw(list.task);
   direct=list.direct||null;
@@ -925,6 +976,7 @@ function drawMessages(list){
       if(item.reply?.id===id||item.answers?.includes(id))remaining.delete(item.member_id);
     }
     if(list.group)for(const id of remaining)if(!list.group.members.includes(id))remaining.delete(id);
+    for(const id of paused)remaining.delete(id);
     // A busy group may have moved the entire exchange onto an older page.
     // The current window can no longer establish who is still expected to reply.
     if(thread&&list.before&&id<list.before)remaining.clear();
@@ -1035,7 +1087,7 @@ function navigate(){
   let target=location.hash.slice(1);
   if(!["team","activity"].includes(target)&&!(["settings","engineering"].includes(target)&&owner()))target="team";
   version++;hideKey();site.close();
-  if(view==="settings"&&target!==view){managed.reset();clearKeyEdit();pool.reset();$("confirm").checked=false;}
+  if(view==="settings"&&target!==view){checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();$("confirm").checked=false;}
   if(target==="settings")waitForSettings();
   if(view==="engineering"||target==="engineering"){
     issues.leave();
@@ -1055,6 +1107,7 @@ window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
 async function change(fn){
   if(busy||retired)return;
+  checkingSetting=null;
   busy=true;version++;notice();$("post").disabled=true;
   if(config)drawSettings(config);
   try{await fn();}
@@ -1112,12 +1165,23 @@ $("show").onclick=async()=>{
     hideTimer=setTimeout(hideKey,15000);
   }catch(e){if(req===revealNumber)notice(e.message);}
 };
+async function saveSetting(op,payload){
+  try{await api(op,payload);return !retired;}
+  catch(e){
+    if(retired||view!=="settings")return false;
+    if(e.status&&e.status<500)throw e;
+    checkingSetting=payload;
+    notice(unconfirmedSetting);
+    return false;
+  }
+}
 function control(fields){
   const payload={...fields,version:config.version}, fingerprint=JSON.stringify(payload);
   if(pendingControl?.fingerprint!==fingerprint)pendingControl={fingerprint,id:crypto.randomUUID()};
   const command={...payload,request_id:pendingControl.id};
   change(async()=>{
-    await api("control",command); pendingControl=null;
+    if(!await saveSetting("control",command))return;
+    pendingControl=null;
     if(fields.action==="start")edited.clear();
     if(fields.action==="resume_turn")notice("Member resumed. Queued work follows the current limits.");
     else notice(fields.action==="start"?"Start confirmed.":"Stop confirmed. Outstanding calls may still incur usage.");
@@ -1130,12 +1194,15 @@ $("start").onsubmit=e=>{
     confirm_spend:true,model:config.model,key_revision:config.key.revision};
   if(config.capacity)request.concurrency=Number($("concurrency").value);
   if(typeof config.staffing==="boolean")request.staffing=$("staffing").checked;
+  const grant=models.grant();
+  if(grant)request.inference_routes=grant;
   control(request);
 };
 for (const form of [$("credential"),$("start")]) form.addEventListener("keydown",e=>{
   if(e.key==="Enter" && e.target.tagName==="INPUT")e.preventDefault();
 });
 for(const field of ["limit","goal","concurrency","staffing"])$(field).oninput=()=>{
+  if(checkingSetting?.action==="start")checkingSetting=null;
   edited.add(field);$("confirm").checked=false;
 };
 $("stop").onclick=()=>{if(config&&!busy)control({action:"stop"});};

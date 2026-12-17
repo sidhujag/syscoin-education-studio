@@ -100,6 +100,7 @@ def _relayed(db,context):
     """Return only text already shown to the member, paired with its task origin."""
     from . import org_group_sources, org_project_sources
     yield from org_group_sources.relayed(db,context)
+    yield from context.get("_reference_sources",())
     yield from org_project_sources.relayed(db,context)
     messages={}
     for key,row in _visible(context):

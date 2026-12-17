@@ -158,9 +158,39 @@ class Inputs:
         self.group_titles = set()
         self.project_fields = set()
         self.verified = ()
+        self.skills = []
+        self.guides = set()
+        self.reference_sources = set()
         self.people = {}
+        self.inference = None
+        self.inference_route = None
+        self.member_route = None
 
     def current(self, db, now):
+        if self.member_route and not self.member_route(db,now):
+            return False
+        if self.inference_route and not self.inference_route(db):
+            return False
+        if self.inference:
+            from . import org_knowledge
+            member,rank,sector,parent=self.inference
+            who=store.member(db,member,active=False)
+            if (not who["active"] or (who["rank"],who["sector"],who["parent_id"])!=(rank,sector,parent)
+                    or not org_knowledge.visible(db,self.note_ids,member_id=member,sector=sector,
+                                                 group_ids=store.ancestors(db,who))):
+                return False
+        if self.reference_sources:
+            from . import org_reference_sources
+            if not org_reference_sources.current(db,self.reference_sources):
+                return False
+        if self.guides:
+            from . import org_guides
+            if not org_guides.current(db,self.guides,now):
+                return False
+        if self.skills:
+            from . import org_skills
+            if not all(org_skills.current(db,actor,out) for actor,out in self.skills):
+                return False
         if not org_group_sources.current(db,self.group_titles) or not org_project_sources.current(db,self.project_fields):
             return False
         if self.review_events and org_review_links.hidden(db,self.review_events):
@@ -176,7 +206,7 @@ class Inputs:
                 return False
         if self.people:
             from . import org_directory
-            if any(org_directory.lookup(db,q)!=rows for q,rows in self.people.items()):
+            if any(org_directory.search(db,q)!=rows for q,rows in self.people.items()):
                 return False
         if self.sessions:
             from . import org_sessions

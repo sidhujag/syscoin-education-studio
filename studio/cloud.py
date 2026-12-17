@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
-from . import org_capacity, org_chat, org_runtime, org_store, organization
+from . import org_capacity, org_chat, org_routes, org_runtime, org_store, organization
 from .pg_store import Pool
 from .pg_workspace import Workspace
 from .catalog import _load_catalog
@@ -40,6 +40,7 @@ class Config:
     workers: int = 8
     deployment: str = ""
     alias: str = ""
+    inference_routes: tuple = ()
 
     @classmethod
     def env(cls):
@@ -53,7 +54,8 @@ class Config:
         return cls(env["STUDIO_PORTAL_ORIGIN"],env["CLOUD_GOOGLE_CLIENT_ID"],
                    env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
                    env["CLOUD_VAULT_KEY"], env["CLOUD_API_MODEL"], int(env.get("CLOUD_WORKERS","8")),
-                   deployment, alias=env.get("STUDIO_PORTAL_ALIAS", ""))
+                   deployment, alias=env.get("STUDIO_PORTAL_ALIAS", ""),
+                   inference_routes=org_routes.parse(env.get("CLOUD_INFERENCE_ROUTES","[]")))
 
     def check(self):
         for origin in (self.origin, self.alias or self.origin):
@@ -64,16 +66,21 @@ class Config:
 
 
 class Service:
-    def __init__(self, config, pool):
+    def __init__(self, config, pool, *, inference_adapters=None):
         config.check()
         self.config, self.pool = config,pool
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
+        if inference_adapters is None and any(r.provider=="anthropic" for r in config.inference_routes):
+            from . import cloud_anthropic
+            if driver:=cloud_anthropic.adapter(config.inference_routes,os.environ):
+                inference_adapters={cloud_anthropic.PROVIDER:driver}
         self.swarm = SimpleNamespace(
             db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
             model_provider="api",
             org_api_request=cloud_provider.Provider(self.vault.read, for_sector=self.vault.for_sector),
             org_api_model=config.model, org_deployment=config.deployment,
+            org_routes=config.inference_routes, org_inference_adapters=dict(inference_adapters or {}),
             org_parallelism=config.workers, org_shutdown=threading.Event(), org_cloud_engineering=True,
             org_server_capacity=self.server_capacity)
         from . import cloud_snapshot
@@ -115,7 +122,7 @@ class Service:
                 WHERE studio_calendar_check.seen<=excluded.seen""",(observed,self.config.deployment,ok))
 
     def settings(self):
-        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes
+        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes,cloud_events
         with org_store.database(self.swarm.db_path) as db:
             ctl = org_store.settings(db)
             running = bool(ctl["enabled"])
@@ -125,9 +132,11 @@ class Service:
             capacity = org_capacity.status(db, now, self.config.workers)
             held_turns = org_dispatch.held(db,now)
             sessions = org_sessions.overview(db,now)
+            notifications=cloud_events.status(db)
             usage = cloud_usage.summary(db,now)
             maintenance=cloud_maintenance.view(self,db,now)
             mail=org_inboxes.health(db,now)
+            choices=org_routes.settings(db,self.swarm)
         with self.pool.connection() as pg:
             media=cloud_media.usage(pg)
             calendar=pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
@@ -139,9 +148,11 @@ class Service:
         routes = self.vault.routes()
         return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
                     last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,mail=mail,
+                    provider_events=notifications,
                     calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
                     staffing=bool(ctl["staffing"]),maintenance=maintenance,
+                    **({"inference_routes":choices} if choices else {}),
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
@@ -203,8 +214,7 @@ class Service:
             before = organization._cursor(data, "before")
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
-                history = org_chat.history(db, now, "dm:" + member, before)
-                suggestion=org_chat.suggestion(db,history,before)
+                history = org_chat.history(db, now, "dm:" + member, before, owner=True)
                 from . import cloud_direct, org_attendance
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
@@ -223,11 +233,11 @@ class Service:
                 for report in reports:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
-            cloud_media.describe(self.pool,history["items"])
+                cloud_media.describe(self.pool,history["items"],db=db)
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
-                             "before":history["before"], "reports":reports,**suggestion,
+                             "before":history["before"], "reports":reports,**history["owner"],
                              **({"direct":direct} if direct else {}),
                              **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
@@ -282,7 +292,7 @@ class Service:
                 return response(cloud_media.transfer(self,pg,data,upload=op=="upload"))
             fields = {"version","request_id"}
             if op in ("message","group-message"):
-                fields.update(k for k in ("reply_to","media") if k in data)
+                fields.update(k for k in ("reply_to","media","analyze") if k in data)
             if op=="message" and "direct" in data:
                 fields.add("direct")
             if op in ("message","steer"):
@@ -306,6 +316,8 @@ class Service:
                 fields.add("action")
                 if data.get("action") == "start":
                     fields |= {"budget","goal","model","key_revision","confirm_spend"}
+                    if "inference_routes" in data:
+                        fields.add("inference_routes")
                     if "staffing" in data:
                         fields.add("staffing")
                         if type(data["staffing"]) is not bool:
@@ -345,7 +357,7 @@ class Service:
             # finds the previous event through organization.act.
             result = organization.act(self.swarm, data)
             if op in ("message","group-message") and "media" in data:
-                cloud_media.bind(pg,data["media"],result["event_id"])
+                cloud_media.bind(pg,data["media"],result["event_id"],analyze="analyze" in data)
             return response(result)
 
     def handle(self, op, data, session, nonce, member):
@@ -425,6 +437,32 @@ def _unique(values):
     return obj
 
 
+def _valid_body(op, data):
+    """Allow only the portal's wire shapes. Handlers check scope, revisions and limits."""
+    if not isinstance(data,dict):
+        return False
+    lists = ({"members","teams","selected"} if op=="group" else {"media"} if op in ("message","group-message")
+             else {"selected"} if op=="cleanup" else set())
+
+    def strings(value):
+        return isinstance(value,list) and all(isinstance(i,str) for i in value)
+
+    for key,value in data.items():
+        if op=="sessions" and key=="team_caps":
+            if not isinstance(value,dict) or any(type(n) is not int for n in value.values()):
+                return False
+        elif op=="control" and data.get("action")=="start" and key=="inference_routes":
+            if (not isinstance(value,dict) or set(value)!={"revision","routes"}
+                    or not isinstance(value["revision"],str) or not strings(value["routes"])):
+                return False
+        elif op=="browser" and data.get("decision")=="submit" and key=="fields":
+            if not isinstance(value,dict) or any(not isinstance(v,str) for v in value.values()):
+                return False
+        elif type(value) not in (str,int,bool,type(None)) and not (key in lists and strings(value)):
+            return False
+    return True
+
+
 def configured_service():
     from psycopg.conninfo import conninfo_to_dict
     config = Config.env()
@@ -452,6 +490,9 @@ def routes(service=None):
 
     @app.api_route("/api/studio", methods=["GET","POST"])
     async def handle(request: Request):
+        if request.query_params.get("op")=="openai-events":
+            from . import cloud_events
+            return await cloud_events.endpoint(request,get_service)
         header = request.headers
         if header.getlist("x-studio-request") != ["1"]:
             return error(403, "Use the Studio portal.")
@@ -497,14 +538,9 @@ def routes(service=None):
                 data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique)
             except (RecursionError,ValueError):
                 return error(400, "Invalid request.")
-            lists = ({"members","teams","selected"} if op=="group" else {"media"} if op in ("message","group-message")
-                     else {"selected"} if op=="cleanup" else set())
             if op=="voice" and len(raw)>12288 and (not isinstance(data,dict) or data.get("action")!="update"):
                 return error(413, "Request too large.")
-            if not isinstance(data,dict) or any(
-                    type(v) not in (str,int,bool,type(None)) and not (
-                        k in lists and isinstance(v,list) and all(isinstance(i,str) for i in v))
-                    for k,v in data.items()):
+            if not _valid_body(op,data):
                 return error(400, "Invalid request.")
         elif op == "briefing":
             data = {k:query[k] for k in ("kind","page","project_page","item") if k in query}

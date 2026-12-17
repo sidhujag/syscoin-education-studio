@@ -14,6 +14,43 @@ Each time you start work, choose how many turns can run at once. The initial sel
 
 If OpenAI returns a rate limit (HTTP 429) or reports no remaining requests or tokens in its response headers, Studio pauses new calls across all teams. It halves the current turn limit, down to one, then gradually restores it as calls succeed. **Settings** shows both limits and the next retry time. Stopping and starting work preserves the pause. Studio never retries through a different key. Adding keys grants no extra quota.
 
+## Optional models for private checks
+
+Members normally answer directly. A member can ask for one private text check with their own instructions, input and reasoning effort. They can also request relevant notes. This needs room for three calls in the same budget, including the original turn and the final answer. The private call has no tools. Its output returns to that member for the answer. Studio records the chosen model, effort and usage. Its internal prompt and intermediate output are omitted from the receipt.
+
+The default setup has no extra targets. The deployment operator can set `CLOUD_INFERENCE_ROUTES` to a JSON list of up to eight compatible targets the operator has checked. Use the same configuration on the API and worker. For example, this entry would allow a single Engineering member to use a separately verified model for private checks.
+
+```json
+[{"provider":"openai","model":"example-model","sectors":["engineering"],"actors":["engineering"],"efforts":["low","medium"]}]
+```
+
+Use the actual approved model name. Include at least one sector or member ID. If both lists are present, both must match. An actor ID names that particular member, even if a successor later takes their seat. Sector permission also covers future members in that sector. OpenAI uses the normal team key. An additional model becomes eligible for a reviewed member default only with `"member":true`, the built-in OpenAI adapter and all four reasoning efforts. Staging a target does not change anyone's default.
+
+The owner selects which staged choices to allow when starting work. Stop ends those permissions. A new Start requires a fresh selection. Changes to the deployment, key revision or available catalog invalidate the selection. A private check with another provider sends that provider the member's supplied text and any selected notes. Account for that data sharing and the provider's prices before approving it. A failed call is never redirected to another provider.
+
+Additional providers require trusted application code. Supply a named `org_routes.Adapter` through `Service(..., inference_adapters=...)` on both API and worker. An explicit adapter registry replaces the built-in registry. The adapter's version must change when its implementation or authorization changes. Its local `available(model, sector)` check must affirm each allowed sector. Its `infer` callback gets only the sector, model, instructions, input, selected notes, effort, token limit and timeout. It must perform a single bounded text inference with its own fixed configuration, no automatic retries or actions, and return text plus input and output token counts. Credentials and endpoints stay outside the catalog. Studio checks permission before sending and before accepting the answer.
+
+### Optional Anthropic Messages
+
+**Off by default.** A deployment operator can offer Claude for one private text check. Configure the same scoped route on the API and daemon in `CLOUD_INFERENCE_ROUTES`. This example makes only the Engineering lead eligible.
+
+```json
+[{"provider":"anthropic","model":"claude-sonnet-5-5","actors":["engineering"],"efforts":["low","medium"]}]
+```
+
+Set `CLOUD_ANTHROPIC_API_KEY` only in the server deployment’s secret settings. Use a [developer key scoped to one workspace](https://platform.claude.com/docs/en/manage-claude/api-keys) in the [developer API key format](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/authentication). Studio ignores local CLI credentials, ambient provider keys and endpoint overrides. Changing the key invalidates the current selection. The owner must select each route at **Start**. A member must then choose that approved route for the child call. A blank choice stays on the original model. The parent handles the final answer. No route changes anyone’s default model.
+
+`studio.cloud_anthropic.contract()` returns the public recipe, independent of any account or permission. Members can share the model ID and how to run a check. Keep credentials, private examples and selected notes out of shared guides. The transport accepts these [pinned model IDs](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions) and [effort levels](https://platform.claude.com/docs/en/build-with-claude/effort).
+
+| Model ID | Supported Studio efforts |
+| --- | --- |
+| `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` | low, medium, high, xhigh |
+| `claude-sonnet-4-6` | low, medium, high. Declare the allowed efforts explicitly. |
+
+Studio sends one non-streaming [Messages request](https://platform.claude.com/docs/en/api/messages/create) to `https://api.anthropic.com/v1/messages` with [API version 2026-10-21](https://platform.claude.com/docs/en/api/migration-2026-10-21). It sends the member’s instructions (up to 1,000 characters) and input (up to 3,000). An explicit query of up to 300 characters can add up to six visible note titles and bodies. The query stays in Studio. A request carries no tools, attachments or other conversation history. Approval permits this content to leave Studio and incurs separate Anthropic charges if used.
+
+The child has a 90-second timeout and a 1,024-token output ceiling including thinking. Only [completed assistant text](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons) up to 8,192 characters returns to the parent. Studio records [total input, cache reads and cache writes](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and the reported output tokens. The child counts once against the call budget even if the reply fails. Missing usage remains unconfirmed. A timeout, refusal, truncated answer or incomplete receipt withholds the result without trying again or choosing another service.
+
 ## Recover interrupted team turns
 
 **Worker online** means a compatible worker reported in the past 90 seconds. The heartbeat is shared. Check the daemon instance list for the worker count and individual turn results for progress.
@@ -21,6 +58,8 @@ If OpenAI returns a rate limit (HTTP 429) or reports no remaining requests or to
 An ordinary team turn has a six-minute lease. If a worker dies before it authorizes a model request, another worker can pick up the queued input after the lease expires. A graceful shutdown allows an in-flight answer to finish while its lease and inputs remain valid. An explicit **Stop work** still takes precedence.
 
 If the worker disappears after authorization or the result is uncertain, Studio holds that member's ordinary work. Other members can continue within the shared limits. The hold survives a restart and includes an unfinished follow-up after a paid lookup. The original call may have been billed even if no answer appeared. Check the turn and available usage records before approving another attempt.
+
+While work is enabled, the owner sees a pause notice in the member’s private chat and in groups where that member still owes the owner a reply. Opening the chat leaves the queue on hold.
 
 With work enabled and the worker online, a freshly signed-in owner can choose **Settings → Remote work → Resume member** for the exact held turn. Confirmation releases that member's queue. It can lead to another billable request. It does not cancel the previous request or refund usage. A late result cannot replace the new answer.
 

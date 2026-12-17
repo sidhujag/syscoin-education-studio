@@ -66,6 +66,8 @@ def _state(g, now, enabled, paused):
     elif pending:
         if not enabled:
             reason = "Team work is stopped."
+        elif g.get("reply_holds"):
+            reason = ""  # The owner's chat names the paused responders separately.
         elif paused.intersection(waiting):
             reason = "A reply is on hold. Check the pending turn in Settings."
         elif any(p["returning"] for p in pending.values()):
@@ -88,7 +90,7 @@ def _state(g, now, enabled, paused):
                                and not blocked and not concluded))
 
 
-def groups(db, now, ids=None):
+def groups(db, now, ids=None, *, owner_chat=False):
     """Read current facts in batches. No background sweep or extra model call."""
     hidden = org_chat_cleanup.rooms(db)
     keys = None if ids is None else store.compact(list(ids))
@@ -133,12 +135,17 @@ def groups(db, now, ids=None):
     # result still due back in this room. Do not guess from punctuation.
     # An unanswered private check belongs to the sender in the originating
     # room. Never name the other party, expose the check or schedule it twice.
+    enabled = store.settings(db)["enabled"]
+    paused = {r["member_id"] for r in org_dispatch.held(db, now)} if enabled else set()
     for r in org_replies.pending(db, now, include_waiting=True, group_status=True):
         for key in {r["room"], r["return_room"]}:
             g = rooms.get(key)
             actor = r["actor"] if key == r["room"] else r["sender"]
             if not g or actor not in g["members"]:
                 continue
+            # A nested check or a colleague's own request is not an owner reply.
+            if owner_chat and key==r["room"] and r["sender"]=="owner" and r["answer"] is None and actor in paused:
+                g.setdefault("reply_holds",set()).add(actor)
             event = r["event"] if key == r["room"] else r["question"]
             prior = g["pending"].get(actor)
             if not prior or event < prior["event"]:
@@ -160,13 +167,11 @@ def groups(db, now, ids=None):
     # Votes concern the current last post. Withdrawing its task invalidates
     # those votes, but an independent later post can still be discussed.
     held = org_review_links.hidden(db,{g["last"] for g in rooms.values() if g["last"]})
-    paused = {r["member_id"] for r in org_dispatch.held(db, now)}
-    enabled = store.settings(db)["enabled"]
     for g in rooms.values():
         g["last_held"] = g["last"] in held
         for p in g["pending"].values():
             p["at"] = times[p["event"]]
-        g["status"] = _state(g, now, enabled, paused)
+        g["status"] = _state(g, now, enabled, set() if owner_chat else paused)
     return rooms
 
 

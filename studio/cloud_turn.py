@@ -1,5 +1,5 @@
 """One place to describe hosted capabilities. Individual roles own their choices."""
-from . import cloud_provider, cloud_tools, org_compute, org_sessions, org_steering, org_store
+from . import cloud_context, org_compute, org_sessions, org_steering, org_store
 
 
 def scope(context, schema, *, capacity=False, maintain=False, diagnostics=False):
@@ -34,7 +34,7 @@ def scope(context, schema, *, capacity=False, maintain=False, diagnostics=False)
     return guidance
 
 
-def offer(db, swarm, who, now, context, schema):
+def offer(db, swarm, who, now, context, schema, *, browse=None):
     from .org_work import can_read_capacity
     from . import cloud_maintenance, org_directory
     maintain=bool(who["id"]=="coordinator" and getattr(swarm,"org_cloud_engineering",False)
@@ -51,8 +51,11 @@ def offer(db, swarm, who, now, context, schema):
                 m.update(sender="owner",kind="message")
     if not context.get("simulation") or org_directory.topic(context):
         context["you"]["email"]=org_directory.email(db,who["id"])
+    if browse is None:
+        browse=cloud_context.available(db,swarm,who,now)
+    lookup=browse and not context.get("decision_request") and not context.get("simulation")
     if topic:=org_directory.topic(context):
-        context["org_chart"]=org_directory.chart(db,topic)
+        context["org_chart"]=org_directory.chart(db,topic,mentions=lookup)
     elif "org_chart" not in context:
         context["you"]["organization"]=org_directory.overview(db)
     if who["rank"]=="staff" and not context.get("simulation"):
@@ -71,18 +74,30 @@ def offer(db, swarm, who, now, context, schema):
                       "what still needs checking or why it is blocked. This grants no new authority.")
     from . import org_reviews
     description+=org_reviews.attach(db,who,now,context,schema)
+    from . import org_skills, org_economy, org_guides
+    description += org_skills.offer(db,who,context,schema,now)
+    description += org_economy.offer(db,who,context,schema,now)
+    if "skill" in schema["properties"]:
+        schema["properties"]["guide"]=org_guides.CHOICE
+        description+=org_guides.GUIDANCE
+        schema["properties"].setdefault("other_answer",{"type":"string"})
+        description+=" Put independent answers in other_answer, separate from claims about a proposed change."
+    for name in ("skill", "economy", "guide"):
+        if choice := schema["properties"].get(name):
+            schema["properties"][name] = {"anyOf":[{"type":"null"},choice]}
     if (not getattr(swarm,"org_cloud_engineering",False) or context.get("simulation")
             or not org_sessions.eligible(who)):
         return description,False
     description += org_compute.attach(db,who,now,context,schema)
     description += org_sessions.attach(db,who,now,context,schema)
     description += org_steering.offer(db,who,now,context,schema)
-    lookup = (isinstance(swarm.org_api_request,cloud_provider.Provider)
-              and cloud_tools.eligible(db,now,context))
+    if lookup:
+        cloud_context.reduce(context)
+        description+=cloud_context.GUIDE
     return description,lookup
 
 
-def stage(db, who, key, now, context, result, *, trace=()):
+def stage(db, who, key, now, context, result, *, trace=(), inputs=None):
     """Commit one execution route and return any correction to a planned success."""
     task=result.get("task") or {}
     compute=result.get("compute") or {}
@@ -93,12 +108,12 @@ def stage(db, who, key, now, context, result, *, trace=()):
             if (task.get("kind") or compute.get("action") or
                     steer["task_id"] not in {r["id"] for r in context.get("steerable_tasks",())}):
                 raise ValueError("Choose one running assignment.")
-            org_steering.queue(db,now,who["id"],steer["task_id"],steer["body"])
+            org_steering.queue(db,now,who["id"],steer["task_id"],steer["body"],inputs=inputs)
             return
         if task.get("kind"):
             if compute.get("action"):
                 raise ValueError("Select one execution route.")
-            org_sessions.stage(db,who,key,now,context,task,trace=trace)
+            org_sessions.stage(db,who,key,now,context,task,trace=trace,inputs=inputs)
         if compute.get("action") and not task.get("kind"):
             receipt=org_compute.admit(db,who,key,now,context,compute)
             if receipt.detail:

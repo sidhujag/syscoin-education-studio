@@ -1,4 +1,4 @@
-"""Private chat attachments. Only bounded visual previews reach the member's model.
+"""Private chat attachments. Visual previews by default, per-message consent for an original.
 
 Keep large binary chunks out of the hot workspace blocks. Linking files and recording
 the message share a Postgres transaction, including on a lost-receipt retry.
@@ -59,7 +59,15 @@ def _valid(mime, raw):
         return raw.startswith((b"GIF87a",b"GIF89a"))
     if mime=="image/webp":
         return raw[:4]==b"RIFF" and raw[8:12]==b"WEBP"
-    if mime=="video/webm":
+    if mime=="audio/wav":
+        return raw[:4]==b"RIFF" and raw[8:12]==b"WAVE"
+    if mime=="audio/mpeg":
+        return raw.startswith(b"ID3") or len(raw)>1 and raw[0]==255 and raw[1]&224==224
+    if mime=="audio/ogg":
+        return raw.startswith(b"OggS")
+    if mime=="audio/mp4":
+        return raw[4:8]==b"ftyp"
+    if mime in ("video/webm","audio/webm"):
         return raw.startswith(b"\x1aE\xdf\xa3")
     return mime in ("video/mp4","video/quicktime") and raw[4:8]==b"ftyp"
 
@@ -73,8 +81,9 @@ def _upload(pg, key, part, data):
         size = org_store.integer(data["size"],1,MAX_MESSAGE,"file size")
         preview = b64decode(data["preview"],validate=True)
         mime = data["mime"]
+        poster=(_valid("image/jpeg",preview) and preview.endswith(b"\xff\xd9"))
         if (not _valid(mime,payload) or len(preview)>MAX_PREVIEW or
-                not _valid("image/jpeg",preview) or not preview.endswith(b"\xff\xd9")):
+                (bool(preview) if mime.startswith("audio/") else not poster)):
             raise ValueError("Choose a supported photo or clip.")
         # Reserve the whole length once. An interrupted send cannot fill the
         # database by claiming a short length and uploading higher indexes.
@@ -134,7 +143,7 @@ def transfer(service, pg, data, *, upload):
         return {"data":b64encode(row[0]).decode("ascii")}
 
 
-def bind(pg, ids, event):
+def bind(pg, ids, event, *, analyze=False):
     if not isinstance(ids,list) or not 1<=len(ids)<=MAX_FILES or len(set(ids))!=len(ids):
         raise ValueError("Choose up to four files.")
     total = 0
@@ -149,6 +158,11 @@ def bind(pg, ids, event):
         if (row[3]!=(row[0]+CHUNK-1)//CHUNK or
                 row[1] is not None and row[1:3]!=(event,position)):
             raise ValueError("Finish uploading this attachment first.")
+        if analyze and row[1] is None:
+            from . import cloud_understand as native
+            mime=pg.execute("SELECT mime FROM studio_media WHERE id=%s",(key,)).fetchone()[0]
+            if len(keys)!=1 or row[0]>native.LIMIT or mime not in native.AUDIO|set(native.VIDEO):
+                raise ValueError("Choose one audio or video clip up to 8 MiB for analysis.")
         total += row[0]
         if total>MAX_MESSAGE:
             raise ValueError("Choose up to 24 MiB per message.")
@@ -156,13 +170,16 @@ def bind(pg, ids, event):
             pg.execute("UPDATE studio_media SET event_id=%s,position=%s WHERE id=%s",(event,position,key))
 
 
-def describe(pool, messages):
+def describe(pool, messages, *, db=None):
     items = {m["id"]:m for m in messages if not m.get("held")}
     if items:
         with pool.connection() as pg:
             for eid,key,mime,size in pg.execute("""SELECT event_id,id,mime,size FROM studio_media
                  WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position""",(list(items),)):
                 items[eid].setdefault("media",[]).append(dict(id=str(key),mime=mime,size=size))
+        if db is not None and any(m.get("media") for m in items.values()):
+            from . import cloud_understand
+            cloud_understand.describe(db,items,int(time.time()))
 
 
 @dataclass(frozen=True)
@@ -173,31 +190,39 @@ class Preview:
     jpeg: bytes
 
     def content(self):
+        if self.mime.startswith("audio/"):
+            return [dict(type="input_text",text=f"Audio attachment on message {self.event}. "
+                         "You can hear it only if an input_audio part is supplied.")]
         kind = "Video stills (no audio)" if self.mime.startswith("video/") else "Image preview"
         return [{"type":"input_text","text":f"{kind} from message {self.event}, attachment {self.slot+1}"},
                 {"type":"input_image","image_url":"data:image/jpeg;base64,"+b64encode(self.jpeg).decode("ascii")}]
 
 
-def window(path):
+def window(path,db=None,actor=None):
     """Fit whole messages before advancing any delivery cursor. Direct and
     group messages on this turn share a preview allowance."""
     if not hasattr(path,"pool"):
         return None
     available = MAX_PREVIEWS
+    originals = 1
 
     def take(rows):
-        nonlocal available
+        nonlocal available,originals
         rows = list(rows)
         candidates = [m["id"] for m in rows if m["sender"]=="owner"]
         if candidates:
             with path.pool.connection() as pg:
                 counts = dict(pg.execute("""SELECT event_id,count(*) FROM studio_media
                               WHERE size>0 AND event_id=ANY(%s) GROUP BY event_id""",(candidates,)))
+            from . import cloud_understand
+            grants=cloud_understand.pending(db,actor,list(counts)) if db is not None else {}
             for i,row in enumerate(rows):
                 need = counts.get(row["id"],0)
-                if need>available:
+                native=row["id"] in grants
+                if need>available or native and not originals:
                     return rows[:i]
                 available -= need
+                originals -= native
         return rows
     return take
 

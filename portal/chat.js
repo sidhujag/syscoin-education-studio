@@ -18,11 +18,11 @@ function linkPreview(body){
   return card;
 }
 
-export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}){
+export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
-  const media=mediaDraft({api,hint,changed:showQuestion,locked:()=>input.readOnly||!!steering.selected()||$("send").hidden});
-  const viewer=mediaViewer(api,hint,refresh);
+  const media=mediaDraft({api,hint,changed:showQuestion,model,locked:()=>input.readOnly||busy()||!!steering.selected()||$("send").hidden});
+  const viewer=mediaViewer(api,hint,refresh,name);
   const author=id=>id==="owner"?"You":name(id);
   let target=null,signature="",active=null,speaking=null;
   const question=$("follow-up");
@@ -312,11 +312,13 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}
   function capture(){
     const files=media.list(),raw=input.value;
     const body=raw.trim()?raw:files.length>1?files.length+" attachments":
+        files[0]?.file.type.startsWith("audio/")?"Audio":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
     if(!body||active?.group&&!validTags(body))return;
     const quote=target,proposal=offered;
     return {
-      fields:{body,...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{})},
+      fields:{body,...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
+              ...(files.length===1&&files[0].analyze?{analyze:files[0].analyze}:{})},
       restart:()=>files.forEach(f=>{f.next=0;}),
       upload:async valid=>!files.length||media.upload(files,valid),
       saved(){
@@ -350,6 +352,6 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}
         (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
-  return {reset,begin,draw,capture,hasDraft,resize,presence,page,
+  return {reset,begin,draw,capture,hasDraft,resize,presence,page,resetAnalysis:media.resetAnalysis,
           speaker:id=>{speaking=id;}};
 }

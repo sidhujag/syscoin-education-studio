@@ -12,19 +12,13 @@ KINDS = ("belief", "goal", "relationship", "place", "interest", "insight", "ques
 ATTENTION = ("core", "active", "background")
 CONFIDENCE = ("tentative", "likely", "confident")
 INSTRUCTIONS = """
-Your memory is your own. A short string saves an ordinary lesson. Use an object instead
-when an experience shapes a belief, goal, interest, open question or association with a
-person or place. Capture your interpretation and why it matters, in your own words.
-A relationship is your impression, never testimony from someone else. Let evidence
-change your mind. Use core for a lasting principle, active for what is on your mind,
-and background for something to recall when relevant. Choose your own goals and what
-you will try next. Connect them to the shared purpose. Use focus and revisit_minutes
-for the next step. Use a short stable subject (≤90), thought (≤450), why (≤260),
-and the note ID in replaces to revise that view, or 0 for a new one. Evidence is
-message:ID, post:ID, work:ID, milestone:ID, task:ID or voice:NOTE (the note number
-on a recent_dialogue entry you actually used) from this turn, or empty for
-your own reflection. Include no private quotes or access details. Leave memory empty
-if nothing changed. A past view may be mistaken."""
+Choose what stays in your private memory. Use "" to skip, a short string for a lesson
+(≤900), or an object for a new or changed perspective. Give a stable subject (≤90),
+thought (≤450), why (≤260) and replaces (your prior note ID or 0). Use core for a lasting
+principle, active for a current priority, background for later recall. Cite this turn's
+message:ID, post:ID, work:ID, milestone:ID, task:ID or voice:NOTE from recent_dialogue
+as evidence, or "" for personal reflection. Impressions can change and never establish
+another person's testimony. Include no private quotes or access details."""
 
 _SCHEMA = """CREATE TABLE IF NOT EXISTS org_perspectives(
     note_id INTEGER PRIMARY KEY REFERENCES org_notes(id),

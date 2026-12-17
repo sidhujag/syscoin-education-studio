@@ -1,10 +1,12 @@
 """Member-owned work, separate from the lifetime of any execution provider."""
 
+import json
 import re
 import secrets
 
-from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_store as store
+from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_roster, org_store as store
 
+TEAMS = ("studio", *org_roster.SECTORS)
 OPEN = "('queued','starting','unknown','running','stopping')"
 ACTIVE = "('starting','unknown','running','stopping')"
 KINDS = ("research", "review", "check", "browser")
@@ -38,7 +40,9 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_session_lookups(
         job INTEGER REFERENCES org_sessions(id), call_id TEXT, digest TEXT NOT NULL,
         note_ids TEXT NOT NULL, PRIMARY KEY(job,call_id)) WITHOUT ROWID""")
-    if policy(db):
+    if current:=policy(db):
+        if "team_caps" not in current.keys():
+            db.execute("ALTER TABLE org_session_policy ADD COLUMN team_caps TEXT NOT NULL DEFAULT '{}'")
         db.execute("CREATE INDEX IF NOT EXISTS org_session_note ON org_sessions(note) WHERE note IS NOT NULL")
         if "first_job" not in {r[1] for r in db.execute("PRAGMA table_info(org_member_stores)")}:
             db.execute("ALTER TABLE org_member_stores ADD COLUMN first_job INTEGER NOT NULL DEFAULT 0")
@@ -52,8 +56,8 @@ def install(db):
         return
     for statement in (
         """CREATE TABLE org_session_policy(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL,
-           key_revision INTEGER, model TEXT, daily INTEGER NOT NULL)""",
-        "INSERT INTO org_session_policy VALUES(1,0,0,'',0)",
+           key_revision INTEGER, model TEXT, daily INTEGER NOT NULL,team_caps TEXT NOT NULL DEFAULT '{}')""",
+        "INSERT INTO org_session_policy(id,revision,key_revision,model,daily) VALUES(1,0,0,'',0)",
         """CREATE TABLE org_member_stores(actor TEXT PRIMARY KEY REFERENCES org_members(id),
              memory TEXT UNIQUE NOT NULL, history TEXT UNIQUE NOT NULL,first_job INTEGER NOT NULL DEFAULT 0)""",
         """CREATE TABLE org_sessions(
@@ -84,26 +88,118 @@ def active(db):
                           WHERE state IN {ACTIVE}""").fetchone()[0]
 
 
-def reserved(db, now, *, through=None):
-    # Keep the full requested amount reserved. A provisional zero isn't a refund.
-    return db.execute(f"""SELECT coalesce(sum(max(cents,peak_cents,coalesce(spent,0))),0)
-         FROM org_sessions WHERE state IN {ACTIVE} OR state='unresolved'
+def retired(db, actor, now):
+    """Revoke unsent work and wake cancellation of the original session, helpers included."""
+    if not policy(db):
+        return
+    # Queued includes a reservation that hasn't passed _begin. Revoke its token.
+    db.execute("""UPDATE org_sessions SET state='cancelled',cancel=1,token='',updated=?
+                  WHERE actor=? AND state='queued'""",(now,actor))
+    # A send or poll may be in flight. Keep its lease and usage hold until the
+    # worker returns or times out. The receipt path rechecks member activity.
+    db.execute(f"""UPDATE org_sessions SET cancel=1,due=CASE WHEN token='' THEN min(due,?) ELSE due END
+                   WHERE actor=? AND state IN {ACTIVE}""",(now,actor))
+
+
+def _validate_caps(caps, daily):
+    if not isinstance(caps,dict) or set(caps).difference(TEAMS):
+        raise ValueError("Choose limits for current Studio teams.")
+    return {team:store.integer(caps[team],0,daily,"team limit in cents")
+            for team in TEAMS if team in caps}
+
+
+def _caps(plan):
+    # A workspace from before team allowances has only the shared limit.
+    if not plan or "team_caps" not in plan.keys():
+        return {}
+    try:
+        return _validate_caps(json.loads(plan["team_caps"]),plan["daily"])
+    except (ValueError,TypeError):
+        return dict.fromkeys(TEAMS,0)
+
+
+def _window(db, now, through=None):
+    # Attribute by the immutable assignment, including after a move, key change
+    # or retirement. A provisional zero isn't a refund. Unresolved stays held.
+    return db.execute(f"""SELECT sector,model,state,spent,inputs,outputs,cached,
+            max(cents,peak_cents,coalesce(spent,0)) AS held FROM org_sessions
+         WHERE state IN {ACTIVE} OR state='unresolved'
          OR (state='queued' AND (? IS NULL OR id<=?)) OR (started>0 AND updated>?)""",
-         (through,through,now-store.DAY)).fetchone()[0]
+         (through,through,now-store.DAY))
+
+
+def reserved(db, now, *, through=None):
+    return sum(row["held"] for row in _window(db,now,through))
+
+
+def remaining(db, now, plan, team, *, through=None):
+    """At dispatch count earlier queued jobs and all work already sent."""
+    shared=plan["daily"]
+    cap=_caps(plan).get(team,shared)
+    for row in _window(db,now,through):
+        shared-=row["held"]
+        if row["sector"]==team:
+            cap-=row["held"]
+    return min(shared,cap)
+
+
+def within_budget(db, now, job):
+    plan=policy(db)
+    through=job["id"] if job["state"]=="queued" else 0
+    return (plan and plan["daily"] and plan["revision"]==job["revision"] and plan["model"]==job["model"]
+            and remaining(db,now,plan,job["sector"],through=through)>=0)
+
+
+def can_continue(db, now, job):
+    return max(job["peak_cents"],job["spent"] or 0)<job["cents"] and within_budget(db,now,job)
+
+
+def _totals():
+    return dict(reserved=0,reported=None,unknown=0,inputs=None,outputs=None,cached=None,usage_unknown=0)
+
+
+def _add(totals, row):
+    totals["reserved"]+=row["held"]
+    if row["state"]=="queued":
+        return
+    if row["state"] in ("completed","cancelled","failed","limit") and row["spent"] is not None:
+        totals["reported"]=(totals["reported"] or 0)+row["spent"]
+    else:
+        totals["unknown"]+=1
+    for field in ("inputs","outputs","cached"):
+        if row[field] is not None:
+            totals[field]=(totals[field] or 0)+row[field]
+    if row["inputs"] is None or row["outputs"] is None:
+        totals["usage_unknown"]+=1
 
 
 def overview(db, now):
-    plan = policy(db)
-    if not plan:
-        return dict(revision=0,daily=0,reserved=0,active=0)
-    return dict(revision=plan["revision"],daily=plan["daily"],reserved=reserved(db,now),active=active(db))
+    plan=policy(db)
+    caps=_caps(plan)
+    daily=plan["daily"] if plan else 0
+    teams={team:dict(**_totals(),models={}) for team in TEAMS}
+    total=0
+    if plan:
+        for row in _window(db,now):
+            total+=row["held"]
+            team=teams[row["sector"]]
+            _add(team,row)
+            _add(team["models"].setdefault(row["model"],_totals()),row)
+    for key,team in teams.items():
+        team["remaining"]=max(0,min(daily-total,caps.get(key,daily)-team["reserved"]))
+    return dict(revision=plan["revision"] if plan else 0,daily=daily,reserved=total,
+                active=active(db),team_caps=caps,teams=teams)
 
 
 def configure(db, now, data, *, model, key_revision):
     install(db)
     expected={"revision","daily"}
     daily=store.integer(data.get("daily"),0,10_000_000,"daily allowance")
+    caps={}
     if daily:
+        if "team_caps" in data:
+            expected.add("team_caps")
+            caps=_validate_caps(data["team_caps"],daily)
         expected.update(("model","key_revision","confirm_spend"))
         if (data.get("confirm_spend") is not True or data.get("model")!=model
                 or type(data.get("key_revision")) is not int or data["key_revision"]!=key_revision):
@@ -111,8 +207,8 @@ def configure(db, now, data, *, model, key_revision):
     if (set(data)!=expected or type(data["revision"]) is not int
             or data["revision"]!=policy(db)["revision"]):
         raise store.Conflict("Refresh the session allowance.")
-    db.execute("""UPDATE org_session_policy SET revision=revision+1,model=?,key_revision=?,daily=?""",
-               (model,key_revision,daily))
+    db.execute("""UPDATE org_session_policy SET revision=revision+1,model=?,key_revision=?,daily=?,team_caps=?""",
+               (model,key_revision,daily,store.compact(caps)))
     # An old plan must never silently inherit the new permission.
     db.execute("UPDATE org_sessions SET state='cancelled',updated=? WHERE state='queued'",(now,))
     db.execute(f"UPDATE org_sessions SET cancel=1,due=min(due,?) WHERE state IN {ACTIVE} AND token=''",(now,))
@@ -206,17 +302,30 @@ def current(db, references):
                           ref).fetchone() for ref in references)
 
 
+def _member_current(db,who):
+    # Standalone planners have no API authorization. Once installed, a
+    # stopped or superseded hosted epoch cannot offer or queue new work.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_api_start'").fetchone():
+        if not db.execute("""SELECT 1 FROM org_control c JOIN org_api_start p
+                ON p.id=c.id AND p.epoch=c.epoch AND p.budget=c.budget
+                WHERE c.id=1 AND c.enabled""").fetchone():
+            return False
+    live=store.member(db,who["id"],active=False)
+    return live["active"] and live["sector"]==who["sector"] and eligible(live)
+
+
 def attach(db, who, now, context, schema):
     plan=policy(db)
-    if not plan or not plan["daily"] or db.execute(
+    if not plan or not plan["daily"] or context.get("simulation") or not _member_current(db,who) or db.execute(
             f"SELECT 1 FROM org_sessions WHERE actor=? AND state IN {OPEN}", (who["id"],)).fetchone():
         return ""
-    remaining=plan["daily"]-reserved(db,now)
-    if remaining<1:
+    available=remaining(db,now,plan,who["sector"])
+    if available<1:
         return ""
     limit=db.execute("SELECT approved FROM org_api_capacity WHERE id=1").fetchone()[0]
     efforts=_efforts(plan["model"])
-    context["session_offer"]=dict(revision=plan["revision"],remaining_cents=remaining,
+    context["session_offer"]=dict(revision=plan["revision"],remaining_cents=available,
+                                    actor=who["id"],sector=who["sector"],epoch=store.settings(db)["epoch"],
                                     helpers=max(0,limit-1),efforts=efforts)
     text={"type":"string"}
     options = dict(effort=brain._choice(*efforts)) if len(efforts)>1 else {}
@@ -253,6 +362,7 @@ def attach(db, who, now, context, schema):
         "(1–8). Give each a unique subject (60 characters), a test expressed as a concrete yes/no "
         "question (160 characters), and accept yes, no or either. Use either for investigations where "
         "a decisive negative result is useful. Never combine different cases under one subject. "
+        "Budget for an independent evaluation and up to one revision in the same session. "
         "For unscored routine work leave verify empty and targets=[]. "
         + trial_guide
         + ("Leave effort empty for routine tasks. Use max for a difficult single pass or "
@@ -269,11 +379,12 @@ def attach(db, who, now, context, schema):
     )
 
 
-def stage(db, who, key, now, context, choice, *, trace=()):
+def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
     offer=context.get("session_offer")
     plan=policy(db)
     if (not eligible(who) or context.get("simulation") or not offer or not plan or plan["revision"]!=offer["revision"]
-            or choice["kind"] not in KINDS):
+            or not _member_current(db,who) or offer.get("actor")!=who["id"] or offer.get("sector")!=who["sector"]
+            or offer.get("epoch")!=store.settings(db)["epoch"] or choice["kind"] not in KINDS):
         raise store.Conflict("The available tools changed.")
     helpers=store.integer(choice["helpers"],0,offer["helpers"],"helper count")
     cents=store.integer(choice["cents"],1,offer["remaining_cents"],"spending limit")
@@ -290,8 +401,8 @@ def stage(db, who, key, now, context, choice, *, trace=()):
         binding=org_evidence.prepare(db,context,choice)
     if db.execute(f"SELECT 1 FROM org_sessions WHERE actor=? AND state IN {OPEN}",(who["id"],)).fetchone():
         raise store.Conflict("Another task is in progress.")
-    if cents+reserved(db,now)>plan["daily"]:
-        raise store.Conflict("The shared allowance is already in use.")
+    if cents>remaining(db,now,plan,who["sector"]):
+        raise store.Conflict("The team or shared allowance is already in use.")
     event=store.event(db,now,who["id"],"session",title,"Requested an independent check.")
     job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,
            brief,helpers,cents,created,updated,state,event_id,effort,verify)
@@ -308,6 +419,13 @@ def stage(db, who, key, now, context, choice, *, trace=()):
     if notes:
         db.execute("INSERT INTO org_session_lookups VALUES(?,?,?,?)",
                    (job,"@brief","",store.compact(notes)))
+    if inputs:
+        from . import org_guides
+        org_guides.remember(db,job,inputs.guides)
+        if inputs.skills:
+            db.executemany("INSERT INTO org_skill_outputs VALUES(?,?,?)",
+                ((job,f"@brief:{i}",store.compact(value))
+                 for i,(_,value) in enumerate(inputs.skills)))
     if targets:
         org_quality.plan(db,job,targets,followup)
         org_evidence.plan(db,job,binding)
@@ -336,7 +454,9 @@ def references(db, job):
 
 
 def sources_current(db,job,now,inputs):
-    from . import org_steering
+    from . import org_steering, org_skills, org_guides
+    if not org_skills.session_current(db,job) or not org_guides.session_current(db,job,now,inputs=inputs):
+        return False
     if not org_evidence.current(db,job["id"]) or not org_steering.sources(db,now,job,inputs):
         return False
     if inputs.filter(db,now,"event",[job["event_id"]]):
@@ -358,7 +478,7 @@ def valid(db, job, now, swarm):
     live=db.execute("""SELECT sector,(SELECT coalesce(project,0) FROM org_reading WHERE member_id=org_members.id)
         AS reading_project FROM org_members WHERE id=? AND active=1""",(job["actor"],)).fetchone()
     return (live and eligible(live) and live[0]==job["sector"] and not job["cancel"] and ctl["epoch"]==job["epoch"]
-            and plan["daily"] and plan["revision"]==job["revision"] and swarm.org_api_model==job["model"]
+            and plan["daily"] and plan["revision"]==job["revision"] and swarm.org_api_model==job["model"]==plan["model"]
             and now < deadline(job) and org_runtime.api_authorized(db,swarm)
             and sources_current(db,job,now,org_lineage.Inputs()))
 
@@ -369,6 +489,7 @@ def finish(db, job, now, outcome, answer):
               "failed":"The task did not produce a verified final response.",
               "rejected":"The provider declined this session. Check the project, model and allowance.",
               "limit":"The provider reached its session spending limit.",
+              "allowance":"The team or shared allowance was already in use. The task stayed local.",
               "cancelled":"This assignment was cancelled."}
     # Answers live in the versioned notebook. A raw event copy would survive withdrawal.
     body=f"Task #{job['id']} returned a result." if answer else messages[outcome]
@@ -384,6 +505,9 @@ def finish(db, job, now, outcome, answer):
                                     f"Task #{job['id']} • "+job["kind"])
                 db.execute("UPDATE org_sessions SET note=? WHERE id=?",(note,job["id"]))
                 org_knowledge.depends_on(db,note,references(db,job))
+                if inputs.reference_sources:
+                    from . import org_reference_sources
+                    org_knowledge.depends_on(db,note,org_reference_sources.dependencies(db,inputs,answer))
                 org_evidence.link(db,job["id"],note)
                 from . import org_quality
                 org_quality.returned(db,actor,job,now)

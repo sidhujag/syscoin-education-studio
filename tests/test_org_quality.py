@@ -1,12 +1,14 @@
 """Offline assignment, evidence, retry, promotion and withdrawal checks."""
 from copy import deepcopy
+from itertools import count
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace as N
 from unittest import TestCase
 
 from studio import cloud_agents, cloud_provider, model, org_brain, org_capacity, org_coding
-from studio import org_growth, org_knowledge, org_lineage, org_quality, org_reviews
+from studio import org_evidence, org_growth, org_knowledge, org_lineage, org_quality, org_reviews
 from studio import org_sessions, org_store as store
 from tests.test_org_reviews import assess, packet, submit
 
@@ -29,9 +31,46 @@ EVIDENCE=[dict(target=n,disposition="yes" if n in (1,3) else "no",quote=body.spl
           for n,body in enumerate(RESULT.splitlines(),1)]
 
 
+PAGES=[f"https://{t['subject'].lower()}.example/guide" for t in TARGETS]
+REPORT="\n".join(line+" "+url for line,url in zip(RESULT.splitlines(),PAGES,strict=True))
+HELPER="[1 yes] Red independently documented method X against v12. "+PAGES[0]
+SESSIONS=count(1)
+
+
+def observed(text=REPORT,*,pages=PAGES,helper=HELPER,child_url=PAGES[0],child_status="completed",
+             root_type="open_page",phase="final_answer",child_turn="child",web=True,session_id=None,targets=TARGETS):
+    """Drive the real SDK-shaped turn, item and helper collector."""
+    session_id=session_id or f"history-{next(SESSIONS)}"
+    def listing(records):
+        return N(list=lambda *a,**kw:N(data=records,has_more=False))
+    def turn(name,agent=None):
+        return N(id=name,session_id=session_id,subagent_id=agent,status="completed",created_at=1)
+    def message(tid,content,stage):
+        return N(id=tid,type="message",turn_id=tid,role="assistant",phase=stage,status="completed",
+                 output_text=content)
+    def page(name,tid,url,action,state="completed"):
+        return N(type="web_search_call",id=name,turn_id=tid,status=state,action=N(type=action,url=url))
+    root=[message("root",text,"final_answer")]
+    root.extend(page(str(i),"root",url,root_type) for i,url in enumerate(pages))
+    agents=listing([N(id="guest",session_id=session_id)])
+    agents.turns=listing([turn("child","guest")])
+    agents.items=listing([message("child",helper,phase),page("guest_page",child_turn,child_url,"find_in_page",child_status)])
+    session=N(id=session_id,metadata={"studio_request":"receipt"},status="idle",
+              spend_control=N(limit=20,consumed=7),
+              agent=N(tools=[N(type=k,store_id="local-"+k) for k in ("memory","history")]))
+    api=N(retrieve=lambda _:session,turns=listing([turn("root")]),items=listing(root),subagents=agents)
+    return cloud_agents.observe(api,dict(TASK,targets=targets,session=session_id,nonce="receipt",memory="",history="",
+                                 kind="research" if web else "review"),cancel=False)
+
+
 def vote(job,**changes):
     return {**dict(task_id=job,outcome="met",reason="Each answer gives a version and an observed response.",
                    complete=True,evidence=deepcopy(EVIDENCE),route="",cents=0),**changes}
+
+
+def passed(session):
+    return dict(status="pass",session_id=session,outcome_id="outcome",turn_id="root",
+                evaluations=[dict(id="evaluation",turn_id="root",iteration=1,status="completed",verdict="pass")])
 
 
 class Quality(TestCase):
@@ -70,10 +109,23 @@ class Quality(TestCase):
         org_sessions.stage(db,store.member(db,actor),key,NOW,context,task)
         return db.execute("SELECT id FROM org_sessions WHERE turn=?",(key,)).fetchone()[0]
 
-    def finish(self,db,job,answer=RESULT,helpers=1):
-        db.execute("UPDATE org_sessions SET state='completed',answer=?,helper_count=?,updated=? WHERE id=?",
-                   (answer,helpers,NOW+1,job))
+    def finish(self,db,job,answer=None,helpers=1,*,evaluated=True,history=None):
+        session=f"synthetic-{job}"
         row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
+        if history is None and row["kind"]=="research" and row["verify"]:
+            history=observed(REPORT if answer is None else answer,session_id=session,
+                             targets=org_quality.assignment(db,row)["targets"],helper=HELPER if helpers else "")
+        if history is not None:
+            self.assertEqual(history.state,"completed")
+            answer,helpers,session=history.text,history.helpers,history.session
+            org_evidence.save(db,job,history.evidence)
+        elif answer is None:
+            answer=RESULT
+        db.execute("UPDATE org_sessions SET state='completed',answer=?,helper_count=?,updated=?,session=? WHERE id=?",
+                   (answer,helpers,NOW+1,session,job))
+        row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
+        if evaluated:
+            org_quality.save_assessment(db,dict(row,**org_quality.assignment(db,row)),passed(session))
         org_sessions.finish(db,row,NOW+1,"completed",answer)
         return db.execute("SELECT note FROM org_sessions WHERE id=?",(job,)).fetchone()[0]
 
@@ -122,7 +174,7 @@ class Quality(TestCase):
                 context,_=self.offer(db,boss)
                 rec,=context["quality_inbox"]
                 self.assertEqual((rec["brief"],rec["criterion"],rec["targets"],rec["result"]),
-                                 (BRIEF,CRITERION,TARGETS,RESULT))
+                                 (BRIEF,CRITERION,TARGETS,REPORT))
                 self.assertEqual(self.review(db,vote(job),boss),"met")
                 self.assertEqual(org_reviews._evidence(db,actor)["proof"]["kind"],"verified")
                 self.assertNotIn("quality_inbox",self.offer(db,boss)[0])
@@ -132,7 +184,7 @@ class Quality(TestCase):
                 receipt=db.execute("SELECT evidence FROM org_task_tests WHERE job=?",(job,)).fetchone()[0]
                 self.assertNotIn("Amber",receipt)
                 for entry,source in zip(json.loads(receipt),EVIDENCE,strict=True):
-                    self.assertEqual(RESULT[entry["start"]:entry["end"]],source["quote"])
+                    self.assertEqual(REPORT[entry["start"]:entry["end"]],source["quote"])
 
     def test_plan_validation_and_single_member_scoring_are_independent_of_effort(self):
         with store.database(self.path,write=True) as db:
@@ -149,7 +201,7 @@ class Quality(TestCase):
     def test_one_client_and_misassigned_or_unconfirmed_excerpts_do_not_satisfy_the_brief(self):
         with store.database(self.path,write=True) as db:
             job=self.launch(db)
-            self.finish(db,job,RESULT.splitlines()[0])
+            self.finish(db,job,REPORT.splitlines()[0])
             for attempted in (EVIDENCE[:1],EVIDENCE,[dict(EVIDENCE[0],target=i) for i in range(1,5)]):
                 self.assertEqual(self.review(db,vote(job,evidence=attempted)),"pending")
             self.assertIsNone(org_reviews._proof(db,AUTHOR))
@@ -159,13 +211,30 @@ class Quality(TestCase):
             self.assertEqual((card["quality"]["targets"],card["quality"]["unknown"]),(4,3))
             self.assertIsNone(org_reviews._proof(db,AUTHOR))
 
+    def test_missing_unbound_and_incomplete_provider_checks_cannot_be_approved(self):
+        with store.database(self.path,write=True) as db:
+            task=self.launch(db)
+            self.finish(db,task,evaluated=False)
+            session=f"synthetic-{task}"
+            assessment=passed(session)
+            record=assessment["evaluations"][0]
+            for receipt in ({},passed("different-session"),dict(assessment,turn_id="not-terminal"),
+                            dict(assessment,evaluations=[]),dict(assessment,outcome_id=""),
+                            dict(assessment,evaluations=[dict(record,status="queued")]),
+                            dict(assessment,evaluations=[dict(record,verdict="needs_revision")])):
+                db.execute("UPDATE org_task_outcomes SET receipt=? WHERE job=?",(json.dumps(receipt),task))
+                self.assertEqual(self.review(db,vote(task)),"pending")
+                self.assertFalse(org_reviews._proof(db,AUTHOR))
+            db.execute("UPDATE org_task_outcomes SET receipt=? WHERE job=?",(json.dumps(assessment),task))
+            self.assertEqual(self.review(db,vote(task)),"met")
+
     def test_unknown_mismatch_conflicting_duplicate_and_insufficient_helpers(self):
         with store.database(self.path,write=True) as db:
             variants=[
-                (RESULT.replace("[2 no]","[2 unknown]"),1,TARGETS),
-                (RESULT+"\n[2 yes] This disagrees with the earlier line.",1,TARGETS),
-                (RESULT,0,TARGETS),
-                (RESULT,1,[dict(t,accept="yes") for t in TARGETS])]
+                (REPORT.replace("[2 no]","[2 unknown]"),1,TARGETS),
+                (REPORT+"\n[2 yes] This disagrees with the earlier line.",1,TARGETS),
+                (REPORT,0,TARGETS),
+                (REPORT,1,[dict(t,accept="yes") for t in TARGETS])]
             for answer,helpers,targets in variants:
                 job=self.launch(db,choice=dict(TASK,targets=targets))
                 self.finish(db,job,answer,helpers=helpers)
@@ -202,7 +271,7 @@ class Quality(TestCase):
     def test_retry_retains_public_contract_and_withdrawal_hides_both_results(self):
         with store.database(self.path,write=True) as db:
             job=self.launch(db)
-            first=self.finish(db,job,RESULT.splitlines()[0])
+            first=self.finish(db,job,REPORT.splitlines()[0])
             directive=vote(job,outcome="revise",route="helpers",cents=15,complete=False,
                            evidence=EVIDENCE[:1],reason="Try another primary source.")
             self.assertEqual(self.review(db,directive),"revise")
@@ -222,6 +291,11 @@ class Quality(TestCase):
             self.assertIn(BRIEF,actual["brief"])
             self.assertIn(retry["brief"],actual["brief"])
             self.assertNotIn(directive["reason"],str(actual))
+            self.assertEqual(actual["outcome"]["max_iterations"],1)
+            self.assertIn(BRIEF,actual["outcome"]["input"])
+            self.assertIn(retry["brief"],actual["outcome"]["input"])
+            with self.assertRaises(store.Conflict):
+                self.launch(db,choice=retry,prior=prior)
             self.finish(db,new)
             item,=self.offer(db,self.boss)[0]["quality_inbox"]
             self.assertEqual((item["brief"],item["additional_instructions"],item["previous"]),
@@ -264,7 +338,7 @@ class Quality(TestCase):
             self.assertIsNone(later["milestone"])
             self.assertTrue(org_coding._engineer(db,"engineering"))
             new=self.launch(db)
-            self.finish(db,new,RESULT.replace("v12","v14"))
+            self.finish(db,new,REPORT.replace("v12","v14"))
             evidence=deepcopy(EVIDENCE)
             evidence[0]["quote"]=evidence[0]["quote"].replace("v12","v14")
             self.assertEqual(self.review(db,vote(new,evidence=evidence)),"met")
@@ -312,8 +386,9 @@ class WorkerJourney(TestCase):
         self.assertNotIn("reasoning",plan["agent"])
         # The hosted path needs actual page and helper receipts. A mock
         # final string and a helper count alone no longer establish credit.
-        from tests.test_org_evidence import observed,REPORT,PAGES
-        result=observed(text=REPORT.splitlines()[0],pages=PAGES[:1]) if partial else observed()
+        from dataclasses import replace
+        answer=observed(REPORT.splitlines()[0],pages=PAGES[:1],session_id="fixture") if partial else observed(session_id="fixture")
+        result=replace(answer,assessment=passed("fixture"))
         cloud_sessions._record(f.swarm,job,result,lambda:NOW+2)
         f.restart()
         start(boss)

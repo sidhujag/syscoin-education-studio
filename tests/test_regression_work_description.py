@@ -74,6 +74,15 @@ class WorkDescriptionLimit(TestCase):
         self.assertEqual((issue["signal"], issue["count"]), ("turn:field: " + CAUSE, 2))
         self.assertNotIn("Received", issue["title"])
 
+        f.restart()
+        notices = [item["title"] for item in cloud_briefing.read(f.swarm, now=f.now)["items"]
+                   if item["category"] == "Turn"]
+        self.assertEqual(notices, [f"{CAUSE} Received 12000 characters. Remove 7500 characters."])
+        activity = cloud_view.snapshot(f.swarm, now=f.now)["activity"]
+        self.assertEqual(len(activity), 2)
+        for entry in activity:
+            self.assertEqual(set(entry), {"id", "member_id", "kind", "at"})
+
     def test_appended_prose_never_selects_a_field_cause(self):
         f = self.f
         with self.assertLogs(runtime.LOG, "WARNING"):

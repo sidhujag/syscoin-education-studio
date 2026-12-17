@@ -86,6 +86,9 @@ def schema(tool=search_studio, *, managed=False):
                 description=tool.description)
     if not managed:
         spec["strict"] = tool.strict_json_schema
+    elif tool is search_studio:
+        from . import cloud_context
+        spec["description"]+=cloud_context.GUIDE
     return spec
 
 

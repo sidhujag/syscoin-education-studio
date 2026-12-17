@@ -88,7 +88,12 @@ def _schedule(service, interval, heartbeat):
                 for job in tuple(active):
                     if job.done():
                         active.remove(job)
-                        job.result()
+                        try:
+                            job.result()
+                        finally:
+                            # A failed Future retains the turn through its traceback.
+                            # The scheduler can sit idle here for hours.
+                            del job
                 pulse = time.monotonic() >= due
                 if pulse:
                     service.heartbeat()

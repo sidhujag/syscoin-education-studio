@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
+from threading import Lock
 import sqlite3
 import zlib
 
@@ -32,20 +33,24 @@ def _bootstrap(sources):
             return db.serialize()
 
 
-def _chunks(image):
-    return tuple(image[i:i+BLOCK] for i in range(0, len(image), BLOCK))
-
-
-def _persist(pg, prior, image, revision):
-    blocks = _chunks(image)
+def _persist(pg, prior, image, revision, *, prior_digest=None):
+    digest = sha256(image).digest()
+    if digest == prior_digest:
+        return
+    count = (len(image)+BLOCK-1)//BLOCK
     if pg.execute("""UPDATE studio_workspace SET revision=%s,nblocks=%s,digest=%s
             WHERE id=1 AND revision=%s""",
-            (revision,len(blocks),sha256(image).digest(),revision-1)).rowcount != 1:
+            (revision,count,digest,revision-1)).rowcount != 1:
         raise RuntimeError("Overlapping workspace edits require a new transaction.")
-    changed = [(i, revision, zlib.compress(block, 1)) for i, block in enumerate(blocks)
-               if i >= len(prior) or block != prior[i]]
-    if len(prior) > len(blocks):
-        pg.execute("DELETE FROM studio_block WHERE ordinal >= %s", (len(blocks),))
+    # A shortened last block must be written even if its prefix is unchanged.
+    view = memoryview(image)
+    changed = []
+    for pos in range(0,len(image),BLOCK):
+        block = view[pos:pos+BLOCK]
+        if pos+len(block) != min(pos+BLOCK,len(prior)) or not prior.startswith(block,pos):
+            changed.append((pos//BLOCK, revision, zlib.compress(block, 1)))
+    if len(prior) > count*BLOCK:
+        pg.execute("DELETE FROM studio_block WHERE ordinal >= %s", (count,))
     if changed:
         indexes, versions, payload = map(list, zip(*changed))
         pg.execute("""INSERT INTO studio_block(ordinal,revision,payload)
@@ -58,6 +63,7 @@ class Workspace:
     def __init__(self, pool, sources):
         self.pool = pool
         self._cache = None
+        self._loading = Lock()
         with pool.connection() as pg:
             pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_workspace'))")
             from . import cloud_media
@@ -85,7 +91,7 @@ class Workspace:
                     id integer PRIMARY KEY CHECK(id=1), seen timestamptz NOT NULL, model text NOT NULL,
                     deployment text NOT NULL, capacity integer NOT NULL)""")
                 pg.execute("INSERT INTO studio_workspace VALUES (1,%s,0,0,''::bytea)",(FORMAT,))
-                _persist(pg, (), _bootstrap(sources), 1)
+                _persist(pg, b"", _bootstrap(sources), 1)
             # Keep the singleton available to older daemons during a rollout.
             # Import its actual heartbeat once, without renewing it on API startup.
             if pg.execute("SELECT to_regclass('studio_presence_workers') IS NULL").fetchone()[0]:
@@ -100,7 +106,7 @@ class Workspace:
                 # and advisory lock as first start. No writer can use a partial schema.
                 from . import org_inboxes, org_spoken
                 pg.execute("UPDATE studio_workspace SET format=%s WHERE id=1", (FORMAT,))
-                revision, _, blocks, image = self._load(pg, True, False)
+                revision, _, image = self._load(pg, True, False)
                 with closing(sqlite3.connect(":memory:")) as db:
                     db.deserialize(image)
                     from . import org_readers
@@ -114,7 +120,7 @@ class Workspace:
                     if org_spoken.installed(db) and not any(
                             col[1]=="after_event" for col in db.execute("PRAGMA table_info(org_spoken)")):
                         db.execute("ALTER TABLE org_spoken ADD COLUMN after_event INTEGER NOT NULL DEFAULT 0")
-                    _persist(pg, blocks, db.serialize(), revision+1)
+                    _persist(pg, image, db.serialize(), revision+1)
             elif not row or row[0] != FORMAT:
                 raise RuntimeError("Unsupported or missing Studio workspace. Restore before starting.")
 
@@ -128,12 +134,23 @@ class Workspace:
                          ("FOR UPDATE" if write else "FOR SHARE")).fetchone()
         if not row or row[0] != FORMAT:
             raise RuntimeError("Workspace is unavailable.")
+        # Always acquire the PostgreSQL row lock first. Concurrent readers
+        # can share a cold load, then use independent SQLite connections.
+        # Release the local lock before any caller code runs.
+        with self._loading:
+            return self._snapshot(pg,row,publish)
+
+    def _snapshot(self, pg, row, publish):
         _, revision, count, digest = row
         cached = self._cache
         if cached and cached[:2] == (revision,digest):
             return cached
-        since, blocks = (cached[0], list(cached[2][:count])) if cached and cached[0]<revision else (0, [])
-        blocks.extend([None]*(count-len(blocks)))
+        since, blocks = 0, [None]*count
+        if cached and cached[0]<revision:
+            since = cached[0]
+            prior = memoryview(cached[2])
+            for pos in range(0,min(len(prior),count*BLOCK),BLOCK):
+                blocks[pos//BLOCK] = prior[pos:pos+BLOCK]
         for i, payload in pg.execute("SELECT ordinal,payload FROM studio_block WHERE revision>%s", (since,)):
             if i < 0 or i >= count:
                 raise RuntimeError("Invalid workspace block.")
@@ -143,7 +160,7 @@ class Workspace:
         image = b"".join(blocks)
         if sha256(image).digest() != digest:
             raise RuntimeError("Workspace integrity check failed.")
-        result = revision, digest, tuple(blocks), image
+        result = revision, digest, image
         # Cache only data read from Postgres. Never publish edits before commit.
         if publish:
             self._cache = result
@@ -155,7 +172,7 @@ class Workspace:
         # Never let its uncommitted revision become an incremental-read base.
         publish = getattr(self.pool.local,"connection",None) is None
         with self.pool.connection() as pg, closing(sqlite3.connect(":memory:")) as db:
-            revision, digest, blocks, image = self._load(pg, write, publish)
+            revision, digest, image = self._load(pg, write, publish)
             db.deserialize(image)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
@@ -166,6 +183,4 @@ class Workspace:
             yield db
             db.commit()
             if write:
-                after = db.serialize()
-                if sha256(after).digest() != digest:
-                    _persist(pg, blocks, after, revision+1)
+                _persist(pg, image, db.serialize(), revision+1, prior_digest=digest)

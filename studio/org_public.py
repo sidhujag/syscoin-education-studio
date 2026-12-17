@@ -327,16 +327,14 @@ def _apply(db,who,context,d,now):
         provider=? AND account_id=? AND state IN ('review','queued','checking','sending','unknown')""",
         (a["provider"],a["account_id"])).fetchone():
         raise ValueError("Resolve the prior submission or choose distinct educational copy.")
-    # Only passages repeated from this turn carry a private dependency. Never
-    # treat every note in a lookup, or the generated disclosure, as a source.
-    citations=origins.copied(db,context,"public",None,copy=body,source=source)
+    citations=origins.quotations(db,context,post,copy=body,source=source)
     pin=digest([target(a),a["revision"],actor,who["parent_id"],stage,title,text,d["post_id"],g["id"],g["revision"],now]
                +publication)
     ident=db.execute("""INSERT INTO org_public_posts(provider,account_id,revision,author,reviewer,
         stage,source,title,text,copy,prior,digest,state,created,grant_id,grant_revision)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'review',?,?,?)""",(a["provider"],a["account_id"],a["revision"],actor,
         who["parent_id"],stage,source,title,text,body,d["post_id"] or None,pin,now,g["id"],g["revision"])).lastrowid
-    origins.bind(db,"public",ident,a["revision"],citations)
+    origins.bind_public(db,ident,a["revision"],citations)
     store.event(db,now,"studio","public","Review exact public copy",f"Check public draft #{ident} and its evidence.",
                 peer=who["parent_id"],notify=True)
     return f"Draft #{ident} awaits independent review. Nothing published."

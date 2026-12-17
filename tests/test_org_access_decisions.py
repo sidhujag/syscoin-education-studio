@@ -154,6 +154,16 @@ class AccessDecisions(TestCase):
                 self.assertEqual(site.view()["posts"][0]["state"],"review")
                 self.assertFalse(site.calls())
 
+    def test_distinct_clauses_in_decisions_use_the_same_punctuation_rules(self):
+        from studio.org_runtime import _separate_question
+        for separator in ("… ", "... ", " — ", " – ", " ‒ ", " - ", "。", "\u2029", "\n"):
+            with self.subTest(separator=separator):
+                self.assertFalse(_separate_question("I sent the draft"+separator+QUESTION,""))
+        for independent in ("¿Incluimos la versión 1.2?", "Should we double-check it at 16:40?",
+                            "Should we use weeks 1–2？", "Is 0,25 SYS sufficient?"):
+            self.assertTrue(_separate_question(independent,""),independent)
+        self.assertFalse(_separate_question("Should we use Option １?","Option 1"))
+
     def test_budget_hold_keeps_the_owner_question(self):
         self.service("owner")
 

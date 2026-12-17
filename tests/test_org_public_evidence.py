@@ -192,6 +192,49 @@ class PublicEvidence(TestCase):
         self.correct()
         self.assertEqual(self.public.view()["posts"][0]["state"],"sent")
 
+    def publish_for_correction(self):
+        self.prepare("x")
+        self.approve()
+        self.assertTrue(self.public.tick(*self.identity,social.Reply({"data":{"id":"111"}},201)))
+        with store.database(self.f.path,write=True) as db:
+            board=cloud_learning.view(db,self.f.now)
+            route=next(t for t in board["targets"] if t["action"]=="correct")
+            cloud_learning.decide(db,self.f.now,payload(actor="marketing",team=False,operation="correct",
+                target=route["target"],scope=board["scope"],request_id="correct",
+                limit_micros=2000000,max_micros=400000,expires_at=self.f.now+store.DAY))
+        self.reopen()
+
+    def test_reworded_correction_cannot_keep_a_retired_finding(self):
+        self.publish_for_correction()
+        self.correct()
+        self.reopen()
+        self.public.action("marketing","correct",post_id=self.post["id"],expected="held",
+                           copy=review.FACT+" Refer to the current documentation.")
+        self.assertEqual(len(self.public.view()["posts"]),1)
+        self.assertEqual(len(self.public.calls()),1)
+
+    def test_replacement_evidence_may_keep_the_original_independent_sentence(self):
+        self.publish_for_correction()
+        self.review.withdraw(self.source)
+        self.reopen()
+        replacement=self.public.draft(prior=self.post["id"],body="No result is confirmed. "+social.COPY)
+        self.assertEqual(replacement["state"],"review")
+        self.public.approve(replacement)
+        self.assertEqual(self.public.view()["posts"][0]["state"],"queued")
+
+    def test_correction_retains_quoted_evidence_across_review_and_restart(self):
+        self.publish_for_correction()
+        replacement=self.public.draft(prior=self.post["id"],
+            body="Check both examples first. "+review.FACT)
+        self.public.approve(replacement)
+        self.review.withdraw(self.source)
+        self.reopen()
+        self.assertTrue(self.public.tick())
+        self.assertEqual(len(self.public.calls()),1)
+        corrected,original=self.public.view()["posts"]
+        self.assertEqual((corrected["state"],original["state"]),("held","sent"))
+        self.assertNotIn(review.FACT,str(corrected))
+
     def test_supersession_after_lost_ack_cannot_authorize_resend(self):
         self.prepare("x")
         self.approve()

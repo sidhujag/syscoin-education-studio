@@ -3,6 +3,7 @@
 import logging
 import re
 import time
+import unicodedata
 
 from . import org_experiments, org_agenda, org_chat, org_coordination, org_decisions, org_direction, org_lineage, org_personality, org_recall, org_replies
 from . import model as contract, org_capacity, org_dispatch, org_growth, org_brain as brain, org_roster as roster, org_work as work
@@ -858,10 +859,14 @@ def _independent_answer(result):
 
 def _separate_question(body,answer):
     """Keep an independent question separate from any draft of the action's status."""
-    # Decimal points, version numbers and times do not start another clause.
-    text=re.sub(r"(?<=\d)[.,:](?=\d)","",body)
-    return (len(text)>1 and text[-1] in "?？؟" and not any(c in text[:-1] for c in "\n\r.?!;:,—。？！；：，؛؟")
-            and not (answer and answer.casefold() in body.casefold()))
+    # Compare equivalent punctuation without changing the actual question.
+    # Decimal points, versions, numeric ranges and times stay in one clause.
+    normalized=unicodedata.normalize("NFKC",body)
+    text=re.sub(r"(?<=\d)[.,:‒–](?=\d)","",normalized)
+    return (len(text)>1 and text[-1] in "?؟"
+            and not re.search(r"[.?!;:,‒–—―。؛؟،]|\s[‐-]+\s",text[:-1])
+            and len(text.splitlines())==1
+            and not (answer and unicodedata.normalize("NFKC",answer).casefold() in normalized.casefold()))
 
 
 def _decision_status(result,correction,outcomes):

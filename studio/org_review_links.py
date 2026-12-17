@@ -145,14 +145,20 @@ def note_sources(db,items):
 
 
 def copied(db,context,text):
+    for job,_ in excerpts(db,context,text):
+        yield job
+
+
+def match_excerpt(body,phrase):
+    return phrase in body and re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",body)
+
+
+def excerpts(db,context,text):
     """Compare literal approved excerpts against both sides of a handoff."""
     from . import org_evidence,org_perspective
     wording=org_evidence.key(text)
     if len(wording)<8:
         return
-    def contains(body,phrase):
-        return (phrase in body and
-                re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",body) is not None)
 
     shown={}
     for job,body in _relayed(db,context):
@@ -160,9 +166,8 @@ def copied(db,context,text):
         # reviewed work, even if they go beyond the original finding.
         for part in re.split(r"(?<=[.!?])\s+|\n",body):
             phrase=org_evidence.key(part).strip(".,!?")
-            if len(phrase)>=24 and contains(wording,phrase):
-                yield job
-                break
+            if len(phrase)>=24 and match_excerpt(wording,phrase):
+                yield job,phrase
         shown.setdefault(job,[]).append(org_evidence.key(body))
     returned,offered=org_perspective._task_ids(context)
     for name in ("quality_inbox","quality_followup","my_tasks","requested_tasks"):
@@ -185,9 +190,8 @@ def copied(db,context,text):
             if type(start)!=int or type(end)!=int or not 0<=start<end<=len(answer):
                 continue
             phrase=org_evidence.key(answer[start:end]).strip(".,!?")
-            if phrase and contains(wording,phrase) and any(contains(part,phrase) for part in shown[job]):
-                yield job
-                break
+            if phrase and match_excerpt(wording,phrase) and any(match_excerpt(part,phrase) for part in shown[job]):
+                yield job,phrase
 
 
 def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):

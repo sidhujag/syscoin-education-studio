@@ -202,8 +202,10 @@ def repeated_check(db,recipient,context,mail,prior):
     if voice.get("source")=="Studio call" and source.get("note")==voice.get("note"):
         return bool(db.execute("""SELECT 1 FROM org_chat_routes r
             JOIN org_events e ON e.id=r.report
-            JOIN org_notes n ON n.id=? AND n.member_id=e.member_id AND n.created_at>e.created_at
+            JOIN org_notes n ON n.id=? AND n.member_id=e.member_id
+            JOIN org_voice_tools t ON t.seen_turn IS NULL AND json_extract(t.result,'$.note')=n.id
             WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NOT NULL
+            AND coalesce(json_extract(t.result,'$.after_event')>=e.id,n.created_at>e.created_at)
             AND r.voice IS NOT n.id""",(voice["note"],prior,recipient)).fetchone())
     return False
 

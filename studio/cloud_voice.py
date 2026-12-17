@@ -459,6 +459,7 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
             raise store.Conflict("The follow-up changed.")
         receipt=json.loads(prior[1])
         receipt.pop("report",None)
+        receipt.pop("after_event",None)
         return receipt
     note=store.remember(db,now,who["id"],"personal",who,"lesson","Voice follow-up",thought,
                         f"{call['channel']} follow-up · {call['id']} · {call_id}")
@@ -469,8 +470,11 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
                       "Queued. Team stopped. Work waits for Start.")
         # The member-specific wake below and org_spoken.requested let this
         # request run early. Other people keep their current schedule.
+    # Save the order of the request and completed reports inside this
+    # transaction. Same-second timestamps do not establish that order.
+    saved=dict(result,after_event=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]) if work else result
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
-               (call["id"],call_id,digest,store.compact(result)))
+               (call["id"],call_id,digest,store.compact(saved)))
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,who["id"]))
     return result
 

@@ -399,16 +399,18 @@ class Attendance(TestCase):
         cloud_voice.reserve(self.service,"coordinator",t)
         cloud_voice.mark_live(self.service,t,"test")
         for idx in (1,2):
-            f.now+=5
-            receipt=self.say(t,dict(name="studio_work",call_id=f"request{idx}",
-                arguments='{"request":"Ask Engineering to confirm their attendance."}'),False)
+            # The second voice task is saved in the same second as the first report.
+            request=dict(name="studio_work",call_id=f"request{idx}",
+                arguments='{"request":"Ask Engineering to confirm their attendance."}')
+            receipt=self.say(t,request,False)
             note=json.loads(receipt["events"][0]["item"]["output"])["note"]
-            self.assertTrue(f.tick(messages=[dict(to=PEER,subject="Meet",body="Are you there?")]))
+            self.assertTrue(f.tick(after=5,messages=[dict(to=PEER,subject="Meet",body="Are you there?")]))
             check=f.one("SELECT event FROM org_chat_routes WHERE voice=? AND member=?",note,PEER)[0]
             self.assertTrue(f.tick(after=5,meet_action="none",meet_status=False,
                 messages=[dict(to="coordinator",subject="Status",attendance_for=check,body="")]))
             self.assertTrue(f.tick(after=5,report="Connected."))
             self.assertEqual(f.sent[-1]["voice_followup"]["note"],note)
+            self.assertEqual(self.say(t,request,False)["events"],receipt["events"])
         cloud_voice.end(self.service,t)
 
     def test_one_status_check_cannot_generate_two_replies_by_changing_the_text(self):

@@ -251,6 +251,16 @@ class Rollouts(TestCase):
         self.assertEqual((row["state"], claim["outcome"], spend), ("held", "failed", (0, 0)))
         self.bridge.assert_not_called()
 
+    def test_standby_cannot_hold_a_valid_rollout(self):
+        self.queue()
+        before = self.state()
+        with patch.object(self.service.swarm, "org_deployment", "old", create=True):
+            self.assertFalse(self.tick())
+            self.assertEqual(self.state(), before)
+            self.bridge.assert_not_called()
+        self.assertTrue(self.tick())
+        self.assertEqual(self.state()[0]["state"], "verified")
+
     def test_success_is_verified_after_traffic_and_no_second_worker_can_launch(self):
         self.queue()
         def concurrent(step, reply):

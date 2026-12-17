@@ -294,6 +294,45 @@ class VercelHTTP(TestCase):
                 self.assertEqual(self.client.post(API+"control",json=self.start()).status_code,409)
                 self.assertFalse(self.client.get(API+"snapshot").json()["enabled"])
 
+    def test_independent_reader_agrees_with_the_daemon_across_deployments(self):
+        from contextlib import contextmanager
+        from studio import worker_readiness
+        config=replace(self.config,deployment="current")
+        current=cloud.Service(config,self.pool)
+        other=cloud.Service(replace(config,deployment="previous"),self.pool)
+        env=dict(VERCEL_ENV="production",VERCEL_DEPLOYMENT_ID=config.deployment,
+                 CLOUD_API_MODEL=config.model,CLOUD_WORKERS=str(config.workers),
+                 DATABASE_URL="postgresql://localhost/example?sslmode=require")
+
+        @contextmanager
+        def local_only(url,**kwargs):
+            self.assertEqual(url,env["DATABASE_URL"])
+            with self.pool.connection() as db:
+                try:
+                    yield db
+                    self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                    self.assertEqual(db.execute("SHOW statement_timeout").fetchone()[0],"4s")
+                finally:
+                    db.rollback()
+                    db.read_only=None
+
+        def check(expected):
+            with patch("psycopg.connect",local_only):
+                self.assertEqual(worker_readiness._database(env),expected)
+            self.assertEqual(current.presence()[1],expected[0]==0)
+
+        check((2,"unknown"))
+        other.heartbeat()
+        check((1,"different build"))
+        current.heartbeat()
+        other.heartbeat()
+        check((0,"current"))
+        with self.pool.connection() as db:
+            db.execute("UPDATE studio_presence_workers SET seen=now()-interval '95 seconds' WHERE deployment='current'")
+        check((1,"stale"))
+        current.heartbeat()
+        check((0,"current"))
+
     def test_legacy_heartbeat_retains_its_age_across_cold_upgrade(self):
         config=replace(self.config,deployment="rolling")
         for age in (15,300):

@@ -128,6 +128,8 @@ def bind(db,now,job):
     db.execute("""INSERT INTO org_drafts(job,grant_id,grant_revision,scope,binding,state,prior,updated)
                   VALUES(?,?,?,?,?,'waiting',?,?)""",
                (job["id"],grant["id"],grant["revision"],scope,_binding(job),older[0] if older else 0,now))
+    from . import org_ci_followup
+    org_ci_followup.arm(db,job,now)
 
 
 def retire(db,changed,now):
@@ -201,14 +203,18 @@ def _objects(repo,task):
 
 
 def _valid(db,swarm,now,task):
+    if org_runtime.api_authorized(db,swarm) and not swarm.org_shutdown.is_set():
+        return _verified(db,now,task)
+
+
+def _verified(db,now,task):
     row=db.execute("""SELECT j.* FROM org_coding j JOIN org_cloud_jobs h ON h.job_id=j.id
                       AND h.repo=j.repo AND h.base=j.base AND h.registration=j.registration
                       WHERE j.id=? AND j.target=j.base""",(task["job"],)).fetchone()
     if (not row or row["status"] not in ("ready","accepted") or row["head"]!=task["head"]
             or _binding(row)!=task["binding"] or row["patch"]!=task["patch"]
             or row["submit_pr"] or row["pr_url"] or row["epoch"]!=org_store.settings(db)["epoch"]
-            or not org_coding.applicable(db,row) or org_coding._latest(db,row["case_id"])["id"]!=row["id"]
-            or not org_runtime.api_authorized(db,swarm) or swarm.org_shutdown.is_set()):
+            or not org_coding.applicable(db,row) or org_coding._latest(db,row["case_id"])["id"]!=row["id"]):
         return
     repo=db.execute("SELECT * FROM org_repositories WHERE name=? AND path='cloud'",(row["repo"],)).fetchone()
     proof=eng._latest(db,row["case_id"])
@@ -270,7 +276,10 @@ def _save(service,task,now,report,sent):
             return
         pending=row["state"] in ("dispatch","unknown")
         previous=json.loads(row["report"])
+        verified=False
         if report:
+            report=dict(report)
+            verified=report.pop("_failed_base",None)==task["base"]
             number=report["number"]
             state=report["status"]
             if pending:
@@ -287,12 +296,24 @@ def _save(service,task,now,report,sent):
                 state="unresolved"
             delay=min(3600,60*2**min(row["tries"],6))
         changed=report!=previous if report else row["state"]!=state
+        db.execute("""UPDATE org_drafts SET state=?,token='',raw='',number=?,tries=?,due=?,
+                     updated=?,report=? WHERE job=?""",
+                   (state,number,0 if report else row["tries"]+1,now+delay,
+                    now if changed or row["tries"] or not report else row["updated"],
+                    compact(report) if report else row["report"],row["job"]))
+        from . import org_ci_followup
+        followup=org_ci_followup.observe(db,task,now,verified and not pending and row["due"]>now
+                                        and not service.swarm.org_shutdown.is_set()
+                                        and org_runtime.api_authorized(db,service.swarm))
         if changed:
             body=f"Engineering case #{task['case_id']} · tested {task['head']}"
             if not report:
                 detail="Draft delivery needs review. Check the provider. Studio will not repost."
             elif report["ci"]=="failed":
                 detail=f"Draft #{number} has failing checks. Review the tested head and propose a revision."
+                if followup:
+                    detail=(f"Draft #{number} has failing checks. Only the assigned engineer can propose "
+                            "a private revision using failed_draft. The lead reviews it independently.")
             else:
                 detail=f"Pull request #{number} · {state} · CI {report['ci']}."
                 if report.get("tag"):
@@ -303,11 +324,6 @@ def _save(service,task,now,report,sent):
             org_store.event(db,now,"studio","case",body,detail,peer=task["lead"],notify=True,attention=attention)
             if (attention or previous.get("ci")=="failed") and task["lead"]!=task["engineer_id"]:
                 org_store.event(db,now,"studio","case",body,detail,peer=task["engineer_id"],notify=True)
-        db.execute("""UPDATE org_drafts SET state=?,token='',raw='',number=?,tries=?,due=?,
-                     updated=?,report=? WHERE job=?""",
-                   (state,number,0 if report else row["tries"]+1,now+delay,
-                    now if changed or row["tries"] or not report else row["updated"],
-                    compact(report) if report else row["report"],row["job"]))
 
 
 def tick(service,clock=time.time):
@@ -352,7 +368,7 @@ def tick(service,clock=time.time):
     return True
 
 
-def read(db,job):
+def read(db,job,*,now=None):
     if not installed(db):
         return
     row=db.execute("SELECT * FROM org_drafts WHERE job=? AND head=?",(job["id"],job["head"])).fetchone()
@@ -363,6 +379,9 @@ def read(db,job):
     report.update(state=row["state"],updated=row["updated"],prior=row["prior"],unconfirmed=unconfirmed)
     if row["number"]:
         report["url"]=f"https://github.com/{job['repo']}/pull/{row['number']}"
+    from . import org_ci_followup
+    if followup:=org_ci_followup.receipt(db,job["id"],int(time.time()) if now is None else now):
+        report["followup"]=followup
     return report
 
 

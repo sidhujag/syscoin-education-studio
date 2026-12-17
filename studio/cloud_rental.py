@@ -167,6 +167,8 @@ def _confirm_exit(service,now):
         if not row:
             return
     with store.database(path,write=True) as db:
+        if not org_runtime.api_authorized(db,service.swarm):
+            return
         if not db.execute("""UPDATE org_rentals SET last_seen=? WHERE id=?
                 AND state='stopping' AND last_seen<=?""",(now,row[0],now-30)).rowcount:
             return
@@ -191,6 +193,8 @@ def _intent(service,now):
                 and not db.execute("SELECT 1 FROM org_rentals WHERE state='submitting'").fetchone()):
             return
     with store.database(service.swarm.db_path,write=True) as db:
+        if not org_runtime.maintenance_allowed(db,service.swarm):
+            return
         jobs.install(db)
         jobs.expire(db,now)
         if db.execute("""UPDATE org_rentals SET state='uncertain' WHERE state='submitting'
@@ -204,6 +208,9 @@ def _intent(service,now):
 
 def _wait(service,revision,now,reason):
     with store.database(service.swarm.db_path,write=True) as db:
+        # A late quote from a former worker must not stall the new queue.
+        if not org_runtime.api_authorized(db,service.swarm):
+            return
         db.execute("UPDATE org_compute_policy SET retry=?,issue=? WHERE revision=?",
                    (now+_DELAY,reason,revision))
 
@@ -282,6 +289,8 @@ def tick(service,clock=time.time):
             return
         with store.database(service.swarm.db_path,write=True) as db:
             now=int(clock())
+            if not org_runtime.maintenance_allowed(db,service.swarm):
+                return
             jobs.expire(db,now)
             plan=_eligible(service,db,now)
             job=_pending(db)

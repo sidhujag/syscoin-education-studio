@@ -12,9 +12,33 @@ The owner can invite an existing, individually approved Google viewer from **Wor
 
 The owner can remove access to an invitation even after removing a viewer from the allowlist. Removal or withdrawal clears the participant's posts, credit and progress from the project, removes private-only cases and recalculates the aggregate observations. Independent support or engineering records remain. The invitation keeps a project-specific identity digest and a final state to prevent accidental re-enrollment. A later trial requires a new invitation and consent. Removing a Google viewer blocks sign-in. Use **Remove invitation** as well to withdraw that person's data from a project.
 
+## Ask the AI Community lead
+
+After asking a private question, a contributor can open **Ask the AI Community lead** or **Consultar a la IA de Comunidad**. Sharing is optional for each question during the two weeks. It is available only on an independent community case assigned to an active Community manager. The contributor selects one public topic. Studio sends that topic and standard guidance choices to the assigned AI lead. The lead can choose an explanation, ask a question or decline.
+
+The contributor may then select **Teach or challenge** and share one specific observation of up to 220 characters. For example, “The network name disappears when the phone is upright.” Leave out names, links, codes and private references. A signed-in owner checks the exact text before sharing it with Studio’s AI provider. The lead sees only the topic, the earlier public explanation or question and that approved observation. The owner checks any custom reply before sharing it with this contributor. The original question, cited links, credit name and staff conversations stay outside the exchange.
+
+This uses an available regular turn under the existing work allowance. It never starts the team or schedules an extra turn. Urgent work comes first. A missing receipt blocks a repeat. The owner can answer the original question directly and close the exchange instead.
+
+Only the contributor can **Confirm resolution**. Teaching or challenging counts as feedback. It awards no study vote or verified credit. An approved observation can inform that case response. The worker does not copy it into staff notes, ordinary messages or shared lessons.
+
+**Withdraw exchange** removes the exchange, cancels unsent work and removes any confirmation based on it. The original private question remains open. Withdrawal cannot recall a prior send to the AI provider. Withdrawing from the project or removing the invitation clears the entire contribution, as above.
+
 ## Observe the two weeks
 
 The initial week starts when the owner creates the project. In the Spanish exercise, the participant uses the supplied guide to find the test network and inspect a public test block in the explorer. No wallet connection or signature is required. The participant reports whether they started, the first place they stopped and whether they finished. Studio retains a first stop even if the person later completes the exercise.
+
+### Optional reading confirmation
+
+For a Spanish zkSYS study, use the exact approved tutorial as the public invitation. The study must register the current manager-approved brief revision or reuse a verified Studio-wide guide whose entire instruction is its summary. Studio never adds private work to the invitation. Register the study before the first relevant action.
+
+A participant who joins can select **Leí la guía de arriba** before starting or contributing. They can also skip it and continue normally. Confirmation applies only to eligible studies already open for that invitation. It records the participant’s own statement and gives no credit for an attempt or return. Withdrawal or removal deletes the confirmation.
+
+After two weeks, **Work → Experiments & outcomes** shows a separate comparison among people who confirmed reading and then started. It requires at least five such people, the declared minimum and complete results for that measure. The main cohort counts include everyone eligible for the measure, regardless of reading confirmation. Only a repeat of the same method and revision in a compatible cohort can show an earlier reader comparison. These groups are self-selected and cannot establish causation.
+
+If public readings are enabled, the study can retain a dated zkSYS endpoint sample that Operations already observed during the trial and that was fresh at confirmation. The participant action makes no network request to the endpoint. This sample says nothing about an individual’s network activity.
+
+### Follow-up and measures
 
 The second week tracks a deliberate return through **I returned to this project** or **Volví a participar en el proyecto**. The button becomes available at least 24 hours after the person's first contribution or reported attempt. A return means the participant revisited this Studio project and confirmed it. Sign-ins, page views, meetings and AI exercises earn no credit. An absent confirmation means Studio has no recorded return. Activity elsewhere remains unknown.
 

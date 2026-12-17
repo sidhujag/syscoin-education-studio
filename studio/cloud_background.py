@@ -194,7 +194,7 @@ def _close(db,step,now,*,answer=None,usage=None,error=None):
 def _claim(service,clock,hint=None):
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(clock())
-        if not installed(db):
+        if not installed(db) or not org_runtime.maintenance_allowed(db,service.swarm):
             return
         if hint is not None:
             if cloud_events.ready(db,now).get(cloud_events.RESPONSE)!=hint:

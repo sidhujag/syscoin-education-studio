@@ -10,7 +10,7 @@ import json
 import os
 import re
 
-from . import cloud_tensor, org_benchmark, org_store as store
+from . import cloud_tensor, org_benchmark, org_rpc_benchmark, org_store as store
 
 
 def installed(db):
@@ -18,6 +18,7 @@ def installed(db):
 
 
 RENTED=("gpu","gpu-large","cpu-large")
+_FIXTURES={org_benchmark.NAME:org_benchmark, org_rpc_benchmark.NAME:org_rpc_benchmark}
 
 # Older workspaces are readable before their first write. A legacy completion
 # with no worker is a cache hit with no reliable execution ID or finish time.
@@ -123,14 +124,16 @@ def _receipt(db,row):
         receipt["same_worker"]=bool(previous and previous[0]==origin["worker"])
     if benchmark==org_benchmark.NAME:
         receipt.update(metric="lookup speedup",unit="x",target=inputs[0])
+    elif benchmark==org_rpc_benchmark.NAME:
+        receipt.update(org_rpc_benchmark.describe(inputs[0]))
     if row["output"]:
         # Validated, finite vectors are already bounded by exchange. Keep the
         # canonical string so browser number parsing cannot round large ints.
         receipt["output"] = row["output"]
     if execution and row["state"]=="completed":
         receipt.update(samples=1,artifact_sha256=sha256(row["output"].encode()).hexdigest())
-        if benchmark==org_benchmark.NAME:
-            result=org_benchmark.measure(json.loads(row["output"]),seed,inputs[0])
+        if benchmark in _FIXTURES:
+            result=_FIXTURES[benchmark].measure(json.loads(row["output"]),seed,inputs[0])
             for key in ("python","architecture"):
                 environment[key]=result.pop(key)
             receipt.update(result)
@@ -252,7 +255,10 @@ def attach(db,who,now,context,schema):
            "512 MiB, up to 90 seconds. Print a JSON number or list of up to 64 finite numbers only. "
            "CPU seed=0..2147483647 sets SEED and seeds Python random. Pass up to 64 public numbers as INPUTS. "
            "For an indexed lookup vs scan benchmark choose cpu, program='lookup-v1', a seed and "
-           "inputs=[target speedup from 1 to 10000]. Five paired timings count as one trial. " if cpu else "")
+           "inputs=[target speedup from 1 to 10000]. Five paired timings count as one trial. "
+           "For an offline zkSYS Genesis reader check choose cpu, program='zksys-rpc-v1', a seed and "
+           "inputs=[57057] or [5700] for the wrong-chain control. All 16 synthetic RPC cases must match. "
+           "One run is one sample. Never report these cases as live readings or developer activity. " if cpu else "")
         + ("Rental requests spend from an enabled account. Studio checks prepaid funds, spare rental "
            "capacity and price before buying up to one hour. Use gpu for 8+ GB VRAM or gpu-large for 24+ GB. "
            + ("Use cpu-large for 8 vCPUs and 32+ GB RAM. " if pod else "")+
@@ -264,11 +270,18 @@ def _finish(db,job,now,state,output):
     actor = store.member(db,job["actor"],active=False)
     title = f"Compute #{job['id']} · {state}"
     body = f"{job['purpose']} — {output}"
-    if state=="completed" and job["benchmark"]==org_benchmark.NAME:
-        measured=org_benchmark.measure(json.loads(output),job["seed"],json.loads(job["inputs"])[0])
+    if state=="completed" and job["benchmark"] in _FIXTURES:
+        setting=json.loads(job["inputs"])[0]
+        measured=_FIXTURES[job["benchmark"]].measure(json.loads(output),job["seed"],setting)
         title+=f" · {measured['outcome']}"
-        body=(f"{job['benchmark']} seed {job['seed']}, measured {measured['value']}× "
-              f"against {measured['target']}× target. "+body)
+        if job["benchmark"]==org_rpc_benchmark.NAME:
+            score=(f"offline chain setting {setting}, {measured['value']}/{measured['target']} "
+                   "synthetic RPC cases matched")
+            if measured["failed_cases"]:
+                score+=", missed "+", ".join(measured["failed_cases"])
+        else:
+            score=f"measured {measured['value']}× against {measured['target']}× target"
+        body=f"{job['benchmark']} seed {job['seed']}, {score}. "+body
     db.execute("UPDATE org_compute SET state=?,finished=?,output=? WHERE id=?",(state,now,output,job["id"]))
     store.event(db, now, job["actor"], "compute", title, body)
     # Relevance-based personal recall survives across other sessions and conversations.
@@ -327,12 +340,17 @@ def _experiment(db,pool,choice):
     if action in RENTED:
         if seed is not None or inputs:
             raise ValueError()  # Vector graphs carry their own seeds and values.
-    elif source==org_benchmark.NAME:
-        if len(inputs)!=1 or not 1<=inputs[0]<=10000:
+    elif source in _FIXTURES:
+        if len(inputs)!=1:
             raise ValueError()
-        benchmark=org_benchmark.NAME
-        source=org_benchmark.source(seed)
-        # Only the built-in fixture comes from the Studio checkout. Never
+        benchmark=source
+        if benchmark==org_benchmark.NAME:
+            if not 1<=inputs[0]<=10000:
+                raise ValueError()
+            source=org_benchmark.source(seed)
+        else:
+            source=org_rpc_benchmark.source(seed,inputs[0])
+        # Only the built-in fixtures come from the Studio checkout. Never
         # attribute an arbitrary member's program to the deployment commit.
         revision=os.getenv("VERCEL_GIT_COMMIT_SHA","")
         if re.fullmatch(r"[0-9a-f]{40}",revision):

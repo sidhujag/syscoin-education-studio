@@ -15,7 +15,7 @@ def _digest(data):
     return sha256(store.compact(data).encode()).hexdigest()
 
 
-def _control(db, row, now, *, ancestors=True):
+def _control(db, row, now, *, ancestors=True, audience=None):
     # A pilot without its own control can establish an owner-reported baseline.
     # Its interpretation, votes and hypothesis are never carried forward.
     if (not row or row["source"]!="owner" or row["end"]>now or not row["started"]
@@ -23,6 +23,8 @@ def _control(db, row, now, *, ancestors=True):
             or row["status"] not in ("inconclusive","kept","revised","stopped")):
         return
     data=json.loads(row["design"])
+    if audience and not audience(data):
+        return
     if ancestors and (row["receipt"] or data.get("control_pin") or data.get("work_pin") or data.get("adoption")):
         # Standalone choices and new proposals must see the same state as a
         # cold report. During report construction the caller walks the graph.
@@ -41,11 +43,13 @@ def _control(db, row, now, *, ancestors=True):
 
 def controls(db, now, actor):
     """Only offer an assigned or shared record. Keep report references private."""
+    from . import org_guides
+    audience=org_guides.study_audience(db,actor)
     rows=db.execute("""SELECT * FROM org_studies WHERE source='owner' AND end<=?
         AND (lead=? OR author=? OR ?='coordinator' OR shared=1)
         AND status IN ('inconclusive','kept','revised','stopped')
         ORDER BY end DESC,id DESC LIMIT 12""",(now,actor,actor,actor))
-    return [item for row in rows if (item:=_control(db,row,now))][:3]
+    return [item for row in rows if (item:=_control(db,row,now,audience=audience))][:3]
 
 
 def control_id(design):
@@ -58,7 +62,9 @@ def owner_pin(db, now, design, metric, *, actor=None, ancestors=True):
     if not reference.startswith("study:"):
         return
     row=db.execute("SELECT * FROM org_studies WHERE id=?",(control_id(design),)).fetchone()
-    found=_control(db,row,now,ancestors=ancestors)
+    from . import org_guides
+    audience=org_guides.study_audience(db,actor) if actor else None
+    found=_control(db,row,now,ancestors=ancestors,audience=audience)
     sample=design["baseline"]
     if (not found or (actor and not row["shared"] and actor not in (row["lead"],row["author"],"coordinator"))
             or found["subject"]!=design["subject"] or found["metric"]!=metric
@@ -116,7 +122,120 @@ def work_pin(db, now, artifact, *, actor=None):
     return _digest([proof,sorted(checks.seen.items())])
 
 
+_DEPLOYMENT=re.compile(r"deployment:([1-9][0-9]{0,15})/v:([a-f0-9]{64})")
+
+
+def _deployment(db, now, case, actor=None):
+    """Resolve a saved GitHub observation, never a label, URL, or release tag alone."""
+    from . import cloud_github, cloud_pull, cloud_source, org_coding, org_engineering, org_grants
+    if not cloud_pull.installed(db) or not org_grants.installed(db):
+        return
+    job=org_coding._latest(db,case)
+    if not job or (actor and actor not in ("coordinator",job["lead"],job["engineer_id"])):
+        return
+    row=db.execute("""SELECT d.*,c.evidence,c.receipt,r.evidence AS tests,r.repo_digest FROM org_drafts d
+        JOIN org_grant_claims c ON c.id=d.claim AND c.grant_id=d.grant_id AND c.revision=d.grant_revision
+        JOIN org_engineering_receipts r ON r.id=?
+        WHERE d.job=? AND d.head=? AND d.state='merged' AND d.tries=0 AND d.number>0
+        AND d.updated BETWEEN r.at AND ? AND c.action='draft_pr' AND c.outcome='succeeded'
+        AND c.actor=? AND c.target=?""",(job["receipt_id"],job["id"],job["head"],now,
+                                          job["engineer_id"],job["repo"])).fetchone()
+    if (not row or row["evidence"]!=org_grants._digest(job["head"])
+            or row["receipt"]!=org_grants._digest(f"pull-{row['number']}")):
+        return
+    repo=db.execute("SELECT * FROM org_repositories WHERE path='cloud' AND name=?",(job["repo"],)).fetchone()
+    if not repo or repo["identity"]!=row["repo_digest"] or not cloud_source.allowed(repo):
+        return
+    try:
+        # summary verifies the exact job and case revision, current local checks,
+        # pull binding, head and the merge → tag → deployment observation.
+        summary=org_engineering.summary(db,case)
+        if (not summary or not summary["current"] or summary["id"]!=job["receipt_id"]
+                or summary["patch_sha256"]!=sha256(job["patch"].encode()).hexdigest()
+                or summary["ci"]!="passed" or summary["merge"]!="merged"
+                or summary["release"]!="included" or summary["deployment"]!="deployed"
+                or summary["observed_at"]["deployment"]!=row["updated"]
+                or not org_coding.verified_delivery(db,case,now,job_id=job["id"])):
+            return
+        data=json.loads(row["report"])
+        policy=cloud_github.policy(job["repo"])
+        if (not policy or row["scope"]!=cloud_github.fingerprint(job["repo"])
+                or not all(cloud_github._SHA.fullmatch(data[k]) for k in ("head","merge","release"))
+                or not cloud_github._ref(data["tag"]) or not policy.get("environment")
+                or data["environment"]!=policy["environment"]
+                or type(data["deployment"]) is not int or data["deployment"]<=0):
+            return
+        version=dict(repo=job["repo"],pull=row["number"],tag=data["tag"],release=data["release"],
+                     environment=data["environment"],id=data["deployment"],observed_at=row["updated"])
+        proof=_digest([case,row["binding"],row["scope"],summary["id"],row["tests"],summary["patch_sha256"],
+                       summary["plan_sha256"],job["head"],data["merge"],version])
+        return dict(artifact=f"deployment:{case}/v:{proof}",deployment=version)
+    except (KeyError,ValueError,TypeError,AttributeError):
+        return
+
+
+def deployments(db, now, actor):
+    """An optional, bounded choice for the engineer, case lead or coordinator."""
+    from . import cloud_pull
+    if not cloud_pull.installed(db):
+        return []
+    rows=db.execute("""SELECT j.case_id FROM org_drafts d JOIN org_coding j ON j.id=d.job
+        WHERE d.state='merged' AND d.tries=0 AND (?='coordinator' OR ? IN (j.engineer_id,j.lead))
+        AND NOT EXISTS (SELECT 1 FROM org_coding n WHERE n.case_id=j.case_id AND n.id>j.id)
+        ORDER BY d.updated DESC,d.job DESC LIMIT 12""",(actor,actor))
+    return [item for case, in rows if (item:=_deployment(db,now,case,actor))][:3]
+
+
+def owner_details(db, report):
+    """Summarize a current owner projection without copying raw references or submissions."""
+    from . import org_conversation, org_meet_history
+    def safe(text):
+        return org_meet_history._safe(text) and not org_conversation.confidential(text)
+    if report["simulated"] or report["withdrawn"] or report["decision"]=="stop":
+        return {}
+    detail={}
+    if safe(report["method"]):
+        detail["method"]=report["method"]
+    if report["complete"] and report["meets_threshold"] is not None:
+        detail.update(change_pp=report["change_pp"],meets_threshold=report["meets_threshold"])
+    if not report["artifact_verified"]:
+        return detail
+    ref=report["artifact"]
+    if report.get("deployment"):
+        detail["deployment"]=report["deployment"]
+    elif ref=="activity":
+        detail["deliverable"]=dict(kind="Study aggregate")
+        if safe(report["title"]):
+            detail["deliverable"]["title"]=report["title"]
+    elif db is not None:
+        if report.get("guide_author"):
+            from . import org_guides
+            key,version=map(int,org_guides._TRIAL.fullmatch(ref).groups())
+            source=db.execute("SELECT title FROM org_guides WHERE id=? AND revision=?",(key,version)).fetchone()
+            source=source or org_guides._bases(db,key).get(key)
+            kind="Reference guide"
+        else:
+            key,version=map(int,ref.rsplit("work:",1)[1].split("/v:"))
+            source=db.execute("SELECT title FROM org_work WHERE id=? AND version=?",(key,version)).fetchone()
+            kind="Accepted project" if ref.startswith("project:") else "Checked calculation"
+        if source:
+            detail["deliverable"]=dict(kind=kind,version=version)
+            if safe(source["title"]):
+                detail["deliverable"]["title"]=source["title"]
+    return detail
+
+
 def pin(db, now, actor, design, source, metric, evidence):
+    if design["artifact"].startswith("deployment:"):
+        match=_DEPLOYMENT.fullmatch(design["artifact"])
+        prior=match and _deployment(db,now,int(match[1]),None if design.get("adoption") else actor)
+        if (source=="simulation" or not prior or prior["artifact"]!=design["artifact"]
+                or prior["deployment"]["observed_at"]>design["start"]):
+            raise store.Conflict("Choose a verified deployment observed by the start of the study.")
+        design["deployment"]=prior["deployment"]
+        design["work_pin"]=match[2]
+        design["deployment_author"]=db.execute("""SELECT engineer_id FROM org_coding WHERE case_id=?
+            ORDER BY id DESC LIMIT 1""",(int(match[1]),)).fetchone()[0]
     if source=="simulation":
         return
     if source=="owner":
@@ -126,7 +245,11 @@ def pin(db, now, actor, design, source, metric, evidence):
         design["control_pin"]=before.get("id")
     # Reuse can only inherit the exact deliverable of a currently shared
     # adoption. A replacement researcher needs no access to its private body.
-    design["work_pin"]=work_pin(db,now,design["artifact"],actor=None if design.get("adoption") else actor)
+    if design["artifact"].startswith("guide:"):
+        from . import org_guides
+        design["work_pin"],design["guide_author"]=org_guides.trial_pin(db,now,actor,design["artifact"],new=True)
+    elif not design.get("deployment"):
+        design["work_pin"]=work_pin(db,now,design["artifact"],actor=None if design.get("adoption") else actor)
 
 
 def current(db, now, row, design, evidence):
@@ -138,6 +261,14 @@ def current(db, now, row, design, evidence):
                 control=evidence.get((design["baseline_subject"],row["metric"]),{}).get("id")
             if control!=design["control_pin"]:
                 return False
+        if design.get("deployment"):
+            match=_DEPLOYMENT.fullmatch(design["artifact"])
+            return bool(match and design.get("work_pin")==match[2] and
+                        _deployment(db,now,int(match[1]))==dict(artifact=design["artifact"],deployment=design["deployment"]))
+        if design.get("guide_author"):
+            from . import org_guides
+            return org_guides.trial_pin(db,now,row["author"],design["artifact"])==(
+                design["work_pin"],design["guide_author"])
         if design.get("work_pin") and work_pin(db,now,design["artifact"])!=design["work_pin"]:
             return False
     except ValueError:

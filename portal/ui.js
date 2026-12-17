@@ -7,6 +7,14 @@ export function node(tag, cls, value) {
   return item;
 }
 
+export function waitTime(seconds){
+  const s=Math.max(0,Math.floor(seconds));
+  if(s<60)return s+"s";
+  if(s<3600)return Math.floor(s/60)+"m"+(s%60?" "+s%60+"s":"");
+  const h=Math.floor(s/3600),m=Math.floor(s%3600/60);
+  return (h>=24?Math.floor(h/24)+"d ":"")+h%24+"h"+(m?" "+m+"m":"");
+}
+
 export function citation(raw,title=""){
   if(typeof raw!=="string"||raw.length>2048||!/^https?:\/\//i.test(raw))return;
   try{

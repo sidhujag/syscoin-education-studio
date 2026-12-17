@@ -56,6 +56,21 @@ class ProbeOrder(TestCase):
         return sum(call.args[0].startswith("UPDATE studio_resources")
                    for call in self.registry.execute.call_args_list)
 
+    def test_standby_skips_periodic_probes_but_manual_monitoring_is_independent(self):
+        with patch.object(servers.org_runtime,"api_authorized",return_value=False):
+            self.poll(False,"active")
+            self.assertEqual(self.updates(),0)
+            self.assertEqual(self.poll(True,"active"),1)
+            self.assertEqual(self.updates(),1)
+            self.claim.assert_not_called()
+
+    def test_old_probe_finishing_after_handover_cannot_change_availability(self):
+        def handover():
+            servers.org_runtime.api_authorized.return_value=False
+        self.poll(False,"active",handover)
+        self.assertEqual(self.updates(),0)
+        self.claim.assert_not_called()
+
     def test_delayed_worker_success_cannot_close_newer_voice_failure_or_claim_work(self):
         def finish():
             self.clock=NOW+34

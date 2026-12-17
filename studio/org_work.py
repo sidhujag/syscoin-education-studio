@@ -260,7 +260,7 @@ def save(db, now, who, spec, links, reader=""):
         # neither Aster nor the owner can answer for the replacement revision.
         db.execute("""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
                       AND work_id=? AND id IN (SELECT event_id FROM org_decision_queue
-                      WHERE action='escalate' OR (action IS NULL AND org_events.kind='delegate'))""",
+                      WHERE action IN ('escalate','direct') OR (action IS NULL AND org_events.kind='delegate'))""",
                    (now,spec["revision_of"]))
     if story:
         from . import story_render

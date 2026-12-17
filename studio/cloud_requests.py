@@ -11,7 +11,7 @@ _NEXT="""SELECT * FROM org_service_requests WHERE state='queued' OR (state='disp
          ORDER BY state='dispatch' DESC,id LIMIT 1"""
 
 
-def _current(db,swarm,row,plan,now):
+def _current(db,swarm,row,plan,now,response=None):
     if (org_runtime._shutdown(swarm) or not org_runtime.api_authorized(db,swarm)
             or store.settings(db)["epoch"]!=row["epoch"] or not org_grants.current(db,now,row["claim"])
             or not requests.question_current(db,row["actor"],now,row["question"])
@@ -20,6 +20,10 @@ def _current(db,swarm,row,plan,now):
     who=store.member(db,row["actor"],active=False)
     if not who["active"] or org_readers.reading(who) or requests.role(who)!=row["role"]:
         return False
+    if row["request"].startswith("managed:"):
+        from . import cloud_session_services
+        if not cloud_session_services.authorized(db,swarm,row,now,response):
+            return False
     if not db.execute("""SELECT 1 FROM org_grant_claims WHERE id=? AND actor=? AND action=? AND target=?
             AND request_id=? AND evidence=?""",(row["claim"],row["actor"],row["action"],row["target"],
             org_grants._digest(row["request"]),org_grants._digest(row["digest"]))).fetchone():
@@ -71,7 +75,7 @@ def tick(service,clock=time.time):
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
         row=db.execute(_NEXT,(now,)).fetchone()
-        if not row:
+        if not row or not org_runtime.maintenance_allowed(db, swarm, epoch=row["epoch"]):
             return False
         if row["state"]=="dispatch":
             requests.report(db,row,now,"unknown")
@@ -115,7 +119,7 @@ def tick(service,clock=time.time):
         if not active or (active["state"]==state=="unknown" and not receipt):
             return True
         if state=="succeeded" and (active["state"]!="dispatch" or active["deadline"]<=now
-                or not _current(db,swarm,row,plan,now)):
+                or not _current(db,swarm,row,plan,now,response)):
             state,response="withheld",None
         requests.report(db,active,now,state,spent=spent,receipt=receipt,response=response)
     return True

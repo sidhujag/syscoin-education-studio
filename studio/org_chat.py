@@ -127,7 +127,7 @@ def inbox(db,now):
           LEFT JOIN org_events q ON q.id=e.reply_to LEFT JOIN org_chat_log ql ON ql.event_id=q.id
           LEFT JOIN org_chat_seen s ON s.thread=l.thread
           WHERE e.member_id!='owner' AND l.inferred=0 AND l.event_id>coalesce(s.through,0)
-            AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action='escalate')
+            AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action IN ('escalate','direct'))
             AND (l.thread='dm:'||e.member_id OR (l.thread LIKE 'group:%'
                  AND (e.body LIKE '%@owner%' OR q.member_id='owner')))
           ORDER BY l.event_id DESC"""))
@@ -160,7 +160,7 @@ def unseen(db):
     return db.execute("""SELECT count(*) FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         LEFT JOIN org_chat_seen s ON s.thread=l.thread
         WHERE l.event_id>coalesce(s.through,0) AND e.member_id!='owner'
-          AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action='escalate')
+          AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action IN ('escalate','direct'))
           AND (l.thread LIKE 'dm:%' OR l.thread LIKE 'group:%')""").fetchone()[0]
 
 
@@ -187,7 +187,7 @@ def index(db, now, *, kind="", page=1):
     items = [dict(row) for row in db.execute("""WITH threads AS (
           SELECT l.thread,max(l.event_id) AS last,
             sum(l.event_id>coalesce(s.through,0) AND e.member_id!='owner'
-                AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action='escalate')) AS unread
+                AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action IN ('escalate','direct'))) AS unread
           FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
           LEFT JOIN org_chat_seen s ON s.thread=l.thread WHERE l.thread NOT LIKE 'trash:%' GROUP BY l.thread)
         SELECT t.*,e.created_at,e.member_id,substr(e.body,1,140) AS preview

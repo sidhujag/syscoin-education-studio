@@ -556,6 +556,75 @@ class Notifications(TestCase):
         self.assertTrue(self.tick(5))
         self.assertEqual(self.row()["due"],self.now+5)
 
+    def test_standby_maintenance_cannot_cancel_a_queued_task_or_claim_a_response(self):
+        self.step()
+        queued=dict(self.row())
+        for field,wrong in (("org_deployment","old"),("org_parallelism",8),("org_api_model","other")):
+            with self.subTest(field=field), patch.object(self.service.swarm,field,wrong,create=True):
+                self.assertFalse(self.tick())
+                self.assertFalse(self.poll())
+                self.assertEqual(dict(self.row()),queued)
+                self.assertEqual(self.wire,[])
+        self.assertTrue(self.tick())
+        self.assertEqual(self.row()["state"],"running")
+        self.assertTrue(self.poll())
+        self.assertEqual(self.wire.count(("POST","/v1/agents/sessions")),1)
+        self.assertEqual(self.wire.count(("GET","/v1/responses/resp_known")),1)
+
+    def test_signed_wake_survives_standby_tick_for_the_authorized_worker(self):
+        self.running()
+        self.assertEqual(self.post(),200)
+        self.assertEqual(self.ready(),{"session":1})
+        calls=list(self.wire)
+        with patch.object(self.service.swarm,"org_deployment","standby",create=True):
+            self.assertFalse(self.tick(hint=1))
+            self.assertEqual(self.ready(),{"session":1})
+            self.assertEqual(self.wire,calls)
+        self.phase="idle"
+        self.assertTrue(self.tick(hint=1))
+        self.assertEqual(self.row()["state"],"completed")
+
+    def test_standby_cannot_delay_compute_on_a_late_quote(self):
+        from studio import cloud_rental, org_compute
+        with self.db(True) as db:
+            org_compute.install(db)
+            revision=org_compute.policy(db)["revision"]
+        sql="SELECT retry,issue FROM org_compute_policy"
+        with patch.object(self.service.swarm,"org_deployment","other",create=True):
+            cloud_rental._wait(self.service,revision,self.now,"old")
+            self.assertEqual(tuple(self.row(sql)),(0,""))
+        cloud_rental._wait(self.service,revision,self.now,"current")
+        self.assertEqual(tuple(self.row(sql)),(self.now+cloud_rental._DELAY,"current"))
+
+    def test_scheduler_heartbeats_without_maintenance_until_stop(self):
+        from studio import cloud_daemon, cloud_rental, cloud_mail, cloud_servers, cloud_readings
+        service=self.service
+        service.config.workers=4
+        service.heartbeat=MagicMock()
+        service.swarm.org_server_capacity=lambda:None
+        service.swarm.org_deployment="standby"
+        jobs=[self.enterContext(patch.object(m,"tick",return_value=False)) for m in
+              (sessions,background,cloud_rental,cloud_mail,cloud_servers)]
+        extra=self.enterContext(patch.object(cloud_daemon,"_external",return_value=()))
+        self.enterContext(patch.object(cloud_readings,"enabled",return_value=False))
+        self.enterContext(patch.object(cloud_daemon.cloud_source,"configure"))
+        self.enterContext(patch.object(cloud_daemon,"_wait",side_effect=lambda stop,*args:stop.set()))
+        cloud_daemon._schedule(service,5,30)
+        service.heartbeat.assert_called_once()
+        extra.assert_not_called()
+        for job in jobs:
+            job.assert_not_called()
+        with self.db(True) as db:
+            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
+        service.swarm.org_shutdown.clear()
+        cloud_daemon._schedule(service,5,30)
+        self.assertEqual(service.heartbeat.call_count,2)
+        extra.assert_called_once()
+        jobs[0].assert_called_once_with(service)
+        self.assertIsNone(sessions._claim(service.swarm,lambda:self.now))
+        self.assertEqual(self.row()["state"],"cancelled")
+        self.assertFalse(self.wire)
+
     def test_authorized_deployment_required_to_wake(self):
         self.running()
         self.service.swarm.org_deployment="different"

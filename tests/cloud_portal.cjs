@@ -154,6 +154,132 @@ for(const width of [320,1180])test("Opt-in contributor can report a stop, ask an
   assert.doesNotMatch(await p.textContent("#community-panel"),/Luna|explorador/);
 });
 
+for(const width of [320,1180])test("Reading the Spanish tutorial is optional and separate from starting at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});
+  user.community=true;
+  const scope="a".repeat(64);
+  const person={id:9,revision:2,state:"active",credit:"",posts:[],tutorial:{scope,revisions:[3]}};
+  const project={id:"tutorial",label:"Prueba",brief:"Elige zkSYS Genesis (57057).",kind:"es-zksys",
+    start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
+  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+  handlers.contribute=body=>{
+    assert.equal(body.action,"confirm_tutorial");
+    assert.equal(body.scope,scope);assert.equal(body.confirmed,true);
+    assert.equal(body.member,9);assert.equal(body.revision,2);
+    person.tutorial={confirmed:true};
+    return posts.length===1?"drop":handlers.community();
+  };
+  await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),read=panel.getByRole("button",{name:/Leí la guía de arriba · v3/});
+  await panel.getByText(project.brief).waitFor();
+  assert.ok(await panel.getByText("Ya empecé la prueba").isEnabled());
+  await panel.locator("textarea[name=body]").fill("¿Dónde está mi ejemplo?");
+  p.once("dialog",d=>d.dismiss());await read.click();
+  assert.equal(posts.length,0);
+  p.once("dialog",d=>d.accept());await read.click();
+  await panel.getByText(/Could not confirm/).waitFor();
+  p.once("dialog",d=>d.accept());await read.click();
+  await panel.getByText("Lectura confirmada.").waitFor();
+  assert.equal(posts.length,2);assert.deepEqual(posts[0].body,posts[1].body);
+  assert.ok(await panel.getByText("Ya empecé la prueba").isEnabled());
+  assert.equal(await panel.locator("textarea[name=body]").inputValue(),"¿Dónde está mi ejemplo?");
+  assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+});
+
+for(const width of [320,1180])test("Case learning asks, challenges and confirms separately at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});
+  user.community=true;
+  const post={id:41,ticket:27,kind:"question",body:"Pregunta personal",state:"pending",
+    exchange:{scope:"first",state:"offer",topics:{network:"Red de prueba"}}};
+  const person={id:9,revision:1,state:"active",posts:[post]};
+  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",
+    start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
+  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+  let lost=true;
+  handlers.contribute=body=>{
+    assert.equal(body.member,person.id);assert.equal(body.revision,person.revision);
+    assert.equal(body.post,41);assert.equal(body.scope,post.exchange.scope);
+    assert.ok(!Object.hasOwn(body,"body")&&!Object.hasOwn(body,"ticket"));
+    if(body.action==="ask_lead"){
+      assert.ok(body.consent);assert.equal(body.topic,"network");
+      post.exchange={state:"invited",scope:"second",opening:"¿Qué etiqueta falta?"};
+    }else if(body.action==="exchange_detail"){
+      assert.equal(body.kind,"challenge");assert.ok(body.consent);
+      assert.equal(body.detail,"En horizontal cambia el nombre.");
+      if(lost){lost=false;return "drop";}
+      post.exchange={...post.exchange,state:"checking",scope:"third",kind:body.kind,detail:body.detail};
+    }else if(body.action==="confirm_exchange"){
+      assert.equal(post.exchange.state,"answered");assert.ok(body.confirmed);
+      post.state="resolved";post.exchange.state="resolved";
+    }else if(body.action==="withdraw_exchange")delete post.exchange;
+    else assert.fail(body.action);
+    person.revision++;return handlers.community();
+  };
+  await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),click=async name=>{
+    p.once("dialog",d=>d.accept());
+    await panel.getByRole("button",{name,exact:true}).click();
+  };
+  await panel.getByText("Consultar a la IA de Comunidad").click();
+  await panel.locator("[name=topic]").selectOption("network");
+  p.once("dialog",d=>d.dismiss());await panel.getByText("Compartir este tema").click();
+  assert.equal(posts.length,0);
+  await click("Compartir este tema");
+  await panel.getByText("Aportar o cuestionar").click();
+  await panel.locator("[name=kind]").selectOption("challenge");
+  await panel.locator("[name=detail]").fill("En horizontal cambia el nombre.");
+  await click("Enviar para revisión");await panel.getByText(/Could not confirm/).waitFor();
+  await click("Enviar para revisión");await panel.getByText(/está revisando/).waitFor();
+  assert.equal(posts.at(-1).body.request_id,posts.at(-2).body.request_id);
+  assert.equal(await panel.getByText("Confirmar solución").count(),0);
+  post.exchange={...post.exchange,state:"answered",scope:"fourth",answer:"Comprueba la etiqueta completa."};
+  await panel.getByText("Actualizar proyectos").click();
+  await panel.getByText("Comprueba la etiqueta completa.").waitFor();
+  assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  await click("Confirmar solución");await panel.getByText("Confirmaste la solución").waitFor();
+  await click("Retirar intercambio");await panel.getByText("En horizontal cambia el nombre.").waitFor({state:"hidden"});
+});
+
+for(const width of [320,390])test("Contributor drafts survive refresh in their own exchange only at "+width,async t=>{
+  const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});
+  user.community=true;
+  const post={id:41,ticket:27,kind:"question",body:"Pregunta personal",state:"pending",
+    exchange:{scope:"original",state:"invited",topic:"Red de prueba",opening:"¿Qué etiqueta falta?"}};
+  const person={id:9,revision:1,state:"active",posts:[post]};
+  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",
+    start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
+  const projects=[project];
+  handlers.community=()=>({owner:false,can_invite:false,now,projects});
+  await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),kind=panel.locator("[name=kind]"),note=panel.locator("[name=detail]");
+  await panel.getByText("Aportar o cuestionar").click();
+  await kind.selectOption("teach");
+  const copy="El selector solo aparece cuando cierro la guía.";
+  await note.fill(copy);
+  const refresh=async()=>{
+    const done=p.waitForResponse(r=>r.url().endsWith("op=community"));
+    await panel.getByText("Actualizar proyectos").click();await done;
+    await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  };
+  await refresh();
+  assert.equal(await panel.locator("[role=status]").textContent(),"");
+  assert.ok(await note.isVisible());assert.equal(await note.inputValue(),copy);
+  await kind.selectOption("challenge");await note.focus();
+  await note.evaluate(e=>e.setSelectionRange(3,11));
+  projects.push({...project,id:"other",label:"Otro proyecto",members:[{id:10,revision:1,state:"invited",posts:[]}]});
+  await p.clock.fastForward(22000);await panel.getByText(/Otro proyecto/).waitFor();
+  assert.equal(await note.inputValue(),copy);assert.equal(await kind.inputValue(),"challenge");
+  assert.deepEqual(await note.evaluate(e=>[document.activeElement===e,e.selectionStart,e.selectionEnd]),[true,3,11]);
+  p.once("dialog",d=>d.dismiss());await p.click('[data-view="team"]');
+  await p.waitForURL("**/#activity");assert.equal(await note.inputValue(),copy);
+  person.revision++;post.exchange.scope="changed";
+  await refresh();assert.equal(await kind.inputValue(),"");assert.equal(await note.inputValue(),"");
+  user.community=false;
+  await p.clock.fastForward(5600);await p.locator("#community").waitFor({state:"hidden"});
+  assert.equal(await note.count(),0);
+  assert.ok(!reads.includes("learning")&&!reads.includes("briefing"));assert.deepEqual(posts,[]);
+});
+
 test("Community owner confirms one invitation without exposing Studio management to the viewer",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:390});
   user.community=true;
@@ -396,6 +522,49 @@ test("Decision details stay bound to the Inbox recipient and Work revision",asyn
   await p.clock.fastForward(16000);await stale.waitFor();
   assert.equal(await dialog.locator("textarea").count(),0);
   assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,390,1180])test("Owner wait follows the direct question and clears on role change "+width,async t=>{
+  const {p,open,handlers,posts,user}=await inboxFixture(t,width);
+  const item={category:"Decision",id:5,revision:5,lead_id:"eng",status:"needs_decision",route:"direct",
+    title:"Network choice",question:"Should the draft stay private?",recommendation:"",
+    updated_at:now-3780,work_id:0,work_version:0};
+  const items=[item],owner_wait={open:1,oldest_at:item.updated_at,answered_30d:0,mean_seconds_30d:null,
+    superseded_30d:1,unavailable:1,history:[{id:4,status:"superseded"},{id:3,status:"unavailable"}]};
+  handlers.inbox=()=>items.length?{unread:1,latest:[{thread:"decision:5",id:5,kind:"decision",sender:"eng",
+      title:item.title,count:1}]}:{unread:0,latest:[]};
+  handlers.briefing=(_member,_before,_job,q)=>q.get("item")==="decision:5"?
+    item:{items,threads:[],retired:[],owner_wait};
+  handlers.decision=()=>{
+    items.pop();
+    owner_wait.history.unshift({id:item.id,status:"answered",route:"direct",title:item.title,lead_id:"eng",
+      wait_seconds:3780,requested_at:item.updated_at,answered_at:now});
+    Object.assign(owner_wait,{open:0,oldest_at:null,answered_30d:1,mean_seconds_30d:3780});
+    return {ok:true,version:7,event_id:6,question_id:5,member_id:"eng"};
+  };
+  await open("/#activity");
+  const panel=p.locator("#owner-wait");
+  await panel.getByText(/1 waiting · oldest 1h 3m/).click();
+  await panel.getByText("Decision #4 · Superseded").waitFor();
+  await panel.getByText("Decision #3 · Unavailable").waitFor();
+  assert.doesNotMatch(await panel.innerText(),/average wait/);
+  await p.locator("#initiatives").getByText("Waiting 1h 3m").waitFor();
+  await p.click("#open-inbox");await p.click("#inbox-items button");
+  const dialog=p.getByRole("dialog",{name:"Owner decision"});
+  await dialog.locator("textarea").fill("Keep this draft internal.");
+  assert.doesNotMatch(await dialog.innerText(),/recommendation/);
+  await dialog.getByRole("button",{name:"Send decision"}).click();
+  await dialog.waitFor({state:"detached"});
+  await panel.getByText(/None waiting/).waitFor();
+  await panel.getByText(/Answered in 1h 3m/).waitFor();
+  assert.match(await panel.innerText(),/1 answered · 1h 3m average wait/);
+  assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.revision,5);
+  handlers.session=()=>({...user,role:"viewer",briefing:false});
+  await p.clock.fastForward(16000);
+  await panel.waitFor({state:"hidden"});
+  assert.equal(await panel.textContent(),"");
 });
 
 test("A withdrawn decision closes its source and cannot be submitted",async t=>{
@@ -1631,6 +1800,27 @@ test("Compute details distinguish a near miss and retain large input integers",a
   await p.click('#compute-results [data-job="1"] details summary');
   const details=await p.textContent('#compute-results [data-job="1"] details code');
   assert.deepEqual(JSON.parse(details).inputs,inventory.compute.jobs[1].inputs);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
+test("Synthetic zkSYS results show fixture matches and the wrong-chain setting",async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width:320});
+  const item={id:1,device:"cpu",state:"completed",purpose:"Check offline RPC",benchmark:"zksys-rpc-v1",
+    unit:"cases",value:10,target:16,outcome:"negative",inputs:[5700],artifact_sha256:"c".repeat(64),
+    fixture:{scope:"synthetic",configured_chain_id:5700,expected_chain_id:57057},
+    failed_cases:["ordered","reversed","idle","zero","exact-limit","other-testnet"]};
+  inventory.compute={jobs:[item]};
+  await p.click("#resource-refresh");
+  await p.click("#compute-receipts>summary");
+  await p.click("#compute-results details>summary");
+  const text=await p.textContent("#compute-results");
+  assert.match(text,/negative · 10\/16 synthetic cases matched/);
+  assert.doesNotMatch(text,/speedup|×/);
+  await p.click("#compute-results details details summary");
+  const details=JSON.parse(await p.textContent("#compute-results details details code"));
+  assert.deepEqual(details.fixture,item.fixture);
+  assert.deepEqual(details.failed_cases,item.failed_cases);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
 });
@@ -4186,6 +4376,87 @@ async function learningPage(t,width,view,configure=()=>{}){
 }
 
 for(const width of [320,1180]){
+  test("Learning · version and measured comparison remain distinct "+width,async t=>{
+    const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
+      Object.assign(board.studies[0],{method:"Compare both groups after 14 days.",evidence_verified:true,
+        deliverable:{kind:"Checked calculation",title:"Count completions",version:2}});
+      Object.assign(board.studies[3],{change_pp:35,meets_threshold:true,verified:true,evidence_verified:true,
+        deployment:{repo:"example/guide",pull:5,tag:"v0.7.1",release:"d".repeat(40),id:54,
+          environment:"staging",observed_at:now-90000}});
+    });
+    await inspect("Faster first transfer");await inspect("Saved method");
+    const body=await p.innerText("#experiments");
+    for(const value of ["Checked calculation · Count completions · v2","Compare both groups after 14 days.",
+        "+35 percentage points · target met","example/guide · v0.7.1 · staging","d".repeat(40),
+        "#54 · PR #5","cannot establish what caused a change"])assert.ok(body.includes(value),value);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(posts,[]);
+  });
+  test("Learning · saving one receipt keeps a second file with its exact attempt "+width,async t=>{
+    const {p,data,handlers,inspect,posts}=await learningPage(t,width,"settings",board=>{
+      board.service_reviews=[1,2,3].map(id=>({id,actor:"eng",connection:"docs",operation:"read",
+        grant_id:7,state:"unknown",action:"service_read",created:now,updated:now,
+        max_micros:120,spent_micros:null,binding:"attempt-"+id}));
+    });
+    await inspect("Unconfirmed service requests");
+    const form=id=>p.locator("#permissions details").filter({has:p.locator(":scope > summary",{hasText:"Request #"+id+" ·"})}).locator("form");
+    for(const id of [1,2,3]){
+      await inspect("Request #"+id+" ·");
+      const card=p.locator("#permissions summary").filter({hasText:"Request #"+id+" ·"}).first().locator("..");
+      await card.getByText("Record a local observation").click();
+      await card.locator("select").selectOption(id===2?"declined":"recorded");
+      await card.locator("input[type=file]").setInputFiles({name:"attempt-"+id+".txt",
+        mimeType:"text/plain",buffer:Buffer.from("record for service request "+id)});
+      await card.getByText(/SHA-256 · [0-9a-f]{64}/).waitFor();
+      await card.locator("input[type=checkbox]").check();
+    }
+    handlers.learning_action=b=>({...data,request_id:b.request_id,
+      result:{...b,status:"reviewed"},service_reviews:data.service_reviews.map(r=>
+        r.id===3?{...r,binding:"changed"}:r.id===b.id?{...r,binding:null}:r)});
+    p.once("dialog",d=>d.accept());
+    await form(1).locator("button").click();
+    await p.getByText(/Local observation saved for request #1/).waitFor();
+    assert.equal(await form(2).locator("select").inputValue(),"declined");
+    assert.equal(await form(2).locator("input[type=file]").evaluate(f=>f.files[0].name),"attempt-2.txt");
+    assert.ok(await form(2).locator("button").isEnabled());
+    assert.equal(await form(3).locator("input[type=file]").evaluate(f=>f.files.length),0);
+    assert.ok(await form(3).locator("button").isDisabled());
+    assert.equal(posts.length,1);
+  });
+  test("Learning · cost per outcome keeps unconfirmed spend distinct and shows member attribution "+width,async t=>{
+    const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
+      board.studies[0].baseline_cost_per_success_micros=7001;
+      board.progress={studies:{running:2},owner_wait:{open:1,oldest_seconds:90,
+        answered_30d:4,mean_seconds_30d:0,superseded_30d:0,unavailable:0}};
+      const row={attempts:3,outcomes:2,negative:1,failed:1,unknown:0,reported_micros:1500001,
+        per_outcome_micros:750001,adopted:1,per_adoption_micros:1500001};
+      board.costs={
+        studies:{...row,members:[{...row,member:"eng"}]},
+        tasks:{attempts:2,outcomes:1,pending:1,unknown:1,reported_micros:270000,
+          held_micros:230000,per_outcome_micros:null,members:[]},
+        tools:{attempts:1,outcomes:1,unknown:1,reported_micros:0,per_outcome_micros:null,members:[]},
+        service_write:{attempts:3,outcomes:3,unknown:0,reported_micros:1,per_outcome_micros:0,members:[]},
+        service_read:{attempts:2,outcomes:2,unknown:0,reported_micros:"9007199254740993",
+          per_outcome_micros:4503599627370497,members:[]}
+      };
+    });
+    await inspect("Faster first transfer");
+    assert.match(await p.innerText("#experiments"),/Baseline per success\s+\$0\.007001/);
+    await inspect("Studies and decisions");
+    const progress=await p.innerText("#experiments");
+    for(const word of ["2 running","1 waiting on you","1m 30s","Average wait","0s","Of those, negative"])
+      assert.ok(progress.includes(word),word);
+    await inspect("Cost per outcome");await inspect("Study findings");await inspect("Lead · Sam (eng)");
+    await inspect("Managed tasks with criteria");await inspect("Read from a service");
+    await inspect("Write to a service");await inspect("Shared tools");
+    const text=await p.innerText("#experiments");
+    assert.ok(text.includes("Less than $0.000001")&&text.includes("internal adoptions"));
+    assert.doesNotMatch(text,/\$0\.00 per outcome/);
+    for(const phrase of ["Negative findings","$0.750001","Per adoption","$1.500001","Cost unconfirmed",
+        "Additional hold","$0.23","$0.27","$9,007,199,254.740993"])assert.ok(text.includes(phrase),phrase);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(posts,[]);
+  });
   test("Learning · measured results, separate simulations and editable overlap chat "+width,async t=>{
     const {p,inspect,posts,reads}=await learningPage(t,width,"activity");
     await inspect("Control");await inspect("Saved method");await inspect("First cohort");
@@ -4221,6 +4492,23 @@ for(const width of [320,1180]){
     await click('#experiments button:text-is("Retry same request")');
     await p.waitForSelector('#experiments .learn-message:has-text("Observation recorded")');
     assert.deepEqual(posts,[posts[0],posts[0]]);
+  });
+
+  test("Learning · coordinator pause receipt and owner recovery "+width,async t=>{
+    const {p,inspect,posts}=await learningPage(t,width,"settings",data=>{
+      data.grants=[grantReceipt({operation:"draft_pr",actor:"eng",team:false,target:data.targets[0].target,
+        evidence:"Review the candidate.",remedy:"Inspect checks.",day_limit:1,expires_at:now+8600,
+        limit_micros:0,max_micros:0},["eng"],{revision:2,status:"paused",
+          pause:{actor:"coordinator",at:now-120,cause:"a failed verification"}})];
+    });
+    await inspect("#3");
+    assert.match(await p.innerText("#permissions"),/Aster .*paused this permission on .* for a failed verification\./);
+    assert.match(await p.innerText("#permissions"),/revoke this permission and create a new one/);
+    assert.equal(await p.locator('#permissions button:text-is("Revoke")').count(),1);
+    assert.equal(await p.locator('#permissions button:text-is("Pause")').count(),0);
+    assert.equal(await p.locator('#permissions button:text-is("Resume")').count(),0);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(posts,[]);
   });
 
   test("Learning · explicit scoped permission, expiry, paused and revoked receipts "+width,async t=>{
@@ -4406,6 +4694,7 @@ test("Learning · stale observation waits for a new review",async t=>{
 });
 function grantReceipt(body,members,extra={}){
   return {id:3,revision:1,action:body.operation,actor:body.actor,team:body.team,target:body.target,
+    ...(body.managed?{managed:true}:{}),
     evidence:body.evidence,remedy:body.remedy,day_limit:body.day_limit,expires_at:body.expires_at,
     limit_micros:body.limit_micros,max_micros:body.max_micros,status:"active",
     available:true,members,spent_micros:0,held_micros:0,...extra};
@@ -4419,7 +4708,98 @@ async function chooseGrant(page,actor="dev-1",target="0"){
   await page.p.fill(grantForm+"[name=remedy]","Revert the change.");
 }
 
+for(const width of [320,390])test("A sole patch reviewer gets a reason and unsaved permission stays editable at "+width,async t=>{
+  const spec={repo:"examples/app",base:"a".repeat(40),categories:["Correctness"],reviewers:["eng"],
+    checks:"Isolated Python tests",model:"example-model",calls:5,phases:5};
+  const page=await learningPage(t,width,"settings",data=>{
+    data.targets.push({action:"draft_pr",target:"private-patch:synthetic",label:"examples/app · aaaaaaaaaaaa",
+      minimum_micros:0,initiative:spec});
+  });
+  const {p,posts}=page;
+  await chooseGrant(page,"eng","1");
+  const item=name=>p.locator(grantForm+"[name="+name+"]"),save=p.locator(grantForm+"button");
+  const warning=p.locator(grantForm+"[role=status]").filter({hasText:"only Engineering reviewer"});
+  await item("category").selectOption("Correctness");
+  const goal="Preserve displayed precision.";
+  await item("goal").fill(goal);await item("private_patch").check();
+  assert.ok(await save.isDisabled()&&await warning.isVisible());
+  await item("team").check();
+  assert.ok(!await item("private_patch").isChecked()&&!await warning.isVisible());
+  await item("private_patch").check();assert.ok(await save.isEnabled());
+  await item("actor").selectOption("dev-1");await item("private_patch").check();
+  assert.ok(await save.isEnabled()&&!await warning.isVisible());
+  for(const target of ["#permissions > summary",'[data-view="activity"]']){
+    const dialog=p.waitForEvent("dialog").then(async d=>{const message=d.message();await d.dismiss();return message;});
+    await p.click(target);
+    assert.match(await dialog,/Discard unsaved/);await p.waitForURL("**/#settings");
+    assert.ok(await save.isEnabled());assert.equal(await item("goal").inputValue(),goal);
+  }
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  p.once("dialog",d=>d.accept());await p.click('[data-view="activity"]');
+  await p.locator("#activity").waitFor();assert.equal(await item("goal").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+test("A role change immediately clears an unsaved permission without a discard prompt",async t=>{
+  const page=await learningPage(t,390,"settings");
+  const {p,handlers,user,posts}=page;
+  await chooseGrant(page);
+  const warnings=[];p.on("dialog",d=>{warnings.push(d.message());d.dismiss();});
+  handlers.session=()=>({...user,role:"viewer",briefing:false});
+  await p.clock.fastForward(5200);
+  await p.locator("#account").filter({hasText:"viewer"}).waitFor();
+  assert.ok(await p.isHidden("#prefs")&&await p.isHidden("#permissions"));
+  assert.equal(await p.locator(grantForm+"[name=evidence]").count(),0);
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180]){
+  test("Learning · separate private proposal scope, repair limit and owner confirmation "+width,async t=>{
+    const spec={repo:"examples/app",base:"a".repeat(40),categories:["Correctness","Reliability"],reviewers:["eng"],
+      checks:"Isolated Python tests",model:"example-model",calls:5,phases:5};
+    const page=await learningPage(t,width,"settings",data=>{
+      data.targets.push({action:"draft_pr",target:"private-patch:synthetic",label:"examples/app · aaaaaaaaaaaa",
+        minimum_micros:0,initiative:spec});
+    });
+    const {p,data,handlers,posts,response,click,inspect}=page;
+    await chooseGrant(page,"dev-1","1");
+    const item=name=>grantForm+"[name="+name+"]",save=grantForm+"button";
+    assert.ok(await p.isHidden(item("max"))&&await p.isDisabled(save));
+    assert.match(await p.innerText(grantForm),/5 paid Sandbox starts/);
+    await p.selectOption(item("category"),"Correctness");
+    await p.fill(item("goal"),"Preserve displayed precision.");
+    await p.check(item("private_patch"));await p.selectOption(item("attempts"),"2");
+    assert.ok(!await p.isChecked(item("private_patch"))&&await p.isDisabled(save));
+    await p.fill(item("proposals"),"11");await p.check(item("private_patch"));
+    assert.ok(await p.isDisabled(save));
+    await p.fill(item("proposals"),"2");await p.check(item("private_patch"));
+    assert.match(await p.innerText(grantForm),/10 paid Sandbox starts/);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const prompts=[];
+    p.once("dialog",d=>{prompts.push(d.message());return d.dismiss();});
+    await click(save);assert.equal(posts.length,0);
+    assert.match(prompts[0],/examples\/app[\s\S]+a{40}[\s\S]+Correctness[\s\S]+Preserve displayed precision/);
+    assert.doesNotMatch(prompts[0],/draft pull request|private-patch:|\$0/);
+    handlers.learning_action=b=>{
+      data.grants=[{...b,action:b.operation,id:3,revision:1,status:"active",available:true,
+        initiative:{...spec,category:b.category,goal:b.goal,proposals:b.proposals,attempts:b.attempts,
+          used:1,latest:"Case #4 · ready"},members:["dev-1"]}];
+      return response(b);
+    };
+    p.once("dialog",d=>d.accept());await click(save);
+    await p.waitForSelector('#permissions .learn-message:has-text("Permission granted")');
+    const b=posts[0].body;
+    assert.equal(b.target,"private-patch:synthetic");assert.equal(b.operation,"draft_pr");
+    assert.equal(b.limit_micros,0);assert.equal(b.max_micros,0);
+    assert.deepEqual([b.initiative,b.category,b.goal,b.proposals,b.attempts,b.confirm_source,b.confirm_sandbox],
+      [true,"Correctness","Preserve displayed precision.",2,2,true,true]);
+    assert.ok(Object.values(b).every(value=>["number","string","boolean"].includes(typeof value)));
+    await inspect("#3");assert.match(await p.innerText("#permissions"),/1 of 2[\s\S]+Case #4 · ready/);
+    await chooseGrant(page);assert.ok(await p.isHidden(item("goal"))&&await p.isVisible(item("max")));
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    p.once("dialog",d=>d.dismiss());await click(save);
+  });
+
   test("Learning · social operator, exact nested membership and minimum cost "+width,async t=>{
     const page=await learningPage(t,width,"settings",data=>{
       data.roster[2].rank="manager";
@@ -4515,6 +4895,8 @@ for(const action of ["service_read","service_write","service_compute","publish",
     await chooseGrant(page);
     assert.equal(await p.locator(grantForm+" [name=target] option").count(),2);
     assert.equal((await p.innerText(grantForm)).includes("this category on this connection only"),service);
+    const managed=["service_read","service_compute"].includes(action);
+    assert.equal((await p.innerText(grantForm)).includes("managed tasks under the same limits"),managed);
     assert.equal(await p.locator(grantForm+" input[type=checkbox]:visible").count(),0);
     handlers.learning_action=body=>{
       data.grants=[grantReceipt(body,["dev-1"])];
@@ -4525,6 +4907,8 @@ for(const action of ["service_read","service_write","service_compute","publish",
     await click(grantForm+"button");await p.getByText(/Permission granted/).waitFor();
     assert.ok(confirmed.includes(label));
     assert.ok(confirmed.includes(target));
+    assert.equal(confirmed.includes("managed tasks under the same limits"),managed);
+    assert.equal(posts[0].body.managed,managed?true:undefined);
     assert.equal(posts[0].body.operation,action);
     assert.equal(posts[0].body.target,target);
     assert.equal(posts[0].body.scope,data.scope);
@@ -4862,6 +5246,94 @@ test("Owner surface · public reply comparison needs independent requester confi
   await p.getByText(/Requester confirmation recorded/).waitFor();
   assert.match(await p.innerText("#project-receipts"),/Question #12 · requester confirmed/);
   assert.deepEqual(posts.map(p=>p.body.action),["verify_answer","verify_answer","confirm"]);
+});
+
+for(const width of [320,390,1180])for(const delayed of [false,true])
+test("Owner surface · Resources cannot replace a checked reply with a draft "+width+(delayed?" after timeout":""),async t=>{
+  const {p,inventory,posts,reads,handlers}=await resourcesPage(t,{width});
+  inventory.servers.sequencer.configured=true;
+  const q={case_id:12,provider:"x",account_id:"42",revision:2,status:"drafted",draft:"See the guide.",
+    citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/10",drafter:"eng"};
+  const project=inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[q]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  await p.click("#project-receipts summary");
+  const started=Promise.withResolvers(),receipt=Promise.withResolvers();
+  const link="https://x.com/i/web/status/103",answers=[link,q.draft];
+  p.on("dialog",d=>d.accept(answers.shift()));
+  handlers.public=async b=>{
+    assert.equal(b.revision,q.revision);
+    if(b.action==="verify_answer"){
+      started.resolve();await receipt.promise;
+      Object.assign(q,{status:"answered",reply_url:link,original_reply:link,revision:q.revision+1});
+    }else{
+      assert.equal(b.action,"draft_answer");
+      assert.equal(!!b.correcting,q.status==="answered");
+      Object.assign(q,{status:"drafted",draft:b.draft,reply_url:null,revision:q.revision+(b.correcting?2:1),drafter:null});
+    }
+    return project;
+  };
+  const refresh=p.locator("#resource-refresh"),receipts=p.locator("#project-receipts");
+  const count=()=>reads.filter(op=>op==="resources").length,before=count();
+  // Cross the 30s server poll with a live verification inside its 18s request deadline.
+  if(!delayed)await p.clock.fastForward(21000);
+  await receipts.getByText("Check my published answer").click();await started.promise;
+  assert.ok(await refresh.isDisabled());
+  await refresh.evaluate(b=>b.click());await p.clock.fastForward(delayed?19500:10500);
+  assert.equal(count(),before);assert.equal(posts.length,1);
+  if(delayed){
+    await p.getByText(/No confirmation. Refresh Resources/).waitFor();
+    assert.ok(await receipts.getByText("Save local answer").isDisabled());
+    receipt.resolve();
+    await p.waitForSelector("#resource-refresh:enabled");
+    assert.equal(q.status,"answered");
+    assert.ok(await receipts.getByText("Check my published answer").isDisabled());
+  }else{
+    assert.ok(await refresh.isDisabled());
+    receipt.resolve();await p.getByText(/Reply checked against/).waitFor();
+  }
+  await refresh.click();await p.waitForSelector("#resource-refresh:enabled");
+  assert.equal(count(),before+1);assert.match(await receipts.innerText(),/Question #12 · reply checked/);
+  for(const label of ["Draft a correction","Save local answer"]){
+    answers.push(q.draft+" Updated.",q.citation);
+    await receipts.getByText(label,{exact:true}).click();
+    await p.locator("#project-result").filter({hasText:/Draft saved locally. Edit the original reply only/}).waitFor();
+    assert.match(await receipts.innerText(),/Edit the original reply only. Do not post another/);
+  }
+  assert.deepEqual(posts.map(p=>p.body.action),["verify_answer","draft_answer","draft_answer"]);
+});
+
+for(const width of [320,1180])test("Paired cohort review distinguishes missing denominators and unknown cost "+width,async t=>{
+  const count=n=>({numerator:n,denominator:6,missing:0});
+  const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
+    Object.assign(board.studies[3],{source:"community",metric:"return_7d",minimum:5,baseline:count(1),
+      observed:count(3),spend_micros:0,comparison:{baseline_study:4,differences:["tutorial text","tools"],
+        baseline:{attempts:6,onboarding_completion:count(2),repeat_questions:null,return_7d:count(1),cost_micros:null},
+        observed:{attempts:6,onboarding_completion:{numerator:5,denominator:5,missing:1},
+          repeat_questions:count(0),return_7d:count(3),cost_micros:0}}});
+  });
+  await inspect("Saved method");
+  const text=await p.innerText("#experiments");
+  for(const value of ["Baseline study #4","6 → 6","2 of 6 (33.33%) → 5 of 5 · 1 missing · inconclusive",
+      "Reopened questions","Inconclusive → 0 of 6 (0%)",
+      "1 of 6 (16.67%) → 3 of 6 (50%)","Unknown → $0.00","tutorial text, tools","cannot isolate their effects"])
+    assert.ok(text.includes(value),value);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(posts.length,0);
+});
+
+test("Owner sees only paired optional reading results, separate from overall participation",async t=>{
+  const {p,inspect,posts}=await learningPage(t,320,"activity",board=>{
+    Object.assign(board.studies[3],{source:"community",method_version:2,metric:"return_7d",exposure:{
+      status:"observed",revision:3,metric:"return_7d",kind:"es-zksys",confirmed:6,denominator:5,numerator:2,
+      prior:{study:12,method_version:2,denominator:7,numerator:5},rpc:{head:1841,checked_at:now-60}}});
+  });
+  await inspect("Saved method");
+  const text=await p.innerText("#experiments");
+  assert.match(text,/Tutorial v3/);assert.match(text,/2 of 5 readers who started returned in week two/);
+  assert.match(text,/Earlier experiment #12 · method v2 · 5 of 7/);
+  assert.match(text,/zkSYS testnet block 1841/);assert.match(text,/cannot establish cause/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(posts.length,0);
 });
 
 test("Owner surface · saved methods and provider outcomes stay separate from simulations",async t=>{
@@ -5298,4 +5770,75 @@ test("AgentMail registration · withdrawn authority and eligibility changes fail
   assert.equal(await p.inputValue("#signup-entry"),"");
   row().scope="b".repeat(64);row().can_approve=false;await refresh();
   assert.ok(await p.isHidden("#mail-signup"));assert.equal(posts.length,1);
+});
+
+async function custodianPage(t,width){
+  const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
+  const hash=bytes=>require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><text x="20" y="70">Paso uno</text></svg>';
+  const packet={language:"es",pin:"b".repeat(64),svg,vtt:"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nPaso uno\n",
+    duration_ms:1000,frames:[{svg,start_ms:0,end_ms:1000}]};
+  const m={work_id:11,version:3,review_id:8,review:"manager",language:"es",rights:"original",
+    pin:packet.pin,svg_sha256:hash(svg),vtt_sha256:hash(packet.vtt),panels_sha256:hash(JSON.stringify(packet.frames)),
+    current:true,available:true};
+  const row={id:45,account_id:"42",provider:"x",digest:"e".repeat(64),text:"Guide · Syscoin automated project update",
+    author:"eng",reviewer:"coordinator",samples:[],media:m,state:"handoff"};
+  const project=inventory.public={operators:["eng"],accounts:[projectAccount({state:"ready"})],posts:[row],questions:[]};
+  handlers.public=b=>{
+    assert.equal(b.post_id,45);assert.equal(b.digest,row.digest);assert.ok(b.approved);
+    if(b.action==="media_export")return packet;
+    if(b.action==="media_file"){assert.equal(b.previous,m.file_sha256||"");m.file_sha256=b.sha256;m.format=b.format;}
+    else if(b.action==="media_confirm"){
+      assert.equal(b.sha256,m.file_sha256);assert.equal(b.format,m.format);
+      row.state="attested";row.remote=b.remote;m.attested=now;m.available=false;
+    }else{
+      assert.equal(b.action,"media_withdraw");m.withdrawn=now;m.current=false;m.available=false;
+    }
+    return project;
+  };
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  await p.click("#project-receipts summary:has-text('Post #45')");
+  return {p,m,packet,handlers,posts,hash};
+}
+for(const width of [320,1180])test("Custodian handoff · exact captions, animation and reported ID "+width,async t=>{
+  const {p,m,packet,posts,hash}=await custodianPage(t,width);
+  const get=async name=>{
+    const ready=p.waitForEvent("download");
+    await p.getByRole("button",{name}).click();
+    const file=await ready;
+    return require("node:fs").readFileSync(await file.path());
+  };
+  assert.equal((await get("Download Subtitles (VTT)")).toString(),packet.vtt);
+  assert.equal(await p.getByText("Record custodian report").count(),0);
+  assert.equal((await get("Download Animated SVG")).toString(),packet.svg);
+  assert.equal(m.file_sha256,m.svg_sha256);
+  if(await p.evaluate(async()=>window.VideoEncoder&&
+      (await VideoEncoder.isConfigSupported({codec:"vp8",width:1280,height:720,framerate:10,bitrate:1600000})).supported)){
+    const video=await get("Download WebM");
+    assert.equal(video.subarray(0,4).toString("hex"),"1a45dfa3");
+    assert.equal(m.file_sha256,hash(video));
+    await p.getByText(/Browser-reported WebM/).waitFor();
+    t.diagnostic("Local VP8 WebM and exact file hash checked");
+  }
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  p.once("dialog",d=>d.accept("987"));
+  await p.getByText("Record custodian report").click();
+  await p.getByText(/custodian report · unverified/).waitFor();
+  assert.equal(await p.getByText("Download Animated SVG").count(),0);
+  p.once("dialog",d=>d.accept());
+  await p.getByText("Withdraw handoff").click();
+  await p.getByText(/Do not use this revision/).waitFor();
+  assert.equal(posts.filter(r=>r.body.action==="media_confirm").length,1);
+  assert.ok(posts.every(r=>r.op==="public"&&r.body.action.startsWith("media_")));
+});
+test("Custodian handoff · changed permission after rendering blocks file release",async t=>{
+  const {p,handlers,posts}=await custodianPage(t,390);
+  const first=handlers.public,files=[];
+  p.on("download",f=>files.push(f));
+  handlers.public=b=>b.action==="media_file"?{status:409,error:"Grant changed."}:first(b);
+  await p.getByText("Download Animated SVG").click();
+  await p.getByText(/File unconfirmed/).waitFor();
+  assert.deepEqual(posts.map(r=>r.body.action),["media_export","media_file"]);
+  assert.ok(await p.getByText("Download Animated SVG").isDisabled());
+  assert.deepEqual(files,[]);
 });

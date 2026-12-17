@@ -78,6 +78,7 @@ class Service:
         self.swarm = SimpleNamespace(
             db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
             model_provider="api",
+            org_community_viewers=lambda:config.viewers,
             org_api_request=cloud_provider.Provider(self.vault.read, for_sector=self.vault.for_sector),
             org_api_model=config.model, org_deployment=config.deployment,
             org_routes=config.inference_routes, org_inference_adapters=dict(inference_adapters or {}),
@@ -403,7 +404,7 @@ class Service:
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if op in ("community","contribute"):
             from . import org_community
-            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer"):
+            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer","approve_exchange"):
                 if not auth.validate(session,fresh=True):
                     return error(428, "Confirm your Google sign-in to share this invitation or reply.")
             try:

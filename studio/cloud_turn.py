@@ -75,7 +75,7 @@ def offer(db, swarm, who, now, context, schema, *, browse=None):
     from . import org_reviews
     description+=org_reviews.attach(db,who,now,context,schema)
     from . import org_skills, org_economy, org_guides
-    description += org_skills.offer(db,who,context,schema,now)
+    description += org_skills.offer(db,who,context,schema,now,defer=True)
     description += org_economy.offer(db,who,context,schema,now)
     if "skill" in schema["properties"]:
         schema["properties"]["guide"]=org_guides.CHOICE
@@ -113,7 +113,9 @@ def stage(db, who, key, now, context, result, *, trace=(), inputs=None):
         if task.get("kind"):
             if compute.get("action"):
                 raise ValueError("Select one execution route.")
-            org_sessions.stage(db,who,key,now,context,task,trace=trace,inputs=inputs)
+            # Don't commission the same service request on both routes.
+            task_context=dict(context,services=[]) if result.get("service_request") else context
+            org_sessions.stage(db,who,key,now,task_context,task,trace=trace,inputs=inputs)
         if compute.get("action") and not task.get("kind"):
             receipt=org_compute.admit(db,who,key,now,context,compute)
             if receipt.detail:

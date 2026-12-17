@@ -1,7 +1,7 @@
 """Optional human projects. Identity comes only from the authenticated Google principal.
 
-There is no worker write path. The invitation is an immutable, shareable brief,
-never access to a Studio project, account, transcript, model or paid operation.
+An invitation is a shareable brief, never direct access to a Studio account or
+worker. Only an explicit, separate exchange can reach the assigned lead.
 """
 from hashlib import sha256
 import json
@@ -9,7 +9,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from . import cloud_identity, org_cases, org_store as store
+from . import cloud_identity, org_cases, org_exposure, org_store as store
 
 WEEK = 7 * store.DAY
 MIN_PEOPLE = 5
@@ -128,9 +128,10 @@ def _case(db, now, member, item, operation):
 
 def _withdraw(db, now, person, state):
     """Remove the attribution, posts, participant records and outstanding private questions."""
+    org_exposure.forget(db,person)
     rows = db.execute("SELECT ticket FROM org_community_posts WHERE author=? AND ticket IS NOT NULL",
                       (person,)).fetchall()
-    db.execute("DELETE FROM org_community_posts WHERE author=?", (person,))
+    db.execute("DELETE FROM org_community_posts WHERE author=?", (person,))  # Cascades to exchanges.
     for (ticket,) in rows:
         # Community-only tickets have no public threads. Preserve a separate owner handoff if
         # it has since acquired evidence outside this project. Case history contains no posts.
@@ -170,6 +171,8 @@ def _reply(db, now, m, data, op):
         if item["state"] not in ("pending","reopened") or data.get("approved") is not True:
             raise store.Conflict("Review this question first.")
         body = store.clean(data.get("body"),1200,"reply")
+        from . import org_contributor
+        org_contributor.close(db,item["id"],now)
         state = "reviewed" if item["kind"]=="proposal" else "replied"
         db.execute("UPDATE org_community_posts SET state=?,reply=? WHERE id=?", (state,body,item["id"]))
     else:
@@ -204,6 +207,10 @@ def _record(db, now, m, data, op):
                 or now >= m["started"]+2*WEEK or data.get("confirmed") is not True):
             raise store.Conflict("Return during the follow-up period.")
         db.execute("UPDATE org_community_members SET returned=? WHERE id=?", (now,m["id"]))
+    elif op=="confirm_tutorial" and m["kind"]=="es-zksys":
+        # Consent is private. Do not change the public participation revision,
+        # first action, or any of the aggregate activity timestamps.
+        return org_exposure.confirm(db,m,now,data)
     elif op=="attempt" and m["kind"]=="es-zksys" and not m["attempted"]:
         db.execute("UPDATE org_community_members SET attempted=? WHERE id=?", (now,m["id"]))
     elif op=="outcome" and m["attempted"] and not m["completed"]:
@@ -223,16 +230,19 @@ def _record(db, now, m, data, op):
 
 
 def _change(db, now, data, user, owner, viewers):
+    from . import org_contributor
     op = data.get("action")
     fields = {"invite":{"email","project","kind","brief","baseline","label","approved"},
               "join":{"consent","credit"},"decline":set(),"withdraw":set(),"revoke":set(),
               "question":{"body","source"},"proposal":{"body","source"},
               "answer":{"body","approved","post"},"resolve":{"post"},"reopen":{"post"},
-              "attempt":set(),"outcome":{"step"},"return":{"confirmed"}}
+              "attempt":set(),"outcome":{"step"},"return":{"confirmed"},
+              "confirm_tutorial":{"scope","confirmed"}}
     common = {"action","request_id"} if op=="invite" else {"action","request_id","member","revision"}
+    fields.update({key:{"post","scope"}|extras for key,extras in org_contributor.FIELDS.items()})
     if op not in fields or set(data)-common-fields[op]:
         raise ValueError("Use a current human action.")
-    if owner != (op in ("invite","revoke","answer")):
+    if op not in org_contributor.FIELDS and owner != (op in ("invite","revoke","answer")):
         raise PermissionError()
     if op=="invite":
         _invite(db,now,data,viewers)
@@ -244,12 +254,14 @@ def _change(db, now, data, user, owner, viewers):
         raise PermissionError()
     if store.integer(data.get("revision"),1,org_cases.MAX_ID,"revision") != m["revision"] or now<m["updated"]:
         raise store.Conflict("This invitation changed.")
+    if op in org_contributor.FIELDS:
+        return org_contributor.change(db,now,m,data,owner,viewers)
     if (op=="revoke" and m["state"] in ("invited","active") or
         op=="decline" and m["state"]=="invited" or op=="withdraw" and m["state"]=="active"):
         state = "cancelled" if m["state"]=="invited" else "revoked"
         _withdraw(db,now,m["id"],{"revoke":state,"decline":"declined","withdraw":"withdrawn"}[op])
         return
-    if op in ("join","question","proposal","attempt","outcome") and now>=m["started"]+WEEK:
+    if op in ("join","question","proposal","attempt","outcome","confirm_tutorial") and now>=m["started"]+WEEK:
         raise store.Conflict("The initial period ended.")
     _record(db,now,m,data,op)
 
@@ -314,6 +326,7 @@ def evidence(db, now):
 
 
 def _view(db, now, user, owner, viewers):
+    from . import org_contributor
     result = dict(owner=owner,can_invite=owner and bool(viewers),now=now,projects=[])
     if not installed(db):
         return result
@@ -327,6 +340,13 @@ def _view(db, now, user, owner, viewers):
                                         "completed","first_action","returned")}
             item["posts"] = [dict(r) for r in db.execute("""SELECT id,kind,body,source,state,reply,ticket,created
                                   FROM org_community_posts WHERE author=? ORDER BY id DESC""",(row["id"],))]
+            participant=dict(row,started=p["started"],kind=p["kind"])
+            if not owner and p["kind"]=="es-zksys" and row["state"]=="active" and now<p["started"]+WEEK:
+                if tutorial:=org_exposure.card(db,row,now):
+                    item["tutorial"]=tutorial
+            for post in item["posts"]:
+                if exchange:=org_contributor.card(db,now,participant,post,viewers,owner):
+                    post["exchange"]=exchange
             people.append(item)
         if owner or people:
             project = dict(id=p["id"],label=p["label"],brief=p["brief"],kind=p["kind"],members=people,

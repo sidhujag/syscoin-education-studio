@@ -47,7 +47,7 @@ function mux(chunks,duration){
   return new Blob([header,element(0x18538067,info,tracks,...clusters)],{type:"video/webm"});
 }
 
-async function video(packet,active,progress){
+export async function video(packet,active,progress){
   const config={codec:"vp8",width:1280,height:720,framerate:10,bitrate:1600000};
   const fallback=Error("This browser could not encode WebM. Download the animation or subtitles instead.");
   if(!window.VideoEncoder||!(await VideoEncoder.isConfigSupported(config)).supported)throw fallback;

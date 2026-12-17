@@ -2,7 +2,7 @@
 import re
 import time
 
-from . import org_public as ledger, org_social as social, org_runtime, org_store as store
+from . import org_public as ledger, org_public_media as media, org_social as social, org_runtime, org_store as store
 
 
 TIMEOUT=150
@@ -59,6 +59,11 @@ def edit(service,data):
             raise ValueError("Choose X or Reddit.")
         revision=store.integer(data["revision"],0,2**53-1,"connection revision")
         _vault(service,data["provider"],revision,data if op=="save" else None)
+    elif op in ("media_export","media_file","media_confirm","media_withdraw"):
+        with store.database(path,write=True) as db:
+            now=int(time.time())
+            packet=media.owner(db,now,data,_authorized(db,service.swarm))
+            return packet if packet else ledger.view(db,now)
     elif op in ("reconcile","cancel") and keys=={"action","post_id","digest","approved","remote"}:
         with store.database(path,write=True) as db:
             if not ledger.installed(db) or data["approved"] is not True or not isinstance(data["digest"],str):
@@ -78,7 +83,7 @@ def edit(service,data):
                     raise ValueError("That public post already belongs to a receipt.")
                 db.execute("UPDATE org_public_posts SET candidate=?,next_at=? WHERE id=?",
                            (data["remote"],int(time.time()),p["id"]))
-            elif op=="cancel" and p["state"] in ("review","queued","checking"):
+            elif op=="cancel" and p["state"] in ("review","queued","checking") and not media.get(db,p["id"]):
                 db.execute("UPDATE org_public_posts SET state='declined' WHERE id=?",(p["id"],))
             else:
                 raise store.Conflict("This post already changed.")
@@ -117,8 +122,13 @@ def _candidate(db,a,now):
     if a["state"]=="pending":
         return ("verify",None) if a["next_at"]<=now else (None,None)
     if db.execute("""SELECT 1 FROM org_public_posts WHERE provider=? AND account_id=?
-            AND state IN ('review','queued') AND created<=? LIMIT 1""",(*uid,now-store.DAY)).fetchone():
+            AND state IN ('review','queued','handoff') AND created<=? LIMIT 1""",(*uid,now-store.DAY)).fetchone():
         return "expired",None
+    if media.installed(db):
+        handoff=db.execute("""SELECT p.* FROM org_public_posts p JOIN org_public_media m ON m.post=p.id
+            WHERE provider=? AND account_id=? AND state IN ('review','handoff') LIMIT 1""",uid).fetchone()
+        if handoff and not ledger.bound(db,now,a,handoff):
+            return "hold",handoff
     queue=db.execute("""SELECT * FROM org_public_posts WHERE provider=? AND account_id=?
         AND state IN ('queued','review') ORDER BY state='queued' DESC,id LIMIT 1""",uid).fetchone()
     if queue and queue["state"]=="review":
@@ -129,10 +139,7 @@ def _candidate(db,a,now):
     elif queue:
         if not ledger.bound(db,now,a,queue):
             return "hold",queue
-        if not db.execute("""SELECT 1 FROM org_public_attempts WHERE provider=? AND account_id=?
-                AND operation='write' AND started>? AND status IN ('succeeded','unknown')
-                AND job IN (SELECT id FROM org_public_posts WHERE (prior IS NULL)=(? IS NULL))""",
-                (*uid,now-store.DAY,queue["prior"])).fetchone():
+        if media.slot(db,now,queue):
             return "write",queue
     return _read_candidate(db,a,now)
 
@@ -200,11 +207,11 @@ def _reserve(db,swarm,now):
     for a,p,op,action,g in _pending(db,now):
         if op=="expired":
             db.execute("""UPDATE org_public_posts SET state='held',issue='Review window expired.'
-                WHERE provider=? AND account_id=? AND state IN ('review','queued') AND created<=?""",
+                WHERE provider=? AND account_id=? AND state IN ('review','queued','handoff') AND created<=?""",
                 (a["provider"],a["account_id"],now-store.DAY))
             continue
         if op=="hold":
-            issue=ledger.CHANGED if ledger.stale(db,p) else "Check the grant, budget, operator and evidence."
+            issue=ledger.CHANGED if ledger.stale(db,p) else "Check the review, grant, budget, operator and evidence."
             db.execute("UPDATE org_public_posts SET state='held',issue=? WHERE id=?",(issue,p["id"]))
             continue
         evidence=ledger.digest([ledger.target(a),a["revision"],op,p["id"] if p else 0,

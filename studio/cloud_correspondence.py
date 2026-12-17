@@ -2,7 +2,7 @@
 from hashlib import sha256
 import time
 
-from . import cloud_mail, org_capacity, org_correspondence as mail, org_grants, org_runtime, org_store as store
+from . import cloud_mail, org_correspondence as mail, org_grants, org_runtime, org_store as store
 
 _LEASE = 90
 # The scheduler and the claim transaction must skip a busy inbox alike.
@@ -50,14 +50,13 @@ def tick(service,clock=time.time):
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
         row=db.execute(_NEXT,(now,)).fetchone()
-        if not row or swarm.org_shutdown.is_set():
+        # While running, only the pinned worker can touch the queue. After
+        # Stop, a replacement worker may settle it even if the old build is gone.
+        if not row or swarm.org_shutdown.is_set() or not org_runtime.maintenance_allowed(db,swarm):
             return False
         if row["status"]=="sending":
             mail.settle(db,now,row,"unknown",_UNKNOWN)
             return True
-        # A superseded worker must not cancel the current worker's queued work.
-        if row["status"]=="queued" and not org_capacity.matches(db,swarm):
-            return False
         ready=_eligible(db,swarm,row,now)
         if not ready:
             mail.settle(db,now,row,"cancelled",_CHANGED)

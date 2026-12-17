@@ -4,7 +4,40 @@ Ask a member to run a fresh trial, state the target before running it, and have 
 
 The owner can inspect **Settings → Resources → Recent compute results**. Expand a job to see its complete numeric output. **Run details** shows the inputs, environment and digests. The panel lists up to 20 recent requests. A cache hit points back to the original execution and keeps its original timestamp. An older cached result without a reliable origin is labeled accordingly and does not count as evidence.
 
-## Run the fixture offline
+## Check a zkSYS Genesis reader offline
+
+Can a reader tell the two testnets apart and recover the right height when replies arrive out of order? The built-in `zksys-rpc-v1` benchmark uses the [Genesis quickstart network table](../sources/network-status.md) from sys-docs revision `8d4a8b462efdf5ef48b07eba6265ca186db896d1`. The pinned Genesis chain ID is 57057. Tanenbaum NEVM is 5700. The [Studio reader](../studio/cloud_readings.py) sends a batch of `eth_chainId` (ID 1) and `eth_blockNumber` (ID 2). The fixture uses synthetic replies to those methods. It works with Python 3.12 or later and never contacts an endpoint.
+
+```sh
+python -B scripts/benchmark_zksys.py --seed 42 --chain-id 57057
+python -B scripts/benchmark_zksys.py --seed 42 --chain-id 5700
+python -B scripts/benchmark_zksys.py --seed 42 --fixtures
+python -B -m unittest tests.test_org_rpc_benchmark
+```
+
+The first command should match 16/16 cases and exit 0. The second deliberately changes only the reader's chain setting. It should match 10/16, retain the failures in JSON and exit 1. It rejects five valid Genesis readings and accepts one reading from the other testnet. Malformed settings exit 2. The score counts correct acceptances and correct rejections. Only 16/16 meets the target.
+
+Use `--fixtures` to test your own client. Feed each `cases[].replies` array to the reader for the two listed requests. Compare its decoded height with `expected_height`. A JSON `null` means reject the batch. For seed 42, the first three heights are 1066, 1067 and 1067. Match by integer ID even when replies are reversed. Equal heights can represent an idle chain. The remaining cases exercise zero, Studio's exact integer boundary, the other testnet, missing and extra replies, duplicate or mistyped IDs, invalid versions, errors and invalid quantities. The unit tests pass the same batches through Studio's reader with its transport replaced in memory.
+
+For a local Python integration test, pass the following function your offline decoder. Have it return an integer height on acceptance and `None` on rejection. The local score identifies mismatches without writing a Studio receipt.
+
+```python
+from studio.org_rpc_benchmark import fixture, score
+
+def check_reader(decode_batch):
+    data = fixture(42)
+    heights = [decode_batch(data["requests"], case["replies"]) for case in data["cases"]]
+    result = score(data["seed"], heights)
+    assert not result["failed_cases"], result
+```
+
+For a hosted request, ask a member to use CPU program `zksys-rpc-v1`, seed 42, `inputs=[57057]` and `fresh=true`. Repeat with `inputs=[5700]` for the negative control. To replicate either configuration, give another member the completed request ID and follow the repeat contract below. Each full set of 16 cases supplies one sample. A cached request supplies none. Use `miss_target` to review a repeated negative finding. A named benchmark review needs receipts from the named fixture.
+
+Each local run executes two fresh Python processes on one machine with a cache check between them. The receipt records the chain settings, source revision, seed, environment and failed case names. The 22 integers in `output` encode the seed, configured chain ID, Python version in three parts, architecture code and 16 heights in export order. A height of −1 means rejection. Studio validates the entire vector against the configured reader before scoring it against Genesis. An inconsistent vector supplies no measurement.
+
+This measures a fixed offline reader on synthetic data. It establishes no live network status, speed, user activity or project outcome. Worker reports remain untrusted. The independent reader comparison runs in the test suite.
+
+## Run the lookup fixture offline
 
 From the checkout, run these commands with Python 3.12 or later.
 

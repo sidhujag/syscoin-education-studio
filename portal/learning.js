@@ -1,4 +1,4 @@
-import { $, node } from "./ui.js";
+import { $, node, waitTime } from "./ui.js";
 
 const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -11,9 +11,10 @@ const date=seconds=>new Date(seconds*1000).toLocaleString();
 function dollars(micros){
   if(micros==null)return "Unknown";
   const digits=String(micros).padStart(7,"0");
-  return "$"+Number(digits.slice(0,-6)).toLocaleString("en-US")+"."+
+  return "$"+digits.slice(0,-6).replace(/\B(?=(\d{3})+(?!\d))/g,",")+"."+
     digits.slice(-6).replace(/0+$/,"").padEnd(2,"0");
 }
+const unitCost=(amount,spent)=>spent>0&&amount===0?"Less than $0.000001":dollars(amount);
 const label=s=>String(s||"").replaceAll("_"," ");
 const identity=(people,id)=>people.has(id)?people.get(id).name+" ("+id+")":id;
 const scope=(people,actor,team)=>identity(people,actor)+(team?" and their team":" only");
@@ -62,6 +63,21 @@ function quantity(data){
   const rate=(data.numerator*100/data.denominator).toLocaleString(undefined,{maximumFractionDigits:2});
   return data.numerator+" of "+data.denominator+" ("+rate+"%)";
 }
+function comparison(box,data){
+  const result=value=>!value?"Inconclusive":value.missing?
+    value.numerator+" of "+value.denominator+" · "+value.missing+" missing · inconclusive":quantity(value);
+  const pair=(key,format=result)=>[data.baseline,data.observed].map(row=>format(row[key])).join(" → ");
+  const changed=data.differences;
+  box.append(brief("Baseline → current cohort",data.baseline_study?"Baseline study #"+data.baseline_study:
+    "Earlier study design unknown"),facts([
+    ["Reported attempts",pair("attempts",n=>n??"Inconclusive")],
+    ["Completed setup",pair("onboarding_completion")],["Reopened questions",pair("repeat_questions")],
+    ["Returned in week two",pair("return_7d")],["Reported study cost",pair("cost_micros",dollars)]
+  ]));
+  if(changed.length)box.append(note("Recorded differences include "+changed.join(", ")+"."));
+  box.append(note(changed.length>1?"Several inputs differ. This comparison cannot isolate their effects.":
+    "This comparison cannot establish what caused a change."));
+}
 function micros(field){
   const raw=field.value.trim();
   if(!raw&&!field.required)return null;
@@ -99,7 +115,7 @@ function editor(title,save,commit,build){
   form.onsubmit=e=>{
     e.preventDefault();
     const request=collect();
-    if(request&&e.submitter===submit&&!submit.disabled)commit(...request);
+    if(request&&e.submitter===submit&&!submit.disabled)commit(request[0],request[1],request[2],form);
   };
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
@@ -160,6 +176,7 @@ function study(item,people,ask,commit,now){
     (needsCost?" · Cost unconfirmed":"")+
     (active&&includes.length?" · Overlap needs review":""));
   if(item.simulated)box.append(note("Simulated exercise. Excluded from measured results."));
+  const version=item.deployment,work=item.deliverable;
   box.append(facts([
     ["Lead",lead],["Hypothesis",item.hypothesis],["Cohort",item.subject],
     ["Metric",[label(item.metric),item.unit].filter(Boolean).join(" · ")],["Source",item.source==="owner"?"Owner report":label(item.source)],
@@ -167,15 +184,38 @@ function study(item,people,ask,commit,now){
     ["Target",item.threshold!=null?(item.direction==="down"?"Decrease":"Increase")+" by "+item.threshold+" percentage points":null],
     ...(item.simulated?[]:[["Baseline",quantity(item.baseline)],["Baseline source",label(item.baseline_source)],
       ["Observed",quantity(item.observed)],
+      ["Change",item.change_pp==null?null:(item.change_pp>0?"+":"")+item.change_pp+
+        " percentage points · target "+(item.meets_threshold?"met":"missed")],
       ["Missing at baseline",item.baseline?.missing],["Missing now",item.observed?.missing],
       ["Evidence",item.verified?"Verified":"Unverified"],["Budget",item.budget_micros==null?null:dollars(item.budget_micros)],
       ["Spent",dollars(item.spend_micros)],
-      ["Cost per success",item.spend_micros>0&&item.cost_per_success_micros===0?"Less than $0.000001":dollars(item.cost_per_success_micros)],
+      ["Baseline per success",item.baseline_cost_per_success_micros==null?null:
+        unitCost(item.baseline_cost_per_success_micros,item.baseline_cost_micros)],
+      ["Cost per success",unitCost(item.cost_per_success_micros,item.spend_micros)],
       ["Artifact",item.evidence_verified==null?null:item.evidence_verified?"Verified":"Unverified"],
+      ["Deliverable",work?[work.kind,work.title,work.version?"v"+work.version:null].filter(Boolean).join(" · "):null],
+      ["Deployment",version?version.repo+" · "+version.tag+" · "+version.environment:null],
+      ["Release commit",version?.release],
+      ["Observed deployment",version?"#"+version.id+" · PR #"+version.pull+" · "+date(version.observed_at):null],
+      ["Method",item.method],
       ["Method version",item.method_version||null],["Method use",label(item.method_use)],
       ["Reused from",item.reused_from?"Experiment #"+item.reused_from:null]]),
     ["Stop rule",item.stop_rule],["Decision",label(item.decision)],["Reason",item.reason],["Lesson",item.lesson]
   ]));
+  if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the study. The comparison alone cannot establish what caused a change."));
+  if(!item.simulated&&item.comparison)comparison(box,item.comparison);
+  const reading=item.exposure;
+  if(reading){
+    const measure=reading.metric==="return_7d"?"returned in week two":"reported completing setup";
+    box.append(brief("Tutorial v"+reading.revision+" · optional reading confirmations",
+      reading.status==="observed"?reading.confirmed+" people confirmed reading. "+reading.numerator+" of "+
+        reading.denominator+" readers who started "+measure+". This comparison cannot establish cause.":
+        reading.status==="pending"?"Waiting for the study to close.":"Too few complete observations for a reader comparison."));
+    if(reading.prior)box.append(note("Earlier experiment #"+reading.prior.study+" · method v"+reading.prior.method_version+
+      " · "+reading.prior.numerator+" of "+reading.prior.denominator+" "+measure+"."));
+    if(reading.rpc)box.append(note("Operations observed zkSYS testnet block "+reading.rpc.head+" on "+
+      date(reading.rpc.checked_at)+". This sample does not verify participant activity."));
+  }
   for(const r of item.reviewers||[])box.append(brief(r.name,[label(r.decision),r.reason].filter(Boolean).join(" · ")));
   const others=includes.map(id=>"#"+id).join(", ");
   if(others)box.append(brief("Overlap",others));
@@ -205,13 +245,73 @@ function study(item,people,ask,commit,now){
   }
   return box;
 }
+function progressView(progress,findings){
+  const {studies:s,owner_wait:w}=progress;
+  const headline=[s?.running&&s.running+" running",s?.review&&s.review+" in review",
+    w?.open&&w.open+" waiting on you"].filter(Boolean);
+  const box=detail("Studies and decisions",headline.join(" · "));
+  if(s||findings)box.append(facts([
+    ["Proposed",s?.proposed],["Running",s?.running],["In review",s?.review],
+    ["Verified findings",findings?.outcomes],["Of those, negative",findings?.negative],
+    ["Adopted",findings?.adopted]
+  ]));
+  if(w){
+    box.append(facts([
+      ["Waiting on you",w.open],["Oldest wait",w.oldest_seconds==null?null:waitTime(w.oldest_seconds)],
+      ["Answered in 30 days",w.answered_30d],
+      ["Average wait",w.mean_seconds_30d==null?null:waitTime(w.mean_seconds_30d)],
+      ["Superseded in 30 days",w.superseded_30d||null],["Unavailable",w.unavailable||null]
+    ]),note("The average covers questions you answered in the last 30 days. Open Work to review decisions."));
+  }
+  return box;
+}
+function costView(costs,people){
+  const box=detail("Cost per outcome","All recorded attempts · USD");
+  box.append(note("Each category includes failed attempts. Costs can overlap across categories. "+
+    "An average needs every price. Amounts use recorded expenses only. Calls and time have no estimated price."));
+  const kinds={
+    studies:["Study findings","Verified findings","Lead"],
+    tasks:["Managed tasks with criteria","Verified tasks","Member"],
+    unscored:["Other managed tasks",null,"Member"],
+    tools:["Shared tools","Current adoptions","Author"]
+  };
+  for(const [key,c] of Object.entries(costs)){
+    const [title,outcome,role]=kinds[key]||[operations[key]||label(key),"Confirmed operations","Member"];
+    const price=r=>r.unknown&&!r.reported_micros?"Unknown":dollars(r.reported_micros);
+    const line=r=>facts([
+      ["Attempts",r.attempts],[key==="studies"?"Stopped":"Failed or cancelled",r.failed||null],
+      ["Pending",r.pending||null],[outcome,outcome?r.outcomes:null],
+      [key==="studies"?"Negative findings":"With negative findings",r.negative||null],
+      ["Decisions to adopt",r.adopted||null],["Verified repeats",r.repeats||null],
+      ["Measured improvements",r.improved||null],
+      [["tasks","unscored"].includes(key)?"Peak reports":"Reported",price(r)],
+      ["Costs unknown",r.unknown||null],["Additional hold",r.held_micros?dollars(r.held_micros):null],
+      ["Per outcome",r.outcomes?unitCost(r.per_outcome_micros,r.reported_micros):null],
+      ["Per adoption",r.adopted?unitCost(r.per_adoption_micros,r.reported_micros):null]
+    ]);
+    const section=detail(title,c.outcomes?c.per_outcome_micros==null?"Cost unconfirmed":
+      unitCost(c.per_outcome_micros,c.reported_micros)+" per outcome":
+      outcome?"No confirmed outcome":"Unscored");
+    section.append(line(c));
+    if(key==="tools")section.append(note("These are internal adoptions. Timing and priority credits have no dollar price."));
+    if(["tasks","unscored"].includes(key))section.append(note("Each task uses its highest provider report. A missing or lower final amount remains unconfirmed."));
+    for(const m of c.members){
+      const member=detail(role+" · "+identity(people,m.member),price(m));
+      member.append(line(m));section.append(member);
+    }
+    box.append(section);
+  }
+  return box;
+}
 function studies(body,data,people,commit,now,ask){
   const current=[],history=[];
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
     (open?current:history).push(study(item,people,ask,commit,now));
   }
+  if(data.progress?.studies||data.progress?.owner_wait)body.append(progressView(data.progress,data.costs?.studies));
   if(current.length)body.append(node("h3","","Current"),...current);
+  if(data.costs&&Object.keys(data.costs).length)body.append(costView(data.costs,people));
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
     for(const outcome of data.outcomes){
@@ -224,10 +324,42 @@ function studies(body,data,people,commit,now,ask){
   if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet. Ask Aster about a question you want the team to test."));
 }
 
+const permissionName=t=>t.initiative?"Propose a private patch":operations[t.action]||label(t.action);
+function patchFields(area){
+  const section=node("fieldset");section.hidden=section.disabled=true;area.append(section);
+  const category=field(section,"category","Category","select"),goal=field(section,"goal","Goal");
+  const count=field(section,"proposals","Total proposals, including declines","number","1");
+  count.min="1";count.max="10";
+  const attempts=field(section,"attempts","If checks fail","select");
+  attempts.add(new Option("Stop after one attempt","1"));
+  attempts.add(new Option("Allow one repair","2"));
+  const cost=note("");section.append(cost);
+  const confirmed=confirmation(section,"private_patch","I approve source sharing with the model and the cost of isolated tests.");
+  section.oninput=e=>{if(e.target!==confirmed)confirmed.checked=false;};
+  return {
+    clear(){confirmed.checked=false;},
+    reset(spec){
+      section.hidden=section.disabled=!spec;
+      category.replaceChildren(new Option("Choose…",""));
+      for(const name of spec?.categories||[])category.add(new Option(name,name));
+      goal.value="";count.value=attempts.value="1";confirmed.checked=false;
+    },
+    collect(spec){
+      const proposals=count.valueAsNumber,tries=Number(attempts.value);
+      cost.textContent="Independent Engineering review first. Each approved job uses up to "+spec.calls+
+        " coding calls from the current plan and "+spec.phases*tries+" paid Sandbox starts. Only the owner can accept a tested patch. No publication.";
+      if(!goal.value.trim()||!category.value||!count.validity.valid||!attempts.value||!confirmed.checked)return;
+      return {category:category.value,goal:goal.value.trim(),proposals,attempts:tries,confirm_source:true,confirm_sandbox:true};
+    }
+  };
+}
+const managedService=action=>["service_read","service_compute"].includes(action);
+const managedScope="Approved members can also use this service in their managed tasks under the same limits. Only the parent can request it for helpers.";
+
 function grantForm(targets,people,commit,now,token){
   return editor("New permission","Review permission",commit,area=>{
     const selection=field(area,"target","Action and target","select");
-    targets.forEach((t,i)=>selection.add(new Option(operations[t.action]+" · "+t.label,String(i))));
+    targets.forEach((t,i)=>selection.add(new Option(permissionName(t)+" · "+t.label,String(i))));
     const description=note("");area.append(description);
     const actor=field(area,"actor","Member","select");
     const team=confirmation(area,"team","Include all current reports"),include=team.parentNode;
@@ -250,12 +382,16 @@ function grantForm(targets,people,commit,now,token){
       if(target?.operator)team.checked=false;
       if(!actor.value){actor.value="";team.checked=false;}
       const info=[];
-      if(target){
+      if(target?.initiative){
+        const spec=target.initiative;
+        info.push(spec.repo,spec.base,spec.checks,spec.model,"Only during this Start");
+      }else if(target){
         info.push(operations[target.action],target.label);
         if(!target.label.includes(target.target)&&!target.action.startsWith("service_")&&!email(target.action))info.push(target.target);
         info.push("Minimum per action "+dollars(target.minimum_micros));
         if(target.operator)info.push("Requires "+identity(people,target.operator));
         if(target.action.startsWith("service_"))info.push("Covers this category on this connection only. The per-action cap also applies.");
+        if(managedService(target.action))info.push(managedScope);
         if(target.action==="publish"||target.action==="correct")info.push("A manager’s approval can send the post publicly.");
         if(target.action==="email_reply")info.push("Replies go to the sender. Calendar replies go only to the verified organizer.");
         if(target.contact)info.push(target.contact.address,target.contact.purpose,"Consent ends "+date(target.contact.expires_at));
@@ -263,14 +399,20 @@ function grantForm(targets,people,commit,now,token){
       description.textContent=info.join(" · ");
     }
     chooseMember();
+    const patches=targets.some(t=>t.initiative)?patchFields(area):null;
     const numbers=node("div","learn-fields");area.append(numbers);
     const rate=field(numbers,"day_limit","Daily actions","number","1");rate.min="1";rate.max="1000";
     const hours=field(numbers,"hours","Hours valid","number","24");hours.min="2";hours.max="2160";
     const total=field(numbers,"limit","Total USD","usd","0"),max=field(numbers,"max","USD per action","usd","0");
     const included=confirmation(area,"included","I confirmed my plan includes this email at no extra charge.");
-    selection.onchange=()=>{included.checked=false;chooseMember();};
-    actor.onchange=()=>{team.checked=included.checked=false;};
-    team.onchange=()=>{included.checked=false;};
+    selection.onchange=()=>{
+      included.checked=false;chooseMember();
+      const spec=targets[selection.value]?.initiative;
+      patches?.reset(spec);
+      for(const item of [total,max])item.parentNode.hidden=item.disabled=!!spec;
+    };
+    actor.onchange=()=>{team.checked=included.checked=false;patches?.clear();};
+    team.onchange=()=>{included.checked=false;patches?.clear();};
     const price=note("");area.append(price);
     area.append(note("1–1,000 actions a day for 2–2,160 hours. Use up to six decimal places."));
     const proof=field(area,"evidence","Evidence required"),remedy=field(area,"remedy","How to undo or correct it");
@@ -285,7 +427,10 @@ function grantForm(targets,people,commit,now,token){
       const missing=target?.operator&&!ids.includes(target.operator);
       who.textContent=person?audience(ids)+(simulated?" · Cannot include a team with simulated members.":"")+
         (missing?" · Include the account operator.":""):"";
-      const limit_micros=micros(total),max_micros=micros(max);
+      const spec=target?.initiative,initiative=spec&&patches.collect(spec);
+      const noReviewer=spec&&ids.length&&!ids.some(id=>spec.reviewers.some(r=>r!==id));
+      if(noReviewer)who.textContent+=" · Choose another proposer. This member is the only Engineering reviewer.";
+      const limit_micros=spec?0:micros(total),max_micros=spec?0:micros(max);
       const zero=email(target?.action)&&max_micros===0;
       included.parentNode.hidden=!zero;
       if(!zero)included.checked=false;
@@ -294,17 +439,24 @@ function grantForm(targets,people,commit,now,token){
         target&&max_micros<target.minimum_micros?"Allow at least "+dollars(target.minimum_micros)+" per action.":"";
       price.textContent=warning;max.setCustomValidity(warning);
       const evidence=proof.value.trim(),correction=remedy.value.trim();
-      if(!target||!person||person.simulated||missing||(zero&&!included.checked)||!evidence||!correction||!hours.validity.valid||!rate.validity.valid||
+      if(!target||!person||person.simulated||missing||noReviewer||(spec&&!initiative)||(zero&&!included.checked)||!evidence||!correction||!hours.validity.valid||!rate.validity.valid||
         !total.validity.valid||!max.validity.valid||!Number.isSafeInteger(limit_micros)||!Number.isSafeInteger(max_micros))return;
       const day_limit=rate.valueAsNumber,expires_at=now()+hours.valueAsNumber*3600;
+      const terms=initiative?initiative.category+" · "+initiative.goal+"\nTotal proposal limit · "+initiative.proposals+"\n"+
+        "Each approved job may share source with "+spec.model+", use up to "+spec.calls+" coding calls and "+
+        spec.phases*initiative.attempts+" paid Sandbox starts. Independent review required. Private patches only.":
+        dollars(limit_micros)+" total · "+dollars(max_micros)+" per action";
       return [{action:"grant",scope:token,actor:actorId,team:team.checked,operation:target.action,target:target.target,
-        day_limit,expires_at,limit_micros,max_micros,evidence,remedy:correction,confirm:true,...(zero?{included:true}:{})},
+        day_limit,expires_at,limit_micros,max_micros,evidence,remedy:correction,confirm:true,...(zero?{included:true}:{}),
+        ...(initiative?{initiative:true,...initiative}:{}),
+        ...(managedService(target.action)?{managed:true}:{})},
         "Allow this action without asking each time?\n\n"+scope(people,actorId,team.checked)+"\n"+
-        operations[target.action]+" · "+target.label+"\n"+target.target+
+        permissionName(target)+" · "+target.label+"\n"+(spec?spec.base+" · "+spec.checks:target.target)+
+        (managedService(target.action)?"\n"+managedScope:"")+
         (target.contact?"\n"+target.contact.address+" · "+target.contact.purpose+"\nConsent ends "+date(target.contact.expires_at):"")+
         (zero?"\nIncluded email pricing confirmed.":"")+
-        "\nUp to "+day_limit+" per day until "+date(expires_at)+"\n"+dollars(limit_micros)+" total · "+
-        dollars(max_micros)+" per action\n"+audience(ids)+"\nEvidence · "+evidence+"\nCorrection · "+correction];
+        "\nUp to "+day_limit+" per day until "+date(expires_at)+"\n"+terms+
+        "\n"+audience(ids)+"\nEvidence · "+evidence+"\nCorrection · "+correction];
     };
   });
 }
@@ -388,32 +540,93 @@ function correspondence(body,mail,targets,people,commit,now){
   body.append(box);
 }
 
+function serviceReviews(body,rows,people,commit){
+  if(!rows?.length)return;
+  const box=detail("Unconfirmed service requests");
+  box.append(note("Only record a unique match. A local observation cannot confirm delivery, release a hold or send another request."));
+  for(const row of rows){
+    const title="Request #"+row.id+" · "+row.connection+" · "+row.operation;
+    const who=identity(people,row.actor)+" · Permission #"+row.grant_id;
+    const card=detail(title,who+" · "+(row.state==="unknown"?"unconfirmed":label(row.state)));
+    card.append(facts([["Action",operations[row.action]],["Requested",date(row.created)],
+      ["Last update",date(row.updated)],["Maximum",dollars(row.max_micros)],
+      ["Reported cost",dollars(row.spent_micros)],["Owner observation",row.observation],
+      ["Reviewed",row.checked?date(row.checked):null],["Evidence SHA-256",row.evidence]]));
+    if(row.binding){
+      const draft=editor("Record a local observation","Review observation",commit,area=>{
+      const observation=field(area,"observation","What does the provider record show?","select");
+      observation.add(new Option("Request recorded","recorded"));
+      observation.add(new Option("Request declined","declined"));
+      const file=node("input"),label=node("label","","Provider record · up to 1 MiB"),status=note("");
+      file.type="file";file.required=true;label.append(file);
+      area.append(label,note("Only a SHA-256 fingerprint leaves this device. Keep the original for review."),status);
+      const confirmed=confirmation(area,"confirm","I matched this record to this exact service attempt.");
+      let evidence="",checked;
+      observation.onchange=()=>{confirmed.checked=false;};
+      file.onchange=async()=>{
+        evidence="";checked=null;confirmed.checked=false;
+        const selected=file.files[0];
+        if(!selected||!selected.size||selected.size>1048576){
+          status.textContent="Select a nonempty provider record up to 1 MiB.";return;
+        }
+        try{
+          const bytes=await crypto.subtle.digest("SHA-256",await selected.arrayBuffer());
+          if(file.files[0]!==selected)return;
+          checked=selected;
+          evidence=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+          status.textContent="SHA-256 · "+evidence;
+          file.dispatchEvent(new Event("input",{bubbles:true}));
+        }catch{status.textContent="Could not read the record. Choose the file again.";}
+      };
+      return ()=>{
+        if(!observation.value||!confirmed.checked||!evidence||checked!==file.files[0])return;
+        return [{action:"service_review",id:row.id,binding:row.binding,
+          observation:observation.value,evidence,confirm:true},
+          "Save this local observation?\n"+title+"\n"+who+"\nRequest "+observation.value+
+          "\nSHA-256 · "+evidence+"\nThis cannot retry the call or release the cost hold."];
+      };
+      });
+      draft.dataset.attempt=JSON.stringify([row.id,row.binding,who]);
+      card.append(draft);
+    }
+    box.append(card);
+  }
+  body.append(box);
+}
+
 function permissions(body,data,people,commit,now){
   const targets=grantTargets(data,people,now());
   if(!data.grants.length)body.append(node("p","","No standing permissions. Each permission covers one action on one target."));
   for(const g of data.grants){
-    const op=operations[g.action]||label(g.action),actor=identity(people,g.actor);
+    const op=permissionName(g),actor=identity(people,g.actor),spec=g.initiative;
     const status=g.expires_at<=now()&&g.status!=="revoked"?"expired":g.status;
     const saved=audience(g.members),target=targets.find(t=>t.target===g.target&&t.action===g.action);
-    const title=target?.label||(email(g.action)?"":g.target);
+    const title=target?.label||spec?.repo||(email(g.action)?"":g.target);
     const box=detail("#"+g.id+" · "+op,status+(g.available?"":" · Target unavailable")+" · "+actor+(title?" · "+title:""));
-    box.append(facts([["Approved people",saved],["Target",g.target],["Expires",date(g.expires_at)],
-      ["Actions per day",g.day_limit],["Total",dollars(g.limit_micros)],["Per action",dollars(g.max_micros)],
-      ["Spent",dollars(g.spent_micros)],["Held",dollars(g.held_micros)],["Evidence",g.evidence],["Correction",g.remedy]]));
+    const address=spec?spec.repo+" · "+spec.base:g.target;
+    const limits=spec?[["Category",spec.category],["Goal",spec.goal],["Testing",spec.terms],["Proposals",spec.used+" of "+spec.proposals],
+      ["Attempts per job",spec.attempts],["Latest",spec.latest]]:
+      [["Total",dollars(g.limit_micros)],["Per action",dollars(g.max_micros)],
+       ["Spent",dollars(g.spent_micros)],["Held",dollars(g.held_micros)]];
+    box.append(facts([["Approved people",saved],["Target",address],["Expires",date(g.expires_at)],
+      ["Actions per day",g.day_limit],...limits,["Evidence",g.evidence],["Correction",g.remedy]]));
     if(g.team)box.append(note("Only the approved reporting paths qualify. Later hires are excluded."));
     if(email(g.action)&&g.included)box.append(note("Included email pricing confirmed."));
+    if(managedService(g.action))box.append(note(g.managed===true?managedScope:"Ordinary member turns only. Revoke and grant again to include managed tasks."));
+    if(g.pause)box.append(note(identity(people,g.pause.actor)+" paused this permission on "+date(g.pause.at)+" for "+g.pause.cause+"."));
     if(status==="paused")box.append(note("To re-enable access, revoke this permission and create a new one."));
     const buttons=node("div","buttons");
     for(const action of status==="active"?["pause","revoke"]:status==="paused"?["revoke"]:[]){
       const title=action==="pause"?"Pause":"Revoke";
       buttons.append(button(title,()=>commit({action,id:g.id,revision:g.revision},
-        title+" permission #"+g.id+"?\n"+actor+"\n"+saved+"\n"+op+" · "+g.target),"learn-change"));
+        title+" permission #"+g.id+"?\n"+actor+"\n"+saved+"\n"+op+" · "+address),"learn-change"));
     }
     if(buttons.childElementCount)box.append(buttons);
     body.append(box);
   }
   if(targets.length&&[...people.values()].some(p=>!p.simulated))body.append(grantForm(targets,people,commit,now,data.scope));
   else body.append(node("p","","No eligible targets. Connect a project account or configure a supported integration."));
+  serviceReviews(body,data.service_reviews,people,commit);
   correspondence(body,data.mail,targets,people,commit,now);
   body.append(button("Project accounts · X and Reddit",()=>{
     const resources=$("resources"),accounts=$("project-accounts");
@@ -425,7 +638,9 @@ function permissions(body,data,people,commit,now){
 
 function matchesGrant(grant,intent){
   const b=intent.body;
-  return grant.action===b.operation&&(!b.included||grant.included===true)&&["actor","team","target","expires_at","day_limit","limit_micros",
+  if(!!b.initiative!==!!grant.initiative||b.initiative&&
+    !["category","goal","proposals","attempts"].every(k=>grant.initiative[k]===b[k]))return false;
+  return grant.action===b.operation&&(b.managed===true)===(grant.managed===true)&&(!b.included||grant.included===true)&&["actor","team","target","expires_at","day_limit","limit_micros",
     "max_micros","evidence","remedy"].every(k=>grant[k]===b[k])&&
     JSON.stringify([...grant.members].sort())===JSON.stringify(intent.ids);
 }
@@ -451,6 +666,10 @@ function mailReceipt(data,intent){
 function receipt(data,intent){
   const b=intent.body,r=data.result,study=b.action==="observe"||b.action==="stop_study";
   if(data.request_id!==b.request_id||!Number.isSafeInteger(r?.id)||r.id<1||(b.id!=null&&r.id!==b.id))throw Error();
+  if(b.action==="service_review"){
+    if(r.status!=="reviewed"||r.observation!==b.observation||r.evidence!==b.evidence)throw Error();
+    return "Local observation saved for request #"+r.id+". No resend or change to billing.";
+  }
   if(b.action.startsWith("mail_"))return mailReceipt(data,intent);
   if(!Number.isSafeInteger(r.revision)||r.revision<1)throw Error();
   const row=(study?data.studies:data.grants).find(item=>item.id===r.id);
@@ -537,10 +756,17 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(pending&&!loading&&!saving&&!stale&&!sameScope(pending))
       message.textContent="The team or target changed. Check existing permissions, then clear the retry.";
     forget.disabled=loading||saving;
-    for(const item of body.querySelectorAll("fieldset,.learn-change"))item.disabled=!available()||!!pending;
+    for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
   }
-  function show(data){
+  function show(data,saved=null){
     if(!valid(data))throw Error();
+    // A file picker cannot be restored from text. Keep the existing editor
+    // only while the server still offers exactly that independent attempt.
+    const drafts=new Map();
+    if(saved)for(const form of body.querySelectorAll("form[data-edited]")){
+      const editor=form.closest("[data-attempt]");
+      if(editor)drafts.set(editor.dataset.attempt,editor);
+    }
     board=data;
     const people=roster(data);
     team=signature(people);offset=data.now*1000-Date.now();
@@ -548,6 +774,17 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const mailOpen=body.querySelector("#correspondence")?.open;
     stale=false;dirty=false;body.replaceChildren();
     draw(body,data,people,commit,now,ask);
+    for(const editor of body.querySelectorAll("[data-attempt]")){
+      const prior=drafts.get(editor.dataset.attempt);
+      if(!prior)continue;
+      const [id]=JSON.parse(editor.dataset.attempt);
+      if(saved?.action==="service_review"&&saved.id===id)continue;
+      editor.replaceWith(prior);
+      dirty=true;
+      if(prior.open)for(let node=prior.parentElement;node!==body;node=node.parentElement){
+        if(node.tagName==="DETAILS")node.open=true;
+      }
+    }
     if(mailOpen&&$("correspondence"))$("correspondence").open=true;
   }
   async function read(manual=false){
@@ -569,8 +806,10 @@ function section(box,draw,{api,expires,members,owner,ask}){
       if(seq===serial){loading=false;controls();}
     }
   }
-  function commit(payload,question,withdraw=false){
+  function commit(payload,question,withdraw=false,source=null){
     if(!available()||pending)return;
+    if([...body.querySelectorAll("form[data-edited]")].some(form=>form!==source&&!form.closest("[data-attempt]")))
+      question+="\nSaving will discard changes in other unfinished forms.";
     const ids=payload.action==="grant"?branch(roster(board),payload.actor,payload.team):[];
     const sender=payload.action==="mail_contact"?board.mail.inquiries.find(q=>q.id===payload.source&&q.actor===payload.actor)?.sender:null;
     send({body:{...payload,request_id:crypto.randomUUID()},question,team,ids,sender,withdraw});
@@ -587,7 +826,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
       pending=null;
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      show(data);
+      show(data,request);
       feedback(copy);
     }catch(error){
       if(pending!==intent)return;
@@ -608,9 +847,19 @@ function section(box,draw,{api,expires,members,owner,ask}){
     loading=stale=dirty=refreshOnReturn=false;team="";board=null;asOf.textContent=message.textContent="";
     body.replaceChildren();
   }
-  body.oninput=()=>{dirty=true;if(available()&&!pending)message.textContent="";};
+  body.oninput=event=>{
+    const form=event.target.closest("form");
+    if(form)form.dataset.edited="yes";
+    dirty=true;
+    if(available()&&!pending)message.textContent="";
+  };
+  const editing=()=>dirty&&!pending;
+  box.querySelector("summary").addEventListener("click",event=>{
+    if(box.open&&editing()&&!confirm("Discard unsaved changes and close this section?"))event.preventDefault();
+  });
   box.ontoggle=()=>{if(box.open)read();else reset();};
   return {
+    editing,
     hasDraft:()=>dirty||!!pending,
     review(){
       if(box.hidden||!owner())return;
@@ -636,6 +885,7 @@ export function learningPanel(access){
   const work=section($("experiments"),studies,access),settings=section($("permissions"),permissions,access);
   $("project-permissions").onclick=settings.review;
   return {
+    editing:()=>work.editing()||settings.editing(),
     hasDraft:()=>work.hasDraft()||settings.hasDraft(),
     update(view){
       work.update(access.owner()&&view==="activity");

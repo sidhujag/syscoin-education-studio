@@ -275,11 +275,17 @@ preserve kind, copy criterion into verify and targets unchanged, and limit cents
 For a compute retry copy the original compute_trials request_id values into task.evidence_jobs.
 The original brief carries forward automatically. Use brief for the new approach. Explain a blocker to the
 manager instead of repeating the same test. Set followup to zero for unrelated work."""
-    return guide
+    from . import org_method_cases
+    return guide+org_method_cases.offer(db,who,now,context,schema)
 
 
 def current(db, context, now):
     # Re-resolve reporting lines, withdrawal, and exact evidence at send and commit.
+    if context.get("method_choices"):
+        from . import org_method_cases
+        who=store.member(db,context["you"]["id"],active=False)
+        if not who["active"] or not tasks.eligible(who) or not org_method_cases.choices_current(db,who,now,context):
+            return False
     offered=[context.get(k,[]) for k in ("quality_inbox","quality_followup")]
     ids=[v["task_id"] for group in offered for v in group]
     if not ids:
@@ -387,6 +393,8 @@ def review(db,who,now,context,decision):
                        now,reason,route,cents,int(up),ident)).rowcount:
         return
     db.execute("UPDATE org_task_tests SET evidence=? WHERE job=?",(store.compact(coverage),ident))
+    from . import org_method_cases
+    org_method_cases.reviewed(db,item,actor,outcome,coverage)
     author=item["author"]
     if outcome=="met" and actor!=author and org_evidence.credit(db,item):
         org_growth._record(db,now,author,"verified",ident,"Manager checked a task",

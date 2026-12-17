@@ -251,7 +251,8 @@ def manage(service,data):
 
 
 def due(db,swarm,now):
-    if swarm.org_shutdown.is_set() or not ledger.installed(db) or not org_capacity.matches(db,swarm):
+    if (swarm.org_shutdown.is_set() or not ledger.installed(db) or not org_capacity.matches(db,swarm)
+            or not org_runtime.maintenance_allowed(db,swarm)):
         return False
     return bool(db.execute("""SELECT 1 FROM org_agent_signup WHERE status='queued'
          OR (status='allowed' AND expires_at<=?)

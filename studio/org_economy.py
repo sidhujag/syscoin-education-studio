@@ -444,6 +444,9 @@ def _members(db,now,winners,spent,active):
         score["earned"] += 1
         score["unspent"] += task not in spent
         score["improvements"] += json.loads(entry["measurement"])["outcome"]=="improved"
+    from . import org_guides
+    for author,adopters in org_guides.adopters(db,now):
+        people.setdefault(author,set()).update(adopters)
     for allocation in active:
         rows[allocation["recipient"]]["allocated"]+=1
     for item in spent.values():

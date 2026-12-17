@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources } from "./ui.js";
+import { $, node, text, answerWithSources, waitTime } from "./ui.js";
 import { storyboardPanel } from "./storyboard.js";
 
 const labels={
@@ -11,6 +11,38 @@ const labels={
   unresolved:"No final receipt · allowance held",
   unknown:"Checking provider receipt",limit:"Session budget reached",rejected:"Provider declined"
 };
+
+export function decisionWait(info,now,memberName,same){
+  const panel=$("owner-wait");
+  if(!info||!(info.open||info.history.length)){
+    panel.hidden=true;panel.open=false;panel.replaceChildren();return;
+  }
+  panel.hidden=false;
+  if(!same||!panel.firstChild){
+    const stats=[info.answered_30d+" answered"];
+    if(info.mean_seconds_30d!=null)stats.push(waitTime(info.mean_seconds_30d)+" average wait");
+    if(info.superseded_30d)stats.push(info.superseded_30d+" superseded");
+    panel.replaceChildren(node("summary"),node("small","","Past 30 days · "+stats.join(" · ")),
+      node("small","","Time starts when a member asks you directly or Aster refers the question to you."));
+    if(info.unavailable)panel.append(node("small","",info.unavailable+" unavailable · Excluded from answer times"));
+    for(const row of info.history){
+      const label="Decision #"+row.id;
+      if(row.status!=="answered"){
+        panel.append(node("small","",label+" · "+(row.status==="superseded"?"Superseded":"Unavailable")));
+        continue;
+      }
+      const via=row.route==="direct"?"direct":"via Aster";
+      const line=node("small","",label+" · "+memberName(row.lead_id)+" · "+via+" · "+row.title);
+      line.append(node("br"),document.createTextNode("Answered in "+waitTime(row.wait_seconds)+" · "+
+        new Date(row.answered_at*1000).toLocaleString()));
+      panel.append(line);
+    }
+  }
+  panel.firstChild.textContent="Owner decisions · "+(info.open?
+    info.open+" waiting · oldest "+waitTime(now-info.oldest_at):"None waiting");
+  for(const label of $("initiatives").querySelectorAll("[data-wait]"))
+    label.textContent="Waiting "+waitTime(now-Number(label.dataset.wait));
+}
 
 function workStatus(item){
   if(item.review)return "Ready for your review";
@@ -123,6 +155,9 @@ export function initiative(item,{memberName,elapsed,review,ask,available,browser
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
   const buttons=node("div","buttons");
   if(item.category==="Decision"){
+    const since=node("span","",elapsed(item.updated_at));
+    since.dataset.wait=String(item.updated_at);
+    card.lastChild.replaceChildren(memberName(item.lead_id)+" · ",since);
     const answer=node("button","primary","Answer");
     answer.onclick=()=>decide(item);
     buttons.append(answer);
@@ -181,7 +216,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   }
   function matches(source,card){
     return card?.category==="Decision"&&card.status==="needs_decision"&&
-      ["id","revision","lead_id","title","work_id","work_version","question","recommendation"]
+      ["id","revision","lead_id","title","work_id","work_version","question","recommendation","route"]
         .every(key=>!(key in source)||source[key]===card[key]);
   }
   function check(inbox,cards){
@@ -236,12 +271,14 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     try{data=await api("briefing",null,"&item=decision:"+id);}
     catch(e){if(live()&&!item.changed)status.textContent=e.message||"Reopen this request to try again.";return;}
     if(!live()||item.changed)return;
-    if(!matches(item.source,data)||!validId(id)||!validId(revision)||revision<=id||!data.lead_id)return item.stale();
+    const direct=data.route==="direct"&&revision===id&&data.recommendation==="";
+    if(!matches(item.source,data)||!validId(id)||!validId(revision)||(!direct&&revision<=id)||!data.lead_id)return item.stale();
     const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
     if(!linked)return item.stale();
     item.source=data;
     content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
-       node("p","",data.question),node("strong","","Aster’s recommendation"),node("p","",data.recommendation));
+       node("p","",data.question));
+    if(!direct)content.append(node("strong","","Aster’s recommendation"),node("p","",data.recommendation));
     if(data.work){
       const work=node("details","trace");
       work.append(node("summary","","Work #"+data.work_id+" · Revision "+data.work_version+" · "+data.work.title),

@@ -26,6 +26,8 @@ To leave work for the next Start, uncheck **Reply now**. Earlier queued messages
 
 **Work → Inbox** lists direct messages, replies to your group messages and group mentions of **@owner**. Enable browser alerts here if you want them while Studio is open. They show the type of message and keep the text private. Opening one takes you to its conversation. Browser support and notification permissions vary. Reading a request leaves any decision open.
 
+**Work → Owner decisions** shows how long each open question has waited since a member asked you directly or Aster referred it to you. Expand the summary for the latest 20 outcomes and the average time to **Answer** over the last 30 days. Only answers saved through that action count. Superseded questions and unavailable evidence stay out of the average. An answer gives private direction. Any grant or release still requires its own approval.
+
 A reply can include a suggested question in grey. Click it or press **Tab** in the empty composer to edit it. Delete your draft to bring back the same suggestion. **Enter** or **Send** sends it. The member suggests the question in the original answer, so viewing it or clearing the draft does not spend another call.
 
 Select **New group** and choose people individually or include a manager's current team. Open the group header to change membership. Adding someone gives them future posts only. The owner can still see the history. A reply follows the original message even across restarts and changes of topic.

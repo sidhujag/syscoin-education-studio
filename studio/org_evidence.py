@@ -115,7 +115,7 @@ _REQUIRES=re.compile(r"\b(\d{1,3}|"+'|'.join(_NUMBERS)+r")\s+"
     r"(?:executions?|trials?|(?:benchmark )?runs?|ejecuci[oó]n(?:es)?|pruebas?)\b")
 _EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\b\s*(?:ids?\s*)?[:=]?\s*"
     r"((?:#\s*)?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&\s*)(?:#\s*)?\d+)*)\b(?![.]\d)")
-_LOCAL=re.compile(r"\b(?:compute pool|lookup-v1|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
+_LOCAL=re.compile(r"\b(?:compute pool|lookup-v1|zksys-rpc-v1|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
                   r"|(?:linked|measured|observed|submitted|distinct|fresh|successful|compare|verify) (?:the )?(?:executions?|runs?))\b"
                   r"|\bruns?\s*#")
 _NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
@@ -123,6 +123,7 @@ _COPY=re.compile(r"\b(?:wording|(?:provided|supplied|quoted) (?:copy|text|excerp
                  r"|(?:draft|caption|glossary|excerpt|copy) (?:explicitly )?(?:say|state|mention|include|count|describe)s?"
                  r"|redacción|(?:borrador|glosario|extracto) (?:dice|menciona|incluye))\b")
 _COUNTED_ACTION=re.compile(r"\b[\w-]+ (runs \d+) [a-z][\w-]*s\b")
+_FIXTURE=re.compile(r"\b(?:lookup-v1|zksys-rpc-v1)\b")
 TRIAL_RULES=("","observe","equal_output","meet_target","miss_target")
 
 
@@ -132,6 +133,18 @@ def _editorial(choice):
     tests=[choice.get("verify",choice.get("criterion","")),*(t["test"] for t in choice.get("targets",()))]
     checks=key(" ".join(tests))
     return choice.get("kind")=="review" and _COPY.search(checks) and not _NOUN.search(checks)
+
+
+
+
+def _matching_fixtures(choice,runs):
+    # A successful measurement in another unit cannot satisfy a named review.
+    if choice.get("kind")!="review":
+        return True
+    fields=[choice.get(k,"") for k in ("title","brief","verify","criterion","result")]
+    fields.extend(t.get("subject","")+" "+t["test"] for t in choice.get("targets",()))
+    names=set(_FIXTURE.findall(key(" ".join(fields))))
+    return not names or names=={run.get("benchmark") for run in runs}
 
 
 def _rule(choice,linked):
@@ -180,6 +193,8 @@ def prepare(db,context,choice):
     rule=_rule(choice,bool(pins))
     if len(pins)<rule.get("minimum_executions",0):
         raise store.Conflict("Link enough distinct, completed executions to satisfy the test.")
+    if not _matching_fixtures(choice,(offered[i] for i in requests)):
+        raise store.Conflict("Link the named benchmark results for this review.")
     # Older callers cannot distinguish unbound compute claims from unrelated
     # work. Return their result for inspection without granting experience.
     binding=(not offered or "evidence_jobs" in choice,pins)
@@ -234,7 +249,8 @@ def trials(db,job):
             # These observations are derived from the pinned inputs and output.
             # Keep the digest stable for runs already assigned or reviewed.
             data.append(dict(request_id=request,reused=request!=execution,same_worker=run.get("same_worker"),
-                             **{k:run[k] for k in ("benchmark","metric","unit","value","target","outcome") if k in run},
+                             **{k:run[k] for k in ("benchmark","metric","unit","value","target","outcome",
+                                                   "fixture","failed_cases") if k in run},
                              **_facts(run)))
     return data
 
@@ -391,7 +407,7 @@ def satisfied(item):
     runs=item.get("compute_trials",())
     actual={r["execution_id"] for r in runs}
     rule=_rule(item,bool(runs))
-    if len(actual)<rule.get("minimum_executions",0):
+    if len(actual)<rule.get("minimum_executions",0) or not _matching_fixtures(item,runs):
         return False
     check=rule.get("trial_check")
     if check=="equal_output" and len({r["output"] for r in runs})!=1:

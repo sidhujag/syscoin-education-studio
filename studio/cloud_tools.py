@@ -62,11 +62,22 @@ def eligible(db, now, context):
     return used["calls"]+reserved+2<=ctl["budget"]
 
 
-def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only=False):
+def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only=False, context=None):
     """The authenticated turn fixes the audience. No model-provided member IDs or scopes."""
     from . import cloud_context, org_coordination, org_perspective, org_readers
     if org_readers.reading(who):
         return {"matches":[]}
+    if query=="@access" or query.startswith("@access:"):
+        from . import org_access
+        if notes_only:
+            return []
+        if context is not None and not org_access.private(context):
+            return {"matches":[]}
+        return {"matches":[],"access":org_access.lookup(db,who,query,now,
+                        inputs=inputs if context is not None else None)}
+    if query=="@receipts" or query.startswith("@receipts:"):
+        from . import org_service_receipts
+        return [] if notes_only else {"matches":[],**org_service_receipts.lookup(db,who,query,inputs,now,context)}
     if query=="@tasks" or query.startswith("@tasks:"):
         from . import cloud_session_api
         return [] if notes_only else {"matches":[],**cloud_session_api.tasks(db,who,query,inputs,now)}
@@ -165,7 +176,16 @@ def continuation(swarm, key, clock, result, usage, who, context, revisions, inpu
             from . import org_review_links
             from .cloud_toolkit import lookup
             results=lookup(result.call_id,result.query,
-                lambda q: search(db,current,q,getattr(swarm,"org_index",None),inputs,trace,now))
+                lambda q: search(db,current,q,getattr(swarm,"org_index",None),inputs,trace,now,context=context))
+            if choices:=results.get("approved_skills"):
+                from . import org_skills
+                # Keep the original request intact. The final structured reply can use only
+                # the server-selected revisions from this search or the original offer.
+                cards=inputs.skill_choices[actor]=org_skills.lookup_cards(db,actor,choices)
+                for choice,card in zip(choices,cards,strict=True):
+                    choice.update(field=card["field"],steps=card["steps"])
+                results["use_skill"]=("Optional in this reply. Set skill.action to run with the chosen id, "
+                    "revision and 1–8 refs. Studio checks and runs it after this reply. Do not claim a result yet.")
             # The first packet's memory does not include on-demand results. Keep
             # their exact visible spans private until the reply is committed.
             inputs.reference_sources.update(org_review_links.note_sources(db,results.get("matches",())))

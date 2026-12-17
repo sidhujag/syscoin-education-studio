@@ -282,6 +282,9 @@ class Provider:
                     compute["required"]=list(compute["properties"])
                 if task:=spec.get("properties",{}).get("task"):
                     task["required"]=list(task["properties"])
+                for option in spec["properties"].get("study",{}).get("anyOf",()):
+                    if "collaborators" in option.get("properties",{}):
+                        option["required"]=list(option["properties"])
                 project=spec.get("properties",{}).get("project",{})
                 if "attach_work" in project.get("properties",{}) and "attach_work" not in project["required"]:
                     project["required"].append("attach_work")

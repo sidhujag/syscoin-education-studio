@@ -84,11 +84,11 @@ class Mail(TestCase):
         connect(rev=1)
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT cursor FROM org_accounts WHERE member_id='coordinator'").fetchone()[0],1234)
-        self.assertIsNone(cloud_mail._reserve(self.path,self.now+1000))
+        self.assertIsNone(cloud_mail._reserve(self.f.worker.swarm,self.now+1000))
         self.assertFalse(self.created)
         # Only a normal owner save with no reconnect file enables new requests.
         self.f.action("resource",action="save",slot="botsinbox",revision=2,value=self.key)
-        self.assertEqual(cloud_mail._reserve(self.path,self.now+1000)[0],"protocol")
+        self.assertEqual(cloud_mail._reserve(self.f.worker.swarm,self.now+1000)[0],"protocol")
 
     def test_subset_reconnect_does_not_refresh_omitted_inboxes(self):
         rows,_,_,connect=self.recovery()

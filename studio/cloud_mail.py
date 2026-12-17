@@ -4,7 +4,7 @@ import re
 import secrets
 import time
 
-from . import cloud_resources as resources, org_inboxes as inbox, org_mail, org_mailbox, org_store as store
+from . import cloud_resources as resources, org_inboxes as inbox, org_mail, org_mailbox, org_runtime, org_store as store
 
 
 def verify_links(key, raw):
@@ -145,11 +145,15 @@ _NEXT="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS
            ORDER BY x.member_id IS NULL,e.decided_at,m.id LIMIT 1"""
 
 
-def _reserve(path,now):
-    with store.database(path,write=True) as db:
+def _enabled(db,swarm):
+    return not org_runtime._shutdown(swarm) and org_runtime.api_authorized(db,swarm)
+
+
+def _reserve(swarm,now):
+    with store.database(swarm.db_path,write=True) as db:
         ctl=store.settings(db)
         row=db.execute(_NEXT,(now,now,now)).fetchone()
-        if not ctl["enabled"] or not row:
+        if not row or not _enabled(db,swarm):
             return None
         # Stable across a lost POST response and worker or key replacement.
         actor,provider=row["actor"],row["provider"]
@@ -172,7 +176,7 @@ def _reserve(path,now):
 
 def _provision(service,now,clock):
     path=service.swarm.db_path
-    claim=_reserve(path,now)
+    claim=_reserve(service.swarm,now)
     if not claim:
         return
     actor,provider,revision,client,name,attempt,epoch,requested=claim
@@ -180,7 +184,7 @@ def _provision(service,now,clock):
 
     def current(db):
         ctl=store.settings(db)
-        return (ctl["enabled"] and ctl["epoch"]==epoch and not service.swarm.org_shutdown.is_set()
+        return (ctl["epoch"]==epoch and _enabled(db,service.swarm)
                 and db.execute("""SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
                     JOIN org_members m ON m.id=r.member_id JOIN org_enrollment e USING(member_id)
                     WHERE r.member_id=? AND m.active AND r.attempt=? AND p.revision=? AND p.enabled=1
@@ -269,7 +273,7 @@ def tick(service,clock=time.time):
     path=service.swarm.db_path
     now=int(clock())
     with store.database(path) as db:
-        if not store.settings(db)["enabled"] or service.swarm.org_shutdown.is_set():
+        if not _enabled(db,service.swarm):
             return
         providers=dict(db.execute("SELECT provider,revision FROM org_mail_pool WHERE enabled"))
         if not providers:
@@ -280,5 +284,5 @@ def tick(service,clock=time.time):
     for _ in range(4):
         if service.swarm.org_shutdown.is_set() or not inbox.refresh(
                 path,providers=providers,clock=clock,credentials=lambda p:_key(service,p,providers[p]),
-                stopping=service.swarm.org_shutdown.is_set):
+                stopping=service.swarm.org_shutdown.is_set,authorized=lambda db:_enabled(db,service.swarm)):
             break

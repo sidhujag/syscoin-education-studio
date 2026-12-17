@@ -50,7 +50,8 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
     with org_store.database(swarm.db_path) as db:
         cards=list(_writing_limits(db,now))
         cards.extend(org_operations.owner_notices(db))
-        cards.extend(org_decisions.owner_requests(db,now))
+        decisions,owner_wait=org_decisions.owner_board(db,now)
+        cards.extend(decisions)
         projects,more_projects = _projects(db,now,project_page or page)
         unavailable=org_lineage.Inputs().filter(db,now,"work",(row["work_id"] for row in projects))
         for row in projects:
@@ -91,7 +92,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                                 not r.get("review"),r["status"]!="blocked",
                                 r["status"] in ("done","paused","answered","accepted","historical","cancelled","completed"),
                                 -r["updated_at"]))
-        return dict(items=cards,threads=threads,retired=inbox["retired"],more_threads=inbox["more"],
+        return dict(items=cards,threads=threads,owner_wait=owner_wait,retired=inbox["retired"],more_threads=inbox["more"],
                     more_projects=more_projects,
                     stale_groups=inbox["stale_groups"],archived_groups=inbox["archived_groups"])
 

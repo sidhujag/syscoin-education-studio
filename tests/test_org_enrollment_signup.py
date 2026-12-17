@@ -151,6 +151,17 @@ class Enrollment(TestCase):
         self.adapter.responses.extend([provider.ORG,provider.INBOX,{"verified":True}])
         self.assertEqual(self.decide("verify",otp_code=provider.CODE)["status"],"verified")
 
+    def test_different_model_cannot_expire_an_authorized_signup(self):
+        self.allow()
+        self.stage()
+        with patch.object(self.swarm,"org_api_model","other"):
+            self.assertFalse(self.tick())
+            self.assertEqual(self.card()["status"],"queued")
+            self.assertFalse(self.adapter.events)
+        self.adapter.responses.extend([provider.CREATED,provider.ORG,provider.INBOX])
+        self.assertTrue(self.tick())
+        self.assertEqual(self.card()["status"],"receive_only")
+
     def test_full_registration_restart_owner_verification_and_no_prior_reads(self):
         self.assertFalse(self.tick())
         self.signup()

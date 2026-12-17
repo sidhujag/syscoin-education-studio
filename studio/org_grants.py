@@ -10,6 +10,7 @@ from . import org_roster, org_store as store
 
 
 SERVICE_ACTIONS = ("service_read", "service_write", "service_compute")
+MANAGED_SERVICES = ("service_read", "service_compute")
 EMAIL_ACTIONS = ("email_reply", "email_send")
 ACTIONS = ("draft_pr", "social_read", "publish", "correct", "rpc_rollout", *SERVICE_ACTIONS, *EMAIL_ACTIONS)
 _MAX = 2**53-1  # Integer USD micros must survive a browser round trip.
@@ -19,6 +20,13 @@ _FIELDS = {"action", "operation", "actor", "team", "target", "day_limit", "expir
 
 def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_grants'").fetchone() is not None
+
+
+def managed(db):
+    """Earlier permissions and earlier clients never opted in to managed tasks."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_managed_grants'").fetchone():
+        return set()
+    return {r[0] for r in db.execute("SELECT grant_id FROM org_managed_grants")}
 
 
 def install(db):
@@ -83,6 +91,8 @@ def manage(db, now, data, targets):
     mail = data.get("operation") in EMAIL_ACTIONS
     if mail:
         fields.discard("included")
+    if data.get("operation") in MANAGED_SERVICES and data.get("managed") is True:
+        fields.discard("managed")
     if action != "grant" or fields != _FIELDS or data["confirm"] is not True:
         raise ValueError("Confirm the exact permission to grant.")
     operation, target = data["operation"], data["target"]
@@ -119,6 +129,9 @@ def manage(db, now, data, targets):
         (actor, team, operation, target, now, expires, daily, total, maximum, evidence, remedy)).lastrowid
     db.executemany("INSERT INTO org_grant_members VALUES(?,?,?)",
                    ((key, member, path) for member, path in paths.items()))
+    if data.get("managed") is True:
+        db.execute("CREATE TABLE IF NOT EXISTS org_managed_grants(grant_id INTEGER PRIMARY KEY REFERENCES org_grants(id))")
+        db.execute("INSERT INTO org_managed_grants VALUES(?)",(key,))
     return {"id": key, "revision": 1}
 
 
@@ -154,8 +167,17 @@ def view(db, now):
     if not installed(db):
         return []
     result = []
+    opted=managed(db)
+    pauses={}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_grant_pauses'").fetchone():
+        pauses={r["grant_id"]:dict(actor=r["actor"],at=r["at"],cause=r["cause"])
+                for r in db.execute("SELECT * FROM org_grant_pauses")}
     for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC"):
         item = dict(row)
+        if row["id"] in pauses:
+            item["pause"]=pauses[row["id"]]
+        if row["id"] in opted:
+            item["managed"]=True
         item["team"] = bool(item["team"])
         if item["action"] in EMAIL_ACTIONS:
             item["included"] = item["max_micros"] == 0

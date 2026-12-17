@@ -40,11 +40,11 @@ class Requests(TestCase):
                 self.assertIn("queued",org_mailbox.request(db,actor,f.now,{},{"inbox_for":"self"}))
                 self.assertEqual(org_inboxes._email_state(db,actor)["state"],"proposed")
             self.assertEqual(db.execute("SELECT count(*) FROM org_enrollment WHERE plan='botsinbox:'||member_id").fetchone()[0],42)
-        leases=[cloud_mail._reserve(f.path,f.now) for _ in people]
+        leases=[cloud_mail._reserve(f.swarm,f.now) for _ in people]
         self.assertCountEqual([row[0] for row in leases],people)
-        self.assertIsNone(cloud_mail._reserve(f.path,f.now))
+        self.assertIsNone(cloud_mail._reserve(f.swarm,f.now))
         f.restart()
-        self.assertEqual(cloud_mail._reserve(f.path,f.now+181)[3],leases[0][3])
+        self.assertEqual(cloud_mail._reserve(f.swarm,f.now+181)[3],leases[0][3])
         self.assertEqual(f.usage()["calls"],0)
 
     def test_simultaneous_workers_serialize_creation_per_connection(self):
@@ -53,9 +53,9 @@ class Requests(TestCase):
         with store.database(f.path,write=True) as db:
             for actor in ("auxpow","marketing"):
                 org_mailbox.request(db,actor,f.now,{},{"inbox_for":"self"})
-        claim=cloud_mail._reserve(f.path,f.now)
-        self.assertIsNone(cloud_mail._reserve(f.path,f.now))
-        self.assertEqual(cloud_mail._reserve(f.path,f.now+181)[3],claim[3])
+        claim=cloud_mail._reserve(f.swarm,f.now)
+        self.assertIsNone(cloud_mail._reserve(f.swarm,f.now))
+        self.assertEqual(cloud_mail._reserve(f.swarm,f.now+181)[3],claim[3])
 
     def test_paused_grant_retains_one_result_until_the_request_is_resolved(self):
         f=self.f
@@ -63,12 +63,12 @@ class Requests(TestCase):
         cloud_mail.configure(f.path,slot,1,True,f.now)
         question=f.ask("engineering","Get an address for Bina and confirm it.")
         f.tick(inbox_for="auxpow")
-        claim=cloud_mail._reserve(f.path,f.now)
+        claim=cloud_mail._reserve(f.swarm,f.now)
         cloud_mail.configure(f.path,slot,2,False,f.now+1)
         f.restart()
-        self.assertIsNone(cloud_mail._reserve(f.path,f.now+301))
+        self.assertIsNone(cloud_mail._reserve(f.swarm,f.now+301))
         cloud_mail.configure(f.path,slot,3,True,f.now+302)
-        self.assertEqual(cloud_mail._reserve(f.path,f.now+303)[3],claim[3])
+        self.assertEqual(cloud_mail._reserve(f.swarm,f.now+303)[3],claim[3])
         with store.database(f.path,write=True) as db:
             org_mailbox.receipt(db,"auxpow",f.now+304,address="member@example.invalid")
             messages=org_chat.history(db,f.now+305,"dm:engineering")["items"]
@@ -117,7 +117,7 @@ class Requests(TestCase):
             self.assertEqual(answer["reply_to"],q)
             self.assertIn("left the team",answer["body"])
             self.assertFalse(db.execute("SELECT 1 FROM org_inbox_receipts").fetchall())
-        self.assertIsNone(cloud_mail._reserve(f.path,f.now+2))
+        self.assertIsNone(cloud_mail._reserve(f.swarm,f.now+2))
 
     def test_requester_can_only_use_the_current_reporting_tree(self):
         f=self.f
@@ -129,8 +129,8 @@ class Requests(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_enrollment WHERE plan!=''").fetchone())
             for actor in ("community-spanish","community","coordinator"):
                 self.assertIn("queued",org_mailbox.request(db,actor,f.now,{},{"inbox_for":"Kiko Lerma"}))
-        self.assertEqual(cloud_mail._reserve(f.path,f.now)[:2],("spanish-examples",slot))
-        self.assertIsNone(cloud_mail._reserve(f.path,f.now))
+        self.assertEqual(cloud_mail._reserve(f.swarm,f.now)[:2],("spanish-examples",slot))
+        self.assertIsNone(cloud_mail._reserve(f.swarm,f.now))
 
     def test_self_request_is_delivered_once_even_after_a_temporary_hold(self):
         f=self.f
@@ -139,7 +139,7 @@ class Requests(TestCase):
         question=f.ask("auxpow","Make yourself an inbox and tell me the address.")
         self.assertTrue(f.tick(inbox_for="self",email_plan="agentmail",report="Already verified."))
         self.assertEqual(f.sent[-1]["you"]["email"]["connected_providers"],["agentmail"])
-        self.assertEqual(cloud_mail._reserve(f.path,f.now)[:2],("auxpow",slot))
+        self.assertEqual(cloud_mail._reserve(f.swarm,f.now)[:2],("auxpow",slot))
         f.restart()
         with store.database(f.path,write=True) as db:
             for _ in range(2):
@@ -181,7 +181,7 @@ class Requests(TestCase):
             for context in ({"voice_request":{"source":"Studio call"}},{"voice_followup":{"source":"Studio call"}},
                             {"owner_followups":[{"id":1}]}):
                 self.assertIn(address,org_mailbox.request(db,"engineering",f.now,context,{"inbox_for":"auxpow"}))
-        self.assertIsNone(cloud_mail._reserve(f.path,f.now))
+        self.assertIsNone(cloud_mail._reserve(f.swarm,f.now))
 
     def test_expired_creation_reconciles_before_a_same_second_new_request(self):
         f=self.f
@@ -190,11 +190,11 @@ class Requests(TestCase):
             with store.database(f.path,write=True) as db:
                 org_mailbox.request(db,"coordinator",f.now,{},dict(inbox_for=actor))
         ask("protocol")
-        claim=cloud_mail._reserve(f.path,f.now)
+        claim=cloud_mail._reserve(f.swarm,f.now)
         ask("auxpow")
         f.restart()
-        self.assertIsNone(cloud_mail._reserve(f.path,f.now+179))
-        recovered=cloud_mail._reserve(f.path,f.now+180)
+        self.assertIsNone(cloud_mail._reserve(f.swarm,f.now+179))
+        recovered=cloud_mail._reserve(f.swarm,f.now+180)
         self.assertEqual(recovered[:5],claim[:5])
         self.assertNotEqual(recovered[5],claim[5])
 
@@ -426,4 +426,4 @@ class Requests(TestCase):
         f.ask("auxpow","How many people have an inbox?")
         self.assertTrue(f.tick(email_plan="agentmail",report="The team has no linked inboxes."))
         self.assertFalse(f.rows("SELECT 1 FROM sqlite_master WHERE name='org_inbox_receipts'"))
-        self.assertEqual(cloud_mail._reserve(f.path,f.now)[:2],("auxpow","agentmail:auxpow"))
+        self.assertEqual(cloud_mail._reserve(f.swarm,f.now)[:2],("auxpow","agentmail:auxpow"))

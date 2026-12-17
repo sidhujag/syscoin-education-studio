@@ -5,7 +5,7 @@ import time
 from hashlib import sha256
 import logging
 
-from . import (cloud_agents, cloud_events, cloud_memory, cloud_provider, cloud_session_api, cloud_tools, org_capacity, org_lineage, org_runtime,
+from . import (cloud_agents, cloud_events, cloud_memory, cloud_provider, cloud_session_api, cloud_session_services, cloud_tools, org_capacity, org_lineage, org_runtime,
                org_sessions as tasks, org_steering, org_store as store)
 
 LOG = logging.getLogger(__name__)
@@ -54,6 +54,9 @@ def _claim(swarm, clock, hint=None):
             return
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
+        # The scheduler may have planned this tick before the owner changed deployments.
+        if not org_runtime.maintenance_allowed(db,swarm):
+            return
         row=_select(db,now,hint)
         if not row:
             return
@@ -62,10 +65,14 @@ def _claim(swarm, clock, hint=None):
         job.update(org_quality.assignment(db,row))
         from . import org_skills
         job["skills"]=org_skills.session_tools(db,job)
+        job["managed_services"]=bool(cloud_session_services.inventory(db,job,now))
         cloud_events.claim(db,cloud_events.SESSION,row["id"])
         job["expected"]=org_steering.expected(db,job)
         job["directions"]=len(job["expected"])
         job["cancel"]=bool(job["cancel"] or not tasks.valid(db,job,now,swarm))
+        if not job["cancel"]:
+            from . import org_method_cases
+            org_method_cases.attach(db,job,now)
         if job["started"] and job["cancel"] and now>=max(job["started"]+store.DAY,tasks.deadline(job)+3600):
             _unresolved(db,row,now)
             return
@@ -101,6 +108,8 @@ def _begin(service, job, clock):
         now=int(clock())
         row=db.execute("SELECT * FROM org_sessions WHERE id=? AND token=? AND state='queued' AND due>?",
                        (job["id"],job["token"],now)).fetchone()
+        if row and not org_runtime.maintenance_allowed(db,swarm,epoch=row["epoch"]):
+            return False
         if row and not tasks.valid(db,row,now,swarm):
             db.execute("UPDATE org_sessions SET state='cancelled',updated=? WHERE id=?",(now,job["id"]))
             return False
@@ -118,6 +127,7 @@ def _begin(service, job, clock):
         job["identity"] = cloud_memory.identity(db,actor,now,managed=True)
         from . import org_skills
         job["skills"]=org_skills.session_tools(db,job,start=now)
+        job["managed_services"]=bool(cloud_session_services.inventory(db,job,now))
         files = cloud_memory.workspace(db,actor,now) if job["kind"]=="check" else []
         if files:
             job["files"] = [item for _,item in files]
@@ -266,14 +276,14 @@ def _unresolved(db,row,now):
                 "No final receipt after a day. The allowance stays reserved. Studio will not resend this job.")
 
 
-def _lookup_owner(db,swarm,job,now,remote):
+def _lookup_owner(db,swarm,job,now,remote,*,service=False):
     row=db.execute("SELECT * FROM org_sessions WHERE id=? AND token=? AND due>?",
                    (job["id"],job["token"],now)).fetchone()
     if (not row or swarm.org_shutdown.is_set() or not tasks.valid(db,row,now,swarm)
             or row["actor"]!=job["actor"] or not tasks.can_continue(db,now,row)):
         return None
     if remote:
-        if (row["state"]!="running" or not row["session"] or not row["helpers"]
+        if (row["state"]!="running" or not row["session"] or not (row["helpers"] or service)
                 or any(row[k]!=job[k] for k in ("session","nonce","helpers","epoch","revision","cents"))
                 or not db.execute("SELECT 1 FROM org_member_stores WHERE actor=? AND memory=? AND history=?",
                                   (row["actor"],job["memory"],job["history"])).fetchone()):
@@ -288,8 +298,38 @@ def _can_send(swarm,row,clock):
     return not swarm.org_shutdown.is_set() and int(clock())<min(row["due"],tasks.deadline(row))
 
 
+def _service(swarm,job,clock,call,api,authorized):
+    """A helper cannot spend the parent's allowance by claiming the parent's turn."""
+    if not api or not authorized or not authorized() or not job.get("managed_services"):
+        return None
+    def current(db):
+        return _lookup_owner(db,swarm,job,int(clock()),True,service=True)
+    with store.database(swarm.db_path) as db:
+        row=current(db)
+        if not row or cloud_session_api.conflicts(db,row,[call]):
+            return None
+        fresh=cloud_session_services.check(db,row,call)
+    if fresh is None or fresh and not cloud_session_services.parent(api,call[0],call[2]):
+        return None
+    if not authorized():
+        return None
+    with store.database(swarm.db_path,write=True) as db:
+        row=current(db)
+        if not row:
+            return None
+        output=cloud_session_services.lookup(db,row,job,call,int(clock()))
+    if output is cloud_session_services.WAIT or not output:
+        return output
+    if not authorized():
+        return None
+    with store.database(swarm.db_path) as db:
+        return output if current(db) and _can_send(swarm,row,clock) else None
+
+
 def _lookup(swarm,job,clock,calls,*,api=None,authorized=None):
     """Read as the task owner. No SDK call or key access while the workspace is locked."""
+    if any(isinstance(q,cloud_session_services.Call) for _,_,q in calls):
+        return _service(swarm,job,clock,calls[0],api,authorized) if len(calls)==1 else None
     remote=any(isinstance(q,cloud_session_api.Request) for _,_,q in calls)
     if remote:
         if not api or not authorized:

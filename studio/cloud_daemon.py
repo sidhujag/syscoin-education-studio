@@ -116,7 +116,11 @@ def _schedule(service, interval, heartbeat):
                         if ready:
                             free = min(free,org_capacity.available(db,now,service.config.workers))
                         hints=cloud_events.ready(db,now) if free and enabled and getattr(swarm,"org_server_capacity",None) else {}
-                        if scheduled:
+                        # Standby revisions still heartbeat. Only the pinned worker
+                        # maintains a running team. Stop must still drain receipts.
+                        if ctl["enabled"] and not enabled:
+                            scheduled = ()
+                        elif scheduled:
                             scheduled += tuple(_external(db,swarm,now))
                     # Keep heartbeating while another deployment owns the workspace.
                     # A fresh Start synchronizes before this worker dispatches a turn.

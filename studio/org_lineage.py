@@ -74,7 +74,7 @@ def supersede(db, project, now, assignment=None):
     # A replacement brief supersedes the original question, even when Aster
     # has already sent a recommendation. Retain both events for history.
     db.execute(f"""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
-                AND id IN (SELECT event_id FROM org_decision_queue WHERE action IS NULL OR action='escalate')
+                AND id IN (SELECT event_id FROM org_decision_queue WHERE action IS NULL OR action IN ('escalate','direct'))
                 AND (id IN ({refs}) OR work_id IN
                     (SELECT ref FROM org_brief_links WHERE family='work' AND project_id=?)
                     OR id IN (SELECT event_id FROM org_decision_queue WHERE answer_id IN ({refs})))""",
@@ -155,11 +155,13 @@ class Inputs:
         self.alerts = None
         self.note_ids = ()
         self.sessions = []
+        self.service_receipts = []
         self.review_events = set()
         self.group_titles = set()
         self.project_fields = set()
         self.verified = ()
         self.skills = []
+        self.skill_choices = {}
         self.skill_offer = None
         self.guides = set()
         self.reference_sources = set()
@@ -167,6 +169,8 @@ class Inputs:
         self.inference = None
         self.inference_route = None
         self.member_route = None
+        self.access_grants = {}
+        self.access_views = []
 
     def current(self, db, now):
         if self.member_route and not self.member_route(db,now):
@@ -189,8 +193,22 @@ class Inputs:
             from . import org_guides
             if not org_guides.current(db,self.guides,now):
                 return False
-        if self.skills or self.skill_offer:
+        if self.service_receipts:
+            from . import org_service_receipts
+            if not org_service_receipts.current(db,now,self.service_receipts):
+                return False
+        if self.access_views:
+            from . import org_access
+            if not org_access.current(db,now,self.access_views):
+                return False
+        if self.skills or self.skill_choices or self.skill_offer:
             from . import org_skills
+            try:
+                for actor,cards in self.skill_choices.items():
+                    if org_skills.lookup_cards(db,actor,cards)!=cards:
+                        return False
+            except ValueError:
+                return False
             if not all(org_skills.current(db,actor,out) for actor,out in self.skills):
                 return False
             if self.skill_offer and not org_skills.offer_current(db,now,*self.skill_offer):
@@ -406,7 +424,7 @@ class Inputs:
         hidden = self.filter(db,now,"agenda",(r["id"] for r in reminders))
         for item in reminders:
             if item["id"] in hidden:
-                item["title"] = "This reminder belongs to a separate source review."
+                item.update(title="This reminder belongs to a separate source review.",held_event=True)
         # Simulated participants have no note IDs in their prompt. The
         # private trace is ordered exactly like the recalled memory list.
         for family in ("note","outlook"):

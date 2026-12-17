@@ -23,14 +23,18 @@ _GOALS = {
 _TOPIC = re.compile(r"\b(?:stud(?:y|ies)|experiments?|hypothes[ie]s|controlled trial|cohort|experimentos?|estudios?)\b",re.I)
 _STUDY = r"\b(?:stud(?:y|ies)|experiments?|estudios?|experimentos?)\b"
 _LABEL = r"(?:(?:(?:number|no|n[úu]m(?:ero)?|id)\.?|n\.?[º°])\s*[:#]?|[:#])\s*"
-_DURATION = (r"ms|s|secs?|segs?|mins?|h|hrs?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|"
+_DURATION = (r"ms|s|secs?|segs?|mins?|h|hrs?|seconds?|minutes?|hours?|(?:business\s+)?days?|weeks?|months?|years?|"
              r"segundos?|minutos?|horas?|d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?")
-_AMOUNT = r"usd|cad|eur|gbp|sys|btc|eth|usdt|usdc|cents?|dollars?|d[oó]lar(?:es)?|euros?|centavos?|pesos?"
+_AMOUNT = (r"usd|cad|eur|gbp|sys|btc|eth|usdt|usdc|cents?|(?:us\s+)?dollars?|pounds?|"
+           r"d[oó]lar(?:es)?|euros?|libras?|centavos?|pesos?")
 _UNIT = (r"(?:[.,]\d+|\s*/\s*\d+|\s*[%‰$€£]|\s+(?:of|de)\s+\d+|"
          r"\s*(?:"+_DURATION+"|"+_AMOUNT+r"|percent|por\s+ciento)\b)")
 _MEASURE = re.compile(r"[$€£]\s*\d+(?:[.,]\d+)?|\b\d+"+_UNIT,re.I)
-# A marked ID is explicit. A bare number in “study 3 days” is a measurement.
-_NUMBER = re.compile(_STUDY+r"\s*(?:"+_LABEL+r"|(?!\d+"+_UNIT+r"))(\d{1,16})\b(?![.,/]\d|%)",re.I)
+# A label is explicit. For bare numbers require a boundary or a clear continuation
+# of the sentence. Unknown units and compound quantities must not select a task.
+_BOUNDARY = (r"[^\S\n]*(?:$|[.,;:?!…)\]\n]|(?:and|or|but|after|before|because|if|for|until|running|is|was|has|"
+             r"y|o|pero|despu[eé]s|antes|porque|si|para|hasta|activ[oa]|es|est[aá]|sigue)\b)")
+_NUMBER = re.compile(_STUDY+r"\s*(?:"+_LABEL+r"|(?=\d{1,16}\b"+_BOUNDARY+r"))(\d{1,16})\b(?![.,/]\d|%)",re.I)
 _OTHER_NUMBER = re.compile(r"\b(?:work|project|task|job|issue|pr|pull request|build|ticket|case|proyecto|tarea|"
                            r"release|versi[oó]n|lanzamiento)\b\s*(?:"+_LABEL+r")?v?\d+(?:\.\d+)*\b",re.I)
 _MAX_REQUESTS = 6
@@ -438,8 +442,8 @@ def offer(db, who, now, context, schema):
         return ""
     actor=who["id"]
     info=_objective(who,context)
-    body=" ".join(m.get("body") or "" for m in context.get("messages",()))
-    body+=" "+((context.get("voice_request") or {}).get("request") or "")
+    body="\n".join(m.get("body") or "" for m in context.get("messages",()))
+    body+="\n"+((context.get("voice_request") or {}).get("request") or "")
     requested=_TOPIC.search(body)
     named=list(dict.fromkeys(map(int,_NUMBER.findall(body))))
     if len(named)>_MAX_REQUESTS:

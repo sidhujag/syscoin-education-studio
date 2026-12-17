@@ -347,6 +347,11 @@ class AgentStudies(TestCase):
         self.assertIn("Study #2",self.send("coordinator",stop,ctx=ctx))
         self.assertEqual(self.action("coordinator","start")["id"],3)
 
+    def test_a_second_message_does_not_supply_a_unit_for_the_first_study_number(self):
+        self.start("rpc",subject="CLI")
+        ctx=self.offer("coordinator",messages=[dict(body="Check study 1"),dict(body="Hours are in UTC.")])[0]
+        self.assertEqual(ctx["experiments"]["requested"]["id"],1)
+
     def test_unnumbered_conversation_does_not_inherit_the_next_assignment(self):
         studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
         for text in ("Stop the second study.","Stop study No. unknown.","How did the experiment go?","Stop study #2.5."):
@@ -390,7 +395,12 @@ class AgentStudies(TestCase):
                    for unit in ("segundos","minutos","horas","semanas","meses","años")]
         questions.extend(("Can we review the study 3 hours after launch?", "Check the study 3 seconds later.",
                           "Did we allocate the study 3 SYS per participant?", "Did we charge the study 3 cents?",
-                          "¿Asignamos al estudio 3 euros por informe?", "¿Costó el estudio 3 dólares?"))
+                          "¿Asignamos al estudio 3 euros por informe?", "¿Costó el estudio 3 dólares?",
+                          "Can we review the experiment 3 business days after launch?",
+                          "Did we charge the study 3 US dollars or 3 pounds per report?",
+                          "¿Costó el experimento 3 libras esterlinas por informe?",
+                          "Can we measure the experiment 3 release cycles later?",
+                          "¿Podemos repetir el experimento 3 ciclos más tarde?"))
         for question in questions:
             with self.subTest(question=question):
                 ctx,schema,_=self.offer("coordinator",messages=[dict(body=question)])

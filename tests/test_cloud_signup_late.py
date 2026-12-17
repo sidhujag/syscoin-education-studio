@@ -124,6 +124,76 @@ class LateSignup(TestCase):
         self.assertFalse(worker._store(*save.call_args.args))
         self.assertEmpty()
 
+    def interrupt(self,step,change):
+        """Apply a change while either the POST or the organization GET is in flight."""
+        t=self.t
+        deadline=t.card()["expires_at"]
+        t.now=deadline-2
+        original=t.adapter.getresponse
+        responses=[]
+        def delayed():
+            if t.adapter.events[-1]==step:
+                responses.append(change(deadline))
+            return original()
+        t.adapter.responses.append(provider.CREATED)
+        if step=="GET":
+            t.adapter.responses.append(provider.ORG)
+        with patch.object(t.adapter,"getresponse",delayed):
+            self.assertTrue(t.tick())
+        self.assertEqual(len(responses),1)
+        self.assertEqual(t.adapter.events,["reserve","POST"]+(["GET"] if step=="GET" else []))
+        t.now=deadline+1
+        store.init(t.path,t.now)
+        self.assertEqual(t.card()["status"],"unknown")
+        self.assertFalse(t.tick())
+        self.assertFalse(t.rows("SELECT * FROM org_accounts"))
+        self.assertFalse(t.rows("SELECT * FROM org_mail_pool"))
+        self.assertEqual(t.rows("SELECT receipt FROM org_agent_signup"),
+                         [(worker.adapter.public(provider.SAVED)["receipt"],)])
+        return responses[0]
+
+    def sweep_ahead(self,deadline):
+        self.t.now=deadline-.020
+        return worker.tick(self.t.service,clock=lambda:deadline+.020)
+
+    def test_durable_expiry_beats_slightly_slower_dispatch_clock(self):
+        self.assertTrue(self.interrupt("POST",self.sweep_ahead))
+        with self.t.inventory.connection() as (db,cipher):
+            row=vault._locked(db,SLOT)
+            self.assertEqual(vault._open(cipher,row),provider.KEY.encode())
+            self.assertEqual(self.t.rows("SELECT seal FROM org_agent_signup"),[(worker._seal(row),)])
+
+    def test_durable_expiry_between_reads_stops_inbox_lookup(self):
+        self.assertTrue(self.interrupt("GET",self.sweep_ahead))
+
+    def test_local_deadline_alone_stops_inbox_lookup(self):
+        self.interrupt("GET",lambda deadline:setattr(self.t,"now",deadline))
+
+    def test_rollback_before_dispatch_time_grants_no_reads(self):
+        self.interrupt("POST",lambda deadline:setattr(self.t,"now",deadline-3))
+
+    def test_rotated_slot_stops_inbox_lookup(self):
+        self.interrupt("GET",lambda _:self.t.inventory.save(revision=2,value=b"replacement"))
+        with self.t.inventory.connection() as (db,cipher):
+            self.assertEqual(vault._open(cipher,vault._locked(db,SLOT)),b"replacement")
+
+    def test_stop_between_reads_stops_inbox_lookup(self):
+        self.interrupt("GET",lambda _:self.t.swarm.org_shutdown.set())
+
+    def test_expiry_during_attachment_readback_stops_second_read_and_write(self):
+        t=self.t
+        t.adapter.responses.extend([provider.CREATED,provider.ORG,provider.INBOX])
+        self.assertTrue(t.tick())
+        original=t.adapter.getresponse
+        def delayed():
+            t.now+=worker._LEASE
+            return original()
+        t.adapter.responses.append(provider.ORG)
+        with patch.object(t.adapter,"getresponse",delayed):
+            self.assertEqual(t.decide("attach",human_email=provider.HUMAN)["status"],"held")
+        self.assertEqual(t.adapter.events,["reserve","POST","GET","GET","GET"])
+        self.assertFalse(t.rows("SELECT * FROM org_accounts"))
+
 
 class LateSignupReturn(TestCase):
     def test_lease_expiry_returns_exactly_one_unconfirmed_status(self):

@@ -30,6 +30,17 @@ address pair to two submissions in a rolling day across both directions
 and each native thread to two submissions. An invitation can be used once
 per member and occurrence, even after a reschedule.
 
+Queued mail reserves capacity. Once a submission starts, both the address
+pair and permission limits count from that attempt, even if the provider
+reply arrives late or is lost. Editing the invitation title invalidates
+an unsent reply even when Studio masks both titles as “Google Meet.”
+
+Studio recognizes common English and Spanish requests to stop contact in
+incoming mail. A recognized request suppresses this contact for the member
+and blocks pending mail when the request has been read before dispatch.
+This is a language heuristic. For ambiguous requests or mail that has not
+yet been checked, withdraw the permission directly.
+
 ## Costs and receipts
 
 Set a per-action ceiling, total budget, daily limit and expiration. A zero

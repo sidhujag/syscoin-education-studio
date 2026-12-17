@@ -18,6 +18,10 @@ class InboundConsent(TestCase):
             "Please stop all e‑mails from your team.", "Please stop all email communications.",
             "Please stop all emails from our project team.", "Stop emails regarding the course.",
             "Please stop all promotional emails.", "Stop any further marketing messages to me.",
+            "Please stop all emails to this email address.", "Stop these emails starting next week.",
+            "I no longer wish to receive these emails.", "I don't want any further messages.",
+            "No quiero más correos sobre la guía.", "Ya no deseamos recibir mensajes del equipo.",
+            "No quiero ningún correo.", "Quiero dejar de recibir sus correos.",
             "Hello\nPlease stop all emails about the guide\nThanks",
             "Por favor, no me escriban más.", "No me escriba, por favor.", "No nos escribáis.",
             "No me envíen más correos.", "No me contacten.", "Dejen de escribirme.",
@@ -34,6 +38,7 @@ class InboundConsent(TestCase):
             "Please stop the local node.", "Please stop email forwarding on the server.",
             "Can this filter stop all emails?", "Please don't stop all emails.",
             "Can you stop emails from going to spam?", "Please stop emails from being filtered.",
+            "Please stop the email service for maintenance.", "Can you stop emails bouncing?",
             "Please don't stop emailing me.", "Do not stop sending the guide.",
             "No me escriben desde ayer.", "No me han enviado el correo.",
             "¿Cómo detengo el nodo local?", "No dejen de escribirme.",
@@ -88,7 +93,8 @@ class InboundConsent(TestCase):
         self.queued_opt_out("Please stop all emails.")
 
     def test_qualified_opt_out_cancels_the_requested_guide(self):
-        for wording in ("Please stop all emails about the guide.", "Please stop all emails from Studio."):
+        for wording in ("Please stop all emails about the guide.", "Please stop all emails from Studio.",
+                        "Please stop all emails to this email address.", "No quiero más correos sobre la guía."):
             with self.subTest(wording=wording):
                 self.queued_opt_out(wording)
 

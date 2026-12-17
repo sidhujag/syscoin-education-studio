@@ -102,14 +102,18 @@ def _post(step, body, before_send, credential=None):
     raise Refused(dispatched=attempted)
 
 
-def _matches(credential, receipt):
+def _matches(credential, receipt, before_read):
     """Both the key's organization and its only active inbox must match."""
     try:
         if type(credential) is not str or not _KEY.fullmatch(credential):
             return False
+        if before_read is not None and before_read() is not True:
+            return False
         org = mail._request(mail.HOST, credential, "/v0/organizations")
         if (org.get("organization_id") != receipt["organization_id"] or org.get("suspended_at")
                 or any(type(org.get(k)) is not int or org[k] != 1 for k in ("inbox_count", "inbox_limit"))):
+            return False
+        if before_read is not None and before_read() is not True:
             return False
         identity = mail.identity(credential, receipt["inbox_id"])
         return identity == {"account_id": receipt["inbox_id"], "handle": receipt["address"]}
@@ -117,7 +121,7 @@ def _matches(credential, receipt):
         return False
 
 
-def sign_up(username, *, before_send, store_key):
+def sign_up(username, *, before_send, store_key, before_read=None):
     """Register once without a human. Reusing a human on sign-up can rotate an existing key."""
     if not _username(username) or not callable(store_key):
         raise Refused()
@@ -129,14 +133,14 @@ def sign_up(username, *, before_send, store_key):
         # Quarantine the unrecoverable key in the caller's original empty slot
         # before any follow-up I/O. Readback failure must never trigger signup again.
         if (type(key) is str and _KEY.fullmatch(key) and store_key(key, row.copy()) is True
-                and _matches(key, row)):
+                and _matches(key, row, before_read)):
             return row
     except Exception:
         pass
     raise Unknown()
 
 
-def attach_human(credential, human_email, *, expected, before_send):
+def attach_human(credential, human_email, *, expected, before_send, before_read=None):
     """Attach the one owner-selected external human to an unattached registration."""
     row = _receipt(expected, "receive_only")
     try:
@@ -145,7 +149,7 @@ def attach_human(credential, human_email, *, expected, before_send):
         email = ""
     domain = email.lower().partition("@")[2]
     if (not email or ("."+domain).endswith((".agentmail.to", ".botsinbox.com"))
-            or not callable(before_send) or not _matches(credential, row)):
+            or not callable(before_send) or not _matches(credential, row, before_read)):
         raise Refused()
     response = _post("human", {"human_email": email}, before_send, credential)
     if response.get("human_email") != email:
@@ -153,11 +157,11 @@ def attach_human(credential, human_email, *, expected, before_send):
     return dict(row, status="pending")
 
 
-def verify(credential, otp_code, *, expected, before_send):
+def verify(credential, otp_code, *, expected, before_send, before_read=None):
     """Human-initiated submission only. Do not enqueue, persist or log verification codes."""
     row = _receipt(expected, "pending")
     if (type(otp_code) is not str or not re.fullmatch("[0-9]{6}", otp_code)
-            or not callable(before_send) or not _matches(credential, row)):
+            or not callable(before_send) or not _matches(credential, row, before_read)):
         raise Refused()
     response = _post("verify", {"otp_code": otp_code}, before_send, credential)
     if response.get("verified") is False:

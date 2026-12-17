@@ -23,7 +23,10 @@ _STOP = re.compile(
     r"vuelva[ns]? a (?:escribir|contactar|enviar|mandar))|"
     r"(?:(?<!no )dej(?:ad?|en?) de|no vuelva[ns]? a) "
     r"(?:(?:enviar|mandar|escribir|contactar)(?:me|nos)|(?:enviar|mandar) (?:e-?mails?|correos?|mensajes?))|"
-    r"no (?:m[aá]s|(?:quiero|deseo) recibir(?: m[aá]s)?(?: sus| tus)?) (?:e-?mails?|correos?|mensajes?))\b"
+    r"(?:(?:ya )?no (?:m[aá]s|(?:quiero|deseo|queremos|deseamos)(?: (?:seguir )?recibir)?(?: m[aá]s)?)"
+    r"|(?:quiero |deseo )?dejar de recibir)(?: sus| tus| este tipo de| ning[uú]n)? (?:e-?mails?|correos?|mensajes?)|"
+    r"(?:don['’]?t|do not|no longer) (?:want|wish)(?: to (?:keep )?receiv(?:e|ing))? "
+    r"(?:(?:any|your|these|further|more|marketing|promotional) ){0,4}(?:e-?mails?|messages?|communications?))\b"
     r"|^(?:please[ ,]+)?stop(?:[ .,!]+(?:now|please|thanks))?[ .,!]*$", re.I)
 # A direct request can name the mail itself. Avoid matching questions about
 # stopping a node, an email service or a filter that stops incoming mail.
@@ -31,11 +34,11 @@ _STOP_MAIL = re.compile(
     r"(?:^|[.!?,;:] *|\b(?:please|kindly) )(?:(?:can|could|would|will) you )?"
     r"(?:(?:please|kindly) )?(?:stop|cease|discontinue) "
     r"(?:(?:all|any|these|those|your|the|further|future|more|marketing|promotional|unsolicited) ){0,4}"
-    r"(?:e[-‐]?mail(?:s| messages?| communications?| notifications?)?|mail|messages?|communications?|correspondence|contact)"
-    # A sender or subject can qualify the request. A delivery problem
-    # ('stop emails from going to spam') is about the mailbox instead.
-    r"(?=$|[.!?,;:]| (?:please|now|immediately|thanks|thank you|to (?:me|us|this address)|"
-    r"about|regarding|concerning|on|related to|from(?! (?:going|getting|landing|ending|being|bouncing)\b))\b)", re.I)
+    # The request ends at the noun. It can be qualified by any sender,
+    # address or topic. Exclude delivery problems and infrastructure work.
+    r"(?:e[-‐]?mail(?:s| messages?| communications?| notifications?)?|mail|messages?|communications?|correspondence|contact)\b"
+    r"(?! (?:from )?(?:going|getting|landing|ending|being|bouncing)\b)"
+    r"(?! (?:forwarding|routing|filtering|service|server|relay|filters?|delivery|queue|daemon|sync)\b)", re.I)
 _AUTO_SUBJECT = re.compile(r"^(?:automated? (?:reply|response)|automatic reply|out of (?:the )?office|"
                            r"delivery status notification|undeliverable|returned mail|mail delivery failed)\b", re.I)
 

@@ -56,7 +56,19 @@ def _vacant(db,username,inbox=""):
 
 def _authorized(db,swarm,r,now):
     return bool(_enabled(db,swarm) and now<r["deadline"] and r["requester"]
+                and (r["sent_at"] is None or r["sent_at"]<=now)
                 and ledger.current(db,r,now) and _vacant(db,r["username"],r["inbox_id"]))
+
+
+def _read_allowed(service,claim,clock):
+    """Recheck the sealed slot and the live claim before each identity read."""
+    with vault._database(service) as (pg,_):
+        slots=_slots(pg,claim["actor"])
+        with store.database(service.swarm.db_path) as db:
+            r=_same(db,claim)
+            return bool(r and _matches(slots,r)
+                        and (r["sent_at"] is not None)==(r["status"]=="registering")
+                        and _authorized(db,service.swarm,r,int(clock())))
 
 
 def _begin(service,claim,clock):
@@ -73,7 +85,7 @@ def _begin(service,claim,clock):
     return True
 
 
-def _submitted(db,claim,now):
+def _submitted(db,claim):
     """Match the dispatched signup, allowing only a sibling's deadline expiry."""
     row=ledger.record(db,claim["actor"])
     if (not row or claim["status"]!="registering" or row["sent_at"] is None
@@ -81,8 +93,9 @@ def _submitted(db,claim,now):
             or not claim["approved_at"]<=row["sent_at"]<claim["deadline"]):
         return
     expected=dict(claim,sent_at=row["sent_at"])
-    # Expiry keeps the original deadline. A finished attempt clears it.
-    if row["status"]=="unknown" and now>=claim["deadline"]:
+    # A sibling's durable expiry wins even if our clock lags. Only expiry
+    # retains the original deadline, and this exception permits storage only.
+    if row["status"]=="unknown":
         expected.update(status="unknown",revision=claim["revision"]+1)
     if dict(row)==expected:
         return row
@@ -102,7 +115,7 @@ def _store(service,claim,key,receipt,clock):
             return False
         with store.database(service.swarm.db_path,write=True) as db:
             now=int(clock())
-            r=_submitted(db,claim,now)
+            r=_submitted(db,claim)
             if not r:
                 return False
             nonce,sealed=vault._seal(cipher,slot,1,now,key.encode("ascii"))
@@ -148,10 +161,12 @@ def _execute(service,claim,clock,*,key=None,value=None):
     state=claim["status"]
     def permit():
         return _begin(service,claim,clock)
+    def read():
+        return _read_allowed(service,claim,clock)
     token=""
     try:
         if state=="registering":
-            result=adapter.sign_up(claim["username"],before_send=permit,
+            result=adapter.sign_up(claim["username"],before_send=permit,before_read=read,
                 store_key=lambda secret,row:_store(service,claim,secret,row,clock))
         else:
             previous="receive_only" if state=="attaching" else "pending"
@@ -160,7 +175,7 @@ def _execute(service,claim,clock,*,key=None,value=None):
             if adapter.public(expected)["receipt"]!=claim["receipt"]:
                 raise adapter.Refused()
             method=adapter.attach_human if state=="attaching" else adapter.verify
-            result=method(key,value,expected=expected,before_send=permit)
+            result=method(key,value,expected=expected,before_send=permit,before_read=read)
         actual=adapter.public(result)
         outcome=_STEPS[state] if actual["status"]==_STEPS[state] else "unknown"
         token=actual["receipt"]

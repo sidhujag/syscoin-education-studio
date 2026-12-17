@@ -169,6 +169,43 @@ class PairedMail(TestCase):
         self.assertEqual([m["id"] for m in self.t.history(MEMBER) if m["unread"]],[other])
         self.assertFalse(self.t.adapter.events or self.transport.posts)
 
+    def _independent_review(self,*,register=True,email=True,meet=False):
+        reply=self.invitation() if meet else self.mailbox()
+        question=self.ask("Launch the review. When is the demo?"+(" Are you in Meet?" if meet else ""))
+        other=self.ask("Who is presenting?")
+        status=dict(meet_action="none",meet_status=True,meet_request=question) if meet else {}
+        self.task("review",signup=TARGET if register else "",signup_question=0,
+                  correspondence=reply if email else None,email_question=0,
+                  signal="delegate",report=QUESTION,other_answer=DEMO,other_answer_for=question,**status)
+        body,=self.answers(question)
+        self.assertEqual(body.count("No task started."),1)
+        self.assertEqual(body.count(DEMO),1)
+        self.assertEqual(body.count("Meet status"),int(meet))
+        self.assertNotIn("queued",body)
+        self.assertEqual([m["id"] for m in self.t.history(MEMBER) if m["unread"]],[other])
+        decision=self.f.one("SELECT body FROM org_events WHERE id IN (SELECT event_id FROM org_decision_queue)")[0]
+        self.assertIn("No task started.",decision)
+        self.assertIn(QUESTION,decision)
+        self.assertNotIn(DEMO,decision)
+        self.assertFalse(self.t.dispatch())
+        self.assertFalse(cloud_correspondence.tick(self.t.h.service,clock=lambda:self.f.now))
+        self.assertFalse(self.t.adapter.events or self.transport.posts)
+
+    def test_refusal_follows_explicit_answer_when_both_account_actions_are_independent(self):
+        self._independent_review()
+
+    def test_refusal_follows_explicit_answer_with_independent_registration(self):
+        self._independent_review(email=False)
+
+    def test_refusal_follows_explicit_answer_with_independent_email(self):
+        self._independent_review(register=False)
+
+    def test_declining_both_offers_keeps_unrelated_questions_unread_after_refusal(self):
+        self._independent_review(register=False,email=False)
+
+    def test_refusal_and_meet_status_share_the_explicit_answer(self):
+        self._independent_review(meet=True)
+
     def test_refusal_of_combined_request_preserves_all_three_notices(self):
         reply=self.invitation()
         both=self.ask(REQUEST+" Reply to the inquiry and launch a review. Are you in the Meet?")

@@ -917,7 +917,10 @@ def _decision_status(result,correction,outcomes):
 
 def _mail_delivery(context,delivery,result):
     """Keep private account receipts on their own questions, before advancing unread cursors."""
-    if not (result.get("signup") or result.get("correspondence")):
+    # Both account offers may be declined. A separate execution and its
+    # explicit answer still belong to just that owner's question.
+    if not (result.get("signup") or result.get("correspondence") or
+            (result.get("other_answer_for") and _staged_receipt(result) and _independent_answer(result))):
         return delivery,{},set()
     from . import org_signup_returns
     ids=set(org_replies.questions(delivery))
@@ -940,8 +943,10 @@ def _mail_delivery(context,delivery,result):
     # operation (including Meet) cannot settle an unrelated question.
     answer=_independent_answer(result)
     target=result.get("other_answer_for") if answer else None
-    # An exact email and Meet request on the same DM get one receipt.
+    # A Meet request sharing the exact email or answer DM gets one receipt.
     shared=separate & {result.get("email_question")} & {result.get("meet_request")} if result.get("correspondence") else set()
+    if target in separate and target==result.get("meet_request"):
+        shared.add(target)
     separate-=shared
     remaining=other-separate
     email=set()
@@ -979,6 +984,10 @@ def _mail_delivery(context,delivery,result):
               m["id"] in covered and m["id"] not in separate]
     # One receipt per set of matching outcomes, with no duplicate answers.
     outcomes={"email":email,"handoff":unsent,"answer":answered,"meet":shared}
+    # Independent account actions leave the main report unbound. Keep a
+    # refused task on the explicitly answered DM, never an inferred sibling.
+    if target in answered and not source and not email:
+        outcomes["task"]={target}
     extra={}
     for msg in messages:
         key=msg["id"]
@@ -1334,6 +1343,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         email_receipt="No email was queued." if correction else correspondence
         for parts,questions in mail_answers.items():
             prefix=" ".join(filter(None,(attendance if "meet" in parts else "",
+                correction.detail if correction and "task" in parts else "",
                 email_receipt if "email" in parts else "",_UNSENT_HANDOFF if "handoff" in parts else "")))
             text=answer if "answer" in parts else ""
             body=org_attendance.with_answer(prefix,{},dict(other_answer=text)) if prefix else text

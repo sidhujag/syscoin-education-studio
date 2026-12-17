@@ -28,6 +28,11 @@ or unknown result, check directly with the provider before taking any other
 action. Unresolved requests block additional registrations. Stop cannot
 recall a request already sent.
 
+If the member has left, select their former name under AgentMail in
+Resources to inspect an unresolved registration. This view is read-only.
+A late receipt for the same dispatched request can still be stored after
+expiry. It grants no new access and does not transfer to a successor.
+
 The backend seals the new credential in the selected member's own vault
 slot before identity readback. Pending credentials remain inactive.
 Registration records contain the member, requester, approval and dispatch

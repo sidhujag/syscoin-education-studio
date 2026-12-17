@@ -73,9 +73,9 @@ class Handoffs(TestCase):
         self.t.withdraw(self.source)
         self.assertIn(independent,str(self.t.turn(PEER,OWNER)))
 
-    def brief(self,**fields):
+    def brief(self,body=fixture.FACT,**fields):
         self.t.turn(self.boss,quality=q.vote(self.job),
-            deliverable=dict(kind="brief",title="Client comparison",body=fixture.FACT),
+            deliverable=dict(kind="brief",title="Client comparison",body=body),
             messages=[dict(mail(PEER,"Draft a chart from the brief."),attach_work=-1),
                       dict(mail(PEER,AGENDA),attach_work=0)],**fields)
         return self.f.one("SELECT id FROM org_work WHERE title='Client comparison'")[0]
@@ -121,6 +121,25 @@ class Handoffs(TestCase):
         self.assertIn(fixture.FACT,str(packet["memory"]))
         self.t.withdraw(self.source)
         self.assert_only_independent(self.t.turn(PEER,OWNER))
+
+    def test_shorter_reply_inherits_the_exact_finding_inside_a_formatted_brief(self):
+        self.brief("Client response. «"+fixture.FACT+"» Review the table.")
+        reply="The brief says "+fixture.FACT
+        self.t.turn(PEER,OWNER,report=reply,memory=reply)
+        self.assertTrue(self.t.active(reply))
+        self.correct()
+        self.assertFalse(self.t.active(reply))
+        self.assertNotIn(fixture.FACT,str(self.t.turn(PEER,"Can we use the finding?")))
+
+    def test_unseen_portion_of_a_result_cannot_control_an_independent_reply(self):
+        self.brief("Client response. «"+fixture.FACT+"»")
+        independent=q.EVIDENCE[2]["quote"]
+        sent=self.t.turn(PEER,OWNER,report=independent,memory=independent)
+        self.assertNotIn(independent,str(sent))
+        self.correct()
+        self.assertTrue(self.t.active(independent))
+        with store.database(self.f.path) as db:
+            self.assertIn(independent,str(org_chat.history(db,self.f.now+2,"dm:"+PEER)))
 
     def test_author_rereading_a_brief_cannot_revive_its_evidence(self):
         self.brief()

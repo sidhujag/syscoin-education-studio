@@ -59,62 +59,74 @@ def received(context):
     return ids
 
 
-def copied(db,context,text):
-    """Recognize a literal quoted sentence, never infer a dependency from a topic."""
-    from . import org_evidence,org_perspective
-    wording=org_evidence.key(text)
-    def quoted(body):
-        for part in re.split(r"(?<=[.!?])\s+|\n",body):
-            phrase=org_evidence.key(part).strip(".,!?")
-            if len(phrase)>=12 and phrase in wording and len(phrase.split())>=2 and re.search(
-                    r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",wording):
-                return True
-        return False
-
+def _relayed(db,context):
+    """Return only text already shown to the member, paired with its task origin."""
     messages={m["id"]:m["body"] for m in context.get("messages",())
               if m.get("kind")=="handoff" and m.get("body") and not m.get("held_event")}
     for key,job,_ in links(db,messages):
-        if quoted(messages[key]):
-            yield job
+        yield job,messages[key]
     work=context.get("my_work",{})
-    used={item["id"] for item in [work.get("inspect"),*work.get("also_attached",())]
-          if item and quoted(item.get("body",""))}
-    for _,job,_ in links(db,work_events(db,used)):
-        yield job
-    # A recalled reflection can cite a result that is no longer in this
-    # turn's task list. Follow only the words and note IDs actually shown.
-    notes={n["id"] for n in context.get("memory",()) if n.get("id") and quoted(n.get("body",""))}
-    if notes and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
-        ancestry=""
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
-            ancestry="UNION SELECT i.source FROM org_note_inputs i JOIN origins o ON i.result=o.id"
-        for (job,) in db.execute(f"""WITH RECURSIVE origins(id) AS (
-                SELECT value FROM json_each(?) {ancestry})
-                SELECT id FROM org_sessions WHERE note IN origins AND state='completed'""",
-                (store.compact(sorted(notes)),)):
-            yield job
-    # The reviewer can quote a finding without naming the task. Compare only
-    # the exact approved excerpts from results already in this packet.
+    drafts={item["id"]:item["body"] for item in [work.get("inspect"),*work.get("also_attached",())]
+            if item and item.get("body")}
+    origins=work_events(db,drafts)
+    for key,job,_ in links(db,origins):
+        yield job,drafts[origins[key]]
+    notes={n["id"]:n["body"] for n in context.get("memory",()) if n.get("id") and n.get("body")}
+    if not notes or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
+        return
+    ancestry=""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
+        ancestry="UNION SELECT o.shown,i.source FROM org_note_inputs i JOIN origins o ON i.result=o.id"
+    for key,job in db.execute(f"""WITH RECURSIVE origins(shown,id) AS (
+            SELECT value,value FROM json_each(?) {ancestry})
+            SELECT o.shown,s.id FROM origins o JOIN org_sessions s ON s.note=o.id
+            WHERE s.state='completed'""",(store.compact(sorted(notes)),)):
+        yield job,notes[key]
+
+
+def copied(db,context,text):
+    """Compare literal approved excerpts against both sides of a handoff."""
+    from . import org_evidence,org_perspective
+    wording=org_evidence.key(text)
+    if len(wording)<8:
+        return
+    def contains(body,phrase):
+        return (phrase in body and
+                re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",body) is not None)
+
+    shown={}
+    for job,body in _relayed(db,context):
+        # Keep the existing whole-sentence link for directions based on
+        # reviewed work, even if they go beyond the original finding.
+        for part in re.split(r"(?<=[.!?])\s+|\n",body):
+            phrase=org_evidence.key(part).strip(".,!?")
+            if len(phrase)>=24 and contains(wording,phrase):
+                yield job
+                break
+        shown.setdefault(job,[]).append(org_evidence.key(body))
     returned,offered=org_perspective._task_ids(context)
-    if not (returned or offered):
+    for name in ("quality_inbox","quality_followup","my_tasks","requested_tasks"):
+        for row in context.get(name,()):
+            job=row.get("task_id") if name.startswith("quality") else row.get("id")
+            if job in returned|offered and row.get("result"):
+                shown.setdefault(job,[]).append(org_evidence.key(row["result"]))
+    if not shown or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_task_tests'").fetchone():
         return
-    excerpts={row["task_id"]:row["result"] for name in ("quality_inbox","quality_followup")
-              for row in context.get(name,()) if row.get("result")}
-    excerpts.update({row["id"]:row["result"] for name in ("my_tasks","requested_tasks")
-                    for row in context.get(name,()) if row.get("id") in returned and row.get("result")})
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_task_tests'").fetchone():
-        return
-    for ident,proof in db.execute("""SELECT t.job,t.evidence FROM org_task_tests t JOIN org_quality q ON q.job=t.job
-                 WHERE q.status='met' AND t.job IN (SELECT value FROM json_each(?))""",
-                 (store.compact(list(excerpts)),)):
+    # Match the exact approved span, even inside a longer sentence or
+    # quotation. Never copy hidden portions of the source into a packet.
+    for job,proof,answer in db.execute("""SELECT t.job,t.evidence,s.answer FROM org_task_tests t
+            JOIN org_quality q ON q.job=t.job JOIN org_sessions s ON s.id=t.job
+            WHERE q.status='met' AND s.state='completed'
+            AND t.job IN (SELECT value FROM json_each(?))""",(store.compact(list(shown)),)):
         for item in json.loads(proof):
             if not isinstance(item,dict):
                 continue
             start,end=item.get("start"),item.get("end")
-            if type(start)!=int or type(end)!=int or not 0<=start<end<=len(excerpts[ident]):
+            if type(start)!=int or type(end)!=int or not 0<=start<end<=len(answer):
                 continue
-            if quoted(excerpts[ident][start:end]):
-                yield ident
+            phrase=org_evidence.key(answer[start:end]).strip(".,!?")
+            if phrase and contains(wording,phrase) and any(contains(part,phrase) for part in shown[job]):
+                yield job
                 break
 
 

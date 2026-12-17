@@ -39,6 +39,7 @@ def install(db):
         job INTEGER REFERENCES org_sessions(id), call_id TEXT, digest TEXT NOT NULL,
         note_ids TEXT NOT NULL, PRIMARY KEY(job,call_id)) WITHOUT ROWID""")
     if policy(db):
+        db.execute("CREATE INDEX IF NOT EXISTS org_session_note ON org_sessions(note) WHERE note IS NOT NULL")
         if "first_job" not in {r[1] for r in db.execute("PRAGMA table_info(org_member_stores)")}:
             db.execute("ALTER TABLE org_member_stores ADD COLUMN first_job INTEGER NOT NULL DEFAULT 0")
         columns = {r[1] for r in db.execute("PRAGMA table_info(org_sessions)")}
@@ -69,6 +70,7 @@ def install(db):
            searches INTEGER DEFAULT 0, commands INTEGER DEFAULT 0,
            effort TEXT NOT NULL DEFAULT '', verify TEXT NOT NULL DEFAULT '')""",
         "CREATE INDEX org_session_due ON org_sessions(state,due)",
+        "CREATE INDEX org_session_note ON org_sessions(note) WHERE note IS NOT NULL",
         "CREATE UNIQUE INDEX org_session_remote ON org_sessions(session) WHERE session!=''",
         f"CREATE UNIQUE INDEX org_session_pending ON org_sessions(actor) WHERE state IN {OPEN}",
     ):

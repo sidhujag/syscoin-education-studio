@@ -496,10 +496,11 @@ def finish(db,now,who,context,result,report,*,held=False):
         _defer_checks(db,actor,context,result)
     continuation=context.get("team_result")
     if continuation:
-        db.executemany("UPDATE org_chat_routes SET report=? WHERE event=? AND answer=? AND report IS NULL",
+        published=db.executemany("UPDATE org_chat_routes SET report=? WHERE event=? AND answer=? AND report IS NULL",
             ((report,continuation["event"],reply["answer"]) for reply in
              (continuation,*continuation.get("other_answers",()))))
-        if call:=context.get("voice_followup"):
+        # A provider can already have delivered the authoritative private receipt.
+        if published.rowcount and (call:=context.get("voice_followup")):
             db.execute("""UPDATE org_voice_tools SET result=json_set(result,'$.report',?)
                 WHERE json_extract(result,'$.note')=? AND call IN (SELECT id FROM org_calls WHERE actor=?)""",
                 (report,call["note"],actor))

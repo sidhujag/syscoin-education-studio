@@ -623,33 +623,67 @@ def record_notice(db,event,body):
         db.execute("INSERT OR IGNORE INTO org_mail_notice VALUES(?,?)",(scope,event))
 
 
-def _status_reply(db,context,result,mail,text):
-    """An answer on an existing private inbox check isn't a new account poll."""
+def _status_people(db,text):
+    return _requested_people(db,re.sub(r"['’]s\b","",text))
+
+
+def _status_reply(db,now,context,result,mail,text):
+    """Replace only a private status clause with a local observation. Never forward a poll."""
+    from . import cloud_calendar,org_mailbox
     recipient=mail.get("to")
-    if (not recipient or mail.get("action") or not _MEMBER_ACCOUNT.search(text) or _team(text)
-            or _ASK_PEOPLE.search(text) or re.search(r"[?？¿@]|\b(?:you|your|whether|if|confirm|report)\b",text,re.I)):
-        return False
+    status=_MEMBER_ACCOUNT.search(mail.get("body",""))
+    if (not recipient or mail.get("action") or not status or _team(text)
+            or _ASK_PEOPLE.search(text) or re.search(r"[?？¿@]",text)):
+        return
     if "answering" in mail:
         checks=[m["id"] for m in context.get("open_checks",()) if m["sender"]==recipient
                 and m["id"] in mail["answering"]]
     else:
         checks=[m["id"] for m in context.get("messages",()) if m.get("sender")==recipient
                 and m.get("kind")=="handoff" and m.get("body") and not m.get("held_event")]
-    if len(checks)!=1:
-        return False
-    source=checks[0]
-    if source==result.get("inbox_question") and (result.get("inbox_for") or result.get("email_plan") in _PROVIDERS):
-        return True
-    # The original manager can reply later, after provisioning has already
-    # consumed the grant. Validate the exact private check, not a name or topic.
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_mail_handoffs'").fetchone()
-                and db.execute("SELECT 1 FROM org_mail_handoffs WHERE event=?",(source,)).fetchone())
+    targets=[(check,target) for check in checks
+             if (target:=org_mailbox.status_target(db,now,context,result,check,recipient))]
+    if len(targets)!=1:
+        return
+    source,ident=targets[0]
+    # A single reply can answer another question from this same manager.
+    # Keep independent sentences, never the proposed status or its private address.
+    body=mail["body"]
+    before,after="",""
+    start,end=0,len(body)
+    for boundary in _CLAUSES.finditer(body):
+        if boundary.end()<=status.start():
+            before,start=body[:boundary.start()].strip(),boundary.end()
+        elif boundary.start()>=status.end():
+            after,end=body[boundary.end():].strip(),boundary.start()
+            break
+    clause=body[start:end]
+    people=_status_people(db,clause)
+    if people and people!={ident}:
+        return
+    # A declaration can omit the name on a single validated check. Without
+    # that explicit subject, keep the existing guard against asking the recipient.
+    if not people and re.search(r"\b(?:you|your|whether|if|confirm|report)\b",clause,re.I):
+        return
+    if survey(before) or survey(after):
+        return
+    state="verified" if ident in cloud_calendar.contacts(db) else "not yet verified"
+    current=f"Check #{source}. {member(db,ident)['name']}’s inbox is {state}."
+    combined="\n".join(filter(None,(before,current,after)))
+    if len(combined)>1200 or not (before or after):
+        # Never mark a different question answered with an inbox status alone.
+        combined=current
+        if "answering" in mail:
+            mail=dict(mail,answering=[source])
+    return dict(mail,subject="Inbox update",body=combined)
 
 
-def coordinate(db, context, result):
+def coordinate(db, context, result, now=None):
     """Prevent administrative fan-out before committing actions, lessons or reminders."""
     from . import org_replies
     from .org_store import compact
+    if now is None:
+        now=int(time.time())
     informed=any(m.get("sender")=="owner" and m.get("body") and m.get("kind") in ("message","decision")
                  for m in context.get("messages",())) or context.get("voice_request") or context.get("owner_followups")
     # A local count is complete evidence. Don't delegate that question even
@@ -660,22 +694,23 @@ def coordinate(db, context, result):
         questions=set(org_replies.questions(context))
         counts={m["id"]:m["body"] for m in context["messages"] if m.get("id") in questions
                 and _inventory_query(m["body"],count=True)}
-    def poll(mail):
+    def filtered(mail):
         body=" ".join(mail.get(k,"") for k in ("title","subject","body"))
         if not body.strip():
-            return False
+            return mail
         if (not mail.get("action") and mail.get("to") in context.get("email_followup",{})
                 and not _team(body)):
-            return False
+            return mail
         if counts and mail.get("action") in (None,"","create_group","group_message"):
             source=org_replies.origin(db,context,mail)
             owner=counts.get(source.get("event")) if source else None
             if owner and not _separate_work(db,owner,mail,context["you"]["id"]):
-                return True
-        return survey(body) and not _status_reply(db,context,result,mail,body)
-    outgoing=[m for m in result["messages"] if not poll(m)]
+                return
+        return _status_reply(db,now,context,result,mail,body) if survey(body) else mail
+    outgoing=[sent for m in result["messages"] if (sent:=filtered(m))]
     actions=("project","management","group_reply","revisit_minutes")
     held=len(outgoing)!=len(result["messages"]) or any(survey(compact(result.get(k))) for k in actions)
+    result=dict(result,messages=outgoing)
     # A provider can verify an inbox while the model is composing a count.
     # Recompute only a requested aggregate and leave the inference packet untouched.
     stats=context.get("team_inboxes")

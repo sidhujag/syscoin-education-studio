@@ -122,7 +122,7 @@ def _answering(context,result):
     return next(iter(answered)) if len(answered)==1 else None
 
 
-def _origin(db,now,source,ident,member=None):
+def _origin(db,now,source,ident,member=None,*,checks=None):
     """Walk back through the exact checks. Never cross a group or a shared call."""
     if not org_replies._installed(db):
         return
@@ -141,6 +141,8 @@ def _origin(db,now,source,ident,member=None):
                 row["member"] not in path or row["actor"] not in path
                 or org_chat._held(db,now,[event,row["question"],row["answer"],row["report"]])):
             return
+        if checks is not None:
+            checks.add(event)
         if row["voice"]:
             from . import org_lineage, org_spoken
             if (org_spoken.installed(db) and not org_lineage.Inputs().filter(db,now,"note",[row["voice"]])
@@ -159,6 +161,52 @@ def _origin(db,now,source,ident,member=None):
                 return row
             return
         event,member=row["question"],row["actor"]
+
+
+def status_target(db,now,context,result,check,recipient):
+    """Resolve a private status answer without granting or provisioning anything."""
+    actor=context["you"]["id"]
+    if context.get("group_request") or not org_replies._installed(db):
+        return
+    question=db.execute("""SELECT e.body FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+        WHERE r.event=? AND r.member=? AND e.member_id=? AND r.room IS NULL AND r.answer IS NULL""",
+        (check,actor,recipient)).fetchone()
+    if not question:
+        return
+    root=_origin(db,now,check,actor,actor)
+    if not root:
+        return
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_mail_handoffs'").fetchone():
+        hand=db.execute("SELECT * FROM org_mail_handoffs WHERE event=?",(root["event"],)).fetchone()
+        if hand:
+            # A manager can be several levels above the provisioning member.
+            # Re-walk the recorded source, excluding sibling checks and stale branches.
+            chain=set()
+            source=dict(hand).get("source") or hand["event"]
+            origin=_origin(db,now,source,hand["target"],checks=chain)
+            if origin and origin["event"]==root["event"] and check in chain:
+                return hand["target"]
+            return
+    if check not in _checks(context):
+        return
+    label=result.get("inbox_for","").strip()
+    if not label and context.get("email_setup") and result.get("email_plan") in inbox.options(db,actor):
+        label="self"
+    if label and check==_answering(context,result):
+        target=_target(db,actor,label)
+        return target and target["id"]
+    if label or "inbox_question" in result or inbox.provisioning(db,actor):
+        return
+    # Once the last grant is used a colleague may have no setup selector.
+    # Allow only a lookup of a single verified report named in that exact check.
+    query=question["body"]
+    if inbox._ACCOUNT.search(query) and not inbox._PRODUCT.search(query) and not inbox._team(query):
+        from . import cloud_calendar
+        people=inbox._status_people(db,query)
+        if len(people)==1:
+            ident=people.pop()
+            if ident in cloud_calendar.contacts(db) and _target(db,actor,ident):
+                return ident
 
 
 def _listen(db,ident,actor,question,note=None,source=None):
@@ -189,14 +237,23 @@ def _remember_handoff(db,actor,now,source,ident,*,pending=True):
 
 def _earlier_confirmation(db,origin,target):
     """Recognize the exact private receipt sent before delivery IDs were saved."""
-    if not origin["question"]:
+    if origin["voice"]:
+        # The original private call stores its own report ID even after hang-up.
+        prior=db.execute("""SELECT e.id,e.body FROM org_voice_tools t JOIN org_calls c ON c.id=t.call
+            JOIN org_events e ON e.id=json_extract(t.result,'$.report') AND e.member_id=c.actor
+            WHERE c.actor=? AND c.channel='Studio call' AND json_extract(t.result,'$.note')=?
+              AND json_extract(t.result,'$.work')=1 AND e.kind='owner' AND e.title='Inbox update'
+              AND e.id>? AND e.id<?""",
+            (origin["actor"],origin["voice"],origin["event"],origin["answer"])).fetchone()
+    elif origin["question"]:
+        prior=db.execute("""SELECT e.id,e.body FROM org_events e
+            JOIN org_chat_answers a ON a.report=e.id AND a.message=e.reply_to
+            JOIN org_chat_log l ON l.event_id=e.id AND l.thread='dm:'||e.member_id AND NOT l.inferred
+            WHERE e.member_id=? AND e.kind='owner' AND e.title='Inbox update' AND e.reply_to=?
+              AND e.id>? AND e.id<? ORDER BY e.id DESC LIMIT 1""",
+            (origin["actor"],origin["question"],origin["event"],origin["answer"])).fetchone()
+    else:
         return
-    prior=db.execute("""SELECT e.id,e.body FROM org_events e
-        JOIN org_chat_answers a ON a.report=e.id AND a.message=e.reply_to
-        JOIN org_chat_log l ON l.event_id=e.id AND l.thread='dm:'||e.member_id AND NOT l.inferred
-        WHERE e.member_id=? AND e.kind='owner' AND e.title='Inbox update' AND e.reply_to=?
-          AND e.id>? AND e.id<? ORDER BY e.id DESC LIMIT 1""",
-        (origin["actor"],origin["question"],origin["event"],origin["answer"])).fetchone()
     if prior:
         from . import cloud_calendar
         address=cloud_calendar.contacts(db).get(target)
@@ -262,7 +319,7 @@ def request(db,actor,now,context,result,*,settled=None):
         if delivered:
             # Verification can beat the first reply from a delegate. Keep the
             # actual private receipt as the answer to that exact route.
-            if org_chat._held(db,now,[delivered]) or not db.execute("""SELECT 1 FROM org_chat_answers
+            if org_chat._held(db,now,[delivered]) or question and not db.execute("""SELECT 1 FROM org_chat_answers
                     WHERE report=? AND message=?""",(delivered,question)).fetchone():
                 return "That earlier inbox request is no longer current. I can’t confirm an address."
             db.execute("""UPDATE org_chat_routes SET report=? WHERE event=? AND member=?

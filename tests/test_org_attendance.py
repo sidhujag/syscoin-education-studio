@@ -234,6 +234,86 @@ class Attendance(TestCase):
         self.assertNotIn(ACTOR,self.sync())
         self.assertEqual(self.view()["state"],"staying out")
 
+    def test_reissued_calendar_item_keeps_a_pending_leave_but_not_old_entry_authority(self):
+        f=self.f
+        first=self.join()
+        q=f.ask(ACTOR,"Step out of this meeting for privacy.")
+        f.now+=1
+        prior=self.events[ACTOR]
+        self.events[ACTOR]=new=replace(prior,room="reissued",start=prior.start+1)
+        self.sync()
+        cloud_voice.end(self.service,first,departed=True)
+        f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        with self.db(True) as db:
+            with self.assertRaises(store.Conflict):
+                attendance.claim(db,new,f.now)
+            self.assertFalse(attendance.request(db,ACTOR,f.now,self.view()["reference"],"join",
+                                                owner=True,through=q)["accepted"])
+        self.assertTrue(f.tick(meet_action="leave"))
+        self.assertEqual(f.sent[-1]["meet"]["actions"],["leave"])
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"staying out")
+        f.ask(ACTOR,"It's fine to return now.")
+        self.assertTrue(f.tick(after=5,meet_action="join"))
+        self.assertIn(ACTOR,self.sync())
+
+    def test_calendar_reissue_waits_for_queued_message_then_allows_unrelated_status(self):
+        f=self.f
+        first=self.join()
+        f.ask(ACTOR,"Are you connected?")
+        f.ask(ACTOR,"Who is your manager?")
+        def switch():
+            f.now+=3
+            cloud_voice.end(self.service,first,departed=True)
+            self.events[ACTOR]=replace(self.events[ACTOR],room="remade",start=f.now-1)
+            self.assertNotIn(ACTOR,self.sync())
+        self.assertTrue(f.tick(meet_action="none",meet_status=True,meet_request=0,
+                               other_answer="I report to Sol.",during=switch))
+        with self.db() as db:
+            body=org_chat.history(db,f.now,"dm:"+ACTOR)["items"][-1]["body"]
+            self.assertIn("no longer current",body)
+            self.assertIn("Sol",body)
+        self.join()
+        self.assertEqual(self.view()["state"],"connected")
+
+    def test_meet_dm_does_not_replace_a_separate_answer_to_a_colleague(self):
+        f=self.f
+        first=self.join(PEER)
+        q=f.ask("coordinator","Ask Engineering about the Windows test.")
+        self.assertTrue(f.tick(messages=[dict(to=PEER,subject="Build",body="Did it pass on Windows?")]))
+        f.ask(PEER,"Are you still in the call?")
+        f.restart()
+        self.assertTrue(f.tick(after=5,meet_action="none",meet_status=True,report="Connected.",
+            during=lambda:(self.action("leave",PEER),cloud_voice.end(self.service,first,departed=True)),
+            messages=[dict(to="coordinator",subject="Windows",body="Build 735 passed.")]))
+        with self.db() as db:
+            self.assertEqual(org_chat.history(db,f.now,"pair:coordinator:engineering")["items"][-1]["body"],
+                             "Build 735 passed.")
+            self.assertIn("staying out",org_chat.history(db,f.now,"dm:"+PEER)["items"][-1]["body"])
+        self.assertTrue(f.tick(after=5))
+        self.assertEqual(f.sent[-1]["owner_followups"][0]["id"],q)
+        self.assertIn("Build 735",f.sent[-1]["owner_followups"][0]["result"])
+
+    def test_private_attendance_reply_does_not_capture_an_unrelated_owner_answer(self):
+        f=self.f
+        first=self.join(PEER)
+        f.ask("coordinator","Ask Engineering for their Meet status and the Windows result.")
+        self.assertTrue(f.tick(messages=[dict(to=PEER,subject="Status",body="Are you connected? Did it pass?")]))
+        check=f.one("SELECT id FROM org_events WHERE kind='handoff' AND peer_id=?",PEER)[0]
+        f.ask(PEER,"When should I call you privately?")
+        self.assertTrue(f.tick(after=5,meet_action="none",meet_status=False,report="Call at six.",
+            during=lambda:(self.action("leave",PEER),cloud_voice.end(self.service,first,departed=True)),
+            messages=[dict(to="coordinator",subject="Windows",attendance_for=check,body="Build 735 passed.")]))
+        with self.db() as db:
+            body=org_chat.history(db,f.now,"pair:coordinator:engineering")["items"][-1]["body"]
+            self.assertIn("staying out",body)
+            self.assertIn("Build 735",body)
+            self.assertNotIn("six",body)
+            direct=org_chat.history(db,f.now,"dm:"+PEER)["items"][-1]["body"]
+            self.assertIn("six",direct)
+            self.assertNotIn("Meet",direct)
+
     def test_departure_reaches_the_colleague_who_requested_a_status_update(self):
         first=self.join(PEER)
         self.f.ask("coordinator","Please check with Engineering about attendance.")

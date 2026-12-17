@@ -713,7 +713,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # receipt, with no stale handoff, learning, or change to the calendar.
         return _complete_turn(db,settings(db),key,now,usage,"Support request changed")
     from . import org_inboxes
-    result=org_inboxes.coordinate(db,context,result)
+    result=org_inboxes.coordinate(db,context,result,now)
     manager = who["rank"] != "staff"
     ctl = settings(db)
     title = clean(result["title"],125,"title")
@@ -893,7 +893,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # It has no content to deliver and must not displace a real message.
     actions = 0
     for mail in (() if held else result["messages"]):
-        if not mail.get("action") and not mail["subject"].strip() and not mail["body"].strip():
+        if not mail.get("action") and not mail.get("attendance_for") and not mail["subject"].strip() and not mail["body"].strip():
             continue
         if actions >= 3:
             failed_message("Message limit reached",
@@ -915,15 +915,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 "SELECT 1 FROM org_members WHERE id=? AND active",(recipient,)).fetchone():
             failed_message("Message stayed here","Choose a current contact from your reporting line.")
             continue
-        text = clean(mail["body"],1200,"message")
-        if attendance and result.get("meet_status") and not context.get("group_request"):
-            # A direct status check must receive the same current observation
-            # as the requesting member. Never include a separate private answer.
-            replies = {m["id"] for m in context["messages"] if m.get("kind")=="handoff"
-                       and m.get("sender")==recipient and not m.get("held_event")}
-            replies.update(c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient)
-            if replies.intersection(mail.get("answering",replies)):
-                text = attendance
+        try:
+            text=org_attendance.private_answer(db,actor,now,context,result,mail,attendance)
+        except ValueError as error:
+            failed_message("Message held",str(error))
+            continue
         if work_id:
             text = f"Work #{work_id}\n"+text
         if not work_id and db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=?

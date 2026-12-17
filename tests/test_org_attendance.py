@@ -123,6 +123,41 @@ class Attendance(TestCase):
     def test_group_leave_survives_a_separate_hold_without_private_staffing_details(self):
         self.mixed_leave(group=True,replace=True)
 
+    def late_request(self,group):
+        from tests.test_org_management import proposal
+        f=self.f
+        self.join(PEER)
+        f.update("UPDATE org_control SET staffing=1")
+        room=f.owner_action("create_group",title="Planning",members=[ACTOR,PEER])["group_id"]
+        def tag(body):
+            return f.owner_action("group_message",group_id=room,revision=1,body="@Mika "+body)["event_id"]
+        tag("Replace the team lead.")
+        questions=[]
+        def arrive():
+            text="Leave the meeting now for privacy and stay out."
+            questions.append(tag(text) if group else f.ask(PEER,text))
+        self.assertTrue(f.tick(after=5,during=arrive,management=proposal("replace","engineering-team"),
+            report="Team request",group_reply="Checking.",meet_action="none",meet_status=False))
+        self.assertEqual(f.sent[-1]["you"]["id"],PEER)
+        f.restart()
+        self.assertTrue(f.tick(after=5,meet_action="leave",meet_status=False,report="Leaving.",
+                               **({"group_reply":"Leaving."} if group else {})))
+        self.assertEqual(f.sent[-1]["you"]["id"],PEER)
+        f.restart()
+        self.assertEqual(self.view(PEER)["state"],"leaving")
+        with self.db() as db:
+            thread="group:"+str(room) if group else "dm:"+PEER
+            items=org_chat.history(db,f.now,thread)["items"]
+            answer,=[i["body"] for i in items if questions[0] in i["answers"]]
+            self.assertIn("stay out",answer)
+        self.assertEqual(f.usage()["calls"],2)
+
+    def test_private_arrival_during_a_rejected_group_proposal_wakes_immediately(self):
+        self.late_request(False)
+
+    def test_tag_during_a_rejected_group_proposal_wakes_immediately(self):
+        self.late_request(True)
+
     def test_privacy_survives_admission_and_speaker_return_but_not_later_owner_reversal(self):
         f=self.f
         f.ask(ACTOR,"Stay out for privacy.")

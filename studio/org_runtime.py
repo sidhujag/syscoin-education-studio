@@ -680,7 +680,7 @@ def _decision(db, now, who, proposal, context):
     return f"{target['name']} left the team."
 
 
-def _complete_held(db,actor,key,ctl,now,context,usage,title,report,*,resume_at=None,group_receipt=""):
+def _complete_held(db,actor,key,ctl,now,context,usage,title,report,invited_through,*,resume_at=None,group_receipt=""):
     """A rejected proposal is a result for the request that caused this turn."""
     from . import org_reviews, org_spoken
     waiting=org_spoken.acknowledge(db,actor,now,context,key,report)
@@ -690,6 +690,12 @@ def _complete_held(db,actor,key,ctl,now,context,usage,title,report,*,resume_at=N
         org_review_links.responses(db,context,report,group)
     org_chat.answer(db,actor,report,context.get("owner_followups",()))
     org_reviews.defer(db,actor,now,now+300)
+    # Defer this proposal only. An owner request that arrived after the
+    # worker read its inputs keeps its own wake, even on another channel.
+    if not waiting:
+        waiting=bool(db.execute("""SELECT 1 FROM org_events WHERE member_id='owner'
+            AND peer_id=? AND unread=1 AND id>?""",(actor,invited_through)).fetchone()) or any(
+            r["event"]>invited_through for r in org_replies.pending(db,now,actor=actor,owner_only=True))
     db.execute("""UPDATE org_minds SET last_at=?,turns=turns+1,
                next_at=CASE WHEN ? THEN ? ELSE coalesce(?,next_at) END WHERE id=?""",
                (now,waiting,now,resume_at,actor))
@@ -723,12 +729,14 @@ def _separate_attendance(db,actor,now,context,result,receipt,marked):
     return True
 
 
-def _staffing_held(db,who,key,ctl,now,context,usage,error,result,attendance=None):
+def _staffing_held(db,who,key,ctl,now,context,usage,error,result,invited_through,attendance=None):
     """Give the owner the actual outcome, without filing a proposed change as a fact."""
     from . import org_attendance, org_delivery
     actor=who["id"]
     title="Staffing request held"
     text=f"The team is unchanged. {error}"
+    if result.get("signal") in ("owner","delegate") or result.get("inbox_for"):
+        text+=" Other proposed requests in this step were not sent."
     source=_staffing_target(context,result)
     owner=[m for m in context["messages"] if m.get("sender")=="owner"
            and m["kind"] in ("message","decision","review") and (source is None or source==m["id"])]
@@ -757,7 +765,8 @@ def _staffing_held(db,who,key,ctl,now,context,usage,error,result,attendance=None
             resume_at=now
         elif (wake:=org_replies.next_wake(db,actor,now)) is not None:
             resume_at=min(resume_at,wake)
-    _complete_held(db,actor,key,ctl,now,context,usage,title,report,resume_at=resume_at,group_receipt=shared)
+    _complete_held(db,actor,key,ctl,now,context,usage,title,report,invited_through,
+                   resume_at=resume_at,group_receipt=shared)
 
 
 def _independent_answer(result):
@@ -828,7 +837,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             title = "Studio assignment held"
             failure="No job was created. Recheck the current permission, evidence and proposal before assigning."
             report_id=event(db,now,actor,"blocked",title,(departure+" " if departure else "")+failure)
-            return _complete_held(db,actor,key,ctl,now,context,usage,title,report_id,group_receipt=departure or "")
+            return _complete_held(db,actor,key,ctl,now,context,usage,title,report_id,invited_through,
+                                  group_receipt=departure or "")
         report=f"Engineering received case #{receipt['case_id']} for a tested Studio patch.\n"+report
     declined = early_improvement and not (proposal and proposal.get("issue"))
     if who["reading_project"]:
@@ -956,7 +966,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                     report=team_receipt+"\n"+report
         except ValueError as error:
             db.execute("ROLLBACK TO managed_turn")
-            return _staffing_held(db,who,key,ctl,now,context,usage,error,result,departure)
+            return _staffing_held(db,who,key,ctl,now,context,usage,error,result,invited_through,departure)
         finally:
             db.execute("RELEASE managed_turn")
     correction = None

@@ -351,7 +351,7 @@ class Studies(Fixture):
             scores=dict(members=[dict(earned=earned)],allocations=[{}]*allocated)
             with self.subTest(tools=tools),patch.object(org_economy,"installed",return_value=True),\
                     patch.object(org_economy,"overview",return_value=scores),\
-                    patch.object(org_learning,"summary",return_value=dict(verified=1,unknown_costs=unknown)):
+                    patch.object(org_learning,"summary",return_value=dict(verified=1,unknown_costs=unknown,counts={})):
                 studies,shared=self.read()["outcomes"]
                 self.assertEqual(studies["detail"],f"1 verified · {costs} across started studies")
                 self.assertEqual(shared["detail"],tools)

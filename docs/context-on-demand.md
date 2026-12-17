@@ -29,6 +29,8 @@ The member can use search_studio with a topic or one of these exact queries.
 | @examples | Funding and outreach guidance for this role |
 | @guides:topic | [Public SDK examples and shared instructions](reference-guides.md) |
 | @guides:mine | The member's own active reference cards |
+| @access | Current permissions for private work and what the member can request |
+| @receipts, @receipts:12 | The member's own [service attempts](service-connections.md#checking-an-earlier-request) with results subject to current access |
 
 For an active task with helpers, the parent can also [check its own subagents](session-api.md).
 Studio resolves the current session and supplies authentication at dispatch.
@@ -58,7 +60,22 @@ own view using evidence available in that turn. A personal impression carries no
 authority to overwrite another person's account. The system does not require a memory
 write, follow-up model pass or new session to answer a message.
 
-## Offline comparison
+## Full workflow comparison
+
+With the same synthetic conversations, a coordinator's greeting sent the same number of bytes with an empty notebook and with unrelated notes. The investigation included matching material. The developer instructions and schema remained stable between greeting and investigation within each role and channel.
+
+| Example | Earlier request | Integrated request | Earlier conversation context | Integrated conversation context |
+| --- | ---: | ---: | ---: | ---: |
+| Coordinator with an empty notebook | 37,116 | 37,447 | 11,739 | 8,243 |
+| Coordinator with prior notes | 44,755 | 37,447 | 19,126 | 8,243 |
+| Coordinator investigating a question | 47,111 | 40,896 | 21,410 | 11,584 |
+| Group greeting | 47,138 | 39,830 | 19,439 | 8,556 |
+| Staff greeting | 31,866 | 25,761 | 14,322 | 4,586 |
+| Scheduled coordinator turn | 42,269 | 36,963 | 17,147 | 8,152 |
+
+These figures are UTF-8 bytes captured by the test below. The comparison uses the evidence and project changes at `2bf1c6c` as the earlier baseline and adds the hosted toolkit, studies, correspondence and permission discovery. The request includes instructions, model settings, tools and the response format. Extra tools can increase a cold request. The test used no paid calls and provides no measurement of tokens, cache hits, cost or response time.
+
+## Earlier isolated comparison
 
 The same test harness captured UTF-8 request bodies on the original rc8 and the isolated
 context change. The transport intercepted actual serialized gpt-6.3-astra requests with

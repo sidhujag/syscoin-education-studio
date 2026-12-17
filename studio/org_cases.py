@@ -191,17 +191,21 @@ def _verify(db, now, data, case):
             raise ValueError("Choose a comment on the same public Reddit post.")
     elif not root.startswith("x:"):
         raise ValueError("Choose the public X reply.")
-    from . import org_public
+    from . import org_public, org_public_support
     if org_public.publication(db,source):
         raise store.Conflict("A project publication cannot verify an answer to a support question.")
-    if db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
-        raise store.Conflict("This source was already recorded. Check the new public reply.")
     store.clean(data.get("observed"),1800,"observed answer")
+    bound=org_public_support.bind_reply(db,now,target["thread"],source,url)
+    if not bound and db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
+        raise store.Conflict("This source was already recorded. Check the new public reply.")
     if data["observed"]!=case["draft"]:
         db.execute("UPDATE org_case_threads SET status='uncertain' WHERE thread=?",(target["thread"],))
         case["status"] = "uncertain"
         return "Public answer differs from the draft. Inspect the original discussion.", url
-    db.execute("INSERT INTO org_case_sources VALUES(?,?,?,'reply',?)",(source,target["thread"],url,now))
+    if bound:
+        db.execute("UPDATE org_case_sources SET url=?,created_at=? WHERE source=?",(url,now,source))
+    else:
+        db.execute("INSERT INTO org_case_sources VALUES(?,?,?,'reply',?)",(source,target["thread"],url,now))
     db.execute("UPDATE org_case_threads SET status='answered',reply_url=?,answered_at=? WHERE thread=?",
                (url,now,target["thread"]))
     pending = db.execute("""SELECT status FROM org_case_threads WHERE case_id=? AND status!='answered'""",

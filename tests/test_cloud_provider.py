@@ -196,6 +196,17 @@ class HostedProvider(TestCase):
                 options=wire["properties"]["study"]["anyOf"]
                 keys=[next(iter(o["properties"])) for o in options if "properties" in o]
                 self.assertEqual(len(set(keys)),len(keys))
+                if info.get("can_propose"):
+                    added={"lead_id","collaborators","tools","cases"}
+                    proposals=[o for o in options if "method" in o.get("properties",{})]
+                    self.assertEqual(len(proposals),2)
+                    for proposal in proposals:
+                        self.assertTrue(added.issubset(proposal["required"]))
+                    repeat,=[o for o in options if o.get("properties",{}).get("action",{}).get("enum")==["reuse"]]
+                    self.assertTrue({"lead_id","collaborators"}.issubset(repeat["required"]))
+                    self.assertTrue({"tools","cases"}.isdisjoint(repeat["properties"]))
+                    for prior in schema["properties"]["study"]["anyOf"]:
+                        self.assertTrue(added.isdisjoint(prior.get("required",())))
 
     def test_group_dependency_is_explicit_on_the_wire_without_breaking_old_receipts(self):
         schema=deepcopy(self.settings["schema"])

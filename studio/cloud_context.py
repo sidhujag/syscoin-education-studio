@@ -8,6 +8,7 @@ GUIDE = """
 If offered, search_studio accepts a topic, @roster, @examples (funding and outreach),
 @guides or @guides:topic (also :mine or :ID) for reference notes and approved skills,
 @tasks or @tasks:12 for your own managed tasks and their status,
+@access for your standing permissions and missing approvals or integrations in private,
 @core, @shared, @sector, @team, @personal, @reflections, @preferences or @notes:12,34.
 Choose only what helps. Use the current question and evidence first."""
 

@@ -349,7 +349,7 @@ def retire(db, now, target, reason, replace, *, owner=False):
     # A successor takes over projects, never the former member's private decisions.
     db.execute("""UPDATE org_events SET resolved_at=? WHERE member_id=? AND attention=1
                   AND resolved_at IS NULL AND id IN (SELECT event_id FROM org_decision_queue
-                  WHERE action IS NULL OR action='escalate')""",(now,key))
+                  WHERE action IS NULL OR action IN ('escalate','direct'))""",(now,key))
     verb = "Replaced" if replacement else "Retired"
     title = f"{verb} {target['name']}"
     summary = f"{reason}\nArchived unread messages: {pending}. Review open work before reassignment."

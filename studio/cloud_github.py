@@ -170,14 +170,18 @@ class Client:
             if name not in entry["checks"] or not run.get("app") or run["app"]["slug"]!=entry["checks"][name]:
                 continue
             if run["head_sha"]!=head or name in found:
-                return "unknown",[]
+                return "unknown",[],False
             found[name]=run.get("conclusion") if run.get("status")=="completed" else None
         failed=[name for name,result in found.items() if result not in (None,"success")]
+        complete=type(page.get("total_count")) is int and page["total_count"]==len(checks)
         if failed:
-            return "failed",failed
-        if type(page["total_count"]) is not int or page["total_count"]!=len(checks):
-            return "unknown",[]
-        return ("passed" if all(found.get(k)=="success" for k in entry["checks"]) else "pending"),[]
+            # A cancelled, partial or still-running suite can merit attention
+            # without demonstrating a regression worth spending calls on.
+            verified=complete and all(found.get(k) in ("success","failure") for k in entry["checks"])
+            return "failed",failed,verified
+        if not complete:
+            return "unknown",[],False
+        return ("passed" if all(found.get(k)=="success" for k in entry["checks"]) else "pending"),[],False
 
     @staticmethod
     def _release(request,entry,merge):
@@ -225,7 +229,10 @@ class Client:
         state="closed" if row["state"]=="closed" else "draft" if row["draft"] else "open"
         data=dict(number=row["number"],status=state,head=task["head"],ci="unknown",failed=[])
         if task["number"]:
-            data["ci"],data["failed"]=self._ci(request,entry,task["head"])
+            data["ci"],data["failed"],verified=self._ci(request,entry,task["head"])
+            if (verified and row["state"]=="open" and row["draft"] is True
+                    and row["base"].get("sha")==task["base"]):
+                data["_failed_base"]=task["base"]
         if state=="closed" and row.get("merged") is True and _SHA.fullmatch(row.get("merge_commit_sha") or ""):
             data.update(status="merged",merge=row["merge_commit_sha"])
             try:

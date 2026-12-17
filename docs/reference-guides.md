@@ -1,6 +1,8 @@
 # Studio reference guides
 
-Members can use their existing `search_studio` lookup with a topic, `@guides`, `@guides:topic`, `@guides:mine` or a member card ID such as `@guides:12`. A lookup returns at most four matching cards. A relevant approved calculation can appear separately in `approved_skills`. Only the existing authorized tool list allows execution. Links stay inert and examples are plain text. Studio never fetches a URL or runs a snippet for this feature.
+Members can use their existing `search_studio` lookup with a topic, `@guides`, `@guides:topic`, `@guides:mine` or a member card ID such as `@guides:12`. A lookup returns at most four matching cards. Links stay inert and examples are plain text. Studio never fetches a URL or runs a snippet for this feature.
+
+Ordinary worker turns match up to four [approved calculations](skills.md) to the current request or scheduled work. A topic lookup can return additional matches in `approved_skills`. The member can request one in the final structured reply by setting `skill.action` to `run` and supplying its exact ID, revision and authorized references. Studio rechecks access and approval before running it locally. The reply itself cannot use the result in advance. A group receives a completion or failure notice while measurements stay with the caller. Managed sessions keep their launch inventory.
 
 The included references cover OpenAI SDK calls, persistence, managed sessions and helpers, evaluation, function calls, Claude Messages and OpenAPI. Links point to the publisher. Each entry records when someone checked it. These cards describe the interface. A connection determines which operations a member can use.
 
@@ -29,3 +31,17 @@ A regular hosted turn can leave `guide` null or submit one card. This is an opti
 Members share explicit public text with the same audience as team skills. Keep private messages, contacts, credentials and internal material out. Studio derives authorship and scope from the signed-in worker. Member notes always show `unknown` for version and check date, including when they cite an official link. To bind a card to a current organization-wide owner note, supply its positive ID as `source_note`. The source must exactly match the URL. No note body is copied.
 
 Use `replace` with the current ID, revision and new fields or `withdraw` with the current ID and revision, empty strings for unused fields, and zero for the unused source note. Only the author can change that revision. A lost source or revised official entry hides dependent cards. Updating or withdrawing a reference also invalidates in-flight worker and managed results that relied on it. Earlier messages and material already delivered to a provider remain historical.
+
+## Try a revision with a peer
+
+A guide can describe a method for any kind of work. To try one, a peer with access can voluntarily propose an [experiment](learning-access.md) and set its artifact to `guide:12/v:3` for guide 12, revision 3. This identifies the exact Studio text and audience. The publisher's version and the experiment's method version are separate. The trial never fetches the page or executes an example. The peer may skip the trial, and a reviewer may decline.
+
+One volunteer can lead one open trial of that revision at a time, for up to 14 days. The author cannot be the volunteer or verify the trial. Use the existing owner-attested comparison or consented cohort and register before observation. A checked positive result must meet the stated threshold and budget and have an explicit shared adoption decision. A proposal, a lookup, a simulation and an unsupported claim do not qualify. The card's `verified_study` identifies the study, its revision, metric, direction, percentage-point change and receipt. The evidence covers that comparison only. It cannot establish that a particular person read a guide or that the guide caused the difference.
+
+To try new wording while keeping an approved revision, the author can choose `trial_revision` with the current ID and revision and the new card fields. This saves one verified fallback. For example, if v3 is verified, v4 is a candidate. A normal lookup keeps recommending v3 and reports `trial_revision: 4`. An explicit `@guides:12` also shows the candidate. A separate successful trial of v4 can then make it the recommendation.
+
+Withdrawal or supersession of v4's source, loss of the required evidence or a later independently checked regression brings back v3 only while its own approval, audience and sources remain valid. If both lose support, neither is recommended. Failed and rejected comparisons retain their outcomes in Work. Revoked evidence cannot support a new outcome. An author can look up `@guides:mine` for the latest edit revision after a fallback.
+
+**Content retention matters.** Ordinary `replace` discards the prior text and fallback. Ordinary `withdraw` removes the entire guide from use, including the fallback. A new trial revision keeps at most one approved predecessor. An older discarded revision cannot be recovered from a study receipt. Already delivered messages remain historical.
+
+Only a current, independently measured adoption personally chosen by the volunteer contributes to [reputation](credit.md). A manager's decision never endorses a method for someone else. Each active adopter counts once across guides and calculations. A guide earns no spendable credits, calls, execution rights or new permissions.

@@ -72,14 +72,14 @@ def _review_current(db,now,event,answer=None):
     return True
 
 
-def _available(db,now,row):
+def _available(db,now,row,*,answered=False):
     if not _review_current(db,now,row["id"],row["answer_id"]):
         return False
     work = row["work_id"]
     if work and not db.execute("""SELECT 1 FROM org_work w WHERE id=? AND member_id=?
             AND NOT EXISTS (SELECT 1 FROM org_simulated_work WHERE id=w.id)
-            AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)""",
-            (work,row["member_id"])).fetchone():
+            AND (? OR NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))""",
+            (work,row["member_id"],answered)).fetchone():
         return False
     if not org_coordination.integrated(db):
         return True
@@ -90,22 +90,26 @@ def _available(db,now,row):
 
 def _eligible(db,now,row):
     return (row["kind"] in ("owner","delegate") and row["active"] and not row["simulated"]
-            and row["action"] is None and row["queued_at"] is None and _available(db,now,row))
+            and row["action"] in (None,"direct") and (row["queued_at"] is None or row["action"]=="direct")
+            and _available(db,now,row))
 
 
-_OPEN = """SELECT e.*,m.active,(e.id IN (SELECT id FROM org_simulated_events)) AS simulated,
+_QUESTIONS = """SELECT e.*,m.active,(e.id IN (SELECT id FROM org_simulated_events)) AS simulated,
            q.action,q.queued_at,q.retry_at,q.answer_id,a.body AS escalation,a.created_at AS escalated_at
     FROM org_events e LEFT JOIN org_members m ON m.id=e.member_id
     LEFT JOIN org_decision_queue q ON e.id=q.event_id
     LEFT JOIN org_events a ON a.id=q.answer_id
-    WHERE e.attention=1 AND e.resolved_at IS NULL"""
+    WHERE e.attention=1"""
+_OPEN = _QUESTIONS+" AND e.resolved_at IS NULL"
 
 
 def queue(db, now, ident):
     row = db.execute(_OPEN+" AND e.id=?",(ident,)).fetchone()
     if not enabled(db) or not row or not _eligible(db,now,row):
         raise store.Conflict("This decision has changed. Check the current question.")
-    db.execute("INSERT INTO org_decision_queue(event_id,queued_at) VALUES(?,?)",(ident,now))
+    db.execute("""INSERT INTO org_decision_queue(event_id,queued_at) VALUES(?,?)
+                  ON CONFLICT(event_id) DO UPDATE SET queued_at=excluded.queued_at,action=NULL
+                  WHERE action='direct'""",(ident,now))
     # The scheduler considers a pending question directly. Never move a reminder
     # forward for work that can disappear on dismissal, withdrawal or revocation.
     return {"event_id":ident}
@@ -123,28 +127,134 @@ def pending(db, now):
     return next((r for r in _pending(db,now) if r["retry_at"]<=now),None)
 
 
-def owner_requests(db, now, ident=None):
-    """One owner decision per original event, including pre-routing escalations.
+def direct(db,now,ident,context,result):
+    """Mark only explicit, new questions. Never recover decisions by scanning old chat text."""
+    from . import org_inboxes
+    if (result.get("signal")!="owner" or result.get("messages")
+            or any(context.get(k) for k in ("simulation","decision_request","owner_followups",
+                                           "voice_request","voice_followup","group_request","team_result"))
+            or any(m.get("kind") in ("decision","message","handoff","service") for m in context["messages"])
+            or org_inboxes._access_request(result["report"])):
+        return
+    row=db.execute(_OPEN+" AND e.id=? AND e.kind='owner' AND e.reply_to IS NULL",(ident,)).fetchone()
+    if row and _eligible(db,now,row) and row["body"]==result["report"].strip():
+        db.execute("INSERT INTO org_decision_queue(event_id,queued_at,action) VALUES(?,?,'direct')",(ident,now))
 
-    The queue owns the unique question → recommendation link. Older recommendations
-    have no peer or work_id, so always resolve the requester and work on the question.
-    This also makes them available on the first read of a stopped workspace.
-    """
-    rows=db.execute(_OPEN+""" AND q.action='escalate' AND e.kind IN ('delegate','owner')
-        AND m.active AND a.member_id='coordinator' AND a.kind='decision' AND a.reply_to=e.id
-        AND (a.peer_id IS NULL OR a.peer_id='owner')
-        AND a.id NOT IN (SELECT id FROM org_simulated_events)
-        AND (a.work_id IS NULL OR a.work_id=e.work_id)
-        AND (? IS NULL OR e.id=?) ORDER BY a.id DESC""",(ident,ident))
+
+def _routed(db,now,ident=None,*,history=False):
+    """Each queue row is one owner clock. Aster's processing time is not owner wait."""
+    where=(" AND (e.resolved_at IS NULL OR e.resolved_at>?)" if history else " AND e.resolved_at IS NULL")
+    params=(now-30*store.DAY,) if history else ()
+    if ident is not None:
+        where+=" AND e.id=?"
+        params+=ident,
+    rows=db.execute(_QUESTIONS+""" AND e.kind IN ('delegate','owner')
+        AND ((q.action='direct' AND e.kind='owner' AND q.answer_id IS NULL)
+          OR (q.action='escalate' AND a.member_id='coordinator' AND a.kind='decision'
+              AND a.reply_to=e.id AND (a.peer_id IS NULL OR a.peer_id='owner')
+              AND a.id NOT IN (SELECT id FROM org_simulated_events)
+              AND (a.work_id IS NULL OR a.work_id=e.work_id)))"""+where+
+        " ORDER BY coalesce(e.resolved_at,a.created_at,e.created_at) DESC,coalesce(a.id,e.id) DESC",params)
     for row in rows:
-        if (row["simulated"] or not _available(db,now,row)
-                or org_lineage.Inputs().filter(db,now,"event",[row["answer_id"]])):
+        if not row["simulated"]:
+            yield row
+
+
+def _visible(db,now,rows,replies):
+    """Batch event visibility for the whole window. Recheck linked work and votes at read time."""
+    if not rows:
+        return set()
+    events={key for r in rows for key in (r["id"],r["answer_id"],replies.get(r["id"])) if key}
+    hidden=org_lineage.Inputs().filter(db,now,"event",events) if org_coordination.integrated(db) else set()
+    reviewed=set()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_decision_reviews'").fetchone():
+        reviewed={r[0] for r in db.execute("""SELECT event FROM org_decision_reviews
+            WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(list(events)),))}
+    visible=set()
+    for row in rows:
+        key,answer=row["id"],row["answer_id"]
+        if not row["active"] or key in hidden or answer in hidden or replies.get(key) in hidden:
             continue
-        work=row["work_id"]
-        version=db.execute("SELECT version FROM org_work WHERE id=?",(work,)).fetchone()[0] if work else 0
-        yield dict(category="Decision",id=row["id"],revision=row["answer_id"],lead_id=row["member_id"],
-                   title=row["title"],question=row["body"],recommendation=row["escalation"],
-                   status="needs_decision",updated_at=row["escalated_at"],work_id=work or 0,work_version=version)
+        if row["work_id"] or key in reviewed or answer in reviewed:
+            # Later edits cannot invalidate a past answer. Evidence withdrawal still can.
+            if not _available(db,now,row,answered=key in replies):
+                continue
+        visible.add(key)
+    return visible
+
+
+def _card(db,row):
+    work=row["work_id"]
+    version=db.execute("SELECT version FROM org_work WHERE id=?",(work,)).fetchone()[0] if work else 0
+    direct=row["action"]=="direct"
+    return dict(category="Decision",id=row["id"],revision=row["id"] if direct else row["answer_id"],
+                lead_id=row["member_id"],title=row["title"],question=row["body"],route=row["action"],
+                recommendation=row["escalation"] or "",status="needs_decision",work_id=work or 0,
+                work_version=version,updated_at=row["created_at"] if direct else row["escalated_at"])
+
+
+def owner_requests(db,now,ident=None):
+    """Return actionable questions even while stopped. A read never resolves a decision."""
+    rows=list(_routed(db,now,ident))
+    visible=_visible(db,now,rows,{})
+    for row in rows:
+        if row["id"] in visible:
+            yield _card(db,row)
+
+
+def owner_board(db,now,*,aggregate=False):
+    """Report open waits and recent outcomes. Only a matching owner direction proves an answer."""
+    cards,history=[],[]
+    opened=answered=total=superseded=unavailable=0
+    oldest=None
+    # The owner reply and closing timestamp are committed together. Closing a
+    # task, replacing work or changing staff cannot manufacture an answer.
+    replies={r[0]:r[1] for r in db.execute("""SELECT e.id,d.id FROM org_events d
+        JOIN org_events e ON e.id=d.reply_to JOIN org_decision_queue q ON q.event_id=e.id
+        WHERE d.member_id='owner' AND d.kind='decision' AND d.peer_id=e.member_id
+          AND d.created_at=e.resolved_at AND d.created_at>? AND d.id>coalesce(q.answer_id,e.id)
+          AND d.work_id IS e.work_id AND d.body!='' AND d.id NOT IN (SELECT id FROM org_simulated_events)""",
+        (now-30*store.DAY,))}
+    rows=list(_routed(db,now,history=True))
+    visible=_visible(db,now,rows,replies)
+    for row in rows:
+        key,closed=row["id"],row["resolved_at"]
+        start=row["created_at"] if row["action"]=="direct" else row["escalated_at"]
+        if closed is not None and key not in replies and row["active"]:
+            status="superseded"
+            superseded+=1
+        elif key not in visible or (closed is not None and closed<start):
+            status="unavailable"
+            unavailable+=1
+        elif closed is None:
+            opened+=1
+            oldest=start if oldest is None else min(oldest,start)
+            if not aggregate:
+                cards.append(_card(db,row))
+            continue
+        else:
+            status="answered"
+            answered+=1
+            total+=closed-start
+        if not aggregate and len(history)<20:
+            item=dict(id=key,status=status)
+            if status=="answered":
+                item.update(lead_id=row["member_id"],title=row["title"],route=row["action"],
+                            requested_at=start,answered_at=closed,wait_seconds=closed-start)
+            history.append(item)
+    summary=dict(open=opened,oldest_at=oldest,answered_30d=answered,
+                 mean_seconds_30d=(total+answered//2)//answered if answered else None,
+                 superseded_30d=superseded,unavailable=unavailable)
+    if not aggregate:
+        summary["history"]=history
+    return cards,summary
+
+
+def wait_summary(db,now):
+    """Numeric oversight only. No member IDs, questions, answers or work references."""
+    _,s=owner_board(db,now,aggregate=True)
+    start=s.pop("oldest_at")
+    return dict(s,oldest_seconds=max(0,now-start) if start is not None else None)
 
 
 def owner_answer(db, now, data):
@@ -154,7 +264,7 @@ def owner_answer(db, now, data):
     work=store.integer(data.get("work_id"),0,2**63-1,"work")
     version=store.integer(data.get("work_version"),0,2**63-1,"work revision")
     item=next(owner_requests(db,now,ident),None)
-    if (not item or item["revision"]!=revision or item["work_id"]!=work or item["work_version"]!=version
+    if (not item or now<item["updated_at"] or item["revision"]!=revision or item["work_id"]!=work or item["work_version"]!=version
             or item["lead_id"]!=data.get("member_id")):
         raise store.Conflict("This decision has changed. Check the current question.")
     body=store.clean(data.get("body"),1200,"decision")
@@ -188,6 +298,7 @@ def snapshot(db, items, now):
               AND a.id NOT IN (SELECT id FROM org_simulated_events)
             ORDER BY a.id DESC LIMIT 20""")
     return dict(enabled=on,waiting=len(waiting),next_at=min(waiting.values(),default=None),
+                owner_wait=owner_board(db,now)[1],
                 history=[{k:r[k] for k in ("id","member_id","title","body","created_at","action")} for r in history
                          if _available(db,now,r) and not org_lineage.Inputs().filter(db,now,"event",[r["answer_id"]])])
 

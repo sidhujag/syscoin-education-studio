@@ -131,6 +131,8 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
     if swarm.org_shutdown.is_set():
         return
     with org_store.database(swarm.db_path,write=True) as db:
+        if not monitor_only and not org_runtime.maintenance_allowed(db,swarm):
+            return
         probe=org_fleet.begin_probe(db,slot,revision)
     if probe is None:
         return
@@ -139,7 +141,8 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
     except ValueError:
         # The last good timestamp ages normally. Withdraw the CPU offer immediately.
         with org_store.database(swarm.db_path,write=True) as db:
-            if org_fleet.current_probe(db,slot,revision,probe):
+            if ((monitor_only or org_runtime.maintenance_allowed(db,swarm))
+                    and org_fleet.current_probe(db,slot,revision,probe)):
                 db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
         return
     with vault._database(service,reporter=True) as (pg,cipher):
@@ -150,6 +153,8 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
             return
         with org_store.database(swarm.db_path,write=True) as db:
             now=int(time.time())
+            if not monitor_only and not org_runtime.maintenance_allowed(db,swarm):
+                return
             if not _sample(db,slot,revision,info,now,result,probe=probe):
                 return
             pg.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(),metrics=%s
@@ -235,6 +240,9 @@ def refresh(service):
 
 def tick(service, runners):
     """Sample registered servers in parallel. Long batches never block monitoring."""
+    with org_store.database(service.swarm.db_path) as db:
+        if not org_runtime.maintenance_allowed(db,service.swarm):
+            return
     configs=_configs(service)
     if configs:
         with ThreadPoolExecutor(max_workers=8) as probes:
@@ -245,4 +253,5 @@ def tick(service, runners):
         if not org_fleet.installed(db):
             return
     with org_store.database(service.swarm.db_path,write=True) as db:
-        org_fleet.watch(db,int(time.time()))
+        if org_runtime.maintenance_allowed(db,service.swarm):
+            org_fleet.watch(db,int(time.time()))

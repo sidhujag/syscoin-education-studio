@@ -71,6 +71,8 @@ class Assignment:
         self.hosted_model = runtime.api_model(swarm)
         self.key, self.lease = key, lease
         self.progress=self.step=None
+        self.max_attempts=2
+        self.private=False
 
     def now(self):
         return int(self.clock())
@@ -93,6 +95,10 @@ class Assignment:
                 AND r.target=:target""",dict(row)).fetchone()
         if not repo or not cloud_source.allowed(repo):
             raise eng.Refused("Review the hosted repository and authorize a fresh assignment.")
+        from . import org_initiative
+        self.max_attempts=org_initiative.attempts(db,self.now(),row)
+        if not self.max_attempts or row["attempt"]>self.max_attempts:
+            raise eng.Refused("The private engineering permission is no longer current.")
         return row
 
     def guard(self):
@@ -191,6 +197,8 @@ class Assignment:
     def run(self):
         with database(self.path) as db:
             job = self.live(db)
+            from . import org_initiative
+            self.private=bool(org_initiative.private_case(db,job["case_id"]))
             self.repo = db.execute("SELECT * FROM org_repositories WHERE name=?",(job["repo"],)).fetchone()
             case = db.execute("SELECT * FROM org_cases WHERE id=?",(job["case_id"],)).fetchone()
             source = db.execute("SELECT url FROM org_case_threads WHERE case_id=? ORDER BY rowid LIMIT 1",
@@ -200,6 +208,9 @@ class Assignment:
                          description=job["description"],url=source[0] if source else "",
                          engineer=engineer["name"]+" · "+engineer["role"]+" · "+engineer["personality"])
             issue["previous"] = jobs.previous(db,job)
+            if self.private and not issue["previous"]:
+                from . import org_ci_followup
+                issue["previous"]=org_ci_followup.previous(db,job)
             self.progress=background.assignment(db,job["id"])
         if self.repo["can_submit"] or job["head"]:
             raise eng.Refused("Hosted checks require a fresh patch with submission disabled.")
@@ -221,7 +232,7 @@ class Assignment:
 
     def build(self, job, issue, root):
         feedback = self.progress["feedback"] if self.progress else ""
-        for attempt in range(self.progress["attempt"] if self.progress else 1,3):
+        for attempt in range(self.progress["attempt"] if self.progress else 1,self.max_attempts+1):
             self.attempt,self.ordinal=attempt,0
             with database(self.path,write=True) as db:
                 self.live(db)
@@ -239,6 +250,9 @@ class Assignment:
             self.guard()
             head = org_patch.commit(work,job["base"],proposal["changes"],subject=proposal["title"])
             patch = eng._diff(work,job["base"],head)
+            previous = issue.get("previous")
+            if previous and previous.get("pull") and patch==previous["patch"].encode():
+                raise eng.Refused("This patch is unchanged from the draft that failed CI.")
             profile=self.native or ("studio-regression-v1" if self.repo["path"]=="deployment" else "isolated-unittest")
             plan = compact(dict(tests=proposal["tests"],runner=profile)).encode()
             eng._write(folder/"change.patch",patch)
@@ -255,7 +269,10 @@ class Assignment:
             passed = self.record(work,head,patch,plan,proposal,evidence)
             if passed:
                 return
-            if attempt==1:
+            if attempt<self.max_attempts:
+                if self.private and any(evidence[phase].get("status") not in ("passed","failed")
+                                        or type(evidence[phase].get("exit")) is not int for phase in eng._LOCAL):
+                    raise eng.Refused("Checks were inconclusive. Review the receipt before another attempt.")
                 # Give the same engineer bounded, screened failure evidence. Never feed
                 # stack traces into manager chats, PR bodies or general memory.
                 feedback = "Previous proposal (regenerate against original base):\n"+compact(proposal["changes"])[:5000]
@@ -267,6 +284,8 @@ class Assignment:
                     with database(self.path,write=True) as db:
                         self.live(db)
                         background.checkpoint(db,self.key,feedback)
+        if self.max_attempts==1:
+            raise eng.Refused("Checks did not pass. The owner authorized one attempt.")
         raise eng.Refused("Checks did not pass after repair. Inspect the failed receipt.")
 
     def record(self,work,head,patch,plan,proposal,evidence):
@@ -279,7 +298,7 @@ class Assignment:
                 raise eng.Refused("The local test evidence changed.")
         evidence["automated"] = True
         from . import cloud_pull
-        raw = cloud_pull.capture(work,head)
+        raw = None if self.private else cloud_pull.capture(work,head)
         with database(self.path,write=True) as db:
             job = self.live(db)
             now = self.now()
@@ -302,7 +321,8 @@ class Assignment:
             db.execute("""UPDATE org_coding SET receipt_id=?,head=?,patch=?,summary=?,drafts=?,updated_at=?
                       WHERE id=?""",(key,head,text,summary,compact(proposal["drafts"]),now,self.key))
             self.finish(db,"ready", "Hosted checks passed. Review the patch.")
-            cloud_pull.record(db,job,now,head,raw)
+            if not self.private:
+                cloud_pull.record(db,job,now,head,raw)
             return True
 
     def finish(self,db,status,detail,url=""):

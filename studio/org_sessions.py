@@ -4,7 +4,7 @@ import json
 import re
 import secrets
 
-from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_roster, org_store as store
+from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_method_cases, org_roster, org_store as store
 
 TEAMS = ("studio", *org_roster.SECTORS)
 OPEN = "('queued','starting','unknown','running','stopping')"
@@ -319,6 +319,7 @@ def recall(db, who, now, context, inputs):
             reported_cents=row["spent"],effort=row["effort"],verify=row["verify"],
             helpers_used=row["helper_count"]))
         inputs.sessions.append((row["id"], row["state"]))
+    org_method_cases.details(db,context.get("my_tasks"))
 
 
 def current(db, references):
@@ -428,12 +429,16 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
         raise store.Conflict("Another task is in progress.")
     if cents>remaining(db,now,plan,who["sector"]):
         raise store.Conflict("The team or shared allowance is already in use.")
+    method=org_method_cases.choose(db,who,now,context,choice,targets,followup)
     event=store.event(db,now,who["id"],"session",title,"Requested an independent check.")
     job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,
            brief,helpers,cents,created,updated,state,event_id,effort,verify)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)""",
         (key,who["id"],who["sector"],plan["model"],secrets.token_hex(16),store.settings(db)["epoch"],
          plan["revision"],title,choice["kind"],brief,helpers,cents,now,now,event,effort,verify)).lastrowid
+    if context.get("services"):
+        from . import cloud_session_services
+        cloud_session_services.pin(db,job,who,context)
     # Only the filtered note IDs actually shown to the assigning member.
     # Keep this revocation edge local. Never attach their private notebook
     # text or an unrelated member's memories to a managed session.
@@ -454,6 +459,8 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
     if targets:
         org_quality.plan(db,job,targets,followup)
         org_evidence.plan(db,job,binding)
+    if method:
+        org_method_cases.pin(db,job,method)
 
 
 def cards(db, now):
@@ -467,6 +474,7 @@ def cards(db, now):
     visible=[dict(row,category="Task") for row in rows if row["event_id"] not in hidden]
     from . import org_quality
     org_quality.details(db,visible)
+    org_method_cases.details(db,visible)
     if any(r["kind"]=="browser" for r in visible):
         from . import cloud_browser
         cloud_browser.cards(db,visible,now)
@@ -479,12 +487,15 @@ def references(db, job):
 
 
 def sources_current(db,job,now,inputs):
-    from . import org_steering, org_skills, org_guides
-    if not org_skills.session_current(db,job) or not org_guides.session_current(db,job,now,inputs=inputs):
+    from . import cloud_session_services, org_steering, org_skills, org_guides
+    if (not org_skills.session_current(db,job) or not org_guides.session_current(db,job,now,inputs=inputs)
+            or not cloud_session_services.current(db,job,now)):
         return False
     if not org_evidence.current(db,job["id"]) or not org_steering.sources(db,now,job,inputs):
         return False
     if inputs.filter(db,now,"event",[job["event_id"]]):
+        return False
+    if not org_method_cases.current(db,job,now,inputs):
         return False
     ids = references(db,job)
     if not ids:

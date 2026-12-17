@@ -50,7 +50,7 @@ def tick(service,clock=time.time):
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
         row=db.execute(_NEXT,(now,)).fetchone()
-        if not row or swarm.org_shutdown.is_set():
+        if not row or swarm.org_shutdown.is_set() or not org_runtime.maintenance_allowed(db,swarm):
             return False
         if row["status"]=="sending":
             mail.settle(db,now,row,"unknown",_UNKNOWN)

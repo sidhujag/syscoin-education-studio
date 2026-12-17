@@ -119,6 +119,13 @@ def api_authorized(db, swarm):
                 and (pin["epoch"],pin["model"],pin["budget"]) == (ctl["epoch"],model,ctl["budget"]))
 
 
+def maintenance_allowed(db, swarm, *, epoch=None):
+    """A standby worker may settle stopped or obsolete work, never the current owner's queue."""
+    ctl = settings(db)
+    return (not ctl["enabled"] or (epoch is not None and epoch != ctl["epoch"])
+            or api_authorized(db, swarm))
+
+
 def api_request(swarm, sector, *, key, clock):
     """Choose a key from the roster, never from model output or message content."""
     from .cloud_provider import Provider
@@ -484,7 +491,7 @@ def _offer_search(db,ctl,now,key,swarm,used,*,reserved,priority,held,infer=False
 def _sending(path, key, now, *, brief_context=None, inputs=None,
              swarm=None, revisions=None, early_improvement=False,
              hosted_model=None, coding=False, lookup=False, offer_lookup=False, offer_infer=False,
-             claimed_through=None):
+             claimed_through=None, exchange=None):
     with database(path,write=True) as db:
         if callable(now):
             now = int(now())
@@ -501,6 +508,10 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
             raise Interrupted()
         if brief_context is not None:
             _check_context(db,now,brief_context,revisions)
+            if brief_context.get("private_engineering"):
+                from . import org_initiative
+                if not org_initiative.current(db,actor,brief_context,now):
+                    raise Interrupted()
             from . import org_checkins
             if org_checkins.early(db,key) and not org_checkins.current(db,now,actor,brief_context):
                 raise _SupportChanged()
@@ -551,7 +562,9 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
             from . import cloud_presence
             if not org_dispatch.bind(db,actor,key,lookup=offered):
                 raise Interrupted()
-            if not lookup and brief_context.get("experiments"):
+            if exchange and not exchange.claim(db,swarm,actor,now,key):
+                raise Interrupted()
+            if not exchange and not lookup and brief_context.get("experiments"):
                 if brief_context["experiments"].get("waking") and actor not in org_experiments.due(db,now):
                     raise _SupportChanged("Study opportunity changed")
                 org_experiments.sent(db,member(db,actor),now,brief_context,turn=key)
@@ -1283,26 +1296,31 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if not held:
         org_routes.choose(db,actor,now,context,result)
     guide = None if held else org_guides.apply(db,who,context,result,now)
-    skill = None if held else org_skills.apply(db,who,context,result,now)
+    skill = None if held else org_skills.apply(db,who,context,result,now,
+        looked_up=inputs.skill_choices.get(actor,()) if inputs else ())
     contribution = None if held else org_economy.apply(db,who,context,result,now)
     experiment=None if held else org_experiments.apply(db,who,now,context,result)
-    from . import org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup
+    from . import org_access,org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup
+    pause=None if held else org_access.apply(db,who,context,result,now,key,inputs)
     post=None if held else org_public.apply(db,who,context,result,now)
     rollout=None if held else org_operations.apply(db,who,context,result,now)
     request=None if held else org_requests.apply(db,who,context,result,now)
     correspondence=None if held else org_correspondence.apply(db,who,context,result,now)
     registration=None if held else org_enrollment_signup.apply(db,who,context,result,now)
+    from . import org_initiative
+    proposal=None if held else org_initiative.apply(db,who,context,result,now,key)
     # Keep each private receipt paired with a fixed label safe for the decider.
     outcomes=(("study",experiment,"Study"),("public_post",post,"Public action"),
               ("rpc_rollout",rollout,"RPC rollout"),("service_request",request,"Service request"),
               ("signup",registration,"Registration"),("correspondence",correspondence,"Email"),
+              ("pause_grant",pause,"Permission pause"),("repo_change",proposal,"Engineering proposal"),
               ("guide",guide,"Guide"),("skill",skill,"Skill"),("economy",contribution,"Credit"))
-    external=(experiment,post,rollout,request)
+    external=(pause,experiment,post,rollout,request,proposal)
     tools=(guide,skill,contribution)
     if any(external) or correspondence or registration:
         # These actions have their own delivery/review path. Do not circulate
         # the model's pre-execution claim as an independent status receipt.
-        result=dict(result,messages=[],other_answer=_independent_answer(result))
+        result=dict(result,messages=[],other_answer="" if pause else _independent_answer(result))
     rejected=any(isinstance(item,Held) for item in (*external,correspondence,registration,*tools))
     if rejected:
         # An uncommitted action cannot be announced or passed on as knowledge.
@@ -1310,7 +1328,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         focus,outlook=who["focus"],who["outlook"]
         result=dict(result,other_answer=_independent_answer(result),messages=[])
     decision_notice=""
-    if delegation and (registration or correspondence or request or post or rollout) and not rejected:
+    if delegation and (registration or correspondence or request or post or rollout or proposal) and not rejected:
         # A draft or queue entry can still be awaiting review or delivery.
         # Only the private action receipt can confirm what actually happened.
         if _separate_question(delegation[1],_independent_answer(result)):
@@ -1319,7 +1337,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 pending.append("Registration queued, unverified")
             if correspondence:
                 pending.append("Email delivery unconfirmed")
-            if request or post or rollout:
+            if request or post or rollout or proposal:
                 pending.append("Action unconfirmed")
             delegation=("Decision needed · "+" · ".join(pending),delegation[1])
         else:
@@ -1389,10 +1407,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             if context.get("group_request"):
                 team="Team action recorded."
         action_receipt=" ".join(filter(None,(staged,team,*actions)))
-        title=("Meet attendance" if attendance else "Inbox request" if mailbox else
+        title=("Permission pause" if pause else "Meet attendance" if attendance else "Inbox request" if mailbox else
                "Study decision" if experiment else "Project account" if post else "RPC rollout" if rollout else
                "Service request" if request else "Email" if correspondence else
                "Account registration" if registration else
+               "Engineering proposal" if proposal else
                "Reference guide" if guide else "Shared tool" if skill else "Contribution" if contribution else "Team change")
         # A late return can still answer an independent question. Apply the
         # usual length and content checks without repeating a settled receipt.
@@ -1596,6 +1615,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     if signal in ("owner","delegate") and not held and not failures:
         org_inboxes.record_notice(db,report_id,event_body)
+        if signal=="owner" and not (action_receipt or staged or staffing or pending_answer or retry):
+            org_decisions.direct(db,now,report_id,context,result)
     # A repeated reflection or lesson can reuse a pre-existing notebook row.
     # Bind only notes first created by this turn, under the same write lock.
     boundary=None
@@ -1773,6 +1794,10 @@ def process_one(swarm, *, clock=time.time):
                 inputs.member_route=lambda db,at: org_routes.reviewed(db,swarm,actor,at)==profile
                 instructions+=org_routes.offer_choice(profile,context,schema)
             instructions+=org_replies.offer(db,who,now,context,schema,inputs,browse=offer_lookup)
+            if offer_lookup:
+                # Group requests and reported checks now have their audience.
+                from . import org_access
+                instructions+=org_access.offer(db,who,context,schema,now)
             instructions+=org_attendance.offer(db,actor,now,context,schema)
             from . import org_mailbox
             instructions+=org_mailbox.offer(db,who,context,schema)
@@ -1795,7 +1820,10 @@ def process_one(swarm, *, clock=time.time):
             from . import org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup
             for capability in (org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup):
                 instructions+=capability.offer(db,who,context,schema,now)
-            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study","correspondence","signup")):
+            if getattr(swarm,"org_cloud_engineering",False):
+                from . import org_initiative
+                instructions+=org_initiative.offer(db,who,context,schema,now)
+            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study","correspondence","signup","repo_change")):
                 schema["properties"].setdefault("other_answer",{"type":"string"})
                 instructions+="\nUse other_answer for independent answers separate from the proposed action."
             if {"signup","correspondence"} & schema["properties"].keys() and len(ids:=org_replies.questions(context))>1:
@@ -1810,6 +1838,10 @@ def process_one(swarm, *, clock=time.time):
                 if not context.get("experiments",{}).get("task"):
                     raise Interrupted()
                 context["experiments"]["waking"]=True
+            # Match only after source filtering, group routing and scheduled work selection.
+            if "skill" in schema["properties"]:
+                from . import org_skills
+                org_skills.select(db,who,context,now)
             from . import org_reference_sources
             public_reviews=org_reference_sources.observe_public(db,inputs,context.get("post_reviews",()))
             inputs.observe_skills(context)
@@ -1818,6 +1850,10 @@ def process_one(swarm, *, clock=time.time):
             # The filtered trace includes recalled notes whose IDs stay out of the prompt.
             inputs.note_ids = [ref for family,ref,*_ in trace if family=="note"]
             revisions = _project_revisions(db,context)
+            from . import org_contributor
+            exchange=None if support or study_wake else org_contributor.prepare(db,swarm,who,context,now)
+            if exchange:
+                offer_lookup=False
             # Only list work still visible after all source and role checks.
             instructions += brain.revision_choices(db,actor,context,schema)
             images = cloud_media.previews(path,context)
@@ -1838,12 +1874,26 @@ def process_one(swarm, *, clock=time.time):
         program_continuation = False
         def before_send():
             return _sending(path,key,clock,brief_context=context,inputs=inputs,lookup=looked_up,
-                     claimed_through=claimed_through,
+                     claimed_through=claimed_through,exchange=exchange,
                      offer_lookup=offer_lookup and (not looked_up or program_continuation),
                      offer_infer=offer_lookup and not looked_up,
                      swarm=swarm,revisions=revisions,early_improvement=early_improvement,
                      hosted_model=hosted_model)
         request = api_request(swarm,who["sector"],key=key,clock=clock)
+        if exchange:
+            packet,schema,instructions=exchange.request()
+            result,usage=request("organization_turn",model,packet,schema,instructions,
+                output_tokens=900,timeout=230,effort=effort,before_send=before_send)
+            if not contract._matches(result,schema):
+                raise ValueError("The exchange response was incomplete.")
+            with database(path,write=True) as db:
+                ended=int(clock())
+                if (_live(db,key,ended)!=actor or not _provider_current(db,swarm,hosted_model)
+                        or not inputs.current(db,ended)
+                        or not exchange.finish(db,swarm,actor,ended,key,result)):
+                    raise Interrupted()
+                _complete_turn(db,settings(db),key,ended,usage,"Community exchange")
+            return True
         result, usage = request("organization_turn",
             model,context,schema,instructions,
             output_tokens=3400, timeout=230, effort=effort,

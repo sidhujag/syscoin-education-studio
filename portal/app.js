@@ -3,7 +3,7 @@ import { communityPanel } from "./community.js";
 import { chatPanel } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { groups } from "./groups.js";
-import { drawWork, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
+import { drawWork, decisionWait, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
 import { managedAccess, modelAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
 import { learningPanel } from "./learning.js";
@@ -499,6 +499,7 @@ function clearBriefing(){
   site.close();resetThread();briefing=null;focusJob=0;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
   projectPage=1;revealProjects=false;
+  decisionWait(null);
   $("initiatives").replaceChildren();$("conversations").replaceChildren();
   $("description").textContent=$("person").textContent="";
 }
@@ -654,7 +655,7 @@ function drawBriefing(next){
   site.check(next.items,expires());
   const same=briefing&&JSON.stringify(briefing)===JSON.stringify(next);
   briefing=next;
-  if(same&&$("initiatives").childNodes.length)return;
+  if(same&&$("initiatives").childNodes.length)return decisionWait(next.owner_wait,state.now,memberName,true);
   text("initiatives-title",projectPage===1?"Initiatives":"Projects · page "+projectPage);
   drawWork(cards.slice(0,maxWork),{
     memberName, elapsed, available:id=>roster.has(id),
@@ -673,6 +674,7 @@ function drawBriefing(next){
       chat.resize();$("draft").focus();
     }
   });
+  decisionWait(next.owner_wait,state.now,memberName);
   $("project-back").hidden=projectPage===1;
   $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
   text("show-more",maxWork>=cards.length&&next.more_projects?"More projects":"Show more");
@@ -1106,6 +1108,11 @@ async function refresh(){
 function navigate(){
   let target=location.hash.slice(1);
   if(!["team","activity"].includes(target)&&!(["settings","engineering"].includes(target)&&owner()))target="team";
+  if(target!==view&&!retired&&(learning.editing()||community.hasDraft())&&
+     !confirm("Discard unsaved edits and drafts to leave this section?")){
+    history.replaceState(null,"","#"+view);
+    return;
+  }
   version++;hideKey();site.close();
   if(view==="settings"&&target!==view){checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();$("confirm").checked=false;}
   if(target==="settings")waitForSettings();

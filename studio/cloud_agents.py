@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import re
-from . import cloud_session_api, cloud_session_outcomes as outcomes
+from . import cloud_session_api, cloud_session_outcomes as outcomes, cloud_session_services
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,180}")
 
@@ -87,6 +87,9 @@ def plan(job):
         if job[tool["type"]]:
             tool["store_id"] = job[tool["type"]]
     tools.append(cloud_toolkit.schema(managed=True))
+    if job.get("managed_services"):
+        tools.append(cloud_session_services.schema())
+        instructions+=cloud_session_services.GUIDE
     if job["helpers"]:
         tools.append(cloud_session_api.schema())
     if job.get("skills"):
@@ -332,7 +335,7 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
                 commands=len(codes),checks=tuple(codes.values()))
 
 
-def _pending(remote, skills=(), *, helpers=0):
+def _pending(remote, skills=(), *, helpers=0, managed_services=False):
     """Handle only calls from the exact advertised inventory."""
     from . import cloud_toolkit, cloud_skill_tools
     calls = []
@@ -348,6 +351,13 @@ def _pending(remote, skills=(), *, helpers=0):
             if not isinstance(query,str) or not 1 <= len(query.strip()) <= 300:
                 return []
             query = query.strip()
+        elif action.name==cloud_session_services.NAME:
+            if not managed_services or len(remote.required_actions)!=1:
+                return []
+            try:
+                query=cloud_session_services.arguments(remote,helpers,action)
+            except ValueError:
+                return []
         elif action.name==cloud_session_api.NAME:
             if getattr(action,"subagent_id",None) is not None or getattr(action,"caller",None) is not None:
                 return []
@@ -425,15 +435,19 @@ def observe(api, job, *, cancel, lookup=None, steer=None, meter=None):
         if prompts:
             return Observation("running",browser=prompts,**details)
     if (not cancel and remote.status=="requires_action" and stores and capped
-            and lookup and (calls := _pending(remote,job.get("skills",()),helpers=job.get("helpers",0)))):
-        if not job["session"] and any(isinstance(v,cloud_session_api.Request) for _,_,v in calls):
+            and lookup and (calls := _pending(remote,job.get("skills",()),helpers=job.get("helpers",0),
+                                               managed_services=job.get("managed_services",False)))):
+        verified=(cloud_session_api.Request,cloud_session_services.Call)
+        if not job["session"] and any(isinstance(v,verified) for _,_,v in calls):
             # Recover a lost create receipt and commit the verified session ID first.
             return Observation("running",**details)
         outputs = lookup(calls)
+        if outputs is cloud_session_services.WAIT:
+            return Observation("running",**details)
         if outputs is not None:
             events=[]
             for (turn_id,call_id,query),output in zip(calls,outputs,strict=True):
-                failure=json.loads(output).get("error") if isinstance(query,cloud_session_api.Request) else None
+                failure=json.loads(output).get("error") if isinstance(query,verified) else None
                 events.append(dict(type="agent.session.input.tool_result",turn_id=turn_id,call_id=call_id,
                                    success=not failure,**({"error":failure} if failure else {"output":output})))
             digest = sha256(repr([(a,b) for a,b,_ in calls]).encode()).hexdigest()

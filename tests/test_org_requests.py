@@ -135,6 +135,17 @@ class Requests(TestCase):
         self.assertEqual(self.rows("SELECT count(*) FROM org_grant_claims"),[(0,)])
         self.assertEqual(self.calls,0)
 
+    def test_standby_cannot_consume_a_current_grant(self):
+        self.permit()
+        self.assertIn("queued",self.submit())
+        with patch.object(self.swarm,"org_deployment","other",create=True):
+            self.assertFalse(self.tick())
+            self.assertEqual(self.calls,0)
+            self.assertEqual(self.status()[0]["state"],"queued")
+        self.assertTrue(self.tick())
+        self.assertEqual(self.calls,1)
+        self.assertEqual(self.status()[0]["state"],"succeeded")
+
     def test_one_signed_result_only_to_requester_and_explicit_owner_dm(self):
         self.permit()
         first,second,wrong=self.ask(),self.ask(),self.ask("rpc")

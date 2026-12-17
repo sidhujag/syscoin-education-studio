@@ -1,6 +1,12 @@
 import { $, node, text, citation } from "./ui.js";
+import { video } from "./storyboard.js";
 
 const count=(n,item)=>n+" "+item+(n===1?"":"s");
+const editOriginal="Edit the original reply only. Do not post another.";
+async function hash(file){
+  const bytes=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
+  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+}
 
 // A failed response must never be an invitation to submit the same action again.
 function outcome(data,result){
@@ -11,25 +17,29 @@ function outcome(data,result){
       .every(name=>a[name]===data[name])&&Boolean(a.writable)===data.writable)return "Connection saved.";
   }
   const p=result.posts.find(item=>item.id===data.post_id&&item.digest===data.digest);
+  if(data.action==="media_withdraw"&&p?.media?.withdrawn)return "Handoff withdrawn. Check downloaded copies and any native post.";
+  if(data.action==="media_confirm"&&p?.state==="attested"&&p.remote===data.remote&&
+      p.media?.file_sha256===data.sha256)return "Custodian report recorded. Studio has not verified publication.";
   if(data.action==="cancel"&&p?.state==="declined")return "Post cancelled before sending.";
   if(data.action==="reconcile"&&p?.candidate===data.remote)return "ID saved for verification. Nothing was reposted.";
   const q=result.questions.find(item=>item.case_id===data.case_id);
   if(data.action==="confirm"&&q?.revision===data.revision&&q.confirmed)return "Requester confirmation recorded.";
-  if(q?.revision===data.revision+1){
-    if(data.action==="draft_answer"&&q.draft===data.draft.trim())return "Draft saved locally. A person must post the reply.";
+  if(q?.revision===data.revision+(data.correcting?2:1)){
+    if(data.action==="draft_answer"&&q.draft===data.draft.trim())
+      return "Draft saved locally. "+(q.original_reply||data.correcting?editOriginal:"Nothing was posted.");
     if(data.action==="verify_answer")return q.status==="uncertain"?"Answer differs from the draft. Check the discussion.":
       q.reply_url?"Reply checked against the draft. Requester confirmation is separate.":"";
   }
 }
 
-export function projectAccounts({api,members,fresh,visible,saved}){
+export function projectAccounts({api,members,fresh,visible,saving,saved}){
   const section=$("project-accounts"), form=$("project-connect"), setup=$("project-enable");
   const selector=$("project-service"), token=$("project-access"), operator=$("project-operator");
   const provider=()=>selector.value;
-  let state, busy=false, locked=true, uncertain=false, epoch=0;
+  let state, locked=true, uncertain=false, epoch=0;
   const selected=()=>state?.accounts.find(a=>a.provider===provider());
-  const editing=()=>busy||setup.open||!!token.value;
-  const blocked=()=>locked||busy||uncertain||!fresh()||!state||!visible();
+  const editing=()=>setup.open||!!token.value;
+  const blocked=()=>locked||uncertain||!fresh()||!state||!visible();
   const eligible=id=>id!=="coordinator"&&members().has(id)&&!members().get(id).simulated&&
     (!state.operators||state.operators.includes(id));
   const name=id=>members().get(id)?.name||id;
@@ -43,7 +53,7 @@ export function projectAccounts({api,members,fresh,visible,saved}){
     $("project-approval").checked=$("project-write").checked=false;
   }
   function reset(){
-    ++epoch;busy=uncertain=false;state=null;
+    ++epoch;uncertain=false;state=null;
     section.open=setup.open=false;
     section.hidden=true;
     form.reset();clear();
@@ -57,14 +67,14 @@ export function projectAccounts({api,members,fresh,visible,saved}){
     locked=value;
     if(!fresh())clear();
     for(const el of form.elements)el.disabled=blocked();
-    selector.disabled=locked||busy||!state;
+    selector.disabled=locked||!state;
     $("project-permissions").disabled=selector.disabled||uncertain;
     for(const el of $("project-receipts").querySelectorAll("button"))el.disabled=blocked();
   }
   async function send(data){
     if(blocked()||!section.open)return;
     const start=epoch;
-    busy=true;lock();
+    saving(true);
     text("project-result","Saving…");
     try{
       const result=await api("public",data);
@@ -81,13 +91,87 @@ export function projectAccounts({api,members,fresh,visible,saved}){
       feedback(uncertain?"No confirmation. Refresh Resources to check the saved state before trying again.":error.message);
     }finally{
       delete data.value;
-      if(start===epoch){busy=false;lock();}
+      if(start===epoch)saving(false);
     }
   }
   function button(label,fn){
     const b=node("button","",label);
     b.type="button";b.onclick=()=>{if(!blocked())fn();};
     return b;
+  }
+  async function download(p,box,format){
+    const m=p.media,start=epoch,base={post_id:p.id,digest:p.digest,approved:true};
+    let left=false,encoding=false;
+    const leave=()=>{left=true;};
+    const active=()=>!left&&start===epoch&&fresh()&&visible()&&section.open&&box.isConnected&&box.open;
+    if(blocked()||!active())return;
+    window.addEventListener("hashchange",leave);
+    document.addEventListener("visibilitychange",leave);
+    saving(true);
+    text("project-result","Checking the reviewed file…");
+    try{
+      const packet=await api("public",{...base,action:"media_export"});
+      if(!active())return;
+      if(packet.pin!==m.pin||packet.language!==m.language)throw Error();
+      if(format==="webm"&&await hash(new Blob([JSON.stringify(packet.frames)]))!==m.panels_sha256)throw Error();
+      encoding=format==="webm";
+      const file=format==="webm"?await video(packet,active,pct=>text("project-result","Encoding locally · "+pct+"%")):
+        new Blob([packet[format]],{type:format==="svg"?"image/svg+xml":"text/vtt"});
+      encoding=false;
+      if(!active()||!file)return;
+      const sha256=await hash(file);
+      if(!active())return;
+      if(format!=="webm"&&sha256!==m[format+"_sha256"])throw Error();
+      if(format!=="vtt"){
+        const result=await api("public",{...base,action:"media_file",format,sha256,previous:m.file_sha256||""});
+        if(!active())return;
+        const receipt=result.posts.find(r=>r.id===p.id&&r.digest===p.digest);
+        if(!receipt?.media?.available||receipt.media.file_sha256!==sha256||receipt.media.format!==format)throw Error();
+        saved(result);draw(result);
+      }
+      const link=node("a");
+      link.href=URL.createObjectURL(file);
+      link.download="post-"+p.id+"-work-"+m.work_id+"-v"+m.version+"-"+m.language+"-"+sha256.slice(0,10)+"."+format;
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+      feedback("Download requested. Nothing was posted.");
+    }catch(error){
+      if(start===epoch&&visible()){
+        uncertain=!encoding;
+        feedback(uncertain?"File unconfirmed. Refresh Resources to check the current handoff.":error.message);
+      }
+    }finally{
+      document.removeEventListener("visibilitychange",leave);
+      window.removeEventListener("hashchange",leave);
+      if(start===epoch)saving(false);
+    }
+  }
+  function handoff(block,p,base){
+    const m=p.media;
+    block.append(node("p","","Work #"+m.work_id+" · v"+m.version+" · "+m.language.toUpperCase()+
+      " · "+m.rights+" rights · "+m.review+" review #"+m.review_id));
+    if(m.license)block.append(citation(m.license,"Check license and attribution"));
+    if(m.file_sha256)block.append(node("small","",m.format==="webm"?"Browser-reported WebM SHA-256":"Reviewed SVG SHA-256"),
+      node("code","pin",m.file_sha256));
+    if(m.withdrawn||m.current===false||p.state==="held"){
+      block.append(node("p","","Do not use this revision. Check exported copies and correct or remove any native post."));
+    }else if(m.available){
+      block.append(node("p","","Only the custodian may post. Check rights, captions, disclosure and source. Studio does not send media."));
+      if(p.provider==="reddit")block.append(node("p","project-copy","Title · "+p.title));
+      for(const [ext,label] of [["svg","Animated SVG"],["vtt","Subtitles (VTT)"],["webm","WebM"]]){
+        if(ext!=="webm"||window.VideoEncoder)block.append(button("Download "+label,()=>download(p,block,ext)));
+      }
+      if(m.file_sha256)block.append(button("Record custodian report",()=>{
+        const remote=prompt("Only after the custodian posted the exact copy and selected "+m.format.toUpperCase()+
+          " on this account, enter its post ID. Reddit IDs start with t3_. Studio cannot verify this report.");
+        if(remote)send({...base,action:"media_confirm",remote:remote.trim(),format:m.format,sha256:m.file_sha256});
+      }));
+    }else if(p.state==="handoff")block.append(node("p","","Waiting for the account’s daily posting window."));
+    if(!m.withdrawn&&["review","handoff","attested"].includes(p.state))block.append(button("Withdraw handoff",()=>{
+      if(confirm("Withdraw this handoff? Hold the storyboard in Work to block every channel. Check saved files and native posts separately.")){
+        send({...base,action:"media_withdraw"});
+      }
+    }));
   }
   function receipts(){
     const list=$("project-receipts");
@@ -101,7 +185,8 @@ export function projectAccounts({api,members,fresh,visible,saved}){
       return box;
     }
     for(const p of state.posts.filter(p=>p.provider===provider())){
-      const status={sent:"provider accepted",review:"awaiting manager review",unknown:"delivery unconfirmed"}[p.state]||p.state;
+      const status={sent:"provider accepted",review:"awaiting manager review",unknown:"delivery unconfirmed",
+        handoff:"custodian handoff",attested:"custodian report · unverified"}[p.state]||p.state;
       const block=item(p,"Post #"+p.id,status);
       block.append(node("p","",[p.prior&&"Correction to #"+p.prior,"By "+name(p.author),
         "Reviewer "+name(p.reviewer)].filter(Boolean).join(" · ")),node("p","project-copy",p.text));
@@ -112,6 +197,7 @@ export function projectAccounts({api,members,fresh,visible,saved}){
         block.append(node("p","",new Date(s.at*1000).toLocaleString()+" · "+(measures||"Content verified, counters unavailable")));
       }
       const base={post_id:p.id,digest:p.digest,approved:true};
+      if(p.media){handoff(block,p,base);list.append(block);continue;}
       const sameCommunity=p.provider!=="reddit"||Boolean(p.subreddit&&
         p.subreddit.toLowerCase()===account?.subreddit?.toLowerCase());
       const current=account?.account_id===p.account_id&&account?.state==="ready"&&sameCommunity;
@@ -134,22 +220,32 @@ export function projectAccounts({api,members,fresh,visible,saved}){
       const block=item(q,"Question #"+q.case_id,q.confirmed?"requester confirmed":
         q.status==="answered"?"reply checked":q.status);
       block.append(citation(q.url,"Original discussion"));
-      if(q.draft)block.append(node("p","",q.draft),citation(q.citation,"Source"));
+      if(q.held){
+        block.append(node("p","","The question changed or the requester opted out. Do not reply from this draft."));
+        list.append(block);continue;
+      }
+      if(q.draft){
+        if(q.drafter&&!q.reply_url)block.append(node("p","","Local draft by "+name(q.drafter)+". Check the question, source and permission before replying manually."));
+        block.append(node("p","project-copy",q.draft),citation(q.citation,"Source"));
+      }
       if(q.reply_url)block.append(citation(q.reply_url,"Observed reply"));
+      else if(q.original_reply)block.append(citation(q.original_reply,editOriginal));
+      const saveDraft=correcting=>{
+        const draft=prompt(correcting?"Draft an in-place correction. Saving clears the prior verification and confirmation.":"Write the exact public answer. This does not send it.",q.draft);
+        if(!draft)return;
+        const evidence=prompt("Cite the supporting public Syscoin or GitHub page.",q.citation);
+        if(evidence)send({...base,action:"draft_answer",draft,evidence,...(correcting?{correcting:true}:{})});
+      };
+      if(q.status==="answered")block.append(button("Draft a correction",()=>saveDraft(true)));
       if(q.confirmed)block.append(citation(q.evidence,"Custodian confirmed requester feedback"));
       else if(q.status==="answered")block.append(button("Record requester confirmation",()=>{
         const evidence=prompt("After verifying the requester explicitly confirmed the resolution, paste the separate public acknowledgement link.");
         if(evidence)send({...base,action:"confirm",evidence,approved:true});
       }));
       else{
-        block.append(button("Save local answer",()=>{
-          const draft=prompt("Write the exact public answer. This does not send it.",q.draft);
-          if(!draft)return;
-          const evidence=prompt("Cite the supporting public Syscoin or GitHub page.",q.citation);
-          if(evidence)send({...base,action:"draft_answer",draft,evidence});
-        }));
+        block.append(button("Save local answer",()=>saveDraft(false)));
         if(q.draft)block.append(button("Check my published answer",()=>{
-          const reply_url=prompt("After posting and checking the reply manually, paste the reply link in the original discussion.");
+          const reply_url=prompt("After verifying the project account, requester and permission, paste the exact reply link from the original discussion.");
           if(!reply_url)return;
           const observed=prompt("Paste the exact answer visible in the native discussion.");
           if(observed)send({...base,action:"verify_answer",reply_url,observed,approved:true});

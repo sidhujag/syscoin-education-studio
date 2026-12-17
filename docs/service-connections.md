@@ -64,3 +64,32 @@ Studio reads deployed JSON only. The compact format takes a subset of the [OpenA
 4. Settle every result. An unsent refusal is uncharged with an empty receipt. A dispatched response includes a keyed local receipt over the plan digest and result. `verify(plan, result)` checks consistency under the current connection. The caller separately checks the authorized claim and withdrawal state before reuse. The receipt is local evidence and provides no independent proof of the provider's work. Preserve holds on lost receipts and reconcile ambiguous dispatches without replay.
 
 Run `python -B -m unittest tests.test_cloud_services` for synthetic resolver, TLS, HTTP framing, billing, revocation and projection checks. No account or API endpoint is needed.
+
+## Checking an earlier request
+
+In an ordinary private turn, a member can use `search_studio` with `@receipts` for up to three recent service requests or `@receipts:12` for request 12. This works after the first notice has been read. The list shows state, Work reference and cost information. Only a specific successful request can include the approved result fields. Studio checks the original member, role, reporting path, source and current permission before reusing those fields. Managed task results stay outside this lookup. It is unavailable to calls, groups, simulated readers and delegated sessions. The lookup runs locally. Normal model turn and continuation limits still apply.
+
+For a lost or unclear response, open **Settings → Standing permissions → Unconfirmed service requests**. Up to 16 attempts are shown, prioritizing those awaiting review. Match the exact account, operation, member, time and permission against the provider's own records. Leave it unreviewed if the match is ambiguous. Select the matching record file of up to 1 MiB and record what the provider shows. The browser computes a SHA-256 fingerprint locally. Studio saves the fingerprint, the observation and the time. Keep the file yourself. Each attempt and fingerprint can be reviewed once. Retrying a lost local save uses its original receipt.
+
+The observation documents a human check. It cannot prove remote execution, create verified Work, authorize another request or change billing. A generic service receipt covers a plan and a result. It cannot establish which attempt produced a result after a process loss. The original hold and duplicate guard remain in place. A late authenticated worker result can still settle its own attempt without delivering stale content.
+
+## Managed tasks
+
+The permission review for a new read or compute grant shows that the same approved member may use it on ordinary turns and as the parent of a managed task. Both draw on the same service limits. Task spending in cents and service spending in USD micros remain separate. The confirmation records `managed: true` on that grant. Older grants and clients that omit the field retain their ordinary scope. To extend an old grant, revoke it, review a new permission and start a new task. Writes always stay outside this tool.
+
+Only a private assignment that offered the member this permission can include `registered_service`. A helper can suggest a check and its public arguments to the parent. The parent decides whether to run it, checks the receipt and can tell the helper the relevant finding. No helper gets a separate grant or directly calls the service. The assignment keeps its original member, reporting path, grant revisions and connection versions. Studio checks these again before dispatch and when delivering results.
+
+Use `search_studio` for a shared recipe. A recipe grants no access. Call `registered_service` on its own with one of these inputs. The last example queues a real request when authorized.
+
+```json
+{"action":"discover","connection":"","operation":"","arguments":"{}"}
+{"action":"discover","connection":"weather","operation":"station","arguments":"{}"}
+{"action":"preview","connection":"weather","operation":"station","arguments":"{\"id\":\"abc\"}"}
+{"action":"request","connection":"weather","operation":"station","arguments":"{\"id\":\"abc\"}"}
+```
+
+Discovery returns operation IDs and signatures. Preview validates locally. Only the worker resolves the deployed endpoint and key. Supply public values only. Keep private records and session identifiers out of arguments. The parent receives declared response fields only on verified success. Treat them as untrusted data.
+
+The task may make up to 16 distinct calls to this tool, including discovery and preview. It can commission one operation per connection. Matching requests join the same attempt, including after restart. A request waits for the ordinary service worker to settle it. An uncertain dispatch retains its hold. Check the member's receipt before considering any further action.
+
+The hosted SDK contract uses a parent function tool, a `function_call` in `required_actions`, a lookup of its [parent turn](session-api.md) and a `tool_result` event. Studio matches the session, agent and active turn and rejects a turn with a helper ID. Retried event delivery uses the original event key. Run `python -B -m unittest tests.test_cloud_session_services` with the hosted SDK for an offline wire test with synthetic responses. This tests the client contract without contacting a provider.

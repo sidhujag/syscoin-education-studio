@@ -69,7 +69,7 @@ def tick(service, clock=time.time):
     with store.database(swarm.db_path, write=True) as db:
         now = int(clock())
         row = db.execute(_NEXT, (now,)).fetchone()
-        if not row:
+        if not row or not org_runtime.maintenance_allowed(db, swarm, epoch=row["epoch"]):
             return False
         if row["state"] == "dispatch":
             saved = json.loads(row["receipt"])

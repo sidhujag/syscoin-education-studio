@@ -44,7 +44,15 @@ Deploy to production and sign in as the owner. **Worker offline** is expected wi
 
 1. In **Settings → OpenAI keys**, choose **Default** under **Key for**. Enter your OpenAI API key and select **Save key**. Studio encrypts each key before storage. Starting work always requires a default key.
 2. Optionally save a distinct key for **Engineering**, **Developers**, **Marketing** or **Community**. Coordination and teams without a key use the default. Removing a team key restores that behavior. Save each key separately. The five slots share one call budget and concurrency limit.
-3. Set up managed sessions and Studio improvements after saving your keys. Editing any key resets both permissions.
+3. If you need managed sessions or Studio improvements, set them up after saving your keys. Editing any key resets both permissions.
+
+### Check which organization pays
+
+In [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants), check the selected organization, remaining balance and expiry. Under that same organization, compare the [project keys](https://platform.openai.com/settings/organization/api-keys) with the masked hints for **Default** and each saved override in Studio. A team that inherits Default uses its billing organization. A separate key can belong to another organization. Use project usage records to confirm a charge if a hint is ambiguous. Never paste a secret into chat.
+
+[Eligible subscription API credits](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions) apply to covered API usage billed to the linked organization, including existing project keys. The signed-in Codex allowance is separate. The grant excludes Codex usage through API keys. Studio's call limit counts requests and cannot predict the remaining dollar balance.
+
+### Engineering review
 
 Engineering coordinates requests for Daybreak Blue review through private messages. If a decision blocks a team, staff ask their manager and managers can ask the current Engineering lead. Engineering can request owner review and send back the cleared outcome or what remains pending. Studio has no dedicated Daybreak API integration. A saved key or [individual Codex approval](https://developers.openai.com/api/docs/guides/daybreak) does not establish API approval.
 

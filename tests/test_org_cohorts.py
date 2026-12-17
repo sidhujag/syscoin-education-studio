@@ -53,6 +53,8 @@ class CohortTiming(TestCase):
             newest.append(f.invite(person,baseline=self.baseline))
         with store.database(f.path) as db:
             self.assertEqual([p["subject"] for p in experiments._subjects(db,f.now)],newest[::-1])
+            named=experiments._subjects(db,f.now,self.project)
+            self.assertEqual([p["subject"] for p in named],[self.project,*newest[:0:-1]])
 
     def test_consent_is_not_an_attempt_but_a_pending_attempt_closes_registration(self):
         f=self.f

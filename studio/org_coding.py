@@ -139,14 +139,18 @@ def unconfirmed(job):
     return bool(job["submit_pr"] and job["head"] and not job["pr_url"])
 
 
-def expire(db, now, *, retired=None):
+def expire(db, now, *, retired=None, only=None):
     if not installed(db):
         return
     ctl = store.settings(db)
     for job in db.execute("SELECT * FROM org_coding WHERE status IN ('queued','working','testing','submitting')").fetchall():
+        if only is not None and job["id"]!=only:
+            continue
         if retired is not None and retired not in (job["engineer_id"],job["lead"]):
             continue
-        valid = ctl["enabled"] and ctl["epoch"]==job["epoch"] and applicable(db,job)
+        from . import org_initiative
+        valid = (ctl["enabled"] and ctl["epoch"]==job["epoch"] and applicable(db,job)
+                 and org_initiative.attempts(db,now,job,check_source=False))
         if valid and (job["status"]=="queued" or job["deadline"]>now):
             continue
         if unconfirmed(job):
@@ -182,22 +186,22 @@ def _new_case(db, now, data, description, lead):
     return case
 
 
-def _engineer(db, lead):
+def _engineer(db, lead, exclude=""):
     from . import org_growth, org_reviews
     skill=(f"(SELECT coalesce(max(level),0) FROM org_advances WHERE actor=m.id AND {org_reviews.supported(db)})"
            if org_reviews.installed(db) else "0+0")
-    row = db.execute(f"""SELECT m.id FROM org_members m WHERE active AND sector='engineering'
+    row = db.execute(f"""SELECT m.id FROM org_members m WHERE active AND sector='engineering' AND m.id!=?
         ORDER BY (m.id=? AND rank='staff') DESC,
         NOT EXISTS(SELECT 1 FROM org_coding WHERE engineer_id=m.id AND status IN ('working','testing','queued')) DESC,
         (rank='staff') DESC,{skill} DESC,
         (SELECT count(*) FROM org_milestones WHERE member_id=m.id AND {org_growth.current(db)} AND kind IN ('accepted','owner_accept','repair','verified')) DESC,
-        (m.id='engineering-tools') DESC,(m.id=?) DESC,m.id LIMIT 1""",(lead,lead)).fetchone()
+        (m.id='engineering-tools') DESC,(m.id=?) DESC,m.id LIMIT 1""",(exclude,lead,lead)).fetchone()
     if not row:
         raise ValueError("Assign an active engineer first.")
     return row[0]
 
 
-def _start(db, now, ctl, data, case, prior, *, assigned_by="owner"):
+def _start(db, now, ctl, data, case, prior, *, assigned_by="owner", reviewer=""):
     if data.get("approved") is not True or type(data.get("submit_pr")) is not bool:
         raise ValueError("Confirm this coding assignment and its destination.")
     if data.get("marketing") and not data["submit_pr"]:
@@ -256,7 +260,7 @@ def _start(db, now, ctl, data, case, prior, *, assigned_by="owner"):
         description = store.clean(prior["description"]+"\nAdditional instructions: "+description,
                                   12000,"combined instructions")
     receipt = eng._latest(db,case["id"])
-    engineer = _engineer(db,case["lead_id"])
+    engineer = _engineer(db,case["lead_id"],reviewer)
     branch = f"codex/studio-{case['id']}-{uuid.uuid4().hex[:16]}"
     job_id = db.execute("""INSERT INTO org_coding(case_id,revision,lead,engineer_id,epoch,repo,registration,
          base,target,branch,description,submit_pr,request_id,status,detail,updated_at,receipt_id,marketing_requested)
@@ -268,7 +272,7 @@ def _start(db, now, ctl, data, case, prior, *, assigned_by="owner"):
     return dict(case_id=case["id"],revision=case["revision"],job_id=job_id)
 
 
-def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None):
+def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None, initiative=None):
     if not installed(db):
         raise ValueError("Open the integrated Studio to assign engineers.")
     expire(db,now)
@@ -277,12 +281,16 @@ def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None)
         raise ValueError("Choose whether to request Marketing drafts.")
     if not hosted_model:
         raise Conflict("Configure a hosted model.")
-    if assigned_by=="coordinator":
+    from . import org_initiative
+    reviewer=""
+    if initiative is not None:
+        reviewer=org_initiative.authorize(db,now,initiative,assigned_by,data)
+    elif assigned_by=="coordinator":
         from . import cloud_maintenance, cloud_snapshot
         if (action!="code_issue" or data.get("repo")!=cloud_snapshot.REPO
                 or not cloud_maintenance.authorized(db,hosted_model)):
             raise Conflict("No matching Studio maintenance permission.")
-    if provider!="api" or assigned_by not in ("owner","coordinator") or action not in ("code_issue","review_code","cancel_coding"):
+    if provider!="api" or (not reviewer and assigned_by not in ("owner","coordinator")) or action not in ("code_issue","review_code","cancel_coding"):
         raise Conflict("Choose an owner-approved cloud assignment.")
     if action=="code_issue":
         from . import cloud_source
@@ -302,7 +310,9 @@ def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None)
             raise Conflict("Review the latest case revision.")
         prior = _latest(db,key)
     if action=="code_issue":
-        result = _start(db,now,ctl,data,case,prior,assigned_by=assigned_by)
+        if case and (original:=org_initiative.private_case(db,case["id"])):
+            reviewer=original["reviewer"]
+        result = _start(db,now,ctl,data,case,prior,assigned_by=assigned_by,reviewer=reviewer)
         db.execute("""CREATE TABLE IF NOT EXISTS org_cloud_jobs(
             job_id INTEGER PRIMARY KEY, registration TEXT NOT NULL, repo TEXT NOT NULL,
             base TEXT NOT NULL, prior_turn INTEGER NOT NULL, sandbox_starts INTEGER NOT NULL DEFAULT 0)""")
@@ -310,7 +320,9 @@ def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None)
                    VALUES(?,?,?,?,(SELECT coalesce(max(id),0) FROM org_turns))""",
                    (result["job_id"],data["registration"],data["repo"],data["base"]))
         from . import cloud_pull
-        cloud_pull.bind(db,now,_latest(db,result["case_id"]))
+        # A draft grant cannot publish a private proposal or an owner-requested revision.
+        if not reviewer:
+            cloud_pull.bind(db,now,_latest(db,result["case_id"]))
         if data.get("background") is True:
             from . import cloud_background
             cloud_background.enable(db,result["job_id"])

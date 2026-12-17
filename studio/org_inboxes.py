@@ -299,15 +299,20 @@ def _automatic_read(db, now, providers):
         {idle} ORDER BY a.next_at,a.rowid LIMIT 1""",dict(now=now,providers=providers)).fetchone()
 
 
-def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None):
+def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None, authorized=None):
     """One provider read, outside the transaction. A stale receipt cannot change the member."""
     now = int(clock())
     from .org_store import compact
     manual = actor is not None
     available = compact(list(providers)) if providers is not None else None
+    def allowed(db,ctl):
+        # Manual checks have their own authorization. Hosted automatic checks
+        # must still belong to the pinned worker at each provider boundary.
+        return manual or (ctl["enabled"] and (authorized is None or authorized(db)))
+
     if not manual:
         with database(path) as db:
-            if not settings(db)["enabled"] or not _automatic_read(db,now,available):
+            if not allowed(db,settings(db)) or not _automatic_read(db,now,available):
                 return False
     lease = secrets.token_hex(12)
     with database(path,write=True) as db:
@@ -320,7 +325,7 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
                 raise ValueError("Connect an email address first.")
             if row["deadline"]>now:
                 raise Conflict("Inbox check already running.")
-        elif ctl["enabled"]:
+        elif allowed(db,ctl):
             row = _automatic_read(db,now,available)
             if not row:
                 return False
@@ -340,7 +345,7 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
         with database(path) as db:
             current=settings(db)
             if ((stopping and stopping()) or current["epoch"]!=ctl["epoch"]
-                    or (not manual and not current["enabled"])
+                    or not allowed(db,current)
                     or not db.execute("""SELECT 1 FROM org_accounts a JOIN org_members m ON m.id=a.member_id
                         WHERE m.active AND a.member_id=? AND channel=? AND lease=? AND deadline>?
                         AND key_ref!=''""",(actor,channel,lease,int(clock()))).fetchone()):
@@ -357,7 +362,7 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
         changed = db.execute("""UPDATE org_accounts SET lease=NULL,deadline=0
                       WHERE member_id=? AND channel=? AND lease=?""",(actor,channel,lease)).rowcount
         stale = (not changed or end>=now+180 or current["epoch"]!=ctl["epoch"] or (stopping and stopping())
-                 or not member(db,actor,active=False)["active"] or (not manual and not current["enabled"]))
+                 or not member(db,actor,active=False)["active"] or not allowed(db,current))
         if not stale:
             if items is not None:
                 db.execute("SAVEPOINT notifications")

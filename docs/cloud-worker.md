@@ -51,6 +51,27 @@ Studio sends one non-streaming [Messages request](https://platform.claude.com/do
 
 The child has a 90-second timeout and a 1,024-token output ceiling including thinking. Only [completed assistant text](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons) up to 8,192 characters returns to the parent. Studio records [total input, cache reads and cache writes](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and the reported output tokens. The child counts once against the call budget even if the reply fails. Missing usage remains unconfirmed. A timeout, refusal, truncated answer or incomplete receipt withholds the result without trying again or choosing another service.
 
+## Check for a missing worker
+
+An existing monitor outside the worker can check PostgreSQL even when the portal or API is down. Run this once from a Studio checkout with the hosted Python dependencies.
+
+```sh
+python -B -m studio.worker_readiness --database
+```
+
+Use the expected production values of `VERCEL_ENV`, `VERCEL_DEPLOYMENT_ID`, `CLOUD_API_MODEL` and `CLOUD_WORKERS` (default 8). Use the configured ceiling, even if fewer turns are enabled. Supply `DATABASE_URL` through the monitor's private environment with the [same TLS requirements](cloud-portal.md#set-up-the-project) and a read-only role that can select from `studio_presence_workers` and `studio_presence`. Keep credentials out of arguments and logs. No owner login, vault key or provider key is needed.
+
+| Output | Exit | Operator response |
+| --- | --- | --- |
+| `current` | 0 | A matching worker reported less than 90 seconds ago. Check individual turns separately for progress. |
+| `different build` | 1 | Only another configuration has reported and its heartbeat is fresh. Compare the monitor, API and daemon deployment ID, model and worker ceiling. |
+| `stale` | 1 | The selected heartbeat is at least 90 seconds old. Check expected scale, daemon startup logs and database access. |
+| `unknown` | 2 | No sample, a future timestamp or a probe error. Check configuration and database reachability. Keep missing measurements distinct from a confirmed stale heartbeat. |
+
+The check uses the database clock and prefers an exact match even when another build is newer. It reads no workspace data and takes no recovery action. Without `--database`, the existing command checks a supplied Settings JSON snapshot on stdin. A cached snapshot cannot confirm recovery.
+
+Give the monitor a startup window and an outer timeout such as 15 seconds. Treat a timeout as unknown. Keep one incident open until a second `current` result at least 90 seconds after the first confirms a new heartbeat. Review held turns before resuming paid work. A stopped team can still have a healthy worker. Suspend polling during intentional scale-to-zero or it can keep PostgreSQL active. Google Meet and monitored servers have separate health signals.
+
 ## Recover interrupted team turns
 
 **Worker online** means a compatible worker reported in the past 90 seconds. The heartbeat is shared. Check the daemon instance list for the worker count and individual turn results for progress.

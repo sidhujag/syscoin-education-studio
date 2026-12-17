@@ -293,9 +293,13 @@ class Succession(TestCase):
         row=self.failed_repeat()
         project=f.invite(f.b,baseline=self.control)
         actor="marketing"
+        def ask(db,subject):
+            messages=[dict(body=f"Which study of onboarding_completion applies to {subject}?")]
+            return agents.packet(db,f.now,actor,messages=messages,shared_outcome=dict(priority="Test one quickstart"))[0]
         with store.database(f.path,write=True) as db:
-            earlier=agents.packet(db,f.now,actor)[0]
+            earlier=ask(db,project)
             self.assertIn(self.original["id"],[m["id"] for m in earlier["experiments"]["methods"]])
+            self.assertEqual(earlier["experiments"]["lessons"][0]["id"],self.original["id"])
             decision=dict(decision="reject",reason="Private review of setup failures.",
                           lesson="Private follow-up on the label.",share=False)
             failed=self.keep(db,row["id"],decision)
@@ -307,15 +311,20 @@ class Succession(TestCase):
             reuse=dict(action="reuse",prior_id=self.original["id"],subject=project,budget_micros=None)
             result=experiments.apply(db,store.member(db,actor),f.now,earlier,dict(study=reuse))
             self.assertIsInstance(result,store.Held)
-            packet=agents.packet(db,f.now,actor)[0]["experiments"]
-            offered=[m["id"] for m in packet["methods"]]
-            self.assertNotIn(self.original["id"],offered)
-            self.assertIn(self.other["id"],offered)
-            self.assertNotIn(decision["lesson"],str(packet))
-            self.assertNotIn(decision["reason"],str(packet))
+            for subject in (project,self.original["subject"]):
+                packet=ask(db,subject)
+                info=packet["experiments"]
+                offered=[m["id"] for m in info["methods"]]
+                self.assertNotIn(self.original["id"],offered)
+                self.assertIn(self.other["id"],offered)
+                self.assertNotIn(self.original["id"],[m["id"] for m in info.get("lessons",())])
+                self.assertNotIn(f"Study #{self.original['id']} ·",packet["shared_outcome"]["priority"])
+                self.assertNotIn(decision["lesson"],str(packet))
+                self.assertNotIn(decision["reason"],str(packet))
             self.assertNotIn(row["id"],[m["id"] for m in studies.lessons(db,f.now)])
             self.assertTrue(studies.get(db,f.now,self.original["id"])["shared"])
             studies.act(db,f.now,"owner",dict(action="stop_study",id=row["id"],
                         revision=failed["revision"],reason="Withdraw the repeat."))
-            restored=agents.packet(db,f.now,actor)[0]["experiments"]["methods"]
-            self.assertIn(self.original["id"],[m["id"] for m in restored])
+            restored=ask(db,project)["experiments"]
+            self.assertIn(self.original["id"],[m["id"] for m in restored["methods"]])
+            self.assertEqual(restored["lessons"][0]["id"],self.original["id"])

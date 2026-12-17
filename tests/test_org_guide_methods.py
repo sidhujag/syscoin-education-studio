@@ -1,0 +1,229 @@
+"""Optional guide experiments through the ordinary proposal, evidence and lookup paths."""
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import guide_sources, org_economy, org_experiments, org_guides, org_knowledge
+from studio import org_learning as studies, org_lineage, org_store as store
+from tests import test_org_economy as economy, test_org_experiments as agents
+from tests import test_org_guides as guides, test_org_learning as fixtures
+
+
+class GuideMethods(TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(guide_sources,"OFFICIAL",()))
+        self.t=t=fixtures.Learning()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        self.db=t.db
+        org_experiments.install(self.db)
+        self.db.execute("UPDATE org_control SET enabled=1,budget=96")
+        self.design=fixtures.with_control(self.db,t.now,fixtures.DESIGN)
+        self.card("share",0)
+
+    def card(self,action,rev,*,actor="auxpow",held=False,**extra):
+        item=dict(guides.CARD,action=action,id=int(bool(rev)),revision=rev,source_note=0)
+        item.update(extra)
+        answer=org_guides.apply(self.db,store.member(self.db,actor),{},dict(guide=item),self.t.now)
+        self.assertEqual(isinstance(answer,store.Held),held,answer)
+        return answer
+
+    def lookup(self,query="@guides",actor="rpc",inputs=None):
+        return org_guides.discover(self.db,store.member(self.db,actor),query,inputs or org_lineage.Inputs(),
+                                   self.t.now).get("guides",[])
+
+    def study(self,rev,actor="rpc",**fields):
+        data=dict(self.design,artifact=f"guide:1/v:{rev}")
+        data.update(fields)
+        return self.t.propose(actor,**data)
+
+    def measured(self,rev,count=6,**fields):
+        row=self.t.call(self.study(rev,**fields),"start")
+        self.t.observe(row,numerator=count,source_ref="observed-"+str(row["id"]))
+        self.t.now=row["end"]
+        return self.t.read(row)
+
+    def adopt(self,rev,**fields):
+        return self.t.call(self.t.verify(self.measured(rev,**fields)),"decide",**fixtures.LEARN)
+
+    def reputation(self):
+        score=org_economy.summary(self.db,"auxpow",self.t.now)
+        self.assertEqual((score["earned"],score["available"],score["allocated"]),(0,0,0))
+        return score["reputation"]
+
+    def test_one_volunteer_may_skip_no_simulation_unrelated_team_or_author_review(self):
+        self.assertNotIn("verified_study",self.lookup()[0])
+        self.assertEqual(self.reputation(),0)
+        self.card("trial_revision",1,held=True)
+        for fields in (dict(actor="auxpow"),dict(actor="marketing"),dict(source="simulation"),
+                       dict(end=self.t.now+15*store.DAY),dict(lead_id="operations"),
+                       dict(collaborators=["operations"]),dict(artifact="guide:1/v:2")):
+            with self.assertRaises(ValueError):
+                self.study(1,**fields)
+        self.assertFalse(self.lookup(actor="marketing"))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+        first=self.study(1)
+        with self.assertRaises(store.Conflict):
+            self.study(1,actor="operations",metric="other_measure")
+        ctx=agents.packet(self.db,self.t.now,"rpc")[0]
+        self.assertNotIn("auxpow",ctx["experiments"]["task"]["candidates"])
+        self.assertIsNone(org_experiments.apply(self.db,store.member(self.db,"rpc"),self.t.now,ctx,dict(study="none")))
+        self.assertEqual(self.t.read(first)["status"],"proposed")
+        with self.assertRaises(store.Conflict):
+            self.t.call(first,"start",reviewers=["auxpow"])
+        running=self.t.call(first,"start")
+        self.t.observe(running)
+        self.t.now=running["end"]
+        due=self.t.read(first)
+        with self.assertRaises(PermissionError):
+            self.t.verify(due,"auxpow")
+        with self.assertRaises(store.Conflict):
+            self.t.call(due,"decide",**fixtures.LEARN)
+
+    def test_positive_trial_does_not_graduate_on_a_claim_review_or_private_outcome(self):
+        result=self.measured(1)
+        self.assertTrue(result["meets_threshold"])
+        self.assertNotIn("verified_study",self.lookup()[0])
+        reviewed=self.t.verify(result)
+        self.assertNotIn("verified_study",self.lookup()[0])
+        private=self.t.call(reviewed,"decide",**dict(fixtures.LEARN,share=False))
+        self.assertNotIn("verified_study",self.lookup()[0])
+        self.assertEqual(self.reputation(),0)
+        published=self.t.call(private,"share")
+        verified=self.lookup()[0]["verified_study"]
+        self.assertEqual((verified["id"],verified["change_pp"],verified["receipt"]),
+                         (result["id"],20,published["receipt"]))
+        self.assertEqual(self.reputation(),1)
+        self.adopt(1)
+        self.assertEqual(self.reputation(),1)
+
+    def test_one_revision_at_a_time_and_a_later_verified_loss_reverts_the_recommendation(self):
+        original=self.adopt(1)
+        self.card("trial_revision",1,summary="Candidate text")
+        self.card("trial_revision",1,held=True)
+        self.assertNotIn("Candidate text",str(self.lookup()))
+        self.assertEqual(self.lookup()[0]["trial_revision"],2)
+        self.assertEqual([r["revision"] for r in self.lookup("@guides:1")],[1,2])
+        second=self.adopt(2,prior_id=original["id"])
+        self.assertEqual(second["method_version"],2)
+        inputs=org_lineage.Inputs()
+        self.assertEqual([r["revision"] for r in self.lookup(inputs=inputs)],[2])
+        failed=self.measured(2,2)
+        self.assertEqual(self.lookup()[0]["revision"],2)
+        checked=self.t.verify(failed)
+        self.assertFalse(checked["meets_threshold"])
+        self.assertEqual(self.lookup()[0]["revision"],1)
+        self.assertFalse(inputs.current(self.db,self.t.now))
+        with self.assertRaises(store.Conflict):
+            self.t.call(checked,"decide",**fixtures.LEARN)
+        rejected=self.t.call(checked,"decide",decision="reject",reason="Below target.",share=True,
+                             lesson="The second version did worse.")
+        self.assertEqual(studies.history(self.db,self.t.now,rejected["id"])[-1]["decision"],"reject")
+        self.assertEqual(self.lookup()[0]["verified_study"]["id"],original["id"])
+        self.assertNotIn("Candidate text",str(self.lookup("@guides:1")))
+
+    def note(self):
+        return store.remember(self.db,self.t.now,"owner","shared",store.member(self.db,"auxpow"),
+                              "core","Reference",f"Never include this text. Sample {self.t.now}",guides.URL)
+
+    def test_withdrawn_current_source_rolls_back_after_restart_without_restoring_a_lost_base(self):
+        one=self.note()
+        self.card("replace",1,source_note=one)
+        self.adopt(2)
+        two=self.note()
+        self.assertNotEqual(one,two)
+        self.card("trial_revision",2,source_note=two,summary="Candidate")
+        result=self.adopt(3)
+        inputs=org_lineage.Inputs()
+        self.assertEqual(self.lookup(inputs=inputs)[0]["revision"],3)
+        org_guides.remember(self.db,99,inputs.guides)
+        self.assertNotIn("Never include",str(self.lookup()))
+        org_knowledge.withdraw(self.db,two,now=self.t.now)
+        self.db.commit()
+        with store.database(self.t.path) as self.db:
+            self.db.execute("PRAGMA query_only=ON")
+            self.assertEqual(self.lookup()[0]["revision"],2)
+            self.assertFalse(org_guides.session_current(self.db,dict(id=99,actor="rpc"),self.t.now))
+            self.assertEqual(studies.get(self.db,self.t.now,result["id"])["status"],"withdrawn")
+        self.db=self.t.db
+        org_knowledge.supersede(self.db,one,title="Replaced",body="New findings.",source=guides.URL,now=self.t.now)
+        self.assertFalse(self.lookup())
+        self.assertEqual(self.reputation(),0)
+
+    def test_owner_withdrawing_verdict_rolls_back_but_author_withdrawal_removes_all(self):
+        self.adopt(1)
+        self.card("trial_revision",1,example="Second version")
+        result=self.adopt(2)
+        self.t.call(result,"stop_study","owner",reason="Withdrawing trial evidence.")
+        self.assertEqual([c["revision"] for c in self.lookup()],[1])
+        self.card("withdraw",2,actor="rpc",held=True)
+        self.card("withdraw",2)
+        self.assertFalse(self.lookup("@guides:1"))
+        self.assertEqual(self.reputation(),0)
+
+    def test_full_replace_removes_content_and_older_finding_does_not_follow(self):
+        first=self.adopt(1)
+        self.card("trial_revision",1,summary="Temporary")
+        self.card("replace",2,summary="Unreviewed revision")
+        card,=self.lookup()
+        self.assertEqual(card["revision"],3)
+        self.assertNotIn("verified_study",card)
+        self.assertEqual(self.reputation(),0)
+        self.assertEqual(self.t.read(first)["status"],"withdrawn")
+
+    def test_idempotent_reputation_across_tools_and_guides_empty_when_permission_lapses(self):
+        self.adopt(1)
+        tool=economy.tool(self.db,"auxpow","larger",["max"])
+        economy.adopt(self.db,tool,now=self.t.now)
+        score=org_economy.summary(self.db,"auxpow",self.t.now)
+        self.assertEqual((score["reputation"],score["earned"]),(1,1))
+        self.db.execute("INSERT INTO org_reading(member_id) VALUES('rpc')")
+        self.assertFalse(self.lookup())
+        self.assertEqual(self.reputation(),0)
+
+    def test_discussion_and_reuse_lose_stale_approval_while_historical_record_survives(self):
+        old=self.adopt(1)
+        self.card("trial_revision",1,summary="Only during the trial.")
+        self.adopt(2)
+        self.assertFalse(studies.lessons(self.db,self.t.now,actor="marketing"))
+        packet=agents.packet(self.db,self.t.now,"operations")[0]
+        self.assertTrue(org_experiments.current(self.db,self.t.now,packet))
+        lesson,=packet["experiments"]["lessons"]
+        self.assertEqual(lesson["artifact"],"guide:1/v:2")
+        checked=self.t.verify(self.measured(2,count=2))
+        self.assertFalse(org_experiments.current(self.db,self.t.now,packet))
+        self.t.call(checked,"decide",decision="reject",reason="The measured result declined.")
+        with self.assertRaises(store.Conflict):
+            self.study(2,prior_id=lesson["id"])
+        self.assertEqual(studies.lessons(self.db,self.t.now)[0]["id"],old["id"])
+        self.assertEqual(studies.get(self.db,self.t.now,lesson["id"])["status"],"kept")
+
+    def test_retired_independent_reviewer_removes_promotion(self):
+        kept=self.adopt(1)
+        inputs=org_lineage.Inputs()
+        self.lookup(inputs=inputs)
+        store.retire(self.db,self.t.now,store.member(self.db,"developers"),"Change reviewer.",True,owner=True)
+        self.assertFalse(inputs.current(self.db,self.t.now))
+        self.assertEqual(self.reputation(),0)
+        self.assertFalse(self.lookup())
+        self.assertEqual(self.t.read(kept)["status"],"kept")
+        self.assertFalse(self.t.read(kept)["verified"])
+
+    def test_disputing_an_unmeasured_repeat_cannot_erase_a_verified_comparison(self):
+        first=self.adopt(1)
+        repeat=self.study(1)
+        self.t.call(repeat,"challenge","operations",reason="The comparison needs a different control.")
+        self.assertEqual(self.lookup()[0]["verified_study"]["id"],first["id"])
+        self.assertEqual(self.reputation(),1)
+        self.t.call(first,"challenge","operations",reason="The recorded counts are now disputed.")
+        self.assertEqual(self.reputation(),0)
+        self.assertFalse(self.lookup())
+
+    def test_manager_cannot_endorse_for_a_volunteer_or_bypass_lost_control(self):
+        checked=self.t.verify(self.measured(1))
+        result=self.t.call(checked,"decide","coordinator",**fixtures.LEARN)
+        self.assertTrue(result["shared"])
+        self.assertEqual(self.reputation(),0)
+        control=studies.get(self.db,self.t.now,int(self.design["baseline_ref"].split(":")[1]))
+        self.t.call(control,"stop_study","owner",reason="Control invalid.")
+        self.assertFalse(self.lookup())
+        self.assertEqual(self.t.read(result)["status"],"withdrawn")

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests.hosted_fixture import authorize
 from studio import cloud_mail, org_botsinbox, org_mail, org_mailbox, org_store as store
 
 
@@ -61,6 +62,7 @@ class Claims(TestCase):
     def restart(self):
         store.init(self.path,self.now)
         self.service=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path,org_shutdown=Event()))
+        authorize(self.service.swarm,self.now,lambda *a,**kw:self.fail("Unexpected model call"))
 
     def rows(self,sql):
         with store.database(self.path) as db:
@@ -77,6 +79,55 @@ class Claims(TestCase):
             self.assertFalse(self.rows("SELECT * FROM "+table))
         updates=self.rows("SELECT body FROM org_events WHERE title='Inbox update'")
         self.assertEqual(sum(self.posts[0][1] in row[0] for row in updates),1)
+
+    def test_standby_cannot_provision_or_poll_and_active_worker_still_reads(self):
+        swarm=self.service.swarm
+        with patch.object(swarm,"org_deployment","other",create=True):
+            self.tick()
+            cloud_mail._key.assert_not_called()
+            self.assertIsNone(cloud_mail._reserve(swarm,self.now))
+            self.assertFalse(self.rows("SELECT * FROM org_mail_requests"))
+        self.tick()
+        self.verified()
+        original=self.rows("SELECT * FROM org_accounts")
+        org_botsinbox.read.reset_mock()
+        cloud_mail._key.reset_mock()
+        for field,value in (("org_deployment","other"),("org_parallelism",8),("org_api_model","wrong")):
+            with self.subTest(field=field),patch.object(swarm,field,value,create=True):
+                self.tick(700)
+                self.assertEqual(self.rows("SELECT * FROM org_accounts"),original)
+                org_botsinbox.read.assert_not_called()
+                cloud_mail._key.assert_not_called()
+        self.tick()
+        org_botsinbox.read.assert_called_once()
+        self.assertEqual(len(self.posts),1)
+
+    def test_deployment_change_during_list_prevents_create_and_stale_read_commit(self):
+        def handover():
+            with store.database(self.path,write=True) as db:
+                db.execute("UPDATE org_api_capacity SET deployment='next'")
+        self.before_list=handover
+        self.tick()
+        self.assertEqual(self.posts,[])
+        self.before_list=None
+        self.service.swarm.org_deployment="next"
+        self.tick()
+        self.verified()
+        initial=self.rows("SELECT * FROM org_accounts")
+        def read(key,ident,**kw):
+            kw["check"]()
+            with store.database(self.path,write=True) as db:
+                db.execute("UPDATE org_api_capacity SET deployment='final'")
+            with self.assertRaises(ValueError):
+                kw["check"]()
+            return dict(account_id=ident,handle=kw["expected"],items=[])
+        with patch.object(org_botsinbox,"read",side_effect=read) as attempted:
+            self.tick(700)
+            attempted.assert_called_once()
+        self.assertEqual(self.rows("SELECT * FROM org_accounts"),initial)
+        self.service.swarm.org_deployment="final"
+        self.tick()
+        self.assertEqual(self.rows("SELECT checked_at FROM org_accounts"),[(self.now,)])
 
     def test_live_claim_survives_renewal_until_the_original_returns(self):
         sent,release=Event(),Event()
@@ -121,7 +172,7 @@ class Claims(TestCase):
                 release.set()
                 first.result(5)
                 self.assertEqual(self.rows("SELECT attempt FROM org_mail_requests"),lease)
-                self.assertIsNone(cloud_mail._reserve(self.path,self.now))
+                self.assertIsNone(cloud_mail._reserve(self.service.swarm,self.now))
             finally:
                 release.set()
                 resume.set()

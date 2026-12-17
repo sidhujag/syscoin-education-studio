@@ -513,6 +513,17 @@ class Correspondence(TestCase):
             self.assertFalse(mail.installed(db))
             self.assertEqual(grants._usage(db,NOW,1)[2],0)
 
+    def test_different_model_cannot_take_the_same_deployments_mail(self):
+        with self.write() as db:
+            self.issue(db)
+            self.stage(db)
+        with patch.object(self.swarm,"org_api_model","other"):
+            self.assertFalse(self.tick())
+            self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("queued",)])
+            self.key.assert_not_called()
+        self.assertTrue(self.tick())
+        self.assertEqual(len(self.adapter.posts),1)
+
     def test_preflight_timeout_and_superseded_worker_do_not_start_submission(self):
         with self.write() as db:
             self.issue(db)

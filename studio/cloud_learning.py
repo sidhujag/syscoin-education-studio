@@ -16,7 +16,7 @@ def _digest(data):
     return sha256(json.dumps(data,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
-def _study(report):
+def _study(report,db=None):
     # Leave sample references, project receipts and individual submissions in the ledger.
     item={k:report[k] for k in ("id","revision","title","hypothesis","lead_id","metric","unit",
         "subject","source","status","start","end","minimum","threshold","direction","stop_rule",
@@ -26,13 +26,20 @@ def _study(report):
     for field in ("baseline","observed"):
         item[field]=None if item["simulated"] else {
             key:report[field][key] for key in ("numerator","denominator","missing")}
-    for field in ("spend_micros","cost_per_success_micros","budget_micros"):
+    for field in ("spend_micros","cost_per_success_micros","baseline_cost_per_success_micros","budget_micros"):
         item[field]=None if item["simulated"] else report[field]
+    if item["baseline_cost_per_success_micros"] is not None:
+        item["baseline_cost_micros"]=report["baseline_cost_micros"]
     for field in ("baseline_source","reused_from","method_use","method_version"):
         if field in report:
             item[field]=report[field]
     if "artifact_verified" in report:
+        from . import org_study_evidence
         item["evidence_verified"]=report["artifact_verified"]
+        item.update(org_study_evidence.owner_details(db,report))
+    for field in ("exposure","comparison"):
+        if field in report:
+            item[field]=report[field]
     return item
 
 
@@ -75,16 +82,21 @@ def _accounts(db,now):
                         minimum_micros=a["fee"]),a["revision"])
 
 
+def _targets(db,now):
+    from . import cloud_services, org_correspondence, org_initiative
+    offers=[*_drafts(db),*org_initiative.targets(db,now),*_accounts(db,now)]
+    for source in (org_operations,cloud_services):
+        offers.extend((t,t["target"]) for t in source.targets(db,now))
+    offers.extend(org_correspondence.targets(db,now))
+    return offers
+
+
 def _scope(db,now):
-    from . import cloud_services, org_correspondence
     roster=[dict(r,simulated=bool(r["simulated"])) for r in db.execute("""
         SELECT id,name,role,rank,parent_id AS manager_id,
                EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id) AS simulated
         FROM org_members m WHERE active ORDER BY id""")]
-    offers=[*_drafts(db),*_accounts(db,now)]
-    for source in (org_operations,cloud_services):
-        offers.extend((t,t["target"]) for t in source.targets(db,now))
-    offers.extend(org_correspondence.targets(db,now))
+    offers=_targets(db,now)
     changes=(list(map(tuple,db.execute("SELECT id,revision FROM org_grants ORDER BY id")))
              if org_grants.installed(db) else [])
     # The display name alone does not identify a checkout, account revision or rollout plan.
@@ -93,6 +105,7 @@ def _scope(db,now):
 
 
 def _permissions(db,now,targets):
+    from . import org_initiative
     grants=org_grants.view(db,now)
     by_id={g["id"]:g for g in grants}
     for g in grants:
@@ -104,6 +117,7 @@ def _permissions(db,now,targets):
         g["available"]=any(t["action"]==g["action"] and t["target"]==g["target"]
             and t["minimum_micros"]<=g["max_micros"]
             and ("operator" not in t or t["operator"] in g["members"]) for t in targets)
+    org_initiative.annotate(db,grants)
     return grants
 
 
@@ -111,9 +125,8 @@ def _count(number,label):
     return f"{number} {label}{'' if number==1 else 's'}"
 
 
-def _outcomes(db,now):
+def _outcomes(db,now,studies):
     from . import org_economy
-    studies=org_learning.summary(db,now)
     if studies["verified"]:
         costs=_count(studies["unknown_costs"],"unconfirmed cost")
         yield dict(title="Independently verified studies",source="Studio",status="verified",
@@ -150,19 +163,35 @@ def _grant(db,now,data):
             any(p["simulated"] and p["id"] in members for p in board["roster"])):
         raise ValueError("Choose an eligible member or team for this operation.")
     store.integer(data.get("max_micros"),target["minimum_micros"],2**53-1,"per-operation limit")
+    if "initiative" in target:
+        from . import org_initiative
+        return org_initiative.grant(db,now,data,target)
     return org_grants.manage(db,now,data,board["targets"])
+
+
+def suspend(db,now,action,key,revision):
+    """A missing integration must never prevent suspension of an old permission."""
+    receipt=org_grants.manage(db,now,dict(action=action,id=key,revision=revision),[])
+    from . import org_initiative, org_coding
+    if org_initiative.installed(db):
+        for job, in db.execute("SELECT job FROM org_patch_proposals WHERE grant_id=? AND job IS NOT NULL",
+                               (receipt["id"],)):
+            org_coding.expire(db,now,only=job)
+    return receipt
 
 
 def _apply(db,now,data):
     action=data.get("action")
+    if action=="service_review":
+        from . import org_service_receipts
+        return org_service_receipts.record(db,now,data)
     if action in ("mail_contact","mail_withdraw","mail_cancel"):
         from . import org_correspondence
         return org_correspondence.edit(db,now,data)
     if action=="grant":
         return _grant(db,now,data)
-    if action in ("pause","revoke"):
-        # Loss of an integration must never prevent revocation of the old grant.
-        return org_grants.manage(db,now,data,[])
+    if action in ("pause","revoke") and set(data)=={"action","id","revision"}:
+        return suspend(db,now,action,data["id"],data["revision"])
     if action in ("stop_study","observe") and "missing" not in data:
         report=org_learning.act(db,now,"owner",data)
         return dict(id=report["id"],revision=report["revision"])
@@ -189,9 +218,11 @@ def decide(db,now,data):
 
 def view(db,now):
     """Always read current state, including after a retry of an older decision."""
-    from . import org_correspondence
+    from . import org_correspondence, org_outcome_costs, org_service_receipts
     board=_scope(db,now)
-    return dict(now=now,**board,actions=list(org_grants.ACTIONS),
-                mail=org_correspondence.view(db,now),
-                studies=[_study(s) for s in org_learning.view(db,now)],
-                grants=_permissions(db,now,board["targets"]),outcomes=list(_outcomes(db,now)))
+    studies,costs=org_outcome_costs.snapshot(db,now,members=True)
+    return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
+                progress=org_outcome_costs.progress(db,now,studies),
+                mail=org_correspondence.view(db,now),service_reviews=org_service_receipts.reviews(db),
+                studies=[_study(s,db) for s in org_learning.view(db,now)],
+                grants=_permissions(db,now,board["targets"]),outcomes=list(_outcomes(db,now,studies)))

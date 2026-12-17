@@ -220,7 +220,7 @@ class InboxNoise(TestCase):
         cloud_mail.configure(f.path,"botsinbox",1,True,f.now)
         f.ask("engineering","Please choose an inbox.")
         self.assertTrue(f.tick(email_plan="botsinbox"))
-        self.assertEqual(cloud_mail._reserve(f.path,f.now)[0],"engineering")
+        self.assertEqual(cloud_mail._reserve(f.swarm,f.now)[0],"engineering")
         cloud_mail.configure(f.path,"botsinbox",2,False,f.now+1)
         with store.database(f.path) as db:
             state=org_inboxes.summary(db,"How many team members requested inbox help?")["team_inboxes"]

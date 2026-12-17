@@ -92,9 +92,10 @@ def allowed(repo):
 
 def _retire_assignments(db, changed):
     """Revoke the old leases without moving an approval onto a different commit."""
-    from . import cloud_background, cloud_pull
+    from . import cloud_background, cloud_pull, org_initiative
     now = int(time.time())
     cloud_pull.retire(db,changed,now)
+    org_initiative.retire(db,changed)
     for job in db.execute("""SELECT * FROM org_coding
             WHERE status IN ('queued','working','testing','submitting')""").fetchall():
         if job["repo"] not in changed:

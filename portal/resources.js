@@ -9,6 +9,8 @@ export function resourcePanel({api,visible,expires,members}){
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
   const projects=projectAccounts({api,members,fresh,visible:resourceVisible,
+    // Resources includes public receipts. Serialize edits with reads so an older draft cannot replace a checked reply.
+    saving:value=>{requesting=value;resourceControls();},
     saved:result=>{if(inventory)inventory.public=result;}});
   const mailService=()=>["agentmail","botsinbox"].includes($("provider").value);
   const serviceSlot=()=>$("provider").value+(mailService()&&$("mail-member").value?":"+$("mail-member").value:"");
@@ -350,15 +352,17 @@ export function resourcePanel({api,visible,expires,members}){
       if(job.seed!=null)info.push("Seed "+job.seed);
       row.append(node("p",null,info.filter(Boolean).join(" · ")));
       if(job.benchmark&&job.value!=null){
-        row.append(node("p",null,job.benchmark+" · "+job.outcome+" · "+
-          job.value+"× speedup · target "+job.target+"×"));
+        const score=job.unit==="cases"?job.value+"/"+job.target+" synthetic cases matched":
+          job.value+"× speedup · target "+job.target+"×";
+        row.append(node("p",null,job.benchmark+" · "+job.outcome+" · "+score));
       }
       if(job.output)row.append(node("code","pin",job.output));
       if(job.artifact_sha256){
         const provenance=node("details");
         provenance.append(node("summary",null,"Run details"),node("code","pin",JSON.stringify({
           inputs:job.inputs,seeds:job.seeds,environment:job.environment,code_commit:job.code_commit,code_sha256:job.code_sha256,
-          input_sha256:job.input_sha256,artifact_sha256:job.artifact_sha256})));
+          input_sha256:job.input_sha256,artifact_sha256:job.artifact_sha256,
+          fixture:job.fixture,failed_cases:job.failed_cases})));
         row.append(provenance);
       }
       return row;

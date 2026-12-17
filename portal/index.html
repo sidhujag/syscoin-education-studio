@@ -47,6 +47,7 @@
 <div class="columns" id="briefing" hidden>
 <section class="panel"><h2 id="initiatives-title">Initiatives</h2>
 <button class="quiet" id="project-back" hidden>Previous page</button>
+<details class="trace" id="owner-wait" hidden></details>
 <div id="initiatives"></div><button class="quiet" id="show-more" hidden>Show more</button></section>
 <section class="panel chats"><div class="row chat-heading"><h2>Conversations</h2><button type="button" class="quiet" id="open-inbox" hidden>Inbox<span class="count" id="inbox-count" aria-hidden="true" hidden></span></button><button type="button" id="new-group">New group</button></div>
 <div class="segments" id="chat-filter" aria-label="Filter conversations">
@@ -142,7 +143,7 @@
 <label>Calls per rolling 24 hours<input id="limit" type="number" min="1" max="10000" required placeholder="Choose a limit"></label>
 <label id="parallel" hidden>Simultaneous turns<select id="concurrency" disabled required></select></label>
 </div>
-<p>OpenAI bills direct API calls separately from your Codex allowance. Managed sessions have their own spending allowance.</p>
+<p>Eligible API credits apply to the organization behind each key. Codex usage is separate. Managed sessions also have a Studio spending limit.</p>
 <p>Stop work pauses new assignments. Calls, rentals and checks already in progress can still incur charges. Voice calls are separate. Pause the daemon in Vercel to stop worker compute.</p>
 <label class="consent"><input type="checkbox" id="staffing"> Let Aster and managers grow or restructure their own teams.</label>
 <label class="consent"><input id="confirm" type="checkbox" required> I approve paid API calls up to this rolling 24-hour limit, even when my browser and computer are off.</label>

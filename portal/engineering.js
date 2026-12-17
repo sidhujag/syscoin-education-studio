@@ -131,6 +131,7 @@ export function engineeringPanel({api,access,change,notice}){
         const pr=job.pull;
         box.append(node("p","","GitHub · "+pr.state+(pr.unconfirmed?" · status unconfirmed":"")));
         if(pr.url)box.append(node("p","pin",pr.url));
+        if(pr.followup)box.append(node("p","",pr.followup));
         if(pr.prior)details.append(node("p","","Revision of #"+pr.prior));
         if(!pr.unconfirmed&&pr.ci){
           box.append(node("p","","Required checks · "+[pr.ci,...pr.failed].join(" · ")));

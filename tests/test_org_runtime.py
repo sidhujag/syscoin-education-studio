@@ -525,6 +525,19 @@ class OrganizationRuntime(TestCase):
         with store.database(self.path) as db:
             self.assertNotIn("private prose",runtime._repair_hint(db,"engineering",500))
 
+    def test_direct_question_only_wakes_its_recipient_during_routine_spacing(self):
+        self.swarm.org_parallelism = 2
+        authorize(self.swarm,self.now,self.request)
+        self.assertTrue(self.tick())
+        self.now+=1
+        self.owner_action("message",member_id="marketing",body="Please check the draft.")
+        siblings=[]
+        self.assertTrue(self.tick(during=lambda:siblings.append(self.tick())))
+        self.assertEqual([c["you"]["id"] for c in self.sent],["coordinator","marketing"])
+        self.assertEqual(siblings,[False])
+        self.assertFalse(self.tick(after=3))
+        self.assertTrue(self.tick(after=1))
+
     def test_local_work_failure_allows_another_worker_before_send(self):
         self.swarm.org_parallelism = 2
         authorize(self.swarm,self.now,self.request)

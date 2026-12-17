@@ -63,6 +63,30 @@ class TagRecovery(TestCase):
             self.f.owner_action(action,group_id=self.group,revision=revision,members=["developers"])
         self.assertFalse(self.f.tick())
 
+    def test_short_tag_is_not_reinterpreted_when_another_matching_member_leaves(self):
+        f=self.f
+        f.update("UPDATE org_members SET name='Suki Lin' WHERE id='marketing'")
+        self.legacy("@Suki")
+        f.owner_action("remove_group",group_id=self.group,revision=1,members=["marketing"])
+        # A real previous release retained the revision but no membership history.
+        f.update("DROP TABLE IF EXISTS org_chat_changes")
+        f.restart()
+        self.assertFalse(f.tick())
+        self.assertEqual(f.usage()["calls"],0)
+
+    def test_inactive_seat_also_disqualifies_legacy_tag(self):
+        self.f.update("UPDATE org_members SET name='Suki Jones' WHERE id='marketing'")
+        self.legacy("@suki")
+        self.f.update("UPDATE org_members SET active=0,retired_at=? WHERE id='marketing'",self.f.now)
+        self.assertFalse(self.f.tick())
+
+    def test_unambiguous_full_name_survives_another_seat_leaving(self):
+        self.f.update("UPDATE org_members SET name='Suki Lee' WHERE id='marketing'")
+        self.legacy("@Suki Verne")
+        self.f.owner_action("remove_group",group_id=self.group,revision=1,members=["marketing"])
+        self.assertTrue(self.f.tick(group_reply="Got it."))
+        self.assertEqual(self.f.sent[0]["you"]["id"],"developers")
+
     def test_stop_and_reserved_calls_still_win(self):
         f=self.f
         self.legacy("@suki")

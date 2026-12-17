@@ -303,6 +303,7 @@ def start(service,data,*,session_end=None):
 
 def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None):
     query=store.clean(query,300,"search terms")
+    requested=query
     if not shared:
         prior=(m["text"] for m in reversed(org_spoken.history(db,who["id"],now,before=before,own_notes=own_notes))
                if m["role"]=="user" and m["source"]!="Meet" and m["text"]!=query)
@@ -326,6 +327,9 @@ def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None):
             results["people"]=people
     if shared:
         return results
+    if not org_readers.reading(who):
+        from . import org_inboxes
+        results.update(org_inboxes.summary(db,requested))
     results.update(org_directory.work(db,who,now,query))
     if tasks:=org_sessions.for_call(db,who,now,query):
         results["tasks"]=tasks

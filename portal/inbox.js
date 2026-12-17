@@ -223,7 +223,9 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch}){
         section.append(label);
         const boxes=items.map(item=>{
           const row=node("div","trash-row"),box=node("input"),details=node("details");
-          const title=item.revision?"# "+item.title:name(item.posts[0].actor)+" · "+item.title;
+          const first=item.posts[0],peer=item.thread.split(":").slice(1).find(id=>id!==first.actor);
+          const title=(item.revision?"# "+item.title:name(first.actor)+" → "+name(peer)+" · "+item.title)
+            +" · #"+first.id;
           box.type="checkbox";box.value=item.key;box.ariaLabel=title;
           box.onchange=count;
           details.append(node("summary","",title+" ("+item.posts.length+")"));
@@ -238,12 +240,15 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch}){
           for(const title of reminders)list.append(node("p","",title));
           section.append(list);
         }
-        section.append(node("small","","Stop work first. Selecting all also clears matching agent reminders and reflections. You can restore this batch."),action);
+        section.append(node("small","","Stop work first. Selecting all also clears matching reminders, reflections, focus and progress updates. You can restore this batch."),action);
         action.onclick=()=>execute({digest,selected:selected()});
       }
       if(deleted.length)section.append(node("h3","","Trash"));
       for(const entry of deleted){
-        const b=node("button","quiet","Restore "+entry.rooms+" groups · "+entry.posts+" messages");
+        const counts=[entry.rooms&&(entry.rooms+" group"+(entry.rooms===1?"":"s")),
+          entry.posts+" message"+(entry.posts===1?"":"s")].filter(Boolean);
+        const pair=entry.recipient&&entry.posts===1?name(entry.sender)+" → "+name(entry.recipient)+" · ":"";
+        const b=node("button","quiet","Restore "+counts.join(" · ")+" · "+pair+"#"+entry.first_message);
         b.onclick=()=>execute({restore:entry.id});
         section.append(b);
       }

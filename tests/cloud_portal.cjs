@@ -64,7 +64,8 @@ async function portal(t,{role="owner",width=1150}={}){
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
-      const read=["inbox","session","snapshot","messages","conversation","briefing","settings","engineering","resources"].includes(op);
+      const read=["inbox","session","snapshot","messages","conversation","briefing","settings","engineering","resources"].includes(op)
+        ||(op==="cleanup"&&req.method()==="GET");
       const expected=["messages","conversation"].includes(op)?["op","member"]:["op"];
       if(["messages","conversation","engineering"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
@@ -105,6 +106,28 @@ async function inboxFixture(t,width){
   handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
   return page;
 }
+
+for(const width of [320,1180])test("Identify same-subject messages and restore batches at "+width,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);
+  handlers.inbox=()=>({unread:0,latest:[]});
+  const recipients=["eng","dev-1"];
+  handlers.cleanup=data=>data?{}:({digest:"reviewed",items:recipients.map((peer,n)=>({
+    thread:"pair:coordinator:"+peer,title:"Account choices",key:"message:"+(21+n),
+    posts:[{actor:"coordinator",id:21+n,body:"Please ask your reports."}]
+  })),deleted:recipients.map((peer,n)=>({sender:"coordinator",recipient:peer,first_message:11+n,
+    rooms:0,posts:1,id:"batch-"+n}))});
+  await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
+  const section=p.locator("#cleanup-results");
+  const choose=section.getByRole("checkbox",{name:/Aster → Alex Reed.*#22/});
+  await choose.check();
+  await section.getByRole("button",{name:"Move 1 to Trash"}).click();
+  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
+  assert.equal(await section.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).click();
+  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
+  assert.deepEqual(posts,[{op:"cleanup",body:{digest:"reviewed",selected:["message:22"]}},
+                          {op:"cleanup",body:{restore:"batch-0"}}]);
+});
 
 test("Inbox opens a buried mention before reading it and preserves counts beyond 64 threads",async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,320);

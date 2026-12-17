@@ -385,7 +385,7 @@ def report_states(db, manager):
 _ACCOUNT = re.compile(r"\b(?:inbox(?:es)?|mailbox(?:es)?|(?:e[- ]?)?mail(?: account| provider| service)?s?|buz[oó]n(?:es)?|correo(?:s)?)\b",re.I)
 _INVENTORY = re.compile(
     r"\b(?:(?:inbox(?:es)?|mailbox(?:es)?|e-?mail(?: accounts?)?) (?:availability|readiness|choices?|"
-    r"survey|coverage|preferences?|roll call|assignments?|options?|unassigned|status|check)|"
+    r"survey|coverage|preferences?|roll call|assignments?|options?|unassigned|status|check|setup|enrollment)|"
     r"(?:working|unassigned|individual|personal) (?:inbox(?:es)?|mailbox(?:es)?|e-?mail)|"
     r"(?:have|has|offered|needs?|want) (?:an? |their )?(?:inbox(?:es)?|mailbox(?:es)?|e-?mail accounts?)|"
     r"(?:tienes?|ofrecido|quieres?|disponibilidad de|elecci[oó]n de) (?:un[oa]? )?(?:direcci[oó]n de |cuenta de )?"
@@ -394,7 +394,7 @@ _HELP = re.compile(r"\b(?:request(?:ed)? (?:for )?help|setup error|error (?:mess
 _TEAM = re.compile(r"\b(?:each|everyone|every (?:member|report|team)|(?:all|which|your) (?:members|reports)|your team|ask (?:the|your) team|cada|todos|equipo)\b",re.I)
 _POLL = re.compile(r"\b(?:ask|poll|survey|collect|which members|how many|who (?:has|needs?|wants?|would)|"
                    r"whether|one (?:reply|answer) per|pregunt\w*|qui[eé]nes|cu[aá]ntos|recopil\w*)\b",re.I)
-_CHOICE = re.compile(r"\b(?:their|set up|setup|connected|receive|assigned|would like|"
+_CHOICE = re.compile(r"\b(?:their|set up|setup|connected|configured|receive|assigned|would like|"
                      r"configurad[oa]s?|recibir|asignad[ao]s?|tiene[n]?)\b",re.I)
 _PRODUCT = re.compile(r"\b(?:prototype|interface|screen reader|layout|mockup|wireframe|UI|UX|"
                       r"interfaz|pantalla|inbox preferences screen|customer support|support (?:inbox|mailbox|shift)|"
@@ -407,10 +407,30 @@ _GRANT = re.compile(r"\b(?:approve|grant|authorize|autorizar|aprobar)\b",re.I)
 _PERMISSION = re.compile(r"\b(?:access|permission|connection|provisioning|acceso|permiso|conexión)\b",re.I)
 
 
+_ADDRESSEE = re.compile(r"(?<!\w)@\w")
+_TOTAL = re.compile(r"\b(?:members?|people|team|staff|reports|organi[sz]ation|total|how many|count|"
+                    r"cu[aá]nt[oa]s|equipo|personas?|miembros?)\b",re.I)
+
+
+def _team(text):
+    return bool(_TEAM.search(text) or len(_ADDRESSEE.findall(text))>1)
+
+
+def summary(db, query):
+    """An explicit owner question can be answered from local state in one turn."""
+    if not _ACCOUNT.search(query) or not _TOTAL.search(query):
+        return {}
+    mail=coverage(db)["email"]
+    return {"team_inboxes":dict(members=mail["total"],linked=mail["linked"],
+        requested_help=mail["needs_manager"],need_attention=mail["attention"],
+        deferred=mail["deferred"],provisioning_available=provisioning(db),
+        guidance="Current Studio totals. An unlinked member may not need an inbox. Answer directly without polling.")}
+
+
 def survey(text):
     if not _ACCOUNT.search(text):
         return False
-    team=_TEAM.search(text)
+    team=_team(text)
     inventory=_INVENTORY.search(text)
     # A team roll call can contain implementation details about the blocker.
     # Check the action and its recipients before allowing technical discussion.
@@ -469,7 +489,7 @@ def coordinate(db, context, result):
     def poll(mail):
         body=" ".join(mail.get(k,"") for k in ("title","subject","body"))
         if (not mail.get("action") and mail.get("to") in context.get("email_followup",{})
-                and not _TEAM.search(body)):
+                and not _team(body)):
             return False
         return survey(body)
     outgoing=[m for m in result["messages"] if not poll(m)]
@@ -478,6 +498,9 @@ def coordinate(db, context, result):
     if held:
         text=("Studio handles inbox offers privately. I didn’t send a team survey." if provisioning(db)
               else "No provider is set up to offer new inboxes. I didn’t send a team survey.")
+        if stats:=context.get("team_inboxes"):
+            text=(f"Studio shows {stats['linked']} linked inboxes for {stats['members']} people. "
+                  f"{stats['requested_help']} requested help and {stats['need_attention']} need attention. "+text)
         # Don't retry this as a failed delivery or retain a claim that it happened.
         result=dict(result, messages=outgoing, signal="waiting", title="Account setup", report=text,
                     focus="", memory="", team_lesson="", outlook="", follow_up="")
@@ -585,6 +608,10 @@ def _choices(db,actor,now):
 
 def prepare(db, actor, context, schema, now, *, allow_setup=True):
     """Separate untrusted messages and private account details from all inference."""
+    if not context.get("group_request") and not context.get("simulation"):
+        question=" ".join(m["body"] for m in context.get("messages",())
+                if m.get("sender")=="owner" and m.get("kind") in ("message","decision") and m.get("body"))
+        context.update(summary(db,question))
     accounts = [dict(r) for r in db.execute("""SELECT channel,checked_at,issue!='' AS unavailable
                                             FROM org_accounts WHERE member_id=?""",(actor,))]
     available = _choices(db,actor,now) if allow_setup else []

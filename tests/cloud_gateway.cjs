@@ -73,7 +73,10 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
   writeFileSync(path.join(root,".gitignore"),readFileSync(path.join(__dirname,"../.vercelignore")));
   const files=readdirSync(path.join(root,".git"),{recursive:true,withFileTypes:true})
     .filter(f=>f.isFile()).map(f=>path.relative(root,path.join(f.parentPath,f.name)));
-  const ignored=git("check-ignore","--no-index",...files).split("\n");
+  const required=git("ls-files").split("\n");
+  const ignored=git("check-ignore","--no-index",...files,...required).split("\n");
+  assert.deepEqual(required.filter(file=>ignored.includes(file)),[],
+    "The Vercel filter must include every file needed to build the portal");
   assert.ok(ignored.includes(".git/config")&&ignored.includes(".git/index"));
   for(const file of ignored)rmSync(path.join(root,file));
   const build=target=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd:root,env:{...env,

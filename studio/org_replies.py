@@ -143,6 +143,13 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     if recover and (len(targets)!=1 or not (body.endswith(("?","？")) or
             any(_bare_tag(body,p["name"]) for p in people if p["id"] in targets))):
         return []
+    if recover:
+        # Legacy rooms have no reliable membership timeline. A previously
+        # ambiguous name must not become actionable after a removal or exit.
+        # Require the same unique addressee across retained identities as well.
+        directory=list(db.execute("SELECT id,name FROM org_members"))
+        if _mentions(db,body,directory)!=targets:
+            return []
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
     if sender!="owner" and re.search(
             r"\b(?:no (?:response|reply|action) (?:is )?(?:needed|required)|for (?:reference|information) only|"

@@ -184,7 +184,8 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #organize summary{cursor:pointer;font-size:14px}
 #cleanup-results .trash-row{display:flex;align-items:baseline;gap:10px;padding-block:7px}
 #cleanup-results input{width:auto;flex:none}
-#cleanup-results button{margin-top:12px}
+#cleanup-results details,#cleanup-results button{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#cleanup-results button{display:block;margin-top:12px;white-space:normal}
 #cleanup-results small{display:block;margin-top:8px}
 #chat-filter{gap:3px;margin:15px 0}
 #chat-filter button,#new-group,#manage-group,#pages button{font-size:13px;padding:7px 10px}

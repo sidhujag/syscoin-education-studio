@@ -705,6 +705,9 @@ function drawMessages(list){
       if(item.reply?.id===id||item.answers?.includes(id))remaining.delete(item.member_id);
     }
     if(list.group)for(const id of remaining)if(!list.group.members.includes(id))remaining.delete(id);
+    // A busy group may have moved the entire exchange onto an older page.
+    // The current window can no longer establish who is still expected to reply.
+    if(thread&&list.before&&id<list.before)remaining.clear();
     if($("receipt").textContent.startsWith("Waiting for ")&&thread)
       text("receipt",!remaining.size?"":state.enabled?"Waiting for "+[...remaining].map(memberName).join(", ")+".":"Saved. The team is stopped.");
     if(!remaining.size||!state.enabled)stopWatching();

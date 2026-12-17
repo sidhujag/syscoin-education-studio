@@ -40,17 +40,39 @@ class InboxNoise(TestCase):
                 "Check the inbox availability API returning null.",
                 "Please proofread the invitation email for the workshop.",
                 "Review the inbox preferences screen.",
+                "@Ann @May Review the inbox setup API.",
+                "Review email copy at hello@example.org and me@example.org for the workshop.",
                 "I received your request for help. What error do you see in inbox status?",
                 "Document how users change their email notification preferences in the app settings."):
             self.assertFalse(org_inboxes.survey(body),body)
         for body in (self.body,"Ask everyone to choose a personal email.",
                      "No provider API is connected. Ask each team member whether they want an inbox or want to wait.",
                      "Check which members want a personal inbox and who would like help from customer support.",
+                     "@Ann @May Please report whether your mailbox is configured.",
+                     "@Ann @May ¿Ya está configurado tu correo? Responde sí o no.",
+                     "@Ann @May Have you been assigned an email address?",
                      "Ask each report if they would like an email address and collect the answers.",
                      "Pregunta a cada integrante del equipo si tiene el correo configurado.",
                      "Do your reports need individual inboxes?", "India inbox choice",
                      "¿Tienes un buzón?", "Collect inbox availability from each lead."):
             self.assertTrue(org_inboxes.survey(body),body)
+
+    def test_owner_asks_for_counts_and_tagged_survey_never_wakes_the_leads(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+store.DAY)
+        f.ask("coordinator","How many people currently need their inbox setup?")
+        self.assertTrue(f.tick(messages=[dict(action="create_group",title="Inbox setup survey",
+            members=["community","developers","engineering","marketing"],teams=[],
+            body="@Idris Noll @Suki Verne @Mika Soren @Romi Tejada Please confirm whether your inbox setup is pending.")]))
+        counts=f.sent[0]["team_inboxes"]
+        self.assertEqual((counts["linked"],counts["requested_help"],counts["provisioning_available"]),(0,0,False))
+        self.assertEqual(f.one("SELECT count(*) FROM org_chat_groups")[0],0)
+        f.restart()
+        self.assertFalse(f.tick(after=10))
+        self.assertEqual(f.usage()["calls"],1)
+        with store.database(f.path) as db:
+            self.assertFalse(org_inboxes.summary(db,"Do I have my own email address?"))
+            self.assertFalse(org_inboxes.summary(db,"What is the team doing right now?"))
 
     def test_direct_support_keeps_its_provenance_after_resolution(self):
         f=self.f
@@ -112,6 +134,9 @@ class InboxNoise(TestCase):
                 cleanup.move(db,f.now+4,dict(selected,digest="stale"))
             moved=cleanup.move(db,f.now+4,selected)
             self.assertEqual(moved,cleanup.move(db,f.now+5,selected))
+            batch,=cleanup.preview(db,f.now+5)["deleted"]
+            self.assertEqual(batch["id"],moved["deleted"])
+            self.assertEqual(batch["first_message"],p["items"][0]["posts"][0]["id"])
         f.restart()
         with store.database(f.path,write=True) as db:
             self.assertFalse(cleanup.preview(db,f.now+6)["items"])

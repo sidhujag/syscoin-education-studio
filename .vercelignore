@@ -21,6 +21,7 @@
 !/portal/index.html
 !/portal/app.js
 !/portal/chat.js
+!/portal/inbox.js
 !/portal/media.js
 !/portal/groups.js
 !/portal/access.js

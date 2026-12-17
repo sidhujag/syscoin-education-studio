@@ -121,7 +121,10 @@ def _preview(db,now):
     items=list(_eligible(db,now,start,boundary))
     cues=_cues(db,start,[post["id"] for item in items for post in item["posts"]]) if items else {}
     digest=sha256(store.compact([start,boundary,items,cues]).encode()).hexdigest()
-    batches=[dict(r) for r in db.execute("SELECT id,at,rooms,posts FROM org_chat_trash ORDER BY at DESC")] if installed(db) else []
+    batches=[dict(r) for r in db.execute("""SELECT t.id,t.at,t.rooms,t.posts,e.id AS first_message,
+            e.member_id AS sender,e.peer_id AS recipient FROM org_chat_trash t
+            JOIN org_events e ON e.id=json_extract(t.originals,'$.messages[0]')
+            ORDER BY t.at DESC,e.id DESC""")] if installed(db) else []
     return dict(start=start,digest=digest,items=items,deleted=batches,
                 reminders=[r["title"] for r in cues.get("agenda",())]),cues
 

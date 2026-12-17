@@ -87,6 +87,55 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
+def _chat_history(context):
+    """Point only repeated older DM text at a complete, visible copy in this same request."""
+    messages = context.get("messages")
+    actor = context.get("you", {}).get("id") if isinstance(context.get("you"), dict) else None
+    if (not actor or not messages
+            or any(m.get("sender") != "owner" or m.get("kind") != "message" or m.get("simulated") for m in messages)
+            or any(k in context for k in ("group_request", "decision_request", "team_result", "voice_request",
+                                          "voice_followup", "huddle", "simulation", "reading_project"))
+            or any(room.get("posts") for room in context.get("group_chats", ()))):
+        return context
+
+    result = dict(context)
+
+    def point(section, i, field, source):
+        if source:
+            if result[section] is context[section]:
+                result[section] = list(context[section])
+            result[section][i] = {**context[section][i], field: {"same_text_as": source}}
+
+    # DM IDs bind dialogue rows. For views without IDs require matching time,
+    # direction and literal text, skipping ties. Never build reference chains.
+    dialogue = {r["ref"]: r["text"] for r in context.get("private_dialogue", ())
+                if r.get("speaker") == "owner" and not r.get("excerpt")}
+    sources = {}
+    for section, speaker in (("earlier_owner_messages", "owner"), ("direct_history", "you")):
+        for i, row in enumerate(context.get(section, ())):
+            body = row.get("body")
+            # Short text is often cheaper to read than a reference.
+            if (not isinstance(body, str) or len(body.encode()) < 96 or not row.get("id") or not row.get("created_at")
+                    or (speaker == "owner" and row.get("kind") != "message")
+                    or (speaker == "you" and (row.get("sender"), row.get("recipient")) != (actor, "owner"))):
+                continue
+            source = f"{section}[id={row['id']}].body"
+            ref = f"dm:{row['id']}"
+            if speaker == "owner" and dialogue.get(ref) == body:
+                source = f"private_dialogue[ref={ref}].text"
+                point(section, i, "body", source)
+            key = speaker, row["created_at"], body
+            sources[key] = source if key not in sources else None
+    for i, row in enumerate(context.get("earlier_studio", ())):
+        if row.get("via") == "Studio":
+            point("earlier_studio", i, "text", sources.get((row["sender"], row["at"], row["text"])))
+    for i, row in enumerate(context.get("last_moves", ())):
+        if (row.get("kind") in ("progress", "blocked", "waiting", "owner", "owner_update")
+                and row.get("peer_id") in (None, "owner")):
+            point("last_moves", i, "body", sources.get(("you", row["created_at"], row["body"])))
+    return result
+
+
 def _cache_guidance(payload):
     """Mark the reusable guidance only, before the changing conversation and any media."""
     if (payload["text"]["format"]["name"]!="organization_turn" or len(payload["instructions"])<5000
@@ -217,15 +266,16 @@ def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), con
 
 
 class Provider:
-    def __init__(self, load_key, *, for_sector=None, observe=None, block=None):
+    def __init__(self, load_key, *, for_sector=None, observe=None, block=None, compact_history=True):
         self._load_key = load_key
         self._for_sector = for_sector
         self._observe = observe
         self._block = block
+        self._compact_history = compact_history
 
     def routed(self, sector, observe, block=None):
         load = (lambda: self._for_sector(sector)) if self._for_sector else self._load_key
-        return Provider(load,observe=observe,block=block)
+        return Provider(load,observe=observe,block=block,compact_history=self._compact_history)
 
     def credential(self):
         try:
@@ -298,8 +348,10 @@ class Provider:
                         if field in item["properties"] and field not in item["required"]:
                             item["required"].append(field)
             _strict(spec)
+            compact = self._compact_history and name == "organization_turn" and recording is None
+            user_input = _json(_chat_history(context) if compact else context)
             payload = {"model": model, "store": False, "max_output_tokens": output_tokens,
-                       "instructions": instructions, "input": _json(context),
+                       "instructions": instructions, "input": user_input,
                        "text": {"format": {"type": "json_schema", "strict": True,
                                            "name": name, "schema": spec}}}
             if effort:
@@ -337,7 +389,7 @@ class Provider:
         if images:
             # Enforce the existing text envelope limit separately. A search
             # continuation must preserve the original multimodal user item.
-            parts = [{"type":"input_text","text":_json(context)}]
+            parts = [{"type":"input_text","text":user_input}]
             for image in images:
                 parts.extend(image.content())
             if isinstance(payload["input"],str):

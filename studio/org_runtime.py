@@ -1821,6 +1821,7 @@ def process_one(swarm, *, clock=time.time):
                 inputs.member_route=lambda db,at: org_routes.reviewed(db,swarm,actor,at)==profile
                 instructions+=org_routes.offer_choice(profile,context,schema)
             instructions+=org_replies.offer(db,who,now,context,schema,inputs,browse=offer_lookup)
+            instructions+=cloud_tools.private_dialogue(db,who,now,context,inputs,trace,browse=offer_lookup)
             if offer_lookup:
                 # Group requests and reported checks now have their audience.
                 from . import org_access
@@ -1973,6 +1974,9 @@ def process_one(swarm, *, clock=time.time):
                     shown=context["earlier_studio"]
                     context=dict(context,_chat_sources=[row for row in inputs.episodes[1].get("chat",())
                                  if any(i.get("text")==row["text"] for i in shown)])
+                if inputs.dialogue_views:
+                    from . import org_review_links
+                    context=org_review_links.with_dialogue(context,inputs.dialogue_views)
                 if inputs.reference_sources:
                     context=dict(context,_reference_sources=org_reference_sources.relay(inputs))
                 recovery = _finish(db,key,ended,context,result,usage,observation,spec,trace,

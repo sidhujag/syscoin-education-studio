@@ -171,8 +171,13 @@ class Inputs:
         self.member_route = None
         self.access_grants = {}
         self.access_views = []
+        self.dialogue_views = []
 
     def current(self, db, now):
+        if self.dialogue_views:
+            from . import org_continuity
+            if not all(org_continuity.current(db,stamp,now) for stamp in self.dialogue_views):
+                return False
         if self.member_route and not self.member_route(db,now):
             return False
         if self.inference_route and not self.inference_route(db):

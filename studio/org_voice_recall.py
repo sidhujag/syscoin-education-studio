@@ -8,18 +8,25 @@ _LIMIT = 64
 def _read(db, member_id, now, ids=None):
     if not org_spoken.installed(db):
         return []
-    member=db.execute("""SELECT id IN (SELECT member_id FROM org_reading) FROM org_members
-                         WHERE id=? AND active=1""", (member_id,)).fetchone()
+    member=db.execute("""SELECT id IN (SELECT member_id FROM org_reading),sector FROM org_members
+                         WHERE id=? AND active=1 AND EXISTS
+                         (SELECT 1 FROM org_calls WHERE actor=org_members.id)""", (member_id,)).fetchone()
     if not member:
         return []
     from . import org_lineage
-    selected=org_store.compact(sorted(org_spoken.sources(db,ids))) if ids is not None else None
-    fragments=list(db.execute("""SELECT n.id,n.created_at,c.channel,s.speaker,n.body,c.id,s.after_event
-        FROM org_spoken s JOIN org_calls c ON c.id=s.call JOIN org_notes n ON s.note=n.id
-        WHERE c.actor=? AND n.member_id=? AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
-          AND n.created_at<=? AND (? IS NULL OR n.id IN (SELECT value FROM json_each(?)))
+    # Each fragment is a personal note. Walk its existing scope index newest
+    # first, or start at the exact original note IDs when rechecking excerpts.
+    source="org_notes n"
+    args=()
+    if ids is not None:
+        source="json_each(?) refs CROSS JOIN org_notes n ON n.id=refs.value"
+        args=(org_store.compact(sorted(org_spoken.sources(db,ids))),)
+    fragments=list(db.execute(f"""SELECT n.id,n.created_at,c.channel,s.speaker,n.body,c.id,s.after_event
+        FROM {source} CROSS JOIN org_spoken s ON s.note=n.id CROSS JOIN org_calls c ON c.id=s.call
+        WHERE n.sector=? AND n.member_id=? AND n.group_id='' AND c.actor=?
+          AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.created_at<=?
         ORDER BY n.created_at DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",
-        (member_id,member_id,now,selected,selected,_LIMIT)))
+        (*args,member[1],member_id,member_id,now,_LIMIT)))
     hidden=org_lineage.Inputs().filter(db,now,"note",[row[0] for row in fragments])
     names=org_spoken.display_names(db,[r[0] for r in fragments if r[2]=="Meet" and r[3]=="user"])
     bodies=org_spoken.compose(db,{r[0]:r[4] for r in fragments

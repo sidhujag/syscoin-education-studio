@@ -15,6 +15,36 @@ large-team overview and lookup cap still apply above 64 people. Review requireme
 spending and all work restrictions remain in the request. There is no separate model call
 to classify intent. The same rule applies to a greeting and an investigation.
 
+## Private conversation history
+
+Studio keeps the original messages and confirmed transcript lines in the workspace.
+On an owner DM, a stopped-team reply or a private call it selects recent conversation
+and, separately, up to six relevant entries in a 1,400-byte summary. Each entry gives
+the speaker, UTC source time and a reference to the original. Long entries may use
+a complete sentence marked as an excerpt. The request includes the snapshot time so
+the member can tell when a fact was last confirmed. A preference can remain useful
+for months, while a server-health observation may need a fresh check in minutes.
+
+The summary uses the owner's words. It costs no extra inference request. Studio keeps
+48 priority references per member and indexes eligible older owner statements by topic
+and reply relationships. The index holds fingerprints and source IDs. A fingerprint is
+only a search aid. Studio checks membership, audience, time and withdrawal against the
+originals whenever it reads them. The first private message or private call reservation
+indexes earlier conversations for that member. Before then a read can do this work in
+memory. A correction can refer back through several replies. A request for an original
+value can surface both versions, with the superseded value marked historical.
+
+This is selective recall. Different wording, an ambiguous correction or competing topics
+can still cause a miss. When the member has a lookup available, they can request an
+original by reference. An exact lookup can exceed the summary size. Shared Meet and
+group requests do not get this private lookup. The message history and corrections
+remain usable when the inference model changes. Managed tasks have their own provider
+sessions. Ordinary replies don't depend on a provider maintaining a transcript.
+
+For repeated passages in the same direct request, the hosted provider can point
+to the exact text already included elsewhere in the request. The timestamp and
+speaker stay with each occurrence. The workspace retains both original records.
+
 ## Searching
 
 The member can use search_studio with a topic or one of these exact queries.
@@ -25,6 +55,8 @@ The member can use search_studio with a topic or one of these exact queries.
 | @shared, @sector, @team, @personal | The requested audience's latest visible notes |
 | @reflections, @preferences | The member's own reflections or managed preferences |
 | @notes:12,34 | The indicated visible notes, including the full text |
+| @dialogue:topic | Selected owner statements from this private conversation |
+| @dialogue:dm:7, @dialogue:voice:3 | One exact message or transcript line by its reference, with a known correction when applicable |
 | @roster | Organization chart subject to the normal size limit |
 | @examples | Funding and outreach guidance for this role |
 | @guides:topic | [Public SDK examples and shared instructions](reference-guides.md) |

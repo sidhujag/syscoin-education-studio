@@ -57,9 +57,6 @@ def _repair_hint(db, actor, key):
     row = db.execute("""SELECT t.status,t.result FROM org_turns t
         WHERE t.member_id=? AND t.id<? AND (t.status='completed' OR (t.status='failed' AND t.charged=1))
         ORDER BY t.id DESC LIMIT 1""", (actor,key)).fetchone()
-    if row and row["status"] == "completed" and row["result"] == "Review held":
-        return ("\nYour previous vote was not recorded. Answer pending questions independently. "
-                "Defer the review with empty fields unless the evidence now supports the vote.")
     if row and row["status"] == "completed" and row["result"] == "Project change held":
         return ("\nA previous project update was held. Answer any pending owner messages. "
                 "Check the current assignment and project ID. A lead submits work for review with "
@@ -912,9 +909,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 group=context.get("group_request") or {}
                 sources=([m["id"] for m in review_mail] or
                          (group["posts"] if group.get("owner") and not context.get("team_result") else []))
-                if (sources and not org_quality.attempted(context,{},report+" "+(result.get("group_reply") or ""))
-                        and not db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND reply_to=?
-                            AND kind='blocked' AND title='Review held' LIMIT 1""",(actor,sources[0])).fetchone()):
+                if sources and not org_quality.attempted(context,{},report+" "+(result.get("group_reply") or "")):
                     pending_answer=sources[0]
                 held="Studio could not record this review. Check the full evidence and criteria before deciding."
                 result=dict(result,other_answer="",follow_up="",team_lesson="",messages=[])

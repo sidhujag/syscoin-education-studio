@@ -177,6 +177,17 @@ def _items(db,actor,inputs,now,ids=None):
 def offer(db,who,now,context,schema,inputs):
     if not tasks.policy(db) or not installed(db) or not tasks.eligible(who) or context.get("simulation"):
         return ""
+    # The owner may add another question while an answer is waiting. Do not
+    # let a second background vote replace either reply. Eligibility follows
+    # the exact unacknowledged post across restarts, not a member-wide timer.
+    from . import org_replies
+    posts=org_replies.questions(context)+list((context.get("group_request") or {}).get("posts",()))
+    if posts and db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND id>?
+            AND kind='blocked' AND title='Review held'
+            AND reply_to IN (SELECT value FROM json_each(?)) LIMIT 1""",
+            (who["id"],min(posts),store.compact(posts))).fetchone():
+        return ("\nAnswer the pending questions independently. A separate review was not recorded. "
+                "It remains pending for a later turn. Do not claim a verdict.")
     reviews,returns=_items(db,who["id"],inputs,now)
     guide=""
     if reviews:

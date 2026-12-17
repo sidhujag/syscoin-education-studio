@@ -1,4 +1,5 @@
 """Bind exported messages to the exact result their author saw. No notebook text crosses the link."""
+import json
 import re
 
 from . import org_store as store
@@ -43,6 +44,32 @@ def copied(db,context,text):
         for part in re.split(r"(?<=[.!?])\s+|\n",messages[key]):
             if len(part)>=24 and part in text:
                 yield job
+                break
+    # The reviewer can quote a finding without naming the task. Compare only
+    # the exact approved excerpts from results already in this packet.
+    from . import org_evidence,org_perspective
+    returned,offered=org_perspective._task_ids(context)
+    if not (returned or offered) or len(text)<24:
+        return
+    excerpts={row["task_id"]:row["result"] for name in ("quality_inbox","quality_followup")
+              for row in context.get(name,()) if row.get("result")}
+    excerpts.update({row["id"]:row["result"] for name in ("my_tasks","requested_tasks")
+                    for row in context.get(name,()) if row.get("id") in returned and row.get("result")})
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_task_tests'").fetchone():
+        return
+    wording=org_evidence.key(text)
+    for ident,proof in db.execute("""SELECT t.job,t.evidence FROM org_task_tests t JOIN org_quality q ON q.job=t.job
+                 WHERE q.status='met' AND t.job IN (SELECT value FROM json_each(?))""",
+                 (store.compact(list(excerpts)),)):
+        for item in json.loads(proof):
+            if not isinstance(item,dict):
+                continue
+            start,end=item.get("start"),item.get("end")
+            if type(start)!=int or type(end)!=int or not 0<=start<end<=len(excerpts[ident]):
+                continue
+            phrase=org_evidence.key(excerpts[ident][start:end]).strip(".,!?")
+            if len(phrase)>=24 and re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",wording):
+                yield ident
                 break
 
 

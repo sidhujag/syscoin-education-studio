@@ -60,6 +60,19 @@ class Handoffs(TestCase):
             self.assertTrue(first["held"])
             self.assertEqual(last["body"],AGENDA)
 
+    def test_an_approved_quote_without_a_number_keeps_its_source_binding(self):
+        self.assign("Use the approved result. Red v12 returned a block hash.",AGENDA)
+        self.t.withdraw(self.source)
+        packet=self.t.turn(PEER,OWNER)
+        self.assert_only_independent(packet)
+        self.assertNotIn("Red v12 returned",str(packet))
+
+    def test_shared_topic_alone_is_not_a_dependency(self):
+        independent="Please add a section on Red v12 to the editorial agenda."
+        self.assign(independent)
+        self.t.withdraw(self.source)
+        self.assertIn(independent,str(self.t.turn(PEER,OWNER)))
+
     def test_withdrawal_before_send_is_free_and_reoffers_other_inputs(self):
         self.assign(ASSIGN,AGENDA)
         f=self.f

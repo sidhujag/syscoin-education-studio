@@ -326,13 +326,13 @@ class WorkerJourney(TestCase):
     def test_separate_owner_question_survives_a_rejected_review_and_restart(self):
         self.paired_question()
 
-    def test_second_rejection_does_not_buy_unlimited_retries(self):
-        self.paired_question(repeated=True)
+    def test_new_owner_question_arrives_during_the_recovery_turn(self):
+        self.paired_question(add_question=True)
 
     def test_rejected_vote_does_not_consume_a_directed_group_question(self):
         self.paired_question(group=True)
 
-    def paired_question(self,group=False,repeated=False):
+    def paired_question(self,group=False,add_question=False):
         f,boss,job,idle,start=self.prepare(partial=True)
         name=f.one("SELECT name FROM org_members WHERE id=?",boss)["name"]
         answer=f"Bina Voss reports directly to me, {name}."
@@ -344,26 +344,31 @@ class WorkerJourney(TestCase):
             q=f.ask(boss,"Who does Bina report to?")
         invalid=vote(job["id"],evidence=EVIDENCE[:1])
         blank=dict(task_id=0,outcome="",reason="",complete=False,evidence=[],route="",cents=0)
-        def send(decision):
+        def send(**choices):
             extra=dict(group_reply=answer) if group else {}
-            self.assertTrue(f.tick(after=10,quality=decision,task=idle,report=answer,**extra))
+            self.assertTrue(f.tick(after=10,task=idle,report=answer,**extra,**choices))
             self.assertEqual(f.sent[-1]["you"]["id"],boss)
-        def answers():
+        def answers(source=q):
             return [r["body"] for r in f.rows("""SELECT e.body FROM org_events e JOIN org_chat_answers a
-                ON a.report=e.id WHERE a.message=?""",q)]
-        send(invalid)
+                ON a.report=e.id WHERE a.message=?""",source)]
+        send(quality=invalid)
         f.restart()
         start(boss,schedule=False)
         self.assertEqual(answers(),[])
-        send(invalid if repeated else blank)
+        if add_question:
+            fresh=f.ask(boss,"What will you do next?")
+            answer+=" I will prepare the agenda."
+        send()
+        self.assertNotIn("quality_inbox",f.sent[-1])
         self.assertEqual(f.one("SELECT status FROM org_quality")[0],"pending")
         self.assertEqual(f.one("SELECT unread FROM org_events WHERE id=?",q)[0],0)
-        if repeated:
-            self.assertIn("could not record",answers()[0])
-            self.assertEqual(len(answers()),1)
-        else:
-            self.assertEqual(answers(),[answer])
+        if add_question:
+            self.assertEqual(answers(fresh),[answer])
+        self.assertEqual(answers(),[answer])
         self.assertFalse(f.tick(after=10))
+        start(boss)
+        self.assertTrue(f.tick(after=10,task=idle,quality=blank))
+        self.assertEqual(f.sent[-1]["quality_inbox"][0]["task_id"],job["id"])
 
     def test_partial_vote_without_outcome_is_not_a_deferral(self):
         self.reject_report(outcome="")

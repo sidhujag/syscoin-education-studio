@@ -5,7 +5,7 @@ again before saving its result. The owner's original audit records remain intact
 """
 from contextlib import contextmanager
 
-from . import org_store as store
+from . import org_review_links, org_store as store
 
 
 SCHEMA = """
@@ -99,6 +99,7 @@ def supersede(db, project, now, assignment=None):
 
 def resume(db, now):
     """Reoffer a withheld expert message only after its inputs are usable."""
+    org_review_links.retire(db)
     rows = db.execute("""SELECT h.event_id,e.peer_id,m.active,
                     (SELECT outcome FROM org_reactions r WHERE r.member_id=m.id
                      ORDER BY r.id DESC LIMIT 1) AS reaction
@@ -153,10 +154,13 @@ class Inputs:
         self.alerts = None
         self.note_ids = ()
         self.sessions = []
+        self.review_events = set()
         self.verified = ()
         self.people = {}
 
     def current(self, db, now):
+        if self.review_events and org_review_links.hidden(db,self.review_events):
+            return False
         if self.alerts:
             ids,prior = self.alerts
             if _alerts(db,ids) != prior:
@@ -211,6 +215,8 @@ class Inputs:
         for ref, projects in links.items():
             if ref not in hidden:
                 self.used.update(projects)
+        if family=="event":
+            hidden.update(org_review_links.hidden(db,set(keys)-hidden,watch=self.review_events))
         return hidden
 
     def projects(self, db, now, items):
@@ -290,7 +296,10 @@ class Inputs:
                     refs = refs[batch["start"]:batch["through"]]
                 self.filter(db,now,"work",(k for kind,k in refs if kind=="work" and k in attached))
         hidden = self.filter(db,now,"event",(m.get("id") for m in messages))
+        quotes = self.filter(db,now,"event",(m["answers"]["id"] for m in messages if m.get("answers")))
         for msg in messages:
+            if msg.get("answers",{}).get("id") in quotes:
+                msg.pop("answers")
             if msg.get("id") in hidden:
                 msg.update(title="Source on hold",body="This handoff is unavailable until reviewed.")
                 for key in ("work_id","answers"):

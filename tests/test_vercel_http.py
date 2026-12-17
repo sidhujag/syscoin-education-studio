@@ -294,6 +294,24 @@ class VercelHTTP(TestCase):
                 self.assertEqual(self.client.post(API+"control",json=self.start()).status_code,409)
                 self.assertFalse(self.client.get(API+"snapshot").json()["enabled"])
 
+    def test_legacy_heartbeat_retains_its_age_across_cold_upgrade(self):
+        config=replace(self.config,deployment="rolling")
+        for age in (15,300):
+            with self.subTest(age=age):
+                with self.pool.connection() as db:
+                    db.execute("DROP TABLE studio_presence_workers")
+                    db.execute("DELETE FROM studio_presence")
+                    seen,=db.execute("""INSERT INTO studio_presence VALUES
+                        (1,clock_timestamp()-%s*interval '1 second',%s,%s,%s)
+                        RETURNING floor(extract(epoch FROM seen))::bigint""",
+                        (age,config.model,config.deployment,config.workers)).fetchone()
+                expected=(seen,age<90)
+                self.assertEqual(cloud.Service(config,self.pool).presence(),expected)
+                # A legacy daemon continues to write the original singleton.
+                with self.pool.connection() as db:
+                    db.execute("UPDATE studio_presence SET seen=clock_timestamp(), deployment='previous'")
+                self.assertEqual(cloud.Service(config,self.pool).presence(),expected)
+
     def test_stop_available_after_worker_heartbeat_expires(self):
         self.login()
         self.service.heartbeat()
@@ -301,7 +319,7 @@ class VercelHTTP(TestCase):
         start = self.client.post(API+"control",json=self.start())
         self.assertEqual(start.status_code,200)
         with self.pool.connection() as db:
-            db.execute("UPDATE studio_presence SET seen=now()-interval '1 hour'")
+            db.execute("UPDATE studio_presence_workers SET seen=now()-interval '1 hour'")
         other = self.cold(self.client)
         status = other.get(API+"settings").json()
         self.assertFalse(status["worker_online"])

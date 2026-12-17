@@ -77,6 +77,14 @@ class Workspace:
                     deployment text NOT NULL, capacity integer NOT NULL)""")
                 pg.execute("INSERT INTO studio_workspace VALUES (1,%s,0,0,''::bytea)",(FORMAT,))
                 _persist(pg, (), _bootstrap(sources), 1)
+            # Keep the singleton available to older daemons during a rollout.
+            # Import its actual heartbeat once, without renewing it on API startup.
+            if pg.execute("SELECT to_regclass('studio_presence_workers') IS NULL").fetchone()[0]:
+                pg.execute("""CREATE TABLE studio_presence_workers (
+                    deployment text NOT NULL, model text NOT NULL, capacity integer NOT NULL,
+                    seen timestamptz NOT NULL, PRIMARY KEY(deployment,model,capacity))""")
+                pg.execute("""INSERT INTO studio_presence_workers(deployment,model,capacity,seen)
+                              SELECT deployment,model,capacity,seen FROM studio_presence WHERE id=1""")
             row = pg.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()
             if row and row[0] in (1,2):
                 # Upgrade the serialized workspace under the same transaction

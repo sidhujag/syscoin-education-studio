@@ -88,18 +88,24 @@ class Service:
 
     def heartbeat(self):
         with self.pool.connection() as pg:
-            pg.execute("""INSERT INTO studio_presence VALUES(1,clock_timestamp(),%s,%s,%s)
-                ON CONFLICT(id) DO UPDATE SET seen=excluded.seen, model=excluded.model,
-                deployment=excluded.deployment, capacity=excluded.capacity""",
-                (self.config.model, self.config.deployment, self.config.workers))
+            pg.execute("""INSERT INTO studio_presence_workers(deployment,model,capacity,seen)
+                VALUES(%s,%s,%s,clock_timestamp())
+                ON CONFLICT(deployment,model,capacity) DO UPDATE SET seen=excluded.seen
+                WHERE studio_presence_workers.seen<excluded.seen""",
+                (self.config.deployment, self.config.model, self.config.workers))
 
     def presence(self):
         with self.pool.connection() as pg:
+            # Prefer the exact worker even after expiry. A different worker's
+            # timestamp is diagnostic only when this one has never reported.
             row = pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
-                seen > clock_timestamp()-interval '90 seconds' AND model=%s
-                AND deployment=%s AND capacity=%s FROM studio_presence WHERE id=1""",
-                (self.config.model, self.config.deployment, self.config.workers)).fetchone()
-        return row or (None,False)
+                seen > clock_timestamp()-interval '90 seconds',
+                deployment=%s AND model=%s AND capacity=%s AS compatible
+                FROM (SELECT deployment,model,capacity,seen FROM studio_presence_workers
+                      UNION ALL SELECT deployment,model,capacity,seen FROM studio_presence WHERE id=1) workers
+                ORDER BY compatible DESC,seen DESC LIMIT 1""",
+                (self.config.deployment, self.config.model, self.config.workers)).fetchone()
+        return (row[0], bool(row[1] and row[2])) if row else (None,False)
 
     def calendar_checked(self,ok):
         observed=time.time()

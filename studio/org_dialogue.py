@@ -28,11 +28,12 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
     reader = db.execute("SELECT 1 FROM org_reading WHERE member_id=?",(actor,)).fetchone() is not None
     # A new join starts a new visibility interval. An author's own posts are
     # known immediately, even while other incoming mail waits for a turn.
-    restrictions = ""
+    from . import org_review_links
+    restrictions = " AND NOT "+org_review_links.unavailable(db)
     if org_coordination.integrated(db):
         # A checked project stays within its original lineage and review flow,
         # even if currently available. Recall never imports its dependencies.
-        restrictions = """AND NOT EXISTS (SELECT 1 FROM org_brief_links b
+        restrictions += """ AND NOT EXISTS (SELECT 1 FROM org_brief_links b
                                   WHERE b.family='event' AND b.ref=e.id)
                           AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"""
     if ids is not None:

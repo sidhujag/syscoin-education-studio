@@ -20,15 +20,31 @@ def install(db):
         job INTEGER NOT NULL REFERENCES org_task_tests(job), request INTEGER NOT NULL,
         execution INTEGER NOT NULL, source_note INTEGER NOT NULL, digest TEXT NOT NULL,
         PRIMARY KEY(job,request), UNIQUE(job,execution)) WITHOUT ROWID""")
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_retire_trial_result'").fetchone():
-        return
     # An execution correction bypasses ordinary notebook withdrawal. Retire
     # just the affected answer and its live derivatives in that same write.
-    org_knowledge.install_inputs(db)
-    linked=org_knowledge.DEPENDENTS.format(source="SELECT note FROM org_sessions WHERE id=NEW.job")
-    for name,event in (
+    # Corrections to evidence after approval cannot inherit that approval.
+    # Recording the first vote also populates the previously empty coverage.
+    approved="EXISTS(SELECT 1 FROM org_quality WHERE job=NEW.job AND status='met')"
+    triggers=(
             ("checks","UPDATE OF checks ON org_quality WHEN OLD.status='met' AND OLD.checks IS NOT NEW.checks"),
-            ("trial","UPDATE OF digest ON org_task_runs WHEN NEW.digest=''")):
+            ("trial","UPDATE OF digest ON org_task_runs WHEN NEW.digest=''"),
+            ("review","""UPDATE OF reviewed,reviewer ON org_quality WHEN OLD.status='met'
+                         AND (NEW.reviewed IS NOT OLD.reviewed OR NEW.reviewer IS NOT OLD.reviewer)"""),
+            ("coverage",f"""UPDATE OF targets,evidence ON org_task_tests WHEN OLD.evidence!='[]'
+                         AND (NEW.evidence IS NOT OLD.evidence OR NEW.targets IS NOT OLD.targets) AND {approved}"""),
+            ("answer","""UPDATE OF answer,helper_count ON org_sessions
+                         WHEN (NEW.answer IS NOT OLD.answer OR NEW.helper_count IS NOT OLD.helper_count)
+                         AND EXISTS(SELECT 1 FROM org_quality WHERE job=NEW.id AND status='met')"""),
+            ("observation",f"""UPDATE OF observed ON org_task_provenance
+                         WHEN NEW.observed IS NOT OLD.observed AND {approved}"""))
+    existing={r[0] for r in db.execute("""SELECT name FROM sqlite_master
+                         WHERE type='trigger' AND name GLOB 'org_retire_*_result'""")}
+    if all(f"org_retire_{name}_result" in existing for name,_ in triggers):
+        return
+    org_knowledge.install_inputs(db)
+    for name,event in triggers:
+        ident="NEW.id" if name=="answer" else "NEW.job"
+        linked=org_knowledge.DEPENDENTS.format(source=f"SELECT note FROM org_sessions WHERE id={ident}")
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_retire_{name}_result AFTER {event}
             BEGIN
                 DELETE FROM org_note_terms WHERE note_id IN ({linked});
@@ -36,7 +52,8 @@ def install(db):
                 WHERE id IN ({linked}) AND withdrawn_at IS NULL AND superseded_by IS NULL;
             END""")
     # Apply the same retirement once to older, already invalidated bindings.
-    db.execute("UPDATE org_task_runs SET digest='' WHERE digest=''")
+    if "org_retire_trial_result" not in existing:
+        db.execute("UPDATE org_task_runs SET digest='' WHERE digest=''")
 
 
 def installed(db):
@@ -96,10 +113,25 @@ _NUMBERS.update(both=2,ambos=2,ambas=2)
 _REQUIRES=re.compile(r"\b(\d{1,3}|"+'|'.join(_NUMBERS)+r")\s+"
     r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|compute|cpu|gpu)\s+){0,5}"
     r"(?:executions?|trials?|(?:benchmark )?runs?|ejecuci[oó]n(?:es)?|pruebas?)\b")
-_EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\s+(?:ids?\s*)?[:=]?\s*"
-    r"(#?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&)#?\d+)*)\b(?![.]\d)")
-_LOCAL=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?|compute pool|lookup-v1|execution ids?|linked trials?)\b")
+_EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\b\s*(?:ids?\s*)?[:=]?\s*"
+    r"((?:#\s*)?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&\s*)(?:#\s*)?\d+)*)\b(?![.]\d)")
+_LOCAL=re.compile(r"\b(?:compute pool|lookup-v1|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
+                  r"|(?:linked|measured|observed|submitted|distinct|fresh|successful|compare|verify) (?:the )?(?:executions?|runs?))\b"
+                  r"|\bruns?\s*#")
+_NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
+_COPY=re.compile(r"\b(?:wording|(?:provided|supplied|quoted) (?:copy|text|excerpt|draft)"
+                 r"|(?:draft|caption|glossary|excerpt|copy) (?:explicitly )?(?:say|state|mention|include|count|describe)s?"
+                 r"|redacción|(?:borrador|glosario|extracto) (?:dice|menciona|incluye))\b")
+_COUNTED_ACTION=re.compile(r"\b[\w-]+ (runs \d+) [a-z][\w-]*s\b")
 TRIAL_RULES=("","observe","equal_output","meet_target","miss_target")
+
+
+def _editorial(choice):
+    # The actual tests must ask about written material. Neither the title
+    # nor an instruction inside the supplied material can opt out of checks.
+    tests=[choice.get("verify",choice.get("criterion","")),*(t["test"] for t in choice.get("targets",()))]
+    checks=key(" ".join(tests))
+    return choice.get("kind")=="review" and _COPY.search(checks) and not _NOUN.search(checks)
 
 
 def _rule(choice,linked):
@@ -113,9 +145,16 @@ def _rule(choice,linked):
                        *(t["test"] for t in choice.get("targets",()))]))
     # A count in a paper or a test suite is not a local compute request.
     # Preserve older local mandates, including a higher minimum in the brief.
-    if not (minimum or rule or linked or
-            (choice.get("kind")=="review" and _LOCAL.search(text))):
-        return {}
+    if not (minimum or rule or linked):
+        if choice.get("kind")!="review":
+            return {}
+        # A caption may describe contract executions. Explicit run references,
+        # counts and local measurement requests retain their original force.
+        if not _LOCAL.search(text):
+            if not _NOUN.search(text):
+                return {}
+            if _editorial(choice) and not _REQUIRES.search(text) and not _EXECUTIONS.search(text):
+                return {}
     for count in _REQUIRES.findall(text):
         minimum=max(minimum,_NUMBERS[count] if count in _NUMBERS else int(count))
     if re.search(r"\bmust (?:meet|reach|exceed) (?:the |their )?(?:declared )?targets?\b",criterion):
@@ -357,8 +396,19 @@ def satisfied(item):
         required="positive" if check=="meet_target" else "negative"
         if any(r.get("outcome")!=required for r in runs):
             return False
-    for references in _EXECUTIONS.findall(key(item["result"])):
-        if any(len(number)>19 or int(number) not in actual for number in re.findall(r"\d+",references)):
+    result=key(item["result"])
+    quoted=set()
+    if not rule and _editorial(item):
+        if _LOCAL.search(result) or (_NOUN.search(result) and _REQUIRES.search(result)):
+            return False
+        # A verb in "script runs 3 checks" counts checks. The same subject,
+        # count and object must appear in the source, never just "runs 3".
+        source={m[0] for m in _COUNTED_ACTION.finditer(key(item.get("brief","")))}
+        quoted={m.span(1) for m in _COUNTED_ACTION.finditer(result) if m[0] in source}
+    for reference in _EXECUTIONS.finditer(result):
+        if reference.span() in quoted:
+            continue
+        if any(len(number)>19 or int(number) not in actual for number in re.findall(r"\d+",reference[1])):
             return False
     if "helper_tests" in item and len(item["helper_tests"])<item["requested_helpers"]:
         return False

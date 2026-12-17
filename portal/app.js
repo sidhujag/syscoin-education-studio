@@ -24,7 +24,7 @@ const edited=new Set();
 const owner=()=>session?.role==="owner";
 const expires=()=>session?.fresh_until*1000;
 const steering=taskComposer(()=>busy);
-const decisions=decisionPrompt({api,refresh,notice,memberName,version:()=>state.version,
+const decisions=decisionPrompt({api,refresh,notice:decisionNotice,memberName,version:()=>state.version,
   ready:()=>owner()&&!busy&&!retired});
 const site=sitePrompt(body=>change(async()=>{
   await api("browser",body);
@@ -83,6 +83,14 @@ const issues=engineeringPanel({api,change,notice,access:{
   retired:()=>retired,busy:()=>busy,reload:()=>{version++;refresh();}
 }});
 function notice(value=""){text("alert",value); $("alert").hidden=!value;}
+function decisionNotice(message){
+  const status=$("alert");
+  delete status.dataset.offline; // A reconnect must not clear this newer result.
+  notice(message);
+  // Closing the dialog can restore focus to Inbox well below the receipt.
+  if(view==="activity"&&!document.hidden&&!selected&&!document.querySelector("dialog[open]"))
+    status.scrollIntoView({block:"nearest"});
+}
 function hideKey(){
   revealNumber++;
   clearTimeout(hideTimer);

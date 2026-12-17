@@ -104,10 +104,12 @@ def current(db):
         WHERE NOT EXISTS(SELECT 1 FROM org_task_runs r WHERE r.job=q.job AND r.digest='')
         AND org_sessions.id=org_milestones.reference AND actor=org_milestones.member_id
         AND org_sessions.note IS NOT NULL AND state='completed' AND cancel=0
-        AND trim(verify)!='' AND json_array_length(t.targets)>0
+        AND trim(verify)!='' AND q.reviewed IS NOT NULL AND json_array_length(t.targets)>0
         AND json_array_length(t.targets)=json_array_length(t.evidence)
+        AND json_array_length(t.targets)=(SELECT count(DISTINCT json_extract(value,'$.target'))
+                                        FROM json_each(t.evidence))
         AND NOT EXISTS(SELECT 1 FROM json_each(t.evidence)
-                       WHERE json_extract(value,'$.disposition') NOT IN ('yes','no'))
+                       WHERE coalesce(json_extract(value,'$.disposition'),'') NOT IN ('yes','no'))
         AND q.status='met' AND q.reviewer!=actor AND {org_sessions._VISIBLE}))"""
 
 

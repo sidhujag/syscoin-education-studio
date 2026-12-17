@@ -125,6 +125,23 @@ class OrganizationRuntime(TestCase):
         self.assertFalse(self.rows("SELECT id FROM org_minds WHERE focus=?",claim))
         self.assertIn("No task started",self.one("SELECT body FROM org_events WHERE kind='blocked'")[0])
 
+    def test_new_heartbeat_between_claim_and_preparation_is_available_to_the_same_turn(self):
+        from studio import org_compute,org_fleet
+        self.swarm.org_cloud_engineering=True
+        self.ask("coordinator","Run the public counter on our available CPU.")
+        claim=runtime._claim
+        def refresh(db,*args,**kw):
+            receipt=claim(db,*args,**kw)
+            self.now+=1
+            org_fleet.sample(db,"script",1,"Synthetic CPU",self.now,{},offer=True)
+            return receipt
+        with store.database(self.path,write=True) as db:
+            org_compute.install(db)
+            org_fleet.sample(db,"script",1,"Synthetic CPU",self.now,{},offer=True)
+        with patch.object(runtime,"_claim",side_effect=refresh):
+            self.assertTrue(self.tick(compute=dict(action="cpu",job=0,purpose="Counter",program="print(4)")))
+        self.assertEqual(self.one("SELECT state FROM org_compute")[0],"queued")
+
     def test_compute_receipt_corrects_group_success_when_not_launched(self):
         from studio import org_compute,org_fleet
         self.swarm.org_cloud_engineering=True

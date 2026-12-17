@@ -71,7 +71,7 @@ def _task_origin(db,origin):
 
 def link_results(db,context,result,after,reflection,lesson,origin):
     """Give new, unqualified lessons the dependencies of the result being handled."""
-    from . import org_sessions
+    from . import org_review_links, org_sessions
     memory=result.get("memory")
     if isinstance(memory,dict) and memory.get("evidence"):
         reflection=None  # record() validated this thought's own specific source.
@@ -84,11 +84,20 @@ def link_results(db,context,result,after,reflection,lesson,origin):
            for key in org_sessions._numbers(m["body"])}
     # An open review queue is not evidence for every note. Prefer a specific
     # reference over an incidental return, and never infer from pending jobs.
-    defaults=selected or (asked & (returned|offered)) or returned
+    messages=org_review_links.received(context)
+    links=list(org_review_links.links(db,messages))
+    shared={job for _,job,_ in links}
+    # Mixed assignments need attribution. An unrelated agenda on the same turn
+    # should not disappear with a reviewed check.
+    implicit=shared if messages=={event for event,_,_ in links} else set()
+    defaults=selected or (asked & (returned|offered|shared)) or (returned|implicit)
     inspiration=origin if _task_origin(db,origin) else None
     for key,body in db.execute("SELECT id,body FROM org_notes WHERE id IN (SELECT value FROM json_each(?))",
                                (store.compact(notes),)):
-        jobs=(set(org_sessions._numbers(body)) & (returned|offered)) or defaults
+        jobs=set(org_sessions._numbers(body)) & (returned|offered|shared)
+        if not jobs and shared:
+            jobs.update(org_review_links.copied(db,context,body))
+        jobs=jobs or defaults
         sources=[inspiration] if inspiration else []
         if jobs:
             sources.extend(r[0] for r in db.execute("""SELECT note FROM org_sessions WHERE state='completed'
@@ -147,6 +156,9 @@ def record(db, who, turn, now, value, context, trace, *, reader=False):
                     AND withdrawn_at IS NULL AND superseded_by IS NULL""",(ident,member)).fetchone()):
             return None
         source_ids.append(ident)
+    elif evidence.startswith(("message:","post:")):
+        from . import org_review_links
+        source_ids.extend(source for _,_,source in org_review_links.links(db,[int(evidence.split(":")[1])]))
     elif evidence.startswith(("task:","milestone:")):
         task=int(evidence.split(":")[1])
         if evidence.startswith("milestone:"):

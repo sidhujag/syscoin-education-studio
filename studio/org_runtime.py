@@ -57,6 +57,9 @@ def _repair_hint(db, actor, key):
     row = db.execute("""SELECT t.status,t.result FROM org_turns t
         WHERE t.member_id=? AND t.id<? AND (t.status='completed' OR (t.status='failed' AND t.charged=1))
         ORDER BY t.id DESC LIMIT 1""", (actor,key)).fetchone()
+    if row and row["status"] == "completed" and row["result"] == "Review held":
+        return ("\nYour previous vote was not recorded. Answer pending questions independently. "
+                "Defer the review with empty fields unless the evidence now supports the vote.")
     if row and row["status"] == "completed" and row["result"] == "Project change held":
         return ("\nA previous project update was held. Answer any pending owner messages. "
                 "Check the current assignment and project ID. A lead submits work for review with "
@@ -812,7 +815,15 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # full original context for staffing checks and all other actions.
         pending = set(org_replies.questions(context)) - {source}
         delivery = dict(context,messages=[m for m in context["messages"] if m["id"] not in pending])
-    org_delivery.acknowledge(db,actor,delivery,report,decision=action,now=now)
+    # Wait for the vote before advancing an unrelated owner's attachment cursor.
+    # A held project already has a separate rollback and correction path.
+    review_mail=[]
+    if not (scoped or media_submission or staffing) and context.get("quality_inbox"):
+        questions=set(org_replies.questions(delivery))
+        review_mail=[m for m in delivery["messages"] if m["id"] in questions]
+    early=(dict(delivery,messages=[m for m in delivery["messages"] if m not in review_mail])
+           if review_mail else delivery)
+    org_delivery.acknowledge(db,actor,early,report,decision=action,now=now)
     held = ""
     work_id = None
     try:
@@ -883,6 +894,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             db.execute("RELEASE managed_turn")
     correction = None
     review_held = False
+    pending_answer = None
     review_job = None
     if not held:
         if context.get("quality_inbox") or context.get("quality_followup"):
@@ -894,6 +906,16 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 # Do not publish an approval, delegation or lesson when the
                 # review ledger refused the vote. A blank vote simply defers.
                 review_held=True
+                # A refusal answers an explicit approval claim. It cannot
+                # stand in for an unrelated private or directed group reply.
+                # Hold the entire draft, then offer that question once more.
+                group=context.get("group_request") or {}
+                sources=([m["id"] for m in review_mail] or
+                         (group["posts"] if group.get("owner") and not context.get("team_result") else []))
+                if (sources and not org_quality.attempted(context,{},report+" "+(result.get("group_reply") or ""))
+                        and not db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND reply_to=?
+                            AND kind='blocked' AND title='Review held' LIMIT 1""",(actor,sources[0])).fetchone()):
+                    pending_answer=sources[0]
                 held="Studio could not record this review. Check the full evidence and criteria before deciding."
                 result=dict(result,other_answer="",follow_up="",team_lesson="",messages=[])
                 memory=""
@@ -908,6 +930,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 memory=""
         if not held:
             org_growth.capture(db,who,now,context,work_id,project_id,result["read"],observation)
+    if review_mail and not pending_answer:
+        org_delivery.acknowledge(db,actor,{"messages":review_mail},held or report,decision=action,now=now)
     if held:
         # A proposed status change and its success claim must never outrun the board.
         focus,outlook=who["focus"],who["outlook"]
@@ -958,25 +982,26 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             result = dict(result,follow_up="",team_lesson="")
     report_id = event(db,now,actor,signal,title,report,
                       attention=signal in ("owner","delegate") or repeats == 1,
-                      sources=links,work_id=report_work,reply_to=retry)
+                      sources=links,work_id=report_work,reply_to=retry or pending_answer)
     if review_job is not None and signal in ("owner","delegate"):
         org_decisions.bind_review(db,report_id,review_job)
     if signal=="delegate":
         org_decisions.queue(db,now,report_id)
-    group_answer,group_hint=org_replies.finish(db,now,who,context,result,report_id,held=bool(held),
+    group_answer,group_hint=(None,None) if pending_answer else org_replies.finish(db,now,who,context,result,report_id,held=bool(held),
                                                correction=report if correction or review_held else "")
     followups=context.get("owner_followups",[])
     if settled and not attendance and (len(followups)>1 or report==mailbox):
         followups=[m for m in followups if m["event"] not in settled]
     if retry:
         org_chat.answer(db,actor,report_id,followups)
-    else:
+    elif not pending_answer:
         org_chat.answer(db,actor,report_id,delivery["messages"]+followups)
         org_chat.mark_received(db,actor,context)
     failures=[]
     def failed_message(title,reason):
         event(db,now,actor,"returned",title,reason,reply_to=report_id if signal in ("owner","delegate") else None)
         failures.append(reason)
+    from . import org_review_links
     recipients = {entry["id"] for entry in context["contacts"]}
     if not manager:
         recipients.intersection_update([who["parent_id"]])
@@ -994,7 +1019,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         if mail.get("action"):
             db.execute("SAVEPOINT group_chat")
             try:
-                org_chat.dispatch(db,now,who,mail,context)
+                posted=org_chat.dispatch(db,now,who,mail,context)
+                if isinstance(posted,dict) and posted.get("event_id"):
+                    jobs=org_review_links.dependencies(db,context,mail,reply=mail.get("reply_to"),prior=True)
+                    org_review_links.bind(db,posted["event_id"],jobs)
             except ValueError as error:
                 db.execute("ROLLBACK TO group_chat")
                 failed_message("Group message held",str(error))
@@ -1012,6 +1040,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             text=org_attendance.private_answer(db,actor,now,context,result,mail,attendance)
             reply=mail.get("attendance_for") or reply
             org_replies.answering_check(db,actor,recipient,mail,reply)
+            jobs=org_review_links.dependencies(db,context,mail,reply=reply,prior=True)
         except ValueError as error:
             failed_message("Message held",str(error))
             continue
@@ -1040,6 +1069,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             continue
         sent=event(db,now,actor,"handoff",subject,text,
                    peer=recipient,notify=True,work_id=attachment,reply_to=reply)
+        org_review_links.bind(db,sent,jobs)
         org_inboxes.record_support(db,context,recipient,sent)
         org_replies.handoff(db,now,sent,actor,recipient,reply,context,mail)
     if failures:
@@ -1070,6 +1100,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         org_chat.suggest(db,report_id,result["follow_up"])
     if group_answer and not held:
         org_replies.settle_group(db,now,actor,context,group_answer)
+    if not held and not failures:
+        org_review_links.responses(db,context,report_id,report,group_answer)
     if not held and not failures and not who["reading_project"]:
         outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     if signal in ("owner","delegate") and not held and not failures:
@@ -1078,7 +1110,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # Bind only notes first created by this turn, under the same write lock.
     boundary=None
     if (not held and staffing not in ("retire","replace") and (memory or result.get("team_lesson"))
-            and ((isinstance(plan,dict) and plan.get("inspired_by"))
+            and ((isinstance(plan,dict) and plan.get("inspired_by")) or org_review_links.received(context)
                  or any(context.get(k) for k in ("my_tasks","requested_tasks","quality_inbox","quality_followup")))):
         boundary=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
     reflection = None
@@ -1131,7 +1163,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if reply_at is not None:
         next_at = min(next_at,reply_at)
     if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1 AND id>?", (actor,cutoff)).fetchone()
-            or voice_waiting
+            or pending_answer or voice_waiting
             or (not reader and org_inboxes.pending_invite(db,actor,now))):
         next_at = now
     review_at = now+REVIEW if manager and not declined and who["review_at"]<=now else who["review_at"]
@@ -1204,6 +1236,10 @@ def process_one(swarm, *, clock=time.time):
     phase = "preparing the turn"
     try:
         with database(path) as db:
+            # A reporter can refresh between claiming and opening this snapshot.
+            # Judge availability against the preparation time, keeping the
+            # original claim boundary for concurrent owner messages.
+            now = max(now,int(clock()))
             who = member(db,actor)
             effort = db.execute("SELECT effort FROM org_reasoning WHERE turn_id=?", (key,)).fetchone()[0]
             # A pass covers all invitations waiting at the start, including subsequent pages.

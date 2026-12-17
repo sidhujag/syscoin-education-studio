@@ -53,6 +53,8 @@ def bind_review(db,event,job):
             SELECT ?,id,note FROM org_sessions WHERE id=? AND state='completed' AND note IS NOT NULL""",
             (event,job)).rowcount:
         raise store.Conflict("The task result changed. Review the latest evidence first.")
+    from . import org_review_links
+    org_review_links.bind(db,event,[job])
 
 
 def _review_current(db,now,event,answer=None):
@@ -277,5 +279,8 @@ def answer(db, now, context, result, *, review_job=None):
                         work_id=request["work_id"] if action=="escalate" else None)
     if review_job is not None:
         bind_review(db,reply,review_job)
+    if peer:
+        from . import org_review_links
+        org_review_links.bind(db,reply,{job for _,job,_ in org_review_links.links(db,[ident])})
     db.execute("UPDATE org_decision_queue SET action=?,answer_id=? WHERE event_id=?",(action,reply,ident))
     return action

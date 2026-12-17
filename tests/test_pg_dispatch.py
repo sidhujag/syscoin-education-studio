@@ -119,7 +119,9 @@ class SharedDispatch(TestCase):
     def test_daemon_heartbeat_shutdown_and_restart_honor_one_call(self):
         def pulse():
             with self.pool.connection() as pg:
-                return pg.execute("SELECT seen FROM studio_presence WHERE id=1").fetchone()[0]
+                return pg.execute("""SELECT seen FROM studio_presence_workers
+                    WHERE deployment=%s AND model=%s AND capacity=%s""",
+                    (self.config.deployment,self.config.model,self.config.workers)).fetchone()[0]
 
         def wait_for(check):
             deadline = time.monotonic() + 6
@@ -129,7 +131,7 @@ class SharedDispatch(TestCase):
 
         # Remove the fixture heartbeat so only the daemon can make Start available.
         with self.pool.connection() as pg:
-            pg.execute("DELETE FROM studio_presence")
+            pg.execute("DELETE FROM studio_presence_workers")
         self.assertFalse(self.owner.presence()[1])
         with ThreadPoolExecutor(max_workers=1) as thread:
             for restart in (False, True):

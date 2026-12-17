@@ -26,16 +26,18 @@ class Compute(TestCase):
         self.addCleanup(f.doCleanups)
         f.transport=self.transport
         f.setUp()
-        self.now=f.now
-        # Keep reporter offers on the worker's clock across wall-clock second boundaries.
-        self.enterContext(patch.object(cloud_resources,"time")).time.return_value=self.now
         self.owner=f.owner
         self.worker=f.worker
         self.path=f.owner.swarm.db_path
         self.orders=[]
         self.choice=GPU
         self.key="clore-"+sha256(b"simulated only").hexdigest()
-        self.pair=self.f.action("resource",slot="faucet",action="pair",revision=0)["token"]
+        pairing=f.action("resource",slot="faucet",action="pair",revision=0)
+        self.pair=pairing["token"]
+        # Pairing uses the database clock. Freeze the reporter and worker
+        # together, no earlier than the revision their first sample targets.
+        self.now=f.now=max(f.now,pairing["servers"]["faucet"]["updated_at"])
+        self.enterContext(patch.object(cloud_resources,"time")).time.return_value=self.now
         self.f.action("resource",slot="clore",action="save",value=self.key,revision=0)
         self.enterContext(patch.object(rental,"_http",side_effect=self.provider))
         self.balance=self.enterContext(patch.object(rental,"_clore_balance",return_value=Decimal("5.00")))
@@ -73,8 +75,8 @@ class Compute(TestCase):
         self.assertTrue(self.f.tick(self.worker))
         self.assertNotIn(self.key,str(self.packet))
         self.assertNotIn(self.pair,str(self.packet))
-        self.assertEqual(self.state()["jobs"][0]["actor"],"coordinator")
-        self.assertEqual(self.state()["jobs"][0]["state"],"queued")
+        self.assertEqual([(job["actor"],job["state"]) for job in self.state()["jobs"]],
+                         [("coordinator","queued")])
 
     def tick(self,seconds=1):
         rental.tick(self.worker,clock=lambda:self.now+seconds)

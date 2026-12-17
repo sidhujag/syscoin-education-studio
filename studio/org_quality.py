@@ -209,7 +209,8 @@ Use uncertain if evidence is missing. Escalate persistent gaps to your manager o
 For revise name one materially different test, a route (max, persistent or helpers) and a positive cents
 ceiling no higher than the original. Only one such retry. The author still checks the shared allowance
 and chooses whether to run it. Otherwise leave route empty and cents zero. To defer use task_id=0,
-complete=false, evidence=[] and blanks. Keep private review material out of shared reports and notes."""
+complete=false, evidence=[] and blanks. Cite Task #ID in each handoff that relies on that result.
+Keep private review material out of shared reports and notes."""
     if returns:
         context["quality_followup"]=returns
         if "task" in schema["properties"]:
@@ -393,5 +394,6 @@ def details(db, jobs):
             details.update(status="archived",followup=None,route="",cents=0)
         if details["reviewed"] and details["status"]!="archived":
             results=json.loads(row["evidence"])
-            details.update(targets=len(results),unknown=sum(e["disposition"]=="unknown" for e in results))
+            details.update(targets=len(results),unknown=sum(not isinstance(e,dict) or
+                           e.get("disposition") not in ("yes","no") for e in results))
         job["quality"]=details

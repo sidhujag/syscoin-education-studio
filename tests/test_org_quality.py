@@ -286,12 +286,14 @@ class WorkerJourney(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
 
-        def start(actor):
+        def start(actor, *, schedule=True):
             f.swarm.org_cloud_engineering=True
             f.swarm.org_parallelism=2
             f.swarm.org_shutdown=Event()
             with store.database(f.path,write=True) as db:
                 org_capacity.start(db,2,f.now,deployment="",ceiling=2)
+                if not schedule:
+                    return
                 db.execute("UPDATE org_minds SET next_at=?,review_at=0",(f.now+3600,))
                 db.execute("UPDATE org_minds SET next_at=0 WHERE id=?",(actor,))
 
@@ -320,6 +322,48 @@ class WorkerJourney(TestCase):
 
     def test_unrecorded_approval_never_reaches_private_chat_or_decision_queue(self):
         self.reject_report()
+
+    def test_separate_owner_question_survives_a_rejected_review_and_restart(self):
+        self.paired_question()
+
+    def test_second_rejection_does_not_buy_unlimited_retries(self):
+        self.paired_question(repeated=True)
+
+    def test_rejected_vote_does_not_consume_a_directed_group_question(self):
+        self.paired_question(group=True)
+
+    def paired_question(self,group=False,repeated=False):
+        f,boss,job,idle,start=self.prepare(partial=True)
+        name=f.one("SELECT name FROM org_members WHERE id=?",boss)["name"]
+        answer=f"Bina Voss reports directly to me, {name}."
+        if group:
+            room=f.owner_action("create_group",title="Team",members=[boss,"auxpow"])["group_id"]
+            q=f.owner_action("group_message",group_id=room,revision=1,
+                             body=f"@{name} Who does Bina report to?")["event_id"]
+        else:
+            q=f.ask(boss,"Who does Bina report to?")
+        invalid=vote(job["id"],evidence=EVIDENCE[:1])
+        blank=dict(task_id=0,outcome="",reason="",complete=False,evidence=[],route="",cents=0)
+        def send(decision):
+            extra=dict(group_reply=answer) if group else {}
+            self.assertTrue(f.tick(after=10,quality=decision,task=idle,report=answer,**extra))
+            self.assertEqual(f.sent[-1]["you"]["id"],boss)
+        def answers():
+            return [r["body"] for r in f.rows("""SELECT e.body FROM org_events e JOIN org_chat_answers a
+                ON a.report=e.id WHERE a.message=?""",q)]
+        send(invalid)
+        f.restart()
+        start(boss,schedule=False)
+        self.assertEqual(answers(),[])
+        send(invalid if repeated else blank)
+        self.assertEqual(f.one("SELECT status FROM org_quality")[0],"pending")
+        self.assertEqual(f.one("SELECT unread FROM org_events WHERE id=?",q)[0],0)
+        if repeated:
+            self.assertIn("could not record",answers()[0])
+            self.assertEqual(len(answers()),1)
+        else:
+            self.assertEqual(answers(),[answer])
+        self.assertFalse(f.tick(after=10))
 
     def test_partial_vote_without_outcome_is_not_a_deferral(self):
         self.reject_report(outcome="")

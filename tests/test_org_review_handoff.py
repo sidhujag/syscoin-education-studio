@@ -1,0 +1,184 @@
+"""An agent's assignment is reusable only while the result it cites is current."""
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import org_chat, org_delivery, org_dialogue, org_evidence, org_knowledge
+from studio import org_lineage, org_replies, org_spoken, org_store as store
+from tests import test_org_decision_review as decisions, test_org_quality as q
+from tests import test_org_review_memory as fixture
+from tests.test_org_runtime import mail
+
+
+PEER="auxpow"
+CLAIM="Red v12 returned a block hash in the compatibility check."
+ASSIGN="Draft a private example using the approved Task #1 result. "+CLAIM
+AGENDA="Prepare a separate agenda for the design session."
+OWNER="What is the current state of that check?"
+
+
+class Handoffs(TestCase):
+    def setUp(self):
+        d=self.decisions=decisions.DecisionReview()
+        self.addCleanup(d.doCleanups)
+        d.setUp()
+        self.t,self.f=d.t,d.f
+        self.boss=d.t.boss
+        self.job,self.source=self.t.result()
+
+    def assign(self,*bodies,**fields):
+        self.t.turn(self.boss,quality=q.vote(self.job),
+                    messages=[mail(PEER,v) for v in bodies],**fields)
+        self.assertEqual(self.f.one("SELECT status FROM org_quality WHERE job=?",self.job)[0],"met")
+        return self.f.one("SELECT min(id) FROM org_events WHERE kind='handoff'")[0]
+
+    def correct(self):
+        with store.database(self.f.path,write=True) as db:
+            org_knowledge.supersede(db,self.source,now=self.f.now+1,title="Correction",
+                                    body="Red v12 failed verification.",source="Second trial")
+
+    def assert_only_independent(self,packet):
+        self.assertCountEqual([m["body"] for m in packet["messages"]],[OWNER,AGENDA])
+        self.assertNotIn(CLAIM,str(packet))
+
+    def test_after_owner_answer_only_reviewed_assignment_and_stale_quote_retire(self):
+        key=self.assign(ASSIGN,AGENDA,signal="delegate",report=CLAIM+" Prepare an example?")
+        self.t.turn("coordinator",signal="owner",report="Waiting on the owner.",
+                    team_decision=dict(action="escalate",body="Confirm this evidence first."))
+        card,=self.decisions.work()
+        self.assertTrue(self.decisions.submit(card)["ok"])
+        self.t.withdraw(self.source)
+        self.assert_only_independent(self.t.turn(PEER,OWNER))
+        packet=self.t.turn(self.boss)
+        msg,=[m for m in packet["messages"] if m["sender"]=="owner"]
+        self.assertEqual(msg["body"],"Keep this draft internal.")
+        self.assertNotIn("answers",msg)
+        self.assertNotIn(CLAIM,str(packet))
+        with store.database(self.f.path) as db:
+            self.assertEqual(tuple(db.execute("SELECT body,unread FROM org_events WHERE id=?",(key,)).fetchone()),
+                             (ASSIGN,0))
+            first,last=org_chat.history(db,self.f.now,org_chat.pair(self.boss,PEER))["items"]
+            self.assertTrue(first["held"])
+            self.assertEqual(last["body"],AGENDA)
+
+    def test_withdrawal_before_send_is_free_and_reoffers_other_inputs(self):
+        self.assign(ASSIGN,AGENDA)
+        f=self.f
+        f.ask(PEER,OWNER)
+        count=len(f.sent)
+        self.assertTrue(f.tick(after=5,task=fixture.IDLE,before=lambda:self.t.withdraw(self.source)))
+        self.assertEqual(len(f.sent),count)
+        self.assertEqual(f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
+        self.assert_only_independent(self.t.turn(PEER))
+
+    def test_correction_in_flight_blocks_commit_not_independent_mail(self):
+        self.assign(ASSIGN,AGENDA)
+        sent=self.t.turn(PEER,OWNER,during=self.correct,memory=CLAIM,report=CLAIM,
+                         messages=[mail(self.boss,"Using that example now.")])
+        self.assertIn(ASSIGN,str(sent["messages"]))
+        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
+        self.assertFalse(self.t.active(CLAIM))
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_events WHERE member_id=?",PEER))
+        self.assert_only_independent(self.t.turn(PEER))
+
+    def test_in_flight_unrelated_withdrawal_does_not_interrupt_the_turn(self):
+        _,other=self.t.result("engineering")
+        self.assign(ASSIGN,AGENDA)
+        packet=self.t.turn(PEER,OWNER,during=lambda:self.t.withdraw(other),memory=CLAIM)
+        self.assertIn(ASSIGN,str(packet["messages"]))
+        self.assertTrue(self.t.active(CLAIM))
+
+    def test_delivered_answer_and_memory_leave_voice_and_worker_recall_after_correction(self):
+        self.assign(ASSIGN,AGENDA)
+        self.t.turn(PEER,OWNER,report="The lead said that "+CLAIM,memory=CLAIM)
+        self.assertTrue(self.t.active(CLAIM))
+        with store.database(self.f.path) as db:
+            self.assertIn(CLAIM,str(org_spoken.history(db,PEER,self.f.now)))
+        self.correct()
+        self.assertFalse(self.t.active(CLAIM))
+        with store.database(self.f.path) as db:
+            self.assertNotIn(CLAIM,str(org_spoken.history(db,PEER,self.f.now)))
+            self.assertNotIn(CLAIM,str(list(org_dialogue.rows(db,PEER,self.f.now))))
+        self.assertNotIn(CLAIM,str(self.t.turn(PEER,"Remind me of the Red v12 finding.")))
+
+    def test_independent_note_and_owner_answer_survive_mixed_handoff(self):
+        self.assign(ASSIGN,AGENDA)
+        self.t.turn(PEER,OWNER,report="I kept the agenda.",memory=AGENDA)
+        self.t.withdraw(self.source)
+        self.assertTrue(self.t.active(AGENDA))
+        with store.database(self.f.path) as db:
+            self.assertIn("I kept the agenda.",str(org_spoken.history(db,PEER,self.f.now)))
+
+    def test_dependent_thought_and_private_answer_inherit_the_origin(self):
+        key=self.assign(ASSIGN)
+        self.t.turn(PEER,memory=fixture.view(f"message:{key}"),
+                    messages=[mail(self.boss,"The example is ready for checking.")])
+        thought=self.f.one("SELECT n.body FROM org_notes n JOIN org_perspectives p ON p.note_id=n.id")[0]
+        self.assertTrue(self.t.active(thought))
+        self.t.withdraw(self.source)
+        self.assertFalse(self.t.active(thought))
+        self.assertNotIn("The example is ready",str(self.t.turn(self.boss,"What changed?")))
+
+    def test_only_stale_pending_handoff_restores_the_previous_wake(self):
+        key=self.assign("Prepara un ejemplo basado en la tarea #1.")
+        before=self.f.one("SELECT prior_due FROM org_brief_wakes WHERE member_id=?",PEER)[0]
+        self.t.withdraw(self.source)
+        with store.database(self.f.path,write=True) as db:
+            org_lineage.resume(db,self.f.now+2)
+            self.assertEqual(db.execute("SELECT next_at FROM org_minds WHERE id=?",(PEER,)).fetchone()[0],before)
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(key,)).fetchone()[0],0)
+
+    def test_pending_group_and_group_answer_carry_the_same_check(self):
+        self.t.turn(self.boss,quality=q.vote(self.job),messages=[
+            dict(action="create_group",members=[PEER],teams=[],title="Examples",body="@Bina Voss "+ASSIGN)])
+        sent=self.t.turn(PEER,group_reply="A draft is ready.")
+        self.assertTrue(sent["group_request"]["posts"])
+        self.correct()
+        with store.database(self.f.path) as db:
+            self.assertFalse(org_replies.pending(db,self.f.now+2))
+            history=org_chat.history(db,self.f.now+2,"group:1")["items"]
+            self.assertEqual([m.get("held") for m in history],[True,True])
+        self.assertNotIn(CLAIM,str(self.t.turn(PEER,OWNER)))
+
+    def test_before_first_group_read_no_unavailable_question_is_offered(self):
+        self.t.turn(self.boss,quality=q.vote(self.job),messages=[
+            dict(action="create_group",members=[PEER],teams=[],title="Examples",body="@Bina Voss "+ASSIGN)])
+        self.t.withdraw(self.source)
+        with store.database(self.f.path) as db:
+            self.assertFalse(org_replies.pending(db,self.f.now+2))
+        packet=self.t.turn(PEER,OWNER)
+        self.assertNotIn("group_request",packet)
+        self.assertNotIn(CLAIM,str(packet))
+
+    def test_reviewer_can_assign_after_restart_without_reloading_private_evidence(self):
+        self.t.turn(self.boss,quality=q.vote(self.job))
+        packet=self.t.turn(self.boss,"Send Bina the approved task #1.",messages=[mail(PEER,ASSIGN),mail(PEER,AGENDA)])
+        self.assertNotIn("quality_inbox",packet)
+        self.correct()
+        self.assert_only_independent(self.t.turn(PEER,OWNER))
+
+    def test_reviewer_cannot_send_a_previously_retired_result(self):
+        self.t.turn(self.boss,quality=q.vote(self.job))
+        self.t.withdraw(self.source)
+        self.t.turn(self.boss,"Send Bina the approved task #1.",
+                    messages=[mail(PEER,ASSIGN),mail(PEER,AGENDA)])
+        self.assertFalse(self.f.rows("SELECT id FROM org_events WHERE body=?",ASSIGN))
+        self.assertTrue(self.f.rows("SELECT id FROM org_events WHERE body LIKE '%reviewed result changed%'"))
+        self.assert_only_independent(self.t.turn(PEER,OWNER))
+
+    def test_amended_execution_checks_revalidate_the_exact_receipt_without_trial_replay(self):
+        key=self.assign(ASSIGN,AGENDA)
+        inputs=org_lineage.Inputs()
+        with store.database(self.f.path,write=True) as db, patch.object(org_evidence,"_resolve",side_effect=AssertionError):
+            self.assertFalse(inputs.filter(db,self.f.now,"event",[key]))
+            self.assertTrue(inputs.current(db,self.f.now))
+            db.execute("""UPDATE org_quality SET checks='{"failed":1}' WHERE job=?""",(self.job,))
+            self.assertFalse(inputs.current(db,self.f.now))
+            messages,*_=org_delivery.packet(db,PEER,now=self.f.now)
+            self.assertEqual([m["body"] for m in messages],[AGENDA])
+
+    def test_no_extra_task_access_from_an_unoffered_number(self):
+        self.t.turn("marketing",messages=[mail("community","Mention Task #1 at the meeting.")])
+        self.t.withdraw(self.source)
+        with store.database(self.f.path) as db, patch.object(org_evidence,"_resolve",side_effect=AssertionError):
+            mailbag=org_delivery.packet(db,"community",now=self.f.now+2)
+            self.assertIn("Mention Task #1",str(mailbag))

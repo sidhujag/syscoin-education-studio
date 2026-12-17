@@ -140,6 +140,26 @@ class Evidence(TestCase):
                 self.assertEqual(self.fixture.review(db,f.vote(job)),"met")
             self.assertEqual(dict(org_growth._at_work(db,f.AUTHOR)),{"verified":1})
 
+    def test_changed_review_evidence_cannot_retain_credit_on_reopen(self):
+        for change in (
+            "UPDATE org_task_tests SET evidence=json_remove(evidence,'$[0].disposition') WHERE job=?",
+            "UPDATE org_task_tests SET evidence=json_set(evidence,'$[1].target',1) WHERE job=?",
+            "UPDATE org_sessions SET answer=substr(answer,1,10) WHERE id=?",
+            "UPDATE org_sessions SET helper_count=0 WHERE id=?",
+            "UPDATE org_task_provenance SET observed=json_remove(observed,'$.opened') WHERE job=?",
+            "UPDATE org_quality SET reviewed=NULL WHERE job=?"):
+            with self.subTest(change=change):
+                with self.write() as db:
+                    job=self.hosted(db,observed())
+                    self.assertEqual(self.fixture.review(db,f.vote(job)),"met")
+                    db.execute("UPDATE org_sessions SET answer=answer,helper_count=helper_count WHERE id=?",(job,))
+                    self.assertEqual(dict(org_growth._at_work(db,f.AUTHOR)),{"verified":1})
+                    db.execute(change,(job,))
+                with self.write() as db:
+                    self.assertNotIn("verified",dict(org_growth._at_work(db,f.AUTHOR)))
+                    self.assertFalse(org_reviews._proof(db,f.AUTHOR,f.NOW+90))
+                    org_sessions.cards(db,f.NOW+90)
+
     def runs(self,db):
         db.execute("UPDATE org_control SET enabled=1")
         def run(ident,actor,fresh):
@@ -200,6 +220,45 @@ class Evidence(TestCase):
                         self.trial_task(db,context,refs,**dict(TRIAL,verify=text),minimum_executions=0)
             public=dict(kind="research",verify="Compare the results of two trials in the public report.")
             self.assertEqual(org_evidence.prepare(db,{},public),(True,[]))
+
+    def test_editorial_reviews_can_quote_a_verb_count_or_a_technical_noun(self):
+        with self.write() as db:
+            context=self.runs(db)
+            for subject,sentence,test in (
+                    ("The caption","The caption states that reverted contract executions still consume gas.",
+                     "Does the caption mention the cost?"),
+                    ("The release script","The release script runs 3 checks before packaging.",
+                     "Does the draft explicitly count the checks?")):
+                task=dict(title="Check the supplied wording",brief="Our draft says: "+sentence,
+                          verify="Answer only from the supplied copy.",
+                          targets=[dict(subject=subject,test=test,accept="yes")])
+                self.assertEqual(org_evidence.prepare(db,{},dict(task,kind="review")),(True,[]))
+                job=self.trial_task(db,context,[],**task,minimum_executions=0,trial_check="")
+                self.fixture.finish(db,job,"[1 yes] "+sentence,helpers=0)
+                vote=f.vote(job,evidence=[dict(target=1,disposition="yes",quote=sentence)])
+                self.assertEqual(self.fixture.review(db,vote),"met")
+            self.assertEqual(dict(org_growth._at_work(db,f.AUTHOR)),{"verified":2})
+
+    def test_copy_review_does_not_excuse_a_trial_or_an_invented_reference(self):
+        sentence="The script runs 3 checks."
+        task=dict(kind="review",brief="Quote the draft. "+sentence,verify="Use only the supplied copy.")
+        with self.write() as db:
+            for change in (dict(minimum_executions=1),dict(trial_check="observe"),
+                           dict(brief="The draft compares two distinct executions."),
+                           dict(brief="Verify the measured executions in the draft."),
+                           dict(brief="Quote the report for run #3."),
+                           dict(verify="Verify the execution results against the supplied copy.")):
+                with self.subTest(change=change),self.assertRaises(store.Conflict):
+                    org_evidence.prepare(db,{},dict(task,**change))
+        for claim in ("The script runs 4 checks.","The script runs 3 tests.","The worker runs 3 checks.",
+                      "The script runs #3 checks.","The script runs 3 and 4.",
+                      sentence+" Run# 3 passed.",sentence+" Execution ID: #4 matched.",sentence+" Execution ID4 matched.",
+                      sentence+" Ejecución ３ confirmada.",sentence+" Both executions succeeded.",
+                      sentence+" The measured executions matched."):
+            with self.subTest(claim=claim):
+                self.assertFalse(org_evidence.satisfied(dict(task,result=claim)))
+        self.assertFalse(org_evidence.satisfied(dict(task,result=sentence,brief="No such quote.")))
+        self.assertFalse(org_evidence.satisfied(dict(task,result=sentence,verify="Confirm the results.")))
 
     def test_rephrasing_the_same_executions_never_adds_a_second_milestone(self):
         with self.write() as db:

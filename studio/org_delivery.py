@@ -74,14 +74,14 @@ def _review_items(db, actor, refs, items, remaining):
 
 
 def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
-    from . import org_coordination, org_projects
+    from . import org_coordination, org_projects, org_review_links
 
-    rows = db.execute("""SELECT e.id,e.member_id AS sender,e.kind,e.title,e.body,e.created_at,e.work_id,
+    rows = db.execute(f"""SELECT e.id,e.member_id AS sender,e.kind,e.title,e.body,e.created_at,e.work_id,
                 e.reply_to,e.id IN (SELECT id FROM org_simulated_events) AS simulated,
                 COALESCE(d.position,0) AS position,d.takeaway
           FROM org_events e LEFT JOIN org_members m ON e.member_id=m.id
           LEFT JOIN org_delivery d ON d.event_id=e.id
-          WHERE e.peer_id=? AND e.unread=1
+          WHERE e.peer_id=? AND e.unread=1 AND NOT {org_review_links.unavailable(db)}
             AND (? IS NULL OR e.id=(SELECT assignment_id FROM org_projects WHERE id=?))
           ORDER BY CASE WHEN e.member_id='owner' AND e.kind IN ('message','decision')
                                 AND (SELECT reserve FROM org_control)>0 THEN 0

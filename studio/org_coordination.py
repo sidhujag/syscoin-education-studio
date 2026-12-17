@@ -412,6 +412,9 @@ def recent(db, actor, *, standup=False):
             SELECT 1 FROM org_project_updates u JOIN org_briefs_workflow b ON u.project_id=b.project_id
             WHERE u.work_id=e.work_id AND b.source_id IS NOT NULL
         )"""
+    from . import org_review_links
+    if org_review_links.installed(db):
+        exclude+=" AND NOT EXISTS (SELECT 1 FROM org_review_events WHERE event=e.id)"
     return [dict(r) for r in db.execute(f"""SELECT {fields} FROM org_events e
             WHERE e.member_id=? AND {kinds} {exclude}
             AND NOT EXISTS (SELECT 1 FROM org_chat_log WHERE event_id=e.id AND thread LIKE 'trash:%')

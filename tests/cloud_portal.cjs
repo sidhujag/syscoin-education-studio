@@ -191,6 +191,49 @@ for(const width of [320,1180])test("A lost committed decision retries the identi
   assert.equal(saved.size,1);
 });
 
+for(const width of [320,390])test("Mobile decision receipt stays in view and preserves the next draft at "+width,async t=>{
+  const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
+  const sibling={...items[0],id:14,revision:19,lead_id:"dev-1",question:"Publish the comparison?",
+    work_id:0,work_version:0};
+  items.unshift(sibling);
+  const briefing=handlers.briefing;
+  handlers.briefing=(...args)=>args[3].get("item")==="decision:14"?sibling:briefing(...args);
+  handlers.inbox=()=>({unread:items.length+1,latest:[
+    ...items.map(i=>({thread:"decision:"+i.id,id:i.revision,kind:"decision",sender:i.lead_id,title:i.title,count:1})),
+    {thread:"dm:eng",id:17,kind:"dm",sender:"eng",count:1}]});
+  handlers.decision=()=>{if(posts.length===1){items.pop();return "drop";}return receipt;};
+  await open("/#activity");
+  await p.locator("#open-inbox").tap();
+  await p.locator('#inbox-items [data-thread="decision:13"]').tap();
+  const input=dialog.locator("textarea");
+  await input.fill("Hold this version.");
+  await dialog.getByRole("button",{name:"Send decision"}).tap();
+  const retry=dialog.getByRole("button",{name:"Retry same answer"});
+  await retry.waitFor();
+  if(width===390){
+    const current=handlers.briefing;
+    handlers.briefing=()=>({status:503,error:"Unavailable"});
+    await p.clock.fastForward(6000);
+    await p.locator("#alert").getByText(/Connection interrupted/).waitFor();
+    handlers.briefing=current;
+  }
+  await retry.tap();
+  await dialog.waitFor({state:"detached"});
+  await p.clock.fastForward(6000);
+  const status=p.locator("#alert");
+  assert.equal(await status.getAttribute("role"),"status");
+  assert.match(await status.innerText(),/Decision sent to Sam/);
+  const box=await status.boundingBox();
+  assert.ok(box.y>=-1&&box.y+box.height<=p.viewportSize().height,JSON.stringify(box));
+  assert.equal(await p.textContent("#inbox-count"),"2");
+  await p.locator('#initiatives [data-key="Decision-14"]').getByRole("button",{name:"Answer"}).tap();
+  await input.fill("Still drafting.");
+  await p.clock.fastForward(16000);
+  assert.equal(await input.inputValue(),"Still drafting.");
+  assert.ok(await input.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+});
+
 test("A decision withdrawn during submission hides its source and a refused replay stays closed",async t=>{
   const {p,open,handlers,posts,items,dialog}=await decisionFixture(t,390);
   let release;

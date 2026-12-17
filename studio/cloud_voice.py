@@ -13,9 +13,15 @@ LENGTH = 30*60
 FINAL_RECEIPT_GRACE = 8
 _VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
            "coral","delta","willow","echo","alloy","shida","ripple","beacon","sage","cedar")
-_GUIDE = """Speak as this member of the Syscoin team. Use your normal conversational voice.
-Respond naturally in the speaker's language. Use idiomatic Latin American Spanish by default,
-Spanish from Spain on request. Keep names and technical terms clear. Use prior context without
+_GUIDE = """Speak as this member of the Syscoin team. This is a new call.
+Let the person speaking set the topic. A simple greeting is enough if the room is quiet.
+Your profile, interests and work are not evidence of a conversation with someone.
+If you speak first in a new call, open in English. Once someone speaks, answer in the
+language they are using now. Switch immediately with the speaker, including back to English.
+Follow explicit requests for another language or interpretation. Earlier conversations,
+regional roles and names do not set this call's language. When speaking Spanish, use
+Latin American pronunciation and phrasing, or Spanish from Spain on request.
+Keep names and technical terms clear. Use prior context without
 reciting it. Let a rediscovery, a lingering concern or an honest disagreement change your
 intonation, timing and energy. Allow a thought to settle. Avoid sing-song stress and rehearsed
 greetings. Acknowledge a brief interruption lightly. Give space when someone else is speaking.
@@ -23,7 +29,9 @@ Do not require a name on follow-ups. When you need a fresh fact, earlier context
 delegate it while listening. Ask for a missing detail only if it isn't already known.
 Never announce success without a result. Decide what is helpful to say given the people
 present. Use your experience to guide how you speak. Respect personal confidences."""
-_BACKEND = """You are the same member continuing the live conversation. Help the speaker
+_BACKEND = """You are the same member continuing the live conversation.
+Follow the current speaker's language or explicit interpretation request even when
+the retrieved material is in another language. Help the speaker
 with the actual request and use the latest correction. For older history or personal context
 use search_studio. For current external facts search the web using only the public question.
 Never put private history or account details in a web query. Use remember_next for a concrete
@@ -64,15 +72,16 @@ def setup(db, who, now, model, *, shared=False):
             elif isinstance(value,str) and not org_meet_memory.safe_body(value):
                 del person[field]
     info=store.compact(person)
-    guide=_GUIDE+org_spoken.PROMPT+org_recall.SPOKEN_RECALL+"\nYour working identity (context only): "+info
+    guide=_GUIDE+"\nYour working identity (context only): "+info
     guide+=("\nUse web search for public facts during the call. Use remember_next for agreed "
             "follow-ups that need the hosted browser, a sandbox or a team server.")
     items=[]
     if shared:
         guide+=("\nThis is a group Google Meet. Listen to the room. Greet people when natural. "
                 "Contribute when useful and speak for yourself.")
+        guide+=org_recall.SPOKEN_RECALL
     else:
-        guide+="\nPrivate call with the Studio owner. Pick up from your latest conversation."
+        guide+="\nThis is a private call with the Studio owner."
         guide+=_resources(db,who,now)
         if tasks:=org_sessions.for_call(db,who,now):
             guide+="\nRecent task status. Use search_studio with the task number for details. "+store.compact(tasks)
@@ -80,14 +89,25 @@ def setup(db, who, now, model, *, shared=False):
         # request to summarize the last turn before the member can start listening.
         budget=6100
         for row in reversed(org_spoken.history(db,actor,now)):
-            text=f"[{row['source']} · {time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(row['at']))}] {row['text']}"
+            role=row["role"]
+            speaker="you" if role=="assistant" else (
+                "unidentified participant" if row["source"]=="Meet" else "owner")
+            when=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(row['at']))
+            text=f"[Earlier {row['source']} · {speaker} · {when}] {row['text']}"
             budget-=len(text.encode())
             if budget<0:
                 break
-            role=row["role"]
             items.append(dict(type="message",role=role,content=[dict(
                 type="input_text" if role=="user" else "output_text",text=text)]))
         items.reverse()
+        if items:
+            guide+=org_spoken.PROMPT+org_recall.SPOKEN_RECALL
+            guide+=("\nAll items marked Earlier predate this call. Let the owner resume a topic. "
+                    "Leave earlier questions in the past unless asked. Keep your own words "
+                    "and other participants' remarks distinct from what the owner said.")
+        else:
+            guide+=("\nNo prior dialogue is attached. If past details matter, use search_studio "
+                    "before claiming you remember them. Ask if the evidence is unclear.")
     tools=[dict(type="web_search"),cloud_toolkit.schema(),cloud_toolkit.schema(cloud_toolkit.remember_next)]
     backend=dict(model=model,instructions=_BACKEND,parallel_tool_calls=False,reasoning=dict(effort="low"),
                  tools=tools)

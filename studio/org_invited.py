@@ -29,13 +29,16 @@ def target(invite, event, owner):
             return
         origin=_digest(sender,event["recurringEventId"],occurrence)
     label=event.get("summary")
+    # Different summaries can have the same display title. Bind the exact
+    # source to the reply without retaining it or changing Meet admission.
+    summary=sha256(label.encode("utf-8","surrogatepass")).hexdigest() if isinstance(label,str) else None
     title=" ".join(normalize("NFKC",label).split()) if isinstance(label,str) else ""
     if (not re.fullmatch(r"[\w '’:,?!()+–—-]{1,96}",title)
             or re.search(r"\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b",title,re.I)):
         title="Google Meet"
     return dict(actor=invite.actor,address=invite.address,origin=origin,sender=sender,
                 title=title,at=invite.start,ends=invite.end,
-                binding=_digest(invite.room,invite.binding,event["end"]["dateTime"],title))
+                binding=_digest(invite.room,invite.binding,event["end"]["dateTime"],title,summary))
 
 
 def _installed(db):

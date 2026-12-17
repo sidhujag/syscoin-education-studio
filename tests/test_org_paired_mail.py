@@ -139,6 +139,75 @@ class PairedMail(TestCase):
             org_attendance.sync(db,{MEMBER:event(MEMBER,self.f.now)},self.f.now)
         return reply
 
+    def test_refused_review_routes_each_notice_to_its_own_question(self):
+        reply=self.mailbox()
+        email=self.ask("Reply to the inquiry. When is the demo?")
+        register=self.ask(REQUEST+" Launch a review.")
+        self.task("review",signup=TARGET,signup_question=register,correspondence=reply,email_question=email,
+                  signal="delegate",report=QUESTION,other_answer=DEMO,other_answer_for=email)
+        body,=self.answers(register)
+        self.assertIn("No task started.",body)
+        self.assertIn("No registration was queued.",body)
+        self.assertNotIn("email",body)
+        self.assertEqual(self.answers(email),["No email was queued.\n\n"+DEMO])
+        self.assertEqual(self.t.state(),"allowed")
+        self.assertFalse(self.t.dispatch())
+        self.assertFalse(cloud_correspondence.tick(self.t.h.service,clock=lambda:self.f.now))
+        self.assertFalse(self.t.adapter.events or self.transport.posts)
+
+    def test_independent_signup_keeps_refused_review_on_email_question(self):
+        reply=self.mailbox()
+        email=self.ask("Reply to the inquiry and launch a review. When is the demo?")
+        other=self.ask("Who is presenting?")
+        self.task("review",signup=TARGET,signup_question=0,correspondence=reply,email_question=email,
+                  signal="delegate",report=QUESTION,other_answer=DEMO,other_answer_for=email)
+        body,=self.answers(email)
+        self.assertIn("No task started.",body)
+        self.assertIn("No email was queued.",body)
+        self.assertNotIn("registration",body)
+        self.assertEqual(body.count(DEMO),1)
+        self.assertEqual([m["id"] for m in self.t.history(MEMBER) if m["unread"]],[other])
+        self.assertFalse(self.t.adapter.events or self.transport.posts)
+
+    def test_refusal_of_combined_request_preserves_all_three_notices(self):
+        reply=self.invitation()
+        both=self.ask(REQUEST+" Reply to the inquiry and launch a review. Are you in the Meet?")
+        other=self.ask("When is the demo?")
+        self.task("review",signup=TARGET,signup_question=both,correspondence=reply,email_question=both,
+                  meet_action="none",meet_status=True,meet_request=both,other_answer=DEMO,other_answer_for=other)
+        body,=self.answers(both)
+        for text in ("Meet status","No task started.","No registration was queued.","No email was queued."):
+            self.assertEqual(body.count(text),1)
+        self.assertEqual(self.answers(other),[DEMO])
+
+    def test_independent_email_stays_off_registration_and_private_answer(self):
+        reply=self.mailbox()
+        register=self.ask(REQUEST)
+        other=self.ask("When is the demo?")
+        self.t.turn(MEMBER,signup=TARGET,signup_question=register,correspondence=reply,email_question=0,
+                    other_answer=DEMO,other_answer_for=other)
+        body,=self.answers(register)
+        self.assertIn("registration queued",body)
+        self.assertNotIn("Email #",body)
+        self.assertEqual(self.answers(other),[DEMO])
+        self.assertEqual(self.f.one("SELECT status FROM org_mail_outbox")[0],"queued")
+        self.assertTrue(cloud_correspondence.tick(self.t.h.service,clock=lambda:self.f.now))
+        self.t.restart()
+        self.assertFalse(cloud_correspondence.tick(self.t.h.service,clock=lambda:self.f.now))
+        self.assertEqual(len(self.transport.posts),1)
+        self.assertNotIn(DEMO,str(self.transport.posts))
+
+    def test_zero_answer_selector_does_not_consume_an_unanswered_question(self):
+        reply=self.mailbox()
+        email=self.ask("Reply to the inquiry.")
+        other=self.ask("When is the demo?")
+        self.t.turn(MEMBER,signup="",signup_question=0,correspondence=reply,email_question=email,
+                    other_answer=DEMO,other_answer_for=0)
+        body,=self.answers(email)
+        self.assertNotIn(DEMO,body)
+        self.assertFalse(self.answers(other))
+        self.assertEqual([m["id"] for m in self.t.history(MEMBER) if m["unread"]],[other])
+
     def test_leave_does_not_steal_a_separate_answer_or_buy_a_replay(self):
         self.invitation()
         register=self.ask(REQUEST)

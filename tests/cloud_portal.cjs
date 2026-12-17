@@ -5216,6 +5216,26 @@ test("AgentMail registration · missing authority, existing keys, retired member
   assert.ok(await p.isHidden("#mail-signup"));assert.equal(await p.inputValue("#signup-entry"),"");
   assert.deepEqual(posts,[]);
 });
+test("AgentMail registration · an unconfirmed former member without a key is still visible and read-only",async t=>{
+  const {p,inventory,posts,actor,slot,refresh,handlers}=await registrationPage(t,320,"unknown");
+  await p.selectOption("#provider","botsinbox");
+  const snapshot=handlers.snapshot();
+  handlers.snapshot=()=>({...snapshot,members:snapshot.members.filter(m=>m.id!==actor)});
+  delete inventory.providers[slot];
+  await p.clock.fastForward(5100);
+  await refresh();
+  await p.selectOption("#provider","agentmail");
+  assert.match(await p.textContent("#provider-help"),/paused.*Alex Reed/);
+  await p.selectOption("#mail-member",actor);
+  assert.match(await p.textContent("#signup-title"),/unconfirmed/);
+  assert.match(await p.textContent("#provider-help"),/read-only/);
+  assert.ok(await p.isDisabled("#signup-action"));
+  assert.ok(await p.isHidden("#compute"));
+  await p.selectOption("#provider","botsinbox");
+  assert.equal(await p.locator("#mail-member option[value='dev-1']").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 test("AgentMail registration · unresolved outcomes and late receipts cannot trigger a second request",async t=>{
   const {p,posts,handlers,refresh,set,inventory}=await registrationPage(t,390,"pending");
   const waiting=Promise.withResolvers(),started=Promise.withResolvers();

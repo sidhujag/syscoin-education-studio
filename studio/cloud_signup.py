@@ -73,6 +73,21 @@ def _begin(service,claim,clock):
     return True
 
 
+def _submitted(db,claim,now):
+    """Match the dispatched signup, allowing only a sibling's deadline expiry."""
+    row=ledger.record(db,claim["actor"])
+    if (not row or claim["status"]!="registering" or row["sent_at"] is None
+            or row["seal"] or row["receipt"]
+            or not claim["approved_at"]<=row["sent_at"]<claim["deadline"]):
+        return
+    expected=dict(claim,sent_at=row["sent_at"])
+    # Expiry keeps the original deadline. A finished attempt clears it.
+    if row["status"]=="unknown" and now>=claim["deadline"]:
+        expected.update(status="unknown",revision=claim["revision"]+1)
+    if dict(row)==expected:
+        return row
+
+
 def _store(service,claim,key,receipt,clock):
     """Quarantine the one-time key. The inbox is still inactive, even if a readback fails."""
     if (not isinstance(key,str) or not adapter._KEY.fullmatch(key)
@@ -86,10 +101,10 @@ def _store(service,claim,key,receipt,clock):
         if not _empty(slots,cipher):
             return False
         with store.database(service.swarm.db_path,write=True) as db:
-            r=_same(db,claim)
-            if not r or r["sent_at"] is None or r["seal"] or r["status"]!="registering":
-                return False
             now=int(clock())
+            r=_submitted(db,claim,now)
+            if not r:
+                return False
             nonce,sealed=vault._seal(cipher,slot,1,now,key.encode("ascii"))
             if not pg.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
                     VALUES(%s,1,%s,%s,%s) ON CONFLICT(slot) DO UPDATE SET revision=1,
@@ -100,7 +115,7 @@ def _store(service,claim,key,receipt,clock):
                 WHERE actor=?""",(public["receipt"],receipt["organization_id"],receipt["inbox_id"],
                                    sha256(nonce+sealed).hexdigest(),actor))
             # A stop while a POST was in flight does not lose the secret, nor permit further I/O.
-            ready=_authorized(db,service.swarm,r,now)
+            ready=r["status"]=="registering" and _authorized(db,service.swarm,r,now)
     return ready
 
 

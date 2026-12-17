@@ -44,6 +44,9 @@ export function resourcePanel({api,visible,expires,members}){
   const registration=()=>$("provider").value==="agentmail"&&$("mail-member").value?
     inventory?.registration?.[$("mail-member").value]:null;
   const managed=r=>r&&!["available","expired","revoked","refused","verified"].includes(r.status);
+  // An unconfirmed registration can outlive its member without ever creating a provider slot.
+  const formerRegistrations=()=>Object.entries(inventory?.registration||{}).filter(
+    ([id,r])=>r?.actor===id&&managed(r)&&!members().has(id));
   let signupIdentity="";
   function registrationAction(r){
     const actor=$("mail-member").value, person=members().get(actor);
@@ -165,11 +168,16 @@ export function resourcePanel({api,visible,expires,members}){
         people.set(slot.slice(prefix.length),{name:"Former member",role:slot.slice(prefix.length)});
       }
     }
+    if(prefix==="agentmail:"){
+      for(const [id,r] of formerRegistrations()){
+        people.set(id,{name:r.name||id,role:"Former member · Registration",inspect:true});
+      }
+    }
     const choices=[new Option("Whole team","")];
     for(const [id,person] of [...people].sort((a,b)=>a[1].name.localeCompare(b[1].name))){
       const saved=inventory.providers[prefix+id]?.configured;
       const option=new Option(person.name+(person.role?" · "+person.role:"")+(saved?" · Saved":""),id);
-      option.disabled=!saved&&!members().has(id);
+      option.disabled=!saved&&!mailRoster.has(id)&&!person.inspect;
       choices.push(option);
     }
     select.replaceChildren(...choices);
@@ -307,7 +315,9 @@ export function resourcePanel({api,visible,expires,members}){
     if(inactive){
       $("compute-save").disabled=$("inbox-token").disabled=$("inbox-file").disabled=true;
       $("inbox-token-picker").hidden=true;
-      text("provider-help","This member has left. Choose another member before saving a connection.");
+      text("provider-help",managed(registration())?
+        "This member has left. Their registration is read-only. New registrations are paused until this is resolved.":
+        "This member has left. Choose another member before saving a connection.");
     }
     for(const id of ["provider","server","resource-refresh","mail-member"])$(id).disabled=requesting||editing;
     if(keyEditing())$("mail-member").disabled=true;
@@ -388,7 +398,9 @@ export function resourcePanel({api,visible,expires,members}){
     $("inbox-reconnect").hidden=provider!=="botsinbox";
     const linking=provider==="botsinbox"&&$("inbox-file").files.length>0;
     const pod=provider==="runpod";
-    text("provider-help",linking?"Studio will verify every address and check existing inboxes only. No new inboxes will be created.":
+    const previous=provider==="agentmail"&&!$("mail-member").value&&formerRegistrations()[0]?.[1];
+    text("provider-help",previous?"New registrations are paused. Select "+(previous.name||previous.actor)+" to review the former member’s registration.":
+      linking?"Studio will verify every address and check existing inboxes only. No new inboxes will be created.":
       p.existing_only?"Studio checks linked inboxes. Saving a key without a file allows members to create inboxes on your plan.":
       mail?($("mail-member").value?"Only this member can use this connection. ":"Members can use this shared connection. ")+
         "While work runs, Studio creates and checks inboxes on request. Provider limits and charges apply.":

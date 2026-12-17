@@ -237,6 +237,39 @@ class Invited(TestCase):
         self.poll(event(summary="Prueba de acceso – España"))
         self.assertEqual(self.offers()[0]["title"],"Prueba de acceso – España")
 
+    def test_masked_retitle_after_restart_revokes_only_the_email_choice(self):
+        first,second="Release / Engineering","Support / Onboarding"
+        visit=self.poll(event(summary=first))
+        self.assertEqual(list(visit),[MEMBER])
+        original,=self.offers()
+        self.assertEqual(original["title"],"Google Meet")
+        self.now+=5
+        store.init(self.path,self.now)
+        self.assertEqual(self.poll(event(summary=second)),visit)
+        current,=self.offers()
+        self.assertIsNone(self.check(original))
+        self.assertEqual(current,dict(original,id=current["id"]))
+        with self.db() as db:
+            saved=dict(db.execute("SELECT * FROM org_invited").fetchone())
+            for name in (first,second):
+                self.assertNotIn(name,str(saved))
+                self.assertNotIn(name,str(current))
+
+    def test_stable_masked_summary_keeps_choice_but_display_equivalents_do_not(self):
+        for initial,changed in (("Private / Agenda","Google Meet"),("Team  check","Team check"),
+                                ("Ａgenda","Agenda"),(None,"")):
+            with self.subTest(initial=initial):
+                self.poll(event(summary=initial))
+                old,=self.offers()
+                self.now+=5
+                store.init(self.path,self.now)
+                self.poll(event(summary=initial))
+                self.assertEqual(self.check(old),old)
+                self.poll(event(summary=changed))
+                new,=self.offers()
+                self.assertEqual(new["title"],old["title"])
+                self.assertIsNone(self.check(old))
+
     def test_expiry_at_end_or_60_seconds_from_request_and_no_revival(self):
         self.poll(event(end=when(NOW+2)))
         one,=self.offers()

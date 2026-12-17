@@ -402,6 +402,56 @@ class Correspondence(TestCase):
             self.inbound(db,5,thread=2)
             self.assertEqual(len(self.packet(db,now=later)[0]["mail_choices"]),1)
 
+    def rolling_mail(self,*,pair,lost=False):
+        with self.write() as db:
+            self.issue(db,day_limit=5 if pair else 2)
+            self.inbound(db,2,sender=AGENT if pair else "blue@example.invalid")
+            self.inbound(db,3,sender=AGENT if pair else "green@example.invalid")
+            self.stage(db)
+            self.stage(db)
+            self.assertNotIn("mail_choices",self.packet(db)[0])
+        now=NOW+119
+        def before():
+            nonlocal now
+            now=NOW+121
+        def after():
+            nonlocal now
+            now=NOW+125
+            if lost:
+                raise TimeoutError
+        self.adapter.before,self.adapter.after=before,after
+        self.assertTrue(worker.tick(self.service,clock=lambda:now))
+        self.adapter.before=self.adapter.after=lambda:None
+        self.assertTrue(self.tick(NOW+126))
+        rollover=NOW+121+store.DAY
+        store.init(self.path,rollover-1)
+        self.assertFalse(self.tick(rollover-1))
+        with self.write() as db:
+            db.execute("UPDATE org_accounts SET checked_at=?",(rollover-1,))
+            self.assertNotIn("mail_choices",self.packet(db,now=rollover-1)[0])
+            self.assertEqual(grants._usage(db,rollover-1,1)[2],2)
+            self.assertEqual(grants._usage(db,rollover,1)[2],2 if lost else 1)
+            ctx,_=self.packet(db,now=rollover)
+            item,=ctx["mail_choices"]
+            picked=dict(correspondence=dict(id=item["id"],action="email_reply",subject="",text="Third example."))
+            self.assertIn("queued",mail.apply(db,store.member(db,ACTOR),ctx,picked,rollover))
+        self.assertTrue(self.tick(rollover+1))
+        self.assertFalse(self.tick(rollover+2))
+        self.assertEqual(len({p["message_id"] for _,p in self.adapter.posts}),3)
+        self.assertEqual(len(self.adapter.posts),3)
+        self.assertEqual(self.rows("""SELECT created,started,finished,status FROM org_mail_outbox o
+            JOIN org_grant_claims c ON c.id=o.claim WHERE o.id=1"""),
+            [(NOW,NOW+121,NOW+125,"unknown" if lost else "accepted")])
+
+    def test_pair_day_starts_at_dispatch_after_two_queued_replies(self):
+        self.rolling_mail(pair=True)
+
+    def test_grant_day_starts_at_dispatch_across_different_recipients(self):
+        self.rolling_mail(pair=False)
+
+    def test_lost_receipt_keeps_pair_window_and_unknown_grant_hold(self):
+        self.rolling_mail(pair=True,lost=True)
+
     def test_team_grant_pins_one_operator_and_never_underreserves(self):
         with self.write() as db:
             self.account(db,"operations","peer@example.invalid")

@@ -253,9 +253,12 @@ def _sources(db,a,now,invitation=None):
 def _limit(db,origin,pair,thread,now):
     if not installed(db):
         return True
-    # Count queued and uncertain reservations too. Direction does not reset the pair limit.
+    # Both directions share the pair. Count outstanding reservations and use the
+    # grant's dispatch time for submissions, even if a receipt is late or lost.
     return not _known(db,origin) and db.execute("""SELECT
-        (SELECT count(*) FROM org_mail_outbox WHERE pair=? AND created>? AND status!='cancelled')<2
+        (SELECT count(*) FROM org_mail_outbox o LEFT JOIN org_grant_claims c ON c.id=o.claim
+         WHERE o.pair=? AND o.status!='cancelled'
+           AND (o.status IN ('queued','checking','sending') OR c.id IS NULL OR c.started>?))<2
         AND (SELECT count(*) FROM org_mail_outbox WHERE thread=? AND status!='cancelled')<2""",
         (pair,now-_DAY,thread)).fetchone()[0]
 

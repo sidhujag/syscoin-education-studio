@@ -854,6 +854,8 @@ def _staged_receipt(result):
 
 def _independent_answer(result):
     """Do not turn a copied proposal into confirmation of an action."""
+    if result.get("other_answer_for")==0:
+        return ""
     try:
         answer=clean(result.get("other_answer",""),2000,"additional answer",optional=True)
     except ValueError:
@@ -965,7 +967,11 @@ def _mail_delivery(context,delivery,result):
             answered=(free-unsent) or free
             if not answered and (not separate or len(email)>1):
                 answered=remaining
+    # An independent registration cannot take the task receipt away from
+    # an explicitly selected email question. Older turns have no selector.
     primary={source} if result.get("signup") else email
+    if result.get("signup_question")==0 and result.get("email_question") in email:
+        primary=email
     covered=primary | answered | email | unsent
     if not result.get("signup") and "email_question" not in result and not target:
         primary=covered
@@ -1084,6 +1090,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         pending = set(org_replies.questions(context)) - {source}
         delivery = dict(context,messages=[m for m in context["messages"] if m["id"] not in pending])
     delivery,mail_answers,unsent=_mail_delivery(context,delivery,result)
+    separate_email=any("email" in parts for parts in mail_answers)
     # Wait for the vote before advancing an unrelated owner's attachment cursor.
     # A held project already has a separate rollback and correction path.
     review_mail=[]
@@ -1217,9 +1224,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 # The offer can expire while a different member commits a task.
                 # Never circulate the planned launch as a completed action.
                 held = correction.detail
-                if result.get("signup"):
+                if result.get("signup") and result.get("signup_question")!=0:
                     held+=" No registration was queued."
-                if result.get("correspondence"):
+                if result.get("correspondence") and result.get("email_question")!=0 and not separate_email:
                     held+=" No email was queued."
                 result=dict(result,other_answer=held,follow_up="",team_lesson="",messages=[])
                 memory=""
@@ -1324,9 +1331,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     separate=[]
     if (registration or correspondence or correction) and mail_answers:
         answer=task_answer if correction else _independent_answer(result)
+        email_receipt="No email was queued." if correction else correspondence
         for parts,questions in mail_answers.items():
             prefix=" ".join(filter(None,(attendance if "meet" in parts else "",
-                correspondence if "email" in parts else "",_UNSENT_HANDOFF if "handoff" in parts else "")))
+                email_receipt if "email" in parts else "",_UNSENT_HANDOFF if "handoff" in parts else "")))
             text=answer if "answer" in parts else ""
             body=org_attendance.with_answer(prefix,{},dict(other_answer=text)) if prefix else text
             if body:
@@ -1334,11 +1342,21 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 unsent.difference_update(m["id"] for m in questions)
         if any("meet" in parts for parts in mail_answers):
             attendance=None
-        if any("email" in parts for parts in mail_answers):
+        if separate_email:
             correspondence=None
         if any("answer" in parts for parts in mail_answers):
             task_answer=""
-            result=dict(result,other_answer="")
+            # On refusal this field now holds the task receipt, which can
+            # still accompany a Meet status on the primary question.
+            if not correction:
+                result=dict(result,other_answer="")
+    # Keep independent actions in their own ledgers. Only combine the
+    # receipts when the owner requested both on the same message.
+    if registration and correspondence:
+        if result.get("email_question")==0:
+            correspondence=None
+        elif result.get("signup_question")==0 and result.get("email_question"):
+            registration=None
     if correction and unsent:
         held=report=held+" "+_UNSENT_HANDOFF
     withheld=_UNSENT_HANDOFF if unsent and (registration or correspondence) else ""

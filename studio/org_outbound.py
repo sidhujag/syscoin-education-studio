@@ -15,10 +15,24 @@ from .org_mail import Refused
 _AUTOMATED = re.compile(r"^(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer[._-]?daemon|postmaster|"
                         r"bounces?|auto[._-]?(?:reply|response))(?:[+._-]|$)", re.I)
 _STOP = re.compile(
-    r"\b(?:unsubscribe|opt[ -]?out|remove me|take me off|stop (?:sending|contacting|emailing|mailing)|"
+    r"\b(?:unsubscribe|opt[ -]?out|remove me|take me off|"
+    r"(?<!not )(?<!n't )(?<!n’t )(?<!dont )(?<!never )stop (?:sending|contacting|e-?mailing|mailing|messaging)|"
     r"(?:do not|don['’]?t|never) (?:contact|e-?mail|message|send|write)|no (?:more|further) (?:e-?mails?|messages?)|"
-    r"(?:darme|dame|denme) de baja|no me (?:escribas|env[ií]es|contactes)|deja de enviarme)\b"
+    r"(?:dar|da|dad|de|den)me de baja|"
+    r"no (?:me|nos) (?:escrib(?:a[ns]?|[aá]is)|(?:env[ií]|contact|mand)[eé](?:[ns]|is)?|"
+    r"vuelva[ns]? a (?:escribir|contactar|enviar|mandar))|"
+    r"(?:(?<!no )dej(?:ad?|en?) de|no vuelva[ns]? a) "
+    r"(?:(?:enviar|mandar|escribir|contactar)(?:me|nos)|(?:enviar|mandar) (?:e-?mails?|correos?|mensajes?))|"
+    r"no (?:m[aá]s|(?:quiero|deseo) recibir(?: m[aá]s)?(?: sus| tus)?) (?:e-?mails?|correos?|mensajes?))\b"
     r"|^(?:please[ ,]+)?stop(?:[ .,!]+(?:now|please|thanks))?[ .,!]*$", re.I)
+# A direct request can name the mail itself. Avoid matching questions about
+# stopping a node, an email service or a filter that stops incoming mail.
+_STOP_MAIL = re.compile(
+    r"(?:^|[.!?,;:] *|\b(?:please|kindly) )(?:(?:can|could|would|will) you )?"
+    r"(?:(?:please|kindly) )?(?:stop|cease|discontinue) "
+    r"(?:(?:all|any|these|your) )?(?:(?:further|future|more) )?"
+    r"(?:e[-‐]?mail(?:s| messages?| communications?)?|mail|messages?|communications?|correspondence|contact)"
+    r"(?=$|[.!?,;:]| (?:please|now|immediately|thanks|thank you|to (?:me|us|this address)|from you(?:r team)?)\b)", re.I)
 _AUTO_SUBJECT = re.compile(r"^(?:automated? (?:reply|response)|automatic reply|out of (?:the )?office|"
                            r"delivery status notification|undeliverable|returned mail|mail delivery failed)\b", re.I)
 
@@ -42,7 +56,12 @@ def _one(values, mailbox):
 def _stop(row):
     body = row.get("extracted_text") or row.get("text") or row.get("preview")
     first = body.strip().partition("\n")[0] if isinstance(body, str) else ""
-    return any(_STOP.search(mail._plain(value)) for value in (row.get("subject"), first, body))
+    for text in map(mail._plain, (row.get("subject"), first, body)):
+        if _STOP.search(text) or _STOP_MAIL.search(text):
+            return True
+    # Collapsing whitespace can join a greeting or signature to a complete request.
+    return isinstance(body, str) and "\n" in body and any(
+        _STOP_MAIL.fullmatch(mail._plain(line).rstrip(".,!")) for line in body.splitlines() if line)
 
 
 def _loop(sender, owner):

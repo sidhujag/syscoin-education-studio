@@ -80,7 +80,14 @@ def tick(service,clock=time.time):
             raise store.Conflict(_CHANGED)
         with store.database(swarm.db_path,write=True) as db:
             latest=_current(db,ident)
-            if latest["status"]!="checking" or not _eligible(db,swarm,latest,int(clock())):
+            now=int(clock())
+            if latest["status"]!="checking" or not _eligible(db,swarm,latest,now):
+                raise store.Conflict(_CHANGED)
+            # The queued reservation now becomes an attempt. Keep its original
+            # creation time on the outbox and start both rolling limits here.
+            if not db.execute("""UPDATE org_grant_claims SET started=?
+                    WHERE id=? AND outcome='pending' AND started=?""",
+                    (now,latest["claim"],latest["created"])).rowcount:
                 raise store.Conflict(_CHANGED)
             db.execute("UPDATE org_mail_outbox SET status='sending' WHERE id=?",(ident,))
         sent=True

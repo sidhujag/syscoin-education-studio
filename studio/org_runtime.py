@@ -359,6 +359,13 @@ def _claim(db, now, *, swarm, hosted_model):
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
                (now-900,now,now,coordinator_due,compact(unavailable),recipients,recipients,
                 compact(sorted(set(org_spoken.requested(db,now))|org_replies.due(db,now=now))),coordinator_due,now)).fetchone()
+    if not chosen and not priority_only and not active and not reserved:
+        from . import org_checkins
+        lead = org_checkins.candidate(db,now,ctl,allowance(db,now)["calls"])
+        if lead:
+            claim = _reserve(db,ctl,lead,now,slot=slot,model=hosted_model)
+            org_checkins.reserve(db,now,claim[0],lead)
+            return claim
     if not chosen:
         if priority_only and not active:
             db.execute("UPDATE org_control SET next_at=?,issue=?", (next_at,reason))
@@ -451,6 +458,9 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
             raise Interrupted()
         if brief_context is not None:
             _check_context(db,now,brief_context,revisions)
+            from . import org_checkins
+            if not lookup and org_checkins.early(db,key) and not org_checkins.current(db,now,actor,brief_context):
+                raise Interrupted()
         ctl = settings(db)
         used = allowance(db,now)
         if used["calls"] >= ctl["budget"]:
@@ -714,12 +724,14 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             return _complete_held(db,actor,key,ctl,now,context,usage,title,report_id)
         report=f"Engineering received case #{receipt['case_id']} for a tested Studio patch.\n"+report
     declined = early_improvement and not (proposal and proposal.get("issue"))
+    from . import org_checkins
+    check_only = org_checkins.early(db,key)
     if who["reading_project"]:
         # An invited reading has no access to the member's routine or goals.
         next_at, focus, outlook = now, who["focus"], who["outlook"]
     else:
         next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
-                                   observed=context.get("agenda",[]),keep_routine=declined)
+                                   observed=context.get("agenda",[]),keep_routine=declined or check_only)
     org_inboxes.acknowledge(db,actor,now,context,result)
     # Prose is written before the new reading is fetched. Only a calculation
     # actually supplied with that observation may cite it as its input.
@@ -975,6 +987,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if manager and "review_cycle" in context:
         from . import org_reviews
         review_at=org_reviews.record(db,who,now,key,context,{} if held else result,review_at)
+    if manager and not held:
+        org_checkins.record(db,now,key,actor,context)
     db.execute("""UPDATE org_minds SET last_at=?,focus=?,outlook=?,next_at=?,review_at=?,turns=turns+1,tool=?
         WHERE id=?""",(now,focus,outlook or who["outlook"],next_at,review_at,
                       compact(observation) if observation else who["tool"],actor))
@@ -1050,8 +1064,12 @@ def process_one(swarm, *, clock=time.time):
             from . import cloud_turn, cloud_tools
             available,offer_lookup = cloud_turn.offer(db,swarm,who,now,context,schema)
             instructions += available
+            from . import org_checkins
+            support = org_checkins.early(db,key)
+            if support and not context.get("team_check"):
+                raise Interrupted()
             if (actor=="coordinator" and who["next_at"]>now and not 0<who["review_at"]<=now
-                    and "decision_request" not in context):
+                    and "decision_request" not in context and not support):
                 # Early turns need a still-current decision or improvement offer.
                 if "improve_studio" not in schema["properties"]:
                     raise Interrupted()

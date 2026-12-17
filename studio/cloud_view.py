@@ -61,7 +61,11 @@ def snapshot(swarm, now=None, *, owner=False):
             from . import cloud_presence, org_chat
             inbox=org_chat.inbox(db,now)
             signals = cloud_presence.read(db,now)
+            recent = dict(db.execute("""SELECT member_id,max(finished_at) FROM org_turns
+                    WHERE status='completed' GROUP BY member_id"""))
             for person in members:
+                if last := recent.get(person["id"]):
+                    person["last_turn"] = last
                 if entries := signals.get(person["id"]):
                     person.update(working=True,live=entries)
         # Neither a project title nor a support case title is public by default.

@@ -128,8 +128,10 @@ def schema(manager, reads):
 def _group_replies(db, who, context, spec, *, now=None, reader=False, media=None):
     """Extend the role's private message choices only for groups included in this turn."""
     org_chat.prepare(db,who,context,now=now,reader=reader,media=media)
+    from . import org_groups
+    lifecycle = org_groups.guidance(context,spec,_object,_choice)
     if not context.get("group_chats"):
-        return ""
+        return lifecycle
     messages = spec["properties"]["messages"]
     items = messages["items"]
     reply = _object(action=_choice("group_message"),body={"type":"string"},
@@ -146,7 +148,8 @@ group_id equal to that chat's id, and body. Use reply_to with a visible post id 
 Everyone in the group and the owner can read it. Decide what is relevant and appropriate to share.
 To get a specific member's attention use @ followed by their full name. Tag @owner for the owner's attention.
 You can leave any of your groups with action leave_group and its group_id. Only you leave.
-Skip your own posts, posts without text and questions already answered."""
+Skip your own posts, posts without text and questions already answered.
+Address update_requested_by in that group when you can explain the status or blocker.""" + lifecycle
 
 
 def _fields(row, names):
@@ -233,11 +236,13 @@ def _overview(db, now):
 def prepare(db, who, catalog, now, *, index=None, trace=None, media=None):
     ctl = settings(db)
     manager = who["rank"] != "staff"
-    from . import org_coordination, org_delivery, org_projects
+    from . import org_coordination, org_delivery, org_projects, org_checkins
+    check = org_checkins.prepare(db,who,now) if manager else []
     # Select a private assignment before batching. Other mail and attachments
     # keep their place until this member returns to ordinary work.
     incoming, attachments, projects = org_delivery.packet(
-        db, who["id"], now=now, media=media, reading=who["reading_project"] or None)
+        db, who["id"], now=now, media=media, reading=who["reading_project"] or None,
+        priorities=[r["project_id"] for r in check if "project_id" in r])
     contacts = _contacts(db, who, incoming)
     reads = {k:v for k,v in work.READS.items() if ctl["testnet"] or k not in work.TESTNET}
     context = {
@@ -256,6 +261,8 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None):
     context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones
         WHERE member_id=? AND {org_growth.current(db)} ORDER BY id DESC LIMIT 4""",(who["id"],))]
     if manager:
+        if check:
+            context["team_check"]=check
         context.update(charter=CHARTER, direction=ctl["goal"], review_due=0<who["review_at"]<=now,
             staffing={"permitted":bool(ctl["staffing"]), "can_add_manager":roster.capacity(db,who["id"],"manager"),
                       "can_add_staff":roster.capacity(db,who["id"],"staff")})
@@ -326,5 +333,6 @@ GROUPS = """
 Answer from existing evidence first. Ask a single person directly when that is enough. Reuse an existing discussion.
 When a decision needs several people, use create_group with a short title and an opening question in body. Select individual
 contact IDs in members and manager IDs in teams only to invite their entire branch. Use empty lists
-for unused selections. You are included. Use add_group for new contacts or remove_group when someone
+for unused selections. Recent one-way announcements to the same people share a thread.
+You are included. Use add_group for new contacts or remove_group when someone
 no longer needs the discussion. Removing someone only changes this group."""

@@ -1,0 +1,109 @@
+"""Operational check-ins use ordinary capacity. No automated status round-robin."""
+from unittest import TestCase
+
+from studio import cloud_view, org_checkins, org_store as store
+from tests import test_org_runtime as scripted
+
+H = 3600
+
+
+class Support(TestCase):
+    def setUp(self):
+        self.f = f = scripted.OrganizationRuntime()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.update("UPDATE org_minds SET last_at=?,next_at=?,review_at=?",f.now,f.now+24*H,f.now+48*H)
+
+    def blocked(self):
+        f=self.f
+        with store.database(f.path,write=True) as db:
+            store.event(db,f.now,"spanish-examples","blocked","Waiting for material","The transcript is missing.")
+            for i in range(7):
+                row=(i+1,"community-spanish","community-spanish","spanish-examples" if i==0 else "community-spanish")
+                db.execute("""INSERT INTO org_projects(id,proposer_id,manager_id,lead_id,title,body,
+                    status,created_at,updated_at,last_update) VALUES(?,?,?,?,?,?,'active',?,?,?)""",
+                    (*row,f"Guide {i}","Publish a short guide",f.now,f.now,i+1))
+                db.execute("""INSERT INTO org_project_updates(project_id,member_id,kind,title,body,status,
+                    manager_id,lead_id,created_at) VALUES(?,?,'update',?,?,'active',?,?,?)""",
+                    (i+1,row[3],f"Guide {i}","Needs a transcript" if i==0 else "In progress",row[2],row[3],f.now))
+            db.execute("""INSERT INTO org_agenda(member_id,title,due_at,repeat_minutes)
+                       VALUES('community-spanish','Wait for the corrections',?,0)""",(f.now+24*H,))
+
+    def test_idle_overview_uses_one_spare_turn_and_preserves_the_regular_schedule(self):
+        f=self.f
+        self.assertFalse(f.tick(after=6*H-1))
+        self.assertTrue(f.tick(after=1))
+        self.assertEqual(f.sent[-1]["you"]["id"],"coordinator")
+        self.assertEqual({r["member_id"] for r in f.sent[-1]["team_check"]},
+                         {"engineering","community","marketing","developers"})
+        self.assertFalse(f.sent[-1]["review_due"])
+        self.assertEqual(tuple(f.one("SELECT next_at,review_at FROM org_minds WHERE id='coordinator'")),
+                         (scripted.NOW+24*H,scripted.NOW+48*H))
+        f.restart()
+        self.assertFalse(f.tick(after=H))
+        self.assertEqual(f.one("SELECT count(*) FROM org_assessments")[0],0)
+        self.assertEqual(f.usage()["calls"],1)
+
+    def test_blocker_reaches_the_right_manager_when_older_than_the_top_four_projects(self):
+        f=self.f
+        self.blocked()
+        self.assertTrue(f.tick(after=H,messages=[scripted.mail("spanish-examples","I can help with that transcript.")]))
+        packet=f.sent[-1]
+        self.assertEqual(packet["you"]["id"],"community-spanish")
+        self.assertEqual(packet["team_check"][0]["reason"],"reported a blocker")
+        self.assertEqual(packet["projects"][0]["id"],1)
+        self.assertEqual(packet["projects"][0]["last_update"],"Needs a transcript")
+        self.assertEqual(f.one("SELECT next_at FROM org_minds WHERE id='community-spanish'")[0],scripted.NOW+24*H)
+        f.restart()
+        self.assertTrue(f.tick(after=5,revisit_minutes=1440))
+        self.assertEqual(f.sent[-1]["you"]["id"],"spanish-examples")
+        self.assertNotIn("team_check",f.sent[-1])
+        self.assertFalse(f.tick(after=H))
+        self.assertEqual(f.usage()["calls"],2)
+        self.assertFalse(f.rows("SELECT * FROM org_chat_groups"))
+
+    def test_priority_owner_turn_wins_and_real_activity_is_owner_only(self):
+        f=self.f
+        f.now+=7*H
+        f.ask("engineering","What are we missing?")
+        self.assertTrue(f.tick())
+        self.assertEqual(f.sent[-1]["you"]["id"],"engineering")
+        self.assertEqual(f.one("SELECT count(*) FROM org_checkins WHERE extra")[0],0)
+        def card(owner):
+            return next(m for m in cloud_view.snapshot(f.swarm,f.now,owner=owner)["members"] if m["id"]=="engineering")
+        self.assertEqual(card(True)["last_turn"],f.now)
+        self.assertNotIn("last_turn",card(False))
+        self.assertIsNone(card(False)["last_at"])
+
+    def test_stop_cooldown_current_activity_and_member_holds_are_respected(self):
+        f=self.f
+        self.blocked()
+        f.now+=H
+        with store.database(f.path,write=True) as db:
+            from studio import org_dispatch
+            org_dispatch.install(db)
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                   VALUES('spanish-examples',0,0,0,'fixture','expired')""").lastrowid
+            db.execute("INSERT INTO org_pending_sends(member_id,turn_id,follows_lookup) VALUES('spanish-examples',?,0)",(turn,))
+        self.assertFalse(f.tick())
+        f.update("DELETE FROM org_pending_sends")
+        self.assertTrue(f.tick(before=lambda:f.update(
+            "UPDATE org_minds SET last_at=? WHERE id='spanish-examples'",f.now)))
+        self.assertEqual(f.usage()["calls"],0)
+        self.assertFalse(f.sent)
+        f.stop()
+        self.assertFalse(f.tick(after=8*H))
+
+    def test_low_capacity_and_nearby_manager_turn_never_buy_an_extra_check(self):
+        f=self.f
+        self.blocked()
+        f.now+=H
+        with store.database(f.path) as db:
+            ctl=dict(store.settings(db))
+            self.assertIsNone(org_checkins.candidate(db,f.now,ctl,ctl["budget"]-1))
+            self.assertIsNone(org_checkins.candidate(db,f.now,dict(ctl,budget=12),0))
+        f.update("UPDATE org_minds SET next_at=? WHERE id='community-spanish'",f.now+15)
+        self.assertFalse(f.tick())
+        self.assertTrue(f.tick(after=15))
+        self.assertIn("team_check",f.sent[0])
+        self.assertEqual(f.one("SELECT extra FROM org_checkins")[0],0)

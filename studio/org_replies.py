@@ -137,6 +137,12 @@ def recover_tags(db, now):
             continue  # An unknown, ambiguous or ineligible old tag is not a new request.
 
 
+def informational(body):
+    return bool(re.search(
+        r"\b(?:no (?:response|reply|action) (?:is )?(?:needed|required)|for (?:reference|information) only|"
+        r"no (?:hace falta|se requiere) (?:responder|respuesta))\b",body,re.I))
+
+
 def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False, recover=False):
     """Only tag current members. An open question has one designated responder."""
     people=list(db.execute("""SELECT m.id,m.name,m.rank,r.member_id IS NOT NULL AS reader
@@ -155,9 +161,7 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         if _mentions(db,body,directory)!=targets:
             return []
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
-    if sender!="owner" and re.search(
-            r"\b(?:no (?:response|reply|action) (?:is )?(?:needed|required)|for (?:reference|information) only|"
-            r"no (?:hace falta|se requiere) (?:responder|respuesta))\b",body,re.I):
+    if sender!="owner" and informational(body):
         return []
     if (not targets and not (sender!="owner" and org_chat.owner_tag(body))
             and (sender=="owner" or opening or question or "?" in body or "？" in body)):

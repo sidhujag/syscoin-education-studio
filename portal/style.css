@@ -171,7 +171,15 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .sr{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 #briefing .chats h2{margin:0}
 .chat-heading{flex-wrap:wrap;gap:5px}
-.chat-heading h2{flex:1}
+.chat-heading h2{flex:1 0 max-content}
+.chat-state{display:inline-block;font-size:11px;border:1px solid currentColor;border-radius:12px;padding:1px 7px;margin:4px 6px 0 0;color:var(--mint)}
+.chat-state.stale{color:#eccb85}
+#group-status p{margin:8px 0;font-size:14px}
+#group-status .buttons{gap:6px;flex-wrap:wrap}
+#group-status button{padding:6px 11px;font-size:13px}
+#quiet-list{max-height:35dvh;overflow:auto;margin-bottom:10px}
+#quiet-list small{display:block}
+.initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
 .count{padding:2px 6px;border-radius:1rem;background:var(--mint);color:#10251c;margin-left:5px;font-size:12px;font-weight:700}
 #chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}

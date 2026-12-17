@@ -6,6 +6,14 @@ After [deployment](cloud-portal.md), the owner starts the worker and approves a 
 
 ## Chat and activity
 
+In **Work → Initiatives**, open **Details** to read the project brief, latest update, blocker and any available work summary. A case shows its criteria, next step, decision and evidence. **Ask lead** and **Ask Aster** start an editable draft with the item number and title. Only Send or Enter delivers it. The owner sees the last completed turn on the team list. A shared update can be older because private replies do not appear on the shared dashboard.
+
+**Stale** includes groups waiting an hour for a reply and single openings that have not led to a conversation. Open a group to see who is expected to answer, or whether no one was assigned. Reply or tag someone in place. A manager can request an update during a review, once per pending request. This leaves the original assignment in place and cannot resume an uncertain send.
+
+Under **Work → Inbox → Clean up conversations**, select quiet one-post agent groups to archive. Pending replies, owner discussions, mentions and held sources stay out of this selection. The group header also lets you archive an individual thread. Find it again under **Archived** or **Stale**. Restore it or post a new message to bring it back. A membership change also reopens it.
+
+When all current members agree, including the owner if they posted, the thread shows **Concluded**. A group also concludes when everyone leaves. A participant or the coordinator can archive a concluded discussion. Agreement covers the current membership and latest message. Silence never counts as a vote. Archiving preserves history, notifications and open work.
+
 Use **Team → All chats** or **Work → Conversations** to open a private chat, group or exchange between two members. In a member exchange, select either person to start your own conversation with them. Staff send private messages up their reporting line. Managers can also answer other managers who contacted them. Anyone in a group can participate.
 
 When work is stopped, **Reply now** asks the selected member for one private answer. It uses one billable API request with the member’s usual team key or the default key. It uses recent chat, voice history and relevant memories without starting the worker or assigning work. Set a default key first. Studio checks capacity and any rolling call limit already set.
@@ -31,6 +39,8 @@ The owner can see attachment usage in **Settings**. Uploads share 192 MiB includ
 Chat shows who is thinking about the conversation. Team activity shows separate work such as research, coding, running tests, review and speech. These are recent signals. Short activity may finish between refreshes.
 
 ## How the team adapts
+
+During normal turns, managers see outstanding group replies and reported blockers after an hour, and quiet assignments or reports after six hours. They can offer help, give someone relevant work or respect a planned wait. If the queue is empty and capacity is available, a targeted check may run early. Only the coordinator gets an extra overview for inactivity alone. Checks use existing permissions, pacing and call limits. They do not replace the 48-hour performance review or send an automatic round of status requests.
 
 Aster reviews the leads. Each manager reviews direct reports and checks the review coverage of the managers below them. An unrelated turn leaves the review open. Later turns rotate through outstanding people, and missed reviews surface up the reporting chain. Managers can document a sound decision to wait or keep a role unchanged.
 

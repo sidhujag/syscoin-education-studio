@@ -2,7 +2,7 @@ import { $, node, text } from "./ui.js";
 
 // One inbox per owner, shared across browsers. Only a local opt-in and numeric
 // notification watermark live on this device. Never put chat text in OS alerts.
-export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch}){
+export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,version}){
   const dialog=$("chat-inbox"),alerts=new Map(),reads=new Map(),sent=new Map();
   const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items");
   let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
@@ -183,24 +183,54 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch}){
     $("organize").open=false;
     $("cleanup-results").replaceChildren();cleanupSeq++;
   };
+  function quietGroups(rows,execute){
+    const panel=node("details"),list=node("div"),all=node("input"),label=node("label","trash-row");
+    const submit=node("button","","Archive groups");
+    list.id="quiet-list";
+    all.type="checkbox";
+    label.append(all,node("strong","","Select all quiet groups"));
+    const checks=rows.map(row=>{
+      const entry=node("label","trash-row"),copy=node("span"),box=node("input");
+      box.type="checkbox";box.value=row.key;box.onchange=count;
+      copy.append(node("strong","",row.title),node("small","",row.preview));
+      entry.append(box,copy);list.append(entry);return box;
+    });
+    const selected=()=>checks.filter(c=>c.checked).map(c=>c.value);
+    function count(){
+      const n=selected().length;
+      all.checked=n===rows.length;all.indeterminate=n>0&&!all.checked;
+      submit.disabled=!n;
+      submit.textContent=n?"Archive "+n+(n===1?" group":" groups"):"Archive groups";
+    }
+    all.onchange=()=>{for(const c of checks)c.checked=all.checked;count();};
+    count();
+    panel.append(node("summary","","Quiet groups ("+rows.length+")"),
+      node("p","","One agent post at least an hour ago, with no assigned reply pending. A new post brings the group back. Restore it anytime under Archived."),label,list,submit);
+    submit.onclick=()=>execute({action:"archive_quiet",selected:selected(),version:version(),request_id:crypto.randomUUID()},"group");
+    return panel;
+  }
   async function review(){
     const section=$("cleanup-results"),seq=++cleanupSeq;
     if(!owner()||!$("organize").open)return;
     section.replaceChildren(node("p","","Checking recent chats…"));
     const live=()=>owner()&&seq===cleanupSeq&&dialog.open;
     try{
-      const {items,digest,deleted,reminders=[]}=await api("cleanup");
+      const {items,digest,deleted,reminders=[],quiet=[]}=await api("cleanup");
       if(!live())return;
       section.replaceChildren(node("p","",items.length?
         "Inbox checks since the last start. Review the messages before moving them to Trash. Owner chats stay put.":
         "No matching inbox checks since the last start."));
       const status=node("p","");status.setAttribute("role","status");
-      const execute=async data=>{
+      const execute=async (data,op="cleanup")=>{
         section.querySelectorAll("button,input").forEach(b=>b.disabled=true);
         try{
-          await api("cleanup",data);
+          const result=await api(op,data);
           refresh();
-          if(live())await review();
+          if(live()){
+            await review();
+            if(op==="group"&&owner()&&dialog.open&&$("organize").open)
+              section.prepend(node("p","","Archived "+result.archived+(result.archived===1?" group.":" groups.")));
+          }
         }catch(e){
           if(!live())return;
           status.textContent=e.message;
@@ -210,6 +240,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch}){
         }
       };
       section.append(status);
+      if(quiet.length)section.prepend(quietGroups(quiet,execute));
       if(items.length){
         const all=node("input");all.type="checkbox";
         const label=node("label","trash-row");label.append(all,node("strong","","Select all ("+items.length+")"));

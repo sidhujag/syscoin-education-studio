@@ -36,13 +36,53 @@ function receipt(item){
   return detail;
 }
 
-export function initiative(item,{memberName,elapsed,review,ask,available,browser}){
+function brief(item,load,memberName){
+  const detail=node("details","trace"),body=node("div");
+  detail.append(node("summary","","Details · "+item.category+" #"+item.id),body);
+  let serial=0;
+  detail.ontoggle=async()=>{
+    const request=++serial;
+    if(!detail.open){body.replaceChildren();return;}
+    body.replaceChildren(node("small","","Loading…"));
+    try{
+      const data=await load(item);
+      if(!detail.isConnected||serial!==request||!detail.open)return;
+      if(data.id!==item.id||data.revision!==item.revision||data.updated_at!==item.updated_at||data.lead_id!==item.lead_id||
+         data.status!==item.status||data.title!==item.title)throw Error("This item changed. Refresh Work.");
+      const parts=[];
+      const section=(heading,content)=>{
+        if(content)parts.push(node("small","",heading),node("p","",content));
+      };
+      if(item.category==="Project"){
+        section("Brief",data.body);
+        if(data.latest&&data.latest!==data.body&&data.latest!==data.blocker)
+          section("Latest update"+(data.updated_by?" · "+memberName(data.updated_by):""),data.latest);
+        section("Blocked by",data.blocker);
+        if(data.work) section("Work #"+data.work.id+" · "+data.work.title,data.work.body);
+        if(data.manager_id!==data.lead_id)parts.push(node("small","","Managed by "+memberName(data.manager_id)));
+      }else{
+        section("What needs checking",data.criteria);
+        section("Next step",data.next_action);
+        section("Decision",data.decision);
+        section("Evidence",data.evidence);
+        if(data.due_at&&data.status!=="answered")parts.push(node("small","","Due "+new Date(data.due_at*1000).toLocaleString()));
+      }
+      body.replaceChildren(...(parts.length?parts:[node("p","","No further details yet.")]));
+    }catch(error){
+      if(detail.isConnected&&serial===request)body.replaceChildren(node("p","",error.message||"Reopen Details to retry."));
+    }
+  };
+  return detail;
+}
+
+export function initiative(item,{memberName,elapsed,review,ask,available,browser,details}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   card.append(node("small",item.review?"needed":"",item.review?"Ready for your review":
       (labels[item.status]||item.status.replaceAll("_"," "))),
     node("strong","",item.title),node("small","",memberName(item.lead_id)+" · "+elapsed(item.updated_at)));
   if(item.category==="Task")card.append(receipt(item));
+  if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName));
   const buttons=node("div","buttons");
   if(item.browser){
     const auth=item.browser.kind==="browser_authentication";
@@ -69,13 +109,18 @@ export function initiative(item,{memberName,elapsed,review,ask,available,browser
 }
 
 export function drawWork(items,actions){
-  const keep=new Set(Array.from($("initiatives").querySelectorAll("details[open]"),
-    detail=>detail.closest("article").dataset.key));
-  const cards=items.map(item=>initiative(item,actions));
-  for(const card of cards){
-    const detail=card.querySelector("details");
-    if(detail&&keep.has(card.dataset.key))detail.open=true;
-  }
+  const previous=new Map(Array.from($("initiatives").querySelectorAll("details[open]"),
+    detail=>[detail.closest("article").dataset.key,detail]));
+  const cards=items.map(item=>{
+    const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
+    if(detail){
+      const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision]);
+      detail.dataset.version=key;
+      if(old&&old.dataset.version===key&&item.category!=="Task")detail.replaceWith(old);
+      else if(old)detail.open=true;
+    }
+    return card;
+  });
   $("initiatives").replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
 }
 

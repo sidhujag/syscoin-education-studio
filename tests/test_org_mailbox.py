@@ -401,6 +401,25 @@ class Requests(TestCase):
         self.assertEqual(f.sent[-1]["team_inboxes"]["linked"],0)
         self.assertIn("1 linked inbox",f.one("SELECT body FROM org_events WHERE title='Account setup'")[0])
 
+    def test_zero_is_independent_even_for_email_plan_alone_on_an_inbox_topic(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)
+        f.ask("auxpow","Can you send email from Studio?")
+        self.assertTrue(f.tick(email_plan="agentmail",inbox_question=0,report="I chose a provider.",
+                               other_answer="I can read notifications."))
+        f.restart()
+        with store.database(f.path,write=True) as db:
+            org_mailbox.receipt(db,"auxpow",f.now+2,address="verified@example.invalid")
+            self.assertEqual(org_chat.history(db,f.now+3,"dm:auxpow")["items"][-1]["body"],
+                             "I can read notifications.")
+
+    def test_email_plan_can_answer_an_explicit_request_without_keywords(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)
+        q=f.ask("auxpow","Please make one and send it here.")
+        self.assertTrue(f.tick(email_plan="agentmail",inbox_question=q))
+        self.assertEqual(f.one("SELECT question FROM org_inbox_receipts")[0],q)
+
     def test_ordinary_email_plan_does_not_capture_an_owner_inventory_question(self):
         f=self.f
         cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)

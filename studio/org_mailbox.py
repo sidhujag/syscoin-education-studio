@@ -33,7 +33,8 @@ def offer(db,who,context,schema):
         if ids:
             schema["properties"]["inbox_question"]={"type":"integer","enum":[0,*ids]}
             guidance+=("\nSet inbox_question to the ID of the owner message or colleague's check requesting "
-                       "that inbox. Use 0 for independent setup or no request. Put answers to other owner questions in other_answer.")
+                       "that inbox, including self-setup through email_plan. Use 0 for independent setup or no "
+                       "request. Put answers to other owner questions in other_answer.")
     return guidance
 
 
@@ -212,11 +213,23 @@ def request(db,actor,now,context,result):
     """Resolve the current reporting chain at commit. Reuse the normal worker and its stable request."""
     label=result.get("inbox_for","").strip()
     private,question=_destination(context)
+    linked_question=result.get("inbox_question")
+    if not label and context.get("email_setup"):
+        # A provisioning decision and the intent to answer a particular
+        # message are independent. Only old packets lack a selection.
+        selected=linked_question in [0,*org_replies.questions(context),*_checks(context)]
+        if linked_question is None and private and (question or context.get("voice_request")):
+            topic=_private_topic(context)
+            selected=(inbox._ACCOUNT.search(topic) and not inbox._inventory_query(topic)
+                      and not inbox._PRODUCT.search(topic) and not inbox._requested_people(db,topic)-{actor})
+        if (selected and (slot:=inbox.options(db,actor).get(result.get("email_plan")))
+                and db.execute("SELECT 1 FROM org_enrollment WHERE member_id=? AND plan=? AND decided_at=?",
+                               (actor,slot,now)).fetchone()):
+            label="self"
     source=_answering(context,result) if label else None
     standalone=bool(label and result.get("inbox_question")==0)
     if source or standalone:
         private,question=False,None
-    linked_question=result.get("inbox_question")
     if (label and private and type(linked_question)==int and not question and not context.get("voice_request")
             and not context.get("voice_followup") and linked_question in org_replies.questions(context)):
         question=linked_question
@@ -225,17 +238,6 @@ def request(db,actor,now,context,result):
         label,question,source=follow
         if not label:
             return "That earlier inbox request is no longer current. I can’t confirm an address."
-    if not label and private:
-        # email_plan also authorizes self-setup. Bind it only after the
-        # exact choice was accepted in this turn for an inbox question.
-        topic=_private_topic(context)
-        if (not label and context.get("email_setup") and (question or context.get("voice_request"))
-                and inbox._ACCOUNT.search(topic) and not inbox._inventory_query(topic)
-                and not inbox._PRODUCT.search(topic) and not inbox._requested_people(db,topic)-{actor}
-                and (slot:=inbox.options(db,actor).get(result.get("email_plan")))
-                and db.execute("SELECT 1 FROM org_enrollment WHERE member_id=? AND plan=? AND decided_at=?",
-                               (actor,slot,now)).fetchone()):
-            label="self"
     if not label:
         return
     target=_target(db,actor,label)

@@ -168,6 +168,55 @@ class AccessDecisions(TestCase):
             self.assertTrue(_separate_question(independent,""),independent)
         self.assertFalse(_separate_question("Should we use Option １?","Option 1"))
 
+    def test_private_words_in_other_words_do_not_hold_a_separate_question(self):
+        from studio.org_runtime import _separate_question
+        for question,answer in (("Should we publish the notes?","No"),
+                                ("Should we publish the notes?","No."),
+                                ("¿Incluimos la síntesis?","Sí"),
+                                ("Are we shipping 3.14.15?","3.14"),
+                                ("¿Son suficientes 0,25 SYS?","25"),
+                                ("Can we review at 16:40?","40"),
+                                ("Can we cover version 1.2?","1"),
+                                ("Should we cover version 12?","2"),
+                                ("Can we release it today?","day")):
+            with self.subTest(question=question):
+                self.assertTrue(_separate_question(question,answer))
+        for question,answer in (("Should we print “ＮＯ” here?","no"),
+                                ("¿Podemos decir sí?","Sí"),
+                                ("Should we tell Aster Cobalt 8127?","Cobalt 8127."),
+                                ("¿Revelamos el Proyecto 123?","Proyecto 123。"),
+                                ("Can I share the amber 4521 note?","Amber 4521!"),
+                                ("Should we send it at 16:40?","16:40."),
+                                ("Should we use project   47?","Project 47"),
+                                ("Is 42% enough?","42%"),
+                                ("Should we show $10?","$10")):
+            with self.subTest(question=question):
+                self.assertFalse(_separate_question(question,answer))
+
+    def test_short_private_answer_does_not_swallow_a_queued_decision(self):
+        question="Should we add Spanish to the release notes?"
+        f=self.fixture(scripted.OrganizationRuntime)
+        with store.database(f.path,write=True) as db:
+            org_decisions.configure(db,f.now,dict(enabled=True))
+        api=self.fixture(services.Requests)
+        api.path=api.swarm.db_path=f.path
+        api.permit(actor="engineering",action="service_write")
+        key=self.ask(f,"engineering","Check the document. Is our call off? Ask Aster about Spanish.")
+        f.update("UPDATE org_minds SET next_at=?,review_at=0 WHERE id!='engineering'",f.now+store.DAY)
+        request=dict(action="send",target=api.target,operation="check",arguments='{"id":"private-input"}',
+                     question=key,recipe="")
+        self.assertTrue(f.tick(after=5,title="Check",report=question,signal="delegate",
+                               other_answer="No",service_request=request))
+        f.restart()
+        with store.database(f.path) as db:
+            chat=org_chat.history(db,f.now,"dm:engineering")["items"]
+        answer,=[m["body"] for m in chat if key in m["answers"]]
+        self.assertTrue(answer.endswith("\n\nNo"))
+        self.assertNotIn("held the decision request",answer)
+        self.assertEqual(api.calls,0)
+        self.assertTrue(f.tick(after=5,signal="owner",team_decision=dict(action="escalate",body="Get a review.")))
+        self.assertEqual(f.sent[-1]["decision_request"]["body"],question)
+
     def test_budget_hold_keeps_the_owner_question(self):
         self.service("owner")
 

@@ -229,10 +229,22 @@ class Draft(BuilderFixture,TestCase):
         self.assertNotIn("ci_failed",self.previous_after_poll("passed"))
 
     def test_new_registration_cannot_duplicate_an_uncertain_draft(self):
+        self.check_uncertain_registration()
+
+    def test_revision_request_does_not_clear_an_uncertain_draft_on_registration_change(self):
+        self.check_uncertain_registration("revise")
+
+    def test_local_acceptance_does_not_clear_an_uncertain_draft_on_registration_change(self):
+        self.check_uncertain_registration("accept")
+
+    def check_uncertain_registration(self,decision=None):
         self.run_job()
         self.timeout="pulls"
         self.assertTrue(self.tick())
         self.assertEqual(self.read()["state"],"unknown")
+        if decision:
+            self.control("review_code",case_id=self.job["case_id"],revision=self.job["revision"],job_id=self.job["id"],
+                         approved=True,head=self.head,decision=decision,note="Review the example.")
         os.environ["CLOUD_ENGINEERING_PROFILES"]=json.dumps({REPO:dict(profile="sysgeth-go",snapshot="snap_next")})
         updated,=cloud_source.configure(self.swarm)
         self.assertNotEqual(updated["registration"],self.job["registration"])
@@ -243,6 +255,32 @@ class Draft(BuilderFixture,TestCase):
                 self.control("code_issue",description=self.job["description"],request_id=state,**approval)
             self.tick(60)
         self.assertEqual(len(self.auth.claims),1)
+        self.assertEqual(sum(m=="POST" and p=="pulls" for m,p,b in self.calls),1)
+        self.control("code_issue",description="A separate issue on this commit.",request_id="other",**approval)
+
+    def test_previously_queued_duplicate_case_cannot_publish_even_after_revision(self):
+        self.run_job()
+        self.timeout="pulls"
+        self.assertTrue(self.tick())
+        self.assertEqual(self.read()["state"],"unknown")
+        self.timeout=None
+        self.control("review_code",case_id=self.job["case_id"],revision=self.job["revision"],job_id=self.job["id"],
+                     approved=True,head=self.head,decision="revise",note="Check the example.")
+        # Model the old release having admitted another case before this worker starts.
+        with patch.object(cloud_pull,"unresolved_case",return_value=None):
+            self.control("code_issue",description=self.job["description"],request_id="second",**self.approval)
+        self.run_job()
+        self.assertFalse(self.tick(1))
+        self.assertEqual(self.read()["state"],"held")
+        self.control("review_code",case_id=self.job["case_id"],revision=self.job["revision"],job_id=self.job["id"],
+                     approved=True,head=self.head,decision="revise",note="Cover the second example.",request_id="revise-two")
+        self.control("code_issue",case_id=self.job["case_id"],revision=self.job["revision"]+1,
+                     previous_job_id=self.job["id"],description="",request_id="follow-up",**self.approval)
+        self.run_job()
+        self.assertFalse(self.tick(2))
+        self.assertEqual(self.read()["state"],"held")
+        self.assertEqual(len(self.auth.claims),1)
+        self.assertEqual(sum(m=="POST" and p=="pulls" for m,p,b in self.calls),1)
 
     def test_lost_creation_receipt_reconciles_exact_branch_once_across_restart(self):
         self.run_job()
@@ -317,6 +355,68 @@ class Draft(BuilderFixture,TestCase):
         self.assertTrue(self.tick())
         self.assertEqual(self.read()["state"],"held")
         self.assertEqual(self.auth.outcomes,[(1,"failed","")])
+        self.assertEqual([r[0] for r in self.calls],["GET"])
+        # A mocked claim with no matching ledger entry cannot prove a refusal.
+        with org_store.database(self.path) as db:
+            self.assertTrue(cloud_pull.claimed(db,self.job["case_id"]))
+
+    def test_confirmed_prewrite_refusal_allows_private_reassignment_after_snapshot_change(self):
+        self.prewrite_refusal(revise=False)
+
+    def test_confirmed_prewrite_refusal_survives_owner_revision_and_private_reassignment(self):
+        self.prewrite_refusal(revise=True)
+
+    def prewrite_refusal(self,revise):
+        from studio import org_grants
+        from tests.test_org_grants import payload
+        old=self.row()
+        self.control("cancel_coding",case_id=old["case_id"],revision=old["revision"],job_id=old["id"])
+        self.enterContext(patch.object(cloud_pull,"_grants",return_value=org_grants))
+        with org_store.database(self.path,write=True) as db:
+            grant=org_grants.manage(db,NOW,payload(target=REPO),[dict(action="draft_pr",target=REPO)])
+        issue="Check the rounding example."
+        self.control("code_issue",request_id="original",description=issue,**self.approval)
+        self.run_job()
+        self.change=lambda path,data:dict(object=dict(type="commit",sha="d"*40))
+        self.assertTrue(self.tick())
+        self.assertEqual(self.read()["state"],"held")
+        with org_store.database(self.path,write=True) as db:
+            self.assertEqual(db.execute("SELECT outcome FROM org_grant_claims").fetchone()[0],"failed")
+            org_grants.manage(db,NOW+1,dict(grant,action="revoke"),[])
+            self.assertFalse(cloud_pull.claimed(db,self.job["case_id"]))
+            for field,value in (("outcome","unknown"),("request_id","other"),("evidence","other"),
+                                ("receipt","other"),("revision",2)):
+                with self.subTest(field=field):
+                    db.execute("SAVEPOINT mismatch")
+                    db.execute(f"UPDATE org_grant_claims SET {field}=?",(value,))
+                    self.assertTrue(cloud_pull.claimed(db,self.job["case_id"]))
+                    db.execute("ROLLBACK TO mismatch")
+                    db.execute("RELEASE mismatch")
+        with self.assertRaisesRegex(org_store.Conflict,"already assigned"):
+            self.control("code_issue",request_id="same",description=issue,**self.approval)
+        if revise:
+            self.control("review_code",case_id=self.job["case_id"],revision=self.job["revision"],job_id=self.job["id"],
+                         approved=True,head=self.head,decision="revise",note="Check the example at zero.")
+            self.control("code_issue",case_id=self.job["case_id"],revision=self.job["revision"]+1,
+                         previous_job_id=self.job["id"],description="",request_id="try-again",**self.approval)
+            self.assertTrue(self.process())
+            self.job=self.row("SELECT * FROM org_coding ORDER BY id DESC LIMIT 1")
+            self.assertEqual(self.job["status"],"ready",self.job["detail"])
+            issue=self.job["description"]
+            with org_store.database(self.path,write=True) as db:
+                self.assertFalse(cloud_pull.claimed(db,self.job["case_id"]))
+                db.execute("SAVEPOINT mismatch")
+                db.execute("UPDATE org_case_history SET evidence='other' WHERE operation='revision_requested'")
+                self.assertTrue(cloud_pull.claimed(db,self.job["case_id"]))
+                db.execute("ROLLBACK TO mismatch")
+                db.execute("RELEASE mismatch")
+        os.environ["CLOUD_ENGINEERING_PROFILES"]=json.dumps({REPO:dict(profile="sysgeth-go",snapshot="snap_next")})
+        updated,=cloud_source.configure(self.swarm)
+        approval=dict(self.approval,registration=updated["registration"])
+        result=self.control("code_issue",request_id="private",description=issue,**approval)
+        self.assertNotEqual(result["case_id"],self.job["case_id"])
+        with org_store.database(self.path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM org_drafts WHERE job=?",(result["job_id"],)).fetchone())
         self.assertEqual([r[0] for r in self.calls],["GET"])
 
     def test_changed_patch_or_receipt_stops_before_claim(self):

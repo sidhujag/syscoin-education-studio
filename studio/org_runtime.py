@@ -857,6 +857,24 @@ def _independent_answer(result):
     return answer
 
 
+def _quotes_answer(question,answer):
+    """Match complete words, versions and times even when final punctuation changes."""
+    if not answer:
+        return False
+    private=" ".join(unicodedata.normalize("NFKC",answer).casefold().split())
+    if not private:
+        return False
+    private=private.lstrip(' ¿¡«“"').rstrip(' .!?؟。»”"') or private
+    # “No” is independent of “notes”. Neither “1” nor “2” is the value 1.2.
+    before=r"(?<!\w)" if re.match(r"\w",private[0]) else ""
+    after=r"(?!\w)" if re.match(r"\w",private[-1]) else ""
+    if private[0].isdecimal():
+        before+=r"(?<!\d[.,:‒–])"
+    if private[-1].isdecimal():
+        after+=r"(?![.,:‒–]\d)"
+    return bool(re.search(before+re.escape(private)+after," ".join(question.casefold().split())))
+
+
 def _separate_question(body,answer):
     """Keep an independent question separate from any draft of the action's status."""
     # Compare equivalent punctuation without changing the actual question.
@@ -865,8 +883,7 @@ def _separate_question(body,answer):
     text=re.sub(r"(?<=\d)[.,:‒–](?=\d)","",normalized)
     return (len(text)>1 and text[-1] in "?؟"
             and not re.search(r"[.?!;:,‒–—―。؛؟،]|\s[‐-]+\s",text[:-1])
-            and len(text.splitlines())==1
-            and not (answer and unicodedata.normalize("NFKC",answer).casefold() in normalized.casefold()))
+            and len(text.splitlines())==1 and not _quotes_answer(normalized,answer))
 
 
 def _decision_status(result,correction,outcomes):

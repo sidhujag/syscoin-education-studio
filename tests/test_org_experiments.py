@@ -317,6 +317,8 @@ class AgentStudies(TestCase):
         self.start("protocol",subject="SDK")
         stop=dict(action="stop_study",reason="Wrong SDK fixture.")
         for lines in (["Keep study #1 running. Stop #2."],["Keep study #1 running.","Stop #2."],
+                      ["Keep study 1 running. Stop 2 instead, the SDK used the wrong fixture."],
+                      ["Mantén el estudio 1.","Detén el 2, por favor."],
                       ["Keep study #1 running. Stop the second study."],["Compare studies #1 and #2."]):
             with self.subTest(lines=lines):
                 ctx,schema,guide=self.offer("coordinator",messages=[dict(body=s) for s in lines])
@@ -328,6 +330,68 @@ class AgentStudies(TestCase):
         ctx=self.offer("coordinator",messages=[dict(body=text)])[0]
         self.assertIn("Study #2",self.send("coordinator",stop,ctx=ctx))
         self.assertEqual(studies.get(self.db,self.now,1)["status"],"running")
+
+    def test_full_labels_resolve_before_a_scheduled_turn_and_allow_measurements(self):
+        self.start("rpc",subject="CLI")
+        self.start("protocol",subject="SDK")
+        studies.act(self.db,self.now,"engineering",dict(DESIGN,subject="Release",consequential=True))
+        for label in ("study No. 2","study number 2","experiment ID: 2","estudio número 2","experimento n.º 2"):
+            with self.subTest(label=label):
+                text=f"Check {label}. 2/6 in 14 days, 12.5% below target. $7.25 for 3 of 5 runs. See issue #601 and release 3.1.9."
+                ctx=self.offer("coordinator",messages=[dict(body=text)])[0]
+                self.assertEqual(ctx["experiments"]["requested"]["id"],2)
+                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
+                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
+        ctx=self.offer("coordinator",messages=[dict(body="Detén el estudio número 2, por favor.")])[0]
+        stop=dict(action="stop_study",reason="Study No. 2 used the wrong fixture in build #8.")
+        self.assertIn("Study #2",self.send("coordinator",stop,ctx=ctx))
+        self.assertEqual(self.action("coordinator","start")["id"],3)
+
+    def test_unnumbered_conversation_does_not_inherit_the_next_assignment(self):
+        studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
+        for text in ("Stop the second study.","Stop study No. unknown.","How did the experiment go?","Stop study #2.5."):
+            with self.subTest(text=text):
+                ctx,schema,_=self.offer("coordinator",messages=[dict(body=text)])
+                self.assertNotIn("task",ctx.get("experiments",{}))
+                self.assertNotIn("stop_study",str(schema))
+                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
+                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
+        design=self.offer("coordinator",messages=[dict(body="Can you propose a study?")])[0]
+        self.assertTrue(design["experiments"]["can_propose"])
+        self.assertEqual(self.action("coordinator","start")["id"],1)
+
+    def test_study_measurement_is_not_a_scheduled_assignment(self):
+        studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
+        for unit in ("1 day","1 %","1 percent","1\u00a0%","1 / 5","1 of 6","1 día","1 por ciento"):
+            with self.subTest(unit=unit):
+                ctx,schema,_=self.offer("coordinator",messages=[dict(body=f"Study {unit} of the results.")])
+                self.assertNotIn("task",ctx.get("experiments",{}))
+                self.assertNotIn("stop_study",str(schema))
+                self.assertTrue(ctx["experiments"]["can_propose"])
+                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
+                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
+        ctx=self.offer("coordinator",messages=[dict(body="Stop study #1 after release #7.")])[0]
+        self.assertEqual(ctx["experiments"]["task"]["id"],1)
+
+    def test_conflicting_reason_holds_scheduled_single_and_mixed_stops(self):
+        self.start("rpc",subject="CLI")
+        self.start("protocol",subject="SDK")
+        studies.act(self.db,self.now,"engineering",dict(DESIGN,subject="Release",consequential=True))
+        for text,fields,reason in (
+                ("Study #1?",{},"Study #2 only."),
+                ("Study #1?",{},"Stop #2 only."),
+                ("Study 1 and study 2.",dict(id=1),"El estudio número 2 usó otros datos."),
+                ("",{},"Stop experiment No. 2.")):
+            with self.subTest(text=text):
+                ctx=self.offer("coordinator",messages=[dict(body=text)] if text else [])[0]
+                stop=dict(action="stop_study",reason=reason,**fields)
+                self.assertIn("different study",self.send("coordinator",stop,ctx=ctx))
+        self.assertEqual([studies.get(self.db,self.now,i)["status"] for i in (1,2,3)],
+                         ["running","running","proposed"])
+        owner=studies.get(self.db,self.now,2)
+        direct=studies.act(self.db,self.now,"owner",dict(action="stop_study",id=2,revision=owner["revision"],
+                           reason="Duplicate of study #1."))
+        self.assertEqual(direct["status"],"stopped")
 
     def test_delayed_share_uses_real_authority_and_existing_review(self):
         row=self.close_window(self.paired())
@@ -582,6 +646,23 @@ class HostedStudy(TestCase):
             replies=[m["body"] for m in org_chat.history(db,self.now,"dm:coordinator")["items"] if m.get("answers")]
             self.assertEqual(len(replies),1)
             self.assertIn("Study #2",replies[0])
+
+    def test_deferred_numbered_question_leaves_unrelated_wake_due_after_restart(self):
+        with store.database(self.path,write=True) as db:
+            for actor,subject in (("rpc","CLI"),("protocol","SDK")):
+                row=studies.act(db,self.now,actor,dict(DESIGN,subject=subject))
+                studies.act(db,self.now,actor,dict(action="start",id=row["id"],revision=row["revision"]))
+            studies.act(db,self.now,"engineering",dict(DESIGN,subject="Release",consequential=True))
+            store.event(db,self.now,"owner","message","Question","Has study No. 2 reached its target?",
+                        peer="coordinator",notify=True)
+        self.assertTrue(org_runtime.process_one(self.swarm,clock=lambda:self.now))
+        self.assertEqual(self.snapshots[0]["requested"]["id"],2)
+        self.now+=120
+        self.restart()
+        with store.database(self.path) as db:
+            self.assertEqual(experiments.due(db,self.now),{"coordinator"})
+            self.assertEqual(studies.get(db,self.now,3)["status"],"proposed")
+            self.assertEqual(studies.get(db,self.now,2)["status"],"running")
 
     def test_pending_member_does_not_bypass_owner_reserve(self):
         with store.database(self.path,write=True) as db:

@@ -22,8 +22,14 @@ _GOALS = {
 }
 _TOPIC = re.compile(r"\b(?:stud(?:y|ies)|experiments?|hypothes[ie]s|controlled trial|cohort|experimentos?|estudios?)\b",re.I)
 _STUDY = r"\b(?:stud(?:y|ies)|experiments?|estudios?|experimentos?)\b"
-_NUMBER = re.compile(_STUDY+r"\s*#?\s*(\d{1,16})\b",re.I)
-_OTHER_NUMBER = re.compile(r"\b(?:work|project|task|job|issue|pr|pull request|build|ticket|case|proyecto|tarea)\s*#\s*\d+\b",re.I)
+_LABEL = r"(?:(?:(?:number|no|n[úu]m(?:ero)?|id)\.?|n\.?[º°])\s*[:#]?|[:#])\s*"
+_UNIT = (r"(?:[.,]\d+|\s*/\s*\d+|\s*[%‰]|\s+(?:of|de)\s+\d+|"
+         r"\s*(?:ms|seconds?|minutes?|hours?|days?|weeks?|d[ií]as?|semanas?|percent|por\s+ciento)\b)")
+_MEASURE = re.compile(r"[$€£]\s*\d+(?:[.,]\d+)?|\b\d+"+_UNIT,re.I)
+# A marked ID is explicit. A bare number in “study 3 days” is a measurement.
+_NUMBER = re.compile(_STUDY+r"\s*(?:"+_LABEL+r"|(?!\d+"+_UNIT+r"))(\d{1,16})\b(?![.,/]\d|%)",re.I)
+_OTHER_NUMBER = re.compile(r"\b(?:work|project|task|job|issue|pr|pull request|build|ticket|case|proyecto|tarea|"
+                           r"release|versi[oó]n|lanzamiento)\b\s*(?:"+_LABEL+r")?v?\d+(?:\.\d+)*\b",re.I)
 _MAX_REQUESTS = 6
 _GUIDE = """
 study is optional. Choose "none" for other work, status inquiries or to defer. Participation is voluntary.
@@ -404,10 +410,11 @@ def _focus(db,now,actor,ident,info):
 
 
 def _ambiguous(body,named):
-    # A bare number or a second, unnumbered study could refer to another
-    # target. Never translate a position in a list into a database ID.
+    # Consume typed references and measurements first. A remaining integer
+    # might be another target, even without a hash or a repeated noun.
     rest=_OTHER_NUMBER.sub(" ",_NUMBER.sub(" ",body))
-    return bool(re.search(_STUDY,rest,re.I) or any(int(n) not in named for n in re.findall(r"#\s*(\d{1,16})\b",rest)))
+    numbers=re.findall(r"#\s*(\d+)",rest)+re.findall(r"\b\d+\b",_MEASURE.sub(" ",rest))
+    return bool(re.search(_STUDY,rest,re.I) or any(len(n)>16 or int(n) not in named for n in numbers))
 
 
 def _requests(db,now,actor,ids):
@@ -436,7 +443,9 @@ def offer(db, who, now, context, schema):
         return "\nToo many studies to check together. Ask for a smaller set. No study change is available."
     if named and _ambiguous(body,named):
         return "\nAsk for each study number in the form study #123. No study change is available."
-    job=next(_queue(db,now,actor=actor,routine=True),None) if len(named)<2 else None
+    # An unnumbered question may invite a design or a lookup. It must never
+    # select or consume the next scheduled assignment as its subject.
+    job=next(_queue(db,now,actor=actor,routine=True),None) if not body.strip() or len(named)==1 else None
     if not requested and (body.strip() or any(context.get(k) for k in
             ("group_request","decision_request","owner_followups","review_cycle","meet"))
             or (not job and context.get("team_check"))):
@@ -654,7 +663,13 @@ def apply(db, who, now, context, result):
             db.execute("""UPDATE org_study_offers SET declined=1
                 WHERE actor=? AND study=? AND revision=?""",(actor,item["id"],item["revision"]))
             return f"Study #{item['id']}. Review declined. No verdict recorded."
-        updated=studies.act(db,now,actor,_choose(db,actor,now,info,choice))
+        action=_choose(db,actor,now,info,choice)
+        if action["action"]=="stop_study":
+            reason=_OTHER_NUMBER.sub(" ",action["reason"])
+            references=_NUMBER.findall(reason)+re.findall(r"#\s*(\d+)",reason)
+            if any(len(n)>16 or int(n)!=action["id"] for n in references):
+                raise store.Conflict("The reason names a different study. Confirm the study number.")
+        updated=studies.act(db,now,actor,action)
     except PermissionError:
         return store.Held("Study held. Choose an action offered to your current role.")
     except ValueError as error:

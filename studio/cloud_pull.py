@@ -33,10 +33,60 @@ def installed(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_drafts'").fetchone())
 
 
+def _request_id(row):
+    return f"draft-{row['job']}-{row['revision']}-{row['head']}"
+
+
 def claimed(db,case_id):
-    """Include earlier revisions whose remote delivery could be unresolved."""
-    return installed(db) and bool(db.execute("""SELECT 1 FROM org_drafts d JOIN org_coding j ON d.job=j.id
-        WHERE j.case_id=? AND d.claim IS NOT NULL LIMIT 1""",(case_id,)).fetchone())
+    """A reservation alone is not a send. Require proof of refusal on every claimed revision."""
+    if not installed(db):
+        return False
+    from . import org_grants
+    for row in db.execute("""SELECT d.*,j.id,j.case_id,j.epoch,j.lead,j.engineer_id,j.repo,j.registration,
+            j.base,j.branch,j.revision,j.status,j.request_id,j.head AS tested
+        FROM org_drafts d JOIN org_coding j ON d.job=j.id WHERE j.case_id=?
+          AND (d.claim IS NOT NULL OR d.number!=0 OR d.tries>0 OR d.state NOT IN ('waiting','queued','held'))""",
+        (case_id,)):
+        # Only _save on the initial dispatch before any write records a failed claim.
+        # An unknown or published draft can also be held after a registration change.
+        if (row["state"]!="held" or row["number"] or row["tries"]!=1 or row["report"]!="{}"
+                or row["token"] or not row["head"] or row["head"]!=row["tested"] or row["binding"]!=_binding(row)
+                or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_grant_claims'").fetchone()):
+            return True
+        if row["status"]=="revision_requested":
+            # Owner review advances this job by one. Verify that exact transition
+            # before checking the claim against the original tested revision.
+            if not db.execute("""SELECT 1 FROM org_code_reviews r JOIN org_case_history h
+                    ON h.case_id=? AND h.revision=? AND h.request_id=? AND h.operation='revision_requested'
+                    AND h.evidence=r.head AND h.at=r.at
+                    WHERE r.job_id=? AND r.head=? AND r.decision='revise'""",
+                    (row["case_id"],row["revision"],row["request_id"],row["job"],row["head"])).fetchone():
+                return True
+            row=dict(row,revision=row["revision"]-1)
+        if not db.execute("""SELECT 1 FROM org_grant_claims WHERE id=? AND grant_id=? AND revision=?
+                AND action='draft_pr' AND actor=? AND target=? AND request_id=? AND evidence=?
+                AND outcome='failed' AND receipt='' AND reported=? AND started<=reported""",
+                (row["claim"],row["grant_id"],row["grant_revision"],row["engineer_id"],row["repo"],
+                 org_grants._digest(_request_id(row)),org_grants._digest(row["head"]),row["updated"])).fetchone():
+            return True
+    return False
+
+
+def unresolved_case(db,repo,base,description=None,*,case_id=None):
+    """Match original issue text even after owner review notes change a revision."""
+    if not installed(db):
+        return
+    row=db.execute("""WITH issues(description) AS (
+            SELECT :description UNION ALL
+            SELECT description FROM org_coding WHERE case_id=:case_id AND repo=:repo AND base=:base)
+        SELECT sent.case_id FROM org_drafts d JOIN org_coding sent ON sent.id=d.job
+        WHERE d.number=0 AND d.state IN ('dispatch','unknown','unresolved')
+          AND (sent.case_id=:case_id OR (sent.repo=:repo AND sent.base=:base AND EXISTS (
+              SELECT 1 FROM org_coding issue WHERE issue.case_id=sent.case_id AND issue.repo=sent.repo
+              AND issue.base=sent.base AND issue.description IN (SELECT description FROM issues))))
+        ORDER BY d.job DESC LIMIT 1""",dict(case_id=case_id,repo=repo,base=base,description=description)).fetchone()
+    if row:
+        return row[0]
 
 
 def _binding(job):
@@ -191,13 +241,11 @@ def _claim(service,now):
         pending=row["state"] in ("dispatch","unknown")
         if repo and not _permitted(db,now,task):
             repo=None
-        if repo and initial and db.execute("""SELECT 1 FROM org_drafts d JOIN org_coding j ON j.id=d.job
-                WHERE j.case_id=? AND d.job<? AND d.number=0
-                  AND d.state IN ('dispatch','unknown','unresolved')""",(row["case_id"],row["job"])).fetchone():
-            # A fresh revision cannot stand in for reconciling an uncertain send.
+        if repo and initial and unresolved_case(db,row["repo"],row["base"],case_id=row["case_id"]):
+            # A duplicate case may already be queued by a previous release.
             repo=None
         if repo and initial:
-            key=f"draft-{row['job']}-{row['revision']}-{row['head']}"
+            key=_request_id(row)
             task["claim"]=grants.claim(db,now,row["engineer_id"],"draft_pr",row["repo"],key,
                                        evidence=row["head"],grant_id=row["grant_id"])
             if task["claim"] is None:

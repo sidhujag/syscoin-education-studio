@@ -216,6 +216,9 @@ def _start(db, now, ctl, data, case, prior, *, assigned_by="owner"):
         # A separately approved registration can replace a historical private
         # patch on the same SHA. An outstanding draft may already be public.
         from . import cloud_pull
+        outstanding=cloud_pull.unresolved_case(db,name,repo["base"],description)
+        if outstanding is not None:
+            raise Conflict(f"This issue is already assigned. Verify the pending draft on case #{outstanding}.")
         deployment=assigned_by=="coordinator" and repo["path"]=="deployment"
         approved_cloud=(assigned_by=="owner" and repo["path"]=="cloud" and not data["submit_pr"]
                         and data.get("registration")==repo["registration"])

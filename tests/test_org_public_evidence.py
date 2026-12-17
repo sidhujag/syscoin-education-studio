@@ -6,7 +6,7 @@ from urllib.parse import parse_qs
 
 import studio
 from studio import cloud_learning, cloud_provider, cloud_tools, org_chat, org_grants, org_knowledge, org_public
-from studio import org_social, org_store as store
+from studio import org_review_links, org_social, org_store as store
 from tests import test_org_public as social, test_org_review_memory as review
 from tests.test_org_grants import payload
 from tests.test_org_runtime import mail
@@ -133,13 +133,16 @@ class PublicEvidence(TestCase):
 
     def forum_draft(self,excerpt,*,during=None):
         self.prepare("x")
+        self.adapt("Adapt this check for the forum. "+review.FACT,excerpt,during=during)
+
+    def adapt(self,handoff,excerpt,*,during=None):
         self.public.connect("reddit",member_id="engineering")
         self.grant("reddit","engineering","social_read")
         self.public.tick(social.X_ME,{"meta":{"result_count":0}})
         self.assertTrue(self.public.tick(social.ME,social.ABOUT))
         self.grant("reddit","engineering","publish")
         packet=self.review.turn("coordinator","Ask Engineering to adapt the guide.",public_post=NO_POST,
-            messages=[mail("engineering","Adapt this check for the forum. "+review.FACT)])
+            messages=[mail("engineering",handoff)])
         self.assertEqual([key for key,value in packet.items() if review.FACT in str(value)],["post_reviews"])
         self.assertNotIn("_reference_sources",packet)
         self.assertNotIn(NOTE,str(packet))
@@ -148,7 +151,84 @@ class PublicEvidence(TestCase):
                    copy="First try a local example. "+excerpt)
         packet=self.review.turn("engineering",public_post=draft,during=during)
         self.assertEqual([key for key,value in packet.items() if review.FACT in str(value)],["messages"])
+        self.assertIn(handoff,str(packet["messages"]))
         self.reopen()
+
+    def test_independent_sentence_in_the_same_handoff_survives_correction(self):
+        self.prepare("x")
+        self.adapt("Review this for the forum. "+review.FACT+" "+social.COPY,social.COPY)
+        post=self.public.view()["posts"][0]
+        self.assertFalse(self.f.rows("SELECT job FROM org_public_excerpts WHERE post=?",post["id"]))
+        self.public.approve(post)
+        self.correct()
+        self.reopen()
+        self.assertTrue(self.public.tick(social.ME,social.ABOUT,{"json":{"errors":[],"data":{"name":"t3_example"}}}))
+        call,=self.public.calls()
+        self.assertEqual(parse_qs(call.kwargs["body"].decode())["text"],[post["text"]])
+
+    def test_mixed_handoff_retains_the_source_of_each_individual_finding(self):
+        # Both original task reports contain both observations. Each returned
+        # reflection supplied only one of them.
+        other,source=self.review.result("editorial")
+        text="Another observation was that "+OTHER
+        self.review.turn("marketing",quality=review.q.vote(other),memory=text)
+        note=self.f.one("SELECT id FROM org_notes WHERE body=?",text)[0]
+        self.prepare("x",review.FACT+" "+OTHER,extra=(note,text))
+        self.adapt(review.FACT+" "+OTHER+" "+social.COPY,"The report said «"+OTHER+"»")
+        post=self.public.view()["posts"][0]
+        self.assertEqual(self.f.one("SELECT job FROM org_public_excerpts WHERE post=?",post["id"])[0],other)
+        self.public.approve(post)
+        self.correct()
+        self.reopen()
+        self.assertEqual([p["state"] for p in self.public.view()["posts"]],["queued","held"])
+        self.review.withdraw(source)
+        self.reopen()
+        self.assertEqual([p["state"] for p in self.public.view()["posts"]],["held","held"])
+
+    def test_short_quote_inside_mixed_handoff_stays_pinned(self):
+        short="Red v12 returned 0x01."
+        with store.database(self.f.path,write=True) as db:
+            other=self.review.tasks.launch(db,"editorial")
+            source=self.review.tasks.finish(db,other,review.q.REPORT.replace(review.FACT,short))
+        evidence=[dict(item) for item in review.q.EVIDENCE]
+        evidence[0]["quote"]=short
+        text="An independent trial reported "+short
+        self.review.turn("marketing",quality=review.q.vote(other,evidence=evidence),memory=text)
+        note=self.f.one("SELECT id FROM org_notes WHERE body=?",text)[0]
+        self.prepare("x",review.FACT+" "+short,extra=(note,text))
+        self.adapt(review.FACT+" «"+short+"» "+social.COPY,"Second run. "+short)
+        post=self.public.view()["posts"][0]
+        self.assertEqual(self.f.one("SELECT job FROM org_public_excerpts WHERE post=?",post["id"])[0],other)
+        self.public.approve(post)
+        self.review.withdraw(source)
+        self.reopen()
+        self.assertEqual(self.public.view()["posts"][0]["state"],"held")
+
+    def test_clipped_handoff_uses_only_visible_words_without_merging_fields(self):
+        self.prepare("x")
+        text="Read the example. "+review.FACT+" "+social.COPY
+        self.review.turn("coordinator","Pass the guide to Engineering.",public_post=NO_POST,
+                         messages=[mail("engineering",text)])
+        event=self.f.one("SELECT id FROM org_events WHERE body=?",text)[0]
+        self.reopen()
+        with store.database(self.f.path) as db:
+            def copied(body,title=""):
+                context=dict(direct_history=[dict(id=event,title=title,body=body)])
+                return set(org_review_links.copied(db,context,review.FACT+" "+social.COPY))
+            self.assertEqual(copied("«"+review.FACT.upper()+"»"),{self.job})
+            self.assertFalse(copied(social.COPY))
+            self.assertFalse(copied("a block hash.","Red v12 returned"))
+            self.assertFalse(copied("Infra"+review.FACT))
+
+    def test_explicit_task_assignment_keeps_its_linked_direction(self):
+        direction="Recheck compatibility before preparing the release."
+        text=f"Use Task #{self.job}. "+review.FACT+" "+direction
+        self.review.turn("marketing","Pass the task to Design.",messages=[mail("design",text)])
+        event=self.f.one("SELECT id FROM org_events WHERE body=?",text)[0]
+        self.reopen()
+        with store.database(self.f.path) as db:
+            context=dict(messages=[dict(id=event,body=text)])
+            self.assertEqual(set(org_review_links.copied(db,context,direction)),{self.job})
 
     def test_review_handoff_retires_approved_forum_copy_after_restart(self):
         self.forum_draft(review.FACT)

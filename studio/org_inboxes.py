@@ -925,3 +925,4 @@ def acknowledge(db, actor, now, context, result):
         elif choice in available:
             choice=options(db,actor)[choice]
         db.execute("UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=?", (choice,now,actor))
+        return True

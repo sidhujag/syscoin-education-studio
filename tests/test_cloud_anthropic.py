@@ -130,9 +130,9 @@ class Transport(TestCase):
 
     def test_service_mount_uses_only_the_named_deployment_setting(self):
         cloud=routes.service_module()
-        cfg=cloud.Config(origin="https://studio.invalid",google_id="",owner="",viewers=(),encryption="",
+        cfg=cloud.Config(origin="https://studio.invalid",google_id="",owner="",viewers=(),encryption="A"*43,
                          model=base.MODEL,inference_routes=(ROUTE,),deployment="demo")
-        with patch.object(cloud,"Workspace",return_value=None),patch.object(cloud.cloud_identity,"Identity"), \
+        with patch.object(cloud,"Workspace",return_value=Mock(record_namespace="fixture")),patch.object(cloud.cloud_identity,"Identity"), \
                 patch.object(cloud.cloud_vault,"Vault"),patch.dict("os.environ",{},clear=True):
             self.assertFalse(cloud.Service(cfg,None).swarm.org_inference_adapters)
             with patch.dict("os.environ",ENV):

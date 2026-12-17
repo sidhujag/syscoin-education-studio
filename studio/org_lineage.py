@@ -122,18 +122,11 @@ def resume(db, now):
         db.execute("DELETE FROM org_held_events WHERE event_id=?",(item,))
 
 
-def team_focus(db, people):
-    """Team lists show activity. Source-specific text stays on its own card."""
-    from . import org_coordination
-    if org_coordination.integrated(db):
-        ids = ["focus:"+p["id"] for p in people if p.get("focus")]
-        if ids:
-            scoped = {r[0] for r in db.execute("""SELECT family FROM org_brief_links
-                      WHERE family IN (SELECT value FROM json_each(?))""",(store.compact(ids),))}
-            for p in people:
-                if "focus:"+p["id"] in scoped:
-                    p["focus"] = "Reviewing a Studio brief."
-    return people
+def _visible_origin(db, actor, origin):
+    from . import org_knowledge
+    who = store.member(db,actor,active=False)
+    return who["active"] and org_knowledge.visible(db,[origin],member_id=actor,
+        sector=who["sector"],group_ids=store.ancestors(db,who))
 
 
 def _alerts(db, ids):
@@ -154,6 +147,7 @@ class Inputs:
         self.speakers = None
         self.alerts = None
         self.note_ids = ()
+        self.focus_source = None
         self.sessions = []
         self.service_receipts = []
         self.review_events = set()
@@ -172,8 +166,34 @@ class Inputs:
         self.access_grants = {}
         self.access_views = []
         self.dialogue_views = []
+        self.personal_scope = None
+        self.personal_views = []
+        self.verified_aliases = set()
+        self.private_records = None
+        self.private_views = []
+        self.private_lookup = False
+        self.private_misses = []
+
+    def focus(self, db, now, who):
+        """Use only this member's current step and its explicitly credited source."""
+        actor,step = who["id"],who["focus"]
+        if not step or self.filter(db,now,"focus:"+actor,[1]):
+            return ""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_influences'").fetchone():
+            last = db.execute("""SELECT step,origin FROM org_influences
+                WHERE member_id=? ORDER BY turn_id DESC LIMIT 1""",(actor,)).fetchone()
+            if last and last["step"]==step:
+                source = actor,last["origin"]
+                if not _visible_origin(db,*source) or self.filter(db,now,"note",[last["origin"]]):
+                    return ""
+                # Tool reads can replace note_ids. A displayed objective still
+                # depends on its source even if that note was never recalled.
+                self.focus_source = source
+        return step
 
     def current(self, db, now):
+        if self.focus_source and not _visible_origin(db,*self.focus_source):
+            return False
         if self.dialogue_views:
             from . import org_continuity
             if not all(org_continuity.current(db,stamp,now) for stamp in self.dialogue_views):
@@ -205,6 +225,22 @@ class Inputs:
         if self.access_views:
             from . import org_access
             if not org_access.current(db,now,self.access_views):
+                return False
+        if self.personal_scope or self.personal_views:
+            from . import org_personal
+            if self.personal_scope:
+                who,context=self.personal_scope
+                if (not org_personal.worker_private(db,who,context,now)
+                        or not org_personal.summary_current(db,who,context,now)):
+                    return False
+            if not org_personal.current(db,now,self.personal_views):
+                return False
+        if self.private_records is not None or self.private_views:
+            from . import org_private_notes
+            if (not self.personal_scope or not org_private_notes.summary_current(
+                    db,*self.personal_scope,now,records=self.private_records)
+                    or not org_private_notes.current(db,now,self.private_views+self.private_misses,
+                                                     records=self.private_records)):
                 return False
         if self.skills or self.skill_choices or self.skill_offer:
             from . import org_skills
@@ -415,8 +451,8 @@ class Inputs:
                 hidden = self.filter(db,now,family,(item["id"] for item in container[key]))
                 container[key] = [item for item in container[key] if item["id"] not in hidden]
         self._practice(db,context)
-        if "focus" in context["you"] and self.filter(db,now,"focus:"+actor,[1]):
-            context["you"]["focus"] = ""
+        if context["you"].get("focus"):
+            context["you"]["focus"] = self.focus(db,now,context["you"])
         if context["you"].get("outlook"):
             row = db.execute("SELECT max(id) FROM org_outlooks WHERE member_id=?",(actor,)).fetchone()
             if self.filter(db,now,"outlook",row):
@@ -445,7 +481,6 @@ class Inputs:
             else:
                 context.pop("earlier_view",None)
             trace[:] = [t for t in trace if not (t[0]==family and t[1] in hidden)]
-        team_focus(db,context["contacts"])
 
     @contextmanager
     def recording(self, db, now, *, question=None, actor=None):

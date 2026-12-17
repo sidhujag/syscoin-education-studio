@@ -283,6 +283,7 @@ def influence(db, actor, turn, now, focus, trace, *, team_lesson=None, work=None
         origin INTEGER NOT NULL REFERENCES org_notes(id), step TEXT NOT NULL,
         lesson INTEGER REFERENCES org_notes(id), work INTEGER REFERENCES org_work(id))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_influence_origin ON org_influences(origin,turn_id DESC)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_influence_member ON org_influences(member_id,turn_id DESC)")
     db.execute("INSERT INTO org_influences VALUES(?,?,?,?,?,?,?)",
                (turn,actor,now,origin,focus["step"].strip(),team_lesson,work))
     return origin

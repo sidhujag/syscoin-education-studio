@@ -66,7 +66,7 @@ class Config:
 
 
 class Service:
-    def __init__(self, config, pool, *, inference_adapters=None):
+    def __init__(self, config, pool, *, inference_adapters=None, member_cipher=None):
         config.check()
         self.config, self.pool = config,pool
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
@@ -84,7 +84,13 @@ class Service:
             org_routes=config.inference_routes, org_inference_adapters=dict(inference_adapters or {}),
             org_parallelism=config.workers, org_shutdown=threading.Event(), org_cloud_engineering=True,
             org_server_capacity=self.server_capacity)
-        from . import cloud_snapshot
+        from . import cloud_services, cloud_snapshot, org_private_records
+        namespace=self.swarm.db_path.record_namespace
+        inventory,hosted=cloud_vault.record_keys(config.encryption,namespace)
+        self.private_records=org_private_records.Records(inventory,namespace=namespace,
+            adapters=cloud_services.member_adapters(),
+            member_cipher=hosted if member_cipher is None else member_cipher)
+        self.swarm.org_private_records=self.private_records
         self.swarm.org_deployment_source=lambda repo,folder:cloud_snapshot.unpack(self,repo,folder)
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
         if not org_runtime.api_model(self.swarm):

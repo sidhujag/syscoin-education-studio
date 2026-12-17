@@ -8,6 +8,9 @@ When a member quotes a reviewed finding in a request or a shared recipe, Studio 
 
 ## Deployment
 
+For one member's dedicated account, use a [member service binding](member-records.md#registering-a-member-service).
+The example below uses a shared deployment credential.
+
 Set `CLOUD_SERVICE_CONNECTIONS` to a JSON array on the server. This synthetic example declares a lookup. The name `weather` selects exactly `STUDIO_CONNECTION_WEATHER_KEY` on the server. Keep its value out of the declaration, agent tools, logs, recipes, workspaces and web clients.
 
 ```json

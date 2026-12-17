@@ -47,8 +47,8 @@ def identity(db, who, now, *, private=False, query="", managed=False):
     org_affect.attach(db,who["id"],now,person)
     person["traits"] = [row["text"] for row in org_personality.active(db,who["id"])]
     inputs = org_lineage.Inputs()
-    if who["focus"] and not inputs.filter(db,now,"focus:"+who["id"],[1]):
-        person["focus"] = who["focus"]
+    if step := inputs.focus(db,now,who):
+        person["focus"] = step
     if who["outlook"]:
         latest=db.execute("SELECT max(id) FROM org_outlooks WHERE member_id=?",(who["id"],)).fetchone()
         if not inputs.filter(db,now,"outlook",latest):

@@ -226,7 +226,14 @@ def _personal(db, who, context, now, index, trace, *, browse=False):
     context["you"]["traits"] = org_personality.active(db,who["id"])
     if trace is None:
         trace = []
+    if context["you"].get("focus"):
+        # Never use a retired objective as the query for recall. Final
+        # assignment filtering separately watches what the worker receives.
+        from . import org_lineage
+        context["you"]["focus"] = org_lineage.Inputs().focus(db,now,who)
     org_recall.prepare(db,who,context,index,now,trace,browse=browse)
+    from . import org_personal
+    org_personal.prune_history(db,who["id"],context)
     org_spoken.attach(db,who,now,context,trace)
     from .org_episodes import GUIDANCE
     return ("\n" + org_personality.INSTRUCTIONS + org_perspective.INSTRUCTIONS + org_agenda.INSTRUCTIONS
@@ -246,7 +253,9 @@ def _contacts(db, who, incoming=()):
         for r in db.execute(f"SELECT {fields} FROM org_members WHERE active AND parent_id='coordinator' AND sector!='studio'"):
             if r["id"] not in (parent, who["id"]):
                 contacts[r["id"]] = dict(r,relation="sector lead")
-        for r in db.execute("""SELECT m.id,m.name,m.role,m.sector,m.rank,m.region,b.focus,b.last_at,b.turns,
+        # Managers see activity and explicit handoffs. A report's next
+        # objective can come from their personal notebook or a private DM.
+        for r in db.execute("""SELECT m.id,m.name,m.role,m.sector,m.rank,m.region,b.last_at,b.turns,
                  (SELECT count(*) FROM org_events WHERE peer_id=m.id AND unread=1) AS pending,
                  (SELECT count(*) FROM org_work WHERE member_id=m.id) AS artifacts,
                  (SELECT max(created_at) FROM org_events WHERE kind='coach' AND peer_id=m.id) AS coached_at,
@@ -299,7 +308,10 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
         "earlier_owner_messages":[dict(m) for m in db.execute("""SELECT id,kind,title,body,created_at
              FROM org_events WHERE peer_id=? AND member_id='owner' AND unread=0 AND kind IN ('message','decision')
              ORDER BY id DESC LIMIT 4""",(who["id"],))],
-        "last_moves":org_coordination.recent(db, who["id"]),
+        # Directory replies are private to the owner and may have changed.
+        # They must never be replayed as ambient progress in a staff or group turn.
+        "last_moves":[m for m in org_coordination.recent(db,who["id"])
+                      if m["kind"] not in ("personal_account","private_note")],
     }
     from . import org_growth
     context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones

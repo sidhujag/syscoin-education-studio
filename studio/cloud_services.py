@@ -3,6 +3,8 @@
 The caller owns durable claims, Stop, budgets and exactly-once dispatch. No
 schema, URL, credential name, header or transport setting comes from a recipe.
 """
+from contextvars import ContextVar
+from functools import partial
 from hashlib import sha256
 import hmac
 from http.client import HTTPSConnection
@@ -57,7 +59,12 @@ def _field(name):
 
 
 def _safe(text, key):
-    _require(key not in text and not any(r.search(text) for r in (CONTROLS, INLINE_SECRET, SECRET)))
+    _require((key is None or key not in text) and
+             not any(r.search(text) for r in (CONTROLS, INLINE_SECRET, SECRET)))
+
+
+def _credential(key, row):
+    _require(re.fullmatch(r"[\x21-\x7e]{16,512}", key) and key not in _json(row).decode())
 
 
 def _scalar(schema, value):
@@ -119,19 +126,32 @@ def _arguments(op, method, path):
 
 def _profile(row):
     name, spec, allow = row["name"], row["spec"], row["allow"]
-    _require(set(row) == {"name", "root", "auth", "spec", "allow"} and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", name)
+    _require(set(row) - {"member"} == {"name", "root", "auth", "spec", "allow"}
+             and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", name)
              and row["auth"] in ("bearer", "x-api-key") and 0 < len(allow) <= 16)
     root = urlsplit(row["root"])
     _require(root.hostname and row["root"] == "https://" + root.hostname + root.path
              and re.fullmatch(r"(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}", root.hostname)
              and not root.hostname.endswith((".local", ".internal", ".localhost", ".localdomain"))
              and len(row["root"]) <= 240 and all(_SEGMENT.fullmatch(s) for s in root.path.split("/")[1:]))
-    key = os.environ.get("STUDIO_CONNECTION_" + name.upper() + "_KEY", "")
-    _require(re.fullmatch(r"[\x21-\x7e]{16,512}", key) and key not in _json(row).decode())
+    if "member" in row:
+        # A random registration ID, never an address, login or credential. A new
+        # account, slot revision or service contract needs a new target approval.
+        m = row["member"]
+        _require(type(m) is dict and set(m) == {"actor", "slot", "revision", "account"}
+                 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}", m["actor"])
+                 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", m["slot"])
+                 and type(m["revision"]) is int and 1 <= m["revision"] <= _MAX
+                 and re.fullmatch(r"[a-f0-9]{32}", m["account"]))
+        key = None
+        version = sha256(_json(["studio-member-service-v1", row])).hexdigest()
+    else:
+        key = os.environ.get("STUDIO_CONNECTION_" + name.upper() + "_KEY", "")
+        _credential(key, row)
+        version = _sign(key, b"profile", row)
     _require(re.fullmatch(r"3\.[012]\.[0-9]+", spec["openapi"]) and spec["info"]["version"]
              and set(spec) <= {"openapi", "info", "paths"} and len(spec["paths"]) <= 64
              and type(allow) is dict and type(spec["info"]["version"]) is str)
-    version = _sign(key, b"profile", row)
     seen, groups = set(), {}
     for path, methods in spec["paths"].items():
         for verb, op in methods.items():
@@ -164,8 +184,10 @@ def _profile(row):
                     label=f"{name} · {action[8:]} · {count} operation{'s' if count != 1 else ''}",
                     minimum_micros=min(op["max_micros"] for op in ops),
                     operations=sorted(ops, key=lambda x: x["operation"]))
+        if key is None:
+            info["label"] += " · dedicated member only"
         data = _json(info)
-        _require(len(data) <= 16384)
+        _require(len(data) <= 16384 and (key is not None or m["account"].encode() not in data))
         _safe(data.decode(), key)
         entries[target] = (info, row, key)
     return entries
@@ -188,13 +210,45 @@ def _registry():
     return entries
 
 
-def catalogue():
-    return {k: v[0] for k, v in _registry().items()}
+def _available(db, actor, row):
+    if "member" not in row:
+        return True
+    m = row["member"]
+    return (db is not None and m["actor"] == actor and
+            db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_private_records'").fetchone() and
+            db.execute("""SELECT 1 FROM org_private_records r JOIN org_members a ON a.id=r.actor
+                WHERE a.active AND r.actor=? AND r.slot=? AND r.revision=? AND r.kind='credential'""",
+                (actor, m["slot"], m["revision"])).fetchone() is not None)
+
+
+def catalogue(db=None, actor=None):
+    return {k: info for k, (info, row, _) in _registry().items()
+            if actor is None or _available(db, actor, row)}
+
+
+def _binding(row):
+    service = {k: v for k, v in row.items() if k != "member"}
+    return "openapi:" + sha256(_json(service)).hexdigest(), row["member"]["account"]
+
+
+def member_binding(target):
+    """Server-side provisioning only. Bind the credential to the exact adapter and account."""
+    _, row, key = _registry().get(target, (None, None, None))
+    _require(row and key is None)
+    return _binding(row)
 
 
 def targets(db, now):
-    return [{k: item[k] for k in ("action", "target", "label", "minimum_micros")}
-            for item in catalogue().values()]
+    offered = []
+    for item, row, key in _registry().values():
+        target = {k: item[k] for k in ("action", "target", "label", "minimum_micros")}
+        if key is None:
+            actor = row["member"]["actor"]
+            if not _available(db, actor, row):
+                continue
+            target["operator"] = actor
+        offered.append(target)
+    return offered
 
 
 def describe(target):
@@ -243,10 +297,12 @@ def _request(target, operation, arguments):
     return plan, row, key, op, path, payload
 
 
-def prepare(target, operation, arguments):
+def prepare(target, operation, arguments, *, db=None, actor=None):
     """Return only the canonical public recipe. Never trust its contents on replay."""
     try:
-        return _request(target, operation, arguments)[0]
+        plan, row, *_ = _request(target, operation, arguments)
+        _require(actor is None or _available(db, actor, row))
+        return plan
     except _BAD:
         raise ValueError("Choose a current service operation and valid arguments.") from None
 
@@ -261,12 +317,71 @@ def verify(plan, result):
     """Verify local evidence under the current contract. Grants are checked separately."""
     try:
         checked, _, key, *_ = _checked(plan)
-        fields = result.copy()
-        signature = fields.pop("receipt")
-        return fields["dispatched"] is True and hmac.compare_digest(
-            signature, _sign(key, b"receipt", [checked["digest"], fields]))
+        return key is not None and _verify(key, checked, result)
     except _BAD:
         return False
+
+
+def _verify(key, checked, result):
+    fields = result.copy()
+    signature = fields.pop("receipt")
+    return fields["dispatched"] is True and hmac.compare_digest(
+        signature, _sign(key, b"receipt", [checked["digest"], fields]))
+
+
+# Records passes bytes only to a fixed adapter. Its one-shot sender leaves the
+# transaction with the exact authorized operation, never a credential accessor.
+_pending = ContextVar("studio_service_dispatch", default=None)
+
+
+def _bind(version, value):
+    pending = _pending.get()
+    if pending is None:
+        return False
+    (frozen, row, _, op, path, payload), bound = pending
+    if version != frozen["version"] or bound:
+        return False
+    key = value.decode("ascii")
+    _credential(key, row)
+    _require(all(key not in v for v in frozen["arguments"].values() if isinstance(v, str)))
+    request = frozen, row, key, op, path, payload
+
+    def send(plan, *, authorized):
+        nonlocal request
+        _require(request and plan == frozen)
+        once, request = request, None
+        return _execute(once, authorized)
+
+    def check(plan, result):
+        # Authenticate settlement under the original pin even after rotation.
+        return plan == frozen and _verify(key, frozen, result)
+
+    bound.append((send, check))
+    return True
+
+
+def member_adapters():
+    """Register once on the workspace Records instance, from trusted profiles only."""
+    return {(row["member"]["actor"], *_binding(row)): partial(_bind, info["version"])
+            for info, row, key in _registry().values() if key is None}
+
+
+def dispatcher(db, actor, plan, records):
+    """Called only for a current claim, before crossing the dispatch boundary."""
+    request = _checked(plan)
+    _, row, key, *_ = request
+    if key is not None:
+        return execute, verify
+    m = row["member"]
+    _require(records is not None and actor == m["actor"])
+    bound = []
+    token = _pending.set((request, bound))
+    try:
+        _require(records.use_credential(db, actor, m["slot"], m["revision"], _binding(row)) is True
+                 and len(bound) == 1)
+        return bound[0]
+    finally:
+        _pending.reset(token)
 
 
 def _public_socket(address, timeout, source):
@@ -318,14 +433,23 @@ def _exchange(row, key, method, path, payload, current):
         conn.close()
 
 
+def _denied():
+    return dict(outcome="failed", receipt="", response={}, spent_micros=0,
+                reason="Connection, operation or permission unavailable.", dispatched=False)
+
+
 def execute(plan, *, authorized):
     """Outside DB locks. Rebuild the exact request and never retry or follow redirects."""
-    denied = dict(outcome="failed", receipt="", response={}, spent_micros=0,
-                  reason="Connection, operation or permission unavailable.", dispatched=False)
     try:
-        frozen, row, key, op, path, payload = _checked(plan)
+        request = _checked(plan)
+        _require(request[2] is not None)
     except _BAD:
-        return denied
+        return _denied()
+    return _execute(request, authorized)
+
+
+def _execute(request, authorized):
+    frozen, row, key, op, path, payload = request
 
     def current():
         try:
@@ -334,7 +458,7 @@ def execute(plan, *, authorized):
             return False
 
     if not current():
-        return denied
+        return _denied()
     result = dict(outcome="unknown", response={}, spent_micros=None if op["max_micros"] else 0,
                   reason="Service receipt unconfirmed.", dispatched=True)
     try:
@@ -354,10 +478,12 @@ def execute(plan, *, authorized):
             _require(type(value) in (str, bool) or type(value) in (int, float) and -_MAX <= value <= _MAX)
             if isinstance(value, str):
                 _safe(value, key)
+                if "member" in row:
+                    _require(row["member"]["account"] not in value)
         _require(len(_json(projection)) <= 2048)
         result.update(outcome="succeeded", response=projection, reason="")
     except _NotSent:
-        return denied
+        return _denied()
     except Exception:
         pass  # Provider diagnostics may contain credentials or private data.
     if not current():

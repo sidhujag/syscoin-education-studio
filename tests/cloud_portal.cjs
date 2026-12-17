@@ -5256,6 +5256,19 @@ test("A background server poll cannot clear an unconfirmed reply warning",async 
   assert.equal(posts.length,1);
 });
 
+test("A held public question warns the custodian even while collapsed",async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width:320});
+  const q={case_id:12,provider:"x",revision:2,account_id:"42",status:"drafted",held:true,
+    url:"https://x.com/i/web/status/10"};
+  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[q]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  const heading=p.locator("#project-receipts summary");
+  assert.match(await heading.innerText(),/Question #12 · on hold · do not reply/);
+  await heading.click();
+  assert.equal(await p.locator("#project-receipts button").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 test("Owner surface · public reply comparison needs independent requester confirmation",async t=>{
   const {p,inventory,posts,handlers}=await resourcesPage(t,{width:320});
   const q={case_id:12,provider:"x",revision:2,account_id:"42",status:"drafted",draft:"See the guide.",citation:"https://syscoin.org/learn",
@@ -5321,7 +5334,8 @@ test("Owner surface · Resources cannot replace a checked reply with a draft "+w
   await refresh.evaluate(b=>b.click());await p.clock.fastForward(delayed?19500:10500);
   assert.equal(count(),before);assert.equal(posts.length,1);
   if(delayed){
-    await p.getByText(/No confirmation. Refresh Resources/).waitFor();
+    // Fast-forwarding the page clock does not advance native AbortSignal.timeout in every browser.
+    await p.getByText(/No confirmation. Refresh Resources/).waitFor({timeout:24000});
     assert.ok(await receipts.getByText("Save local answer").isDisabled());
     receipt.resolve();
     await p.waitForSelector("#resource-refresh:enabled");
@@ -5881,4 +5895,68 @@ test("Custodian handoff · changed permission after rendering blocks file releas
   assert.deepEqual(posts.map(r=>r.body.action),["media_export","media_file"]);
   assert.ok(await p.getByText("Download Animated SVG").isDisabled());
   assert.deepEqual(files,[]);
+});
+
+for(const width of [320,1180])test("Older public questions retain the original reply for correction at "+width,async t=>{
+  const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
+  const recent={case_id:17,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/17"};
+  const old={...recent,case_id:1,status:"answered",revision:3,url:"https://x.com/i/web/status/1",draft:"The first answer.",
+    citation:"https://syscoin.org/learn",reply_url:"https://x.com/i/web/status/21",confirmed:now,evidence:"https://x.com/i/web/status/22"};
+  const project=inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[recent],question_pages:{x:2}};
+  handlers.public=data=>{
+    if(data.action==="questions"){
+      assert.deepEqual(data,{action:"questions",provider:"x",page:data.page});
+      return {questions:[data.page===2?old:recent],question_pages:{x:2}};
+    }
+    assert.deepEqual(data,{action:"draft_answer",case_id:1,revision:3,correcting:true,draft:"Revised answer.",evidence:old.citation});
+    project.questions=[{...old,status:"drafted",revision:5,draft:data.draft,original_reply:old.reply_url,
+      confirmed:null,evidence:"",reply_url:null},recent];
+    return project;
+  };
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  const receipts=p.locator("#project-receipts");
+  await receipts.getByText("Older questions").click();
+  await receipts.getByText("Newer questions").click();
+  await receipts.getByText("Older questions").click();
+  await receipts.getByText("Question #1 · requester confirmed").click();
+  assert.equal(await receipts.getByText("Observed reply").getAttribute("href"),old.reply_url);
+  const answers=["Revised answer.",old.citation];
+  p.on("dialog",dialog=>dialog.accept(answers.shift()));
+  await receipts.getByText("Draft a correction").click();
+  await receipts.getByText("Revised answer.").waitFor();
+  assert.equal(await receipts.getByText(/Edit the original reply only/).getAttribute("href"),old.reply_url);
+  assert.deepEqual(posts.map(r=>r.body.action),["questions","questions","questions","draft_answer"]);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+for(const width of [320,1180])test("Question paging restarts visibly when a new arrival shifts a confirmed answer at "+width,async t=>{
+  const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
+  const question=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
+  const rows=Array.from({length:32},(_,i)=>question(i+2));
+  rows.splice(15,0,{...question(1),status:"answered",revision:3,draft:"The first answer.",citation:"https://syscoin.org/learn",
+    reply_url:"https://x.com/i/web/status/71",confirmed:now,evidence:"https://x.com/i/web/status/72"});
+  const page=n=>({questions:rows.slice((n-1)*16,n*16),question_pages:{x:3},question_versions:{x:String(rows.length)}});
+  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],...page(1)};
+  handlers.public=data=>page(data.page);
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  const receipts=p.locator("#project-receipts"),notice=p.locator("#project-result");
+  const go=async(direction,n)=>{
+    await receipts.getByText(direction+" questions").click();
+    await receipts.getByText("Questions · "+n+" of 3").waitFor();
+  };
+  await go("Older",2);await go("Older",3);await go("Newer",2);
+  assert.equal(await notice.textContent(),"");
+  rows.unshift(question(34));
+  await go("Newer",1);
+  assert.match(await notice.textContent(),/Questions changed.*page 1/);
+  await go("Older",2);
+  assert.equal(await notice.textContent(),"");
+  await receipts.getByText("Question #1 · requester confirmed").click();
+  assert.equal(await receipts.getByText("Observed reply").getAttribute("href"),rows[16].reply_url);
+  rows.unshift(question(35));
+  await go("Older",1);
+  assert.match(await notice.textContent(),/Questions changed.*page 1/);
+  await receipts.getByText("Question #35 · unanswered").waitFor();
+  assert.deepEqual(posts.map(r=>r.body),[2,3,2,1,2,3,1].map(page=>({action:"questions",provider:"x",page})));
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });

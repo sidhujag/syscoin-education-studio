@@ -30,12 +30,13 @@ def _current(db,swarm,row,plan,now,response=None):
         return False
     try:
         return (row["digest"]==plan["digest"] and row["action"]==plan["action"]
-                and cloud_services.prepare(row["target"],row["operation"],plan["arguments"])==plan)
+                and cloud_services.prepare(row["target"],row["operation"],plan["arguments"],
+                                           db=db,actor=row["actor"])==plan)
     except (TypeError,KeyError,ValueError,OverflowError):
         return False
 
 
-def _checked(plan,result):
+def _checked(plan,result,verify=None):
     """Only an authenticated dispatch receipt settles the outcome or releases any held cost."""
     if not isinstance(result,dict):
         return "unknown",None,"",None
@@ -48,7 +49,7 @@ def _checked(plan,result):
         receipt=result["receipt"]
         if (result["dispatched"] is not True or outcome not in ("succeeded","failed","unknown")
                 or not re.fullmatch(r"[a-f0-9]{64}",receipt)
-                or not cloud_services.verify(plan,result)):
+                or not (verify or cloud_services.verify)(plan,result)):
             raise ValueError
         if spent is not None:
             store.integer(spent,0,2**53-1,"cost")
@@ -87,6 +88,12 @@ def tick(service,clock=time.time):
         if not _current(db,swarm,row,plan,now):
             requests.report(db,row,now,"held",spent=0)
             return True
+        try:
+            send,verify=cloud_services.dispatcher(db,row["actor"],plan,getattr(service,"private_records",None))
+        except Exception:
+            # Nothing has left Studio. Never switch accounts or publish provider diagnostics.
+            requests.report(db,row,now,"held",spent=0)
+            return True
         deadline=now+_LEASE
         db.execute("UPDATE org_service_requests SET state='dispatch',deadline=?,updated=? WHERE id=?",
                    (deadline,now,row["id"]))
@@ -102,8 +109,8 @@ def tick(service,clock=time.time):
     # No connection or transaction is held across the transport. A process
     # loss here leaves the reservation pending until the lease becomes unknown.
     try:
-        result=cloud_services.execute(plan,authorized=authorized)
-        state,spent,receipt,response=_checked(plan,result)
+        result=send(plan,authorized=authorized)
+        state,spent,receipt,response=_checked(plan,result,verify)
     except Exception:
         state,spent,receipt,response="unknown",None,"",None
     with store.database(swarm.db_path,write=True) as db:

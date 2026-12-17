@@ -36,9 +36,9 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   const section=$("project-accounts"), form=$("project-connect"), setup=$("project-enable");
   const selector=$("project-service"), token=$("project-access"), operator=$("project-operator");
   const provider=()=>selector.value;
-  let state, locked=true, uncertain=false, epoch=0;
+  let state, history, locked=true, uncertain=false, epoch=0;
   const selected=()=>state?.accounts.find(a=>a.provider===provider());
-  const editing=()=>setup.open||!!token.value;
+  const editing=()=>setup.open||!!token.value||(section.open&&(history?.page>1||!!history?.changed));
   const blocked=()=>locked||uncertain||!fresh()||!state||!visible();
   const eligible=id=>id!=="coordinator"&&members().has(id)&&!members().get(id).simulated&&
     (!state.operators||state.operators.includes(id));
@@ -53,7 +53,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     $("project-approval").checked=$("project-write").checked=false;
   }
   function reset(){
-    ++epoch;uncertain=false;state=null;
+    ++epoch;uncertain=false;state=history=null;
     section.open=setup.open=false;
     section.hidden=true;
     form.reset();clear();
@@ -173,6 +173,31 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }
     }));
   }
+  async function browse(page){
+    const start=epoch,id=provider(),version=(history||state).question_versions?.[id];
+    const current=()=>start===epoch&&visible()&&section.open&&fresh()&&id===provider();
+    const load=page=>api("public",{action:"questions",provider:id,page});
+    saving(true);
+    try{
+      let result=await load(page);
+      if(!current())return;
+      const changed=version!==result.question_versions?.[id];
+      if(changed&&page!==1){
+        page=1;
+        result=await load(page);
+        if(!current())return;
+      }
+      if(!result.questions?.length)throw Error();
+      history={...result,page,changed};
+      receipts();
+      if(changed)feedback("Questions changed while you were browsing. Review them again from page 1.");
+      else text("project-result","");
+    }catch{
+      if(current())feedback("Could not load that page. Refresh Resources and try again.");
+    }finally{
+      if(start===epoch)saving(false);
+    }
+  }
   function receipts(){
     const list=$("project-receipts");
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(b=>b.dataset.ref));
@@ -215,9 +240,17 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }));
       list.append(block);
     }
-    for(const q of state.questions.filter(q=>q.provider===provider())){
+    const data=history||state,page=history?.page||1,total=data.question_pages?.[provider()];
+    if(total>1){
+      const nav=node("div","buttons");
+      nav.append(node("span","","Questions · "+page+" of "+total));
+      if(page>1)nav.append(button("Newer questions",()=>browse(page-1)));
+      if(page<total)nav.append(button("Older questions",()=>browse(page+1)));
+      list.append(nav);
+    }
+    for(const q of data.questions.filter(q=>q.provider===provider())){
       const base={case_id:q.case_id,revision:q.revision};
-      const block=item(q,"Question #"+q.case_id,q.confirmed?"requester confirmed":
+      const block=item(q,"Question #"+q.case_id,q.held?"on hold · do not reply":q.confirmed?"requester confirmed":
         q.status==="answered"?"reply checked":q.status);
       block.append(citation(q.url,"Original discussion"));
       if(q.held){
@@ -256,6 +289,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   function draw(data,refreshed=false){
     if(!data){reset();return;}
+    if(state!==data||refreshed)history=null;
     const before=selected();
     // An automatic server sample may still see the revision from before a timeout.
     if(state!==data&&(!uncertain||refreshed)){uncertain=false;text("project-result","");}
@@ -303,6 +337,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   selector.onchange=()=>{
     const id=provider();
+    history=null;
     form.reset();selector.value=id;setup.open=false;$("project-totals").open=false;clear();
     if(!uncertain)text("project-result","");
     draw(state);

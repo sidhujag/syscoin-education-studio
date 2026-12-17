@@ -41,7 +41,9 @@ The worker samples up to 25 [X mentions](https://docs.x.com/x-api/users/get-ment
 
 ### Answering an inbound question
 
-During a normal work turn the assigned Community lead can draft a **local** answer. For a recognized topic Studio supplies a case number, revision, language hint and short facts from its bundled documentation. Studio appends the source link to the draft. The original connection and read permission must still apply. Unclear or sensitive questions need a person. The topic and language are estimates. This public workflow never initiates a private Community invitation.
+Studio matches each eligible question locally against its bundled Syscoin documentation. The assigned Community lead sees an estimated intent, language, glossary terms and up to two candidate passages or topic summaries. The lead can choose a reference, write a **local draft** in their own words or skip the question. This uses a normal work turn and requires no extra model call. Unclear or sensitive questions need a person.
+
+Studio rechecks the original account, read permission and references before saving the draft. It checks numbers against the selected passage and appends the source link. The custodian checks whether the answer is accurate and addresses the original question. Studio never sends the reply or starts a private Community invitation.
 
 1. Open **Project accounts** and check **Original discussion**. Confirm the requester asked the project for help and still wants an answer. Check the facts, citation, project identity, disclosure and community rules. Edit the draft if needed. Skip private, sensitive, withdrawn or ambiguous requests. A detected change or opt-out on a sampled item holds its draft. Polling can miss edits, deletions and opt-outs.
 2. If appropriate, reply once in that discussion using the project account on the platform. Studio has no automatic reply action. Select **Check my published answer** and supply the reply link and exact visible text. A mismatch stays uncertain. A local draft alone counts as neither an answer nor an accepted post.

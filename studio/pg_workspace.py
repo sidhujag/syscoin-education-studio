@@ -9,6 +9,7 @@ is held over a model request. This is deliberately a single-workspace design.
 from contextlib import closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
+from secrets import token_hex
 from tempfile import TemporaryDirectory
 import sqlite3
 import zlib
@@ -61,6 +62,14 @@ class Workspace:
             pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_workspace'))")
             from . import cloud_media
             cloud_media.install(pg)
+            # Authenticated personal records must survive a new build or
+            # hostname, but must never move silently to another workspace.
+            pg.execute("""CREATE TABLE IF NOT EXISTS studio_record_namespace(
+                id integer PRIMARY KEY CHECK(id=1), namespace text NOT NULL)""")
+            pg.execute("INSERT INTO studio_record_namespace VALUES(1,%s) ON CONFLICT DO NOTHING",
+                       (token_hex(24),))
+            self.record_namespace=pg.execute(
+                "SELECT namespace FROM studio_record_namespace WHERE id=1").fetchone()[0]
             # Calendar polling happens independently of worker scaling. This
             # single receipt contains no event links or invited addresses.
             pg.execute("""CREATE TABLE IF NOT EXISTS studio_calendar_check(

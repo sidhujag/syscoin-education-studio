@@ -169,6 +169,21 @@ def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only
         if dialogue:
             inputs.note_ids=tuple(t[1] for t in trace if t[0]=="note")
         return {"matches":[],"dialogue":dialogue} if dialogue is not None else {"matches":[]}
+    if query.startswith("@private"):
+        if notes_only:
+            return []
+        if not inputs.personal_scope or inputs.private_records is None:
+            return {"matches":[]}
+        from . import org_private_notes
+        return {"matches":[],**org_private_notes.lookup(db,who,query,inputs,now,context,
+                                                         records=inputs.private_records)}
+    if query.startswith("@accounts"):
+        from . import org_personal
+        if notes_only:
+            return []
+        if query!="@accounts" or not org_personal.worker_private(db,who,context,now):
+            return {"matches":[]}
+        return {"matches":[],**org_personal.lookup(db,who,query,inputs,now,context)}
     if query=="@access" or query.startswith("@access:"):
         from . import org_access
         if notes_only:

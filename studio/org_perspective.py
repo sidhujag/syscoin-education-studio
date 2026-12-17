@@ -95,7 +95,7 @@ def link_results(db,context,result,after,reflection,lesson,origin):
     for key,body in db.execute("SELECT id,body FROM org_notes WHERE id IN (SELECT value FROM json_each(?))",
                                (store.compact(notes),)):
         jobs=set(org_sessions._numbers(body)) & (returned|offered|shared)
-        if not jobs and shared:
+        if not jobs:
             jobs.update(org_review_links.copied(db,context,body))
         jobs=jobs or defaults
         sources=[inspiration] if inspiration else []
@@ -156,6 +156,10 @@ def record(db, who, turn, now, value, context, trace, *, reader=False):
                     AND withdrawn_at IS NULL AND superseded_by IS NULL""",(ident,member)).fetchone()):
             return None
         source_ids.append(ident)
+    elif evidence.startswith("work:"):
+        from . import org_review_links
+        events=org_review_links.work_events(db,[int(evidence.split(":")[1])])
+        source_ids.extend(source for _,_,source in org_review_links.links(db,events))
     elif evidence.startswith(("message:","post:")):
         from . import org_review_links
         source_ids.extend(source for _,_,source in org_review_links.links(db,[int(evidence.split(":")[1])]))

@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_chat, org_delivery, org_dialogue, org_evidence, org_knowledge
-from studio import org_lineage, org_replies, org_spoken, org_store as store
+from studio import org_lineage, org_perspective, org_replies, org_spoken, org_store as store
 from tests import test_org_decision_review as decisions, test_org_quality as q
 from tests import test_org_review_memory as fixture
 from tests.test_org_runtime import mail
@@ -72,6 +72,79 @@ class Handoffs(TestCase):
         self.assign(independent)
         self.t.withdraw(self.source)
         self.assertIn(independent,str(self.t.turn(PEER,OWNER)))
+
+    def brief(self,**fields):
+        self.t.turn(self.boss,quality=q.vote(self.job),
+            deliverable=dict(kind="brief",title="Client comparison",body=fixture.FACT),
+            messages=[dict(mail(PEER,"Draft a chart from the brief."),attach_work=-1),
+                      dict(mail(PEER,AGENDA),attach_work=0)],**fields)
+        return self.f.one("SELECT id FROM org_work WHERE title='Client comparison'")[0]
+
+    def test_withdrawn_attachment_keeps_the_owner_decision_and_unrelated_mail(self):
+        work=self.brief(signal="delegate",report="Table for the release?",decision_work=-1)
+        self.t.turn("coordinator",signal="owner",report="Waiting on the owner.",
+                    team_decision=dict(action="escalate",body="Confirm this evidence first."))
+        card,=self.decisions.work()
+        self.assertEqual(card["work_id"],work)
+        self.assertTrue(self.decisions.submit(card)["ok"])
+        self.t.withdraw(self.source)
+        self.assert_only_independent(self.t.turn(PEER,OWNER))
+        packet=self.t.turn(self.boss)
+        self.assertIn("Keep this draft internal.",str(packet["messages"]))
+        self.assertNotIn(fixture.FACT,str(packet))
+        self.assertNotIn(work,packet["my_work"]["revisable_ids"])
+        self.assertEqual(self.f.one("SELECT body FROM org_work WHERE id=?",work)[0],fixture.FACT)
+
+    def test_correcting_a_brief_during_delivery_blocks_the_derived_answer(self):
+        self.brief()
+        sent=self.t.turn(PEER,OWNER,report=fixture.FACT,during=self.correct,memory=fixture.FACT)
+        self.assertIn(fixture.FACT,str(sent["my_work"]))
+        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
+        self.assertFalse(self.t.active(fixture.FACT))
+        self.assert_only_independent(self.t.turn(PEER))
+
+    def test_work_reference_and_repeated_report_retain_the_original_source(self):
+        work=self.brief()
+        sent=self.t.turn(PEER,OWNER,report=fixture.FACT,memory=fixture.view("work:"+str(work)))
+        self.assertIn(fixture.FACT,str(sent["my_work"]))
+        with store.database(self.f.path) as db:
+            self.assertTrue(org_perspective.changes(db,PEER,self.f.now))
+        self.correct()
+        with store.database(self.f.path) as db:
+            self.assertFalse(org_perspective.changes(db,PEER,self.f.now+2))
+        self.assertNotIn(fixture.FACT,str(self.t.turn(PEER,"What did the lead find?")))
+
+    def test_quote_recalled_from_an_earlier_review_stays_linked_after_restart(self):
+        self.t.turn(self.boss,quality=q.vote(self.job),memory=fixture.FACT)
+        packet=self.t.turn(self.boss,"Send the Red v12 finding for review.",
+                           messages=[mail(PEER,"Check this response. "+fixture.FACT),mail(PEER,AGENDA)])
+        self.assertIn(fixture.FACT,str(packet["memory"]))
+        self.t.withdraw(self.source)
+        self.assert_only_independent(self.t.turn(PEER,OWNER))
+
+    def test_author_rereading_a_brief_cannot_revive_its_evidence(self):
+        self.brief()
+        text="Before launch, check the draft. "+fixture.FACT
+        packet=self.t.turn(self.boss,"Which finding is in the latest brief?",memory=text)
+        self.assertIn(fixture.FACT,str(packet["my_work"]["inspect"]))
+        self.assertTrue(self.t.active(text))
+        self.correct()
+        self.assertFalse(self.t.active(text))
+
+    def test_short_approved_finding_is_distinct_from_a_reference_to_the_brand(self):
+        fact="Red v12 returned 0x01."
+        with store.database(self.f.path,write=True) as db:
+            job=self.t.tasks.launch(db,PEER)
+            note=self.t.tasks.finish(db,job,q.RESULT.replace(fixture.FACT,fact))
+        evidence=[dict(e) for e in q.EVIDENCE]
+        evidence[0]["quote"]=fact
+        text="Review the Red v12 name."
+        self.t.turn(self.boss,quality=q.vote(job,evidence=evidence),
+                    messages=[mail(q.AUTHOR,"Please verify. "+fact),mail(q.AUTHOR,text)])
+        self.t.withdraw(note)
+        packet=self.t.turn(q.AUTHOR,OWNER)
+        self.assertIn(text,str(packet["messages"]))
+        self.assertNotIn(fact,str(packet))
 
     def test_withdrawal_before_send_is_free_and_reoffers_other_inputs(self):
         self.assign(ASSIGN,AGENDA)

@@ -26,6 +26,29 @@ def links(db,events):
             WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(sorted(events)),))
 
 
+def work_events(db,keys):
+    """An immutable work revision owns exactly one creation event."""
+    if not keys or not installed(db):
+        return {}
+    return dict(db.execute("""SELECT id,work_id FROM org_events e WHERE kind='work'
+        AND work_id IN (SELECT value FROM json_each(?))
+        AND EXISTS (SELECT 1 FROM org_review_events l WHERE l.event=e.id)""",
+        (store.compact(sorted(keys)),)))
+
+
+def bind_work(db,context,key,spec):
+    if not key:
+        return
+    body=spec["body"]
+    if spec.get("story"):
+        body+=" "+store.compact(spec["story"])
+    jobs=dependencies(db,context,dict(title=spec["title"],body=body),prior=True)
+    if jobs:
+        db.execute("CREATE INDEX IF NOT EXISTS org_work_creation ON org_events(work_id) WHERE kind='work'")
+        event=db.execute("SELECT id FROM org_events WHERE kind='work' AND work_id=?",(key,)).fetchone()[0]
+        bind(db,event,jobs)
+
+
 def received(context):
     ids={m["id"] for m in context.get("messages",()) if m.get("kind")=="handoff"
          and m.get("body") and not m.get("held_event")}
@@ -38,18 +61,42 @@ def received(context):
 
 def copied(db,context,text):
     """Recognize a literal quoted sentence, never infer a dependency from a topic."""
+    from . import org_evidence,org_perspective
+    wording=org_evidence.key(text)
+    def quoted(body):
+        for part in re.split(r"(?<=[.!?])\s+|\n",body):
+            phrase=org_evidence.key(part).strip(".,!?")
+            if len(phrase)>=12 and phrase in wording and len(phrase.split())>=2 and re.search(
+                    r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",wording):
+                return True
+        return False
+
     messages={m["id"]:m["body"] for m in context.get("messages",())
               if m.get("kind")=="handoff" and m.get("body") and not m.get("held_event")}
     for key,job,_ in links(db,messages):
-        for part in re.split(r"(?<=[.!?])\s+|\n",messages[key]):
-            if len(part)>=24 and part in text:
-                yield job
-                break
+        if quoted(messages[key]):
+            yield job
+    work=context.get("my_work",{})
+    used={item["id"] for item in [work.get("inspect"),*work.get("also_attached",())]
+          if item and quoted(item.get("body",""))}
+    for _,job,_ in links(db,work_events(db,used)):
+        yield job
+    # A recalled reflection can cite a result that is no longer in this
+    # turn's task list. Follow only the words and note IDs actually shown.
+    notes={n["id"] for n in context.get("memory",()) if n.get("id") and quoted(n.get("body",""))}
+    if notes and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
+        ancestry=""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
+            ancestry="UNION SELECT i.source FROM org_note_inputs i JOIN origins o ON i.result=o.id"
+        for (job,) in db.execute(f"""WITH RECURSIVE origins(id) AS (
+                SELECT value FROM json_each(?) {ancestry})
+                SELECT id FROM org_sessions WHERE note IN origins AND state='completed'""",
+                (store.compact(sorted(notes)),)):
+            yield job
     # The reviewer can quote a finding without naming the task. Compare only
     # the exact approved excerpts from results already in this packet.
-    from . import org_evidence,org_perspective
     returned,offered=org_perspective._task_ids(context)
-    if not (returned or offered) or len(text)<24:
+    if not (returned or offered):
         return
     excerpts={row["task_id"]:row["result"] for name in ("quality_inbox","quality_followup")
               for row in context.get(name,()) if row.get("result")}
@@ -57,7 +104,6 @@ def copied(db,context,text):
                     for row in context.get(name,()) if row.get("id") in returned and row.get("result")})
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_task_tests'").fetchone():
         return
-    wording=org_evidence.key(text)
     for ident,proof in db.execute("""SELECT t.job,t.evidence FROM org_task_tests t JOIN org_quality q ON q.job=t.job
                  WHERE q.status='met' AND t.job IN (SELECT value FROM json_each(?))""",
                  (store.compact(list(excerpts)),)):
@@ -67,18 +113,19 @@ def copied(db,context,text):
             start,end=item.get("start"),item.get("end")
             if type(start)!=int or type(end)!=int or not 0<=start<end<=len(excerpts[ident]):
                 continue
-            phrase=org_evidence.key(excerpts[ident][start:end]).strip(".,!?")
-            if len(phrase)>=24 and re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",wording):
+            if quoted(excerpts[ident][start:end]):
                 yield ident
                 break
 
 
-def dependencies(db,context,mail,*,reply=None,prior=False):
+def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):
     """A number in prose is never authority to read a different member's job."""
     from . import org_perspective, org_quality, org_sessions
     parents=set(mail.get("answering",()))
     if reply:
         parents.add(reply)
+    if attachment:
+        parents.update(work_events(db,[attachment]))
     jobs={job for _,job,_ in links(db,parents)}
     text=(mail.get("subject") or mail.get("title",""))+" "+mail.get("body","")
     jobs.update(copied(db,context,text))

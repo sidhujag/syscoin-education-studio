@@ -966,6 +966,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         result=dict(result,follow_up="",team_lesson="")
         if context.get("group_request"):
             result["group_reply"]=report
+    from . import org_review_links
+    org_review_links.bind_work(db,context,work_id,spec)
     report_work = work_id
     if signal in ("owner","delegate"):
         try:
@@ -996,7 +998,6 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     def failed_message(title,reason):
         event(db,now,actor,"returned",title,reason,reply_to=report_id if signal in ("owner","delegate") else None)
         failures.append(reason)
-    from . import org_review_links
     recipients = {entry["id"] for entry in context["contacts"]}
     if not manager:
         recipients.intersection_update([who["parent_id"]])
@@ -1035,7 +1036,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             text=org_attendance.private_answer(db,actor,now,context,result,mail,attendance)
             reply=mail.get("attendance_for") or reply
             org_replies.answering_check(db,actor,recipient,mail,reply)
-            jobs=org_review_links.dependencies(db,context,mail,reply=reply,prior=True)
+            jobs=org_review_links.dependencies(db,context,mail,reply=reply,prior=True,attachment=attachment)
         except ValueError as error:
             failed_message("Message held",str(error))
             continue
@@ -1106,6 +1107,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     boundary=None
     if (not held and staffing not in ("retire","replace") and (memory or result.get("team_lesson"))
             and ((isinstance(plan,dict) and plan.get("inspired_by")) or org_review_links.received(context)
+                 or context.get("memory") or context.get("my_work",{}).get("inspect")
                  or any(context.get(k) for k in ("my_tasks","requested_tasks","quality_inbox","quality_followup")))):
         boundary=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
     reflection = None

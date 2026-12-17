@@ -217,6 +217,9 @@ class Inputs:
                 self.used.update(projects)
         if family=="event":
             hidden.update(org_review_links.hidden(db,set(keys)-hidden,watch=self.review_events))
+        elif family=="work":
+            events=org_review_links.work_events(db,set(keys)-hidden)
+            hidden.update(events[e] for e in org_review_links.hidden(db,events,watch=self.review_events))
         return hidden
 
     def projects(self, db, now, items):

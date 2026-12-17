@@ -6,7 +6,7 @@ import uuid
 
 from . import model as contract, org_coding as jobs, org_coder, org_patch
 from . import org_engineering as eng, org_runtime as runtime, org_store as store
-from . import cloud_background as background
+from . import cloud_background as background, org_pods
 from .org_store import compact, database
 from .model import StepError
 
@@ -71,6 +71,7 @@ class Assignment:
         self.hosted_model = runtime.api_model(swarm)
         self.key, self.lease = key, lease
         self.progress=self.step=None
+        self.claim=None
         self.max_attempts=2
         self.private=False
 
@@ -125,7 +126,8 @@ class Assignment:
         # Also runs inside the final provider authorization transaction.
         job = self.live(db)
         ctl = store.settings(db)
-        if (runtime.provider_hold(ctl,now) or job["calls"]>=jobs.MAX_CALLS or
+        if (self.claim!=(job["turn_id"],job["engineer_id"]) or
+                runtime.provider_hold(ctl,now) or job["calls"]>=jobs.MAX_CALLS or
                 _budget_full(db,ctl,now,job,sending=True)):
             return False
         db.execute("UPDATE org_coding SET calls=calls+1,updated_at=? WHERE id=?",(now,self.key))
@@ -155,22 +157,26 @@ class Assignment:
                 raise eng.Refused("No background capacity is available. Retry when the organization has capacity.")
             key,_,model = runtime._reserve(db,store.settings(db),actor,now,
                 slot=slot, model=self.hosted_model)
+            pod=org_pods.open_turn(db,self.swarm,key,actor,"engineering",model,self.clock)
+            identity=pod.identity
+            self.claim=key,actor
             db.execute("UPDATE org_reasoning SET effort=?,reason='Engineering issue' WHERE turn_id=?",(effort,key))
             db.execute("""UPDATE org_coding SET turn_id=?,detail='Reading source and preparing the change.',
                           deadline=?,updated_at=? WHERE id=?""",(key,now+600,now,self.key))
         def before_send():
             self.verify_source()
             options = dict(hosted_model=self.hosted_model,coding=True)
-            runtime._sending(self.path,key,self.clock,inputs=self,swarm=self.swarm,**options)
+            runtime._sending(self.path,key,self.clock,identity=identity,turn_model=model,
+                             inputs=self,swarm=self.swarm,**options)
         usage, status, unspent = None,"interrupted",False
         try:
-            request = runtime.api_request(self.swarm,"engineering",key=key,clock=self.clock)
+            request = pod.request(key)
             if self.step:
                 self.step.start(key,request,before_send)
             result,usage = request("engineering_issue",model,context,schema,instructions,
                 output_tokens=16000, timeout=260, effort=effort,before_send=before_send)
             with database(self.path) as db:
-                runtime._live(db,key,self.now())
+                runtime._live(db,key,self.now(),identity=identity,model=model)
                 self.live(db)
             if not contract._matches(result,schema):
                 raise eng.Refused("The engineering response was incomplete.")

@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
          "inbox","cleanup","community","learning"}
 WRITES = {"storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
-          "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public"}
+          "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
+          "member-preferences"}
 
 
 @dataclass(frozen=True)
@@ -79,7 +80,7 @@ class Service:
             db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
             model_provider="api",
             org_community_viewers=lambda:config.viewers,
-            org_api_request=cloud_provider.Provider(self.vault.read, for_sector=self.vault.for_sector),
+            org_api_request=cloud_provider.Provider(None, for_sector=self.vault.for_sector),
             org_api_model=config.model, org_deployment=config.deployment,
             org_routes=config.inference_routes, org_inference_adapters=dict(inference_adapters or {}),
             org_parallelism=config.workers, org_shutdown=threading.Event(), org_cloud_engineering=True,
@@ -220,6 +221,14 @@ class Service:
         if op=="compute":
             from . import cloud_rental
             return response(cloud_rental.change(self,data))
+        if op=="member-preferences":
+            from . import org_pods
+            if set(data)!={"member","revision","voice","recall"}:
+                raise ValueError("Submit only the current member's preferences.")
+            with org_store.database(self.swarm.db_path,write=True) as db:
+                updated=org_pods.configure(db,data["member"],revision=data["revision"],
+                                           voice=data["voice"],recall=data["recall"])
+            return response({"preferences":updated.view()})
         if op == "messages":
             if not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
                 return error(400, "Choose one member.")
@@ -247,11 +256,16 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,history["items"],db=db)
+                from . import org_pods
+                # The owner can edit the profile from any page. A fresh read
+                # recovers a lost save receipt or a conflict in another tab.
+                prefs=org_pods.preferences(db,member)
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],
+                             **({"preferences":prefs.view()} if prefs else {}),
                              **({"direct":direct} if direct else {}),
                              **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),

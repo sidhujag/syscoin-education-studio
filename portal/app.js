@@ -1,6 +1,6 @@
 import { $, node, text } from "./ui.js";
 import { communityPanel } from "./community.js";
-import { chatPanel } from "./chat.js";
+import { chatPanel, memberPreferences } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { groups } from "./groups.js";
 import { drawWork, decisionWait, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
@@ -37,6 +37,7 @@ const site=sitePrompt(body=>change(async()=>{
 const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,model:()=>session?.direct_model,
   ready:()=>!waitingRoster,
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
+const preferences=memberPreferences(api,()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null);
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,opened:showConversation});
 const voice=voicePanel(api,(id,ended)=>{
   if(ended&&roster.has(ended)){
@@ -63,7 +64,7 @@ const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,
   canSwitch(key){
     if(busy||retired||!owner())return false;
     if(conversation()===key)return true;
-    if(voice.active()||chat.hasDraft()||pendingPost||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
+    if(voice.active()||chat.hasDraft()||preferences.editing()||pendingPost||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
       if($("detail").open)text("receipt","New message in your inbox. Finish here to open it.");
       return false;
     }
@@ -479,6 +480,7 @@ function memberName(id){
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
 function resetThread(){
+  preferences.reset();
   meetRequest=null;
   $("meet-notice").hidden=true;
   setFormer(false);
@@ -764,7 +766,7 @@ function inspect(id){
     $("reports").append(node("h3","","Direct reports"));
     for(const m of reports) {
       const b=node("button","sub",m.name);
-      b.onclick=()=>{if(!chat.hasDraft()||confirm("Discard the unsent draft?"))inspect(m.id);};
+      b.onclick=()=>{if(canLeaveChat())inspect(m.id);};
       $("reports").append(b);
     }
   }
@@ -774,8 +776,13 @@ function inspect(id){
   if(!$("detail").open)$("detail").showModal();
   if(owner()) refresh();
 }
+function canLeaveChat(){
+  if(preferences.editing())return confirm(chat.hasDraft()?
+    "Discard your draft and unsaved voice and memory changes?":"Discard unsaved voice and memory changes?");
+  return !chat.hasDraft()||confirm("Discard the unsent draft?");
+}
 function leaveChat(){
-  if(chat.hasDraft()&&!confirm("Discard the unsent draft?"))return;
+  if(!canLeaveChat())return;
   selected=null;version++;pendingPost=null;
   $("messages").replaceChildren();$("recent").replaceChildren();$("reports").replaceChildren();
   resetThread();$("detail").close();
@@ -792,7 +799,7 @@ $("activity").addEventListener("click",event=>{
 $("call-renew").onclick=e=>{
   e.preventDefault();
   if(!owner()||!selected||thread||busy||retired)return;
-  if(chat.hasDraft()&&!confirm("Discard the unsent draft?"))return;
+  if(!canLeaveChat())return;
   // Only the roster ID travels through sign-in. Never store a private draft.
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
@@ -808,6 +815,7 @@ function setFormer(value){
   $("draft").readOnly=value;
   $("post").disabled=busy||value;
   if(value){
+    preferences.reset();
     $("direct-mode").hidden=true;
     drawMeet();
   }
@@ -937,6 +945,7 @@ function drawMeet(meet,stale=false){
 function drawMessages(list){
   if((thread?list.thread:list.member)!==selected)return;
   if(thread)drawAudience(list);
+  else if(list.preferences||!messageCursor)preferences.draw(list.preferences);
   const paused=list.reply_holds||[];
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
   const note=paused.length?"Chat replies from "+people+" are paused. Review in Settings → Remote work.":"";

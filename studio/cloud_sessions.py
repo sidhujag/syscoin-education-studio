@@ -5,7 +5,8 @@ import time
 from hashlib import sha256
 import logging
 
-from . import (cloud_agents, cloud_events, cloud_memory, cloud_provider, cloud_session_api, cloud_session_services, cloud_tools, org_capacity, org_lineage, org_runtime,
+from . import (cloud_agents, cloud_events, cloud_memory, cloud_provider, cloud_session_api, cloud_session_services,
+               cloud_sponsor, cloud_tools, org_capacity, org_lineage, org_runtime,
                org_sessions as tasks, org_steering, org_store as store)
 
 LOG = logging.getLogger(__name__)
@@ -20,13 +21,14 @@ def configure(service, data):
 
 
 def _select(db, now, hint=None):
+    owned="""SELECT s.* FROM org_sessions s JOIN org_turns t ON t.id=s.turn AND t.member_id=s.actor"""
     if hint is not None:
         if cloud_events.ready(db,now).get(cloud_events.SESSION)!=hint:
             return
-        return db.execute("""SELECT * FROM org_sessions WHERE id=? AND due<=? AND state='running'
-                            AND session!='' AND token='' AND cancel=0""",(hint,now)).fetchone()
-    return db.execute(f"""SELECT * FROM org_sessions WHERE state IN {tasks.OPEN} AND due<=?
-        ORDER BY cancel DESC, due, id LIMIT 1""",(now,)).fetchone()
+        return db.execute(owned+""" WHERE s.id=? AND due<=? AND state='running'
+                                AND session!='' AND token='' AND cancel=0""",(hint,now)).fetchone()
+    return db.execute(owned+f""" WHERE state IN {tasks.OPEN} AND due<=?
+        ORDER BY cancel DESC, due, s.id LIMIT 1""",(now,)).fetchone()
 
 
 def _fits(db,swarm,job,now):
@@ -110,7 +112,8 @@ def _begin(service, job, clock):
                        (job["id"],job["token"],now)).fetchone()
         if row and not org_runtime.maintenance_allowed(db,swarm,epoch=row["epoch"]):
             return False
-        if row and not tasks.valid(db,row,now,swarm):
+        if row and (not tasks.valid(db,row,now,swarm)
+                    or any(row[k]!=job[k] for k in ("actor","sector","turn","nonce"))):
             db.execute("UPDATE org_sessions SET state='cancelled',updated=? WHERE id=?",(now,job["id"]))
             return False
         if row and not _allowance(db,row,now):
@@ -453,14 +456,17 @@ def tick(service, clock=time.time, *, hint=None):
         metadata=service.vault.metadata()
         return metadata["revision"]==job["key_revision"] and metadata.get("configured",True)
     try:
-        revision,job["provider_events"]=cloud_events.route(service.vault,job["sector"])
+        # _claim verified the turn's owner and active grant. After revocation
+        # only reconciliation under the original member and team is permitted.
+        member=cloud_sponsor.Member(job["actor"],job["sector"])
+        revision,job["provider_events"]=cloud_events.route(service.vault,member.sector)
         current_key=revision==job["key_revision"]
         if not current_key:
             # A wake does not authorize looking up the old session with a new key.
             if job["state"]=="queued":
                 report=cloud_agents.Observation("cancelled")
         else:
-            key=service.vault.for_sector(job["sector"])
+            key=cloud_sponsor.credential(member,service.vault.for_sector)
             with cloud_agents.connection(key,observe_headers=headers) as client:
                 api = client.sessions
                 if job["state"]=="queued":

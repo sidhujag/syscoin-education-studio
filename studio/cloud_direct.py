@@ -2,7 +2,7 @@
 import time
 
 from . import (cloud_media, cloud_memory, cloud_provider, cloud_voice, model, org_attendance, org_capacity,
-               org_chat, org_continuity, org_directory, org_readers, org_review_links, org_runtime, org_spoken,
+               org_chat, org_continuity, org_directory, org_pods, org_readers, org_review_links, org_runtime, org_spoken,
                org_store as store)
 
 _GUIDE = """Reply in this member's own voice to the Studio owner's private message.
@@ -76,7 +76,7 @@ def _bind(db,report,body,memory,sources):
     org_review_links.bind(db,report,set(org_review_links.copied(db,context,body)))
 
 
-def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sources=None,views=None):
+def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sources=None,views=None,recall=None):
     who=store.member(db,actor)
     item=org_chat.history(db,now,"dm:"+actor,before=message+1)["items"][-1]
     if (item["id"]!=message or item["member_id"]!="owner" or item["kind"]!="message"
@@ -94,7 +94,7 @@ def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sour
     person=cloud_memory.identity(db,who,snapshot,private=True,query=text)
     person["as_of_utc"]=org_spoken.utc(snapshot)
     shown,omitted=cloud_voice._private_view(db,who,now,item["body"],person=person,before=message,
-                                            own_notes=own_notes,evidence=evidence)
+                                            own_notes=own_notes,evidence=evidence,recall=recall)
     history=org_spoken.history(db,actor,now,before=message,own_notes=own_notes,origins=origins,**omitted)
     memory=cloud_voice._memory(db,who,item["body"][:300],now,getattr(swarm,"org_index",None),False,
                                before=message,own_notes=own_notes,evidence=evidence,shown=shown)
@@ -168,7 +168,10 @@ def reply(service, data, *, clock=time.time):
             own_notes=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
             sources=[]
             views=[]
-            sector,context=_packet(db,swarm,actor,message,now,own_notes=own_notes,sources=sources,views=views)
+            # Keep this reply's presentation preference stable, but re-read the evidence.
+            recall=org_pods.settings(db,actor).recall
+            sector,context=_packet(db,swarm,actor,message,now,own_notes=own_notes,sources=sources,
+                                   views=views,recall=recall)
             schema=dict(_SCHEMA,properties=_SCHEMA["properties"].copy(),required=["answer"])
             guide=_GUIDE+org_attendance.offer(db,actor,now,context,schema)
             org_capacity.ensure_limits(db,swarm.org_parallelism)
@@ -176,6 +179,8 @@ def reply(service, data, *, clock=time.time):
             key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
                 VALUES(?,?,?,?,?,'preparing',?)""",
                 (actor,ctl["epoch"],now,now+_LEASE,selected,slot)).lastrowid
+            pod=org_pods.open_turn(db,swarm,key,actor,sector,selected,clock)
+            identity=pod.identity
             db.execute("INSERT INTO org_reasoning VALUES(?,'low','Private reply')",(key,))
             db.execute("UPDATE org_direct_replies SET turn_id=? WHERE message=?",(key,message))
 
@@ -183,7 +188,8 @@ def reply(service, data, *, clock=time.time):
         row=db.execute("""SELECT 1 FROM org_turns t JOIN org_direct_replies d ON d.turn_id=t.id
              JOIN org_control c ON c.epoch=t.epoch JOIN org_members m ON m.id=t.member_id
              WHERE d.message=? AND t.id=? AND m.active AND NOT c.enabled AND c.version=?
-             AND t.status=? AND t.deadline>?""",(message,key,data["version"],phase,at)).fetchone()
+             AND t.status=? AND t.deadline>? AND t.member_id=? AND m.sector=? AND t.model=?""",
+             (message,key,data["version"],phase,at,identity.actor,identity.sector,selected)).fetchone()
         if (not row or org_runtime._shutdown(swarm) or selected!=org_runtime.api_model(swarm)
                 or (latest(db,actor,at) or {}).get("id")!=message):
             return False
@@ -193,7 +199,8 @@ def reply(service, data, *, clock=time.time):
             # Attendance has its own revision and is checked at commit. A
             # changing call must not discard an otherwise valid paid reply.
             checked=[]
-            packet=_packet(db,swarm,actor,message,at,identity_at=now,own_notes=own_notes,sources=checked)
+            packet=_packet(db,swarm,actor,message,at,identity_at=now,own_notes=own_notes,
+                           sources=checked,recall=recall)
             return checked==sources and (sector,{k:v for k,v in context.items() if k!="meet"})==packet
         except ValueError:
             return False
@@ -217,7 +224,7 @@ def reply(service, data, *, clock=time.time):
             with store.database(swarm.db_path) as db:
                 recording=cloud_understand.plan(db,swarm,actor,key,clock,images,selected,
                     lambda db,at: current(db,at,"working") and swarm.org_route_revision()==route["revision"])
-        request=org_runtime.api_request(swarm,sector,key=key,clock=clock)
+        request=pod.request(key)
         result,usage=request("organization_turn",selected,context,schema,guide,
                 output_tokens=1200,effort="low",timeout=30,images=images,before_send=before_send,
                 **(dict(recording=recording) if recording else {}))

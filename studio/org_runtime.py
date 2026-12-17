@@ -6,7 +6,7 @@ import time
 import unicodedata
 
 from . import org_experiments, org_agenda, org_chat, org_coordination, org_decisions, org_direction, org_lineage, org_personality, org_recall, org_replies
-from . import model as contract, org_capacity, org_dispatch, org_growth, org_brain as brain, org_roster as roster, org_work as work
+from . import cloud_sponsor, model as contract, org_capacity, org_dispatch, org_growth, org_brain as brain, org_roster as roster, org_work as work
 from .org_store import DAY, Held, clean, compact, database, event, hire, member, remember, retire, settings
 from .model import StepError
 
@@ -126,8 +126,8 @@ def maintenance_allowed(db, swarm, *, epoch=None):
             or api_authorized(db, swarm))
 
 
-def api_request(swarm, sector, *, key, clock):
-    """Choose a key from the roster, never from model output or message content."""
+def api_request(swarm, identity, *, key, clock):
+    """Route the operator of the reserved turn, independent of its prompt."""
     from .cloud_provider import Provider
     request = swarm.org_api_request
     if not isinstance(request,Provider):
@@ -142,7 +142,9 @@ def api_request(swarm, sector, *, key, clock):
             turn=db.execute("SELECT epoch FROM org_turns WHERE id=? AND charged=1",(key,)).fetchone()
             if turn:
                 org_capacity.block(db,turn[0],int(clock()),issue)
-    return request.routed(sector,observe,block)
+    if type(identity) is not cloud_sponsor.Member:
+        raise Interrupted()
+    return request.routed(identity,observe,block)
 
 
 def _provider_current(db, swarm, model):
@@ -421,11 +423,11 @@ def _reserve(db,ctl,actor,now,*,slot="",model=org_growth.MODEL):
     return key, actor, model
 
 
-def _live(db, key, now, status="working"):
-    row = db.execute("""SELECT t.member_id FROM org_turns t JOIN org_control c ON c.epoch=t.epoch
+def _live(db, key, now, status="working", *, identity=None, model=None):
+    row = db.execute("""SELECT t.member_id,m.sector,t.model FROM org_turns t JOIN org_control c ON c.epoch=t.epoch
         JOIN org_members m ON m.id=t.member_id
         WHERE m.active AND t.id=? AND t.status=? AND t.deadline>? AND c.enabled""", (key,status,now)).fetchone()
-    if not row:
+    if not row or identity is not None and tuple(row)!=(identity.actor,identity.sector,model):
         raise Interrupted()
     return row["member_id"]
 
@@ -488,7 +490,7 @@ def _offer_search(db,ctl,now,key,swarm,used,*,reserved,priority,held,infer=False
     return int(fits(1))
 
 
-def _sending(path, key, now, *, brief_context=None, inputs=None,
+def _sending(path, key, now, *, identity, turn_model, brief_context=None, inputs=None,
              swarm=None, revisions=None, early_improvement=False,
              hosted_model=None, coding=False, lookup=False, offer_lookup=False, offer_infer=False,
              claimed_through=None, exchange=None):
@@ -503,7 +505,9 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
                                                            before=key,job_id=inputs.key if coding else None)
                              or not _provider_current(db,swarm,hosted_model)):
             raise Interrupted()
-        actor = _live(db,key,now,"preparing")
+        actor = _live(db,key,now,"preparing",identity=identity,model=turn_model)
+        if brief_context is not None and brief_context["you"]["id"]!=actor:
+            raise Interrupted()
         if inputs and not inputs.current(db,now):
             raise Interrupted()
         if brief_context is not None:
@@ -678,10 +682,17 @@ def _decision(db, now, who, proposal, context):
     action = proposal["action"]
     if not action:
         return
+    source=proposal.get("for_owner",0)
+    if type(source) is not int or (source and source not in org_replies.questions(context)):
+        raise ValueError("The staffing request did not match a current owner question.")
     key = who["id"]
     if who["rank"]=="staff":
         raise ValueError("Only managers can change the team.")
     reason = clean(proposal["reason"],500,"decision reason")
+    if proposal.get("candidate") or action in ("refer","decline"):
+        from . import org_candidates
+        if action!="hire":
+            return org_candidates.review(db,now,who,proposal,context)
     if action in ("coach","recognize"):
         target = member(db,proposal["member_id"])
         if target["parent_id"]!=key:
@@ -698,11 +709,15 @@ def _decision(db, now, who, proposal, context):
                for r in db.execute("SELECT role,region FROM org_members WHERE active AND parent_id=?", (key,))):
             raise ValueError("A direct report already has that role and audience.")
         senior=proposal["rank"]=="expert"
-        new = hire(db,now,who,"staff" if senior else proposal["rank"],role=role,region=region,reason=reason)
+        if proposal.get("candidate"):
+            new = org_candidates.hire(db,now,who,proposal,context,role=role,region=region,reason=reason)
+        else:
+            new = hire(db,now,who,"staff" if senior else proposal["rank"],role=role,region=region,reason=reason)
         if senior:
             from . import org_reviews
             org_reviews.expert(db,key,new,now,reason)
-        remember(db,now,key,"team",who,"lesson",f"Why we added {member(db,new)['name']}",reason,"Hiring decision")
+        if not proposal.get("candidate"):
+            remember(db,now,key,"team",who,"lesson",f"Why we added {member(db,new)['name']}",reason,"Hiring decision")
         return f"{member(db,new)['name']} joined as {role}."
     if action not in ("retire","replace"):
         raise ValueError("Unknown staffing decision.")
@@ -767,6 +782,9 @@ def _staffing_target(context,result):
     """A legacy reply without a target cannot claim a batch of owner questions."""
     ids=org_replies.questions(context)
     source=result["management"].get("for_owner")
+    if source is None and result["management"].get("candidate"):
+        # Intake is independent of owner mail unless the reviewer identified an explicit request.
+        return 0
     if source is None and len(ids)<2:
         return None
     return source if type(source) is int and source in ids else 0
@@ -1033,8 +1051,8 @@ def _append_task_answer(db,report_id,group_answer,answer):
 
 
 def _finish(db, key, now, context, result, usage, observation, spec, trace=(), invited_through=0, *,
-            revisions, early_improvement=False, inputs=None):
-    actor = _live(db,key,now)
+            revisions, early_improvement=False, inputs=None, identity=None, model=None):
+    actor = _live(db,key,now,identity=identity,model=model)
     _check_context(db,now,context,revisions)
     who = member(db,actor)
     from . import org_checkins
@@ -1799,12 +1817,21 @@ def process_one(swarm, *, clock=time.time):
             db.execute("UPDATE org_turns SET model=? WHERE id=?",(profile.model,claim[0]))
         # Retain the reason for an early wake across the preparation boundary.
         chosen=member(db,claim[1])
+        from . import org_pods
+        pod=org_pods.open_turn(db,swarm,claim[0],claim[1],chosen["sector"],claim[2],clock)
         study_wake=(chosen["next_at"]>now and not 0<chosen["review_at"]<=now
                     and chosen["id"] in org_experiments.due(db,now))
         # Event and notebook IDs distinguish arrivals even in the same second.
         claimed_through=db.execute("""SELECT coalesce((SELECT max(id) FROM org_events),0),
                                            coalesce((SELECT max(id) FROM org_notes),0)""").fetchone()
-    key, actor, model = claim
+    return _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through)
+
+
+def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through):
+    """One isolated member context, sharing the scheduler's existing accounting and tools."""
+    path=swarm.db_path
+    identity=pod.identity
+    key,actor,model=pod.turn,identity.actor,pod.model
     usage = None
     looked_up = False
     recording = None
@@ -1816,7 +1843,7 @@ def process_one(swarm, *, clock=time.time):
             # Judge availability against the preparation time, keeping the
             # original claim boundary for concurrent owner messages.
             now = max(now,int(clock()))
-            who = member(db,actor)
+            who = pod.current_member(db)
             effort = db.execute("SELECT effort FROM org_reasoning WHERE turn_id=?", (key,)).fetchone()[0]
             # A pass covers all invitations waiting at the start, including subsequent pages.
             invited_through = db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
@@ -1920,7 +1947,7 @@ def process_one(swarm, *, clock=time.time):
             if images:
                 from . import cloud_understand
                 def current_media(db,at):
-                    _live(db,key,at)
+                    _live(db,key,at,identity=identity,model=model)
                     _check_context(db,at,context,revisions)
                     return (not _shutdown(swarm) and _provider_current(db,swarm,hosted_model)
                             and inputs.current(db,at))
@@ -1932,23 +1959,25 @@ def process_one(swarm, *, clock=time.time):
                                  "without sound. Say when you need more detail.")
             if not exchange:
                 # Wait for group routing, staff checks and the final tool allowance.
-                from . import org_personal
+                from . import org_candidates, org_personal
+                instructions+=org_candidates.offer(db,now,who,context,schema)
                 instructions+=org_personal.offer(db,who,context,schema,now,worker=inputs,browse=offer_lookup)
-                if inputs.personal_scope and (records:=getattr(swarm,"org_private_records",None)) is not None:
+                if inputs.personal_scope and (records:=pod.notes()) is not None:
                     from . import org_private_notes
                     inputs.private_records=records
                     instructions+=org_private_notes.offer(db,who,context,schema,now,records=records,
                                                           worker=inputs,browse=offer_lookup)
         phase = "checking the reply format"
         program_continuation = False
-        def before_send():
-            return _sending(path,key,clock,brief_context=context,inputs=inputs,lookup=looked_up,
+        def before_send(turn_model=model):
+            return _sending(path,key,clock,identity=identity,turn_model=turn_model,
+                     brief_context=context,inputs=inputs,lookup=looked_up,
                      claimed_through=claimed_through,exchange=exchange,
                      offer_lookup=offer_lookup and (not looked_up or program_continuation),
                      offer_infer=offer_lookup and not looked_up,
                      swarm=swarm,revisions=revisions,early_improvement=early_improvement,
                      hosted_model=hosted_model)
-        request = api_request(swarm,who["sector"],key=key,clock=clock)
+        request = pod.request(key)
         if exchange:
             packet,schema,instructions=exchange.request()
             result,usage=request("organization_turn",model,packet,schema,instructions,
@@ -1957,7 +1986,7 @@ def process_one(swarm, *, clock=time.time):
                 raise ValueError("The exchange response was incomplete.")
             with database(path,write=True) as db:
                 ended=int(clock())
-                if (_live(db,key,ended)!=actor or not _provider_current(db,swarm,hosted_model)
+                if (_live(db,key,ended,identity=identity,model=model)!=actor or not _provider_current(db,swarm,hosted_model)
                         or not inputs.current(db,ended)
                         or not exchange.finish(db,swarm,actor,ended,key,result)):
                     raise Interrupted()
@@ -1975,13 +2004,14 @@ def process_one(swarm, *, clock=time.time):
             program_continuation = isinstance(result,cloud_tools.SkillCalls) and result.another_batch
             key,matches = cloud_tools.continuation(swarm,key,clock,result,usage,who,context,revisions,inputs,trace)
             usage = None
-            request = api_request(swarm,who["sector"],key=key,clock=clock)
+            request = pod.request(key)
             if isinstance(result,cloud_tools.Inference):
-                reply,usage=request.infer(result,before_send=before_send,**matches)
+                child_model=matches["model"]
+                reply,usage=request.infer(result,before_send=lambda:before_send(child_model),**matches)
                 key,matches=cloud_tools.continuation(swarm,key,clock,result,usage,who,context,revisions,
                                                     inputs,trace,reply=reply)
                 usage=None
-                request=api_request(swarm,who["sector"],key=key,clock=clock)
+                request=pod.request(key)
             result, usage = request("organization_turn",model,context,schema,instructions,
                 output_tokens=3400,timeout=230,effort=effort,before_send=before_send,
                 **({"routes":routes} if routes else {}),
@@ -1994,13 +2024,13 @@ def process_one(swarm, *, clock=time.time):
                 or result.get("private_note") is not None):
             result=org_personal.private_reply(who,result,inputs=inputs)
         with database(path) as db:
-            _live(db,key,int(clock()))
+            _live(db,key,int(clock()),identity=identity,model=model)
         phase = "checking a reading"
         observation = work.observe(swarm,who,result["read"],result["reference"],int(clock()))
         if observation:
             observation["observed_at"] = int(clock())
         with database(path) as db:
-            _live(db,key,int(clock()))
+            _live(db,key,int(clock()),identity=identity,model=model)
         phase = "checking the deliverable"
         spec = work.prepare(result["deliverable"],observation)
         phase = "checking the member's proposed changes"
@@ -2021,7 +2051,8 @@ def process_one(swarm, *, clock=time.time):
                 if inputs.reference_sources:
                     context=dict(context,_reference_sources=org_reference_sources.relay(inputs))
                 recovery = _finish(db,key,ended,context,result,usage,observation,spec,trace,
-                                   invited_through,revisions=revisions,early_improvement=early_improvement,inputs=inputs)
+                                   invited_through,revisions=revisions,early_improvement=early_improvement,
+                                   inputs=inputs,identity=identity,model=model)
             if recovery:
                 # Recording consumed the prior wake. An archive or reassignment
                 # can now cancel this correction without advancing ordinary work.

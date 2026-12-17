@@ -10,7 +10,7 @@ import time
 from typing import NamedTuple
 
 from . import (org_chat, org_conversation as conversation, org_coordination, org_decisions, org_dialogue_index,
-               org_delivery, org_dialogue, org_episodes, org_meet_history, org_spoken, org_store as store)
+               org_delivery, org_dialogue, org_episodes, org_meet_history, org_pods, org_spoken, org_store as store)
 
 _LIMIT = 48
 _BUDGET = 1400
@@ -490,7 +490,7 @@ def _display(rows,links,parents,key,terms,*,full):
     return item
 
 
-def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,questions=()):
+def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,questions=(),recall=None):
     who=_member(db,actor)
     if not who:
         return [],Stamp(actor)
@@ -557,6 +557,7 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
         rows.update(frontier)
     links=_relations(rows)
     parents={child:parent for parent,child in links.items()}
+    limit=6
     if exact:
         keys=[exact] if exact in rows and not rows[exact].hidden else []
         if keys and exact in links:
@@ -602,6 +603,13 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
             keys=[*relevant,*(k for k in keys if k not in relevant)]
         if pair:=_requested_history(rows,links,parents,query,search):
             keys=[*pair,*(k for k in keys if k not in pair)]
+        if not search:
+            # Only fresh background excerpts use the member's preference.
+            # Preserve requested history and the latest values of quoted sources.
+            requested=len(set(relevant).union(pair or ()))
+            if recall is None:
+                recall=org_pods.settings(db,actor).recall
+            limit=min(limit,max(requested,recall))
     out=[]
     shown=[]
     events=[]
@@ -626,7 +634,7 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
                 events.append(dict(id=ref[1],text=item[field]))
             elif ref[1] not in notes:
                 notes.append(ref[1])
-        if len(out)>=6:
+        if len(out)>=limit:
             break
     stamp=Stamp(actor,tuple(events),tuple(notes),
                 tuple(k[1] for k in links if k[0]=="dm"),tuple(k[1] for k in links if k[0]=="voice"),
@@ -634,9 +642,9 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
     return out,stamp
 
 
-def context(db,actor,now,query="",*,before=None,own_notes=None,direct=False,questions=()):
-    """Compact private continuity for an owner conversation. Never used in shared work."""
-    return _resolve(db,actor,now,query,before,own_notes,direct,False,questions=questions)
+def context(db,actor,now,query="",*,before=None,own_notes=None,direct=False,questions=(),recall=None):
+    """Private owner context. A stopped reply pins its original recall size across checks."""
+    return _resolve(db,actor,now,query,before,own_notes,direct,False,questions=questions,recall=recall)
 
 
 def lookup(db,actor,now,query,*,before=None,own_notes=None,direct=False):

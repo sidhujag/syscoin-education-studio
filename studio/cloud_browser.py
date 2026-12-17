@@ -4,7 +4,7 @@ import json
 import re
 import time
 
-from . import cloud_agents, org_sessions as tasks, org_store as store
+from . import cloud_agents, cloud_sponsor, org_sessions as tasks, org_store as store
 
 
 _STALE = "The browser request changed or ended. Refresh Work."
@@ -119,6 +119,7 @@ def _current(db,service,job,ticket):
         raise store.Conflict(_STALE)
     row=db.execute("""SELECT s.*,b.prompt,coalesce(m.memory,'') AS memory,coalesce(m.history,'') AS history
          FROM org_sessions s JOIN org_browser b ON s.id=b.job
+         JOIN org_turns t ON t.id=s.turn AND t.member_id=s.actor
          LEFT JOIN org_member_stores m ON m.actor=s.actor
          WHERE s.kind='browser' AND s.state='running' AND s.id=? AND b.ticket=? AND b.visible
          AND b.state='pending'""",(job,ticket)).fetchone()
@@ -142,7 +143,10 @@ def respond(service,data):
         response=_response(p,data)
     sent=False
     try:
-        with cloud_agents.connection(service.vault.for_sector(row["sector"])) as api:
+        member=cloud_sponsor.Member(row["actor"],row["sector"])
+        with cloud_agents.connection(cloud_sponsor.credential(member,service.vault.for_sector)) as api:
+            if service.vault.metadata()["revision"]!=row["key_revision"]:
+                raise store.Conflict(_STALE)
             remote=api.sessions.retrieve(row["session"])
             cloud_agents._identity(remote,row)
             spent=cloud_agents._usage(remote)["spent"]
@@ -162,7 +166,7 @@ def respond(service,data):
                 raise store.Conflict(_STALE)
             with store.database(path,write=True) as db:
                 fresh=_current(db,service,job,ticket)
-                if fresh["session"]!=row["session"] or fresh["nonce"]!=row["nonce"]:
+                if any(fresh[k]!=row[k] for k in ("session","nonce","actor","sector","turn","key_revision")):
                     raise store.Conflict(_STALE)
                 db.execute("UPDATE org_browser SET state='sent' WHERE job=? AND ticket=?",(job,ticket))
             sent=True

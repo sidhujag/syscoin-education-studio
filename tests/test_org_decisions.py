@@ -506,8 +506,51 @@ class Decisions(TestCase):
         self.assertTrue(f.tick(after=5,report="I lead this team."))
         self.assertEqual([m["id"] for m in f.sent[-1]["messages"]],waiting)
         if not independent:
-            self.assertNotIn("for_owner",f.request.call_args.args[3]["properties"]["management"]["properties"])
+            offered=f.request.call_args.args[3]["properties"]["management"]["properties"]
+            self.assertEqual(offered["for_owner"],{"type":"integer"})
         self.assertFalse(f.tick(after=305))
+
+    def check_single_hold(self,requested):
+        f=self.f
+        actor="engineering-team"
+        f.update("UPDATE org_control SET staffing=1")
+        question=f.ask(actor,"Hire another RPC engineer." if requested else "Who do you report to?")
+        answer="I report to Mika Soren."
+        change=proposal("hire",rank="staff",role="RPC engineer",region="Global",
+                        for_owner=question if requested else 0)
+        self.assertTrue(f.tick(after=5,management=change,report=answer))
+        offered=f.request.call_args.args[3]["properties"]["management"]["properties"]
+        self.assertEqual(offered["for_owner"],{"type":"integer"})
+        f.restart()
+        self.assertEqual(f.one("SELECT unread FROM org_events WHERE id=?",question)[0],int(not requested))
+        if not requested:
+            self.assertTrue(f.tick(after=5,report=answer))
+        reply,=f.rows("""SELECT e.body FROM org_chat_answers a JOIN org_events e ON e.id=a.report
+            WHERE a.message=?""",question)
+        if requested:
+            self.assertIn("already has that role",reply[0])
+        else:
+            self.assertEqual(reply[0],answer)
+
+    def test_single_owner_question_survives_an_independent_failed_hire(self):
+        self.check_single_hold(False)
+
+    def test_single_requested_hire_gets_the_refusal_on_the_question(self):
+        self.check_single_hold(True)
+
+    def test_unknown_target_cannot_authorize_or_consume_a_single_question(self):
+        f=self.f
+        actor="engineering-team"
+        f.update("UPDATE org_control SET staffing=1")
+        question=f.ask(actor,"Who do you report to?")
+        change=proposal("hire",rank="staff",role="RPC reliability engineer",region="Global",
+                        for_owner=question+42)
+        self.assertTrue(f.tick(after=5,management=change))
+        f.restart()
+        self.assertFalse(f.rows("SELECT id FROM org_members WHERE role='RPC reliability engineer'"))
+        self.assertTrue(f.one("SELECT unread FROM org_events WHERE id=?",question)[0])
+        self.assertTrue(f.tick(after=5,report="I report to Mika Soren."))
+        self.assertEqual(len(f.rows("SELECT report FROM org_chat_answers WHERE message=?",question)),1)
 
     def test_held_decision_keeps_earlier_unrelated_dm_unread(self):
         self.check_mixed_hold("first")

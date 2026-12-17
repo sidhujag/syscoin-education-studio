@@ -597,7 +597,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
     claim=asyncio.create_task(asyncio.to_thread(cloud_voice.reserve,service,invite.actor,invite.ticket,
                                               room=invite.room,expiry=invite.end,invitation=invite))
     try:
-        _,sector=await asyncio.shield(claim)
+        await asyncio.shield(claim)
     except asyncio.CancelledError as exc:
         await asyncio.gather(claim,return_exceptions=True)
         if not claim.cancelled() and claim.exception() is None:
@@ -648,7 +648,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                     socket=await connected
                 if time.time()>=floor.limits.get(invite.ticket,invite.end):
                     return
-                key=await asyncio.to_thread(service.vault.for_sector,sector)
+                key=await asyncio.to_thread(cloud_voice.credential,service,invite.ticket,address=invite.address)
                 await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,address=invite.address)
                 async with connect(key) as live:
                     profile=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,

@@ -7,16 +7,16 @@ import { mediaDraft, mediaViewer } from "./media.js";
 export function memberPreferences(api,member){
   const panel=$("member-preferences"),voice=$("member-voice"),recall=$("member-recall");
   const save=$("preference-save"),undo=$("preference-reset");
-  let saved=null,pending=null,checking=null;
+  let saved=null,pending=null,checking=null,unconfirmed=null;
   const valid=p=>p&&p.member===member()&&p.member&&Number.isSafeInteger(p.revision)&&p.revision>=0&&
     [3,6].includes(p.recall)&&Array.isArray(p.voices)&&p.voices.every(v=>typeof v==="string"&&v)&&
     p.voices.includes(p.default_voice)&&(p.voice===""||p.voices.includes(p.voice));
   const choice=()=>({voice:voice.value,recall:Number(recall.value)});
   const same=(a,b)=>a.voice===b.voice&&a.recall===b.recall;
-  const editing=()=>!!saved&&!same(choice(),pending||saved);
+  const editing=()=>!!saved&&(!!checking||!!unconfirmed||!same(choice(),pending||saved));
   const label=name=>name[0].toUpperCase()+name.slice(1);
   function reset(){
-    saved=pending=checking=null;
+    saved=pending=checking=unconfirmed=null;
     panel.hidden=true;panel.open=false;
     voice.replaceChildren();recall.value="6";
     text("preference-note","");
@@ -24,7 +24,7 @@ export function memberPreferences(api,member){
   }
   function controls(note=""){
     save.disabled=!!pending||!!checking||!editing();
-    undo.hidden=!!pending||!editing();
+    undo.hidden=!!pending||!!checking||!editing();
     text("preference-note",pending?"Saving…":checking?"Checking saved choices…":note);
   }
   function select(value){
@@ -35,16 +35,20 @@ export function memberPreferences(api,member){
     if(panel.hidden||saved&&next.revision<saved.revision)return;
     if(saved&&next.revision===saved.revision){
       if(checking){
-        checking=null;
+        // The poll may have started before the write. Allow retry, but
+        // retain the local edit until a new revision or an explicit reset.
+        unconfirmed=checking;checking=null;
         controls("Save unconfirmed. Review your choices.");
       }
       return;
     }
-    const request=pending||checking,confirmed=request&&same(next,request);
+    const request=pending||checking||unconfirmed,confirmed=request&&same(next,request);
     // A matching receipt only settles the submitted pair. An intervening
     // change from elsewhere must leave any unconfirmed local selection intact.
-    const draft=saved&&!same(choice(),confirmed?request:saved)?choice():null;
-    saved=next;pending=checking=null;
+    // Returning to the previous value is also an edit while a save is
+    // outstanding. A different tab may already have replaced that value.
+    const draft=saved&&(request||!same(choice(),saved))?choice():null;
+    saved=next;pending=checking=unconfirmed=null;
     voice.replaceChildren(new Option("Default · "+label(next.default_voice),""),
       ...next.voices.map(v=>new Option(label(v),v)));
     select(draft||next);
@@ -52,9 +56,10 @@ export function memberPreferences(api,member){
       editing()?"Changed elsewhere. Review before saving.":"");
   }
   voice.onchange=recall.onchange=()=>controls();
-  undo.onclick=()=>{if(saved&&!pending){select(saved);controls();}};
+  undo.onclick=()=>{if(saved&&!pending&&!checking){unconfirmed=null;select(saved);controls();}};
   save.onclick=async()=>{
     if(!panel.open||panel.hidden||!saved||saved.member!==member()||pending||checking||!editing())return;
+    unconfirmed=null;
     const request=pending={member:saved.member,revision:saved.revision,...choice()};
     controls();
     try{

@@ -6022,6 +6022,60 @@ test("Voice and memory · edits while saving survive a late receipt and an older
   assert.equal(await p.inputValue("#member-voice"),"shimmer");assert.equal(await p.inputValue("#member-recall"),"3");
   assert.equal(await p.inputValue("#draft"),"A new message");assert.equal(posts.length,1);
 });
+for(const pollFirst of [true,false])
+test("Voice and memory · reselected original survives another tab saving "+(pollFirst?"before":"after")+" conflict",async t=>{
+  const {p,handlers,posts,choices}=await preferenceChat(t);
+  choices.eng=memberChoices("eng",1,"ash",3);
+  await p.clock.fastForward(3800);
+  await p.waitForFunction(()=>document.querySelector("#member-voice").value==="ash");
+  const ack=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers["member-preferences"]=()=>{started.resolve();return ack.promise;};
+  await p.selectOption("#member-voice","shimmer");await p.click("#preference-save");await started.promise;
+  await p.selectOption("#member-voice","ash");await p.fill("#draft","Unsent message");
+  choices.eng=memberChoices("eng",2,"cedar",6);
+  const conflict=()=>ack.resolve({status:409,error:"Review."});
+  if(!pollFirst){
+    conflict();
+    await p.waitForSelector("#preference-note:has-text('Checking')");
+    assert.ok(await p.isHidden("#preference-reset"));
+  }
+  await p.clock.fastForward(3800);
+  await p.waitForSelector("#preference-note:has-text('Changed elsewhere')");
+  if(pollFirst){
+    const response=p.waitForResponse(r=>r.url().endsWith("op=member-preferences"));
+    conflict();await response;
+  }
+  assert.equal(await p.inputValue("#member-voice"),"ash");
+  assert.equal(await p.inputValue("#member-recall"),"3");
+  assert.ok(await p.isEnabled("#preference-save"));
+  await p.click("#preference-reset");
+  assert.equal(await p.inputValue("#member-voice"),"cedar");
+  assert.equal(await p.inputValue("#member-recall"),"6");
+  assert.equal(await p.inputValue("#draft"),"Unsent message");
+  assert.equal(posts.length,1);
+});
+test("Voice and memory · stale poll after losing receipt preserves a return to default",async t=>{
+  const {p,handlers,posts,choices}=await preferenceChat(t);
+  const ack=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers["member-preferences"]=()=>{started.resolve();return ack.promise;};
+  await p.selectOption("#member-voice","cedar");await p.click("#preference-save");await started.promise;
+  await p.selectOption("#member-voice","");
+  ack.resolve("drop");
+  await p.waitForSelector("#preference-note:has-text('Checking')");
+  p.once("dialog",d=>d.dismiss());await p.click("#reports button");
+  assert.equal(await p.textContent("#person"),"Sam");
+  await p.clock.fastForward(3800);
+  await p.waitForSelector("#preference-note:has-text('Save unconfirmed')");
+  assert.ok(await p.isEnabled("#preference-save"));
+  choices.eng=memberChoices("eng",1,"cedar");
+  await p.clock.fastForward(3800);
+  await p.waitForSelector("#preference-note:has-text('Earlier choices saved')");
+  assert.equal(await p.inputValue("#member-voice"),"");
+  assert.ok(await p.isEnabled("#preference-save"));
+  await p.click("#preference-reset");
+  assert.equal(await p.inputValue("#member-voice"),"cedar");
+  assert.equal(posts.length,1);
+});
 for(const issue of ["lost","conflict","wrong member","wrong choice","old receipt"])
 test("Voice and memory · settle from the next chat read after "+issue,async t=>{
   const {p,choices,handlers,posts}=await preferenceChat(t);

@@ -16,6 +16,9 @@ class InboundConsent(TestCase):
             "Please stop all emails.", "STOP E-MAILS", "Could you please stop further messages?",
             "Stop all future communications to me.", "Thanks, please discontinue all correspondence.",
             "Please stop all e‑mails from your team.", "Please stop all email communications.",
+            "Please stop all emails from our project team.", "Stop emails regarding the course.",
+            "Please stop all promotional emails.", "Stop any further marketing messages to me.",
+            "Hello\nPlease stop all emails about the guide\nThanks",
             "Por favor, no me escriban más.", "No me escriba, por favor.", "No nos escribáis.",
             "No me envíen más correos.", "No me contacten.", "Dejen de escribirme.",
             "No me vuelvan a contactar.", "No quiero recibir más correos.", "Deme de baja.",
@@ -30,6 +33,7 @@ class InboundConsent(TestCase):
             "How do I stop the local node?", "How can I stop all emails going to spam?",
             "Please stop the local node.", "Please stop email forwarding on the server.",
             "Can this filter stop all emails?", "Please don't stop all emails.",
+            "Can you stop emails from going to spam?", "Please stop emails from being filtered.",
             "Please don't stop emailing me.", "Do not stop sending the guide.",
             "No me escriben desde ayer.", "No me han enviado el correo.",
             "¿Cómo detengo el nodo local?", "No dejen de escribirme.",
@@ -82,6 +86,11 @@ class InboundConsent(TestCase):
 
     def test_english_stop_all_cancels_before_dispatch_after_restart(self):
         self.queued_opt_out("Please stop all emails.")
+
+    def test_qualified_opt_out_cancels_the_requested_guide(self):
+        for wording in ("Please stop all emails about the guide.", "Please stop all emails from Studio."):
+            with self.subTest(wording=wording):
+                self.queued_opt_out(wording)
 
     def test_spanish_team_opt_out_cancels_before_dispatch_after_restart(self):
         self.queued_opt_out("Por favor, no me escriban más.")

@@ -30,9 +30,12 @@ _STOP = re.compile(
 _STOP_MAIL = re.compile(
     r"(?:^|[.!?,;:] *|\b(?:please|kindly) )(?:(?:can|could|would|will) you )?"
     r"(?:(?:please|kindly) )?(?:stop|cease|discontinue) "
-    r"(?:(?:all|any|these|your) )?(?:(?:further|future|more) )?"
-    r"(?:e[-‐]?mail(?:s| messages?| communications?)?|mail|messages?|communications?|correspondence|contact)"
-    r"(?=$|[.!?,;:]| (?:please|now|immediately|thanks|thank you|to (?:me|us|this address)|from you(?:r team)?)\b)", re.I)
+    r"(?:(?:all|any|these|those|your|the|further|future|more|marketing|promotional|unsolicited) ){0,4}"
+    r"(?:e[-‐]?mail(?:s| messages?| communications?| notifications?)?|mail|messages?|communications?|correspondence|contact)"
+    # A sender or subject can qualify the request. A delivery problem
+    # ('stop emails from going to spam') is about the mailbox instead.
+    r"(?=$|[.!?,;:]| (?:please|now|immediately|thanks|thank you|to (?:me|us|this address)|"
+    r"about|regarding|concerning|on|related to|from(?! (?:going|getting|landing|ending|being|bouncing)\b))\b)", re.I)
 _AUTO_SUBJECT = re.compile(r"^(?:automated? (?:reply|response)|automatic reply|out of (?:the )?office|"
                            r"delivery status notification|undeliverable|returned mail|mail delivery failed)\b", re.I)
 
@@ -61,7 +64,7 @@ def _stop(row):
             return True
     # Collapsing whitespace can join a greeting or signature to a complete request.
     return isinstance(body, str) and "\n" in body and any(
-        _STOP_MAIL.fullmatch(mail._plain(line).rstrip(".,!")) for line in body.splitlines() if line)
+        _STOP_MAIL.search(mail._plain(line)) for line in body.splitlines() if line)
 
 
 def _loop(sender, owner):

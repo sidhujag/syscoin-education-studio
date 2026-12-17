@@ -61,7 +61,7 @@ class Attendance(TestCase):
     def say(self,ticket,task,meeting=True):
         return cloud_voice.process(self.service,ticket,{"tools":[task]},meeting=meeting)
 
-    def mixed_leave(self,*,split=False,group=False,replace=False):
+    def mixed_leave(self,*,split=False,group=False,replace=False,review=False):
         from tests.test_org_management import proposal
         f=self.f
         ticket=self.join(PEER)
@@ -73,6 +73,16 @@ class Attendance(TestCase):
         staffing="Replace the lead." if replace else "Hire another "+role+"."
         fields=dict(meet_action="leave",meet_status=False,management=change,report="Handled both.",
                     other_answer="The workshop starts at 10.")
+        if review:
+            from studio import org_sessions
+            f.swarm.org_cloud_engineering=True
+            model=f.swarm.org_api_model
+            with self.db(True) as db:
+                org_sessions.configure(db,f.now,dict(revision=0,daily=100,model=model,key_revision=1,
+                    confirm_spend=True),model=model,key_revision=1)
+            staffing+=" Start a separate copy review as well."
+            fields.update(signal="progress",task=dict(kind="review",title="Copy",brief="Review the two examples.",
+                         helpers=0,cents=5,verify="",targets=[]))
         if group:
             room=f.owner_action("create_group",title="Pali",members=[ACTOR,PEER])["group_id"]
             leave=f.owner_action("group_message",group_id=room,revision=1,
@@ -103,6 +113,17 @@ class Attendance(TestCase):
                 self.assertIn("team is unchanged",other)
             else:
                 self.assertIn("team is unchanged",answers[0])
+                if review:
+                    self.assertFalse(db.execute("SELECT 1 FROM org_sessions").fetchone())
+                    if group:
+                        private=org_chat.history(db,f.now,"dm:"+PEER)["items"]
+                        notice,=[i["body"] for i in private if i["member_id"]==PEER]
+                        self.assertIn("check-in",notice)
+                        self.assertIn("not sent",notice)
+                        self.assertNotIn("workshop",notice)
+                        self.assertNotIn("not sent",answers[0])
+                    else:
+                        self.assertIn("not sent",answers[0])
             if group:
                 self.assertNotIn("check-in",answers[0])
         cloud_voice.end(self.service,ticket,departed=True,disrupted=True)
@@ -122,6 +143,31 @@ class Attendance(TestCase):
 
     def test_group_leave_survives_a_separate_hold_without_private_staffing_details(self):
         self.mixed_leave(group=True,replace=True)
+
+    def test_unlaunched_review_is_disclosed_without_a_separate_approval_signal(self):
+        self.mixed_leave(replace=True,review=True)
+
+    def test_group_hold_discloses_unlaunched_work_without_personnel_details(self):
+        self.mixed_leave(group=True,replace=True,review=True)
+
+    def test_a_manager_following_up_for_the_owner_does_not_create_a_private_alert(self):
+        from tests.test_org_management import proposal
+        f=self.f
+        f.update("UPDATE org_control SET staffing=1")
+        f.ask("coordinator","Check the staffing plan with Engineering.")
+        self.assertTrue(f.tick(after=5,messages=[dict(action="create_group",title="Plan",teams=[],
+            members=[PEER],body="@Mika can you replace the team lead?")]))
+        f.restart()
+        self.assertTrue(f.tick(after=5,management=proposal("replace","engineering-team"),
+                               meet_action="none",meet_status=False))
+        self.assertEqual(f.sent[-1]["you"]["id"],PEER)
+        self.assertTrue(f.sent[-1]["group_request"]["owner"])
+        f.restart()
+        with self.db() as db:
+            self.assertFalse(org_chat.history(db,f.now,"dm:"+PEER)["items"])
+            answer=org_chat.history(db,f.now,"group:1")["items"][-1]
+            self.assertIn("team is unchanged",answer["body"])
+            self.assertNotIn("check-in",answer["body"])
 
     def late_request(self,group,*,queued=False):
         from tests.test_org_management import proposal

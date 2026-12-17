@@ -737,24 +737,34 @@ def _staffing_held(db,who,key,ctl,now,context,usage,error,result,invited_through
     from . import org_attendance, org_delivery
     actor=who["id"]
     title="Staffing request held"
-    text=f"The team is unchanged. {error}"
-    if result.get("signal") in ("owner","delegate") or result.get("inbox_for"):
-        text+=" Other proposed requests in this step were not sent."
+    # The whole proposal was rolled back. Keep this receipt independent of
+    # the requested tools and of whether the member also asked for approval.
+    outcome="The team is unchanged. Other proposed requests were not sent."
+    text=f"{outcome} {error}"
     source=_staffing_target(context,result)
     owner=[m for m in context["messages"] if m.get("sender")=="owner"
            and m["kind"] in ("message","decision","review") and (source is None or source==m["id"])]
     if not attendance and result.get("meet_status") and result.get("meet_action")=="none":
         attendance=org_attendance.apply(db,actor,now,context,result)
-    shared=""
+    group=context.get("group_request")
+    shared="The team is unchanged." if group else ""
     if attendance and not _separate_attendance(db,actor,now,context,result,attendance,owner):
         # Only the verified action and a distinct answer may survive rollback.
         # Don't forward the private staffing explanation to a group.
         extra=dict(other_answer=_independent_answer(result))
-        text=org_attendance.with_answer(attendance+" "+text,{},extra)
+        if not group:
+            text=org_attendance.with_answer(attendance+" "+text,{},extra)
         shared=org_attendance.with_answer(attendance+" The team is unchanged.",{},extra,limit=1200)
     org_delivery.acknowledge(db,actor,{"messages":owner},text,now=now)
     report=event(db,now,actor,"waiting",title,text)
     org_chat.answer(db,actor,report,owner)
+    if group:
+        # A nested check can also have owner priority. Only an actual owner
+        # post earns a private personnel receipt, with no second assignment.
+        db.execute("""INSERT OR IGNORE INTO org_chat_log(event_id,thread)
+            SELECT ?,? WHERE EXISTS(SELECT 1 FROM org_events WHERE member_id='owner'
+                AND kind='group' AND id IN (SELECT value FROM json_each(?)))""",
+            (report,"dm:"+actor,compact(group["posts"])))
     event(db,now,actor,"returned",title,str(error))
     resume_at=None
     if owner or source is not None:

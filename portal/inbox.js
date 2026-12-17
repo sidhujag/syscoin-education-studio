@@ -236,7 +236,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch}){
         count();
         if(reminders.length){
           const list=node("details");
-          list.append(node("summary","",reminders.length+" matching reminders"));
+          list.append(node("summary","",reminders.length+" matching reminder"+(reminders.length===1?"":"s")));
           for(const title of reminders)list.append(node("p","",title));
           section.append(list);
         }

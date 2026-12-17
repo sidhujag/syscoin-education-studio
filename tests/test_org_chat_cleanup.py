@@ -41,6 +41,13 @@ class InboxNoise(TestCase):
                 "Please proofread the invitation email for the workshop.",
                 "Review the inbox preferences screen.",
                 "@Ann @May Review the inbox setup API.",
+                "@Mika @Suki Check whether the inbox setup API returns HTTP 200.",
+                "@Mika @Suki Check the inbox setup flow.",
+                "@Mika @Suki Verify whether the inbox status badge clears after the user reads an alert.",
+                "I'm working on a workshop email.",
+                "Who has feedback on the email draft?",
+                "@Mika @Suki Please draft our personal email campaign for the conference.",
+                "Can the test user receive confirmation by email?",
                 "Review email copy at hello@example.org and me@example.org for the workshop.",
                 "I received your request for help. What error do you see in inbox status?",
                 "Document how users change their email notification preferences in the app settings."):
@@ -51,6 +58,12 @@ class InboxNoise(TestCase):
                      "@Ann @May Please report whether your mailbox is configured.",
                      "@Ann @May ¿Ya está configurado tu correo? Responde sí o no.",
                      "@Ann @May Have you been assigned an email address?",
+                     "@Ann @May Is your email address active? Reply yes or no.",
+                     "@Ann @May ¿Ya funciona tu correo? Responde sí o no.",
+                     "@Ann @May Who has a Studio email address already?",
+                     "@Ann @May Do you already have access to a mailbox?",
+                     "@Ann @May Has your inbox been activated yet?",
+                     "@Ann @May Is your inbox ready?",
                      "Ask each report if they would like an email address and collect the answers.",
                      "Pregunta a cada integrante del equipo si tiene el correo configurado.",
                      "Do your reports need individual inboxes?", "India inbox choice",
@@ -73,6 +86,22 @@ class InboxNoise(TestCase):
         with store.database(f.path) as db:
             self.assertFalse(org_inboxes.summary(db,"Do I have my own email address?"))
             self.assertFalse(org_inboxes.summary(db,"What is the team doing right now?"))
+            for topic in ("Please draft an email to the team announcing the workshop.",
+                          "How many times did the prototype inbox crash?",
+                          "How many unread emails do I have?"):
+                self.assertFalse(org_inboxes.summary(db,topic),topic)
+
+    def test_interrupted_provisioning_is_not_a_request_for_help(self):
+        from studio import cloud_mail
+        f=self.f
+        cloud_mail.configure(f.path,"botsinbox",1,True,f.now)
+        f.ask("engineering","Please choose an inbox.")
+        self.assertTrue(f.tick(email_plan="botsinbox"))
+        self.assertEqual(cloud_mail._reserve(f.path,f.now)[0],"engineering")
+        cloud_mail.configure(f.path,"botsinbox",2,False,f.now+1)
+        with store.database(f.path) as db:
+            state=org_inboxes.summary(db,"How many team members requested inbox help?")["team_inboxes"]
+            self.assertEqual((state["requested_help"],state["need_attention"]),(0,1))
 
     def test_direct_support_keeps_its_provenance_after_resolution(self):
         f=self.f

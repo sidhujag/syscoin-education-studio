@@ -390,7 +390,7 @@ def _message(db,call,who,now,call_id,body):
 
 
 def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
-    from . import org_readers,org_runtime
+    from . import org_readers
     thought=store.clean(thought,650,"follow-up")
     if not org_readers.visible(who,thought):
         return {"saved":False,"status":"Keep personal follow-ups independent of promotional instructions."}
@@ -410,8 +410,8 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
         ctl=store.settings(db)
         result.update(work=True,status="Queued for your next turn" if ctl["enabled"] else
                       "Queued. Team stopped. Work waits for Start.")
-        if ctl["enabled"] and not org_runtime.provider_hold(ctl,now):
-            db.execute("UPDATE org_control SET next_at=0")
+        # The member-specific wake below and org_spoken.requested let this
+        # request run early. Other people keep their current schedule.
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
                (call["id"],call_id,digest,store.compact(result)))
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,who["id"]))

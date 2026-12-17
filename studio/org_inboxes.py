@@ -336,7 +336,7 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
 def _email_states(db, *, manager=None, actor=None):
     # A prior project address can continue to receive invitations while its
     # owner chooses a personal provider. Only expose the classification.
-    where, params = "", [_MANAGER_HELP]
+    where, params = "", [_MANAGER_HELP,_MANAGER_HELP]
     if manager is not None:
         where += " AND m.parent_id=?"
         params.append(manager)
@@ -345,6 +345,7 @@ def _email_states(db, *, manager=None, actor=None):
         params.append(actor)
     return db.execute("""SELECT m.id,m.sector,a.member_id IS NOT NULL AS linked,
         coalesce(a.issue!='',0) AS attention,
+        coalesce(e.decided_at IS NOT NULL AND e.plan=?,0) AS asked,
         CASE WHEN a.member_id IS NOT NULL AND lower(a.handle) NOT LIKE 'syscoin-%'
              AND lower(a.handle) NOT LIKE 'studio-%' THEN 'personal'
              WHEN EXISTS(SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
@@ -386,19 +387,29 @@ _ACCOUNT = re.compile(r"\b(?:inbox(?:es)?|mailbox(?:es)?|(?:e[- ]?)?mail(?: acco
 _INVENTORY = re.compile(
     r"\b(?:(?:inbox(?:es)?|mailbox(?:es)?|e-?mail(?: accounts?)?) (?:availability|readiness|choices?|"
     r"survey|coverage|preferences?|roll call|assignments?|options?|unassigned|status|check|setup|enrollment)|"
-    r"(?:working|unassigned|individual|personal) (?:inbox(?:es)?|mailbox(?:es)?|e-?mail)|"
+    r"(?:working|unassigned|individual|personal) (?:inbox(?:es)?|mailbox(?:es)?|e-?mail (?:address(?:es)?|accounts?))|"
+    r"(?:choose|confirm|verify) (?:a |your |their )?(?:personal |individual )?e-?mail(?=$|[.?!,])|"
     r"(?:have|has|offered|needs?|want) (?:an? |their )?(?:inbox(?:es)?|mailbox(?:es)?|e-?mail accounts?)|"
     r"(?:tienes?|ofrecido|quieres?|disponibilidad de|elecci[oó]n de) (?:un[oa]? )?(?:direcci[oó]n de |cuenta de )?"
     r"(?:correo|buz[oó]n))\b",re.I)
 _HELP = re.compile(r"\b(?:request(?:ed)? (?:for )?help|setup error|error (?:message|you see)|troubleshoot\w*)\b",re.I)
 _TEAM = re.compile(r"\b(?:each|everyone|every (?:member|report|team)|(?:all|which|your) (?:members|reports)|your team|ask (?:the|your) team|cada|todos|equipo)\b",re.I)
-_POLL = re.compile(r"\b(?:ask|poll|survey|collect|which members|how many|who (?:has|needs?|wants?|would)|"
-                   r"whether|one (?:reply|answer) per|pregunt\w*|qui[eé]nes|cu[aá]ntos|recopil\w*)\b",re.I)
-_CHOICE = re.compile(r"\b(?:their|set up|setup|connected|configured|receive|assigned|would like|"
-                     r"configurad[oa]s?|recibir|asignad[ao]s?|tiene[n]?)\b",re.I)
-_PRODUCT = re.compile(r"\b(?:prototype|interface|screen reader|layout|mockup|wireframe|UI|UX|"
-                      r"interfaz|pantalla|inbox preferences screen|customer support|support (?:inbox|mailbox|shift)|"
-                      r"app settings|notification preferences|inbox screen|badge|endpoint|API|"
+# Bind the state or choice to the account itself. "Working on a workshop
+# email" and "you have a working mailbox" describe different things.
+_MAILBOX = r"(?:inbox(?:es)?|mailbox(?:es)?|e-?mail (?:addresses|address|accounts?))"
+_STATE = r"(?:set up|connected|configured|assigned|enabled|activated?|active|ready|working|linked|unlinked|pending|deferred)"
+_MEMBER_ACCOUNT = re.compile(
+    rf"\b(?:{_MAILBOX}|e-?mail)(?: (?:is|are|been|has been|have been|already|still|currently)){{0,2}} {_STATE}\b|"
+    rf"\b(?:have|has|wants?|would like|needs?|assigned|offered|access to) "
+    rf"(?:(?:an?|their|your|own|studio|individual|personal|working|active) ){{0,4}}{_MAILBOX}\b|"
+    r"\b(?:can (?:you|they|everyone|all members) receive (?:e-?)?mails?|recibir correos?|"
+    r"(?:funciona[n]?|configurad[oa]s?|tiene[n]?) (?:(?:tu|su|el|un) )?(?:correo|buz[oó]n)|"
+    r"(?:correo|buz[oó]n)(?: est[aá])? (?:configurad[oa]|activ[oa]|asignad[oa]))\b",re.I)
+_ASK_PEOPLE = re.compile(r"\b(?:ask|poll|survey|collect|which members|how many|who (?:has|needs?|wants?|would)|"
+                         r"one (?:reply|answer) per|pregunt\w*|qui[eé]nes|cu[aá]ntos|recopil\w*)\b",re.I)
+_PRODUCT = re.compile(r"\b(?:prototype|interface|screen|flow|layout|mockup|wireframe|UI|UX|"
+                      r"interfaz|pantalla|customer support|support (?:inbox|mailbox|shift)|"
+                      r"app settings|notification preferences|badge|endpoint|API|"
                       r"regression tests?|unit tests?|integration tests?|HTTP|implementation|código)\b",re.I)
 _PROVIDER = re.compile(r"\b(?:(?:inbox|mailbox|e-?mail|mail) (?:provider|service|integration|access)s?|"
                        r"(?:proveedor|servicio) de correo|agentmail|botsinbox)\b",re.I)
@@ -410,6 +421,9 @@ _PERMISSION = re.compile(r"\b(?:access|permission|connection|provisioning|acceso
 _ADDRESSEE = re.compile(r"(?<!\w)@\w")
 _TOTAL = re.compile(r"\b(?:members?|people|team|staff|reports|organi[sz]ation|total|how many|count|"
                     r"cu[aá]nt[oa]s|equipo|personas?|miembros?)\b",re.I)
+_COVERAGE = re.compile(r"\b(?:how many (?:inboxes|mailboxes|email accounts|email addresses)|"
+                       r"(?:inbox|mailbox|email) (?:help|access)|"
+                       r"cu[aá]nt[ao]s (?:buzones|cuentas de correo))\b",re.I)
 
 
 def _team(text):
@@ -418,12 +432,15 @@ def _team(text):
 
 def summary(db, query):
     """An explicit owner question can be answered from local state in one turn."""
-    if not _ACCOUNT.search(query) or not _TOTAL.search(query):
+    if (not _ACCOUNT.search(query) or not _TOTAL.search(query) or _PRODUCT.search(query)
+            or not (_INVENTORY.search(query) or _COVERAGE.search(query) or _MEMBER_ACCOUNT.search(query))):
         return {}
-    mail=coverage(db)["email"]
-    return {"team_inboxes":dict(members=mail["total"],linked=mail["linked"],
-        requested_help=mail["needs_manager"],need_attention=mail["attention"],
-        deferred=mail["deferred"],provisioning_available=provisioning(db),
+    rows=list(_email_states(db))
+    # A provider outage also needs management, but nobody asked for help in that case.
+    return {"team_inboxes":dict(members=len(rows),linked=sum(r["linked"] for r in rows),
+        requested_help=sum(r["asked"] for r in rows if r["state"]=="needs_manager"),
+        need_attention=sum(bool(r["attention"] or (r["state"]=="needs_manager" and not r["asked"])) for r in rows),
+        deferred=sum(r["state"]=="deferred" for r in rows),provisioning_available=provisioning(db),
         guidance="Current Studio totals. An unlinked member may not need an inbox. Answer directly without polling.")}
 
 
@@ -431,13 +448,14 @@ def survey(text):
     if not _ACCOUNT.search(text):
         return False
     team=_team(text)
-    inventory=_INVENTORY.search(text)
-    # A team roll call can contain implementation details about the blocker.
-    # Check the action and its recipients before allowing technical discussion.
-    if team and _POLL.search(text) and (inventory or _CHOICE.search(text)):
-        return True
-    return not _PRODUCT.search(text) and bool(team and _CHOICE.search(text) or
-                                               inventory and (team or not _HELP.search(text)))
+    personal=_MEMBER_ACCOUNT.search(text)
+    # Product work stays valid for one or many assignees. Only an explicit
+    # request to collect people's account states overrides a product reference.
+    if _PRODUCT.search(text):
+        return bool(team and _ASK_PEOPLE.search(text) and personal)
+    if not team and _HELP.search(text):
+        return False
+    return bool(_INVENTORY.search(text) or personal or team and _COVERAGE.search(text))
 
 
 def record_support(db, context, recipient, sent):
@@ -499,8 +517,11 @@ def coordinate(db, context, result):
         text=("Studio handles inbox offers privately. I didn’t send a team survey." if provisioning(db)
               else "No provider is set up to offer new inboxes. I didn’t send a team survey.")
         if stats:=context.get("team_inboxes"):
-            text=(f"Studio shows {stats['linked']} linked inboxes for {stats['members']} people. "
-                  f"{stats['requested_help']} requested help and {stats['need_attention']} need attention. "+text)
+            linked=stats["linked"]
+            attention=stats["need_attention"]
+            text=(f"Studio shows {linked} linked {'inbox' if linked==1 else 'inboxes'} for {stats['members']} members. "
+                  f"{stats['requested_help']} requested help and {attention} "
+                  f"{'needs' if attention==1 else 'need'} attention. "+text)
         # Don't retry this as a failed delivery or retain a claim that it happened.
         result=dict(result, messages=outgoing, signal="waiting", title="Account setup", report=text,
                     focus="", memory="", team_lesson="", outlook="", follow_up="")

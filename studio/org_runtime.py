@@ -720,7 +720,6 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     else:
         next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
                                    observed=context.get("agenda",[]),keep_routine=declined)
-        outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     org_inboxes.acknowledge(db,actor,now,context,result)
     # Prose is written before the new reading is fetched. Only a calculation
     # actually supplied with that observation may cite it as its input.
@@ -827,7 +826,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                       sources=links,work_id=work_id,reply_to=retry)
     if signal=="delegate":
         org_decisions.queue(db,now,report_id)
-    org_replies.finish(db,now,who,context,result,report_id,held=bool(held))
+    group_answer,group_hint=org_replies.finish(db,now,who,context,result,report_id,held=bool(held))
     followups=context.get("owner_followups",[])
     if retry:
         org_chat.answer(db,actor,report_id,followups)
@@ -900,12 +899,22 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         title="Message delivery incomplete"
         report="I couldn't deliver every message. "+" ".join(dict.fromkeys(failures))
         db.execute("UPDATE org_events SET title=?,body=? WHERE id=?",(title,report[:2000],report_id))
+        if group_answer:
+            # All linked follow-ups read this same event. Keep the delivery
+            # details in the private receipt, even if the sender left the room.
+            db.execute("UPDATE org_events SET body=? WHERE id=?",
+                       ("I couldn't deliver every message, so I can't confirm the result.",group_answer))
+        focus,outlook=who["focus"],who["outlook"]
         memory=None
         result=dict(result,team_lesson="")
+    elif group_answer:
+        org_chat.suggest(db,group_answer,group_hint)
     elif (not held and not retry and not context.get("group_request") and result.get("follow_up")
           and report==result["report"].strip() and db.execute(
               "SELECT 1 FROM org_chat_answers WHERE report=?",(report_id,)).fetchone()):
         org_chat.suggest(db,report_id,result["follow_up"])
+    if not failures and not who["reading_project"]:
+        outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     if signal in ("owner","delegate") and not held and not failures:
         org_inboxes.record_notice(db,report_id,report)
     reflection = None
@@ -919,7 +928,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     lesson = None
     if manager and not held and result["team_lesson"].strip():
         lesson = remember(db,now,actor,"team",who,"lesson",title,result["team_lesson"],"Team review")
-    if not held:
+    if not held and not failures:
         from . import org_perspective
         org_perspective.influence(db,actor,key,now,plan,trace,team_lesson=lesson,work=work_id)
     if observation:

@@ -500,6 +500,19 @@ class Live(TestCase):
         self.actor="marketing"
         self.assertIn("first known private exchange",cue())
 
+    def test_voice_assignment_wakes_one_member_without_advancing_routine_work(self):
+        self.f.start(96)
+        self.assertTrue(self.f.tick(self.f.worker))
+        self.actor="developers"
+        self.start()
+        before=self.f.rows(self.f.worker,"SELECT next_at FROM org_control")
+        self.assertGreater(before[0][0],self.now)
+        self.tool_output(call("studio_work",request="Check both scales."))
+        self.assertEqual(self.f.rows(self.f.worker,"SELECT next_at FROM org_control"),before)
+        self.assertTrue(self.f.tick(self.f.worker,after=1))
+        self.assertEqual(self.packet["you"]["id"],self.actor)
+        self.assertFalse(self.f.tick(self.f.worker,after=2))
+
     def test_private_work_uses_one_normal_turn_after_start_and_links_to_its_report(self):
         self.start()
         work=call("studio_work",request="Compare both scales in the diagram and report the difference.")

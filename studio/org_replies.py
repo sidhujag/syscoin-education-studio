@@ -461,6 +461,8 @@ def _defer_checks(db,actor,context,result):
 
 def finish(db,now,who,context,result,report,*,held=False):
     actor=who["id"]
+    posted=None
+    hint=None
     if not held:
         _defer_checks(db,actor,context,result)
     continuation=context.get("team_result")
@@ -492,8 +494,9 @@ def finish(db,now,who,context,result,report,*,held=False):
                   "I couldn’t share that answer here. Please check with me in private.")
         event=org_chat.post(db,now,dict(group_id=group["id"],revision=group["revision"],
             body=text,reply_to=request["posts"][-1]),actor=actor,answer=True)["event_id"]
+        posted=event
         if not held and request.get("owner") and text==result["group_reply"].strip():
-            org_chat.suggest(db,event,result.get("follow_up"))
+            hint=result.get("follow_up")
         for source in request["posts"]:
             db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)",(event,source))
             if continuation:
@@ -502,3 +505,4 @@ def finish(db,now,who,context,result,report,*,held=False):
     for row in context.get("owner_followups",()):
         db.execute("UPDATE org_chat_routes SET report=? WHERE event=? AND answer=? AND report IS NULL",
                    (report,row["event"],row["answer"]))
+    return posted,hint

@@ -64,6 +64,29 @@ class Chats(TestCase):
         self.assertEqual(chat[-1]["reply"]["id"],sent)
         self.assertFalse(self.items("dm:spanish-examples"))
 
+    def test_undelivered_handoff_corrects_group_answer_and_drops_its_proposed_memory(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        key=self.send("create_group",title="Build",members=["developers","community"])["group_id"]
+        self.send("group_message",group_id=key,revision=1,body="@Suki Check the build with Mika.")
+        before=tuple(f.one("SELECT focus,outlook FROM org_minds WHERE id='developers'"))
+        claim="I asked Mika about the build."
+        self.assertTrue(f.tick(group_reply=claim,follow_up="What did Mika say?",outlook=claim,
+            focus="Wait for Mika to reply.",memory=claim,team_lesson=claim,
+            messages=[scripted.mail("engineering",body) for body in ("First.","Second.","Build?")]))
+        f.restart()
+        with org_store.database(f.path) as db:
+            page=org_chat.history(db,f.now,"group:"+str(key))
+            self.assertEqual(len(page["items"]),2)
+            body=page["items"][-1]["body"]
+            self.assertIn("couldn't deliver",body)
+            self.assertNotIn("Two messages",body)
+            self.assertNotIn(claim,body)
+            self.assertFalse(org_chat.suggestion(db,page,None))
+            self.assertFalse(db.execute("SELECT 1 FROM org_outlooks WHERE body=?",(claim,)).fetchone())
+        self.assertEqual(tuple(f.one("SELECT focus,outlook FROM org_minds WHERE id='developers'")),before)
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='handoff'")[0],2)
+
     def test_group_and_private_drafts_stay_on_the_latest_visible_answer_only(self):
         f=self.f
         f.update("UPDATE org_minds SET next_at=?",f.now+86400)

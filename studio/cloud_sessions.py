@@ -138,7 +138,8 @@ def _record(swarm, job, report, clock):
             _unresolved(db,row,now)
             return
         answer=""
-        cancel=not tasks.valid(db,row,now,swarm) or state=="stopping"
+        pending=state=="cancel_pending"
+        cancel=pending or state=="stopping" or not tasks.valid(db,row,now,swarm)
         if state=="completed":
             if cancel:
                 state="cancelled"
@@ -170,13 +171,21 @@ def _record(swarm, job, report, clock):
         delay=max(delay,job.get("pause",0))
         if state=="rejected":
             db.execute("UPDATE org_sessions SET started=0 WHERE id=?",(job["id"],))
-        db.execute("""UPDATE org_sessions SET updated=?,token='',due=?,lookup_count=0,state=?,cancel=?,
+        # Cancel is a second remote operation. First durably bind the session,
+        # spend and intent. Keep this lease until the cancel receipt or timeout.
+        if pending:
+            state="running"
+            delay=max(120,delay)
+        db.execute("""UPDATE org_sessions SET updated=?,token=?,due=?,lookup_count=?,state=?,cancel=?,
             session=CASE WHEN session='' THEN ? ELSE session END,answer=?,
             spent=?,peak_cents=max(peak_cents,coalesce(spent,0),coalesce(?,0)),
             inputs=?,outputs=?,cached=?,
             helper_count=?,turn_count=?,searches=?,commands=? WHERE id=?""",
-            (now,now+delay,state,cancel,report.session,answer,report.spent,report.spent,report.inputs,report.outputs,
+            (now,job["token"] if pending else "",now+delay,row["lookup_count"] if pending else 0,
+             state,cancel,report.session,answer,report.spent,report.spent,report.inputs,report.outputs,
              report.cached,report.helpers,report.turns,report.searches,report.commands,job["id"]))
+        if pending:
+            return True
         if state in ("completed","cancelled","failed","limit","rejected"):
             org_steering.confirm(db,job,report.messages)
             org_steering.finish(db,job["id"],cancel or state=="cancelled")
@@ -263,7 +272,7 @@ def tick(service, clock=time.time):
     if not job:
         return False
     report=None
-    sent=False
+    phase="prepare"
     job["observed_at"]=int(clock())
     def headers(response):
         delay=cloud_provider._delay(response.headers)
@@ -279,9 +288,11 @@ def tick(service, clock=time.time):
                 api = client.sessions
                 if job["state"]=="queued":
                     if _begin(service,job,clock):
-                        sent=True
+                        phase="create"
                         report=cloud_agents.create(api,job)
+                        phase="created"
                 else:
+                    phase="observe"
                     report=cloud_agents.observe(api,job,cancel=job["cancel"],
                         steer=lambda session: _steer(swarm,job,api,session,clock),
                         lookup=lambda calls: _lookup(swarm,job,clock,calls))
@@ -291,11 +302,17 @@ def tick(service, clock=time.time):
                                                            report.memory,job.get("known",{}))
                         except Exception:
                             LOG.warning("Workflow notes could not be refreshed from this assignment.")
+                if report and report.state=="cancel_pending":
+                    pending,report=report,None
+                    if not _record(swarm,job,pending,clock):
+                        return True
+                    phase="cancel"
+                    report=cloud_agents.cancel(api,job,pending)
     except Exception as exc:
         # An explicit rejection of a new request has no running session. A timeout or
         # a failure after creation needs reconciliation, never another create.
         status=getattr(exc,"status_code",None)
-        if status==429 or (sent and status in (401,403)):
+        if status==429 or (phase=="create" and status in (401,403)):
             now=int(clock())
             with store.database(swarm.db_path,write=True) as db:
                 if getattr(exc,"code",None) in cloud_provider.QUOTA_CODES or status in (401,403):
@@ -304,10 +321,10 @@ def tick(service, clock=time.time):
                 else:
                     fields=getattr(getattr(exc,"response",None),"headers",{})
                     job["pause"]=max(job.get("pause",0),cloud_provider._delay(fields) or 60)
-        if sent and status in (400,401,403,404,422,429):
+        if phase=="create" and status in (400,401,403,404,422,429):
             report=cloud_agents.Observation("rejected")
             LOG.warning("Managed assignment declined by provider (%d).",exc.status_code)
-        elif not sent and job["state"]=="queued":
+        elif phase=="prepare":
             LOG.warning("Managed assignment could not be prepared.")
         else:
             LOG.warning("Managed assignment awaiting a provider receipt.")

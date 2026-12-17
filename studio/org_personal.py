@@ -269,10 +269,12 @@ def _named(site):
     return rf"(?:{site} {_ACCOUNT}|{_ACCOUNT} (?:for|on|de|en) {site})"
 
 
-_IDENTIFIER=re.compile(
+_CHANNEL_NAME=(
     r"(?:(?P<email>e-?mails?(?: address(?:es)?)?|(?:direcci[oó]n de )?correos?(?: electr[oó]nicos?)?)"
     r"|(?P<reddit>"+_named("reddit")+r")|(?P<x>"+_named("(?:x|twitter)")+r")"
-    r"|(?P<social>social(?: media)? "+_ACCOUNT+r"|redes sociales)|(?P<all>accounts|cuentas))"
+    r"|(?P<social>social(?: media)? "+_ACCOUNT+r"|redes sociales)|(?P<all>accounts|cuentas))")
+_TOPIC=re.compile(r"\b"+_CHANNEL_NAME+r"\b")
+_IDENTIFIER=re.compile(_CHANNEL_NAME+
     r"(?=$|[?.!,;]| (?:please|por favor|again|now|ahora|and|or|y|o|for|para)\b)")
 
 
@@ -372,8 +374,24 @@ def apply(db,who,context,result,now,*,inputs=None):
         if result.get("setup_held") and getattr(inputs,"personal_views",()):
             # Keep requested identifiers from the verified view, without
             # copying any prose about an action we did not take.
-            receipt="No new inbox was requested. Email setup is unchanged."
-            for entry in _directory(db,who["id"],now)[0]:
+            held="No new inbox was requested. Email setup is unchanged."
+            rows=_directory(db,who["id"],now)[0]
+            if not rows:
+                return "I have no saved accounts. "+held
+            # Use only the bound question. A second DM can name a different
+            # service or request an action which is still waiting for a turn.
+            ids=org_replies.questions(context)
+            source=result.get("private_question",ids[0] if len(ids)==1 else None)
+            question=next((m["body"] for m in context.get("messages",())
+                           if source and m.get("id")==source and m.get("sender")=="owner"),"")
+            requested={m.lastgroup for m in _TOPIC.finditer(question.casefold())}
+            selected=requested if requested.isdisjoint({"all","social"}) else set()
+            present={row["channel"] for row in rows}
+            missing=[_PROVIDERS.get(c,c) for c in _CHANNELS if c in selected-present]
+            receipt=("I have no saved account for "+", ".join(missing)+". " if missing else "")+held
+            for entry in rows:
+                if selected and entry["channel"] not in selected:
+                    continue
                 identifier=entry["identifier"]
                 mention="" if entry["channel"]=="email" else "@?"
                 pattern=r"(?<![\w@.+-])"+mention+re.escape(identifier)+r"(?![\w@+-]|\.\w)"
@@ -382,6 +400,8 @@ def apply(db,who,context,result,now,*,inputs=None):
                     line=f'\n{entry["label"]} ({entry["source"]}) · {shown}'
                     if len(receipt)+len(line)<=1700:
                         receipt+=line
+            if receipt==held:
+                return "I couldn't confirm a specific account from my directory. "+held
             return receipt
         return
     if result.get("private_note") is not None or getattr(inputs,"private_views",()):

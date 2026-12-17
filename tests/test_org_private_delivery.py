@@ -160,12 +160,54 @@ class PrivateDelivery(TestCase):
             body=db.execute("""SELECT e.body FROM org_chat_answers a JOIN org_events e
                 ON e.id=a.report WHERE a.message=?""",(q,)).fetchone()[0]
             self.assertNotIn("I requested help",body)
+            self.assertIn("no saved accounts",body)
             self.assertIn("unchanged",body)
             self.assertTrue(db.execute("SELECT unread FROM org_events WHERE id=?",(second,)).fetchone()[0])
         self.w.f.now+=5
         self.reply(email_plan="manager",report="I requested help.")
         with self.db() as db:
             self.assertEqual(org_inboxes._email_state(db,"coordinator")["asked"],1)
+
+    def test_missing_account_answer_is_scoped_to_its_question_while_setup_waits(self):
+        from studio import cloud_mail
+        self.ask("Remember my design email.")
+        self.reply(personal_account=MEMO)
+        self.w.f.now+=5
+        cloud_mail.configure(self.w.path,"botsinbox:coordinator",1,True,self.w.f.now)
+        q=self.ask("Do you have a saved Reddit handle?")
+        second=self.ask("What is the X handle?")
+        self.reply("@accounts",email_plan="defer",private_question=q,
+                   report="I don't have a saved Reddit handle. I deferred setup.")
+        store.init(self.w.path,self.w.f.now+5)
+        with self.db() as db:
+            body=db.execute("""SELECT e.body FROM org_chat_answers a JOIN org_events e
+                ON e.id=a.report WHERE a.message=?""",(q,)).fetchone()[0]
+            self.assertIn("no saved account for Reddit",body)
+            self.assertNotIn("X",body)
+            self.assertNotIn("deferred",body)
+            self.assertNotIn(MEMO["identifier"],body)
+            self.assertTrue(db.execute("SELECT unread FROM org_events WHERE id=?",(second,)).fetchone()[0])
+            self.assertFalse(db.execute("SELECT 1 FROM org_mail_requests").fetchone())
+
+    def test_account_reply_uses_only_the_requested_service_for_matching_handles(self):
+        from studio import cloud_mail
+        with self.db() as db:
+            for channel,identifier,label in (("x","help","Support"),("x","Demo","Social"),
+                                             ("reddit","Demo","Forum")):
+                self.assertIn("Saved",save(db,"coordinator",self.w.f.now,
+                    dict(MEMO,channel=channel,identifier=identifier,label=label)))
+        cloud_mail.configure(self.w.path,"botsinbox:coordinator",1,True,self.w.f.now)
+        q=self.ask("Which Reddit handle did you save?")
+        self.ask("What's the X handle?")
+        self.reply("@accounts",email_plan="manager",private_question=q,
+                   report="I remember @Demo. I asked for help.")
+        with self.db() as db:
+            body=db.execute("""SELECT e.body FROM org_chat_answers a JOIN org_events e
+                ON e.id=a.report WHERE a.message=?""",(q,)).fetchone()[0]
+            self.assertIn("Forum (remembered) · @Demo",body)
+            self.assertNotIn("Support",body)
+            self.assertNotIn("Social",body)
+            self.assertNotIn("asked for help",body)
 
     def test_held_setup_retains_requested_account_without_uncommitted_prose(self):
         from studio import cloud_mail

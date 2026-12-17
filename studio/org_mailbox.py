@@ -187,6 +187,25 @@ def _remember_handoff(db,actor,now,source,ident,*,pending=True):
         _listen(db,ident,row["actor"],row["question"],row["voice"],source)
 
 
+def _earlier_confirmation(db,origin,target):
+    """Recognize the exact private receipt sent before delivery IDs were saved."""
+    if not origin["question"]:
+        return
+    prior=db.execute("""SELECT e.id,e.body FROM org_events e
+        JOIN org_chat_answers a ON a.report=e.id AND a.message=e.reply_to
+        JOIN org_chat_log l ON l.event_id=e.id AND l.thread='dm:'||e.member_id AND NOT l.inferred
+        WHERE e.member_id=? AND e.kind='owner' AND e.title='Inbox update' AND e.reply_to=?
+          AND e.id>? AND e.id<? ORDER BY e.id DESC LIMIT 1""",
+        (origin["actor"],origin["question"],origin["event"],origin["answer"])).fetchone()
+    if prior:
+        from . import cloud_calendar
+        address=cloud_calendar.contacts(db).get(target)
+        if address:
+            subject="My" if origin["actor"]==target else store.member(db,target)["name"]+"’s"
+            if prior["body"].casefold()==(subject+" verified email address is "+address+".").casefold():
+                return prior["id"]
+
+
 def _returned(db,actor,now,context):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_mail_handoffs'").fetchone():
         return
@@ -202,14 +221,15 @@ def _returned(db,actor,now,context):
             source=dict(hand).get("source") or hand["event"]
             origin=_origin(db,now,source,hand["target"])
             if origin and origin["event"]==hand["event"]:
-                linked.append((hand["target"],origin["question"],source))
+                delivered=dict(hand).get("delivered") or _earlier_confirmation(db,origin,hand["target"])
+                linked.append((hand["target"],origin,source,delivered))
             else:
-                return None,None,None
+                return None,None,None,None
     if len(linked)==1:
         return linked[0]
 
 
-def request(db,actor,now,context,result):
+def request(db,actor,now,context,result,*,settled=None):
     """Resolve the current reporting chain at commit. Reuse the normal worker and its stable request."""
     label=result.get("inbox_for","").strip()
     private,question=_destination(context)
@@ -235,9 +255,24 @@ def request(db,actor,now,context,result):
         question=linked_question
     follow=_returned(db,actor,now,context) if private else None
     if follow:
-        label,question,source=follow
+        label,origin,source,delivered=follow
         if not label:
             return "That earlier inbox request is no longer current. I can’t confirm an address."
+        question=origin["question"]
+        if delivered:
+            # Verification can beat the first reply from a delegate. Keep the
+            # actual private receipt as the answer to that exact route.
+            if org_chat._held(db,now,[delivered]) or not db.execute("""SELECT 1 FROM org_chat_answers
+                    WHERE report=? AND message=?""",(delivered,question)).fetchone():
+                return "That earlier inbox request is no longer current. I can’t confirm an address."
+            db.execute("""UPDATE org_chat_routes SET report=? WHERE event=? AND member=?
+                          AND answer=? AND report IS NULL""",
+                       (delivered,origin["event"],origin["member"],origin["answer"]))
+            if settled is not None:
+                settled.add(origin["event"])
+            if len(context.get("owner_followups",()))>1 and not result.get("other_answer"):
+                return result["report"].strip()
+            return "I already sent the verified address in the original conversation."
     if not label:
         return
     target=_target(db,actor,label)
@@ -322,11 +357,9 @@ def receipt(db,ident,now,*,address=None,problem=None,waiting=False):
             origin=_origin(db,now,row["handoff"],ident)
             if not origin or origin["actor"]!=actor or origin["question"]!=row["question"]:
                 continue
-            # A pending private follow-up reads current verification status.
-            # It must not duplicate a separate copy of the same address.
-            if not origin["report"] and db.execute(
-                    "SELECT 1 FROM org_chat_routes WHERE event=? AND answer IS NOT NULL",
-                    (row["handoff"],)).fetchone():
+            # Only a reply on the original check schedules the private
+            # follow-up. A child can answer before its manager says anything.
+            if origin["answer"] and not origin["report"]:
                 continue
         target=_target(db,actor,ident)
         if not target and not db.execute("SELECT active FROM org_members WHERE id=? AND active",(ident,)).fetchone():
@@ -349,6 +382,13 @@ def receipt(db,ident,now,*,address=None,problem=None,waiting=False):
                 (report,actor,row["voice_notes"]))
         if row["question"]:
             org_chat.answer(db,actor,report,[{"id":row["question"],"body":text}])
+            if row["handoff"] and address and not problem and not waiting and not origin["answer"]:
+                # The original handoff outlives the transient provider listener.
+                # Save the event ID, never a second copy of the address.
+                if not any(c[1]=="delivered" for c in db.execute("PRAGMA table_info(org_mail_handoffs)")):
+                    db.execute("ALTER TABLE org_mail_handoffs ADD COLUMN delivered INTEGER REFERENCES org_events(id)")
+                db.execute("UPDATE org_mail_handoffs SET delivered=? WHERE event=? AND target=?",
+                           (report,origin["event"],ident))
     if waiting:
         db.execute("UPDATE org_inbox_receipts SET waiting=? WHERE member_id=?",(int(waiting),ident))
     else:

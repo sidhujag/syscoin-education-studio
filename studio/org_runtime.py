@@ -854,12 +854,16 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             report += " Check the current assignment and send a correction or return the brief."
     from . import org_attendance, org_mailbox
     attendance=None if held else org_attendance.apply(db,actor,now,context,result)
-    mailbox=None if held else org_mailbox.request(db,actor,now,context,result)
+    settled=set()
+    mailbox=None if held else org_mailbox.request(db,actor,now,context,result,settled=settled)
     action_receipt=" ".join(filter(None,(attendance,mailbox)))
     if action_receipt:
         title="Meet attendance" if attendance else "Inbox request"
-        report=org_attendance.with_answer(action_receipt,context,result,
-                limit=1200 if context.get("group_request") else 2000)
+        # A late return can still answer an independent question. Apply the
+        # usual length and content checks without repeating a settled receipt.
+        prefix="" if settled and not attendance else action_receipt
+        report=org_attendance.with_answer(prefix,context,result,
+                limit=1200 if context.get("group_request") else 2000).strip() or action_receipt
         memory=""
         result=dict(result,follow_up="",team_lesson="")
         if context.get("group_request"):
@@ -871,6 +875,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         org_decisions.queue(db,now,report_id)
     group_answer,group_hint=org_replies.finish(db,now,who,context,result,report_id,held=bool(held))
     followups=context.get("owner_followups",[])
+    if settled and not attendance and (len(followups)>1 or report==mailbox):
+        followups=[m for m in followups if m["event"] not in settled]
     if retry:
         org_chat.answer(db,actor,report_id,followups)
     else:
@@ -910,6 +916,14 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             failed_message("Message stayed here","Choose a current contact from your reporting line.")
             continue
         text = clean(mail["body"],1200,"message")
+        if attendance and result.get("meet_status") and not context.get("group_request"):
+            # A direct status check must receive the same current observation
+            # as the requesting member. Never include a separate private answer.
+            replies = {m["id"] for m in context["messages"] if m.get("kind")=="handoff"
+                       and m.get("sender")==recipient and not m.get("held_event")}
+            replies.update(c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient)
+            if replies.intersection(mail.get("answering",replies)):
+                text = attendance
         if work_id:
             text = f"Work #{work_id}\n"+text
         if not work_id and db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=?

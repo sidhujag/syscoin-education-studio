@@ -45,7 +45,7 @@ def identity(credential, inbox_id):
     return {"account_id": inbox_id, "handle": accounts[inbox_id]}
 
 
-def provision(credential, member_id, name, client_id, *, local_part=None, check=None):
+def provision(credential, member_id, name, client_id, *, local_part=None, check=None, before_write=None):
     """Create only an explicitly chosen alias. A previous default is recoverable on retry.
 
     Studio accepts 3–32 lowercase ASCII letters, digits or single internal
@@ -74,6 +74,8 @@ def provision(credential, member_id, name, client_id, *, local_part=None, check=
         raise MailError("The selected BotsInbox address is unavailable.")
     if check:
         check()
+    if before_write:
+        before_write()
     created = mail._request(HOST, credential, "/v0/inboxes", body={"local_part": local_part})
     if not isinstance(created, dict) or created.get("address") != address:
         raise MailError("BotsInbox did not confirm the requested address.")

@@ -231,6 +231,15 @@ class Departures(IsolatedAsyncioTestCase):
         peer=Peer()
         loop=asyncio.get_running_loop()
         closed,started,stop=asyncio.Event(),asyncio.Event(),asyncio.Event()
+        if exit_kind=="settling":
+            ending,release=asyncio.Event(),threading.Event()
+            finish=cloud_voice.end
+            def hold_end(*args,**kwargs):
+                loop.call_soon_threadsafe(ending.set)
+                if not release.wait(3):
+                    raise AssertionError("Timed out waiting for final accounting.")
+                return finish(*args,**kwargs)
+            self.enterContext(patch.object(cloud_voice,"end",side_effect=hold_end))
         leaves=[]
         class Live:
             async def recv(self):
@@ -313,7 +322,15 @@ class Departures(IsolatedAsyncioTestCase):
                 else:
                     peer.bad_audio=exit_kind=="wrong bot"
                     peer.done.set()
-                if exit_kind=="watcher lost":
+                if exit_kind=="settling":
+                    await ending.wait()
+                    watcher.cancel()
+                    try:
+                        await asyncio.wait([watcher],timeout=.04)
+                        self.assertFalse(watcher.done(),"Watcher left before the call receipt committed.")
+                    finally:
+                        release.set()
+                if exit_kind in ("watcher lost","settling"):
                     with self.assertRaises(asyncio.CancelledError):
                         await watcher
                 else:
@@ -335,6 +352,9 @@ class Departures(IsolatedAsyncioTestCase):
             usage=cloud_usage.summary(db,now)
             failures=org_improve.voice_signals(db,now)["recent"]["counts"].get("delivery_failed",0)
             return status,usage["voice_seconds"],usage["voice_unreported"],failures
+
+    async def test_cancellation_waits_for_final_database_commit(self):
+        self.assertEqual(await self.simulate("settling",seconds=11),("ended",11,0,0))
 
     async def test_retiring_an_active_member_closes_the_relay_and_only_settles_usage(self):
         self.assertEqual(await self.simulate("retire",seconds=11),("ended",11,0,0))
@@ -644,6 +664,7 @@ class CaptionParts(TestCase):
         org_store.init(self.path)
         service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
                      swarm=Item(db_path=self.path),config=Item(deployment="local",model="fixture"))
+        self.service=service
         cloud_voice.reserve(service,"coordinator",self.ticket,room="pali")
         cloud_voice.mark_live(service,self.ticket,"fixture")
         self.now=int(time.time())+10
@@ -663,6 +684,28 @@ class CaptionParts(TestCase):
         with org_store.database(self.path) as db:
             return [(r.get("display_name"),r["text"]) for r in
                     org_spoken.history(db,"coordinator",self.now,include_text=False)]
+
+    def test_long_speaker_updates_and_revocations_preserve_the_entire_correction(self):
+        first=("To make sure everyone understands the Pali fee before we publish the updated wallet example, "
+               "the only value we should use in that screenshot is 0.0025 SYS, not 0.025 SYS")
+        second="Revisemos el importe. "*8+"−0,0025 SYS"
+        line=dict(id="three",role="user",text=first+" "+second)
+        line.update({"from":2200,"to":5200})
+        cloud_voice.process(self.service,self.ticket,dict(lines=[line]),meeting=True)
+        def caption(uid,name,start,end,text):
+            return dict(speaker_uuid=uid,timestamp_ms=start,duration_ms=end-start,
+                        speaker_name=name,transcription=dict(transcript=text))
+        def update(*rows):
+            self.track.ingest(rows,[],self.now)
+            return self.track.reconcile(self.path,self.ticket)
+        self.assertEqual(update(caption("a","Ana",2200,5200,line["text"])),
+                         [dict(display="Ana",heard=line["text"])])
+        self.assertEqual(update(caption("a","Ana",2200,5200,"")),
+                         [dict(display="unknown",heard=line["text"])])
+        self.track.boundary("three",len(first),4100)
+        self.assertEqual(update(caption("a","Ana",2200,4100,first),caption("b","Luis",4100,5200,second)),
+                         [dict(display="Ana",heard=first),dict(display="Luis",heard=second)])
+        self.assertEqual(self.history()[-2:],[("Ana",first),("Luis",second)])
 
     def test_chat_during_call_rechecks_the_speaker_before_sending_and_saving(self):
         from studio import org_lineage

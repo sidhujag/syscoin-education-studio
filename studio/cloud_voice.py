@@ -417,7 +417,7 @@ def _leave(db,call,call_id,now,*,decided=False):
         return {"error":"This request ID was already used."}
     receipt={"leaving":True}
     if call["room"] and not decided:
-        org_attendance.leaving(db,call["ticket"],now)
+        org_attendance.decline(db,call["ticket"],now)
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,'leave',?)",
                (call["id"],call_id,store.compact(receipt)))
     return receipt

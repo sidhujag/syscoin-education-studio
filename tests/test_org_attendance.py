@@ -205,6 +205,75 @@ class Attendance(TestCase):
         with self.assertRaises(store.Conflict):
             cloud_voice.reserve(self.service,PEER,i.ticket,room=i.room,expiry=i.end,invitation=i)
 
+    def test_privacy_follows_overlapping_replacements_without_following_the_link_forever(self):
+        first=self.join()
+        self.action("leave")
+        cloud_voice.end(self.service,first,departed=True)
+        original=self.events.pop(ACTOR)
+        self.sync()
+        self.f.restart()
+        self.f.now+=10
+        self.events[ACTOR]=replace(original,room="reissued",start=original.start+1)
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"staying out")
+        self.assertIn("join",self.view()["actions"])
+        self.action("join")
+        self.assertIn(ACTOR,self.sync())
+        self.action("leave")
+        self.f.now=original.end+1
+        self.events[ACTOR]=replace(original,room="tomorrow",start=original.end,end=original.end+300)
+        self.assertIn(ACTOR,self.sync())
+
+    def test_calendar_replacement_during_the_owner_leave_turn_cannot_allow_readmission(self):
+        self.f.ask(ACTOR,"Please leave the standup and stay out.")
+        def replace_calendar_item():
+            self.events[ACTOR]=replace(self.events[ACTOR],room="new-id")
+            self.sync()
+        self.assertTrue(self.f.tick(meet_action="leave",during=replace_calendar_item))
+        self.f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"staying out")
+
+    def test_departure_reaches_the_colleague_who_requested_a_status_update(self):
+        first=self.join(PEER)
+        self.f.ask("coordinator","Please check with Engineering about attendance.")
+        self.assertTrue(self.f.tick(messages=[dict(to=PEER,subject="Meet",body="Are you there?")]))
+        def depart():
+            self.action("leave",PEER)
+            cloud_voice.end(self.service,first,departed=True)
+        self.assertTrue(self.f.tick(after=6,meet_action="none",meet_status=True,during=depart,
+            messages=[dict(to="coordinator",subject="Meet",body="Yes, connected.")]))
+        with self.db() as db:
+            body=org_chat.history(db,self.f.now,"pair:coordinator:engineering")["items"][-1]["body"]
+            self.assertIn("staying out",body)
+            self.assertNotIn("Yes, connected.",body)
+
+    def test_unknown_admission_blocks_changed_start_and_renamed_invitee_in_same_meeting(self):
+        from studio import cloud_meet
+        i=self.sync()[ACTOR]
+        cloud_voice.reserve(self.service,i.actor,i.ticket,room=i.room,expiry=i.end,invitation=i)
+        cloud_meet._name(self.service,i)
+        cloud_voice.end(self.service,i.ticket,failed=True)
+        self.f.restart()
+        self.f.now+=5
+        self.events[ACTOR]=new=replace(i,room="republished",start=i.start-30,address="new@example.invalid")
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertNotIn("join",self.view()["actions"])
+        with self.db(True) as db, self.assertRaises(store.Conflict):
+            attendance.claim(db,new,self.f.now)
+        self.events[ACTOR]=replace(new,room="elsewhere",link="https://meet.google.com/qrs-tuvw-xyz")
+        self.assertIn(ACTOR,self.sync())
+
+    def test_status_answer_describes_departure_after_deciding_against_a_return(self):
+        first=self.join()
+        cloud_voice.end(self.service,first,failed=True,disrupted=True,departed=True)
+        self.assertEqual(self.view()["state"],"decide")
+        self.f.ask(ACTOR,"Are you still there?")
+        self.assertTrue(self.f.tick(meet_action="none",meet_status=True))
+        self.assertEqual(self.view()["state"],"out")
+        with self.db() as db:
+            self.assertIn("out",org_chat.history(db,self.f.now,"dm:"+ACTOR)["items"][-1]["body"])
+
     def test_mixed_cutoff_receipt_identifies_exact_new_spoken_positions(self):
         ticket=self.join()
         self.f.now+=6

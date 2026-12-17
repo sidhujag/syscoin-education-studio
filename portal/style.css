@@ -224,6 +224,8 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #recent:empty,#description:empty{display:none}
 #detail #call-bar,#detail #call-sources,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
 #detail #meet-notice{padding:9px 20px;border-bottom:1px solid var(--hair);flex:none;flex-wrap:nowrap}
+#meet-dismiss{flex:none;white-space:nowrap}
+#meet-warning{min-width:0;overflow-wrap:anywhere}
 #meet-warning,#former-note{color:#eccb85}
 #detail.former :is(#task-option,#direct-mode,#send button,#emoji-tray,#mentions,.reply-action){display:none}
 #detail.former #draft{grid-column:1/-1}

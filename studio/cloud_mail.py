@@ -110,7 +110,10 @@ def configure(path,provider,revision,enabled,now,*,links=None):
         db.execute("""UPDATE org_accounts SET next_at=max(?,cursor),lease=NULL,deadline=0,
                    issue=? WHERE channel='email' AND provider=?""",
                    (now,"Verify the new connection." if enabled else "Provider disconnected.",provider))
-        db.execute("UPDATE org_mail_requests SET next_at=?,attempt='' WHERE provider=?",(now,provider))
+        # Grant edits invalidate the old read and commit authority, but a POST
+        # may already be in flight. Only its worker or expiry can release it.
+        db.execute("""UPDATE org_mail_requests SET next_at=?,attempt='' WHERE provider=?
+                      AND (attempt='' OR next_at<=?)""",(now,provider,now))
         if links:
             _link(db,provider,links,now,continuous)
             for row in links:
@@ -153,8 +156,17 @@ def _reserve(path,now):
         client=row["client_id"] or secrets.token_hex(16)
         name=row["old_name"] or row["name"]
         attempt=secrets.token_hex(16)
-        db.execute("INSERT OR REPLACE INTO org_mail_requests VALUES(?,?,?,?,?,?)",
+        db.execute("""INSERT INTO org_mail_requests VALUES(?,?,?,?,?,?)
+                      ON CONFLICT(member_id) DO UPDATE SET attempt=excluded.attempt,next_at=excluded.next_at""",
                    (actor,provider,client,name,attempt,now+180))
+        if inbox.provider_name(provider)=="botsinbox":
+            # BotsInbox has no client-id retry. Only a brand-new request
+            # gets one write permit. Legacy outstanding aliases might have
+            # reached the provider already, so they can only be reconciled.
+            db.execute("""CREATE TABLE IF NOT EXISTS org_mail_permits(
+                     client_id TEXT PRIMARY KEY REFERENCES org_mail_requests(client_id) ON DELETE CASCADE)""")
+            if not row["client_id"]:
+                db.execute("INSERT INTO org_mail_permits VALUES(?)",(client,))
         return actor,provider,row["revision"],client,name,attempt,ctl["epoch"],row["decided_at"]
 
 
@@ -181,6 +193,16 @@ def _provision(service,now,clock):
             if not current(db):
                 raise ValueError("Inbox permission changed.")
 
+    def authorize_alias():
+        # Spend the permit only after a complete listing and immediately
+        # before dispatch. Keep it spent across timeouts, crashes, expired
+        # leases and grant changes. Missing from a list does not prove a
+        # previous write failed.
+        with store.database(path,write=True) as db:
+            if not current(db) or not db.execute(
+                    "DELETE FROM org_mail_permits WHERE client_id=?",(client,)).rowcount:
+                raise ValueError("Could not confirm the earlier inbox request.")
+
     full=False
     try:
         key=_key(service,provider,revision)
@@ -189,6 +211,7 @@ def _provision(service,now,clock):
         if adapter=="botsinbox":
             stem=re.sub("[^a-z0-9]","",name.lower())[:11] or "mail"
             options["local_part"]=stem+"-"+client[:20]
+            options["before_write"]=authorize_alias
         # Both providers verify ownership and address before returning.
         result=inbox._PROVIDERS[adapter].provision(key,actor,name,client,**options)
     except org_mail.MailCapacity:
@@ -198,6 +221,13 @@ def _provision(service,now,clock):
         result=None
     with store.database(path,write=True) as db:
         if not current(db):
+            # This attempt has returned. A new grant may verify the same
+            # alias, but a late callback must never unlock its successor.
+            released=db.execute("""UPDATE org_mail_requests SET attempt='',next_at=?
+                WHERE member_id=? AND attempt=?""",(int(clock()),actor,attempt)).rowcount
+            if released and full and adapter=="botsinbox":
+                # A definite refusal under an old grant wrote nothing.
+                db.execute("INSERT OR IGNORE INTO org_mail_permits VALUES(?)",(client,))
             return
         at=int(clock())
         # Recovery may confirm the original creation hours later. Start

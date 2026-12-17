@@ -25,6 +25,12 @@ class Invitation:
         return sha256(f"{self.room}:{self.actor}{suffix}".encode()).hexdigest()
 
     @property
+    def physical(self):
+        # Use only for duplicate prevention and stay-out instructions. The
+        # invitation, including its own address and start, still grants entry.
+        return sha256(self.link.encode()).hexdigest()
+
+    @property
     def binding(self):
         # Never persist the Meet URL. Duration edits can only shorten a visit.
         return sha256(f"{self.start}\n{self.address}\n{self.link}".encode()).hexdigest()

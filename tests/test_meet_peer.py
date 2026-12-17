@@ -44,7 +44,7 @@ class Parting(IsolatedAsyncioTestCase):
 
     @staticmethod
     def captions(inbox):
-        return [json.loads(msg.split(": ",1)[1])["said"] for msg in inbox]
+        return [item["said"] for item in inbox]
 
     async def relay(self, events, *, receipt=None, cancel=False, before_commit=None):
         test = self
@@ -90,6 +90,44 @@ class Parting(IsolatedAsyncioTestCase):
         self.assertNotIn("a",self.floor.admitted)
         self.assertTrue(self.confirmed.is_set())
         self.assertEqual([b["seconds"] for b in self.batches if b.get("terminal")],[6])
+
+    async def test_long_final_fee_reaches_the_peer_after_leave(self):
+        text=("Before I sign off, please tell the Pali team that the fee shown in the old screenshot "
+              "came from our last release test environment, so when you update the numbers in the "
+              "release notes use the revised Pali network fee of 0.0025 SYS, not 0.025 SYS.")
+        async def events(_):
+            yield audio(100)
+            yield words(100,text)
+            yield LEAVE
+            await self.closing.wait()
+            yield CLOSED
+
+        await self.relay(events)
+        self.assertEqual(len(self.peer),1)
+        note,=meet._caption_messages(self.peer[0])
+        self.assertEqual(json.loads(note.split(": ",1)[1]),dict(name="Aster",said=text))
+
+    def test_bounded_live_parts_keep_signed_amounts_at_every_boundary(self):
+        label="李"*56
+        amount="−1,234.56789000e-5"
+        for who,field in (("name","said"),("display","heard")):
+            for offset in range(len(amount)+2):
+                text=('計算"\\😀'*16+'a'*offset+amount+" SYS, no +0,0025 SYS. ")*8
+                parts=list(meet._caption_messages({who:label,field:text}))
+                self.assertGreater(len(parts),1)
+                self.assertTrue(all(len(part.encode())<512 for part in parts))
+                rows=[json.loads(part.split(": ",1)[1]) for part in parts]
+                self.assertEqual([r["part"] for r in rows],[f"{i+1}/{len(rows)}" for i in range(len(rows))])
+                self.assertTrue(all(r[who]==label for r in rows))
+                self.assertEqual("".join(r[field] for r in rows),text)
+                for number in (amount+" SYS","+0,0025 SYS"):
+                    self.assertEqual(sum(r[field].count(number) for r in rows),text.count(number))
+
+    def test_unrepresentable_number_never_looks_like_a_smaller_amount(self):
+        text="Before −0."+"5"*600+" after"
+        notes=meet._caption_messages(dict(display="Ana",heard=text))
+        self.assertEqual("".join(json.loads(n.split(": ",1)[1])["heard"] for n in notes),
+                         "Before [value omitted] after")
 
     async def test_leave_in_same_batch_preserves_one_caption(self):
         async def events(_):

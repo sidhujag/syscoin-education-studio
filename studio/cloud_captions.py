@@ -210,7 +210,7 @@ class Captions:
             _,name,keys=found
             claims.update(keys)
             used.update(key for key,_ in parts)
-            matches.append((((name,text[:145]),),parts,None,keys))
+            matches.append((((name,text),),parts,None,keys))
         # Split only on an observed Live boundary and two unique, different
         # participants' captions contained entirely on their respective sides.
         for line in lines:
@@ -226,7 +226,7 @@ class Captions:
                 keys=one[2]+two[2]
                 claims.update(keys)
                 used[key]+=1
-                turns=((one[1],left[:145]),(two[1],right[:145]))
+                turns=((one[1],left),(two[1],right))
                 matches.append((turns,((key,""),),(offset,at//1000-line["from"]//1000),keys))
         # A repeated phrase must have unique evidence in both directions.
         return {parts[0][0]:(turns,parts,cut) for turns,parts,cut,keys in matches

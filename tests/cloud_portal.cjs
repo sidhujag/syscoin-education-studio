@@ -2801,6 +2801,11 @@ for(const width of [320,1180]){
     await p.clock.fastForward(5000);
     await p.waitForSelector('#meet-return:text-is("Join")');
     assert.ok(await p.isVisible("#meet-warning"));
+    assert.ok(await p.locator("#meet-dismiss").evaluate(button=>{
+      const text=document.createRange();
+      text.selectNodeContents(button);
+      return text.getClientRects().length===1 && button.scrollWidth<=button.clientWidth+1;
+    }));
     await p.click("#meet-dismiss");
     assert.ok(await p.isHidden("#meet-warning"));
     assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);

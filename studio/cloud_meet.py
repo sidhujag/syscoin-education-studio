@@ -79,6 +79,50 @@ def audio(event, bot):
     return chunk
 
 
+# Prefer whole words, but bound unspaced scripts by code point. Never split
+# an amount across updates, even when it touches text or uses a decimal comma.
+_CAPTION_TOKEN=re.compile(
+    r"[+−-]?[.,]?\d+(?:[.,'’_٬٫\u202f\u00a0]\d+| \d{3}\b)*(?:[eE][+−-]?\d+)?(?:[%‰]| [A-Z]{2,8}\b)?"
+    r"|[^\W\d_]{1,24}|.",re.S)
+
+
+def _caption_messages(update):
+    """Frame one accepted utterance for Live. Count the prefix and escaped JSON as well."""
+    if "said" in update:
+        field,prefix="said","Studio member in this Meet: "
+    else:
+        field,prefix="heard","Meet speaker update (display label only): "
+    content=prefix+store.compact(update)
+    if len(content.encode())<=500:
+        yield content
+        return
+
+    # A transcript is at most 2400 characters. Leave space for part numbers
+    # and the same display label on every append.
+    head={**update,field:"","part":"2400/2400"}
+    budget=500-len((prefix+store.compact(head)).encode())
+    if budget<96:  # Invalid metadata. Names have at most 60 characters.
+        return
+    parts=[]
+    line=""
+    size=0
+    for word in _CAPTION_TOKEN.findall(update[field]):
+        cost=len(store.compact(word).encode())-2
+        if cost>budget:
+            word="[value omitted]"
+            cost=len(word)
+        if size+cost>budget:
+            parts.append(line)
+            line=""
+            size=0
+        line+=word
+        size+=cost
+    if line:
+        parts.append(line)
+    for i,part in enumerate(parts,1):
+        yield prefix+store.compact({**update,field:part,"part":f"{i}/{len(parts)}"})
+
+
 class Floor:
     """Shared room state. Track each attendee's window and give one member the floor."""
     def __init__(self):
@@ -94,7 +138,7 @@ class Floor:
         """Supply the caption of audio suppressed on other Studio tiles, without replaying audio."""
         for listener,inbox in self.listeners.items():
             if listener!=actor and self.admitted[listener]<=started:
-                inbox.append("Studio member in this Meet: "+store.compact({"name":name,"said":words[:220]}))
+                inbox.append(dict(name=name,said=words.strip()))
 
     def opening(self,actor,quiet_ms):
         if self.opened or self.speaker or quiet_ms<1800 or actor!=next(iter(self.listeners),None):
@@ -273,6 +317,12 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         if batch or tools or usage:
             queue.put_nowait((dict(lines=batch,tools=tools or [],**usage),tuple(playback(batch))))
 
+    async def send_caption(update):
+        for content in _caption_messages(update):
+            if draining:
+                return
+            await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+
     async def heartbeat():
         pulse=time.monotonic()+12
         while True:
@@ -281,7 +331,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 if opener:=floor.opening(actor,quiet_ms):
                     await live.send(opener)
                 while inbox and not draining:
-                    await live.send(dict(type="session.thinking.append",delegation_id=None,content=inbox.popleft()))
+                    await send_caption(inbox.popleft())
             if time.monotonic()>=pulse:
                 pulse=time.monotonic()+12
                 submit(responses=[])
@@ -418,9 +468,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         while True:
             await asyncio.sleep(2)
             for update in await captions():
-                if not draining:
-                    await live.send(dict(type="session.thinking.append",delegation_id=None,
-                        content="Meet speaker update (display label only): "+store.compact(update)))
+                await send_caption(update)
 
     async def drain():
         try:
@@ -670,15 +718,21 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
         normal=exc.args==(_DEPART,) and (not opened or confirmed.is_set())
         raise
     finally:
-        dropped=departed=False
-        try:
-            leave(False)
-            if departure:
-                dropped,departed=await asyncio.shield(departure)
-        finally:
-            floor.reserved.discard(invite.ticket)
-            await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal,
-                                    disrupted=dropped,departed=departed)
+        # A Calendar cancellation can race a participant that is already
+        # closing. Keep its slot until the final database write has finished.
+        async def settle():
+            dropped=departed=False
+            try:
+                leave(False)
+                if departure:
+                    dropped,departed=await departure
+            finally:
+                try:
+                    await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal,
+                                            disrupted=dropped,departed=departed)
+                finally:
+                    floor.reserved.discard(invite.ticket)
+        await _finish(settle())
 
 
 def _name(service,invite):

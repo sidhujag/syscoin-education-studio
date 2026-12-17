@@ -47,7 +47,7 @@ export function resourcePanel({api,visible,expires,members}){
     const choices=[new Option("Whole team","")];
     for(const [id,person] of [...people].sort((a,b)=>a[1].name.localeCompare(b[1].name))){
       const saved=inventory.providers[prefix+id]?.configured;
-      const option=new Option(person.name+(person.role?" · "+person.role:"")+(saved?" · Saved":""),id);
+      const option=new Option(person.name+(saved?" · Saved":"")+(person.role?" · "+person.role:""),id);
       option.disabled=!saved&&!members().has(id);
       choices.push(option);
     }

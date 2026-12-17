@@ -623,6 +623,29 @@ def record_notice(db,event,body):
         db.execute("INSERT OR IGNORE INTO org_mail_notice VALUES(?,?)",(scope,event))
 
 
+def _status_reply(db,context,result,mail,text):
+    """An answer on an existing private inbox check isn't a new account poll."""
+    recipient=mail.get("to")
+    if (not recipient or mail.get("action") or not _MEMBER_ACCOUNT.search(text) or _team(text)
+            or _ASK_PEOPLE.search(text) or re.search(r"[?？¿@]|\b(?:you|your|whether|if|confirm|report)\b",text,re.I)):
+        return False
+    if "answering" in mail:
+        checks=[m["id"] for m in context.get("open_checks",()) if m["sender"]==recipient
+                and m["id"] in mail["answering"]]
+    else:
+        checks=[m["id"] for m in context.get("messages",()) if m.get("sender")==recipient
+                and m.get("kind")=="handoff" and m.get("body") and not m.get("held_event")]
+    if len(checks)!=1:
+        return False
+    source=checks[0]
+    if source==result.get("inbox_question") and (result.get("inbox_for") or result.get("email_plan") in _PROVIDERS):
+        return True
+    # The original manager can reply later, after provisioning has already
+    # consumed the grant. Validate the exact private check, not a name or topic.
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_mail_handoffs'").fetchone()
+                and db.execute("SELECT 1 FROM org_mail_handoffs WHERE event=?",(source,)).fetchone())
+
+
 def coordinate(db, context, result):
     """Prevent administrative fan-out before committing actions, lessons or reminders."""
     from . import org_replies
@@ -649,7 +672,7 @@ def coordinate(db, context, result):
             owner=counts.get(source.get("event")) if source else None
             if owner and not _separate_work(db,owner,mail,context["you"]["id"]):
                 return True
-        return survey(body)
+        return survey(body) and not _status_reply(db,context,result,mail,body)
     outgoing=[m for m in result["messages"] if not poll(m)]
     actions=("project","management","group_reply","revisit_minutes")
     held=len(outgoing)!=len(result["messages"]) or any(survey(compact(result.get(k))) for k in actions)

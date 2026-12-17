@@ -62,7 +62,7 @@ def _eligible(db,now,row):
             and row["action"] is None and row["queued_at"] is None and _available(db,now,row))
 
 
-_OPEN = """SELECT e.*,m.active,(m.sector='community' AND m.rank='staff') AS simulated,
+_OPEN = """SELECT e.*,m.active,(e.id IN (SELECT id FROM org_simulated_events)) AS simulated,
            q.action,q.queued_at,q.retry_at,a.body AS escalation
     FROM org_events e LEFT JOIN org_members m ON m.id=e.member_id
     LEFT JOIN org_decision_queue q ON e.id=q.event_id

@@ -1,0 +1,99 @@
+"""Read the owner's invitations without modifying Calendar or accepting on anyone's behalf."""
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from hashlib import sha256
+import re
+from urllib.parse import quote
+
+from . import org_store
+
+
+@dataclass(frozen=True)
+class Invitation:
+    actor: str
+    room: str
+    link: str
+    start: int
+    end: int
+    address: str = field(repr=False)
+
+    @property
+    def ticket(self):
+        # Stable across a restart and separate for each invited member.
+        return sha256(f"{self.room}:{self.actor}".encode()).hexdigest()
+
+
+def _time(value):
+    result=datetime.fromisoformat(value)
+    if result.tzinfo is None:
+        raise ValueError("Expected a timezone.")
+    return int(result.timestamp())
+
+
+def invitations(events, owner, accounts, now):
+    """Admit confirmed occurrences only. Two simultaneous invitations require a choice."""
+    found={}
+    for event in events:
+        if (event.get("status")!="confirmed" or event.get("attendeesOmitted")
+                or event.get("organizer",{}).get("email","").casefold()!=owner.casefold()):
+            continue
+        link=event.get("hangoutLink","")
+        if not re.fullmatch(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}",link):
+            continue
+        try:
+            start=_time(event["start"]["dateTime"])
+            end=min(start+1800,_time(event["end"]["dateTime"]))
+        except (TypeError,ValueError,KeyError):
+            continue
+        if not start<=now<end or not event.get("id"):
+            continue
+        room=sha256((owner.casefold()+"\n"+event["id"]).encode()).hexdigest()
+        for actor,email in accounts.items():
+            matches=[a for a in event.get("attendees",()) if a.get("email","").casefold()==email.casefold()]
+            if len(matches)==1 and matches[0].get("responseStatus") in ("accepted","needsAction","tentative"):
+                found.setdefault(actor,set()).add(Invitation(actor,room,link,start,end,email.casefold()))
+    return {a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}
+
+
+def contacts(db):
+    """Use current verified addresses, including new hires, at every poll."""
+    owners={}
+    for actor,email in db.execute("""SELECT a.member_id,a.handle FROM org_accounts a
+            JOIN org_members m ON a.member_id=m.id
+            WHERE m.active AND a.channel='email' AND a.checked_at IS NOT NULL AND a.issue=''"""):
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+",email):
+            continue
+        key=email.casefold()
+        owners[key]=None if key in owners else actor
+    return {actor:email for email,actor in owners.items() if actor}
+
+
+def verify(db, actor, address):
+    if not address or contacts(db).get(actor)!=address:
+        raise org_store.Conflict("The invited address is no longer verified for this member.")
+
+
+class Calendar:
+    def __init__(self,owner,workspace,keyfile):
+        from google.auth.transport.requests import AuthorizedSession
+        from google.oauth2.service_account import Credentials
+        scope="https://www.googleapis.com/auth/calendar.events.readonly"
+        self.session=AuthorizedSession(Credentials.from_service_account_file(keyfile,scopes=[scope]))
+        self.owner,self.workspace=owner,workspace
+
+    def poll(self, now):
+        def stamp(t):
+            return datetime.fromtimestamp(t,timezone.utc).isoformat()
+        url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
+        params=dict(singleEvents="true",timeMin=stamp(now-1800),timeMax=stamp(now+1),
+                    maxResults=100,fields="nextPageToken,items(id,status,organizer/email,start/dateTime,"
+                    "end/dateTime,hangoutLink,attendeesOmitted,attendees(email,responseStatus))")
+        r=self.session.get(url,params=params,timeout=6,allow_redirects=False)
+        if r.status_code!=200:
+            raise RuntimeError("Calendar read unavailable.")
+        page=r.json()
+        if page.get("nextPageToken"):
+            raise RuntimeError("Invitation list is ambiguous.")
+        with org_store.database(self.workspace) as db:
+            accounts=contacts(db)
+        return invitations(page.get("items",[]),self.owner,accounts,now)

@@ -15,7 +15,7 @@ REFERENCE = re.compile(r"\b(Work|Project) #([1-9][0-9]{0,14})\b", re.I)
 
 def _item(db, actor, key):
     row = db.execute("""SELECT w.id,w.member_id,w.title,w.kind,w.body,w.output,w.ok,w.version,
-                        w.sources,w.story,w.source_code,w.input_data,w.reader,m.sector='community' AND m.rank='staff' AS simulated
+                        w.sources,w.story,w.source_code,w.input_data,w.reader,w.id IN (SELECT id FROM org_simulated_work) AS simulated
                         FROM org_work w JOIN org_members m ON m.id=w.member_id WHERE w.id=?""", (key,)).fetchone()
     if not row:
         return None
@@ -64,20 +64,23 @@ def _review_items(db, actor, refs, items, remaining):
     return remaining
 
 
-def packet(db, actor, *, now=None):
+def packet(db, actor, *, now=None, media=None, reading=None):
     from . import org_coordination, org_projects
 
     rows = db.execute("""SELECT e.id,e.member_id AS sender,e.kind,e.title,e.body,e.created_at,e.work_id,
-                e.reply_to,m.sector='community' AND m.rank='staff' AS simulated,
+                e.reply_to,e.id IN (SELECT id FROM org_simulated_events) AS simulated,
                 COALESCE(d.position,0) AS position,d.takeaway
           FROM org_events e LEFT JOIN org_members m ON e.member_id=m.id
           LEFT JOIN org_delivery d ON d.event_id=e.id
           WHERE e.peer_id=? AND e.unread=1
+            AND (? IS NULL OR e.id=(SELECT assignment_id FROM org_projects WHERE id=?))
           ORDER BY CASE WHEN e.member_id='owner' AND e.kind IN ('message','decision')
                                 AND (SELECT reserve FROM org_control)>0 THEN 0
                         WHEN e.member_id='owner' AND e.kind='project' THEN 2
-                        WHEN e.member_id='owner' THEN 1 ELSE 3 END,e.id LIMIT 6""",(actor,))
-    messages, requested, items = [], [], {}
+                        WHEN e.member_id='owner' THEN 1 ELSE 3 END,e.id LIMIT 6""",(actor,reading,reading))
+    if media:
+        rows = media(rows)
+    messages, requested, items = [], [reading] if reading else [], {}
     remaining = ATTACHMENT_BYTES
     # One structured project decision fits a turn. Acknowledge one Studio
     # invitation at a time, even after restart, and keep the others due.
@@ -149,8 +152,9 @@ def packet(db, actor, *, now=None):
                     break
                 requested.append(current[0])
         if msg["reply_to"]:
-            original = db.execute("SELECT id,title,body FROM org_events WHERE id=? AND member_id=?",
-                                  (msg["reply_to"],actor)).fetchone()
+            original = db.execute("""SELECT id,title,body FROM org_events WHERE id=? AND
+                    (member_id=? OR (? AND member_id='owner' AND peer_id=? AND kind='message'))""",
+                    (msg["reply_to"],actor,msg["sender"]=="owner" and msg["kind"]=="message",actor)).fetchone()
             if original:
                 msg["answers"] = dict(original)
         if start or position < len(refs):

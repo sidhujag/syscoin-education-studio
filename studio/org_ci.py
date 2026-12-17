@@ -1,59 +1,21 @@
-"""Offline Python regression checks in fresh, read-only Git snapshots.
-
-Only this trusted file starts in the child. No project code is imported until
-the OS sandbox and resource limits are in force. A missing sandbox is fatal.
-"""
-import ctypes
+"""Regression and receipt logic shared with the isolated cloud test runner."""
 from hashlib import sha256
+
 import json
-import importlib
+
 import os
+
 from pathlib import Path
+
 import re
-import subprocess
+
 import sys
-from tempfile import TemporaryDirectory, TemporaryFile
-import time
-from typing import Callable
 
-if __name__ != "__main__":
-    from . import org_engineering as engineering
-    from .org_engineering import Refused
+from tempfile import TemporaryDirectory
+from . import org_engineering as engineering
+from .org_engineering import Refused
 
-
-_SECONDS = 30
 _MAX_LOG = 1024 * 1024
-_MAX_RSS = 512 * 1024**2
-_UNAVAILABLE = "Isolated Python checks are unavailable on this host. No unsandboxed fallback."
-
-
-def _isolate(source, scratch):
-    """Apply Seatbelt to the current interpreter before adding the source path."""
-    import resource
-
-    for kind, cap in ((resource.RLIMIT_CORE, 0), (resource.RLIMIT_CPU, _SECONDS),
-                      (resource.RLIMIT_FSIZE, _MAX_LOG), (resource.RLIMIT_NOFILE, 64)):
-        hard = resource.getrlimit(kind)[1]
-        n = cap if hard == resource.RLIM_INFINITY else min(cap, hard)
-        resource.setrlimit(kind, (n, n))
-    # No external tools, other processes, network, home, repository or log
-    # directories. Only scratch is writable. No mapping code from the tree.
-    library = Path(os.__file__).resolve().parent
-    def quoted(path):
-        return json.dumps(str(path), ensure_ascii=False)
-    profile = f"""(version 1)
-        (deny default)
-        (allow sysctl-read)
-        (allow file-read* file-map-executable
-            (subpath "/System/Library") (subpath "/usr/lib") (subpath {quoted(library)}))
-        (allow file-read* (literal "/dev/null") (subpath {quoted(source)}))
-        (allow file-read* file-write* (subpath {quoted(scratch)}))"""
-    apply = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_init
-    apply.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_char_p)]
-    error = ctypes.c_char_p()
-    if apply(profile.encode(), 0, ctypes.byref(error)):
-        raise SystemExit(2)
-
 
 def _top(path):
     """Root containing a package, or the tests directory for loose modules."""
@@ -61,22 +23,10 @@ def _top(path):
         path = path.parent
     return path
 
-
-def _worker():
-    # -I -S omits the project, environment, user packages and site hooks.
+def _checks(fd, job, paths, extra, source, scope=()):
+    """Shared unittest logic. Each launcher must establish its isolation first."""
     import unittest
 
-    # Resolve trusted stdlib extensions linked to non-system libraries (e.g.
-    # Homebrew SQLite) without granting the project access to those directories.
-    for name in ("_sqlite3", "_ssl", "_lzma", "_bz2", "_zstd", "_decimal"):
-        try:
-            importlib.import_module(name)
-        except ImportError:
-            pass
-
-    fd, job, paths, extra = json.loads(sys.argv[1])
-    source, scratch = Path.cwd() / "src", Path.cwd() / "tmp"
-    _isolate(source, scratch)
     os.write(fd, b"S")
     os.chdir(source)
     sys.argv = ["unittest"]
@@ -132,14 +82,14 @@ def _worker():
         result = unittest.main(module=None, argv=["unittest", *extra], exit=False, testRunner=runner).result
     else:
         suite = unittest.TestSuite()
-        if job == "full":
+        if job == "full" and not scope:
             # Discover from the root and from directories not reachable by
             # recursion into packages (e.g. tests/ without __init__.py).
             roots = {Path(".")} | {_top(p.parent) for p in Path(".").rglob("test*.py")}
             for root in sorted(roots):
                 suite.addTests(unittest.TestLoader().discover(str(root)))
         else:
-            for path in map(Path, paths):
+            for path in map(Path, [*paths,*(scope if job=="full" else ())]):
                 tests = unittest.TestLoader().discover(str(path.parent), path.name, str(_top(path.parent)))
                 if not tests.countTestCases():
                     print("A regression file yielded no tests.")
@@ -165,11 +115,6 @@ def _worker():
     os.write(fd, b"P" + digest)
     return 0
 
-
-if __name__ == "__main__":
-    raise SystemExit(_worker())
-
-
 def _commands(commands):
     if not isinstance(commands, list) or len(commands) > 4:
         raise Refused("Use at most four additional isolated unittest commands.")
@@ -186,76 +131,17 @@ def _commands(commands):
         extras.append(args[2:])
     return extras
 
+def _outcome(job, code, output, marker, truncated):
+    if truncated:
+        output += b"\nOutput limit exceeded.\n"
+    if code is None:
+        output += b"\nTime or memory limit exceeded.\n"
+    expected = b"SA" if job == "reproduction" else b"SP"
+    valid = marker == b"SB" if job == "build" else len(marker) == 34 and marker.startswith(expected)
+    return code, output, marker[2:] if valid and not truncated else None
 
-def _memory(pid):
-    # Darwin's RLIMIT_AS aliases RSS and does not enforce an address-space cap.
-    # proc_taskinfo's second uint64 is the resident size in bytes.
-    info = (ctypes.c_uint64 * 12)()
-    size = ctypes.sizeof(info)
-    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo(pid, 4, 0, info, size) != size:
-        return None
-    return info[1]
-
-
-def _launch(folder, job, tests, extra, guard):
-    env = {"HOME": str(folder / "tmp"), "TMPDIR": str(folder / "tmp"), "PATH": ""}
-    with TemporaryFile() as log, TemporaryFile() as receipt:
-        fd = receipt.fileno()
-        command = [str(Path(sys.executable).resolve()), "-I", "-B", "-S", "-u",
-                   str(Path(__file__).resolve()), json.dumps([fd, job, tests, extra])]
-        guard()
-        deadline = time.monotonic() + _SECONDS
-        process = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=subprocess.STDOUT, pass_fds=(fd,), start_new_session=True)
-        code = None
-        try:
-            while True:
-                try:
-                    code = process.wait(timeout=0.1)
-                    break
-                except subprocess.TimeoutExpired:
-                    guard()
-                    if time.monotonic() >= deadline:
-                        break
-                    rss = _memory(process.pid)
-                    if rss is None:
-                        # On Darwin task info can disappear just before waitpid
-                        # can reap the child. Require an actual exit followed
-                        # by the usual receipt checks. Otherwise stop here.
-                        try:
-                            code = process.wait(timeout=min(0.05, max(0, deadline - time.monotonic())))
-                        except subprocess.TimeoutExpired:
-                            raise Refused(_UNAVAILABLE) from None
-                        break
-                    if rss > _MAX_RSS:
-                        break
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-        guard()
-        receipt.seek(0)
-        marker = receipt.read(35)
-        if not marker.startswith(b"S") and code is not None:
-            raise Refused(_UNAVAILABLE)
-        log.seek(0)
-        output = log.read(_MAX_LOG)
-        truncated = len(output) >= _MAX_LOG
-        output = output.replace(os.fsencode(folder / "src") + b"/", b"").replace(os.fsencode(folder), b"<sandbox>")
-        if truncated:
-            output += b"\nOutput limit exceeded.\n"
-        if code is None:
-            output += b"\nTime or memory limit exceeded.\n"
-        expected = b"A" if job == "reproduction" else b"P"
-        valid = marker == b"SB" if job == "build" else len(marker) == 34 and marker[1:2] == expected
-        return code, output, marker[2:] if valid and not truncated else None
-
-
-def run(work: Path, base: str, head: str, tests: list[str], commands: list[list[str]],
-        artifacts: Path, guard: Callable[[], None]) -> dict:
-    """Run against pinned objects only. Artifacts must be private and outside work."""
-    if sys.platform != "darwin":
-        raise Refused(_UNAVAILABLE)
+def _run(work, base, head, tests, commands, artifacts, guard, launch):
+    """Verify pinned Git inputs and compare the same test IDs on every runner."""
     if (not isinstance(tests, list) or not 1 <= len(tests) <= 16
             or any(not isinstance(name, str) or len(name) > 400
                    or not re.fullmatch(r"(?:[A-Za-z0-9_][-A-Za-z0-9_.]*/)*test[A-Za-z0-9_]*\.py", name)
@@ -298,7 +184,7 @@ def run(work: Path, base: str, head: str, tests: list[str], commands: list[list[
                         path.write_bytes((overlay / name).read_bytes())
                 if not reproduction and any(source / name not in manifest for name in tests):
                     raise Refused("The head is missing a regression file.")
-                code, output, token = _launch(folder, job, tests, extra, guard)
+                code, output, token = launch(folder, job, tests, extra, guard)
                 logs.extend(output)
                 if reproduction:
                     baseline = token

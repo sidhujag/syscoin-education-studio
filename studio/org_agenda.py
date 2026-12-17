@@ -84,7 +84,7 @@ def apply(db, who, now, value, *, passed=False, observed=None, keep_routine=Fals
     """Return the next candidate Unix wake time. observed is the agenda shown at turn start."""
     member = store.member(db, who["id"])
     actor, now = member["id"], int(now)
-    reader = member["sector"] == "community" and member["rank"] == "staff"
+    reader = member["reading_project"] is not None
     if passed:
         if not reader:
             raise ValueError("Only a simulated reader can pass.")

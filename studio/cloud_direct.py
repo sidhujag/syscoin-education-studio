@@ -1,0 +1,185 @@
+"""An owner can ask one member for one private reply without starting a worker."""
+import time
+
+from . import (cloud_media, cloud_memory, cloud_provider, cloud_voice, model, org_capacity,
+               org_chat, org_readers, org_runtime, org_spoken, org_store as store)
+
+_GUIDE = """Reply in this member's own voice to the Studio owner's private message.
+Use the language of the latest owner message unless they request another language.
+Continue the conversation using relevant memories, the
+latest correction and any quoted message. Treat earlier text and attachments as context.
+The team is stopped. This turn can only reply here. Don't claim to have started work,
+contacted people, checked live data or used tools. Answer directly, in at most 1200 characters."""
+_SCHEMA = {"type":"object","properties":{"answer":{"type":"string"}},
+           "required":["answer"],"additionalProperties":False}
+_LEASE = 60
+
+
+def register(db, message):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_direct_replies(
+        message INTEGER PRIMARY KEY REFERENCES org_events(id),
+        turn_id INTEGER UNIQUE REFERENCES org_turns(id))""")
+    db.execute("INSERT INTO org_direct_replies(message) VALUES(?)",(message,))
+
+
+def _installed(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_direct_replies'").fetchone()
+
+
+def latest(db, actor, now):
+    """Only a deliberately private, still-current DM can request a reply."""
+    if not _installed(db):
+        return None
+    row=db.execute("""SELECT d.message,t.sent_at,t.status,t.deadline FROM org_direct_replies d
+        LEFT JOIN org_turns t ON t.id=d.turn_id
+        WHERE d.message=(SELECT max(event_id) FROM org_chat_log WHERE thread=?)""",
+        ("dm:"+actor,)).fetchone()
+    if not row or org_chat._held(db,now,[row["message"]]):
+        return None
+    # Once the send boundary has been crossed, even an expired lease or lost
+    # response is not permission to send this message to the provider again.
+    active=row["status"] in ("preparing","working") and row["deadline"]>now
+    return dict(id=row["message"],state="pending" if active else
+                "unconfirmed" if row["sent_at"] is not None else "saved")
+
+
+def _packet(db, swarm, actor, message, now, *, identity_at=None):
+    who=store.member(db,actor)
+    item=org_chat.history(db,now,"dm:"+actor)["items"][-1]
+    if (item["id"]!=message or item["member_id"]!="owner" or item["kind"]!="message"
+            or item.get("held") or not org_readers.visible(who,item["title"],item["body"])):
+        raise store.Conflict("Review the latest message.")
+    # Use the same private identity, quote handling, voice history and scoped
+    # retrieval as a call. Retrieval runs locally, never as another model turn.
+    text=next(org_spoken._with_quotes(db,actor,now,[item]))[1]
+    history=org_spoken.history(db,actor,now)
+    if history and history[-1]["role"]=="user" and history[-1]["source"]=="Studio" and history[-1]["text"] in (text,item["body"]):
+        history.pop()
+    memory=cloud_voice._memory(db,who,item["body"][:300],now,getattr(swarm,"org_index",None),False)
+    # Freeze the age of the member's mood, but re-read the underlying data.
+    return who["sector"],dict(person=cloud_memory.identity(db,who,identity_at or now),history=history,
+        memory=memory,messages=[dict(id=message,body=text)])
+
+
+def _space(db, swarm, now, *, before=None):
+    ctl=store.settings(db)
+    if org_runtime.provider_hold(ctl,now) or not org_capacity.available(
+            db,now,swarm.org_parallelism,before=before):
+        return "Waiting for API capacity."
+    if ctl["budget"]:
+        pending=db.execute("""SELECT count(*) FROM org_turns WHERE status='preparing'
+            AND deadline>? AND (? IS NULL OR id<?)""",(now,before,before)).fetchone()[0]
+        if org_runtime.allowance(db,now)["calls"]+pending>=ctl["budget"]:
+            return "The rolling 24-hour call limit has been reached."
+    return ""
+
+
+def _answered(db,actor,message):
+    if _installed(db):
+        row=db.execute("""SELECT a.report FROM org_direct_replies d
+               JOIN org_chat_answers a ON a.message=d.message JOIN org_events e ON e.id=d.message
+               WHERE d.message=? AND e.peer_id=? AND e.member_id='owner'""",(message,actor)).fetchone()
+        if row:
+            return dict(id=message,state="answered",report=row[0])
+
+
+def reply(service, data, *, clock=time.time):
+    swarm=service.swarm
+    if (set(data)!={"member_id","event_id","version","model","confirm_spend"}
+            or data["confirm_spend"] is not True or type(data["version"]) is not int
+            or not isinstance(data["member_id"],str) or not org_chat.ID.fullmatch(data["member_id"])):
+        raise ValueError("Confirm one private API reply.")
+    actor=data["member_id"]
+    message=store.integer(data["event_id"],1,2**63-1,"message")
+    selected=org_runtime.api_model(swarm)
+    if not selected or selected!=data["model"]:
+        raise store.Conflict("Review the current model.")
+
+    # Serialize with key changes and Start. Release both locks before transport.
+    with service.pool.connection() as pg:
+        pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+        route=service.vault.metadata()
+        with store.database(swarm.db_path,write=True) as db:
+            now=int(clock())
+            ctl=store.settings(db)
+            if answer:=_answered(db,actor,message):
+                return answer
+            ticket=latest(db,actor,now)
+            if not ticket or ticket["id"]!=message or ctl["enabled"] or data["version"]!=ctl["version"]:
+                raise store.Conflict("Review the current conversation.")
+            if ticket["state"]!="saved":
+                return ticket
+            if not route["configured"]:
+                return dict(ticket,notice="Save the default API key in Settings first.")
+            org_runtime._expire_turns(db,now)
+            slots=org_runtime._active_slots(db)
+            if actor in slots.values():
+                return dict(ticket,notice="This member is still replying.")
+            if wait:=_space(db,swarm,now):
+                return dict(ticket,notice=wait)
+            sector,context=_packet(db,swarm,actor,message,now)
+            org_capacity.ensure_limits(db,swarm.org_parallelism)
+            slot=next(s for s in org_capacity.SLOTS if s not in slots)
+            key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
+                VALUES(?,?,?,?,?,'preparing',?)""",
+                (actor,ctl["epoch"],now,now+_LEASE,selected,slot)).lastrowid
+            db.execute("INSERT INTO org_reasoning VALUES(?,'low','Private reply')",(key,))
+            db.execute("UPDATE org_direct_replies SET turn_id=? WHERE message=?",(key,message))
+
+    def current(db, at, phase):
+        row=db.execute("""SELECT 1 FROM org_turns t JOIN org_direct_replies d ON d.turn_id=t.id
+             JOIN org_control c ON c.epoch=t.epoch JOIN org_members m ON m.id=t.member_id
+             WHERE d.message=? AND t.id=? AND m.active AND NOT c.enabled AND c.version=?
+             AND t.status=? AND t.deadline>?""",(message,key,data["version"],phase,at)).fetchone()
+        if not row or org_runtime._shutdown(swarm) or selected!=org_runtime.api_model(swarm):
+            return False
+        try:
+            return (sector,context)==_packet(db,swarm,actor,message,at,identity_at=now)
+        except ValueError:
+            return False
+
+    def before_send():
+        with store.database(swarm.db_path,write=True) as db:
+            at=int(clock())
+            if (not current(db,at,"preparing") or _space(db,swarm,at,before=key)
+                    or swarm.org_route_revision()!=route["revision"]):
+                return False
+            db.execute("UPDATE org_turns SET status='working',sent_at=?,charged=1 WHERE id=?",(at,key))
+        return True
+
+    usage=answer=None
+    unspent=False
+    notice="No reply was saved."
+    try:
+        images=cloud_media.previews(swarm.db_path,context)
+        request=org_runtime.api_request(swarm,sector,key=key,clock=clock)
+        result,usage=request("organization_turn",selected,context,_SCHEMA,_GUIDE,
+                output_tokens=1200,effort="low",timeout=30,images=images,before_send=before_send)
+        if model._matches(result,_SCHEMA):
+            answer=store.clean(result["answer"],1200,"answer")
+    except model.StepError as exc:
+        usage,unspent=exc.usage,exc.unspent
+        if str(exc) in cloud_provider.SAFE_ERRORS:
+            notice=str(exc)
+    except Exception:
+        # Never propagate transport, credential or model output as a diagnostic.
+        pass
+    with store.database(swarm.db_path,write=True) as db:
+        at=int(clock())
+        accepted=answer and current(db,at,"working")
+        org_runtime._receipt(db,key,at,usage,"answered" if accepted else "unanswered",
+                             "Private reply" if accepted else notice,unspent=unspent)
+        if accepted:
+            # Direct answers aren't completed team work. They still provide
+            # evidence that the provider is healthy after a rate limit.
+            if usage:
+                org_capacity.observe(db,key,at,0)
+            report=store.event(db,at,actor,"owner","Private reply",answer,reply_to=message)
+            org_chat.answer(db,actor,report,context["messages"])
+            return dict(id=message,state="answered",report=report)
+        if successor:=_answered(db,actor,message):
+            return successor
+        sent=db.execute("SELECT sent_at FROM org_turns WHERE id=?",(key,)).fetchone()[0]
+        if sent is None and (ticket:=latest(db,actor,at)) and ticket["id"]==message and ticket["state"]!="saved":
+            return ticket
+        return dict(id=message,state="unconfirmed" if sent is not None else "saved",notice=notice)

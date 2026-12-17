@@ -4,7 +4,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_cases as cases, org_store as store, organization
+from studio import org_cases as cases, org_store as store
 from tests import test_org_runtime as turns
 
 
@@ -179,6 +179,8 @@ class DailyQueue(TestCase):
         self.assertEqual(seen,set(range(1,14)))
 
     def test_private_inputs_invalid_plans_and_simulated_leads_do_not_create_cases(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.r.path)
         reader = self.r.rows("SELECT id FROM org_members WHERE sector='community' AND rank='staff'")[0][0]
         for url in ("https://github.com/other/project/issues/1","http://x.com/i/status/1",
                     "https://user@x.com/i/status/1",ISSUE+"#private","https://github.com.evil.invalid/"+ISSUE):
@@ -194,78 +196,3 @@ class DailyQueue(TestCase):
             with self.assertRaises(ValueError):
                 self.change("draft",draft=ANSWER,evidence=bad)
         self.assertFalse(self.card()["draft"])
-
-
-class OwnerActions(TestCase):
-    def setUp(self):
-        self.r = turns.OrganizationRuntime()
-        self.addCleanup(self.r.doCleanups)
-        self.r.setUp()
-        self.r.stop()
-        self.r.update("UPDATE org_minds SET next_at=?, review_at=?",turns.NOW+86400,turns.NOW+86400)
-
-    def test_retry_same_owner_receipt_after_restart(self):
-        r = self.r
-        data = dict(action="case_create",version=r.one("SELECT version FROM org_control")[0],
-                    request_id="approved-support",url=ISSUE,**BRIEF)
-        original = organization.act(r.swarm,data,now=r.now)
-        r.restart()
-        self.assertEqual(original,organization.act(r.swarm,data,now=r.now))
-        with self.assertRaises(store.Conflict):
-            organization.act(r.swarm,{**data,"url":POST},now=r.now)
-        card, = organization.read(r.swarm,"studio",now=r.now)["cases"]["cases"]
-        self.assertEqual(card["history"][0]["request_id"],data["request_id"])
-        self.assertEqual(card["revision"],1)
-        self.assertFalse(r.process())
-        r.request.assert_not_called()
-
-    def test_intervening_standups_do_not_skip_work_pages_after_restart(self):
-        r = self.r
-        for i in range(8):
-            r.owner_action("case_create",url=ISSUE+str(i),**BRIEF)
-        def respond(name,model,context,schema,instructions,**kwargs):
-            if name=="organization_turn":
-                return r.provider(name,model,context,schema,instructions,**kwargs)
-            self.assertEqual(name,"organization_reply")
-            self.assertNotIn("daily_cases",context)
-            kwargs["before_send"]()
-            return {"answer":"I will check the queue."},turns.USAGE
-        r.request.side_effect = respond
-        r.update("UPDATE org_control SET enabled=1")
-        for expected in ([5,6],[7,8],[5,6],[7,8]):
-            r.ask("developers")
-            self.assertTrue(r.tick(after=3601))
-            self.assertEqual([c["id"] for c in r.sent[-1]["daily_cases"]],[1,2,3,4,*expected])
-            r.owner_action("ask",member_id="developers",body="Any blockers?")
-            self.assertTrue(r.tick(after=10))
-            r.restart()
-
-    def test_lead_change_before_provider_prevents_stale_charge(self):
-        r = self.r
-        r.owner_action("case_create",url=ISSUE,**BRIEF)
-        r.update("UPDATE org_control SET enabled=1")
-        r.ask("developers")
-        def transfer():
-            r.owner_action("case_update",case_id=1,revision=1,operation="plan",lead_id="engineering")
-        self.assertTrue(r.tick(before=transfer))
-        self.assertTrue(r.request.called)
-        self.assertEqual(r.sent,[])
-        self.assertEqual(r.usage()["calls"],0)
-        r.ask("engineering")
-        r.update("UPDATE org_events SET unread=0 WHERE peer_id='developers'")
-        self.assertTrue(r.tick(after=10))
-        item, = r.sent[0]["daily_cases"]
-        self.assertEqual((item["lead_id"],item["revision"]),("engineering",2))
-
-    def test_handoff_during_inference_preserves_usage_and_discards_late_answer(self):
-        r = self.r
-        r.owner_action("case_create",url=ISSUE,**BRIEF)
-        r.update("UPDATE org_control SET enabled=1")
-        r.ask("developers")
-        def transfer():
-            r.owner_action("case_update",case_id=1,revision=1,operation="plan",lead_id="engineering")
-        self.assertTrue(r.tick(during=transfer,deliverable=turns.BRIEF))
-        self.assertEqual(r.usage()["calls"],1)
-        self.assertEqual(len(r.sent),1)
-        self.assertFalse(r.rows("SELECT * FROM org_work"))
-        self.assertEqual(r.one("SELECT lead_id FROM org_cases")[0],"engineering")

@@ -1,4 +1,4 @@
-"""On-device multilingual retrieval. No remote inference or runtime downloads."""
+"""Hosted multilingual retrieval. No remote inference or runtime downloads."""
 
 from hashlib import sha256
 import os
@@ -6,16 +6,18 @@ from pathlib import Path
 import threading
 
 REVISION = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42"
-MODEL = f"paraphrase-multilingual-MiniLM-L12-v2:{REVISION[:12]}:fp32"
+MODEL = f"paraphrase-multilingual-MiniLM-L12-v2:{REVISION[:12]}:int8"
+COMPACT_FILE = "model_qint8_avx512.onnx"
 ASSETS = {
-    "model.onnx": "10f7a088420252b26caf819236ca2c9d2987afd0fc06fec7553b542a5655a05a",
+    # This revision has identical bytes for its signed int8 x86 and ARM exports.
+    COMPACT_FILE: "783fea82d71a58179b830a4dbd2d58447e640609e98eedf9ffa12622d375a672",
     "tokenizer.json": "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8",
 }
 
 
 def location():
     override = os.getenv("STUDIO_MEMORY_MODEL_DIR")
-    return Path(override) if override else Path.home()/".cache"/"syscoin-studio"/REVISION
+    return Path(override) if override else Path(__file__).resolve().with_name("memory_model")
 
 
 def verified(path):
@@ -41,7 +43,7 @@ class Multilingual:
         options.intra_op_num_threads = 2
         options.inter_op_num_threads = 1
         options.add_session_config_entry("session.intra_op.allow_spinning","0")
-        self.session = ort.InferenceSession(str(directory / "model.onnx"),
+        self.session = ort.InferenceSession(str(directory / COMPACT_FILE),
                                            sess_options=options, providers=["CPUExecutionProvider"])
         self.tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
         self.tokenizer.enable_truncation(max_length=128)
@@ -63,7 +65,7 @@ class Multilingual:
                 for row in pooled:
                     norm = np.linalg.norm(row)
                     if norm > 0 and np.isfinite(norm):
-                        result.append((MODEL, (row / norm).astype("<f4").tobytes()))
+                        result.append((self.tag, (row / norm).astype("<f4").tobytes()))
                     else:
                         result.append(None)
         return result

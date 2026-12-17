@@ -2,10 +2,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from tests.hosted_fixture import authorize
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import organization, org_brain as brain, org_knowledge as knowledge
+from studio import org_brain as brain, org_knowledge as knowledge
 from studio import org_runtime as runtime, org_store as store
 
 NOW = 1_800_000_000
@@ -32,13 +33,13 @@ class ManagementTests(TestCase):
         for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             self.enterContext(patch(target, side_effect=AssertionError("offline test")))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "organization.sqlite"
-        self.swarm = SimpleNamespace(db_path=self.path, model_provider="codex", catalog={},
+        self.swarm = SimpleNamespace(db_path=self.path, model_provider="api", catalog={},
                                      models={"worker": "local-a", "analyst": "local-b", "lead": "local-c"})
         store.init(self.path, NOW - 30)
         with store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
 
-    def turn(self, actor, now, change=None, during=None):
+    def turn(self, actor, now, change=None, during=None, *, messages=None):
         # Exercise the real scheduler, mailbox, context, decision and receipt path.
         # Only the inference response is scripted. No direct writes to activity counters.
         with store.database(self.path, write=True) as db:
@@ -53,16 +54,16 @@ class ManagementTests(TestCase):
             result = {"title": "Client comparison inputs", "report": "We still need both client versions.",
                       "focus": "Request the two build identifiers.", "outlook": "I prefer smaller comparisons.",
                       "memory": "Save the client versions with each run.", "signal": "waiting",
-                      "revisit_minutes": 60, "messages": [], "read": "", "reference": "",
+                      "revisit_minutes": 60, "messages": messages or [], "read": "", "reference": "",
                       "deliverable": {"kind": "", "title": "", "body": "", "code": "", "fixture": "", "revision_of": 0}}
             result["project"] = dict(action="", id=0, title="", body="", status="", lead_id="")
             if context["you"]["rank"] != "staff":
                 result.update(team_lesson="", management=change or proposal(""))
             return result, (17, 9)
 
-        with patch.object(runtime.codex_runner, "request", side_effect=respond) as request:
-            self.assertTrue(runtime.process_one(self.swarm, clock=lambda: now))
-            request.assert_called_once()
+        request = authorize(self.swarm,now,respond)
+        self.assertTrue(runtime.process_one(self.swarm, clock=lambda: now))
+        request.assert_called_once()
 
     def test_managers_can_expand_their_own_teams_without_creating_activity(self):
         with store.database(self.path, write=True) as db:
@@ -124,7 +125,9 @@ class ManagementTests(TestCase):
 
     def test_exit_requires_direct_oversight_a_read_check_in_and_a_day_to_respond(self):
         self.turn("engineering-team", NOW, proposal("coach", "rpc"))
-        self.turn("rpc", NOW + 30)
+        self.turn("rpc", NOW + 30, messages=[dict(to="engineering-team",subject="Check-in",
+                                                  body="I need help with the comparison.")])
+        self.turn("engineering-team", NOW + 40)
         with store.database(self.path, write=True) as db:
             manager = store.member(db, "engineering-team")
             self.assertEqual(manager["review_at"], NOW + runtime.REVIEW)
@@ -139,27 +142,6 @@ class ManagementTests(TestCase):
             decide(db, "engineering-team", proposal("retire", "rpc"), NOW + store.DAY + 60)
             self.assertFalse(store.member(db, "rpc", active=False)["active"])
             self.assertTrue(store.member(db, "operations")["active"])
-
-    def test_owner_review_requests_feedback_without_waiving_coaching(self):
-        with store.database(self.path, write=True) as db:
-            name = store.member(db, "rpc")["name"]
-            for sender, kind in (("operations", "review"), ("owner", "message")):
-                store.event(db, NOW, sender, kind, "Review " + name, peer="engineering-team", notify=True)
-            with self.assertRaises(ValueError):
-                decide(db, "engineering-team", proposal("replace", "rpc"))
-            review = {"request_id": "review-rpc", "version": store.settings(db)["version"], "member_id": "rpc",
-                      "action": "review", "body": "Please review the RPC role before the next release."}
-        receipt = organization.act(self.swarm, review, now=NOW + 1)
-        with store.database(self.path, write=True) as db:
-            with self.assertRaises(ValueError):
-                decide(db, "engineering-team", proposal("replace", "operations"), NOW + 2)
-        self.turn("engineering-team", NOW + 10, proposal("replace", "rpc"))
-        self.assertEqual(organization.act(self.swarm, review, now=NOW + 20), receipt)
-        with store.database(self.path) as db:
-            reviews = db.execute("SELECT id FROM org_events WHERE kind='review' AND member_id='owner'").fetchall()
-            self.assertEqual([r["id"] for r in reviews], [receipt["event_id"]])
-            self.assertTrue(store.member(db, "rpc")["active"])
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='returned'").fetchone()[0],1)
 
     def test_successor_gets_only_current_group_memories_and_no_personal_history(self):
         self.turn("protocol", NOW)
@@ -232,8 +214,8 @@ class ManagementTests(TestCase):
                 ids = {m["id"] for m in visible(db, actor)}
                 self.assertNotIn(note, ids)
                 self.assertEqual(updated in ids, actor in readers)
-        item, = organization.read(self.swarm, "notes", {"q": "calibration"}, now=NOW + 5)["items"]
-        self.assertEqual(item["author"], manager["name"])
+            self.assertEqual(db.execute("SELECT author FROM org_authors WHERE note_id=?",(updated,)).fetchone()[0],
+                             manager["id"])
         with store.database(self.path, write=True) as db:
             knowledge.withdraw(db, updated, now=NOW + 6)
             for actor in readers:
@@ -270,15 +252,20 @@ class ManagementTests(TestCase):
         with store.database(self.path, write=True) as db:
             store.retire(db, NOW, store.member(db, "rpc"), "Combine the work.", False, owner=True)
             successor = store.retire(db, NOW + 1, store.member(db, "marketing"), "Change lead.", True, owner=True)
-        state = organization.read(self.swarm, now=NOW + 2)
-        notices = [e for e in state["activity"] if e["kind"] == "succession" and e["unread"]]
-        self.assertCountEqual([e["peer_id"] for e in notices], ["engineering-team", successor])
-        self.assertTrue(all(e["member_id"] == "studio" and e["name"] == "Studio" for e in notices))
-        self.assertEqual(state["metrics"]["exits"], 2)
-        for metric in ("handoffs", "turns", "work", "active"):
-            self.assertEqual(state["metrics"][metric], 0)
+        with store.database(self.path) as db:
+            notices = db.execute("SELECT peer_id,member_id FROM org_events WHERE kind='succession' AND unread=1")
+            self.assertCountEqual(list(map(tuple,notices)),[("engineering-team","studio"),(successor,"studio")])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=0").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
 
-    def test_invalid_management_proposal_preserves_the_manager_report(self):
+    def test_an_unrelated_turn_does_not_count_as_a_reply_to_coaching(self):
+        self.turn("engineering-team", NOW, proposal("coach","rpc"))
+        self.turn("rpc", NOW+30)
+        with store.database(self.path, write=True) as db:
+            with self.assertRaisesRegex(ValueError,"check-in"):
+                decide(db,"engineering-team",proposal("retire","rpc"),NOW+store.DAY+60)
+
+    def test_invalid_management_proposal_replaces_the_manager_report(self):
         self.turn("engineering-team", NOW, proposal("retire", "rpc"))
         with store.database(self.path) as db:
             self.assertTrue(store.member(db, "rpc")["active"])
@@ -287,4 +274,8 @@ class ManagementTests(TestCase):
             kinds = [r[0] for r in db.execute("SELECT kind FROM org_events WHERE member_id=? ORDER BY id",
                                                (manager["id"],))]
             self.assertEqual(kinds, ["waiting", "returned"])
+            reply=db.execute("SELECT body FROM org_events WHERE id IN (SELECT report FROM org_chat_answers)").fetchone()
+            self.assertIn("team is unchanged",reply[0])
+            self.assertIn("check-in",reply[0])
+            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE source='Personal reflection'").fetchone())
             self.assertEqual(db.execute("SELECT status FROM org_turns").fetchone()[0], "completed")

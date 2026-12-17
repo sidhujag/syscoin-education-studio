@@ -1,18 +1,14 @@
-"""Refresh the curated Syscoin reading list without changing work already in flight."""
-
+"""Map catalog references to pinned public documentation."""
 import json
-from http.client import HTTPException
 import re
-import time
 import urllib.request
-import uuid
 
 REPOSITORY = "syscoin/sys-docs"
-INTERVAL = 6 * 3600
-BACKOFF = 20 * 60
+
 TIMEOUT = 12
+
 LIMIT = 500_000
-# A refresh can only read these public documents. Owner-added links remain notes.
+
 PAGES = {
     "auxpow-core": "architecture/core",
     "network-status": "intro/status",
@@ -26,14 +22,10 @@ PAGES = {
 }
 
 
-def init(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS studio_docs (
-        id INTEGER PRIMARY KEY CHECK(id=1), revision TEXT, updated REAL, checked REAL, next_due REAL,
-        lease TEXT, lease_until REAL, problem TEXT, documents TEXT)""")
-
-
 def _read(url):
-    from .swarm import NoRedirect
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
     request = urllib.request.Request(url, headers={"User-Agent": "syscoin-education-studio"})
     with urllib.request.build_opener(NoRedirect).open(request, timeout=TIMEOUT) as response:
         body = response.read(LIMIT + 1)
@@ -52,7 +44,7 @@ def head(ref="master"):
 
 
 def excerpt(text, title, pin):
-    from .swarm import MAX_SOURCE_BYTES
+    from .catalog import MAX_SOURCE_BYTES
     if not text.startswith("---") or "\ntitle:" not in text[:600]:
         raise ValueError("Expected a documentation page.")
     text = re.sub(r"^---.*?\n---\s*", "", text, count=1, flags=re.S)
@@ -87,59 +79,8 @@ def _pinned(entry, page):
     return match[1] if match else None
 
 
-def overlay(db, entries):
-    """Only apply a complete, single-revision refresh. A fallback also works offline."""
-    cached = db.execute("SELECT revision,documents FROM studio_docs WHERE id=1").fetchone()
-    if cached and cached[1]:
-        pages = json.loads(cached[1])
-        if set(pages) == set(PAGES) and all(
-            key in entries and _pinned({"excerpt": pages[key]}, path) == cached[0]
-            for key, path in PAGES.items()
-        ):
-            for key in pages:
-                entries[key] = {**entries[key], "excerpt": pages[key]}
-    attach_pins(entries)
-
-
 def attach_pins(entries):
     for key, page in PAGES.items():
         if key in entries and (revision := _pinned(entries[key], page)):
             pin = f"https://github.com/{REPOSITORY}/blob/{revision}/docs/{page}.mdx"
             entries[key] = {**entries[key], "source_pin": pin}
-
-
-def status(db, builtins):
-    row = db.execute("SELECT revision,updated,checked,next_due,lease_until,problem FROM studio_docs WHERE id=1").fetchone()
-    packaged = _pinned(builtins.get("network-status", {"excerpt": ""}), PAGES["network-status"])
-    return {"revision": (row[0] if row else None) or packaged, "updated": row[1] if row else None,
-            "checked": row[2] if row else None, "next_due": row[3] if row else None,
-            "checking": bool(row and (row[4] or 0) > time.time()), "problem": row[5] if row else None}
-
-
-def refresh(swarm, *, force=False):
-    """One short database transaction on either side of the network work."""
-    now = time.time()
-    lease = uuid.uuid4().hex
-    with swarm._connection(write=True) as db:
-        state = status(db, swarm.catalog)
-        if state["checking"] or (not force and (state["next_due"] or 0) > now):
-            return False
-        db.execute("INSERT OR IGNORE INTO studio_docs(id) VALUES(1)")
-        db.execute("UPDATE studio_docs SET lease=?,lease_until=? WHERE id=1",
-                   (lease, now + (len(PAGES) + 2) * TIMEOUT + 60))
-    try:
-        revision = head()
-        pages = None if revision == state["revision"] else fetch(revision, swarm.catalog)
-    except (KeyError, ValueError, TypeError, OSError, EOFError, HTTPException):
-        with swarm._connection(write=True) as db:
-            db.execute("""UPDATE studio_docs SET lease=NULL, lease_until=NULL, problem=?, next_due=?
-                          WHERE id=1 AND lease=?""",
-                       ("Couldn’t refresh the docs. Using the last complete copy.", time.time() + BACKOFF, lease))
-        return False
-    with swarm._connection(write=True) as db:
-        checked = time.time()
-        if pages:
-            db.execute("UPDATE studio_docs SET revision=?, updated=?, documents=? WHERE id=1 AND lease=?",
-                       (revision, checked, json.dumps(pages, ensure_ascii=False), lease))
-        return bool(db.execute("""UPDATE studio_docs SET checked=?, next_due=?, lease=NULL, lease_until=NULL, problem=NULL
-                                  WHERE id=1 AND lease=?""", (checked, checked + INTERVAL, lease)).rowcount)

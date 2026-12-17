@@ -9,7 +9,6 @@ import heapq
 import logging
 import math
 import operator
-import sys
 
 from . import org_knowledge as knowledge
 
@@ -249,16 +248,13 @@ def people(db, text, vector, *, visible=None, limit=6):
     return [{"id":key,"reason":reason} for _,key,reason in heapq.nlargest(limit, ranked)]
 
 
-def local_index():
-    """A missing local model always leaves the bilingual concept index usable."""
+def hosted_index():
+    """Only model weights are shared. Keep database cursors per worker."""
     from . import org_multilingual
     directory = org_multilingual.location()
-    if directory.is_dir():
+    if directory.exists():
         try:
             return Index(org_multilingual.Multilingual(directory))
-        except Exception:
-            LOG.warning("Multilingual model unavailable. Check the installed files and Python packages.")
-    if sys.platform == "darwin":
-        from .org_encoder import Encoder
-        return Index(Encoder())
+        except (ImportError, OSError, RuntimeError, ValueError):
+            LOG.warning("Memory model unavailable. Using the concept index.")
     return None

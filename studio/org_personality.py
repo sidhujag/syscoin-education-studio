@@ -16,6 +16,8 @@ CREATE TRIGGER IF NOT EXISTS org_end_trait AFTER UPDATE OF ended_by ON org_trait
 """
 
 INSTRUCTIONS = """Your interests and outlook can change. Ground them in your experience here.
+When a conversation changes how you work or communicate, put that in your own words as a habit.
+Keep the supporting incident in your reasoning for the change, outside the habit itself.
 Use short text (≤600 characters) for outlook, empty if unchanged. For a lasting habit or interest,
 use a nonempty trait (≤140 characters, or empty when dropping it) and a reason (1–240 characters).
 Add with ID 0 or change or drop one of your own IDs. Keep up to eight active."""

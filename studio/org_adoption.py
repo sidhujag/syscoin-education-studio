@@ -1,6 +1,6 @@
 """One read-only recommendation from reviewed outcomes and public support records."""
 
-from . import org_coding, org_engineering, org_standalone, org_weekly
+from . import org_coding, org_engineering, org_weekly
 
 
 _GOALS = {
@@ -106,8 +106,7 @@ def _pulls(db, now, evidence):
 
 def snapshot(db, now):
     """Read the caller's snapshot only. No project creation, credentials or remote lookups."""
-    if (db.execute("PRAGMA application_id").fetchone()[0]==org_standalone.APPLICATION_ID
-            or not org_weekly._table(db,"org_experiments")
+    if (not org_weekly._table(db,"org_experiments")
             or "url" not in {r[1] for r in db.execute("PRAGMA table_info(org_case_sources)")}):
         return None
     evidence = []

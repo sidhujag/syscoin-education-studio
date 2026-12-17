@@ -1,0 +1,836 @@
+import { $, node, text } from "./ui.js";
+import { chatPanel } from "./chat.js";
+import { groups } from "./groups.js";
+import { drawWork, taskComposer, sitePrompt } from "./work.js";
+import { managedAccess } from "./access.js";
+import { voicePanel } from "./voice.js";
+import { resourcePanel } from "./resources.js";
+import { engineeringPanel } from "./engineering.js";
+
+const teamNames={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
+const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
+let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
+let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
+let roster=new Map();
+let messageCursor=null;
+let returnMember=null;
+let direct=null;
+const replying=new Map();
+const slotNames={openai:"Default",engineering:"Engineering",marketing:"Marketing",developers:"Developers",community:"Community"};
+let slot="openai",editingRevision=null;
+const edited=new Set();
+const owner=()=>session?.role==="owner";
+const expires=()=>session?.fresh_until*1000;
+const steering=taskComposer(()=>busy);
+const site=sitePrompt(body=>change(async()=>{
+  await api("browser",body);
+  notice("Sent to the browser. Check the task for the outcome.");
+}));
+const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh});
+const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,opened:showConversation});
+const voice=voicePanel(api,(id,ended)=>{
+  if(ended&&roster.has(ended)){
+    const member=roster.get(ended);
+    member.live=member.live?.filter(a=>!["On a call","Speaking","Connecting"].includes(a.label))||[];
+    member.working=!!member.live.length;
+  }
+  chat.speaker(id);
+  if(selected)chat.presence(roster,selected,thread);
+},()=>session?.expires_at);
+const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
+const issues=engineeringPanel({api,change,notice,access:{
+  expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
+  retired:()=>retired,busy:()=>busy,reload:()=>{version++;refresh();}
+}});
+function notice(value=""){text("alert",value); $("alert").hidden=!value;}
+function hideKey(){
+  revealNumber++;
+  clearTimeout(hideTimer);
+  $("secret").hidden=true;
+  text("secret",""); text("show","Reveal for 15s");
+}
+function clearKeyEdit(){
+  $("newkey").value="";
+  editingRevision=null;
+}
+function clean(){
+  voice.select(null);
+  retired=true; version++; hideKey(); clearTimeout(tick);
+  pool.reset();
+  managed.reset();
+  picker.close();clearBriefing();
+  issues.clear();
+  clearKeyEdit(); $("draft").value=$("goal").value="";
+  $("workspace").hidden=$("profile").hidden=$("nav").hidden=true;
+  $("detail").close(); $("messages").replaceChildren(); $("recent").replaceChildren();
+  replying.clear();
+  pendingPost=pendingControl=state=config=session=null;
+}
+function signedOut(){
+  clean(); location.replace("/signin.html");
+}
+async function api(op, body, query=""){
+  const res=await fetch("/api/studio?op="+op+query, {method:body?"POST":"GET",
+    headers:{"X-Studio-Request":"1",...(body?{"Content-Type":"application/json"}:{})},
+    body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(op==="reply"?50000:18000)});
+  if(res.status===401){signedOut();throw Error("Session expired.");}
+  if(res.status===428){
+    hideKey();managed.lock();pool.reset();$("reauth").hidden=false;
+    notice("You’re signed in. Confirm with Google for this change.");
+  }
+  const item=await res.json();
+  if(!res.ok) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code});
+  return item;
+}
+function elapsed(t){
+  if(!t) return "No shared updates";
+  const s=Math.max(0,state.now-t);
+  return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":Math.floor(s/86400)+"d ago";
+}
+function avatar(p){
+  return node("span","avatar",p.name.split(/\s+/u).slice(0,2).map(s=>s[0]).join(""));
+}
+function personCard(p,cls=""){
+  const b=node("button","person "+cls);
+  b.dataset.member=p.id; b.dataset.sector=p.sector;
+  const body=node("span","copy");
+  body.append(node("strong","",p.name),node("small","",p.role));
+  const reports=cls?state.members.filter(m=>m.manager_id===p.id).length:0;
+  const detail=p.live?.map(a=>a.label).join(" · ")||(p.working?"Working now":(reports?reports+" direct report"+(reports===1?"":"s"):elapsed(p.last_at)));
+  body.append(node("span","time"+(p.working?" active":""),detail));
+  if(p.live?.length)b.dataset.phase=p.live[0].label;
+  b.append(avatar(p),body);
+  b.onclick=()=>inspect(p.id);
+  return b;
+}
+function directory(){
+  const term=$("find").value.trim().toLowerCase();
+  const people=state.members.filter(p=>(!filter||p.sector===filter) && (p.name+" "+p.role).toLowerCase().includes(term));
+  $("people").replaceChildren(...people.map(p=>personCard(p)));
+  if(!people.length) $("people").append(node("p","","No matching members."));
+}
+function listRow(p,title,when){
+  const row=node(p?"button":"div","lineitem");
+  if(p) {row.onclick=()=>inspect(p.id); row.dataset.sector=p.sector; row.append(avatar(p));}
+  const copy=node("span","copy");
+  copy.append(node("strong","",title),node("small","",p?.name||"Unassigned"));
+  row.append(copy,node("small","",elapsed(when)));
+  return row;
+}
+function render(){
+  const active=document.activeElement?.dataset?.member;
+  text("running",state.enabled?"Enabled":"Stopped");
+  $("running").classList.toggle("on",state.enabled);
+  text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
+  text("members",roster.size);
+  text("working",state.members.filter(p=>p.working).length);
+  text("budget",state.usage.calls+" / "+(state.usage.budget||"—"));
+  $("team-threads").hidden=!session.briefing;
+  $("remote-chat").hidden=$("team-chat").hidden=!owner()||!roster.has("coordinator");
+  if(view==="team"){
+    const first=roster.get("coordinator");
+    $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
+    $("branches").replaceChildren(...state.members.filter(p=>p.manager_id==="coordinator").map(p=>personCard(p,"lead")));
+    const groups=[...new Set(["",...state.members.map(p=>p.sector)])];
+    $("filters").replaceChildren(...groups.map(group=>{
+      const b=node("button","",teamNames[group]||group||"Everyone");
+      b.setAttribute("aria-pressed",String(group===filter));b.dataset.group=group;
+      b.onclick=()=>{filter=group;for(const s of $("filters").children)s.setAttribute("aria-pressed",String(s===b)); directory();};
+      return b;
+    }));
+    directory();
+  }
+  if(view==="activity"){
+    $("shared-activity").hidden=!!(owner()&&session?.briefing);
+    $("briefing").hidden=!$("shared-activity").hidden;
+    $("timeline").replaceChildren(...state.activity.map(e=>listRow(roster.get(e.member_id),labels[e.kind]||"Activity",e.at)));
+    if(!state.activity.length) $("timeline").append(node("p","empty","Shared updates will appear here as the team works."));
+    const work=[...state.projects,...state.cases].sort((a,b)=>b.updated_at-a.updated_at);
+    $("jobs").replaceChildren(...work.map(j=>listRow(roster.get(j.lead_id),j.title+" · "+j.status.replaceAll("_"," "),j.updated_at)));
+    if(!work.length) $("jobs").append(node("p","empty","No shared projects or cases yet."));
+  }
+  if(active && !$("detail").open) [...document.querySelectorAll("[data-member]")].find(b=>b.dataset.member===active)?.focus({preventScroll:true});
+}
+const managed=managedAccess(payload=>change(async()=>{
+  await api("sessions",payload);
+  if(!retired)notice(payload.daily?"Managed sessions enabled.":"Session access removed. Outstanding work may still incur usage.");
+}));
+function waitForSettings(){
+  managed.lock();
+  $("held-turns").hidden=true;
+  $("maintenance").hidden=true;
+  $("maintenance-enable").disabled=$("maintenance-disable").disabled=true;
+  $("go").disabled=$("confirm").disabled=true;
+  $("slot").disabled=$("show").disabled=$("save").disabled=$("remove").disabled=$("newkey").disabled=true;
+  $("confirm").checked=false;
+  $("heartbeat").hidden=$("worker-warning").hidden=$("recovery").hidden=true;
+  hideKey();
+}
+function keyFor(id){
+  return id==="openai"?config.key:config.routes[id];
+}
+function keyTarget(){
+  const target={revision:config.key.revision};
+  if(slot!=="openai")target.slot=slot;
+  return target;
+}
+function drawKeys(){
+  const slots=Object.keys(slotNames).filter(id=>id==="openai"||config.routes?.[id]);
+  if(!slots.includes(slot)){
+    hideKey();
+    if($("newkey").value)notice("This team key is no longer available. Enter a new key for the selected team.");
+    clearKeyEdit();slot="openai";
+  }
+  const count=slots.filter(id=>keyFor(id).configured).length;
+  text("model",config.model+" · "+count+(count===1?" key saved":" keys saved"));
+  $("routes").hidden=$("inheritance").hidden=!config.routes;
+  const menu=$("slot");
+  if(slots.join()!==Array.from(menu.options,o=>o.value).join()){
+    menu.replaceChildren(...slots.map(id=>new Option(slotNames[id],id)));
+  }
+  for(const item of menu.options){
+    const saved=keyFor(item.value).configured;
+    const label=slotNames[item.value]+" · "+(saved?"Saved":item.value==="openai"?"Required":"Use default");
+    if(item.text!==label)item.text=label;
+  }
+  if(menu.value!==slot)menu.value=slot;
+  menu.disabled=busy;
+  const key=keyFor(slot);
+  const hint=key.configured?"Saved "+key.hint+" · "+new Date(key.updated_at*1000).toLocaleString():
+    slot==="openai"?"No default key saved.":config.key.configured?"Uses the default key.":"No default key available.";
+  text("keyhint",hint);
+  $("show").hidden=$("remove").hidden=!key.configured;
+  $("save").disabled=$("remove").disabled=$("newkey").disabled=config.enabled||config.active>0||busy||!$("reauth").hidden;
+  $("show").disabled=!$("reauth").hidden||busy;
+  text("save",key.configured?"Replace key":"Save key");
+}
+function drawCapacity(next){
+  const cap=next.capacity, max=next.workers;
+  text("turns","Up to "+max+(max===1?" simultaneous turn":" simultaneous turns")+" · "+next.active+" active");
+  $("parallel").hidden=!cap;
+  $("concurrency").disabled=!cap||busy;
+  $("capacity").hidden=$("recovery").hidden=true;
+  if(!cap)return;
+  const select=$("concurrency");
+  if(select.options.length!==max){
+    const previous=select.value;
+    select.replaceChildren(...Array.from({length:max},(_,i)=>new Option(String(i+1),String(i+1))));
+    if(previous&&Number(previous)<=max)select.value=previous;
+    else edited.delete("concurrency");
+  }
+  if(!edited.has("concurrency"))select.value=String(Math.min(max,cap.limit||2));
+  const cooling=cap.retry_at>state.now;
+  const reduced=cap.effective<cap.limit;
+  $("capacity").hidden=!next.enabled&&!reduced&&!cooling;
+  text("capacity","Current cap "+cap.effective+" · Approved limit "+cap.limit);
+  $("recovery").hidden=!reduced&&!cooling;
+  if(!$("recovery").hidden){
+    const info=cooling?"Rate limit for all teams. Next retry after "+new Date(cap.retry_at*1000).toLocaleString()+"."+
+      (next.enabled?"":" Starting now keeps this pause."):
+      "Studio is temporarily running fewer simultaneous turns.";
+    text("recovery",info+(cap.reason?" "+cap.reason:""));
+  }
+}
+function drawWorker(next){
+  const offline=next.worker_online===false;
+  $("heartbeat").hidden=typeof next.worker_online!=="boolean";
+  text("heartbeat",(offline?"Worker offline":"Worker online")+" · "+
+    (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet"));
+  $("worker-warning").hidden=!offline;
+  if(offline){
+    text("worker-warning","In Vercel, open Daemons → studio-worker → Scale. Set iad1 to 1 when ready to run. Check the Vercel daemon and its connection to Neon. "+
+      (next.enabled?"Select Stop work to prevent new calls when the worker reconnects.":"Start is unavailable until the worker reconnects."));
+    $("confirm").checked=false;
+  }
+  $("confirm").disabled=offline;
+  let status="Stopped.";
+  if(next.enabled){
+    status=next.authorized?"Work enabled.":
+      "Start authorization changed. Stop and confirm the new settings.";
+    if(next.budget>0&&state.usage.calls>=next.budget)status+=" Rolling limit reached. New calls wait until earlier calls leave the 24-hour window.";
+  }else if(next.active)status+=" Waiting for outstanding calls.";
+  else if(next.failures>=3)status="Stopped after repeated failures. Check Work and provider settings.";
+  else if(!next.key.configured)status+=" Save a default OpenAI key to start.";
+  text("status",status+(next.provider_issue?" "+next.provider_issue:""));
+}
+function drawHeld(next){
+  const box=$("held-turns"), held=next.held_turns||[];
+  box.hidden=!held.length;
+  box.replaceChildren();
+  if(!held.length)return;
+  box.append(node("p","","Studio couldn't save a confirmed result. Queued messages are safe. Resuming a member may repeat a paid call."));
+  for(const item of held){
+    const line=node("div","row"), button=node("button","","Resume member");
+    line.append(node("span","",item.name+" · Turn #"+item.turn_id),button);
+    button.disabled=busy||!next.authorized||!$("reauth").hidden||next.worker_online===false;
+    button.onclick=()=>{
+      if(busy||view!=="settings"||config!==next||button.disabled||Date.now()>=expires())return;
+      if(confirm("Resume "+item.name+" after turn #"+item.turn_id+"? The original call may have been billed. Another attempt uses your existing limit."))
+        control({action:"resume_turn",turn_id:item.turn_id,confirm_spend:true});
+    };
+    box.append(line);
+  }
+}
+function drawSettings(next){
+  $("media-usage").hidden=!next.media?.bytes;
+  if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
+  const changed=config && (config.key.revision!==next.key.revision||config.version!==next.version||config.model!==next.model||
+    config.workers!==next.workers||config.capacity?.limit!==next.capacity?.limit||!!config.routes!==!!next.routes);
+  if(changed) {
+    hideKey(); $("confirm").checked=false;
+    if(editingRevision!==null&&editingRevision!==next.key.revision)notice("Saved keys changed. Review your entry before saving.");
+    else if(edited.size)notice("Settings changed. Review your edits before starting work.");
+  }
+  if(!edited.has("goal"))$("goal").value=next.goal;
+  if(!edited.has("limit"))$("limit").value=next.budget||"";
+  if(!edited.has("staffing"))$("staffing").checked=next.staffing!==false;
+  config=next;
+  const active=next.enabled||next.active>0;
+  $("start").hidden=next.enabled; $("stop").hidden=!next.enabled;
+  $("staffing").disabled=$("goal").disabled=$("limit").disabled=busy;
+  $("stop").disabled=busy;
+  $("reauth").hidden=session.fresh_until*1000>Date.now();
+  if(!$("reauth").hidden){hideKey();pool.hide();$("confirm").checked=false;}
+  if($("resources").open) pool.update();
+  $("go").disabled=!next.key.configured||busy||active||next.worker_online===false||!$("reauth").hidden;
+  drawKeys();
+  drawCapacity(next);
+  drawWorker(next);
+  drawHeld(next);
+  managed.draw(next,busy,$("reauth").hidden);
+  drawMaintenance(next);
+}
+function drawMaintenance(next){
+  const item=next.maintenance;
+  $("maintenance").hidden=!item;
+  if(!item)return;
+  text("maintenance-state",item.enabled?"Allowed":item.requested?"Review required":"Off");
+  const pin=item.base?"Studio "+item.base.slice(0,10):"Current deployment";
+  const summary=item.enabled?"Engineering can prepare private patches while the team is running.":
+    item.ready?"Approval applies to this version and model.":"Verified source or isolated checks are unavailable.";
+  text("maintenance-summary",pin+" · "+summary);
+  $("maintenance-enable").hidden=item.enabled;
+  $("maintenance-enable").disabled=busy||!item.ready||!next.key.configured||!$("reauth").hidden;
+  $("maintenance-disable").hidden=!item.requested;
+  $("maintenance-disable").disabled=busy;
+}
+function maintain(enabled){
+  if(!owner()||busy||!config?.maintenance||view!=="settings")return;
+  const {revision,base,registration}=config.maintenance;
+  const data={enabled,revision};
+  if(enabled){
+    if($("maintenance-enable").disabled||$("maintenance-enable").hidden)return;
+    if(!confirm("Allow ongoing private fixes for Studio "+base.slice(0,10)+"? Each job can use up to five "+
+      config.model+" calls from the team's rolling limit and ten separately billed Vercel sandboxes. "+
+      "Studio keeps one private source snapshot in Postgres, sends relevant files to OpenAI for "+
+      "background processing with temporary storage and "+
+      "runs the regression and six core Python suites in isolated sandboxes. No automatic merge or deployment."))return;
+    Object.assign(data,{approved:true,base,registration,model:config.model,key_revision:config.key.revision,background:true});
+  }else if(!$("maintenance-disable").hidden&&!$("maintenance-disable").disabled){
+    if(!confirm("Stop new Studio fixes? Open Review for work already in progress."))return;
+  }else return;
+  change(async()=>{
+    await api("maintenance",data);
+    if(!retired)notice(enabled?"Aster can commission Studio fixes on this version.":"New automatic fixes are off.");
+  });
+}
+$("maintenance-enable").onclick=()=>maintain(true);
+$("maintenance-disable").onclick=()=>maintain(false);
+let thread=null, audience=null, briefing=null, focusJob=0, maxWork=6, maxChats=6, chatKind="";
+let chatPage=1,filterRemote=false,revealChats=false;
+$("team-threads").onclick=()=>{
+  chatPage=1;chatKind="";maxChats=6;filterRemote=false;revealChats=true;briefing=null;
+  for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(!item.dataset.kind));
+  location.hash="activity";
+};
+function memberName(id){
+  return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||"Former member";
+}
+function resetThread(){
+  steering.reset();chat.reset();
+  direct=null;$("direct-mode").hidden=true;$("direct-now").checked=true;
+  voice.select(null);
+  thread=null;audience=null;
+  $("audience").hidden=true;$("send").hidden=false;
+  text("chat-label","Private messages");text("chat-badge","Owner only");
+}
+function clearBriefing(){
+  site.close();resetThread();briefing=null;focusJob=0;
+  maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
+  $("initiatives").replaceChildren();$("conversations").replaceChildren();
+  $("description").textContent=$("person").textContent="";
+}
+function threadTitle(row){
+  return row.title||row.thread.split(":").slice(1).map(memberName).join(" & ");
+}
+function showConversation(row){
+  const [kind,id]=row.thread.split(":");
+  if(kind==="dm"&&roster.has(id)){inspect(id);return;}
+  resetThread();thread=row.thread;selected=thread;version++;
+  messageCursor=pendingPost=null;
+  chat.begin({title:threadTitle(row),sub:kind==="group"?"Group":"Private exchange · Read only",group:kind==="group",person:kind==="group"});
+  text("description","Loading conversation…");
+  text("chat-label","Messages");text("chat-badge",kind==="group"?"Group":"Read only");
+  $("draft").value="";$("reports").replaceChildren();$("messages").replaceChildren();$("recent").replaceChildren();
+  text("receipt","");
+  $("pages").hidden=$("send").hidden=true;$("chat").hidden=false;
+  if(!$("detail").open)$("detail").showModal();refresh();
+}
+function drawAudience(list){
+  if(!list.group?.id){
+    text("description","");
+    if(list.thread.startsWith("pair:")){
+      $("person-more").hidden=false;
+      $("profile-toggle").disabled=false;$("profile-toggle").setAttribute("aria-expanded","true");
+      $("reports").replaceChildren(...list.thread.split(":").slice(1).filter(id=>roster.has(id)).map(id=>{
+        const b=node("button","sub","Message "+memberName(id).split(" ")[0]);
+        b.onclick=()=>inspect(id);return b;
+      }));
+    }
+    return;
+  }
+  const next=list.group;
+  const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
+  const review=changed&&!!(chat.hasDraft()||pendingPost);
+  text("sector",next.members.length+(next.members.length===1?" member":" members"));
+  $("manage-group").hidden=false;
+  $("manage-group").onclick=()=>picker.open(next);
+  text("description",next.members.map(memberName).join(" · ")||"No current members");
+  $("send").hidden=!next.members.length&&!chat.hasDraft();
+  $("audience").hidden=!review;
+  if(!review){audience=next;return;}
+  $("person-more").hidden=false;
+  $("profile-toggle").setAttribute("aria-expanded","true");
+  text("receipt","Membership changed. Review the recipients before sending.");
+  $("audience").onclick=()=>{
+    if(selected!==list.thread||!confirm("Use this audience?\n"+next.members.map(memberName).join(", ")))return;
+    audience=next;pendingPost=null;$("audience").hidden=true;text("receipt","");
+  };
+}
+function drawBriefing(next){
+  site.check(next.items,expires());
+  const same=briefing&&JSON.stringify(briefing)===JSON.stringify(next);
+  briefing=next;
+  if(same&&$("initiatives").childNodes.length)return;
+  drawWork(next.items.slice(0,maxWork),{
+    memberName, elapsed, available:id=>roster.has(id),
+    browser:item=>{
+      if(!owner()||busy||retired)return;
+      if(!(expires()>Date.now())){notice("Sign in again to review website access.");return;}
+      site.open(item,memberName(item.lead_id),expires());
+    },
+    review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
+    ask(actor,ref,title){
+      inspect(actor);
+      $("draft").value="Catch me up on "+ref+" — "+title+".";
+      chat.resize();$("draft").focus();
+    }
+  });
+  $("show-more").hidden=maxWork>=next.items.length;
+  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":"));
+  const rows=filtered.slice(0,maxChats).map(row=>{
+    const btn=node("button","lineitem"),copy=node("span","copy");
+    copy.append(node("strong","",threadTitle(row)),node("small","",row.preview||"New conversation"));
+    const badge=row.thread.startsWith("group:")?"# ":row.thread.startsWith("pair:")?"↔ ":"";
+    if(badge)copy.firstChild.prepend(badge);
+    btn.append(copy,node("small","",row.created_at?elapsed(row.created_at):"New"));
+    btn.onclick=()=>showConversation(row);return btn;
+  });
+  $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty","Team chats will appear here.")]));
+  $("chat-back").hidden=chatPage===1;
+  $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
+  $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
+  text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
+  if(revealChats){
+    revealChats=false;
+    $("chat-filter").closest("section").scrollIntoView({block:"start"});
+  }
+}
+for(const b of $("chat-filter").children)b.onclick=()=>{
+  if(!briefing)return;
+  for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(item===b));
+  chatKind=b.dataset.kind;maxChats=6;
+  if(filterRemote||chatPage>1||briefing.more_threads){
+    filterRemote=!!chatKind;
+    changePage(1);return;
+  }
+  const next=briefing;briefing=null;drawBriefing(next);
+};
+$("show-more").onclick=()=>{if(!briefing)return;maxWork+=10;const next=briefing;briefing=null;drawBriefing(next);};
+function changePage(next){
+  chatPage=next;maxChats=12;version++;revealChats=true;
+  briefing=null;
+  $("conversations").replaceChildren(node("p","empty","Loading…"));
+  $("chat-more").hidden=$("chat-back").hidden=true;
+  refresh();
+}
+$("chat-back").onclick=()=>changePage(Math.max(1,chatPage-1));
+$("chat-more").onclick=()=>{
+  if(!briefing)return;
+  if($("chat-more").dataset.older==="true"){changePage(chatPage+1);return;}
+  maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
+};
+$("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("draft").focus();};
+function inspect(id){
+  const p=roster.get(id);if(!p)return;
+  resetThread();
+  if(owner()&&session.voice)voice.select(p);
+  selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
+  chat.begin({title:p.name,sub:p.role,person:true,owner:owner()});
+  chat.presence(roster,selected,thread);
+  const manager=roster.get(p.manager_id);
+  text("description",p.role+(manager?" · Reports to "+manager.name:"")+" · "+(p.working?"Working now":elapsed(p.last_at)));
+  const reports=state.members.filter(m=>m.manager_id===id);
+  $("reports").replaceChildren();
+  if(reports.length){
+    $("reports").append(node("h3","","Direct reports"));
+    for(const m of reports) {
+      const b=node("button","sub",m.name);
+      b.onclick=()=>{if(!chat.hasDraft()||confirm("Discard the unsent draft?"))inspect(m.id);};
+      $("reports").append(b);
+    }
+  }
+  $("draft").value="";$("chat").hidden=!owner();
+  $("messages").replaceChildren(); $("recent").replaceChildren(); text("receipt","");
+  drawDirect();
+  if(!$("detail").open)$("detail").showModal();
+  if(owner()) refresh();
+}
+function leaveChat(){
+  if(chat.hasDraft()&&!confirm("Discard the unsent draft?"))return;
+  selected=null;version++;pendingPost=null;
+  $("messages").replaceChildren();$("recent").replaceChildren();$("reports").replaceChildren();
+  resetThread();$("detail").close();
+}
+$("close").onclick=leaveChat;
+$("detail").oncancel=e=>{e.preventDefault();leaveChat();};
+$("call-renew").onclick=e=>{
+  e.preventDefault();
+  if(!owner()||!selected||thread||busy||retired)return;
+  if(chat.hasDraft()&&!confirm("Discard the unsent draft?"))return;
+  // Only the roster ID travels through sign-in. Never store a private draft.
+  location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
+};
+function openPage(cursor){
+  chat.page();messageCursor=cursor;version++;$("pages").hidden=true;
+  $("messages").replaceChildren(node("p","empty","Loading messages…"));
+  refresh();
+}
+function drawDirect(){
+  const show=owner()&&session.direct_model&&selected&&!thread&&!state.enabled&&!steering.selected();
+  const bar=$("direct-mode");
+  // A Stop in another tab must never turn a queued draft into a paid request.
+  if(show&&bar.hidden&&chat.hasDraft())$("direct-now").checked=false;
+  bar.hidden=!show;
+  if(!show)return;
+  const pending=replying.has(selected)||direct?.state==="pending";
+  $("direct-now").disabled=busy||pending;
+  $("direct-ask").hidden=pending||direct?.state!=="saved"||!!messageCursor;
+  $("direct-ask").disabled=busy;
+  $("post").disabled=busy||pending;
+  $("post").title=$("direct-now").checked?"Send and request a reply · 1 API call":"Queue for team start";
+}
+$("direct-now").onchange=drawDirect;
+$("steer").addEventListener("click",()=>queueMicrotask(drawDirect));
+async function requestReply(member,id,revision,model){
+  if(retired||!owner()||replying.has(member)||!id)return;
+  const here=()=>!retired&&selected===member&&!thread;
+  $("receipt").dataset.reply=String(id);
+  replying.set(member,id);
+  if(here()){
+    text("receipt","Waiting for "+memberName(member)+"…");
+    drawDirect();
+  }
+  refresh();
+  try{
+    const result=await api("reply",{member_id:member,event_id:id,version:revision,model,confirm_spend:true});
+    if(!here())return;
+    const fee=result.state==="unconfirmed"?" An API call may have been billed.":"";
+    text("receipt",result.state==="answered"?"":result.state==="pending"?"Reply in progress…":
+      (result.notice||"Reply unconfirmed.")+fee);
+  }catch(error){
+    if(here())text("receipt",error.status?"Message saved. "+error.message:
+      "Message saved. Checking for a reply. No automatic retry.");
+  }finally{
+    replying.delete(member);
+    if(!retired){version++;refresh();}
+  }
+}
+$("direct-ask").onclick=()=>{
+  if(!busy&&!$("direct-mode").hidden&&!$("direct-ask").hidden&&direct?.state==="saved"){
+    requestReply(selected,direct.id,state.version,session.direct_model);
+  }
+};
+function drawMessages(list){
+  if((thread?list.thread:list.member)!==selected)return;
+  if(thread)drawAudience(list);
+  if(!thread)steering.draw(list.task);
+  direct=list.direct||null;
+  drawDirect();
+  chat.presence(roster,selected,thread);
+  $("pages").hidden=!list.before&&!messageCursor;
+  $("older").hidden=!list.before;
+  $("latest").hidden=!messageCursor;
+  $("older").onclick=()=>openPage(list.before);
+  $("latest").onclick=()=>openPage(null);
+  const last=list.reports?.[0];
+  const expanded=$("recent").querySelector(".learning")?.open;
+  $("recent").replaceChildren();
+  if(!thread&&list.email)$("recent").append(node("p","member-email",list.email));
+  if(last)$("recent").append(node("h3","","Latest report · "+elapsed(last.created_at)),node("p","",last.title));
+  if (!thread && list.learning?.length) {
+    const detail=node("details","learning");
+    detail.open=!!expanded;
+    detail.append(node("summary","","Goals and reflections"));
+    for(const entry of list.learning){
+      const view=node("article","viewpoint");
+      view.append(node("strong","",entry.title),node("p","",entry.body));
+      if(entry.previous)view.append(node("small","","Previously · "+entry.previous));
+      if(entry.action){
+        view.append(node("p","","Next step · "+entry.action.step));
+        if(entry.action.lesson)view.append(node("small","",entry.action.applied?
+          "Team lesson cited by "+entry.action.applied+(entry.action.applied===1?" teammate":" teammates"):
+          "Shared a team lesson"));
+      }
+      view.append(node("small","",[entry.attention,entry.source,elapsed(entry.created_at)].filter(Boolean).join(" · ")));
+      detail.append(view);
+    }
+    $("recent").append(detail);
+  }
+  chat.draw(list);
+  if(!thread&&!messageCursor&&!replying.has(selected)&&!busy){
+    const receipt=$("receipt"),id=Number(receipt.dataset.reply);
+    const waiting=/^(Reply in progress|Message saved\. Checking)/.test(receipt.textContent);
+    if(direct?.state==="unconfirmed"&&(!receipt.textContent||(waiting&&direct.id===id)))
+      text("receipt","Reply unconfirmed. An API call may have been billed. No automatic retry.");
+    else if(waiting&&direct?.id===id&&direct.state==="saved")
+      text("receipt","Saved privately. Choose Get reply to try again.");
+    else if(waiting&&list.items.some(item=>item.member_id===selected&&(item.reply?.id===id||item.answers?.includes(id))))
+      text("receipt","");
+  }
+}
+
+async function refresh(){
+  if(retired||document.hidden)return;
+  const seq=++refreshNumber, v=version, member=selected;
+  clearTimeout(tick);
+  try{
+    const [user,next,prefs,chat,engineering,brief]=await Promise.all([api("session"),api("snapshot"),
+      owner()&&view==="settings"?api("settings"):null,
+      owner()&&member?api(thread?"conversation":"messages",null,"&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:"")):null,
+      owner()&&"engineering_enabled" in session&&view==="engineering"?api("engineering",null,issues.before()):null,
+      owner()&&session.briefing&&view==="activity"?api("briefing",null,(filterRemote?"&kind="+chatKind:"")+(chatPage>1?"&page="+chatPage:"")):null]);
+    if(retired||v!==version||seq!==refreshNumber)return;
+    if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
+    session=user;currentUser=user.email;state=next;
+    roster=new Map(next.members.map(p=>[p.id,p]));
+    text("account",user.email+" · "+user.role);
+    $("prefs").hidden=$("engineering-tab").hidden=!owner();$("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
+    if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
+    render();
+    if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
+    if(prefs)drawSettings(prefs);
+    if(brief)drawBriefing(brief);
+    if(chat)drawMessages(chat);
+    if(returnMember){
+      const id=returnMember;returnMember=null;
+      if(owner()&&session.voice&&view==="team"&&!selected&&roster.has(id))inspect(id);
+    }
+    if(view==="engineering"&&owner()){
+      issues.show(engineering,focusJob);
+      if(engineering)focusJob=0;
+    }
+  }catch(e){
+    if(seq!==refreshNumber||v!==version||retired)return;
+    if(e.status===403&&currentUser){clean();location.reload();return;}
+    if(view==="settings")waitForSettings();
+    if(view==="engineering"){issues.offline();}
+    $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
+  }finally{
+    if(seq===refreshNumber&&!retired)tick=setTimeout(refresh,member?3500:5000);
+  }
+}
+function navigate(){
+  let target=location.hash.slice(1);
+  if(!["team","activity"].includes(target)&&!(["settings","engineering"].includes(target)&&owner()))target="team";
+  version++;hideKey();site.close();
+  if(view==="settings"&&target!==view){managed.reset();clearKeyEdit();pool.reset();$("confirm").checked=false;}
+  if(target==="settings")waitForSettings();
+  if(view==="engineering"||target==="engineering"){
+    issues.leave();
+  }
+  view=target;
+  if(view!=="engineering")focusJob=0;
+  text("heading",{team:"The team",activity:"Work & conversations",engineering:"Review",settings:"Settings"}[view]);
+  for(const b of $("nav").children){
+    $(b.dataset.view).hidden=b.dataset.view!==view;
+    if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
+  }
+  if(state)render();
+  refresh();
+}
+for(const b of $("nav").children)b.onclick=()=>location.hash=b.dataset.view;
+window.addEventListener("hashchange",navigate);
+$("find").oninput=directory;
+async function change(fn){
+  if(busy||retired)return;
+  busy=true;version++;notice();$("post").disabled=true;
+  if(config)drawSettings(config);
+  try{await fn();}
+  catch(e){const msg=e.status?e.message:"No confirmation received. Refresh to check before retrying.";
+    if(selected)text("receipt",msg);else notice(msg);}
+  finally{busy=false; steering.refresh(); if(!retired){drawDirect();refresh();}}
+}
+$("newkey").oninput=()=>{
+  editingRevision=$("newkey").value?(editingRevision??config.key.revision):null;
+};
+$("slot").onchange=()=>{
+  const target=$("slot").value;
+  if(target===slot)return;
+  if(busy||!config?.routes?.[target]||($("newkey").value&&!confirm("Discard the unsaved "+slotNames[slot]+" key?"))){
+    $("slot").value=slot;
+    return;
+  }
+  hideKey();clearKeyEdit();slot=target;
+  drawKeys();
+};
+function saveKey(value){
+  const target=keyTarget(), label=slotNames[slot];
+  hideKey();
+  change(async()=>{
+    await api("save-key",{...target,value});
+    clearKeyEdit();
+    notice(label+" key "+(value?"saved.":"removed."));
+  });
+}
+$("credential").onsubmit=e=>{
+  e.preventDefault();
+  if(!config||!owner()||$("save").disabled||e.submitter!==$("save"))return;
+  const value=$("newkey").value.trim();
+  if(!value)return;
+  const stale=editingRevision!==null&&editingRevision!==config.key.revision;
+  if(stale||keyFor(slot).configured){
+    const prefix=stale?"Saved keys changed while you were editing. ":"";
+    if(!confirm(prefix+"Save your entry as the "+slotNames[slot]+" key?"))return;
+  }
+  saveKey(value);
+};
+$("remove").onclick=()=>{
+  if(!owner()||$("remove").disabled||!keyFor(slot).configured)return;
+  const impact=slot==="openai"?"A default key is required to start work.":"This team will use the default key.";
+  if(confirm("Remove the "+slotNames[slot]+" key? "+impact+($("newkey").value?" Your unsaved entry will be discarded.":"")))saveKey(null);
+};
+$("show").onclick=async()=>{
+  if(!$("secret").hidden){hideKey();return;}
+  if(!owner()||$("show").disabled||!keyFor(slot).configured)return;
+  const req=++revealNumber, target=config.routes?keyTarget():{};
+  try{
+    const result=await api("reveal-key",target);
+    if(req!==revealNumber||view!=="settings"||document.hidden||retired)return;
+    text("secret",result.value||""); $("secret").hidden=false;text("show","Hide key");
+    hideTimer=setTimeout(hideKey,15000);
+  }catch(e){if(req===revealNumber)notice(e.message);}
+};
+function control(fields){
+  const payload={...fields,version:config.version}, fingerprint=JSON.stringify(payload);
+  if(pendingControl?.fingerprint!==fingerprint)pendingControl={fingerprint,id:crypto.randomUUID()};
+  const command={...payload,request_id:pendingControl.id};
+  change(async()=>{
+    await api("control",command); pendingControl=null;
+    if(fields.action==="start")edited.clear();
+    if(fields.action==="resume_turn")notice("Member resumed. Queued work follows the current limits.");
+    else notice(fields.action==="start"?"Start confirmed.":"Stop confirmed. Outstanding calls may still incur usage.");
+  });
+}
+$("start").onsubmit=e=>{
+  e.preventDefault();
+  if(!config||!owner()||$("go").disabled||e.submitter!==$("go")||!$("confirm").checked)return;
+  const request={action:"start",budget:Number($("limit").value),goal:$("goal").value,
+    confirm_spend:true,model:config.model,key_revision:config.key.revision};
+  if(config.capacity)request.concurrency=Number($("concurrency").value);
+  if(typeof config.staffing==="boolean")request.staffing=$("staffing").checked;
+  control(request);
+};
+for (const form of [$("credential"),$("start")]) form.addEventListener("keydown",e=>{
+  if(e.key==="Enter" && e.target.tagName==="INPUT")e.preventDefault();
+});
+for(const field of ["limit","goal","concurrency","staffing"])$(field).oninput=()=>{
+  edited.add(field);$("confirm").checked=false;
+};
+$("stop").onclick=()=>{if(config&&!busy)control({action:"stop"});};
+$("send").onsubmit=e=>{
+  e.preventDefault();
+  if(!selected||busy||!owner()||!steering.ready())return;
+  const member=selected,task=steering.selected(),draft=chat.capture();
+  if(!draft||e.submitter!==$("post"))return;
+  if(thread&&(!audience||!$("audience").hidden||!audience.members.length))return;
+  const op=thread?"group-message":task?"steer":"message";
+  if(op==="message"&&(replying.has(member)||direct?.state==="pending"))return;
+  const instant=op==="message"&&!$("direct-mode").hidden&&$("direct-now").checked;
+  const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member}),
+                ...(task?{task_id:task}:{}),...(instant?{direct:true}:{})};
+  const signature=JSON.stringify(fields);
+  if(pendingPost?.signature!==signature){
+    pendingPost={signature,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
+  }
+  const request=pendingPost;
+  const valid=()=>!retired&&selected===member&&request===pendingPost;
+  change(async()=>{
+    let saved;
+    try{
+      for(let attempt=0;;attempt++){
+        try{
+          if(!await draft.upload(valid)||!valid()){
+            if(valid())text("receipt","Attachment removed. Review your draft.");
+            return;
+          }
+          text("receipt","Sending…");
+          saved=await api(op,request.payload);
+          break;
+        }catch(error){
+          if(error.code!=="expired"||attempt||!valid()||!draft.fields.media)throw error;
+          draft.restart();
+        }
+      }
+    }catch(e){
+      if(!valid()){
+        if(!retired)notice("Could not confirm the message to "+(roster.get(member)?.name||"the previous member")+". Check that conversation before retrying.");
+        return;
+      }
+      if(e.status===409)pendingPost=null;
+      if(!e.status&&draft.fields.media)text("receipt","Delivery unconfirmed. Retry to check.");
+      throw e;
+    }
+    if(!valid())return;
+    pendingPost=null;draft.saved();
+    if(messageCursor)openPage(null);
+    if(instant){
+      direct=null;
+      text("receipt","Saved privately.");
+      requestReply(member,saved.event_id,request.payload.version,request.model);
+      return;
+    }
+    text("receipt",task?"Queued for task #"+task+".":state.enabled?"Message saved.":"Saved. The team is stopped.");
+  });
+};
+$("logout").onclick=async()=>{
+  clean();
+  try{await api("logout",{});location.replace("/signin.html");}
+  catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
+};
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();clearTimeout(tick);}else refresh();
+});
+window.addEventListener("pagehide",clean);
+window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
+(async()=>{
+  try{
+    session=await api("session");currentUser=session.email;
+    if(location.hash.startsWith("#member=")){
+      returnMember=new URLSearchParams(location.hash.slice(1)).get("member");
+      history.replaceState(null,"","/#team");
+    }
+    notice();navigate();
+  }
+  catch{if(!retired) {notice("Studio is unavailable. Refresh to reconnect.");}}
+})();

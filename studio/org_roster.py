@@ -6,8 +6,8 @@ import re
 import unicodedata
 from uuid import uuid4
 
-from . import triage
-from .community import INLINE_SECRET
+from . import text_rules
+from .text_rules import INLINE_SECRET
 
 MAX_REPORTS = 16
 MAX_DEPTH = 16                      # Coordinator at zero. Reserve the last level for staff.
@@ -264,7 +264,7 @@ def _label(value, field, limit):
     if not isinstance(value, str):
         raise ValueError(f"Use plain text for the {field}.")
     text = unicodedata.normalize("NFKC", value).strip()
-    if (len(text) > limit or not text.isprintable() or triage.SECRET.search(text) or INLINE_SECRET.search(text)
+    if (len(text) > limit or not text.isprintable() or text_rules.SECRET.search(text) or INLINE_SECRET.search(text)
             or re.search(r"[@<>]|://|www\.|/Users/|/home/|/Volumes/|~/", text, re.I)):
         raise ValueError(f"Keep the {field} within {limit} characters and omit links and contact details.")
     return " ".join(text.split())

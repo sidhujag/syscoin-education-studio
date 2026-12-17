@@ -38,7 +38,7 @@ def installed(db):
 def _revision():
     # Match the running service's health revision. A configured checkout or
     # approved PR is not evidence of which Studio build handled the input.
-    value = os.getenv("STUDIO_REVISION", "")
+    value = os.getenv("VERCEL_GIT_COMMIT_SHA","") if os.getenv("VERCEL_ENV")=="production" else os.getenv("STUDIO_REVISION", "")
     return value if re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", value) else ""
 
 

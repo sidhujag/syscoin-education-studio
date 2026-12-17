@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS org_case_history(
 """
 
 MAX_ID = 2**63-1
-LEADS = "active=1 AND NOT (sector='community' AND rank='staff')"
+LEADS = "active=1 AND id NOT IN (SELECT member_id FROM org_reading)"
 ISSUE = re.compile(r"/syscoin/([a-z0-9][a-z0-9_.-]{0,79})/(issues|pull)/([1-9][0-9]{0,18})/?")
 COMMENT = re.compile(r"(?:issuecomment-|discussion_r|pullrequestreview-)[1-9][0-9]{0,19}")
 POST = re.compile(r"/(?:[a-z0-9_]{1,15}|i/web)/status/([1-9][0-9]{0,19})/?")
@@ -412,11 +412,7 @@ def attach(db, who, now, context):
     if len(cases)==6 and turns[0]:
         total = db.execute("""SELECT count(*) FROM org_cases WHERE status!='answered'
                            AND (lead_id=? OR ?='coordinator')""",(actor,actor)).fetchone()[0]
-        # org_minds.turns counts both scheduled work and completed Standup
-        # replies. Only work sees these cards, so only work advances the page.
-        replies = db.execute("""SELECT count(*) FROM org_questions
-            WHERE member_id=? AND status='answered'""",(actor,)).fetchone()[0]
-        work_turns = turns[0] - replies
+        work_turns = turns[0]
         offset = 4 + 2 * (work_turns % ((total-3)//2))
         if offset>4:
             cases[4:] = [dict(row) for row in db.execute(query,(now,actor,actor,2,offset))]

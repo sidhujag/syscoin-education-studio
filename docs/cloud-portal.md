@@ -1,0 +1,53 @@
+# Deploy the team portal on Vercel
+
+One Vercel project serves the portal, the Python API at `/api/studio` and a [background worker](cloud-worker.md). Studio connects to the workspace only in **Production**. A new workspace starts with paid work off and no desktop history.
+
+**Team** opens the people and their conversations. Select **All chats** for the full list of direct and group conversations. **Work** shows initiatives and shared work. **Review** holds private engineering decisions. **Settings** controls access to paid work. Read [how Aster and the team work](cloud-members.md) for delegation, memory, calls and the optional Studio improvement grant.
+
+## Set up the project
+
+1. Import the repository root into Vercel. Keep the build settings in `vercel.json` and choose a stable production domain. In Environment Variables, enable [access to system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables). The API and daemon need `VERCEL_ENV` and `VERCEL_DEPLOYMENT_ID` to verify that they run the same production release.
+
+   Studio ships the same multilingual memory model with the API and the worker. The API bundle can exceed Vercel’s [500 MB standard Python limit](https://vercel.com/docs/functions/runtimes/python#controlling-what-gets-bundled). Use Fluid compute with Active CPU and enable [large functions](https://vercel.com/docs/functions/limitations#large-functions). For an existing project, set `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` for both **Preview** and **Production**, then rebuild. This build flag is safe to share across environments. Keep the database, Google configuration and vault key in Production only.
+2. Create a [Google OAuth web client](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid). Add the exact HTTPS origin under **Authorized JavaScript origins**, without a path or trailing slash.
+3. Provision PostgreSQL separately, even on Vercel Pro. Use Neon or a compatible provider. Give the application a dedicated database and a role that can create tables and read and write data.
+4. Add these server variables to **Production** only. Mark the database URL and vault key [Sensitive](https://vercel.com/docs/environment-variables/sensitive-environment-variables). Keep both out of client code and source control.
+
+| Variable | Value |
+| --- | --- |
+| `STUDIO_PORTAL_ORIGIN` | The same lowercase HTTPS origin registered with Google |
+| `STUDIO_PORTAL_ALIAS` | Optional second exact HTTPS origin for this same portal. Register it on the same Google client before use. Each address has its own sign-in session. |
+| `CLOUD_GOOGLE_CLIENT_ID` | The web client ID |
+| `CLOUD_OWNER_EMAIL` | One verified Gmail or Google Workspace account |
+| `CLOUD_VIEWERS` | Optional comma-separated list of other Gmail or Google Workspace accounts for read-only access |
+| `DATABASE_URL` | TLS connection string. For [Neon](https://neon.com/docs/connect/connection-pooling), use the pooled URL with `sslmode=require&channel_binding=require`. Other providers must specify `sslmode` as `require`, `verify-ca` or `verify-full`. |
+| `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |
+| `CLOUD_API_MODEL` | An available Responses model with structured output and reasoning support. Use `gpt-6.3-astra` for the optional max and persistent task choices. |
+| `CLOUD_WORKERS` | Optional ceiling for simultaneous turns, 1 to 8. Defaults to 8. |
+| `CLOUD_REPOSITORIES` | Optional comma-separated list of public Python repositories in the form `owner/repository@<full lower-case commit SHA>`. No GitHub write permission is needed. |
+
+Use the Vercel Git integration for automatic Studio improvements. Both Preview and Production verify the Git owner, repository and commit against the checkout. Check the build log for “Verified Studio Git snapshot.” Preview discards the pack after verification. The deployment filter keeps HEAD, refs and objects available to the build and excludes the Git configuration. The function excludes the raw Git directory. Where the exact Git objects are available, the function bundle contains a compressed snapshot of that commit, including the tracked files the build omits from the website. The static site never serves this pack. If Git objects are missing, Studio leaves this option unavailable.
+
+The source pack has no separate application encryption. On owner approval, Studio saves it in a dedicated PostgreSQL table, separate from chat, the frequently read workspace and the encrypted credential vault. Treat access to deployment artifacts or the database as access to that revision of the source. Keep secrets out of Git, including tracked fixtures.
+
+Generate the vault key once in a private terminal. Keep the same value across deployments.
+
+```sh
+openssl rand -base64 32 | tr '+/' '-_'
+```
+
+## Set the OpenAI keys
+
+Deploy to production and sign in as the owner. **Worker offline** is expected with zero instances. Viewers can see the team and shared activity. Only the owner can send private messages or manage settings.
+
+1. In **Settings → OpenAI keys**, choose **Default** under **Key for**. Enter your OpenAI API key and select **Save key**. Studio encrypts each key before storage. Starting work always requires a default key.
+2. Optionally save a distinct key for **Engineering**, **Developers**, **Marketing** or **Community**. Coordination and teams without a key use the default. Removing a team key restores that behavior. Save each key separately. The five slots share one call budget and concurrency limit.
+3. Set up managed sessions and Studio improvements after saving your keys. Editing any key resets both permissions.
+
+Engineering coordinates requests for Daybreak Blue review through private messages. If a decision blocks a team, staff ask their manager and managers can ask the current Engineering lead. Engineering can request owner review and send back the cleared outcome or what remains pending. Studio has no dedicated Daybreak API integration. A saved key or [individual Codex approval](https://developers.openai.com/api/docs/guides/daybreak) does not establish API approval.
+
+To edit keys later, select **Stop work** and wait for all active turns to finish. All five keys share one revision. If another tab changes any key, refresh and review the selected team before saving. Your signed-in session lasts eight hours, including private calls and direct replies. Managing keys, changing servers and granting ongoing spending require Google confirmation within the last five minutes.
+
+## Try one paid call
+
+[Scale the daemon to one instance](cloud-worker.md) and wait for **Worker online**. Under **Remote work**, give Aster a goal. Set both **Calls per rolling 24 hours** and **Simultaneous turns** to 1. Confirm paid API use and select **Start work**. In **Settings → Remote work**, select **Stop work** after the trial. Otherwise work can resume as the limit resets, even with your computer off.

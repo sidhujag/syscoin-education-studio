@@ -1,0 +1,320 @@
+"""Offline Meet receipts. Real relay and visit, in-process queues, disposable SQLite only."""
+import asyncio
+from base64 import b64encode
+from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+import time
+from types import SimpleNamespace as Item
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+
+from studio import cloud_calendar, cloud_meet as meet, cloud_usage, cloud_voice
+from studio import org_improve, org_spoken, org_store
+
+
+def words(text, start, end, who="output"):
+    return Item(type=f"session.{who}_transcript.delta",event_id="event_"+str(start),
+                delta=text,start_ms=start,end_ms=end)
+
+
+FRAME=b64encode(b"\1\2"*480).decode()
+
+
+class Peer:
+    def __init__(self):
+        self.frames=[]
+        self.done=asyncio.Event()
+
+    async def send(self,data):
+        self.frames.append(json.loads(data)["data"]["chunk"])
+
+    async def __aiter__(self):
+        await self.done.wait()
+        if self.bad_audio:
+            yield '{"trigger":"realtime_audio.mixed","bot_id":"bot_other"}'
+
+    bad_audio=False
+
+
+class Output(IsolatedAsyncioTestCase):
+    async def transcript(self,events):
+        batches=[]
+        def save(batch):
+            batches.append(batch)
+            return {"events":[]}
+        floor=meet.Floor()
+        peer=Peer()
+        await meet.relay(peer,events(floor),"bot_one","a",floor,save)
+        return len(peer.frames),[line["text"] for batch in batches for line in batch["lines"]]
+
+    async def test_muted_transcript_immediate_and_after_release(self):
+        for late in (False,True):
+            async def events(floor):
+                self.assertTrue(floor.claim("b",FRAME))
+                for _ in range(20):
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                if late:
+                    floor.until=0
+                yield words("Suppressed",0,400)
+                yield words("Question",410,600,"input")
+            with self.subTest(late=late):
+                self.assertEqual(await self.transcript(events),(0,["Question"]))
+
+    async def test_sent_words_arrive_during_someone_elses_reply(self):
+        async def events(floor):
+            for _ in range(20):
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+            floor.until=0
+            self.assertTrue(floor.claim("b",FRAME))
+            yield words("Delivered",0,400)
+        self.assertEqual(await self.transcript(events),(20,["Delivered"]))
+
+    async def test_delayed_loss_cannot_attach_to_next_reply(self):
+        async def events(floor):
+            self.assertTrue(floor.claim("b",FRAME))
+            for _ in range(20):
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+            floor.until=0
+            for _ in range(20):
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Suppressed",0,400)
+            yield words("Delivered",600,800)
+        self.assertEqual(await self.transcript(events),(20,["Delivered"]))
+
+    async def test_late_primary_audio_after_a_new_question_in_either_order(self):
+        for arrival in (.55,.80,1.20):
+            for first_wins in (True,False):
+                clock=0
+                async def events(floor):
+                    nonlocal clock
+                    for i,win in enumerate((first_wins,not first_wins)):
+                        clock=arrival if i else 0
+                        if not win:
+                            self.assertTrue(floor.claim("b",FRAME))
+                        for _ in range(5):
+                            yield Item(type="session.output_audio.delta",delta=FRAME)
+                        if not i:
+                            yield words("First",0,100)
+                            yield words("Next?",320,400,"input")
+                    clock=1.70
+                    yield words("Second",650,750)
+                with self.subTest(arrival=arrival,first=first_wins),patch.object(
+                        meet,"time",Item(monotonic=lambda:clock)):
+                    expected=["First","Next?"] if first_wins else ["Next?","Second"]
+                    self.assertEqual(await self.transcript(events),(5,expected))
+
+    async def test_no_audio_is_not_a_spoken_answer(self):
+        async def events(floor):
+            yield words("No corresponding audio",0,120)
+            yield Item(type="session.output_audio.delta",delta="AAA=")
+            yield words("Silence",150,200)
+        self.assertEqual(await self.transcript(events),(0,[]))
+
+    async def test_timed_frames_do_not_credit_gaps_or_partial_delivery(self):
+        async def events(floor):
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=500,end_ms=520)
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=560,end_ms=580)
+            yield words("Partly missing",500,580)
+            yield words("Gap",520,560)
+            yield words("Forwarded",560,580)
+        self.assertEqual(await self.transcript(events),(2,["Forwarded"]))
+
+
+class Departures(IsolatedAsyncioTestCase):
+    async def simulate(self,exit_kind,*,seconds=13,reason="close_requested",provisional=8):
+        root=self.enterContext(TemporaryDirectory())
+        path=Path(root)/"studio.db"
+        org_store.init(path)
+        now=int(time.time())
+        actor="coordinator"
+        email="invited@example.invalid"
+        with org_store.database(path,write=True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
+                       key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",
+                       (actor,email,now))
+        invite=cloud_calendar.Invitation(actor,"room","https://meet.google.com/abc-defg-hij",now,now+120,email)
+        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1),for_sector=lambda _:None),
+                     swarm=Item(db_path=path),config=Item(deployment="local",model="fixture"))
+        peer=Peer()
+        loop=asyncio.get_running_loop()
+        closed,started,stop=asyncio.Event(),asyncio.Event(),asyncio.Event()
+        leaves=[]
+        class Live:
+            async def recv(self):
+                return Item(type="session.started",session=Item(id="live_test"))
+            async def send(self,event):
+                if event["type"]=="session.close":
+                    closed.set()
+            async def __aiter__(self):
+                yield Item(type="session.usage.updated",usage=Item(seconds=provisional))
+                started.set()
+                await closed.wait()
+                yield words("Last words",500,800,"input")
+                if exit_kind=="shorten":
+                    yield words("Late words",11900,12080,"input")
+                if exit_kind=="lost receipt":
+                    return
+                yield Item(type="session.closed",reason=reason,
+                           usage=Item(seconds=seconds) if seconds is not None else None)
+
+        @asynccontextmanager
+        async def connect(_):
+            yield Live()
+        @asynccontextmanager
+        async def slot():
+            f=loop.create_future()
+            f.set_result(peer)
+            yield "wss://voice.invalid/trial",f
+        def api(url,body=None):
+            if not url:
+                return {"id":"bot_one"}
+            if url.endswith("/leave"):
+                leaves.append(url)
+                return {}
+            return {"state":"joined_not_recording"}
+        async def attend(*args):
+            try:
+                await meet.visit(*args,connect=connect)
+            finally:
+                stop.set()
+
+        events={actor:invite}
+        def poll(_):
+            if exit_kind=="calendar outage" and started.is_set():
+                raise OSError("fixture")
+            return dict(events)
+        async with asyncio.timeout(5):
+            watcher=asyncio.create_task(meet.watch(service,Item(poll=poll),api,
+                                                  Item(slot=slot),stop,interval=.01,attend=attend))
+            try:
+                await started.wait()
+                if exit_kind=="stop":
+                    stop.set()
+                elif exit_kind=="withdraw":
+                    events.clear()
+                elif exit_kind=="shorten":
+                    from dataclasses import replace
+                    with org_store.database(path) as db:
+                        start=db.execute("SELECT start FROM org_calls").fetchone()[0]
+                    events[actor]=replace(invite,end=start+12)
+                    while True:
+                        with org_store.database(path) as db:
+                            if db.execute("SELECT expires-start FROM org_calls").fetchone()[0]==12:
+                                break
+                        await asyncio.sleep(.01)
+                    stop.set()
+                elif exit_kind=="watcher lost":
+                    watcher.cancel()
+                elif exit_kind!="calendar outage":
+                    peer.bad_audio=exit_kind=="wrong bot"
+                    peer.done.set()
+                if exit_kind=="watcher lost":
+                    with self.assertRaises(asyncio.CancelledError):
+                        await watcher
+                else:
+                    await watcher
+            finally:
+                if not watcher.done():
+                    watcher.cancel()
+                    await asyncio.gather(watcher,return_exceptions=True)
+        self.assertEqual(leaves,["/bot_one/leave"])
+        self.assertTrue(closed.is_set())
+        self.assertEqual(peer.frames,[])
+        with org_store.database(path) as db:
+            self.assertEqual([w["text"] for w in org_spoken.history(db,actor,int(time.time()),
+                              include_text=False)],["Last words"])
+            status,=db.execute("SELECT status FROM org_calls").fetchone()
+            usage=cloud_usage.summary(db,now)
+            failures=org_improve.voice_signals(db,now)["recent"]["counts"].get("delivery_failed",0)
+            return status,usage["voice_seconds"],usage["voice_unreported"],failures
+
+    async def test_calendar_shortening_limits_buffered_words_but_keeps_receipt(self):
+        self.assertEqual(await self.simulate("shorten",seconds=12),("ended",12,0,0))
+
+    async def test_final_usage_on_normal_and_intentional_exits(self):
+        for kind in ("eof","withdraw","stop"):
+            with self.subTest(exit=kind):
+                self.assertEqual(await self.simulate(kind),("ended",13,0,0))
+
+    async def test_provisional_usage_cannot_confirm_a_clean_exit(self):
+        for kind in ("eof","withdraw","stop"):
+            with self.subTest(exit=kind):
+                self.assertEqual(await self.simulate(kind,seconds=None),("ended",8,1,0))
+
+    async def test_delivery_failure_is_independent_of_a_final_receipt(self):
+        self.assertEqual(await self.simulate("wrong bot"),("interrupted",13,0,1))
+        self.assertEqual(await self.simulate("calendar outage"),("interrupted",13,0,1))
+        self.assertEqual(await self.simulate("watcher lost"),("interrupted",13,0,1))
+        self.assertEqual(await self.simulate("eof",reason="connection_lost"),("interrupted",13,0,1))
+        self.assertEqual(await self.simulate("lost receipt"),("interrupted",8,1,1))
+
+    async def test_cumulative_receipt_never_moves_backwards_and_zero_is_valid(self):
+        self.assertEqual(await self.simulate("withdraw",seconds=3),("ended",8,1,0))
+        self.assertEqual(await self.simulate("stop",seconds=0,provisional=0),("ended",0,0,0))
+
+    async def test_stop_during_reservation_does_not_create_an_outage(self):
+        path=Path(self.enterContext(TemporaryDirectory()))/"studio.db"
+        org_store.init(path)
+        now=int(time.time())
+        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
+                     swarm=Item(db_path=path),config=Item(deployment="test",model="test"))
+        invite=cloud_calendar.Invitation("coordinator","room","",now,now+60,"guest@example.invalid")
+        stop=asyncio.Event()
+        release=threading.Event()
+        loop=asyncio.get_running_loop()
+        original=cloud_voice.reserve
+        active=[]
+        def reserve(*args,**kw):
+            result=original(*args,**kw)
+            loop.call_soon_threadsafe(stop.set)
+            if not release.wait(3):
+                raise TimeoutError("Reservation was never released.")
+            return result
+        async def attend(*args):
+            active.append(asyncio.current_task())
+            await meet.visit(*args)
+        with patch.object(cloud_voice,"reserve",reserve):
+            async with asyncio.timeout(5):
+                watcher=asyncio.create_task(meet.watch(service,Item(poll=lambda _:{invite.actor:invite}),
+                                                     None,None,stop,attend=attend))
+                try:
+                    await stop.wait()
+                    while not active[0].cancelling():
+                        await asyncio.sleep(0)
+                finally:
+                    release.set()
+                    await watcher
+        self.assertTrue(active[0].cancelled())
+        with org_store.database(path) as db:
+            self.assertEqual(tuple(db.execute("SELECT status,remote FROM org_calls").fetchone()),("ended",""))
+            self.assertEqual(org_improve.voice_signals(db,now)["recent"]["counts"].get("unavailable",0),0)
+
+    def test_legacy_calls_and_private_voice_keep_their_usage_semantics(self):
+        path=Path(self.enterContext(TemporaryDirectory()))/"studio.db"
+        org_store.init(path)
+        now=int(time.time())
+        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
+                     swarm=Item(db_path=path),config=Item(deployment="test",model="test"))
+        with org_store.database(path,write=True) as db:
+            org_spoken.install(db)
+            db.execute("ALTER TABLE org_calls DROP COLUMN usage_final")
+            db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+                remote,deployment,live_seconds) VALUES ('old','coordinator','Meet','team',?,?,
+                'interrupted',1,'prior','test',7)""",(now-10,now))
+            self.assertEqual(cloud_usage.summary(db,now)["voice_unreported"],1)
+        for failed in (False,True):
+            ticket="private_fixture_ticket_"+str(failed)
+            cloud_voice.reserve(service,"coordinator",ticket)
+            cloud_voice.mark_live(service,ticket,ticket)
+            cloud_voice.process(service,ticket,dict(seconds=3))
+            with self.assertRaises(ValueError):
+                cloud_voice.process(service,ticket,dict(seconds=3,terminal=True))
+            cloud_voice.end(service,ticket,failed=failed)
+        with org_store.database(path) as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT usage_final FROM org_calls")],
+                             [None,None,None])
+            usage=cloud_usage.summary(db,now)
+            self.assertEqual((usage["voice_seconds"],usage["voice_unreported"]),(13,2))

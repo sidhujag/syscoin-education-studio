@@ -272,26 +272,62 @@ def _existing(db, note_id):
     return row
 
 
+def depends_on(db, note, sources):
+    """Track derived results so withdrawing their source removes stale answers too."""
+    if not sources:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS org_note_inputs(
+          source INTEGER REFERENCES org_notes(id), result INTEGER REFERENCES org_notes(id),
+          PRIMARY KEY(source,result)) WITHOUT ROWID""")
+    db.executemany("INSERT OR IGNORE INTO org_note_inputs VALUES(?,?)",
+                   ((key,note) for key in sources if key!=note))
+
+
+def _invalidate(db, note, now):
+    db.execute("DELETE FROM org_note_terms WHERE note_id=?", (note,))
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
+        return
+    # Follow chains of still-current derivatives. A manual correction has a new ID.
+    db.execute("""WITH RECURSIVE stale(id) AS (
+        SELECT ? UNION SELECT i.result FROM stale s JOIN org_note_inputs i ON s.id=i.source
+        JOIN org_notes n ON n.id=i.result WHERE n.superseded_by IS NULL AND n.withdrawn_at IS NULL
+        ) UPDATE org_notes SET withdrawn_at=? WHERE id IN stale AND id!=?""",(note,now,note))
+    db.execute("""DELETE FROM org_note_terms WHERE note_id IN
+               (SELECT id FROM org_notes WHERE withdrawn_at=?)""",(now,))
+
+
 def supersede(db, note_id, *, title, body, source, now):
     """Replace exactly this revision, keeping its audience and review class."""
+    return supersede_batch(db, {note_id:(title,body,source)}, now=now)[note_id]
+
+
+def supersede_batch(db, changes, *, now):
+    """Link simultaneous revisions before invalidating their older derivatives."""
     now = _time(now)
+    replaced = {}
     with _write(db):
-        sector, member, group, kind, shared, created, withdrawn, successor, old = _existing(db, note_id)
-        content = _content(sector, member, group, kind, title, body, source, bool(shared))
-        if successor and _existing(db, successor)[-1] == content[-1]:
-            return successor
-        if successor or withdrawn is not None or now < created:
-            raise ValueError("This memory changed. Refresh before replacing it.")
-        if content[-1] == old:
-            return note_id
-        if db.execute("SELECT 1 FROM org_notes WHERE fingerprint=?", (content[-1],)).fetchone():
-            raise ValueError("That revision already exists. Check its history.")
-        replacement = _insert(db, content, now)
-        db.execute("""INSERT INTO org_authors(note_id,author)
-                      SELECT ?,author FROM org_authors WHERE note_id=?""", (replacement, note_id))
-        db.execute("UPDATE org_notes SET superseded_by=? WHERE id=?", (replacement, note_id))
-        db.execute("DELETE FROM org_note_terms WHERE note_id=?", (note_id,))
-        return replacement
+        for note_id,(title,body,source) in changes.items():
+            sector, member, group, kind, shared, created, withdrawn, successor, old = _existing(db, note_id)
+            content = _content(sector, member, group, kind, title, body, source, bool(shared))
+            if successor and _existing(db, successor)[-1] == content[-1]:
+                replaced[note_id] = successor
+                continue
+            if successor or withdrawn is not None or now < created:
+                raise ValueError("This memory changed. Refresh before replacing it.")
+            if content[-1] == old:
+                replaced[note_id] = note_id
+                continue
+            if db.execute("SELECT 1 FROM org_notes WHERE fingerprint=?", (content[-1],)).fetchone():
+                raise ValueError("That revision already exists. Check its history.")
+            replacement = _insert(db, content, now)
+            db.execute("""INSERT INTO org_authors(note_id,author)
+                          SELECT ?,author FROM org_authors WHERE note_id=?""", (replacement, note_id))
+            db.execute("UPDATE org_notes SET superseded_by=? WHERE id=?", (replacement, note_id))
+            replaced[note_id] = replacement
+        for prior, successor in replaced.items():
+            if prior != successor:
+                _invalidate(db,prior,now)
+    return replaced
 
 
 def withdraw(db, note_id, *, now):
@@ -304,7 +340,7 @@ def withdraw(db, note_id, *, now):
         if withdrawn is not None:
             return False
         db.execute("UPDATE org_notes SET withdrawn_at=? WHERE id=?", (now, note_id))
-        db.execute("DELETE FROM org_note_terms WHERE note_id=?", (note_id,))
+        _invalidate(db,note_id,now)
         return True
 
 
@@ -315,7 +351,7 @@ def _scope(sector, member_id, group_ids, member_only, only_scope):
     groups = tuple(_identity(g) for g in group_ids)
     if "" in groups or type(member_only) is not bool:
         raise ValueError("Specify a valid member and manager scope.")
-    if only_scope not in ("", "personal", "team", "sector", "shared"):
+    if only_scope not in ("", "personal", "team", "sector", "shared", "lessons", "conversation"):
         raise ValueError("Choose a valid memory audience.")
     if member_only:
         if only_scope not in ("", "personal"):
@@ -327,6 +363,14 @@ def _scope(sector, member_id, group_ids, member_only, only_scope):
         return "n.shared=1", ()
     if sector not in SECTORS:
         raise ValueError("Specify the member's sector.")
+    if only_scope in ("lessons", "conversation"):
+        # A member can draw on their own lessons. Raw transcripts and work logs
+        # are observations, separate from learned core beliefs and lessons.
+        if not member:
+            raise ValueError("Choose a member to recall their lessons.")
+        own = """(n.sector=? AND n.member_id=? AND n.kind IN ('core','lesson')
+            AND EXISTS(SELECT 1 FROM org_authors a WHERE a.note_id=n.id AND a.author=n.member_id))"""
+        return ("(n.shared=1 OR "+own+")" if only_scope=="conversation" else own), (sector,member)
     if only_scope == "personal":
         if not member:
             raise ValueError("Choose a member to see personal memories.")
@@ -347,10 +391,14 @@ def _scope(sector, member_id, group_ids, member_only, only_scope):
         team.append("""n.group_id IN (SELECT group_id FROM org_inherited_groups
                        WHERE sector=? AND holder_id=?)""")
         team_args.extend((sector, member))
+    # The coordinator has a separate sector. Only the explicit team lesson
+    # reaches the leads, never private reflections or owner-supplied notes.
+    leads = (" OR (n.sector='studio' AND n.group_id='coordinator' AND n.kind='lesson'"
+             " AND n.source='Team review')" if "coordinator" in groups and sector!="studio" else "")
     if only_scope == "team":
         if not groups:
             raise ValueError("Choose a manager to see team memories.")
-        return f"n.sector=? AND ({' OR '.join(team)})", (sector, *team_args)
+        return f"((n.sector=? AND ({' OR '.join(team)})){leads})", (sector, *team_args)
     allowed = ["(n.member_id='' AND n.group_id='')"]
     params = [sector]
     if member:
@@ -358,11 +406,22 @@ def _scope(sector, member_id, group_ids, member_only, only_scope):
         params.append(member)
     allowed.extend(team)
     params.extend(team_args)
-    return f"(n.shared=1 OR (n.sector=? AND ({' OR '.join(allowed)})))", params
+    return f"(n.shared=1 OR (n.sector=? AND ({' OR '.join(allowed)})){leads})", params
 
 
 _FIELDS = ("id","sector","member_id","group_id","kind","title","body","source","created_at","shared")
 _SELECT = ",".join(f"n.{field}" for field in _FIELDS)
+
+
+def visible(db, keys, *, sector, member_id, group_ids):
+    """Recheck saved references against the current reporting line and current versions."""
+    if not keys:
+        return True
+    scope, args = _scope(sector, member_id, group_ids, False, "")
+    found = db.execute(f"""SELECT count(*) FROM org_notes n WHERE {scope}
+        AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
+        AND n.id IN (SELECT value FROM json_each(?))""", (*args,json.dumps(sorted(keys)))).fetchone()[0]
+    return found == len(set(keys))
 
 
 def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=False,

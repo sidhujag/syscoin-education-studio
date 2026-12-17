@@ -10,6 +10,23 @@ import re
 from . import org_chat, org_delivery, org_knowledge as knowledge, org_readers, org_semantic as semantic
 from .org_store import DAY, ancestors, compact
 
+SPOKEN_RECALL = """
+Let recognition come through in your own voice, in the language of the conversation.
+When something clicks, connect the new detail to the earlier idea and explain what
+it changes. A passing recognition or a brief pause can fit. Skip stock openings,
+memory mechanics and repeated greetings. Speak directly when the answer is clear.
+A resurfaced memory can be old and still accurate. Distinguish a first-hand statement
+from your interpretation. If a key detail is tentative or conflicts with something
+newer, acknowledge the uncertainty or ask one focused question. Respond to the
+current speaker first. Respect the audience and keep personal material private."""
+
+
+def salience(age, *, view=None, dormant=False):
+    attention = (view or {}).get("attention")
+    if attention in ("core","active"):
+        return attention
+    return "resurfaced" if dormant or age>=7*DAY else "familiar"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_recalled (
  member_id TEXT NOT NULL REFERENCES org_members(id), family TEXT NOT NULL, ref INTEGER NOT NULL,
@@ -118,6 +135,7 @@ def _relevance(db, member, item, thread, now):
 
 
 def _notes(db, who, context, query, vector, now, trace, thread):
+    from . import org_perspective
     reader = context.get("simulation")
     scope = dict(sector=who["sector"],member_id=who["id"],group_ids=ancestors(db,who))
     if reader:
@@ -126,9 +144,16 @@ def _notes(db, who, context, query, vector, now, trace, thread):
     if not reader and scope["group_ids"]:
         recent.append(({"only_scope":"team"},2))
     selected = {}
+    # Older guiding beliefs and intentions should survive a burst of recent messages.
+    front = org_perspective.foreground(db,who["id"])
+    if front:
+        for row in db.execute("""SELECT * FROM org_notes WHERE member_id=? AND id IN
+                (SELECT value FROM json_each(?)) ORDER BY id DESC""",(who["id"],compact(front))):
+            selected[row["id"]] = dict(row,score=0,reason="Current personal priority.")
     for extra,limit in recent:
         for item in knowledge.search(db,"",**scope,limit=limit,**extra):
-            selected[item["id"]] = item
+            if not item["source"].startswith(("Personal reflection · ", "Task #")):
+                selected[item["id"]] = item
 
     # A general editorial update must not displace a local group's preferences.
     # Keep one pin, nearest manager first, within the existing team visibility rules.
@@ -145,7 +170,8 @@ def _notes(db, who, context, query, vector, now, trace, thread):
     def allowed(item):
         if not reader:
             return True
-        if item["source"] != "Personal reflection" or not org_readers._neutral(item["body"]):
+        if ((item["source"] != "Personal reflection" and not item["source"].startswith("Personal reflection · "))
+                or not org_readers._neutral(item["body"])):
             return False
         return bool(db.execute("SELECT 1 FROM org_authors WHERE note_id=? AND author=?",
                                (item["id"], who["id"])).fetchone())
@@ -169,6 +195,7 @@ def _notes(db, who, context, query, vector, now, trace, thread):
             top.append(personal)
     for row in top:
         selected[row["id"]] = row
+    views = org_perspective.describe(db,who["id"],selected)
     recalled = []
     for item in selected.values():
         if not allowed(item):
@@ -177,15 +204,19 @@ def _notes(db, who, context, query, vector, now, trace, thread):
             score(item)
         scope_name = ("personal" if item["member_id"] else "team" if item["group_id"]
                       else "shared" if item["shared"] else "sector")
-        body = _excerpt(item,item["dormant"] and item["score"]<8,query)
+        view = views.get(item["id"])
+        body = _excerpt(item,not view and item["dormant"] and item["score"]<8,query)
         detail = "full" if body==item["body"] else "gist"
         trace.append(("note",item["id"],detail,body,item["why"]))
         if reader:
-            recalled.append({"body":body})
+            recalled.append({"body":body} if not view else {"id":item["id"],"title":item["title"],"body":body})
         else:
             recalled.append({**{k:item[k] for k in ("id","title","kind","source","created_at")},
                               "scope":"group" if scope_name=="team" else scope_name,
-                              "body":body,"detail":detail,"why":item["why"]})
+                              "body":body,"detail":detail,"why":item["why"],
+                              "salience":salience(now-item["created_at"],view=view,dormant=item["dormant"])})
+        if view:
+            recalled[-1]["perspective"] = view
     return recalled
 
 
@@ -232,6 +263,8 @@ def _personality(db, who, context, query, vector, trace):
 
 
 def prepare(db, who, context, index, now, trace):
+    from . import org_affect
+    org_affect.attach(db,who["id"],now,context)
     thread = _thread(context)
     query = _prompt(db,now,context,thread[1])
     vector = index.query(query) if index and query else None

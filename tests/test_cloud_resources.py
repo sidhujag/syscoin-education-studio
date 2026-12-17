@@ -1,0 +1,200 @@
+"""Offline owner, server and capacity flows against disposable Postgres."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from hashlib import sha256
+import json
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
+
+from tests import test_vercel_http as web
+from studio import cloud_resources as resources, org_brain, org_runtime, org_work
+
+
+class Resources(TestCase):
+    setUp,open,cold,identity,login = (web.VercelHTTP.setUp,web.VercelHTTP.open,web.VercelHTTP.cold,
+                                     web.VercelHTTP.identity,web.VercelHTTP.login)
+    code = "rp_"+"X"*35+"test"
+    sample = dict(slot="faucet",hostname="private-node",cores=4,load100=52,
+                  ram_available_mib=6400,disk_free_mib=49000,disk_total_mib=72000)
+
+    def edit(self,action="pair",slot="faucet",revision=0,client=None,**more):
+        return (client or self.client).post(web.API+"resource",
+                     json=dict(action=action,slot=slot,revision=revision,**more))
+
+    def inventory(self):
+        return self.client.get(web.API+"resources")
+
+    def send(self,token,client=None,**changes):
+        return (client or self.open()).post(web.API+"heartbeat", json={**self.sample,**changes},
+                                            headers={"Authorization":"Bearer "+token})
+
+    def test_only_owner_only_fresh_writes(self):
+        self.assertEqual(self.inventory().status_code,401)
+        self.assertEqual(self.edit().status_code,401)
+        self.login("reader")
+        self.assertEqual(self.inventory().status_code,403)
+        self.assertEqual(self.edit().status_code,403)
+        self.client=self.open()
+        self.login()
+        self.assertEqual(self.inventory().status_code,200)
+        self.assertEqual(self.edit("save","runpod",value=self.code).status_code,200)
+        with self.pool.connection() as db:
+            db.execute("UPDATE studio_auth_sessions SET fresh_until=0")
+        self.assertEqual(self.inventory().status_code,200)
+        for action in ("pair","revoke"):
+            self.assertEqual(self.edit(action).status_code,428)
+        for action in ("reveal","remove","check"):
+            self.assertEqual(self.edit(action,"runpod",1).status_code,428)
+        self.assertEqual(self.edit("save","runpod",1,value=self.code).status_code,428)
+
+    def test_pair_report_expire_rotate_revoke_and_restart(self):
+        self.assertEqual(self.send("sr_"+"a"*43).status_code,403)
+        self.login()
+        first=self.edit()
+        self.assertEqual(first.status_code,200)
+        self.assertIn("no-store",first.headers["cache-control"])
+        token=first.json()["token"]
+        self.assertRegex(token,r"^sr_[\w-]{43}$")
+        self.assertNotIn(token,self.inventory().text)
+        with self.pool.connection() as db:
+            sealed=db.execute("SELECT sealed FROM studio_resources WHERE slot='faucet'").fetchone()[0]
+            self.assertNotIn(token.encode(),sealed)
+            self.assertNotIn(sha256(token.encode()).digest(),sealed)
+        self.assertEqual(self.edit().status_code,409)
+        self.assertEqual(self.send(token,client=self.client).status_code,403)
+        self.assertEqual(self.send(token,slot="explorer").status_code,403)
+        self.assertEqual(self.send(token).content,b'{"ok":true}')
+        self.client=self.cold(self.client)
+        report=self.inventory().json()["servers"]["faucet"]
+        self.assertTrue(report["online"])
+        self.assertEqual(report["metrics"]["ram_available_mib"],6400)
+        self.assertEqual(report["hostname"],"private-node")
+        self.assertNotIn("private-node",self.client.get(web.API+"snapshot").text)
+        self.assertEqual(self.open().get(web.API+"resources",headers={"Authorization":"Bearer "+token}).status_code,401)
+        with self.pool.connection() as db:
+            db.execute("UPDATE studio_resources SET last_seen=clock_timestamp()-interval '91 seconds'")
+        report=self.inventory().json()["servers"]["faucet"]
+        self.assertFalse(report["online"])
+        self.assertEqual(report["metrics"],{})
+        self.assertNotIn("load100",str(resources.capacity(self.service)))
+        again=self.edit(revision=1).json()
+        self.assertNotEqual(token,again["token"])
+        self.assertIsNone(again["servers"]["faucet"]["last_seen"])
+        self.assertEqual(self.send(token).status_code,403)
+        self.assertEqual(self.send(again["token"]).status_code,200)
+        state=self.edit("revoke",revision=2).json()["servers"]["faucet"]
+        self.assertFalse(state["configured"])
+        self.assertFalse(state["online"])
+        self.assertEqual(state["hostname"],"")
+        self.assertEqual(state["metrics"],{})
+        self.assertEqual(self.send(again["token"]).status_code,403)
+        self.assertEqual(resources.capacity(self.service)["items"],[])
+
+    def test_reporting_accepts_only_bounded_numeric_totals(self):
+        self.login()
+        token=self.edit().json()["token"]
+        for extra in (dict(command="test"),dict(slot="runpod"),dict(last_seen=1),dict(hostname="external.com"),
+                      dict(cores=True),dict(ram_available_mib=-1),dict(load100=2**39),dict(disk_free_mib=80000),
+                      dict(disk_total_mib=0),dict(metric="read"),dict(cores=0)):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.send(token,**extra).status_code,400)
+        self.assertFalse(self.inventory().json()["servers"]["faucet"]["online"])
+
+    def test_limited_model_readings_and_role_scope(self):
+        self.login()
+        token=self.edit().json()["token"]
+        self.assertEqual(self.edit("save","clore",value=self.code).status_code,200)
+        self.assertEqual(self.send(token).status_code,200)
+        swarm=self.service.swarm
+        for member,sector,expected in (("coordinator","studio",True),("ops","engineering",True),
+                                         ("mika","marketing",True),("dev","developers",True),
+                                         ("community-reader","community",True)):
+            who=dict(id=member,sector=sector)
+            context={"available_readings":{}}
+            schema=org_brain.schema(True,[])
+            allowed=org_work.can_read_capacity(swarm,who)
+            org_runtime._hosted_scope(context,schema,capacity=allowed)
+            self.assertEqual(expected,allowed)
+            self.assertEqual("infrastructure" in schema["properties"]["read"]["enum"],expected)
+            self.assertEqual("infrastructure" in context["available_readings"],expected)
+            if expected:
+                observation=org_work.observe(swarm,who,"infrastructure","",0)
+                self.assertEqual(observation["items"][0]["cores"],4)
+                for private in (token,self.code,"private-node","runpod","clore"):
+                    self.assertNotIn(private,str(observation))
+
+    def test_bad_resource_and_credential_substitutions(self):
+        self.login()
+        for action,slot in [("save","faucet"),("pair","clore"),("exec","faucet"),("reveal","sequencer")]:
+            self.assertEqual(self.edit(action,slot).status_code,400)
+        for bad in [self.key,"","sr_"+"z"*43,"read\n"+"x"*34,"-----BEGIN OPENSSH PRIVATE KEY-----"]:
+            self.assertEqual(self.edit("save","clore",value=bad).status_code,400)
+        self.assertEqual(self.edit(value="extra").status_code,400)
+        self.assertEqual(self.edit(revision=False).status_code,400)
+        self.assertEqual(self.edit("save","clore",value=self.code).status_code,200)
+        with self.pool.connection() as db:
+            db.execute("""UPDATE studio_resources SET (nonce,sealed)=(SELECT nonce,sealed
+                          FROM studio_resources WHERE slot='clore') WHERE slot='runpod'""")
+        reply=self.inventory()
+        self.assertEqual(reply.status_code,503)
+        self.assertNotIn(self.code,reply.text)
+
+    def test_simultaneous_pairing_has_one_winner(self):
+        self.login()
+        other=self.open(cookies=self.client.cookies)
+        with ThreadPoolExecutor(2) as pool:
+            replies=list(pool.map(lambda c:self.edit(client=c),[self.client,other]))
+        self.assertEqual(sorted(r.status_code for r in replies),[200,409])
+        winner=next(r.json()["token"] for r in replies if r.status_code==200)
+        self.assertEqual(self.send(winner).status_code,200)
+
+    def test_provider_encryption_and_read_only_probes(self):
+        self.login()
+        for slot in ("runpod","clore"):
+            item=self.edit("save",slot,value=self.code)
+            self.assertEqual(item.status_code,200)
+            self.assertNotIn(self.code,item.text)
+            self.assertTrue(item.json()["providers"][slot]["hint"].endswith("test"))
+            with self.pool.connection() as db:
+                cipher=db.execute("SELECT sealed FROM studio_resources WHERE slot=%s",(slot,)).fetchone()[0]
+                self.assertNotIn(self.code.encode(),cipher)
+            self.client=self.cold(self.client)
+            self.assertEqual(self.edit("reveal",slot,1).json()["value"],self.code)
+            self.assertEqual(self.edit("save",slot,value=self.code).status_code,409)
+            self.assertEqual(self.edit("remove",slot).status_code,409)
+            runpod=slot=="runpod"
+            field="pods" if runpod else "orders"
+            body={field:[{"private":self.code}], "pagination":{"hasNextPage":True}} if runpod else {
+                "code":0,field:[{"sensitive":"hidden-field"}]}
+            with patch.object(resources,"HTTPSConnection") as https:
+                res=MagicMock(status=200)
+                res.read.return_value=json.dumps(body).encode()
+                https.return_value.getresponse.return_value=nullcontext(res)
+                reply=self.edit("check",slot,1)
+                self.assertEqual(reply.json()["check"],{"status":"ok","count":1,"more":runpod})
+                self.assertNotIn(self.code,reply.text)
+                self.assertNotIn("hidden-field",reply.text)
+                https.assert_called_once_with("api.runpod.io" if runpod else "api.clore.ai",timeout=6)
+                headers={"Accept":"application/json",**({"Authorization":"Bearer "+self.code}
+                        if runpod else {"auth":self.code})}
+                https.return_value.request.assert_called_once_with("GET","/v2/pods" if runpod else "/v1/my_orders",
+                                                                 headers=headers)
+                for status,expected in ((302,"unavailable"),(403,"denied"),(429,"unavailable"),(200,"unavailable")):
+                    res.status=status
+                    res.read.return_value=b'{"code":1,"orders":[]}'
+                    self.assertEqual(self.edit("check",slot,1).json()["check"],{"status":expected})
+                https.return_value.request.side_effect=TimeoutError(self.code)
+                reply=self.edit("check",slot,1)
+                self.assertNotIn(self.code,reply.text)
+                self.assertEqual(reply.json()["check"],{"status":"unavailable"})
+            self.assertFalse(self.edit("remove",slot,1).json()["providers"][slot]["configured"])
+            self.assertIsNone(self.edit("reveal",slot,2).json()["value"])
+
+    def test_check_revalidates_revision_after_provider_returns(self):
+        self.login()
+        self.edit("save","clore",value=self.code)
+        def remove(*_):
+            self.assertEqual(self.edit("remove","clore",1).status_code,200)
+            return {"status":"ok","count":0}
+        with patch.object(resources,"_probe",side_effect=remove):
+            self.assertEqual(self.edit("check","clore",1).status_code,409)

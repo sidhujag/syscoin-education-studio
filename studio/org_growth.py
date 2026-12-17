@@ -41,8 +41,7 @@ _USED_WORK = re.compile(r"^[ \t]*(?:using(?: only)?|based on|built on) work #([1
 
 def _record(db, now, key, kind, reference, title, detail, work_id=None):
     # A private panel is never trained to seek approval or agreement.
-    if kind != "inquiry" and db.execute("""SELECT 1 FROM org_members WHERE id=?
-                    AND sector='community' AND rank='staff'""", (key,)).fetchone():
+    if kind != "inquiry" and db.execute("""SELECT 1 FROM org_reading WHERE member_id=?""", (key,)).fetchone():
         return
     db.execute("""INSERT INTO org_milestones(member_id,kind,reference,title,detail,created_at,work_id)
                   VALUES(?,?,?,?,?,?,?) ON CONFLICT(member_id,kind,reference) DO NOTHING""",
@@ -93,16 +92,28 @@ def capture(db, who, now, context, work_id, project_id, read, observation):
                     "Received a source for an open question in the private exercise.")
 
 
+def current(db):
+    """Keep audit history but stop using a withdrawn result as experience."""
+    from . import org_quality, org_sessions
+    if not org_sessions.policy(db) or not org_quality.installed(db):
+        return "kind!='verified'"
+    return f"""(kind!='verified' OR EXISTS (
+        SELECT 1 FROM org_sessions JOIN org_quality q ON q.job=org_sessions.id
+        WHERE org_sessions.id=org_milestones.reference AND actor=org_milestones.member_id
+        AND org_sessions.note IS NOT NULL AND state='completed' AND cancel=0
+        AND q.status='met' AND q.reviewer!=actor AND {org_sessions._VISIBLE}))"""
+
+
 def _at_work(db, key):
-    return db.execute("""SELECT kind, count(*) AS n FROM org_milestones
-                         WHERE member_id=? GROUP BY kind""",(key,)).fetchall()
+    return db.execute(f"""SELECT kind, count(*) AS n FROM org_milestones
+                         WHERE member_id=? AND {current(db)} GROUP BY kind""",(key,)).fetchall()
 
 
-def choose(db, who):
-    """Estimate the next turn. A harder problem can temporarily deepen any member's effort."""
+def baseline(db, who):
+    """Working style, verified experience and durable manager decisions."""
     key = who["id"]
     manager = who["rank"]!="staff"
-    reader = not manager and who["sector"] == "community"
+    reader = org_readers.reading(who)
     styles = (who["outlook"], who["personality"])
     style = next((s for s in styles if s and (not reader or org_readers._neutral(s))), "")
     deliberate = _ANALYTICAL.search(style)
@@ -132,6 +143,19 @@ def choose(db, who):
         level += 1
         why += " " + learned
 
+    from . import org_reviews
+    earned=org_reviews.level(db,key)
+    if earned>level:
+        level=earned
+        why="A manager reviewed demonstrated work or commissioned specialist expertise."
+    return level,why
+
+
+def choose(db, who):
+    """A harder assignment can temporarily deepen effort without a promotion."""
+    key=who["id"]
+    level,why=baseline(db,who)
+    reader=org_readers.reading(who)
     # Internal directions and hidden project statuses never reach this role.
     if reader:
         return LEVELS[level], why
@@ -155,12 +179,12 @@ def choose(db, who):
     return LEVELS[level], why
 
 
-def history(db, who):
+def history(db, who, *, model=MODEL):
     effort, reason = choose(db,who)
-    milestones = db.execute("""SELECT title,detail,created_at AS at,work_id FROM org_milestones
-                         WHERE member_id=? ORDER BY id DESC LIMIT 8""",(who["id"],))
+    milestones = db.execute(f"""SELECT title,detail,created_at AS at,work_id FROM org_milestones
+                         WHERE member_id=? AND {current(db)} ORDER BY id DESC LIMIT 8""",(who["id"],))
     turns = db.execute("""SELECT t.id,t.sent_at AS at,t.model,r.effort,r.reason,t.status
                         FROM org_turns t JOIN org_reasoning r ON r.turn_id=t.id
                         WHERE t.member_id=? AND t.charged=1 ORDER BY t.id DESC LIMIT 8""",(who["id"],))
-    return {"model":MODEL,"next_effort":effort,"next_reason":reason,
+    return {"model":model,"next_effort":effort,"next_reason":reason,
             "milestones":[dict(m) for m in milestones],"turns":[dict(t) for t in turns]}

@@ -47,6 +47,14 @@ def upgrade(db):
 def voice_outcome(db, now, outcome, seconds=None, *, feedback=""):
     """Record one terminal input, including any tentative feedback, without storing its content."""
     voice.record(db, now, outcome, seconds, feedback=feedback)
+    if feedback or outcome in ("unavailable","delivery_failed","lookup_failed","interrupted","expired"):
+        signal(db)
+
+
+def signal(db):
+    """Request one eligibility check. Only fresh, repeated evidence can wake Aster early."""
+    if _installed(db):
+        db.execute("UPDATE org_improve_grant SET reconsider=1 WHERE enabled AND continuous AND NOT reconsider")
 
 
 def voice_signals(db, now):
@@ -97,7 +105,7 @@ def configure(db, ctl, data, now):
                VALUES(1,?,?,?,?,?,?,?,?)""",
                (revision + 1, enabled, registration, base, submit, now, continuous, continuous))
     db.execute("UPDATE org_control SET version=version+1")
-    scope = "Team may open tested GitHub PRs for review" if submit else "Local testing only"
+    scope = "Team may open tested GitHub PRs for review" if submit else "Private patch review"
     if continuous:
         scope += " · Continuous within the organization allowance"
     if not enabled:
@@ -112,10 +120,12 @@ def _causes():
     from . import org_runtime
     # Only exact fixed diagnostics can be shown. A missing token count does
     # not turn one known cause into another. Unknown prose never becomes a label.
-    causes = {label+suffix:label for label in org_runtime._PROVIDER_CAUSES.values()
-              for suffix in ("", " Token usage was not reported.")}
+    causes = {}
     causes.update({f"Turn rejected. {label} No changes applied.":"field: "+label
                    for label in (*org_runtime._REJECTIONS.values(), *org_runtime._OLD_WORK_ERRORS)})
+    from . import cloud_provider
+    causes.update({label+suffix:label for label in cloud_provider.SAFE_ERRORS
+                   for suffix in (""," Token usage was not reported.")})
     return causes
 
 
@@ -143,10 +153,8 @@ def _opportunities(db, now, causes, used, reserved):
             LEFT JOIN org_reasoning r ON r.turn_id=t.id
             LEFT JOIN json_each(?) p ON p.key=t.result
             WHERE t.status='failed' AND t.charged=1 AND t.finished_at>? AND t.finished_at<=?
-              AND t.sent_at<=t.finished_at AND NOT (m.sector='community' AND m.rank='staff')
-              AND coalesce(r.reason,'') NOT IN ('Engineering issue','Live spoken reply',
-                  'Private Meet rehearsal','Spoken public lookup')
-              AND NOT EXISTS (SELECT 1 FROM org_questions q WHERE q.turn_id=t.id))
+              AND t.sent_at<=t.finished_at AND m.id NOT IN (SELECT member_id FROM org_reading)
+              AND coalesce(r.reason,'') != 'Engineering issue')
         SELECT category,count(*),max(finished_at),max(incidents.id)
           FROM incidents LEFT JOIN json_each(?) consumed ON consumed.key='turn:'||category
           WHERE finished_at>coalesce(consumed.value,0)
@@ -271,15 +279,22 @@ def _outcome(db, case):
 def _queue(db, now, causes):
     """An outstanding review owns its signal, not the whole Engineering queue."""
     used, reserved, reviews = {}, set(), []
+    from . import cloud_maintenance
+    hosted=cloud_maintenance.current(db)
+    registration=db.execute("SELECT registration FROM org_improve_grant WHERE id=1").fetchone() if hosted else None
     active = None
     for job in db.execute("""SELECT a.signal,a.issue,a.created_at,c.status AS case_status,c.revision AS case_revision,
-                         j.id,j.status,j.repo,j.case_id,j.head,j.pr_url,j.lease
+                         j.id,j.status,j.repo,j.case_id,j.head,j.pr_url,j.lease,j.registration
             FROM org_improve_jobs a JOIN org_cases c ON c.id=a.case_id
             JOIN org_coding j ON j.case_id=c.id AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id)
             WHERE a.created_at>? OR c.status!='answered' OR j.status IN ('queued','working','testing','submitting','uncertain')
             ORDER BY a.job_id DESC""", (now-org_weekly.WEEK,)):
         signal = job["signal"] or _legacy_signal(db, job["issue"], causes)
         used[signal] = max(used.get(signal,0), job["created_at"])
+        if registration and job["registration"]!=registration[0]:
+            # Preserve the old attempt's cutoff, but a different deployment
+            # can investigate new observations independently of owner review.
+            continue
         if job["case_status"] == "answered" and job["status"] not in (*org_coding.ACTIVE, "uncertain"):
             continue
         if (job["status"] in ("opened", "ready") and not job["lease"] and job["repo"] == REPO
@@ -290,6 +305,10 @@ def _queue(db, now, causes):
             review["current"] = org_coding.applicable(db, latest)
             review["dismissible"] = not review["current"] and _dismissible(db, latest, now)
             reviews.append(review)
+        elif hosted:
+            # A stalled case reserves its own issue, never all of Engineering.
+            # Other requests get their own case and the same budget checks.
+            reserved.add(signal)
         elif active is None:
             active = job
     return used, reserved, reviews, active
@@ -386,6 +405,8 @@ def attach(db, who, now, context, spec):
     if not _coordinator(db, who, context):
         return ""
     state = snapshot(db, now)
+    from . import cloud_maintenance
+    cloud_maintenance.suggestions(db,state,context,now)
     # The changing trend is informational. Only the eligible opportunity list
     # participates in proposal validation, so a normal listen cannot veto a fix.
     trend = state.pop("voice") if state else voice_signals(db, now)
@@ -414,6 +435,9 @@ or particular exchanges. Counts alone never authorize an assignment."""
     spec["required"].append("improve_studio")
     return guidance + """
 Consider the owner's direction and studio_improvement. Choose at most one observed issue by exact id.
+An owner message is context. Answer a question about progress directly. Commission a change only for
+a specific improvement the owner wants or an independently justified need. If the evidence is weak,
+ask Engineering to investigate or leave the platform alone.
 Earlier patches awaiting review can stay open. Choose independent work and use the registered base.
 For no assignment leave issue, design and criteria empty. Otherwise propose an original, small Studio
 design in at most 400 characters and a testable acceptance criterion in at most 300. Use synthetic
@@ -449,7 +473,7 @@ def _proposal(decision, context):
     words = " " + " ".join(re.findall(r"\w+", proposal)) + " "
     for field in ("direction", "messages", "memory", "earlier_owner_messages", "direct_history",
                   "earlier_studio", "group_chats", "contacts", "personal_history", "inbox",
-                  "earlier_view", "my_work", "projects", "private_recollection"):
+                  "earlier_view", "my_work", "projects", "private_recollection", "voice_request", "recent_dialogue"):
         for text in strings(context.get(field)):
             parts = re.findall(r"\w+", text.casefold())
             if len(parts) > 1 or (len(parts) == 1 and len(parts[0]) >= 10):
@@ -467,6 +491,8 @@ def apply(db, who, now, decision, context):
         return None
     ctl = store.settings(db)
     state = snapshot(db, now)
+    from . import cloud_maintenance
+    cloud_maintenance.suggestions(db,state,context,now)
     if not state or state["reason"] or _brief(state,ctl) != prior:
         return None
     issue = next((o for o in state["opportunities"] if o["id"] == decision["issue"]), None)
@@ -478,7 +504,7 @@ def apply(db, who, now, decision, context):
     # A future evidence category must fit the owner editor without cutting a qualification.
     if len(criteria) > 500:
         return None
-    title = "Studio · " + issue["title"]
+    title = "Studio · " + (design[:84] if issue["id"].startswith("input-") else issue["title"])
     latest = datetime.fromtimestamp(issue["latest_at"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     evidence = (f"Aggregate signal from {issue['count']} inputs. Confirm with synthetic examples only."
                 if issue["id"].startswith("voice-")
@@ -490,7 +516,13 @@ def apply(db, who, now, decision, context):
                 description=description, submit_pr=state["submit_pr"])
     db.execute("SAVEPOINT studio_improvement")
     try:
-        receipt = org_coding.act(db,ctl,data,"codex",now,assigned_by="coordinator")
+        hosted=cloud_maintenance.grant(db)
+        if not hosted or not cloud_maintenance.authorized(db,hosted["model"]):
+            raise ValueError("Review the current Studio permission.")
+        data.update(confirm_sandbox=True,confirm_source=True,model=hosted["model"],submit_pr=False)
+        if hosted["background"]:
+            data["background"]=True
+        receipt=org_coding.act(db,ctl,data,"api",now,assigned_by="coordinator",hosted_model=hosted["model"])
         case = receipt["case_id"]
         db.execute("UPDATE org_cases SET criteria=? WHERE id=?", (criteria,case))
         db.execute("""UPDATE org_case_history SET details=json_set(details,'$.criteria',?),

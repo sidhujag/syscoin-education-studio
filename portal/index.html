@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#0d1816">
+<title>Team · Syscoin Studio</title>
+<link rel="icon" href="/syscoin.svg"><link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header><div class="shell mast">
+<a class="brand" href="/"><img width="31" height="31" src="/syscoin.svg" alt="">Syscoin <b>Studio</b></a>
+<nav id="nav" aria-label="Workspace" hidden>
+<button data-view="team" aria-current="page">Team</button>
+<button data-view="activity">Work</button>
+<button data-view="engineering" id="engineering-tab" hidden>Review</button>
+<button data-view="settings" id="prefs" hidden>Settings</button>
+</nav>
+<div class="actions" id="profile" hidden><span id="account"></span><button id="logout" class="quiet">Sign out</button></div>
+</div></header>
+<main class="shell">
+<div id="alert" role="status">Checking your workspace…</div>
+<div id="workspace" hidden>
+<div class="intro">
+<div><div class="tag"><span id="running">Connecting</span><span id="sync"></span></div>
+<h1 id="heading">The team</h1></div>
+<div class="stats">
+<div><span>Members</span><strong id="members">–</strong></div>
+<div><span>Working now</span><strong id="working">–</strong></div>
+<div><span>Team API calls · 24h</span><strong id="budget">–</strong></div>
+</div></div>
+<section id="team" aria-label="Organization">
+<div class="row team-chat" id="team-chat" hidden><button class="primary" id="ask-aster">Message Aster</button><button class="quiet" id="team-threads">All chats</button></div>
+<div class="map"><div id="root"></div><div id="branches"></div></div>
+<div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name or role" placeholder="Name or role"></label></div>
+<div id="filters" class="segments" aria-label="Teams"></div>
+<div id="people" class="cards"></div>
+</section>
+<section id="activity" hidden>
+<div class="columns" id="briefing" hidden>
+<section class="panel"><h2>Initiatives</h2>
+<div id="initiatives"></div><button class="quiet" id="show-more" hidden>Show more</button></section>
+<section class="panel chats"><div class="row"><h2>Conversations</h2><button type="button" id="new-group">New group</button></div>
+<div class="segments" id="chat-filter" aria-label="Filter conversations">
+<button data-kind="" aria-pressed="true">All</button><button data-kind="dm">Direct</button>
+<button data-kind="group">Groups</button><button data-kind="pair">Between agents</button>
+</div>
+<button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section>
+</div>
+<div class="columns" id="shared-activity">
+<div class="panel"><h2>Recent work</h2><p>Shared activity only. Private conversations stay with the owner.</p><div id="timeline"></div></div>
+<div class="panel"><h2>Projects &amp; cases</h2><p>Open an entry to see who's leading it.</p><div id="jobs"></div></div>
+</div>
+</section>
+<section id="engineering" hidden>
+<div id="engineering-board" class="columns" hidden>
+<div class="panel">
+<h2>Engineering work</h2>
+<p>Accepted patches stay in Studio until you publish them.</p>
+<div id="job-list"></div>
+<div class="buttons"><button id="older-jobs" hidden>Earlier jobs</button><button id="latest-jobs" hidden>Latest jobs</button></div>
+</div>
+<div class="panel">
+<div class="row"><h2 id="assignment-title">Assign an issue</h2><span class="pill">Owner only</span></div>
+<p id="engineering-status"></p>
+<div class="alert" id="engineering-auth" hidden>Sign in again to assign or review. <a href="/signin.html?confirm=1">Confirm with Google</a>, then return to Review.</div>
+<form id="assignment">
+<label for="repository">Approved repository</label>
+<select id="repository" required></select>
+<p id="pin" class="pin"></p>
+<label for="issue">Issue or instructions</label>
+<textarea id="issue" rows="5" maxlength="4000" required placeholder="Describe the problem and expected behavior. Leave out secrets."></textarea>
+<p id="cost"></p>
+<label class="consent"><input type="checkbox" required id="share"> I approve sharing this issue and selected source with OpenAI, temporary storage for background processing and payment for API calls and Vercel Sandbox checks for this job.</label>
+<div class="buttons"><button type="submit" id="assign" class="primary" disabled>Assign issue</button><button type="button" id="reset-issue" hidden>New issue</button></div>
+</form>
+</div>
+</div>
+<div class="panel" id="setup" hidden>
+<h2 id="review-empty">Nothing to review yet</h2>
+<p>Let Aster request fixes in <a href="#settings">Settings → Studio improvements</a>. Tested changes will appear here.</p>
+<details><summary>Connect a public Python project</summary>
+<p>In Vercel, set <code>CLOUD_REPOSITORIES</code> to <code>owner/repo@commit</code> with the full 40-character commit. Separate entries with commas. Enable Vercel Sandbox access with OIDC and redeploy.</p>
+</details></div>
+</section>
+<section id="settings" hidden>
+<div class="row alert" id="reauth" hidden>You’re signed in. Keys, server changes and spending approvals need a recent confirmation.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
+<div class="columns">
+<div class="panel">
+<div class="row"><h2>OpenAI keys</h2><span class="pill">Owner only</span></div>
+<p id="model"></p>
+<form id="credential" autocomplete="off">
+<div id="routes" hidden>
+<label for="slot">Key for</label>
+<select id="slot" aria-describedby="keyhint"></select>
+</div>
+<label for="newkey">API key</label>
+<div class="field"><input id="newkey" autocomplete="off" autocapitalize="none" spellcheck="false" type="password" maxlength="1000" placeholder="sk-…" disabled required><button type="submit" id="save" disabled>Save key</button></div>
+<p id="keyhint"></p>
+<div class="buttons"><button type="button" id="show" hidden>Reveal for 15s</button><button type="button" id="remove" hidden>Remove key</button></div>
+<output id="secret" hidden aria-label="Saved API key"></output>
+</form>
+<p id="inheritance" hidden>Save <strong>Default</strong> first for Aster and any teams sharing that key. For each separate key, choose a team under <strong>Key for</strong> and select <strong>Save key</strong>. All teams share one call budget and turn limit.</p>
+<p>Studio encrypts your keys. Stop work and wait for active turns to finish before editing. Key changes reset permissions for managed sessions and Studio fixes.</p>
+<dl class="scope">
+<dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public Python projects in Vercel Sandbox.</dd>
+<dt>Google Meet</dt><dd>A separate voice host handles calendar invitations and admission. It can run on a team server.</dd>
+<dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
+</dl>
+</div>
+<div class="panel">
+<div class="row"><h2>Remote work</h2><button class="danger" id="stop" hidden>Stop work</button></div>
+<button id="remote-chat" type="button" hidden>Chat with Aster</button>
+<p>One API key can handle several turns at once. Adding keys does not raise the shared limit.</p>
+<p id="turns"></p>
+<div id="capacity" hidden></div>
+<div id="recovery" role="status" class="alert" hidden></div>
+<p id="heartbeat" hidden></p>
+<div id="worker-warning" role="status" class="alert" hidden></div>
+<p id="status"></p>
+<div id="held-turns" class="alert" hidden></div>
+<form id="start">
+<label for="goal">Direction for Aster</label>
+<textarea id="goal" rows="5" maxlength="1200" required></textarea>
+<div class="limits">
+<label>Calls per rolling 24 hours<input id="limit" type="number" min="1" max="10000" required placeholder="Choose a limit"></label>
+<label id="parallel" hidden>Simultaneous turns<select id="concurrency" disabled required></select></label>
+</div>
+<p>OpenAI bills direct API calls separately from your Codex allowance. Managed sessions have their own spending allowance.</p>
+<p>Stop work pauses new assignments. Calls, rentals and checks already in progress can still incur charges. Voice calls are separate. Pause the daemon in Vercel to stop worker compute.</p>
+<label class="consent"><input type="checkbox" id="staffing"> Let Aster and managers grow or restructure their own teams.</label>
+<label class="consent"><input id="confirm" type="checkbox" required> I approve paid API calls up to this rolling 24-hour limit, even when my browser and computer are off.</label>
+<button class="primary" id="go" disabled>Start work</button>
+</form>
+</div></div>
+<details class="panel" id="managed" hidden>
+<summary>Managed sessions <span class="pill" id="managed-state"></span></summary>
+<p id="managed-status"></p>
+<form id="managed-form" autocomplete="off">
+<label for="managed-budget">Separate 24-hour allowance in USD</label>
+<input id="managed-budget" type="text" inputmode="decimal" placeholder="0.00" required>
+<p>Members choose their tools and can ask for parallel help. Review browser access and sign-in requests in Work. Difficult Astra tasks can continue for up to 24 hours. OpenAI stores each member’s session history and memories. In-flight charges may exceed the estimate.</p>
+<label class="consent"><input id="managed-agree" type="checkbox" required> I approve billed OpenAI sessions, tools and sandboxes under this allowance.</label>
+<button class="primary" type="submit" id="managed-enable" disabled>Enable sessions</button>
+</form>
+<button id="managed-disable" hidden>Stop managed sessions</button>
+<h3>Recorded usage · 24 hours</h3>
+<p id="measured-usage"></p><p id="media-usage" hidden></p>
+</details>
+<details class="panel" id="maintenance" hidden>
+<summary>Studio improvements <span class="pill" id="maintenance-state"></span></summary>
+<p id="maintenance-summary"></p>
+<p>Aster can ask Engineering to test changes when a pattern or a request warrants it. You’ll find the patch under Review. Merging and deployment stay with you.</p>
+<button id="maintenance-enable" type="button" disabled>Allow Studio fixes</button>
+<button id="maintenance-disable" type="button" hidden>Stop new fixes</button>
+</details>
+<details class="panel" id="resources">
+<summary>Resources <span class="pill">Optional</span></summary>
+<p>OpenAI handles everyday work. Connect a server, inbox or rental account here.</p>
+<div class="row"><span id="resource-status" role="status"></span><button id="resource-refresh">Refresh</button></div>
+<div class="columns" id="resource-body" hidden>
+<div>
+<label for="server">Server</label>
+<select id="server"><option value="sequencer">Sequencer</option><option value="faucet">Faucet</option><option value="explorer">Explorer</option></select>
+<p id="server-state"></p>
+<div class="buttons"><button id="ssh-open">Connect with SSH</button><button id="ssh-remove" hidden>Disconnect</button></div>
+<form id="ssh" autocomplete="off" hidden>
+<label for="ssh-label">Team label</label>
+<input id="ssh-label" maxlength="47" required placeholder="General or Testnet RPC">
+<div id="ssh-login">
+<label for="ssh-host">Public IP</label>
+<input id="ssh-host" spellcheck="false" maxlength="45" autocapitalize="none">
+<label for="ssh-user">Linux user</label>
+<input id="ssh-user" value="ubuntu" maxlength="32" spellcheck="false" autocapitalize="none">
+<label for="ssh-key">Private key file</label>
+<input id="ssh-key" type="file" aria-describedby="ssh-help">
+<p id="ssh-help">Choose a dedicated .prv, OpenSSH or PEM key. Studio encrypts it for the worker. Members see the label and readings only.</p>
+<label for="ssh-phrase">Key passphrase, if needed</label>
+<input id="ssh-phrase" type="password" autocomplete="off" maxlength="512">
+</div>
+<label for="ssh-unit">Service to monitor (optional)</label>
+<input id="ssh-unit" placeholder="example.service" spellcheck="false" maxlength="118" autocapitalize="none">
+<label class="consent"><input type="checkbox" id="ssh-jobs" checked> Share spare CPU for isolated Docker jobs</label>
+<p>Studio uses SSH on port 22 and Python 3. Engineering receives alerts for sustained pressure, missed reports or service problems.</p>
+<div class="buttons"><button id="ssh-save" type="submit">Verify and connect</button><button id="ssh-replace" type="button">Replace login</button><button id="ssh-cancel" type="button">Cancel</button></div>
+</form>
+<div id="report-mode">
+<div class="buttons"><button id="pair">Pair server</button><button id="revoke" hidden>Revoke pairing</button></div>
+<div id="pairing" hidden>
+<p>Copy this code now. It appears once and hides after 60 seconds. Enter it at the hidden prompt on your server.</p>
+<output id="enrollment" aria-label="Pairing code"></output>
+<button id="dismiss-code">Hide code</button>
+</div>
+<details id="report-help"><summary>Pair without SSH</summary>
+<p>The reporter shares capacity from your server without sending Studio a private key. Run it from the checkout.</p>
+<code class="pin" id="reporter"></code>
+<p>Add <code>--jobs</code> to offer spare CPU for isolated Docker jobs. Reporting alone shares capacity only.</p>
+<p>Add <code>--check</code> to preview the report offline or <code>--once</code> for a single report. For a service, use <code>--token-file</code> with a protected file.</p>
+</details></div>
+</div>
+<div><form id="compute" autocomplete="off">
+<label for="provider">Service</label>
+<select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option><option value="agentmail">AgentMail</option><option value="botsinbox">BotsInbox</option></select>
+<p id="provider-state"></p>
+<p id="provider-help"></p>
+<label for="compute-key">Provider API key</label>
+<input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="1000">
+<div class="buttons"><button id="compute-save" type="submit">Save key</button>
+<button id="compute-check" type="button" hidden>Check access</button>
+<button id="compute-show" type="button" hidden>Reveal for 15s</button>
+<button id="compute-remove" type="button" hidden>Remove key</button></div>
+<output id="compute-secret" aria-label="Saved provider key" hidden></output>
+<button id="compute-hide" type="button" hidden>Hide key</button>
+</form>
+<section id="rent" hidden>
+<div class="row"><strong>Shared rentals</strong><span class="pill" id="rent-state"></span></div>
+<p id="rent-note"></p>
+<div id="rent-enable">
+<label id="currency-label" for="currency">Clore balance</label>
+<select id="currency"><option value="usd">USD</option><option value="clore">CLORE</option><option value="bitcoin">BTC</option></select>
+<label for="compute-budget">Optional rolling 24-hour allowance</label>
+<input id="compute-budget" type="text" inputmode="decimal" placeholder="Use available balance" autocomplete="off">
+<label class="consent"><input type="checkbox" id="rent-ok"> I authorize the team to rent compute on this account. Leaving the estimate blank allows all available funds. Provider billing applies.</label>
+<button id="rent-start" disabled>Enable rentals</button>
+</div>
+<button id="rent-off" hidden>Disable new rentals</button>
+</section>
+</div>
+</div>
+</details>
+</section>
+</div>
+</main>
+<dialog id="job" aria-labelledby="job-title">
+<div class="row"><span class="eyebrow">Engineering</span><button id="close-job">Close</button></div>
+<h2 id="job-title"></h2>
+<p id="job-alert" role="status"></p>
+<div id="job-content"></div>
+</dialog>
+<dialog id="detail" aria-labelledby="person">
+<div class="chat-head">
+<div id="chat-avatar" aria-hidden="true"></div>
+<div class="identity">
+<h2><button id="profile-toggle" type="button" aria-controls="person-more" aria-expanded="false">
+<span id="person"></span><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m4 7 6 6 6-6"/></svg>
+</button></h2>
+<small id="sector"></small>
+</div>
+<button type="button" id="manage-group" hidden>Members</button>
+<button type="button" id="call" aria-label="Call" title="Private Studio call" class="icon" hidden>
+<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
+</button>
+<button id="close" class="icon" aria-label="Close member panel" title="Close">×</button>
+</div>
+<section id="person-more" hidden>
+<p id="description"></p>
+<div id="reports"></div>
+<div id="recent"></div>
+</section>
+<div id="call-bar" class="row" hidden>
+<small id="call-status" role="status"></small>
+<a id="call-renew" href="/signin.html?confirm=1" hidden>Sign in to call again</a>
+<button type="button" id="hear" hidden>Enable sound</button>
+<button type="button" id="mute" hidden>Mute</button>
+<button type="button" class="danger" id="hangup" hidden>End call</button>
+</div>
+<div id="call-sources" class="row" aria-label="Sources for this call" hidden></div>
+<section id="chat" hidden>
+<div class="sr"><h3 id="chat-label">Private messages</h3><span id="chat-badge">Owner only</span></div>
+<div class="row" id="pages" hidden>
+<button id="older" type="button">Earlier messages</button>
+<button id="latest" type="button" hidden>Back to latest</button>
+</div>
+<div id="messages" role="log" aria-live="polite" aria-labelledby="chat-label"></div>
+<div id="typing" role="status" hidden></div>
+<button id="audience" hidden>Review group members</button>
+<div class="row" id="task-option" hidden><small id="target-task"></small><button type="button" id="steer">Steer task</button></div>
+<div id="direct-mode" hidden>
+<label><input type="checkbox" id="direct-now" checked> Reply now · 1 API call</label>
+<button id="direct-ask" type="button" hidden>Get reply · 1 API call</button>
+</div>
+<form id="send">
+<div id="quote" class="quote" hidden></div>
+<div id="attachments" hidden></div>
+<div id="emoji-tray" role="group" aria-label="Choose an emoji" hidden></div>
+<div class="composer-bar">
+<input type="file" hidden multiple id="files" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm">
+<button class="icon" id="attach" type="button" aria-label="Attach photos or videos" title="Add photos or clips">+</button>
+<label class="sr" id="composer" for="draft">Message</label>
+<textarea id="draft" rows="1" maxlength="1200" placeholder="Message…" enterkeyhint="send"></textarea>
+<button type="button" class="icon" id="emoji" aria-expanded="false" aria-controls="emoji-tray" aria-label="Emoji" title="Emoji">
+<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5q3.5 4.5 7 0M9 9.4v.4M15 9.4v.4"/></svg>
+</button>
+<button class="primary" id="post" type="submit" title="Send">Send</button>
+</div>
+</form>
+<small id="receipt" role="status"></small>
+</section>
+</dialog>
+<dialog id="group-picker" aria-labelledby="group-title">
+<form id="group-form">
+<div class="row"><h2 id="group-title">New group</h2><button class="icon" type="button" aria-label="Close group settings" id="group-close">×</button></div>
+<label id="group-label">Group name<input id="group-name" required maxlength="72" placeholder="Project or topic"></label>
+<div id="group-modes" class="segments" hidden>
+<button id="group-add" type="button">Add</button><button id="group-remove" type="button">Remove</button>
+</div>
+<input id="group-find" type="search" aria-label="Find members" placeholder="Name or role">
+<div id="group-people"></div>
+<div class="row"><small id="group-total" aria-live="polite"></small><button id="group-save" class="primary">Create</button></div>
+<small id="group-notice" role="status"></small>
+</form>
+</dialog>
+<dialog id="photo-view" aria-label="Attached image">
+<button id="photo-close" class="icon" aria-label="Close image">×</button>
+<img id="photo-full" alt="Attached image">
+</dialog>
+</body></html>

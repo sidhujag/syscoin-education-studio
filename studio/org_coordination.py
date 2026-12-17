@@ -5,7 +5,6 @@ submission. A brief never creates a Studio run, schedules a desk or authorizes
 delivery. All mutations share the organization transaction and receipt.
 """
 import json
-import sqlite3
 
 from . import org_projects as projects, org_store as store
 
@@ -72,11 +71,8 @@ def _heads(db):
 
 
 def _source(db, now, run_id, version):
-    from . import org_source
-    try:
-        return org_source.packet(db, now, run_id, version)
-    except (ValueError, OSError, sqlite3.Error) as error:
-        raise store.Conflict("The investigation changed or is unavailable. Review its evidence in Studio.") from error
+    # A retired desktop investigation cannot substantiate a hosted claim.
+    raise store.Conflict("The investigation is unavailable. Attach current evidence.")
 
 
 def _work(db, key):
@@ -624,7 +620,7 @@ def current(db, now, context, *, standup=False, answer=""):
         # receiving this update. Volatile queue counts do not change identity.
         from . import org_brain
         who = store.member(db,context["you"]["id"])
-        contacts = org_brain._contacts(db,who).values()
+        contacts = org_brain._contacts(db,who,context.get("messages",())).values()
         def identities(people):
             return {(p["id"],p["name"],p["role"],p["relation"]) for p in people}
         if identities(context["contacts"]) != identities(contacts):

@@ -16,6 +16,20 @@ CREATE TABLE IF NOT EXISTS org_reactions (
 CREATE INDEX IF NOT EXISTS org_reader_history ON org_reactions(member_id,id DESC);
 """
 
+ASSIGNMENTS = """
+CREATE TABLE IF NOT EXISTS org_reading(
+ member_id TEXT PRIMARY KEY REFERENCES org_members(id), project INTEGER UNIQUE REFERENCES org_projects(id)
+);
+CREATE TABLE IF NOT EXISTS org_simulated_events(id INTEGER PRIMARY KEY REFERENCES org_events(id));
+CREATE TABLE IF NOT EXISTS org_simulated_work(id INTEGER PRIMARY KEY REFERENCES org_work(id));
+CREATE TRIGGER IF NOT EXISTS mark_simulated_event AFTER INSERT ON org_events
+ WHEN NEW.member_id IN (SELECT member_id FROM org_reading)
+ BEGIN INSERT INTO org_simulated_events VALUES(NEW.id); END;
+CREATE TRIGGER IF NOT EXISTS mark_simulated_work AFTER INSERT ON org_work
+ WHEN NEW.member_id IN (SELECT member_id FROM org_reading)
+ BEGIN INSERT INTO org_simulated_work VALUES(NEW.id); END;
+"""
+
 _INSTRUCTIONS = """You are an independent simulated reader in a private exercise. Make up your own mind.
 What caught your attention? You can explore, ask a question, change your mind or leave.
 There is no reward for a reaction. Speak for yourself and base your response on what you saw.
@@ -99,6 +113,15 @@ def _neutral(value):
                    for sentence in part.split(". ") if len(sentence) >= 25)
 
 
+def visible(who, *parts):
+    """Keep the same neutral reading exercise across text and voice."""
+    return not reading(who) or all(_neutral(part) for part in parts if part)
+
+
+def reading(who):
+    return "reading_project" in who.keys() and who["reading_project"] is not None
+
+
 def _inbox(incoming, contacts, invitations):
     messages, attached = [], set()
     for item in incoming:
@@ -123,6 +146,8 @@ def _inbox(incoming, contacts, invitations):
         if not eligible or not _neutral(item.get("body")) or (item.get("title") and not _neutral(item["title"])):
             continue
         msg["body"] = item["body"]
+        if item.get("answers") and _neutral(item["answers"]["body"]):
+            msg["answers"] = {"id":item["answers"]["id"],"body":item["answers"]["body"]}
         if sender in contacts:
             msg["sender"] = sender
             if item.get("simulated") is True:
@@ -228,7 +253,8 @@ def prepare(context, schema):
             you[key] = person[key]
     contacts = {item["id"]: ("facilitator" if item["relation"] == "manager" else "peer")
                 for item in context.get("contacts", []) if item.get("relation") in ("manager", "peer")
-                and item.get("sector", "community") == "community"}
+                and (item.get("sector", "community") == "community" or
+                     (context.get("reading_project") and item["relation"]=="manager"))}
     # Only the caller can establish that a participant currently leads this
     # project. Closed or unrelated work cannot enter through an old message.
     invitations = {item["id"]: item["goal"] for item in context.get("assigned", [])
@@ -290,7 +316,7 @@ def record(db, who, now, context, result):
     """Record one simulated view in the caller's existing turn transaction."""
     from .org_store import clean, compact
 
-    if who["rank"] != "staff" or who["sector"] != "community":
+    if who["rank"] != "staff":
         return
     if not context.get("simulation") or context["you"]["id"] != who["id"]:
         raise ValueError("A private reaction needs its own simulated reader context.")

@@ -246,12 +246,10 @@ def _support(db, start, end):
 
 
 def _record_review(db, ident, now):
-    from . import org_signals
     start, end = db.execute("SELECT start,end FROM org_experiments WHERE id=?", (ident,)).fetchone()
     metrics = _support(db, start, end)
     # This backlog describes the review date, even if the owner reviewed late.
-    media = org_signals._read(org_signals._media, db)
-    unresolved = _deliveries(db, now, (media or {}).get("delivery_attention"))["unresolved_deliveries"]
+    unresolved = _deliveries(db, now, None)["unresolved_deliveries"]
     db.execute("""UPDATE org_experiments SET repeat_questions=?,responses=?,response_seconds=?,
                   unresolved_deliveries=? WHERE id=?""",
                (metrics["repeat_questions"], metrics["responses"], metrics["response_seconds"], unresolved, ident))

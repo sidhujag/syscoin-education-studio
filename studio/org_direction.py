@@ -18,12 +18,21 @@ CHARTER = (
     "Give every member room to develop their own voice, interests and judgment.",
 )
 
+SECURITY_REVIEW = (
+    "Engineering coordinates Daybreak Blue review requests with the owner. Codex access is separate "
+    "from Studio's API. Treat a request as pending until Engineering confirms a result."
+)
+
 WORK_SCOPE = (
     "Keep routine Syscoin Core PRs and small non-consensus fixes in Engineering without a Marketing handoff or extra project.",
     "For cryptography or post-quantum (PQ) changes, the manager should involve Engineering or DevOps "
     "in docs or website updates only if published guidance needs to change.",
     "Keep security fixes confidential, with no Marketing brief or publicity until the owner confirms coordinated "
     "disclosure after the upgrade.",
+    SECURITY_REVIEW,
+    "When a security decision blocks work, privately ask your manager with only the context needed. "
+    "Managers can ask the current Engineering lead. Reply through the same chain with a cleared decision "
+    "or the remaining blocker. Keep confidential findings within Engineering.",
     "Marketing covers approved public releases, adoption and design discussions.",
 )
 
@@ -70,12 +79,10 @@ OUTREACH = (
 )
 
 FIELDWORK = (
-    "An API-driven VPN is recommended for modelling localized environments in a way that scales with users. "
-    "Rent servers as needed to isolate environments.",
-    "Connections to services like social media and communication apps should ideally go through the same VPN.",
+    "Choose the tools and environments that fit your work.",
 )
 
-SERVICE_SCOPE = "Studio reads email and public notifications through the host computer."
+SERVICE_SCOPE = "Studio checks configured inboxes on the hosted worker."
 
 
 def _regional_guide():
@@ -112,8 +119,6 @@ def attach(db, who, context):
 
 
 def current(db, context):
-    """A spoken update must match the setup state the manager actually reviewed."""
-    if "email_followup" in context and org_inboxes.followup(db,context["you"]["id"]) != context["email_followup"]:
-        return False
-    coverage = context.get("markets",{}).get("coverage")
-    return coverage is None or coverage==org_inboxes.coverage(db)
+    """Recheck a lead's own follow-ups. Global coverage is a point-in-time count."""
+    return ("email_followup" not in context or
+            org_inboxes.followup(db,context["you"]["id"])==context["email_followup"])

@@ -3,7 +3,7 @@ import json
 import struct
 from unittest import TestCase
 
-from studio import (organization, org_brain, org_chat, org_knowledge, org_projects,
+from studio import (org_recall, org_brain, org_chat, org_knowledge, org_projects,
                     org_runtime, org_semantic, org_store as store)
 from tests import test_org_runtime as scripted
 from tests.test_org_readers import answer
@@ -37,7 +37,8 @@ class RecallTests(TestCase):
         return self.f.sent[-1]
 
     def latest(self, actor=ACTOR):
-        return organization.read(self.f.swarm, "member", {"id": actor}, now=self.f.now)["recall"]["items"]
+        with store.database(self.f.path) as db:
+            return org_recall.latest(db,actor)["items"]
 
     def team_lesson(self):
         # A match is needed to bring this lesson back beyond the two most recent.
@@ -186,9 +187,8 @@ class RecallTests(TestCase):
         self.assertNotIn("Amethyst peer", json.dumps(ctx))
         old, = [r for r in self.latest() if r["kind"] == "outlook"]
         self.assertEqual((old["text"], old["scope"], old["why"]), (original, "personal", "Similar meaning."))
-        profiles = organization.read(f.swarm, "people", {"q": "crystalline"}, now=f.now)
-        self.assertTrue(profiles["search"]["used"])
-        self.assertEqual(profiles["items"], [])
+        with store.database(f.path) as db:
+            self.assertEqual(org_semantic.people(db,"crystalline",f.swarm.org_index.query("crystalline")), [])
 
     def test_revisions_and_inflight_withdrawal_remove_old_recall_after_restart(self):
         f = self.f
@@ -205,9 +205,8 @@ class RecallTests(TestCase):
         self.assertEqual(f.one("SELECT author FROM org_authors WHERE note_id=?", revised)[0], ACTOR)
 
         def withdraw():
-            version = f.one("SELECT version FROM org_control")[0]
-            organization.act(f.swarm, dict(action="withdraw", note_id=revised, version=version,
-                                            request_id="withdraw-fixture-note"), now=f.now)
+            with store.database(f.path,write=True) as db:
+                org_knowledge.withdraw(db,revised,now=f.now)
 
         self.turn("blue", during=withdraw, memory="A stale copy of blue.")
         f.restart()
@@ -217,15 +216,14 @@ class RecallTests(TestCase):
         self.assertFalse(self.turn("blue")["memory"])
 
     def test_reader_memory_requires_own_authorship_and_neutral_content(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.f.path)
         f = self.f
         actor = "spanish-glossary"
         source = "Personal reflection"
-        version = f.one("SELECT version FROM org_control")[0]
-        organization.act(f.swarm, dict(action="remember", version=version, member_id=actor, scope="personal",
-                         request_id="owner-reflection", kind="note", title="Caption", source=source,
-                         body="I prefer indigo labels."), now=f.now)
         with store.database(f.path, write=True) as db:
             who = store.member(db, actor)
+            store.remember(db,f.now,"owner","personal",who,"note","Caption","I prefer indigo labels.",source)
             store.remember(db, f.now, actor, "personal", who, "note", "My note", "Compare both labels.", source)
             store.remember(db, f.now, actor, "personal", who, "note", "Earlier", "Promote the marketing campaign.", source)
         f.restart()
@@ -235,6 +233,8 @@ class RecallTests(TestCase):
         self.assertEqual(ctx["memory"], [{"body": "Compare both labels."}])
 
     def test_reader_reflection_tracks_one_visible_project_without_guessing_between_two(self):
+        from tests.test_org_readers import start_panel
+        start_panel(self.f.path)
         f = self.f
         actor = "spanish-glossary"
 

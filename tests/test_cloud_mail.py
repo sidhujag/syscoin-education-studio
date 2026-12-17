@@ -1,0 +1,170 @@
+"""Real hosted state, synthetic mail and no external traffic."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+from tests import test_pg_dispatch as dispatch
+from studio import cloud_calendar, cloud_mail, org_botsinbox, org_mail, org_store as store
+
+
+class Mail(TestCase):
+    def setUp(self):
+        self.f=dispatch.SharedDispatch()
+        self.addCleanup(self.f.doCleanups)
+        self.f.setUp()
+        self.now=self.f.now
+        self.path=self.f.owner.swarm.db_path
+        self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("No network")))
+        self.key="example_key_for_mail_tests"
+        self.created=[]
+        self.enterContext(patch.object(org_mail,"_request",side_effect=self.request))
+        self.enterContext(patch.object(org_mail,"read",return_value=dict(
+            account_id="one",handle="name@example.invalid",items=[])))
+
+    def request(self,host,key,path,*,params=None,body=None):
+        self.assertEqual(key,self.key)
+        self.assertEqual(host,org_mail.HOST)
+        if body:
+            self.assertEqual(path,"/v0/inboxes")
+            self.created.append(dict(body))
+        return dict(inbox_id="one",email="name@example.invalid",client_id=self.created[-1]["client_id"])
+
+    def setup_mail(self,provider="agentmail",actor="protocol"):
+        self.f.action("resource",action="save",slot=provider,revision=0,value=self.key)
+        with store.database(self.path,write=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_enrollment").fetchone()[0],42)
+            self.assertNotIn(self.key,str(db.serialize()))
+            db.execute("UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=?",(provider,self.now,actor))
+
+    def contacts(self):
+        with store.database(self.f.cold().swarm.db_path) as db:
+            return cloud_calendar.contacts(db)
+
+    def tick(self,seconds=0):
+        self.now+=seconds
+        cloud_mail.tick(self.f.cold(),lambda:self.now)
+
+    def test_agent_chooses_on_normal_turn_and_unrelated_signup_keeps_owner_reply(self):
+        from studio import cloud_provider
+        from tests.test_cloud_provider import reply
+        self.setup_mail(actor="auxpow")
+        self.f.start(12)
+        self.f.action("message",version=self.f.owner.settings()["version"],request_id="diagram",
+                      member_id="coordinator",body="Who should review the diagram?")
+        observed=[]
+        def transport(*args,**kw):
+            conn=self.f.transport(*args,**kw)
+            original=conn.request.side_effect
+            def send(method,path,*,body,headers):
+                original(method,path,body=body,headers=headers)
+                observed.append(json.loads(json.loads(body)["input"]))
+                doc=json.loads(conn.getresponse.return_value.getvalue())
+                part=doc["output"][-1]["content"][0]
+                part["text"]=json.dumps(dict(json.loads(part["text"]),email_plan="agentmail"))
+                self.tick(1)
+                conn.getresponse.return_value=reply(doc)
+            conn.request.side_effect=send
+            return conn
+        with patch.object(cloud_provider,"HTTPSConnection",side_effect=transport):
+            self.assertTrue(self.f.tick(self.f.worker))
+        self.assertEqual(observed[0]["you"]["id"],"coordinator")
+        self.assertIn("agentmail",observed[0]["email_setup"])
+        self.assertNotIn("botsinbox",observed[0]["email_setup"])
+        self.assertEqual(self.contacts(),{"auxpow":"name@example.invalid"})
+        self.assertEqual(self.f.rows(self.f.cold(),"SELECT status,charged FROM org_turns"),[("completed",1)])
+        self.assertEqual(self.f.rows(self.f.cold(),"SELECT plan FROM org_enrollment WHERE member_id='coordinator'"),
+                         [("agentmail",)])
+
+    def test_an_unresolved_choice_reopens_when_new_options_arrive(self):
+        from studio import org_inboxes
+        self.f.action("resource",action="save",slot="agentmail",revision=0,value=self.key)
+        def choices(actor,delay=0,plan=None):
+            schema={"properties":{},"required":[]}
+            context={}
+            with store.database(self.path,write=True) as db:
+                org_inboxes.prepare(db,actor,context,schema,self.now+delay)
+                if plan:
+                    org_inboxes.acknowledge(db,actor,self.now+delay,context,dict(email_plan=plan))
+            return schema["properties"].get("email_plan",{}).get("enum",[])
+        for actor,plan in (("protocol","manager"),("spanish-glossary","defer"),("engineering","unknown")):
+            self.assertEqual(choices(actor,plan=plan),["agentmail","manager","defer"])
+            self.assertFalse(choices(actor,10))
+            self.assertIn("agentmail",choices(actor,86401))
+        self.f.action("resource",action="remove",slot="agentmail",revision=1)
+        self.assertFalse(choices("auxpow"))
+        self.f.action("resource",action="save",slot="botsinbox",revision=0,value=self.key)
+        for actor in ("protocol","spanish-glossary","engineering"):
+            self.assertEqual(choices(actor,60),["botsinbox","manager","defer"])
+
+    def test_opt_in_then_one_verified_inbox_survives_restart(self):
+        self.setup_mail()
+        self.tick()
+        self.assertEqual(self.created,[])
+        self.f.start(12)
+        self.tick()
+        self.tick(20)
+        self.assertEqual(len(self.created),1)
+        self.assertEqual(self.contacts(),{"protocol":"name@example.invalid"})
+        for member in ("protocol","coordinator"):
+            response=self.f.cold().owner_action("messages",{},member)
+            self.assertEqual(response.status_code,200)
+            self.assertNotIn(self.key,response.body.decode())
+            self.assertEqual(json.loads(response.body).get("email"),self.contacts().get(member))
+        self.f.action("resource",action="remove",slot="agentmail",revision=1)
+        self.assertFalse(self.contacts())
+
+    def test_ambiguous_create_reuses_id_without_repeating_a_member_turn(self):
+        self.setup_mail()
+        self.f.start(12)
+        send=self.request
+        def lost(*a,**kw):
+            send(*a,**kw)
+            raise OSError("lost after creation")
+        with patch.object(org_mail,"_request",side_effect=lost):
+            self.tick()
+        self.assertFalse(self.contacts())
+        self.tick(600)
+        self.assertEqual(len(self.created),1)
+        self.tick(3001)
+        self.assertEqual(len(self.created),2)
+        self.assertEqual(self.created[0],self.created[1])
+        self.assertIn("protocol",self.contacts())
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+
+    def test_removing_a_provider_during_confirmation_discards_the_result(self):
+        self.setup_mail()
+        self.f.start(12)
+        def remove(*a,**kw):
+            self.f.action("resource",action="remove",slot="agentmail",revision=1)
+            return dict(handle="new@example.invalid",account_id="new")
+        with patch.object(org_mail,"provision",side_effect=remove):
+            self.tick()
+            self.tick(200)
+        self.assertEqual(self.contacts(),{})
+
+    def test_retiring_an_applicant_during_creation_never_enrolls_the_successor(self):
+        self.setup_mail("botsinbox","auxpow")
+        self.f.start(12)
+        def leave(*a,**kw):
+            with store.database(self.path,write=True) as db:
+                self.new=store.retire(db,self.now,store.member(db,"auxpow"),"Change role",True,owner=True)
+            return dict(handle="previous@example.invalid",account_id="previous")
+        with patch.object(org_botsinbox,"provision",side_effect=leave) as provision:
+            self.tick()
+            self.tick(300)
+            self.assertEqual(provision.call_count,1)
+        self.assertFalse(self.contacts())
+        with store.database(self.path) as db:
+            self.assertIsNone(db.execute("SELECT decided_at FROM org_enrollment WHERE member_id=?",(self.new,)).fetchone()[0])
+
+    def test_stop_during_setup_never_records_an_unconfirmed_inbox(self):
+        self.setup_mail()
+        self.f.start(12)
+        def stop(*a,**kw):
+            self.f.action("control",action="stop",version=self.f.owner.settings()["version"],request_id="stop-inbox")
+            return dict(handle="stale@example.invalid",account_id="stale")
+        with patch.object(org_mail,"provision",side_effect=stop) as provision:
+            self.tick()
+            self.tick(300)
+            self.assertEqual(provision.call_count,1)
+        self.assertFalse(self.contacts())

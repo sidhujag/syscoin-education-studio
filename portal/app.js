@@ -198,6 +198,8 @@ const managed=managedAccess(payload=>change(async()=>{
   if(!retired)notice(payload.daily?"Managed sessions enabled.":"Session access removed. Outstanding work may still incur usage.");
 }));
 function waitForSettings(){
+  text("mail-health","Inbox status unavailable.");
+  text("calendar-health","Calendar status unavailable.");
   managed.lock();
   $("held-turns").hidden=true;
   $("maintenance").hidden=true;
@@ -275,6 +277,18 @@ function drawCapacity(next){
 }
 function drawWorker(next){
   const offline=next.worker_online===false;
+  const mail=next.mail;
+  if(mail)text("mail-health",!mail.linked?"No inboxes linked. Connect a provider in Resources.":
+    mail.linked+" linked · "+mail.recent+" checked in the last 5 minutes"+
+      (mail.attention?" · "+mail.attention+" need attention":"")+
+      (!next.enabled||offline?" · Checks paused":""));
+  const calendar=next.calendar;
+  if(calendar)text("calendar-health",({
+    checked:"Calendar checked "+elapsed(calendar.seen).toLowerCase()+". Host admission is separate.",
+    stale:"Last calendar check "+elapsed(calendar.seen).toLowerCase()+". Check the voice host.",
+    failed:"Calendar check failed. Check the voice host’s calendar access.",
+    "different build":"Calendar connector is on a different release."
+  })[calendar.state]||"No calendar check reported. Set up the separate Meet connector.");
   $("heartbeat").hidden=typeof next.worker_online!=="boolean";
   text("heartbeat",(offline?"Worker offline":"Worker online")+" · "+
     (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet"));
@@ -727,7 +741,9 @@ function drawMeet(meet){
     if(meetRequest.choice!=="leave"||!meet.actions.includes("leave"))meetRequest=null;
     else meetRequest={person,reference:meet.reference,choice:"leave",failed:true};
   }
-  voice.meeting(meet?.state);
+  const transferring=meetRequest&&!meetRequest.failed&&meetRequest.choice!=="leave";
+  if(transferring||["return","connected","connecting"].includes(meet?.state))voice.prepareTransfer();
+  voice.meeting(transferring?"return":meet?.state);
   const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
   if(!meet){
     bar.hidden=true;

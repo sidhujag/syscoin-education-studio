@@ -101,8 +101,14 @@ class Service:
                 (self.config.model, self.config.deployment, self.config.workers)).fetchone()
         return row or (None,False)
 
+    def calendar_checked(self,ok):
+        with self.pool.connection() as pg:
+            pg.execute("""INSERT INTO studio_calendar_check VALUES(1,clock_timestamp(),%s,%s)
+                ON CONFLICT(id) DO UPDATE SET seen=excluded.seen,deployment=excluded.deployment,ok=excluded.ok""",
+                (self.config.deployment,ok))
+
     def settings(self):
-        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance
+        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes
         with org_store.database(self.swarm.db_path) as db:
             ctl = org_store.settings(db)
             running = bool(ctl["enabled"])
@@ -114,12 +120,19 @@ class Service:
             sessions = org_sessions.overview(db,now)
             usage = cloud_usage.summary(db,now)
             maintenance=cloud_maintenance.view(self,db,now)
+            mail=org_inboxes.health(db,now)
         with self.pool.connection() as pg:
             media=cloud_media.usage(pg)
+            calendar=pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
+                 CASE WHEN seen<=clock_timestamp()-interval '60 seconds' THEN 'stale'
+                      WHEN deployment!=%s THEN 'different build'
+                      WHEN ok THEN 'checked' ELSE 'failed' END
+                 FROM studio_calendar_check WHERE id=1""",(self.config.deployment,)).fetchone()
         last_seen, online = self.presence()
         routes = self.vault.routes()
         return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
-                    last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,
+                    last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,mail=mail,
+                    calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
                     staffing=bool(ctl["staffing"]),maintenance=maintenance,
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,

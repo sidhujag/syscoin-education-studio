@@ -139,6 +139,29 @@ class Attendance(TestCase):
         self.assertNotIn(ACTOR,self.sync())
         self.assertEqual(f.usage()["calls"],2)
 
+    def test_reconnection_decision_expired_in_flight_does_not_repeat_after_poll(self):
+        first=self.join()
+        cloud_voice.end(self.service,first,disrupted=True,departed=True)
+        f=self.f
+        def delay():
+            f.now+=61
+        self.assertTrue(f.tick(meet_action="rejoin",during=delay))
+        f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"out")
+        self.assertFalse(f.tick(after=6))
+        self.assertEqual(f.usage()["calls"],1)
+
+    def test_late_leave_still_protects_privacy(self):
+        f=self.f
+        self.join()
+        f.ask(ACTOR,"Please step out for privacy.")
+        def delay():
+            f.now+=60
+        self.assertTrue(f.tick(meet_action="leave",during=delay))
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"leaving")
+
     def test_privacy_request_wins_during_agent_decision(self):
         first=self.join()
         cloud_voice.end(self.service,first,disrupted=True,departed=True)

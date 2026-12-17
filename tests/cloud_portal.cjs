@@ -1990,6 +1990,27 @@ test("Reconnect uses only selected BotsInbox metadata and never uploads an unrel
   assert.equal(await p.inputValue("#compute-key"),"");
   assert.equal(posts.length,1);
 });
+test("A local token file can only reconnect a selected set of existing inboxes",async t=>{
+  const {p,posts,handlers,code:key}=await resourcesPage(t,{width:320});
+  const original=handlers.resource;
+  handlers.resource=data=>({...original(data),reconnected:JSON.parse(data.reconnect).length});
+  const rows=[{member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"}];
+  const choose=(selector,name,text)=>p.setInputFiles(selector,{name,mimeType:"text/plain",buffer:Buffer.from(text)});
+  await p.selectOption("#provider","botsinbox");
+  assert.equal(await p.isVisible("#inbox-token"),false);
+  await choose("#inbox-file","links.json",JSON.stringify(rows));
+  await choose("#inbox-token","notes.txt",key);
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('.token file')");
+  assert.equal(posts.length,0);
+  await choose("#inbox-token","synthetic.token",key+"\n");
+  assert.equal(await p.isDisabled("#compute-key"),true);
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('Reconnected 1 inbox.')");
+  assert.equal(posts.length,1);
+  for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
+  assert.equal((await p.textContent("body")).includes(key),false);
+});
 test("A member's invite address appears in their private chat only",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
   handlers.messages=member=>({member,email:member+"@example.invalid",items:[]});

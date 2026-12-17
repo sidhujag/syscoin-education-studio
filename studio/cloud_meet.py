@@ -685,10 +685,12 @@ def _poll(service,calendar,api,now,running):
     try:
         events=calendar.poll(now)
     except Exception:
+        _observed(service,False)
         if running or tracking:
             with store.database(workspace,write=True) as db:
                 org_attendance.sync(db,{},now)
         raise
+    _observed(service,True)
     if not events and not tracking:
         return {}
     with store.database(workspace,write=True) as db:
@@ -696,6 +698,16 @@ def _poll(service,calendar,api,now,running):
         # Never schedule an active ticket belonging to a different watcher.
         return {a:i for a,i in choices.items() if i.ticket in running or not db.execute(
             "SELECT 1 FROM org_calls WHERE ticket=?",(i.ticket,)).fetchone()}
+
+
+def _observed(service,ok):
+    # Record actual Calendar reads, even on days with no invitations. A
+    # missing receipt conveys no assurance of participant or audio readiness.
+    if observe:=getattr(service,"calendar_checked",None):
+        try:
+            observe(ok)
+        except Exception:
+            LOG.warning("Could not save Calendar check status.")
 
 
 async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):

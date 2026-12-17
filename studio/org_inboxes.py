@@ -200,6 +200,20 @@ def _mail_source(db, key, item, sources):
     return canonical
 
 
+_POLL_SECONDS=120
+
+
+def health(db,now):
+    """Owner-only counts. Reconnecting an address has not yet read its inbox."""
+    return dict(db.execute("""SELECT count(*) AS linked,
+          count(*) FILTER (WHERE issue!='' OR key_ref='' OR coalesce(p.enabled,0)=0) AS attention,
+          count(*) FILTER (WHERE issue='' AND key_ref!='' AND p.enabled
+              AND checked_at>? AND next_at=checked_at+?) AS recent
+          FROM org_accounts a JOIN org_members m ON m.id=a.member_id
+          LEFT JOIN org_mail_pool p ON p.provider=a.provider
+          WHERE m.active AND a.channel='email'""",(now-300,_POLL_SECONDS)).fetchone())
+
+
 def _save(db, row, items, now):
     key, channel = row["member_id"], row["channel"]
     email = channel=="email"
@@ -240,7 +254,7 @@ def _save(db, row, items, now):
                        (title,url if calendar else "",int(calendar),key,channel,source))
     db.execute("""UPDATE org_accounts SET checked_at=?,cursor=max(cursor,?),next_at=?,issue='',
                   lease=NULL,deadline=0 WHERE member_id=? AND channel=?""",
-               (now,min(latest,now),now+(120 if email else 3600),key,channel))
+               (now,min(latest,now),now+(_POLL_SECONDS if email else 3600),key,channel))
     if new_invite:
         # Only a newly delivered invitation may advance an active member's normal turn.
         db.execute("""UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?
@@ -753,7 +767,7 @@ def prepare(db, actor, context, schema, now, *, allow_setup=True):
         context["inbox"] = {"accounts":accounts,"notifications":[
             {"id":r["id"],"channel":r["channel"],"at":r["at"],
              "kind":"calendar invitation" if r["calendar"] else "notification"} for r in items]}
-        instruction += "\nYour private inbox shows notifications only. You cannot send, accept or join from a turn."
+        instruction += "\nYour inbox shows notification types only. Do not send mail, RSVP or treat notifications as Meet admission."
     return instruction
 
 

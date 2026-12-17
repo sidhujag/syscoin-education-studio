@@ -51,12 +51,27 @@ class Mail(TestCase):
                                  value=self.key,reconnect=json.dumps(selected))
         return rows,tenant,listing,connect
 
+    def test_calendar_status_requires_a_recent_check_on_this_deployment(self):
+        service=self.f.owner
+        self.assertEqual(service.settings()["calendar"],dict(seen=None,state="unknown"))
+        service.calendar_checked(False)
+        self.assertEqual(self.f.cold().settings()["calendar"]["state"],"failed")
+        service.calendar_checked(True)
+        self.assertEqual(service.settings()["calendar"]["state"],"checked")
+        with service.pool.connection() as pg:
+            pg.execute("UPDATE studio_calendar_check SET deployment='older'")
+        self.assertEqual(service.settings()["calendar"]["state"],"different build")
+        with service.pool.connection() as pg:
+            pg.execute("UPDATE studio_calendar_check SET seen=seen-interval '65 seconds'")
+        self.assertEqual(service.settings()["calendar"]["state"],"stale")
+
     def test_restore_five_verified_inboxes_without_provisioning_or_importing_mail(self):
         rows,_,listing,connect=self.recovery()
         result=connect()
         listing.assert_called_once_with(self.key)
         self.assertEqual(result["reconnected"],5)
         self.assertTrue(result["providers"]["botsinbox"]["existing_only"])
+        self.assertEqual(self.f.owner.settings()["mail"],dict(linked=5,attention=0,recent=0))
         self.assertNotIn(self.key,str(result))
         self.assertEqual(self.contacts(),{r["member_id"]:r["address"] for r in rows})
         with store.database(self.path,write=True) as db:

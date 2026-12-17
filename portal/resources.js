@@ -4,6 +4,8 @@ export function resourcePanel({api,visible,expires}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer;
+  const tokenFile=()=>$("provider").value==="botsinbox"&&$("inbox-file").files.length&&$("inbox-token").files[0];
+  const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
   function closeLogin(){
     $("ssh").reset();
@@ -107,7 +109,7 @@ export function resourcePanel({api,visible,expires}){
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
     $("rent-ok").checked=false;$("compute-budget").value="";
-    $("compute-key").value=$("inbox-file").value="";
+    $("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
     $("resource-body").hidden=true;
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
@@ -116,16 +118,18 @@ export function resourcePanel({api,visible,expires}){
     const editing=!$("ssh").hidden;
     const wait=requesting||!fresh()||!inventory||editing;
     for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
-    $("ssh-open").disabled=$("ssh-remove").disabled=wait||!!$("compute-key").value;
-    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","compute-key","inbox-file"]){
+    if(!fresh())$("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
+    $("ssh-open").disabled=$("ssh-remove").disabled=wait||keyEditing();
+    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","inbox-file","inbox-token"]){
       $(id).disabled=wait;
     }
-    if(!fresh())$("compute-key").value=$("inbox-file").value="";
+    $("inbox-token-picker").hidden=$("provider").value!=="botsinbox"||!$("inbox-file").files.length;
+    $("compute-key").disabled=wait||!!tokenFile();
     for(const id of ["provider","server","resource-refresh"])$(id).disabled=requesting||editing;
     $("rent-off").disabled=requesting||editing;
     $("rent-start").disabled=wait||!$("rent-ok").checked||!!$("compute-key").value;
     for(const id of ["rent-ok","currency","compute-budget"])$(id).disabled=wait||!!$("compute-key").value;
-    if($("compute-key").value){
+    if(keyEditing()){
       $("provider").disabled=$("compute-show").disabled=$("compute-remove").disabled=$("compute-check").disabled=true;
       $("resource-refresh").disabled=$("pair").disabled=$("revoke").disabled=true;
     }
@@ -194,18 +198,19 @@ export function resourcePanel({api,visible,expires}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||!$("ssh").hidden||$("compute-key").value||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
   }
   async function resourcesRequest(action="",poll=false){
     if(!resourceVisible()||requesting||!$("ssh").hidden||action&&(!fresh()||!inventory))return;
-    if(action!=="save"&&$("compute-key").value)return;
+    if(action!=="save"&&keyEditing())return;
     const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
     const target=$(server?"server":"provider"), slot=target.value;
     const prev=inventory?.[area][slot], name=target.selectedOptions[0].textContent;
     const file=action==="save"&&slot==="botsinbox"&&$("inbox-file").files[0];
+    const token=file&&tokenFile();
     if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
           remove:"Remove the saved key for "})[action]+name+"?"))return;
@@ -230,7 +235,22 @@ export function resourcePanel({api,visible,expires}){
         }
         if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||target.value!==slot)return;
       }
-      if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
+      if(token){
+        // This selection is valid for just this verified reconnect. Never
+        // copy it into a form field or fall back to granting provisioning.
+        try{
+          if(!token.name.endsWith(".token")||token.size>1004)throw Error();
+          payload.value=(await token.text()).trim();
+          if(!/^[A-Za-z0-9._+/-]{16,1000}={0,2}$/.test(payload.value)||
+             /^(-----|ssh-|sr_|sk-|b3BlbnNzaC1rZXkt)/.test(payload.value))throw Error();
+        }catch{
+          if(epoch===resourceEpoch)text("resource-status","Choose a BotsInbox .token file containing one provider key.");
+          return;
+        }
+        if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||target.value!==slot||
+            token!==tokenFile()||file!==$("inbox-file").files[0])return;
+        $("inbox-token").value="";
+      }else if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
       if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
@@ -277,7 +297,7 @@ export function resourcePanel({api,visible,expires}){
   }
   // The toggle event is deferred. Clear the file selection on the closing click.
   $("resources").querySelector("summary").addEventListener("click",()=>{
-    if($("resources").open){closeLogin();hideResources();$("inbox-file").value="";}
+    if($("resources").open){closeLogin();hideResources();$("inbox-file").value=$("inbox-token").value="";}
   });
   $("resources").ontoggle=()=>{
     if(resourceVisible())resourcesRequest();
@@ -285,7 +305,7 @@ export function resourcePanel({api,visible,expires}){
   };
   for(const id of ["server","provider"])$(id).onchange=()=>{
     $("rent-ok").checked=false;
-    if(id==="provider")$("compute-budget").value=$("inbox-file").value="";
+    if(id==="provider")$("compute-budget").value=$("inbox-file").value=$("inbox-token").value="";
     closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
     if(id==="server"&&$("server").value==="new")showLogin();
   };
@@ -294,7 +314,11 @@ export function resourcePanel({api,visible,expires}){
     resourceControls();
   });
   $("rent-ok").onchange=resourceControls;
-  $("inbox-file").onchange=()=>{hideResources();text("resource-status","");drawResources();};
+  $("inbox-file").onchange=()=>{$("inbox-token").value="";hideResources();text("resource-status","");drawResources();};
+  $("inbox-token").onchange=()=>{
+    if(tokenFile())$("compute-key").value="";
+    hideResources();text("resource-status","");drawResources();
+  };
   async function rentalPermission(enable){
     const provider=$("provider").value, pod=provider==="runpod";
     if(!resourceVisible()||!inventory?.compute||requesting||!(pod||provider==="clore"))return;

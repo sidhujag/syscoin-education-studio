@@ -106,7 +106,8 @@
 <p>Studio encrypts your keys. Stop work and wait for active turns to finish before editing. Key changes reset permissions for managed sessions and Studio fixes.</p>
 <dl class="scope">
 <dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public Python projects in Vercel Sandbox.</dd>
-<dt>Google Meet</dt><dd>A separate voice host handles calendar invitations and admission. It can run on a team server.</dd>
+<dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
+<dt>Google Meet</dt><dd id="calendar-health">A separate voice host checks the owner’s calendar for invitations.</dd>
 <dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
 </dl>
 </div>
@@ -208,6 +209,10 @@
 <div id="inbox-reconnect" hidden>
 <label for="inbox-file">Existing inboxes (optional Studio JSON file)</label>
 <input id="inbox-file" type="file" accept=".json,application/json">
+<div id="inbox-token-picker" hidden>
+<label for="inbox-token">Use an existing BotsInbox key file instead of typing the key</label>
+<input id="inbox-token" type="file" accept=".token">
+</div>
 </div>
 <label for="compute-key">Provider API key</label>
 <input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="1000">

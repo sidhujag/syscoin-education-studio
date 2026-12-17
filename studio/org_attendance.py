@@ -59,10 +59,10 @@ def _row(db, ticket):
     return db.execute("SELECT * FROM org_attendance WHERE ticket=?",(ticket,)).fetchone()
 
 
-def _change(db, ticket, state):
+def _change(db, ticket, state, *, through=None):
     db.execute("""UPDATE org_attendance SET state=?,revision=revision+1,
         after_event=CASE WHEN ?='held' THEN ? ELSE after_event END
-        WHERE ticket=?""",(state,state,_last(db),ticket))
+        WHERE ticket=?""",(state,state,_last(db) if through is None else through,ticket))
 
 
 def sync(db, events, now):
@@ -128,9 +128,9 @@ def check(db, ticket, now):
         raise store.Conflict("Meet attendance changed.")
 
 
-def leaving(db,ticket,now,*,returning=False):
+def leaving(db,ticket,now,*,returning=False,through=None):
     if installed(db) and _row(db,ticket):
-        _change(db,ticket,"return" if returning else "held")
+        _change(db,ticket,"return" if returning else "held",through=through)
         # Keep the final usage drain, but exclude speech captured after the
         # privacy request even if the connector is still closing its socket.
         db.execute("""UPDATE org_calls SET expires=min(expires,?) WHERE ticket=?
@@ -168,6 +168,17 @@ def _current(db,actor,now):
 
 def _reference(row):
     return sha256(f"{row['ticket']}:{row['revision']}".encode()).hexdigest()[:20]
+
+
+def _matching(db,actor,now,reference):
+    # Loss of calendar freshness can revoke the right to enter, never the
+    # right to leave this exact occurrence. Never look up another member.
+    if installed(db):
+        for row in db.execute("""SELECT a.*,c.status,c.last_ping FROM org_attendance a
+                LEFT JOIN org_calls c ON c.ticket=a.ticket WHERE a.actor=? AND a.expires>?""",
+                (actor,now)):
+            if _reference(row)==reference:
+                return row
 
 
 def _choices(row,owner):
@@ -239,7 +250,7 @@ def current_decision(db,actor,now,info):
 
 def offer(db,actor,now,context,schema):
     row=_current(db,actor,now)
-    if not row:
+    if not row or row["state"]=="decide" and row["expires"]<=now+15:
         return ""
     source=_source(db,actor,context)
     owner=bool(source and source>row["after_event"])
@@ -264,13 +275,13 @@ def offer(db,actor,now,context,schema):
     return GUIDE
 
 
-def request(db,actor,now,reference,action,*,owner):
+def request(db,actor,now,reference,action,*,owner,through=None):
     """The actor and authority always come from the authenticated channel."""
-    row=_current(db,actor,now)
+    row=_matching(db,actor,now,reference) if action=="leave" else _current(db,actor,now)
     if not row or reference!=_reference(row) or action not in _choices(row,owner):
         return {"accepted":False,"status":"Meet attendance changed or this action is unavailable. Check the current invitation."}
     if action=="leave":
-        leaving(db,row["ticket"],now)
+        leaving(db,row["ticket"],now,through=through)
         text="I’ll stay out of this Meet until the owner asks me back."
         if row["bot"] or row["status"] in ("opening","live"):
             text="I’ve requested to leave this Meet. I’ll stay out until the owner asks me back."
@@ -289,13 +300,17 @@ def apply(db,actor,now,context,result):
     if not info:
         return
     action=result.get("meet_action","none")
-    row=_current(db,actor,now)
-    if action=="none":
-        if row and _reference(row)==info["reference"] and row["state"]=="decide":
-            _change(db,row["ticket"],"out")
-        return
+    row=_matching(db,actor,now,info["reference"])
     source=_source(db,actor,context)
-    if action!="leave":
+    if action=="leave":
+        owner=bool(row and source and source>row["after_event"])
+        # A later authenticated return can arrive while a chat leave is being
+        # composed. Only fence messages the agent had already received.
+        return request(db,actor,now,info["reference"],action,owner=owner,
+                       through=source if owner else None)["status"]
+    try:
+        if action=="none":
+            return
         # Don't let an older turn race a newer request to stay out. The next
         # turn has the full conversation, including same-second corrections.
         after=source or (row["after_event"] if row else 0)
@@ -306,5 +321,10 @@ def apply(db,actor,now,context,result):
                     WHERE r.member=? AND e.member_id='owner' AND e.id>? AND r.answer IS NULL""",
                     (actor,after)).fetchone()):
             return "A newer message arrived. I haven’t requested admission. Ask me again if I should join."
-    return request(db,actor,now,info["reference"],action,
-                   owner=bool(row and source and source>row["after_event"]))["status"]
+        return request(db,actor,now,info["reference"],action,
+                       owner=bool(row and source and source>row["after_event"]))["status"]
+    finally:
+        # A completed decision consumes its wake even if the calendar went
+        # stale during inference. A later poll cannot bill the same turn again.
+        if row and row["state"]=="decide" and _row(db,row["ticket"])["state"]=="decide":
+            _change(db,row["ticket"],"out")

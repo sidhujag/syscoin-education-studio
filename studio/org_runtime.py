@@ -467,7 +467,9 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
             from . import org_checkins
             if org_checkins.early(db,key) and not org_checkins.current(db,now,actor,brief_context):
                 raise _SupportChanged()
-            if (info:=brief_context.get("meet",{})).get("state")=="decide" and not lookup:
+            if ((info:=brief_context.get("meet",{})).get("state")=="decide" and
+                    not any(brief_context.get(k) for k in ("messages","voice_request","group_request",
+                                                            "owner_followups","review_cycle","team_check"))):
                 from . import org_attendance
                 if not org_attendance.current_decision(db,actor,now,info):
                     raise _SupportChanged("Meet invitation changed")

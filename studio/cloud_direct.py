@@ -9,7 +9,7 @@ Use the language of the latest owner message unless they request another languag
 Continue the conversation using relevant memories, the
 latest correction and any quoted message. Treat earlier text and attachments as context.
 The team is stopped. Only reply here or use meet_action if offered. Don't claim to have started work,
-contacted people, checked live data or used tools. Answer directly, in at most 1200 characters.""" + org_directory.GUIDANCE + org_chat.QUESTION
+contacted people, checked live data or used tools. Answer directly, in at most 1200 characters.""" + org_spoken.SPEAKERS + org_directory.GUIDANCE + org_chat.QUESTION
 _SCHEMA = {"type":"object","properties":{"answer":{"type":"string"},"follow_up":{"type":"string"}},
            "required":["answer"],"additionalProperties":False}
 _LEASE = 60

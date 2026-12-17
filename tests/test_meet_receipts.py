@@ -664,6 +664,22 @@ class CaptionParts(TestCase):
             return [(r.get("display_name"),r["text"]) for r in
                     org_spoken.history(db,"coordinator",self.now,include_text=False)]
 
+    def test_chat_during_call_rechecks_the_speaker_before_sending_and_saving(self):
+        from studio import org_lineage
+        self.evidence(self.first+self.last)
+        with org_store.database(self.path) as db:
+            lines=org_spoken.history(db,"coordinator",self.now,include_text=False)
+            self.assertEqual(lines[0]["display_name"],"Mark")
+            prior=org_lineage.Inputs()
+            prior.prepare(db,self.now,{"recent_dialogue":lines,"messages":[],"you":{"id":"coordinator"},
+                                      "contacts":[],"memory":[]},[])
+            self.assertTrue(prior.current(db,self.now))
+        self.evidence("A different sentence.")
+        with org_store.database(self.path) as db:
+            self.assertFalse(prior.current(db,self.now))
+            self.assertTrue(all("display_name" not in line for line in
+                org_spoken.history(db,"coordinator",self.now,include_text=False)))
+
     def test_one_caption_links_immutable_notes_until_correction(self):
         separate=[(None,self.first),(None,self.last)]
         whole=self.first+self.last

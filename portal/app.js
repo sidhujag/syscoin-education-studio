@@ -156,6 +156,7 @@ const managed=managedAccess(payload=>change(async()=>{
 }));
 function waitForSettings(){
   managed.lock();
+  $("held-turns").hidden=true;
   $("maintenance").hidden=true;
   $("maintenance-enable").disabled=$("maintenance-disable").disabled=true;
   $("go").disabled=$("confirm").disabled=true;
@@ -251,6 +252,24 @@ function drawWorker(next){
   else if(!next.key.configured)status+=" Save a default OpenAI key to start.";
   text("status",status+(next.provider_issue?" "+next.provider_issue:""));
 }
+function drawHeld(next){
+  const box=$("held-turns"), held=next.held_turns||[];
+  box.hidden=!held.length;
+  box.replaceChildren();
+  if(!held.length)return;
+  box.append(node("p","","Studio couldn't save a confirmed result. Queued messages are safe. Resuming a member may repeat a paid call."));
+  for(const item of held){
+    const line=node("div","row"), button=node("button","","Resume member");
+    line.append(node("span","",item.name+" · Turn #"+item.turn_id),button);
+    button.disabled=busy||!next.authorized||!$("reauth").hidden||next.worker_online===false;
+    button.onclick=()=>{
+      if(busy||view!=="settings"||config!==next||button.disabled||Date.now()>=expires())return;
+      if(confirm("Resume "+item.name+" after turn #"+item.turn_id+"? The original call may have been billed. Another attempt uses your existing limit."))
+        control({action:"resume_turn",turn_id:item.turn_id,confirm_spend:true});
+    };
+    box.append(line);
+  }
+}
 function drawSettings(next){
   $("media-usage").hidden=!next.media?.bytes;
   if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
@@ -276,6 +295,7 @@ function drawSettings(next){
   drawKeys();
   drawCapacity(next);
   drawWorker(next);
+  drawHeld(next);
   managed.draw(next,busy,$("reauth").hidden);
   drawMaintenance(next);
 }
@@ -710,7 +730,8 @@ function control(fields){
   change(async()=>{
     await api("control",command); pendingControl=null;
     if(fields.action==="start")edited.clear();
-    notice(fields.action==="start"?"Start confirmed.":"Stop confirmed. Outstanding calls may still incur usage.");
+    if(fields.action==="resume_turn")notice("Member resumed. Queued work follows the current limits.");
+    else notice(fields.action==="start"?"Start confirmed.":"Stop confirmed. Outstanding calls may still incur usage.");
   });
 }
 $("start").onsubmit=e=>{

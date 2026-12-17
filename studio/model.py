@@ -10,8 +10,9 @@ MAX_RESPONSE_BYTES = 1_000_000
 MAX_REQUEST_BYTES = 320_000
 
 class StepError(Exception):
-    def __init__(self, message, *, retryable=False, fatal=False, usage=None, wait=None, unspent=False):
+    def __init__(self, message, *, retryable=False, fatal=False, usage=None, wait=None, unspent=False, uncertain=False):
         super().__init__(message)
+        self.uncertain = uncertain
         self.wait = wait
         self.unspent = unspent
         self.retryable = retryable

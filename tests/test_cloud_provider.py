@@ -187,10 +187,21 @@ class HostedProvider(TestCase):
         for _ in range(3):
             failure = self.error()
             self.assertFalse(failure.unspent)
+            self.assertTrue(failure.uncertain)
             self.assertIsNone(failure.usage)
         self.assertEqual(self.gate.call_count, 3)
         self.assertEqual(self.http.request.call_count, 3)
         self.assertEqual(self.http.close.call_count, 3)
+
+    def test_ambiguous_result_is_distinct_from_a_definite_refusal(self):
+        for raw,status in ((b'{"status":"comp',200), (response(usage=None),200),
+                           ({"status":"in_progress"},200), (b"gateway",504), (b"upstream",503)):
+            with self.subTest(status=status):
+                self.http.getresponse.return_value = reply(raw,status)
+                self.assertTrue(self.error().uncertain)
+        for status in (400,401,403,429):
+            self.http.getresponse.return_value = reply({},status)
+            self.assertFalse(self.error().uncertain)
 
     def test_error_receipts_are_not_discarded_or_replayed(self):
         for status, code, wait, fatal in [(302, "redirect", None, False),

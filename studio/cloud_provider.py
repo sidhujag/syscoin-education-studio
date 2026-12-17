@@ -99,7 +99,7 @@ def _delay(headers):
 
 def _reply(status, headers, body, schema, limit, *, lookup=False):
     if len(body) > MAX_RESPONSE_BYTES:
-        raise StepError(_LARGE)
+        raise StepError(_LARGE, uncertain=True)
     try:
         response = json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
     except (ValueError, RecursionError):
@@ -119,14 +119,16 @@ def _reply(status, headers, body, schema, limit, *, lookup=False):
             raise StepError(_QUOTA, usage=usage, fatal=True)
         if status == 429 or code == "rate_limit_exceeded":
             raise StepError(_RATE, usage=usage, wait=_delay(headers) or 60, retryable=True)
-        raise StepError(_INVALID if 400 <= status < 500 else _SERVICE, usage=usage)
+        # An intermediary may time out after the upstream request succeeded.
+        raise StepError(_INVALID if 400 <= status < 500 else _SERVICE, usage=usage,
+                        uncertain=status in (202,408) or status>=500)
 
     details = response.get("incomplete_details")
     if (isinstance(details, dict) and details.get("reason") == "max_output_tokens"
             or usage and usage[1] > limit):
         raise StepError(_LIMIT, usage=usage)
     if response.get("status") != "completed" or details is not None:
-        raise StepError(_REPLY, usage=usage)
+        raise StepError(_REPLY, usage=usage, uncertain=response.get("status")!="incomplete")
     try:
         output = response["output"]
         if not isinstance(output, list) or not output or not all(isinstance(item,dict) for item in output):
@@ -144,7 +146,7 @@ def _reply(status, headers, body, schema, limit, *, lookup=False):
         if lookup and message["type"] == "function_call":
             from .cloud_tools import Search
             if usage is None:
-                raise StepError(_USAGE)
+                raise StepError(_USAGE, uncertain=True)
             return Search.parse(message,output,_unique),usage
         if (message["type"] != "message" or message.get("role", "assistant") != "assistant"
                 or message.get("phase") not in (None, "final_answer")
@@ -160,9 +162,9 @@ def _reply(status, headers, body, schema, limit, *, lookup=False):
         if not contract._matches(result, schema):
             raise ValueError
     except (ValueError, KeyError, TypeError, RecursionError):
-        raise StepError(_REPLY, usage=usage) from None
+        raise StepError(_REPLY, usage=usage, uncertain=usage is None) from None
     if usage is None:
-        raise StepError(_USAGE)
+        raise StepError(_USAGE, uncertain=True)
     return result, usage
 
 
@@ -191,7 +193,7 @@ class Provider:
             try:
                 self._observe(delay)
             except Exception:
-                raise StepError(_CAPACITY, usage=usage, wait=delay, fatal=True) from None
+                raise StepError(_CAPACITY, usage=usage, wait=delay, fatal=True, uncertain=True) from None
 
     def __call__(self, name, model, context, schema, instructions, *, output_tokens, timeout,
                  effort=None, images=(), before_send=None, lookup=False, continuation=None):
@@ -261,9 +263,9 @@ class Provider:
                     raw = reply.read(MAX_RESPONSE_BYTES + 1)
                     status, response_headers = reply.status, reply.headers
             except TimeoutError:
-                raise StepError(_TIMEOUT) from None
+                raise StepError(_TIMEOUT, uncertain=True) from None
             except (HTTPException, OSError, ValueError):
-                raise StepError(_NETWORK) from None
+                raise StepError(_NETWORK, uncertain=True) from None
         try:
             result = _reply(status, response_headers, raw, spec, output_tokens, lookup=lookup)
         except StepError as exc:

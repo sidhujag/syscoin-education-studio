@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from . import org_capacity, org_knowledge, org_store as store
+from . import org_capacity, org_dispatch, org_knowledge, org_store as store
 
 # A JSON-escaped Unicode scalar can occupy twelve characters. Limit each
 # decoded field independently from the envelope used by all transports.
@@ -106,4 +106,7 @@ def continuation(swarm, key, clock, result, usage, who, context, revisions, inpu
         runtime._receipt(db,key,now,usage,"completed","Searched Studio memory")
         ctl=store.settings(db)
         step=runtime._reserve(db,ctl,actor,now,slot=slot,model=model)[0]
+        # Losing the worker between calls would otherwise repeat the paid lookup.
+        if not org_dispatch.bind(db,actor,step,follows_lookup=True):
+            raise runtime.Interrupted()
         return step,results

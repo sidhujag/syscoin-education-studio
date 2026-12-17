@@ -230,6 +230,80 @@ class SharedDispatch(TestCase):
     def test_stop_after_send_keeps_usage_only(self):
         self.stop_across_pools(paid=True)
 
+    def test_other_workers_provider_stop_cannot_replay_a_paid_dm(self):
+        self.action("message",member_id="coordinator",body="Check the diagram.",
+                    request_id="question",version=1)
+        self.action("control",action="start",version=self.owner.settings()["version"],
+                    request_id="parallel",model=self.config.model,key_revision=1,
+                    confirm_spend=True,goal="Check the diagram.",budget=5,concurrency=2)
+        def sibling_fault():
+            self.during=None
+            conn=Mock()
+            conn.getresponse.return_value=reply({},status=401)
+            with patch.object(cloud_provider,"HTTPSConnection",return_value=conn):
+                self.assertTrue(self.tick(self.cold()))
+            self.assertFalse(self.owner.settings()["authorized"])
+        self.during=sibling_fault
+        self.assertTrue(self.tick(self.worker))
+        cold=self.cold()
+        self.assertEqual(self.rows(cold,"SELECT status,input_tokens FROM org_turns WHERE id=1"),
+                         [("interrupted",125)])
+        self.assertEqual([t["turn_id"] for t in cold.settings()["held_turns"]],[1])
+        self.start(5)
+        self.assertTrue(self.tick(cold,901))
+        self.assertEqual([c[0] for c in self.calls].count("coordinator"),1)
+
+    def test_daemon_drain_commits_reply_once_but_never_sends_again(self):
+        mid = self.action("message", member_id="coordinator", body="Check the scale.",
+                          request_id="question", version=1)["event_id"]
+        self.start(3)
+        self.during = self.worker.swarm.org_shutdown.set
+        self.assertTrue(self.tick(self.worker))
+        self.assertFalse(self.tick(self.worker, 10))
+        self.during = None
+        cold = self.cold()
+        self.assertTrue(self.tick(cold, 10))
+        self.assertEqual([c[0] for c in self.calls].count("coordinator"), 1)
+        self.assertEqual(self.rows(cold, "SELECT message FROM org_chat_answers"), [(mid,)])
+        self.assertEqual(self.rows(cold, "SELECT status,charged,input_tokens FROM org_turns WHERE id=1"),
+                         [("completed", 1, 125)])
+        self.assertEqual(cold.settings()["held_turns"], [])
+
+    def test_lost_worker_holds_only_its_member_until_explicit_resume(self):
+        class WorkerLost(BaseException):
+            pass
+
+        mid = self.action("message", member_id="coordinator", body="Check the scale.",
+                          request_id="question", version=1)["event_id"]
+        self.start(6)
+        def disappear():
+            raise WorkerLost()
+        self.during = disappear
+        with self.assertRaises(WorkerLost):
+            self.tick(self.worker)
+        self.during = None
+        cold = self.cold()
+        self.assertFalse(cold.settings().get("held_turns"))
+        self.assertTrue(self.tick(cold, org_runtime.LEASE))
+        self.assertEqual([c[0] for c in self.calls], ["coordinator", "engineering"])
+        self.assertEqual(self.rows(cold, f"SELECT unread FROM org_events WHERE id={mid}"), [(1,)])
+        self.assertEqual(self.rows(cold, "SELECT status,charged,input_tokens FROM org_turns WHERE id=1"),
+                         [("expired", 1, None)])
+        held, = cold.settings()["held_turns"]
+        self.assertEqual((held["turn_id"], held["member_id"]), (1, "coordinator"))
+        resume = dict(action="resume_turn", turn_id=1, confirm_spend=True, request_id="resume",
+                      version=cold.settings()["version"])
+        self.action("control", status=400, **dict(resume, confirm_spend=False))
+        with self.assertRaises(org_store.Conflict):
+            self.action("control", **dict(resume, turn_id=2))
+        self.assertEqual(self.action("control", **resume), self.action("control", **resume))
+        with self.assertRaises(org_store.Conflict):
+            self.action("control", **dict(resume, request_id="stale"))
+        self.assertTrue(self.tick(self.cold(), org_runtime.LEASE+6))
+        self.assertEqual(self.rows(cold, "SELECT message FROM org_chat_answers"), [(mid,)])
+        self.assertEqual(self.rows(cold, "SELECT sum(charged) FROM org_turns"), [(3,)])
+        self.assertEqual(cold.settings()["held_turns"], [])
+
     def test_expired_preparation_cannot_spend_after_the_other_pool_reclaims_it(self):
         self.start(1)
 
@@ -246,6 +320,60 @@ class SharedDispatch(TestCase):
         self.assertEqual(self.rows(fresh, "SELECT status,charged FROM org_turns ORDER BY id"),
                          [("expired", 0), ("completed", 1)])
         self.assertFalse(self.tick(fresh, org_runtime.LEASE + 5))
+
+    def test_reply_at_deadline_before_reaper_cannot_restart_member(self):
+        self.start(3)
+        self.during = lambda: setattr(self,"now",self.now+org_runtime.LEASE)
+        self.assertTrue(self.tick(self.worker))
+        self.during = None
+        cold = self.cold()
+        self.assertTrue(self.tick(cold))
+        self.assertEqual([c[0] for c in self.calls], ["coordinator","engineering"])
+        self.assertEqual(self.rows(cold, "SELECT input_tokens FROM org_turns WHERE id=1"), [(125,)])
+        self.assertEqual([t["turn_id"] for t in cold.settings()["held_turns"]], [1])
+
+    def test_existing_workspace_preserves_unfinished_send_across_start(self):
+        class WorkerLost(BaseException):
+            pass
+        self.start(4)
+        def lost():
+            raise WorkerLost()
+        self.during=lost
+        with self.assertRaises(WorkerLost):
+            self.tick(self.worker)
+        self.during=None
+        # Only the existing per-member activity record identifies the latest
+        # ordinary send in a workspace from before dispatch guards.
+        with org_store.database(self.owner.swarm.db_path,write=True) as db:
+            db.execute("DROP TABLE org_pending_sends")
+        self.stop()
+        self.start(4)
+        cold=self.cold()
+        self.assertTrue(self.tick(cold,org_runtime.LEASE))
+        self.assertEqual([c[0] for c in self.calls],["coordinator","engineering"])
+        with org_store.database(cold.swarm.db_path) as db:
+            self.assertEqual(list(map(tuple,db.execute("SELECT member_id,turn_id FROM org_pending_sends"))),
+                             [("coordinator",1)])
+
+    def test_timeout_resume_preserves_throttle_and_wakes_queued_dm(self):
+        self.action("message",member_id="coordinator",body="Compare these.",
+                    request_id="question",version=1)
+        self.start(2)
+        def missing():
+            raise TimeoutError()
+        self.during = missing
+        self.assertTrue(self.tick(self.worker))
+        self.during = None
+        cold = self.cold()
+        self.assertEqual([t["turn_id"] for t in cold.settings()["held_turns"]],[1])
+        self.action("control",action="resume_turn",request_id="retry",turn_id=1,
+                    confirm_spend=True,version=cold.settings()["version"])
+        self.assertFalse(self.tick(cold,59))
+        self.assertTrue(self.tick(cold,60))
+        self.assertEqual([c[0] for c in self.calls], ["coordinator","coordinator"])
+        self.assertEqual(self.rows(cold, "SELECT charged,input_tokens FROM org_turns ORDER BY id"),
+                         [(1,None),(1,125)])
+        self.assertFalse(self.tick(self.cold(),3600))
 
     def test_wrong_model_and_replaced_epoch_cannot_send(self):
         self.start(1)

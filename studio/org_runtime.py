@@ -4,7 +4,7 @@ import logging
 import time
 
 from . import org_agenda, org_chat, org_coordination, org_decisions, org_direction, org_lineage, org_personality, org_recall
-from . import model as contract, org_capacity, org_growth, org_brain as brain, org_roster as roster, org_work as work
+from . import model as contract, org_capacity, org_dispatch, org_growth, org_brain as brain, org_roster as roster, org_work as work
 from .org_store import DAY, clean, compact, database, event, hire, member, remember, retire, settings
 from .model import StepError
 
@@ -188,7 +188,7 @@ def _priority_recipients(db, now, *, private_only):
     if requests and org_coordination.integrated(db):
         for key in org_lineage.Inputs().filter(db,now,"event",requests):
             del requests[key]
-    return sorted(set(requests.values()))
+    return sorted(set(requests.values()) - org_dispatch.blocked(db))
 
 
 def _ready(db, ctl, now):
@@ -251,6 +251,7 @@ def _active_slots(db):
 def _claim(db, now, *, swarm, hosted_model):
     if _shutdown(swarm):
         return
+    org_dispatch.install(db)
     _expire_turns(db, now)
     ctl = settings(db)
     ceiling = getattr(swarm,"org_parallelism",1)
@@ -296,6 +297,7 @@ def _claim(db, now, *, swarm, hosted_model):
     from . import org_coding
     coding = [r[0] for r in db.execute("""SELECT engineer_id FROM org_coding
         WHERE status IN ('working','testing','submitting') AND deadline>?""",(now,))] if org_coding.installed(db) else []
+    unavailable = sorted(org_dispatch.blocked(db).union(coding))
     decision = org_decisions.pending(db,now)
     from . import org_improve
     from . import cloud_maintenance
@@ -324,7 +326,7 @@ def _claim(db, now, *, swarm, hosted_model):
                ELSE coalesce(b.last_at,m.created_at) END,
           CASE WHEN m.rank='coordinator' THEN 0 WHEN m.parent_id='coordinator' THEN 1
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
-               (now-900,now,now,coordinator_due,compact(coding),recipients,recipients,
+               (now-900,now,now,coordinator_due,compact(unavailable),recipients,recipients,
                 coordinator_due,now)).fetchone()
     if not chosen:
         if priority_only and not active:
@@ -413,11 +415,13 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
                 raise Interrupted()
         if brief_context is not None:
             from . import cloud_presence
+            if not org_dispatch.bind(db,actor,key):
+                raise Interrupted()
             cloud_presence.turn(db,actor,key,brief_context,lookup=lookup)
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
 
 
-def _receipt(db, key, now, usage, status, result="", unspent=False):
+def _receipt(db, key, now, usage, status, result="", unspent=False, *, uncertain=False):
     # A lost lease or Stop suppresses the answer, never the usage. Replayed
     # callbacks cannot account a second time or change the terminal outcome.
     # Only a confirmed local response can explicitly return a zero-cost
@@ -428,6 +432,8 @@ def _receipt(db, key, now, usage, status, result="", unspent=False):
            charged=CASE WHEN ? THEN 0 ELSE charged END,
            status=CASE WHEN status IN ('preparing','working') THEN ? ELSE status END,
            result=? WHERE id=? AND finished_at IS NULL""", (now,inp,out,unspent,status,result,key))
+    if changed.rowcount and not uncertain:
+        org_dispatch.settle(db,key,now,completed=status=="completed")
     if changed.rowcount and hasattr(usage,"cached") and not unspent:
         from .cloud_usage import record
         record(db,key,usage)
@@ -459,7 +465,7 @@ def _provider_delay(db, turn, now, wait):
     return max(wait, delay)
 
 
-def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False):
+def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False, uncertain=False):
     with database(path,write=True) as db:
         turn = db.execute("SELECT * FROM org_turns WHERE id=?", (key,)).fetchone()
         if turn["finished_at"] is not None:
@@ -493,7 +499,7 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, membe
                     enabled=CASE WHEN failures>=2 THEN 0 ELSE enabled END,
                     version=version+(failures>=2),stopped_at=CASE WHEN failures>=2 THEN ? ELSE stopped_at END""",
                     (next_at,issue,now))
-        _receipt(db,key,now,usage,"failed",message,unspent)
+        _receipt(db,key,now,usage,"failed",message,unspent,uncertain=uncertain)
         if unspent and turn["charged"]:
             ctl = settings(db)
             # An earlier generation can release a reservation after a new Start.
@@ -895,6 +901,7 @@ def process_one(swarm, *, clock=time.time):
         return False
     key, actor, model = claim
     usage = None
+    looked_up = False
     phase = "preparing the turn"
     try:
         with database(path) as db:
@@ -933,7 +940,6 @@ def process_one(swarm, *, clock=time.time):
                 instructions += ("\nUse attached previews with their matching messages. Video frames are samples "
                                  "without sound. Say when you need more detail.")
         phase = "checking the reply format"
-        looked_up = False
         def before_send():
             _sending(path,key,clock,brief_context=context,inputs=inputs,lookup=looked_up,
                      swarm=swarm,revisions=revisions,early_improvement=early_improvement,
@@ -952,8 +958,8 @@ def process_one(swarm, *, clock=time.time):
             result, usage = request("organization_turn",model,context,schema,instructions,
                 output_tokens=3400,timeout=230,effort=effort,before_send=before_send,
                 continuation=(result,matches),**({"images":images} if images else {}))
-        if _shutdown(swarm):
-            raise Interrupted()
+        # Daemon drain stops new sends. Finish a valid reply already paid for.
+        # Owner Stop, lease expiry and changed inputs still fence the commit.
         if not contract._matches(result,schema):
             raise ValueError("The turn did not match the member's role.")
         with database(path) as db:
@@ -969,8 +975,6 @@ def process_one(swarm, *, clock=time.time):
         phase = "checking the member's proposed changes"
         with database(path,write=True) as db:
             ended = int(clock())
-            if _shutdown(swarm):
-                raise Interrupted()
             with inputs.recording(db,ended,actor=who["id"]):
                 recovery = _finish(db,key,ended,context,result,usage,observation,spec,trace,
                                    invited_through,revisions=revisions,early_improvement=early_improvement)
@@ -980,7 +984,11 @@ def process_one(swarm, *, clock=time.time):
                 db.execute("INSERT OR REPLACE INTO org_brief_wakes VALUES(?,?,?)",(actor,*recovery))
     except Interrupted:
         with database(path,write=True) as db:
-            _receipt(db,key,int(clock()),usage,"interrupted")
+            # A sibling's provider error can stop the team without advancing
+            # the epoch. A paid lookup can also be interrupted before its
+            # guard moves to the follow-up. Neither permits an implicit retry.
+            hold = looked_up or _shutdown(swarm) or not settings(db)["enabled"]
+            _receipt(db,key,int(clock()),usage,"interrupted",uncertain=hold)
     except StepError as exc:
         unspent = exc.unspent and exc.usage is None
         from .cloud_provider import SAFE_ERRORS, _RATE
@@ -995,14 +1003,15 @@ def process_one(swarm, *, clock=time.time):
         if not unspent and exc.usage is None:
             cause += " Token usage was not reported."
         _fail(path,key,int(clock()),waiting if unspent else cause,
-              wait=exc.wait or 60,usage=exc.usage,unspent=unspent)
+              wait=exc.wait or 60,usage=exc.usage,unspent=unspent,uncertain=exc.uncertain or looked_up)
     except (ValueError,TypeError,KeyError,RecursionError) as exc:
         # Never copy model or inbox text into logs or status.
         reason = _REJECTIONS.get(str(exc), f"Validation failed while {phase}.")
         LOG.warning("Turn %d rejected (%s). %s",key,type(exc).__name__,reason)
         _fail(path,key,int(clock()),f"Turn rejected. {reason} No changes applied.",usage=usage,
-              member_only=phase=="checking the deliverable" and str(exc) in _WORK_FORMAT)
+              member_only=phase=="checking the deliverable" and str(exc) in _WORK_FORMAT,
+              uncertain=looked_up)
     except Exception:
-        _fail(path,key,int(clock()),"Worker interrupted. The turn is available to retry.",usage=usage)
+        _fail(path,key,int(clock()),"Worker interrupted. Check Remote work before retrying.",usage=usage,uncertain=True)
         raise
     return True

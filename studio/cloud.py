@@ -101,7 +101,7 @@ class Service:
         return row or (None,False)
 
     def settings(self):
-        from . import org_sessions,cloud_usage,cloud_maintenance
+        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance
         with org_store.database(self.swarm.db_path) as db:
             ctl = org_store.settings(db)
             running = bool(ctl["enabled"])
@@ -109,6 +109,7 @@ class Service:
             now = int(time.time())
             active = org_capacity.active(db, now)
             capacity = org_capacity.status(db, now, self.config.workers)
+            held_turns = org_dispatch.held(db,now)
             sessions = org_sessions.overview(db,now)
             usage = cloud_usage.summary(db,now)
             maintenance=cloud_maintenance.view(self,db,now)
@@ -118,7 +119,7 @@ class Service:
         routes = self.vault.routes()
         return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
                     last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,
-                    version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active,
+                    version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
                     staffing=bool(ctl["staffing"]),maintenance=maintenance,
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
@@ -261,8 +262,12 @@ class Service:
                         if (type(data["concurrency"]) is not int
                                 or not 1 <= data["concurrency"] <= self.config.workers):
                             return error(400, "Choose a valid number of simultaneous turns.")
+                elif data.get("action") == "resume_turn":
+                    fields |= {"turn_id","confirm_spend"}
+                    if data.get("confirm_spend") is not True:
+                        return error(400, "Confirm that another call may be billed.")
                 elif data.get("action") != "stop":
-                    return error(400, "Choose Start or Stop.")
+                    return error(400, "Choose a work control.")
             else:
                 return error(404, "Unknown action.")
             if set(data) != fields:
@@ -329,7 +334,7 @@ class Service:
                 or (op=="voice" and data.get("action")=="start")
                 or (op=="sessions" and data.get("daily")!=0)
                 or (op=="maintenance" and data.get("enabled") is not False)
-                or (op=="control" and data.get("action")=="start")
+                or (op=="control" and data.get("action") in ("start","resume_turn"))
                 or (op=="assignment" and data.get("action")!="cancel_coding")):
             if not auth.validate(session, fresh=True):
                 return error(428, "Sign in again to confirm this change.")

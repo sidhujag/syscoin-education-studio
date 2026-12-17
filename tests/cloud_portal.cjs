@@ -262,6 +262,27 @@ test("A failed settings refresh clears the last heartbeat and approval until a f
   assert.deepEqual(posts,[]);
 });
 
+test("A held turn waits for explicit confirmation and resumes only that attempt",async t=>{
+  const {p,open,config,handlers,posts}=await portal(t,{width:320});
+  config.enabled=config.authorized=true;
+  config.held_turns=[{turn_id:17,member_id:"coordinator",name:"Aster"}];
+  handlers.control=()=>{config.held_turns=[];return {ok:true};};
+  await open("/#settings");
+  const resume=p.getByRole("button",{name:"Resume member"});
+  await resume.waitFor();
+  assert.match(await p.textContent("#held-turns"),/paid call.*Aster.*#17/);
+  p.once("dialog",d=>d.dismiss());
+  await resume.click();
+  assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());
+  await resume.click();
+  await p.waitForSelector("#held-turns",{state:"hidden"});
+  assert.equal(posts.length,1);
+  assert.deepEqual(posts[0],{op:"control",body:{action:"resume_turn",turn_id:17,
+    confirm_spend:true,version:7,request_id:posts[0].body.request_id}});
+  assert.match(posts[0].body.request_id,/^[a-f0-9-]{36}$/);
+});
+
 test("An offline worker can be stopped even after owner freshness expires",async t=>{
   const {p,open,user,config,handlers,posts}=await portal(t);
   config.enabled=config.authorized=true;

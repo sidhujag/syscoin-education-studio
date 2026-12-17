@@ -1,0 +1,104 @@
+"""Keep ordinary turns with an uncertain outcome off the automatic work queue.
+
+One row per member, written in the same transaction as send authorization.
+No prompt, reply, credential or provider object is retained. Engineering and
+managed sessions have their own request lifecycles.
+"""
+from . import org_store as store
+
+
+def _installed(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_pending_sends'").fetchone()
+
+
+def blocked(db):
+    if not _installed(db):
+        return set()
+    return {r[0] for r in db.execute("SELECT member_id FROM org_pending_sends")}
+
+
+def retire(db, actor):
+    # The successor has a separate identity and queue. Leave all usage intact.
+    if _installed(db):
+        db.execute("DELETE FROM org_pending_sends WHERE member_id=?", (actor,))
+
+
+def install(db):
+    if _installed(db):
+        return
+    db.execute("""CREATE TABLE org_pending_sends(
+        member_id TEXT PRIMARY KEY REFERENCES org_members(id),
+        turn_id INTEGER NOT NULL UNIQUE REFERENCES org_turns(id),
+        follows_lookup INTEGER NOT NULL)""")
+    # The preceding hosted version marked the latest ordinary send atomically
+    # for presence. Adopt only that exact unfinished attempt, never a past
+    # failure, retired member, voice call or engineering job.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_activity_now'").fetchone():
+        db.execute("""INSERT INTO org_pending_sends
+            SELECT a.actor,t.id,0 FROM org_activity_now a JOIN org_turns t ON t.id=a.ref
+            JOIN org_members m ON m.id=a.actor WHERE a.source='turn' AND t.member_id=m.id
+            AND m.active AND t.charged AND t.finished_at IS NULL
+            AND t.status IN ('working','interrupted','expired')""")
+        # The previous worker reserved the follow-up in the lookup receipt
+        # transaction. Presence still points at the first call until the next
+        # send, so match the adjacent reservation as well as member and epoch.
+        db.execute("""INSERT INTO org_pending_sends
+            SELECT m.id,n.id,1 FROM org_activity_now a JOIN org_members m ON m.id=a.actor
+            JOIN org_turns t ON t.id=a.ref AND t.member_id=m.id
+            JOIN org_turns n ON n.id=t.id+1 AND n.member_id=m.id AND n.epoch=t.epoch
+            WHERE m.active AND a.source='turn' AND t.status='completed' AND t.charged
+              AND t.result='Searched Studio memory' AND t.finished_at=n.started_at
+              AND NOT n.charged AND n.finished_at IS NULL
+              AND n.status IN ('preparing','interrupted','expired')""")
+
+
+def bind(db, actor, key, *, follows_lookup=False):
+    # A paid lookup transfers its guard to the follow-up before it can send.
+    db.execute("INSERT INTO org_pending_sends VALUES(?,?,?) ON CONFLICT(member_id) DO NOTHING",
+               (actor,key,int(follows_lookup)))
+    return db.execute("SELECT 1 FROM org_pending_sends WHERE member_id=? AND turn_id=?",
+                      (actor,key)).fetchone() is not None
+
+
+def settle(db, key, now, *, completed):
+    # Only a timely receipt can release this attempt. An expired worker may
+    # report usage, but cannot release a newer attempt or authorize a retry.
+    if _installed(db):
+        # Even an unspent failure on step two loses the first paid response.
+        # Stop preserves the queue, but a new Start cannot silently replay it.
+        db.execute("""DELETE FROM org_pending_sends WHERE turn_id=? AND (? OR NOT follows_lookup)
+            AND EXISTS (SELECT 1 FROM org_turns WHERE id=? AND deadline>? AND status!='expired'
+                        AND epoch=(SELECT epoch FROM org_control WHERE id=1))""",
+                   (key,completed,key,now))
+
+
+def held(db, now):
+    if not _installed(db):
+        return []
+    return [dict(r) for r in db.execute("""SELECT p.turn_id,p.member_id,m.name
+        FROM org_pending_sends p JOIN org_members m ON m.id=p.member_id
+        JOIN org_turns t ON t.id=p.turn_id WHERE m.active AND
+          (t.status='expired' OR t.finished_at IS NOT NULL OR t.deadline<=?)
+        ORDER BY p.turn_id""", (now,))]
+
+
+def resume(db, now, data):
+    key = store.integer(data.get("turn_id"),1,2**63-1,"turn")
+    if data.get("confirm_spend") is not True:
+        raise ValueError("Confirm that another call may be billed.")
+    item = next((r for r in held(db,now) if r["turn_id"]==key),None)
+    if not item:
+        raise store.Conflict("This turn is no longer waiting for confirmation.")
+    # The portal may reach the deadline before a scheduler sweep. Fence the
+    # original worker even if its clock lags. Keep the original usage intact.
+    db.execute("""UPDATE org_turns SET status='expired',result='No receipt before timeout'
+                  WHERE id=? AND status IN ('preparing','working')""",(key,))
+    db.execute("DELETE FROM org_pending_sends WHERE turn_id=?", (key,))
+    # A timeout defers the member for 15 minutes. Wake only queued input.
+    # All shared cooldowns, spending and capacity checks still run normally.
+    db.execute("""UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?
+                  AND EXISTS (SELECT 1 FROM org_events WHERE peer_id=org_minds.id AND unread=1)""",
+               (now,item["member_id"]))
+    store.event(db,now,"owner","control",f"Resumed work for {item['name']}",
+                f"Approved another attempt after turn #{key}.",peer=item["member_id"])
+    return {"turn_id":key}

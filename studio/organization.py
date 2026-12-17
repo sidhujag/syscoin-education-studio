@@ -150,7 +150,12 @@ def act(swarm, data, *, now=None):
             data = dict(data,concurrency=count,_deployment=getattr(swarm,"org_deployment",""),_ceiling=ceiling)
         if hosted_model and cloud_engineering and data.get("action")=="code_issue" and not org_runtime.api_authorized(db,swarm):
             raise Conflict("Start the hosted organization before assigning work.")
-        if data.get("action")=="steer" and hosted_model and cloud_engineering:
+        if data.get("action")=="resume_turn":
+            from . import org_dispatch
+            if not org_runtime.api_authorized(db,swarm):
+                raise Conflict("Start the organization before resuming this member.")
+            result=org_dispatch.resume(db,now,data)
+        elif data.get("action")=="steer" and hosted_model and cloud_engineering:
             from . import org_steering
             if not org_runtime.api_authorized(db,swarm):
                 raise Conflict("This task is no longer active.")

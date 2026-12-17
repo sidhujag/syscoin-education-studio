@@ -338,6 +338,23 @@ class VercelHTTP(TestCase):
         with org_store.database(self.service.swarm.db_path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
 
+    def test_resume_needs_a_fresh_owner_and_a_real_held_turn(self):
+        self.login()
+        self.service.heartbeat()
+        self.assertEqual(self.save(self.key,0).status_code,200)
+        c = self.client
+        start=c.post(API+"control",json=self.start()).json()
+        retry=dict(action="resume_turn",turn_id=1,version=start["version"],request_id="resume",confirm_spend=True)
+        viewer=self.open()
+        self.login("reader",viewer)
+        self.assertEqual(viewer.post(API+"control",json=retry).status_code,403)
+        self.assertNotIn("held_turns",viewer.get(API+"snapshot").json())
+        with patch.object(self.service.identity,"_clock",return_value=int(time.time())+301):
+            self.assertEqual(c.post(API+"control",json=retry).status_code,428)
+        for invalid in (dict(turn_id=True),dict(confirm_spend=1),dict(budget=999)):
+            self.assertEqual(c.post(API+"control",json=dict(retry,**invalid)).status_code,400)
+        self.assertEqual(c.post(API+"control",json=retry).status_code,409)
+
     def test_concurrent_start_and_key_change_have_one_winner(self):
         self.login()
         self.service.heartbeat()

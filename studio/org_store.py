@@ -286,6 +286,8 @@ def retire(db, now, target, reason, replace, *, owner=False):
     db.execute("""UPDATE org_chat_groups SET revision=revision+1 WHERE id IN
                   (SELECT group_id FROM org_chat_members WHERE member_id=?)""", (key,))
     interrupt(db, now, key)
+    from . import org_dispatch
+    org_dispatch.retire(db, key)
     if replacement:
         # A team keeps its due date even if its manager changes during
         # a review. The new manager must examine each report personally.

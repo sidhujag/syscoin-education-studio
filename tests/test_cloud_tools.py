@@ -173,3 +173,45 @@ class MemoryTools(TestCase):
         self.before_second=self.f.stop
         self.assertEqual(self.run_turn(),[("completed",1,125,34),("interrupted",0,None,None)])
         self.assertEqual(len(self.outputs),1)
+        self.assertEqual([t["turn_id"] for t in self.f.cold().settings()["held_turns"]],[2])
+
+    def test_changed_roster_before_lookup_receipt_holds_the_first_send(self):
+        f=self.f
+        def send(op,request,**data):
+            return f.action(op,request_id=request,version=f.owner.settings()["version"],**data)
+        send("message","question",member_id="coordinator",body="Review the diagram.")
+        group=send("group","create",action="create_group",title="Design",
+                   members=["coordinator","engineering"],teams=[])["group_id"]
+        send("group-message","post",group_id=group,revision=1,body="Check the scale.")
+        f.during=lambda: send("group","add",action="add_group",group_id=group,revision=1,
+                              members=["marketing"],teams=[])
+        self.assertEqual(self.run_turn(),[("interrupted",1,125,34)])
+        self.assertEqual([t["turn_id"] for t in f.cold().settings()["held_turns"]],[1])
+        self.assertEqual(len(self.outputs),1)
+
+    def test_old_workspace_interrupted_between_lookup_and_followup(self):
+        class WorkerLost(BaseException):
+            pass
+        def crash():
+            raise WorkerLost()
+        self.before_second=crash
+        with self.assertRaises(WorkerLost):
+            self.run_turn(2)
+        self.before_second=None
+        with org_store.database(self.path,write=True) as db:
+            db.execute("DROP TABLE org_pending_sends")
+        self.assertTrue(self.f.tick(self.f.cold(),901))
+        self.assertEqual([c[0] for c in self.f.calls],["coordinator","engineering"])
+        self.assertEqual([t["turn_id"] for t in self.f.cold().settings()["held_turns"]],[2])
+
+    def test_lost_followup_cannot_repeat_a_paid_lookup(self):
+        def unavailable():
+            raise OSError("Synthetic connection setup failure")
+        self.before_second=unavailable
+        self.assertEqual(self.run_turn(budget=2),[("completed",1,125,34),("failed",0,None,None)])
+        self.assertEqual(len(self.outputs),1)
+        cold=self.f.cold()
+        self.assertEqual([t["turn_id"] for t in cold.settings()["held_turns"]],[2])
+        self.before_second=None
+        self.assertTrue(self.f.tick(cold,1000))
+        self.assertEqual([call[0] for call in self.f.calls],["coordinator","engineering"])

@@ -159,6 +159,48 @@ class InboxNoise(TestCase):
         self.assertIn("team_inboxes",f.sent[-1])
         self.assertEqual(f.one("SELECT question FROM org_chat_routes")[0],source)
 
+    def test_shared_conversational_phrase_is_not_a_request_for_a_group(self):
+        f=self.f
+        f.ask("coordinator","How many people have an inbox? Let me know.")
+        self.assertTrue(f.tick(messages=[dict(action="create_group",title="Quick check",members=[
+            "engineering","developers"],teams=[],body="@Mika Soren @Suki Verne Let me know if yours is ready.")]))
+        self.assertEqual(f.one("SELECT count(*) FROM org_chat_groups")[0],0)
+        self.assertEqual(f.usage()["calls"],1)
+
+    def test_count_and_translated_assignment_in_an_existing_room(self):
+        f=self.f
+        with store.database(f.path,write=True) as db:
+            room=org_chat.change(db,f.now,dict(action="create_group",title="Release",
+                members=["coordinator","engineering","developers","community"],teams=[]))["group_id"]
+        f.ask("coordinator","How many inboxes are linked? Ask Mika and Suki to review the build in Release.")
+        message=dict(action="group_message",group_id=room)
+        self.assertTrue(f.tick(messages=[
+            dict(message,body="@Mika Soren @Suki Verne Revisen la versión de prueba."),
+            dict(message,body="@Mika Soren @Idris Noll ¿Ya está listo?")]))
+        self.assertIn("team_inboxes",f.sent[-1])
+        with store.database(f.path) as db:
+            self.assertEqual({r[0] for r in db.execute("SELECT member FROM org_chat_routes")},
+                             {"engineering","developers"})
+
+    def test_shared_surnames_and_short_names_never_widen_a_requested_audience(self):
+        f=self.f
+        with store.database(f.path,write=True) as db:
+            lead=store.member(db,"coordinator")
+            other=store.hire(db,f.now,lead,"manager",name="Jamie Soren",role="Documentation manager")
+            names="Ask Mika Soren and Suki Verne to check the release."
+            expected={"engineering","developers"}
+            self.assertEqual(org_inboxes._requested_people(db,names),expected)
+            self.assertEqual(org_inboxes._requested_people(db,"Mika and Suki"),expected)
+            store.hire(db,f.now,lead,"manager",name="Mika Tal",role="Training manager")
+            self.assertEqual(org_inboxes._requested_people(db,names),expected)
+            self.assertNotIn("engineering",org_inboxes._requested_people(db,"Mika and Suki"))
+            q=names+" How many inboxes are linked?"
+            msg=dict(members=["engineering",other],body="Revisen la publicación.")
+            self.assertFalse(org_inboxes._separate_work(db,q,msg))
+            self.assertTrue(org_inboxes._separate_work(db,q,dict(msg,members=list(expected))))
+            self.assertTrue(org_inboxes._separate_work(db,"How many inboxes? Verify the Pali build.",
+                                                        dict(msg,body="Test Pali.")))
+
     def test_local_count_uses_the_question_language_when_a_poll_is_refused(self):
         f=self.f
         f.ask("coordinator","¿Cuántos miembros del equipo tienen un buzón conectado? Responde en español.")

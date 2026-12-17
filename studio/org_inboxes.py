@@ -444,7 +444,31 @@ def _inventory_query(query,*,count=False):
     return False
 
 
-def _separate_work(query,mail,context):
+def _requested_people(db,text):
+    """Resolve complete names before unambiguous first names. Never match just a surname."""
+    from . import org_roster
+    def words(s):
+        return re.findall(r"[\w'-]+",org_roster._name_key(s))
+    roster={}
+    for key,name in db.execute("SELECT id,name FROM org_members WHERE active"):
+        if parts:=words(name):
+            roster.setdefault(parts[0],[]).append((parts,key))
+    tokens=words(text)
+    found=set()
+    i=0
+    while i<len(tokens):
+        choices=roster.get(tokens[i],())
+        full=[(len(label),key) for label,key in choices if tokens[i:i+len(label)]==label]
+        length=max((n for n,_ in full),default=1)
+        if choices:
+            eligible=[k for n,k in full if n==length] if full else [k for _,k in choices]
+            # Ambiguity must not be treated like a request without a named audience.
+            found.add(eligible[0] if len(eligible)==1 else None)
+        i+=length
+    return found
+
+
+def _separate_work(db,query,mail,actor=None):
     """A count and a request for action can share a single owner message."""
     from . import org_knowledge
     parts=[p for p in _CLAUSES.split(query) if p.strip() and not _inventory_query(p,count=True)]
@@ -452,21 +476,32 @@ def _separate_work(query,mail,context):
         return False
     other=" ".join(parts)
     body=mail.get("body","")
-    if _PRODUCT.search(other) and _PRODUCT.search(body):
-        return True
     if _ACCOUNT.search(body) and not _ACCOUNT.search(other):
         return False
     # A translation may share no words with the request. Respect the
     # requested audience, without letting one overlapping tag widen it.
-    names={p["id"]:set(org_knowledge._terms(p["name"])) for p in context.get("contacts",()) if p.get("name")}
-    terms=set(org_knowledge._terms(other))
-    named={key for key,name in names.items() if name & terms}
-    recipients={mail["to"]} if mail.get("to") else set(mail.get("members",()))
-    if named and recipients:
-        return not mail.get("teams") and recipients<=named
-    # With no named audience, one common verb or a surname isn't a topic.
-    subject=set(org_knowledge._terms(body)).difference(*names.values())
-    return any(len(subject.intersection(org_knowledge._terms(p)))>=2 for p in parts)
+    named=_requested_people(db,other)
+    if named:
+        recipients={mail["to"]} if mail.get("to") else set(mail.get("members",()))
+        if mail.get("action")=="group_message":
+            # Existing rooms supply a group ID, not a new invitation list.
+            # Use the same tag resolution as dispatch, including ambiguous names.
+            from . import org_replies
+            people=list(db.execute("""SELECT m.id,m.name FROM org_chat_members c
+                JOIN org_members m ON m.id=c.member_id WHERE c.group_id=? AND m.active""",
+                (mail["group_id"],)))
+            try:
+                recipients=org_replies._mentions(db,body,people) or {p["id"] for p in people}
+            except ValueError:
+                return False
+        recipients.discard(actor)
+        return bool(recipients and not mail.get("teams") and recipients<=named)
+    # Use recognized Studio subjects, not the number of shared words.
+    # Conversational instructions can repeat verbatim without creating work.
+    if _PRODUCT.search(other) and _PRODUCT.search(body):
+        return True
+    topics=set(org_knowledge._terms(other)).intersection(org_knowledge._CONCEPTS)
+    return bool(topics.intersection(org_knowledge._terms(body)))
 
 
 def summary(db, query):
@@ -561,7 +596,7 @@ def coordinate(db, context, result):
         if counts and mail.get("action") in (None,"","create_group","group_message"):
             source=org_replies.origin(db,context,mail)
             owner=counts.get(source.get("event")) if source else None
-            if owner and not _separate_work(owner,mail,context):
+            if owner and not _separate_work(db,owner,mail,context["you"]["id"]):
                 return True
         return survey(body)
     outgoing=[m for m in result["messages"] if not poll(m)]

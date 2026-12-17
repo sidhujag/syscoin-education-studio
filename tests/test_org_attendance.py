@@ -375,6 +375,42 @@ class Attendance(TestCase):
             self.assertIn("is connected",f.sent[-1]["owner_followups"][0]["result"])
             self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE reply_to=? AND kind='handoff'",check)[0],1)
 
+    def test_fresh_owner_group_check_after_completed_report(self):
+        f=self.f
+        self.join(PEER)
+        room=f.owner_action("create_group",title="Standup",members=["coordinator","marketing"])["group_id"]
+        for prompt in ("Are they there?", "Can you ask again?"):
+            source=f.owner_action("group_message",group_id=room,revision=1,
+                body="@Aster "+prompt)["event_id"]
+            self.assertTrue(f.tick(after=5,group_reply="I'll check.",messages=[
+                dict(to=PEER,subject="Meet",body="Are you there?",needs_reply=True)]))
+            check=f.one("SELECT event FROM org_chat_routes WHERE question=? AND member=?",source,PEER)[0]
+            self.assertTrue(f.tick(after=5,meet_action="none",meet_status=False,
+                messages=[dict(to="coordinator",subject="Status",attendance_for=check,body="")]))
+            f.restart()
+            self.assertTrue(f.tick(after=5,group_reply="Connected."))
+            self.assertEqual(f.sent[-1]["group_request"]["posts"],[source])
+            self.assertIsNotNone(f.one("SELECT report FROM org_chat_routes WHERE event=?",check)[0])
+
+    def test_another_private_voice_check_only_after_the_first_result(self):
+        f=self.f
+        self.join(PEER)
+        t="private"*4
+        cloud_voice.reserve(self.service,"coordinator",t)
+        cloud_voice.mark_live(self.service,t,"test")
+        for idx in (1,2):
+            f.now+=5
+            receipt=self.say(t,dict(name="studio_work",call_id=f"request{idx}",
+                arguments='{"request":"Ask Engineering to confirm their attendance."}'),False)
+            note=json.loads(receipt["events"][0]["item"]["output"])["note"]
+            self.assertTrue(f.tick(messages=[dict(to=PEER,subject="Meet",body="Are you there?")]))
+            check=f.one("SELECT event FROM org_chat_routes WHERE voice=? AND member=?",note,PEER)[0]
+            self.assertTrue(f.tick(after=5,meet_action="none",meet_status=False,
+                messages=[dict(to="coordinator",subject="Status",attendance_for=check,body="")]))
+            self.assertTrue(f.tick(after=5,report="Connected."))
+            self.assertEqual(f.sent[-1]["voice_followup"]["note"],note)
+        cloud_voice.end(self.service,t)
+
     def test_one_status_check_cannot_generate_two_replies_by_changing_the_text(self):
         f=self.f
         self.join(PEER)

@@ -191,12 +191,21 @@ def repeated_check(db,recipient,context,mail,prior):
     if not _installed(db):
         return False
     source=origin(db,context,mail) or {}
-    question=source.get("event")
-    if question not in questions(context):
-        return False
-    return bool(db.execute("""SELECT 1 FROM org_chat_routes WHERE event=? AND member=?
-            AND room IS NULL AND answer IS NOT NULL AND report<? AND question!=?""",
-            (prior,recipient,question,question)).fetchone())
+    if question:=source.get("event"):
+        # Check the actual author. A linked colleague request may have owner
+        # priority, but only a new owner post can reopen a completed check.
+        return bool(db.execute("""SELECT 1 FROM org_chat_routes r
+            JOIN org_events e ON e.id=? AND e.member_id='owner' AND e.kind IN ('message','group')
+            WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NOT NULL
+            AND r.report<e.id AND r.question IS NOT e.id""",(question,prior,recipient)).fetchone())
+    voice=context.get("voice_request") or {}
+    if voice.get("source")=="Studio call" and source.get("note")==voice.get("note"):
+        return bool(db.execute("""SELECT 1 FROM org_chat_routes r
+            JOIN org_events e ON e.id=r.report
+            JOIN org_notes n ON n.id=? AND n.member_id=e.member_id AND n.created_at>e.created_at
+            WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NOT NULL
+            AND r.voice IS NOT n.id""",(voice["note"],prior,recipient)).fetchone())
+    return False
 
 
 def handoff(db, now, event, sender, recipient, reply, context, mail):

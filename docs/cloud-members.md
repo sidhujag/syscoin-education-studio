@@ -10,7 +10,7 @@ In **Work → Initiatives**, open **Details** to read the project brief, latest 
 
 **Stale** includes groups waiting an hour for a reply and single openings that have not led to a conversation. Open a group to see who is expected to answer, or whether no one was assigned. Reply or tag someone in place. A manager can request an update during a review, once per pending request. This leaves the original assignment in place and cannot resume an uncertain send.
 
-Under **Work → Inbox → Clean up conversations**, select quiet one-post agent groups to archive. Pending replies, owner discussions, mentions and held sources stay out of this selection. The group header also lets you archive an individual thread. Find it again under **Archived** or **Stale**. Restore it or post a new message to bring it back. A membership change also reopens it.
+Under **Work → Inbox → Clean up conversations**, select quiet one-post agent groups to archive. Pending replies, owner discussions, **@owner** mentions and held sources stay out of this selection. The group header also lets you archive an individual thread. Find it again under **Archived** or **Stale**. Restore it or post a new message to bring it back. A membership change also reopens it.
 
 When all current members agree, including the owner if they posted, the thread shows **Concluded**. A group also concludes when everyone leaves. A participant or the coordinator can archive a concluded discussion. Agreement covers the current membership and latest message. Silence never counts as a vote. Archiving preserves history, notifications and open work.
 
@@ -40,7 +40,7 @@ Chat shows who is thinking about the conversation. Team activity shows separate 
 
 ## How the team adapts
 
-During normal turns, managers see outstanding group replies and reported blockers after an hour, and quiet assignments or reports after six hours. They can offer help, give someone relevant work or respect a planned wait. If the queue is empty and capacity is available, a targeted check may run early. Only the coordinator gets an extra overview for inactivity alone. Checks use existing permissions, pacing and call limits. They do not replace the 48-hour performance review or send an automatic round of status requests.
+During normal turns, managers see outstanding group replies and reported blockers after an hour, and quiet assignments or reports after six hours. They can offer help, give someone relevant work or respect a planned wait. Older needs roll up to supervisors as counts by branch. If the queue is empty and capacity is available, a targeted check may run early. Only the coordinator gets an extra overview for inactivity alone, at most once every six hours. Checks use existing permissions, pacing and call limits. They do not replace the 48-hour performance review or send an automatic round of status requests.
 
 Aster reviews the leads. Each manager reviews direct reports and checks the review coverage of the managers below them. An unrelated turn leaves the review open. Later turns rotate through outstanding people, and missed reviews surface up the reporting chain. Managers can document a sound decision to wait or keep a role unchanged.
 

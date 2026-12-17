@@ -419,13 +419,13 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
 
 
 
-def _posts(db, thread, after, through, limit, actor, reader, joined_after, media=None):
+def _posts(db, thread, after, through, limit, actor, reader, joined_after, media=None, *, title=None):
     """Hide identities in private exercises, but distinguish one's own words from new questions."""
     from . import org_readers
     if not limit:
         return []
     order = "DESC" if through is not None else "ASC"
-    rows = list(db.execute(f"""SELECT e.id,e.member_id AS sender,e.body,e.reply_to,
+    rows = list(db.execute(f"""SELECT e.id,e.member_id AS sender,e.title,e.body,e.reply_to,
                  e.id IN (SELECT id FROM org_simulated_events) AS simulated
           FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
           LEFT JOIN org_members m ON m.id=e.member_id
@@ -442,11 +442,13 @@ def _posts(db, thread, after, through, limit, actor, reader, joined_after, media
                 post.update(body=row["body"],own=row["sender"]==actor,sender=row["sender"])
         else:
             post.update(sender=row["sender"],body=row["body"])
+            if title and row["title"] != title:
+                post["subject"] = row["title"]
             if row["simulated"]:
                 post["simulated"] = True
         # A new member can see the new post without gaining the earlier conversation.
         if (post.get("body") and row["reply_to"] and row["reply_to"]>joined_after):
-            ref = db.execute("""SELECT e.member_id,e.body,e.id IN (SELECT id FROM org_simulated_events) AS simulated
+            ref = db.execute("""SELECT e.member_id,e.title,e.body,e.id IN (SELECT id FROM org_simulated_events) AS simulated
                    FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
                    LEFT JOIN org_members m ON m.id=e.member_id WHERE e.id=? AND l.thread=?""",
                    (row["reply_to"],thread)).fetchone()
@@ -454,6 +456,8 @@ def _posts(db, thread, after, through, limit, actor, reader, joined_after, media
                 post["reply"]={"id":row["reply_to"],"body":ref["body"][:260]}
                 if not reader:
                     post["reply"]["sender"]=ref["member_id"]
+                    if title and ref["title"] != title:
+                        post["reply"]["subject"]=ref["title"]
                     if ref["simulated"]:
                         post["reply"]["simulated"]=True
         result.append(post)
@@ -501,10 +505,10 @@ def prepare(db, who, context, *, now, reader=False, media=None):
         after=g["seen"]
         if g["id"]==first and g["pending"]!=source:
             after=source-1
-        posts = _posts(db,thread,after,None,min(6,remaining),actor,reader,g["joined_after"],media)
+        posts = _posts(db,thread,after,None,min(6,remaining),actor,reader,g["joined_after"],media,title=g["title"])
         remaining -= len(posts)
         earlier = _posts(db,thread,g["joined_after"],after,min(3 if g["id"]==first else 1,remaining),
-                         actor,reader,g["joined_after"])
+                         actor,reader,g["joined_after"],title=g["title"])
         remaining -= len(earlier)
         group = {"id":g["id"],"revision":g["revision"],"earlier":earlier,"posts":posts}
         if after>g["seen"] and g["pending"] and g["pending"]<=after:

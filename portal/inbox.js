@@ -192,7 +192,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const checks=rows.map(row=>{
       const entry=node("label","trash-row"),copy=node("span"),box=node("input");
       box.type="checkbox";box.value=row.key;box.onchange=count;
-      copy.append(node("strong","",row.title),node("small","",row.preview));
+      copy.append(node("strong","",row.title),node("small","","Group #"+row.group_id+" · "+name(row.sender)),
+        node("small","",row.preview));
       entry.append(box,copy);list.append(entry);return box;
     });
     const selected=()=>checks.filter(c=>c.checked).map(c=>c.value);
@@ -236,7 +237,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
           status.textContent=e.message;
           const retry=node("button","quiet","Refresh list");
           retry.onclick=review;
-          section.prepend(retry);
+          section.prepend(status,retry);
         }
       };
       section.append(status);

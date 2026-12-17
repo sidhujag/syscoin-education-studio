@@ -2472,9 +2472,12 @@ for(const width of [320,1180])test("Stale and archived filters preserve the chat
   await open("/#activity");
   await p.click("#archived-filter");
   await p.waitForSelector("#conversations .stale");
+  assert.equal(await p.locator("#conversations .stale").evaluate(b=>b.clientWidth<b.parentElement.clientWidth),true);
   await p.click("#stale-filter");
   await p.locator("#conversations button").click();
   await p.getByText("Sam asked Alex Reed for an update").waitFor();
+  assert.match(await p.textContent("#sector"),/Stale.*Archived/);
+  assert.equal(await p.locator("#sector").evaluate(b=>b.scrollWidth<=b.clientWidth),true);
   if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
   await p.getByText(/Waiting for Alex Reed/).waitFor();
   await p.fill("#draft","What is blocked?");
@@ -2487,16 +2490,62 @@ for(const width of [320,1180])test("Stale and archived filters preserve the chat
   assert.equal(await p.evaluate(()=>document.querySelector("#detail").scrollWidth<=innerWidth),true);
 });
 
+test("A new reply clears obsolete group confirmations",async t=>{
+  const {p,open,handlers,config}=await inboxFixture(t,320);
+  let archived=false;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:6",title:"Team"}]});
+  handlers.conversation=thread=>({thread,group:{id:6,revision:1,members:["dev-1","eng"],
+    status:{archived,checkpoint:"shown"}},items:[]});
+  handlers.group=()=>{archived=true;return {version:config.version,archived:true};};
+  await open("/#activity");
+  await p.locator("#conversations button").click();
+  await p.waitForSelector("#manage-group");
+  if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  await p.getByText("Archive group",{exact:true}).click();
+  await p.getByText("Restore group",{exact:true}).waitFor();
+  assert.match(await p.textContent("#receipt"),/Archived/);
+  archived=false;await p.clock.fastForward(4000);
+  await p.getByText("Archive group",{exact:true}).waitFor();
+  assert.equal(await p.textContent("#receipt"),"");
+});
+
+test("Restoring the last group on an older page returns to the groups that remain",async t=>{
+  const {p,open,handlers,config}=await inboxFixture(t,320);
+  let archived=true;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=(_a,_b,_c,q)=>({items:[],retired:[],archived_groups:archived?129:128,
+    more_threads:archived&&!q.has("page"),threads:q.has("page")?
+      (archived?[{thread:"group:8",title:"Older room",archived}]:[]):
+      [{thread:"group:9",title:"Recent room",archived:true}]});
+  handlers.conversation=thread=>({thread,group:{id:8,revision:1,members:["dev-1","eng"],
+    status:{archived,checkpoint:"shown"}},items:[]});
+  handlers.group=()=>{archived=false;return {version:config.version,archived:false};};
+  await open("/#activity");
+  await p.click("#archived-filter");
+  await p.click("#chat-more");
+  await p.locator("#conversations button:has-text('Older room')").click();
+  await p.waitForSelector("#manage-group");
+  if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  await p.getByText("Restore group",{exact:true}).click();
+  await p.getByText("Archive group",{exact:true}).waitFor();
+  await p.click("#close");
+  await p.locator("#conversations button:has-text('Recent room')").waitFor();
+  assert.equal(await p.isVisible("#chat-back"),false);
+});
+
 for(const width of [320,1180])test("Quiet group selection is independent of Trash at "+width,async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,width);
   let archived=0;
   handlers.inbox=()=>({unread:0,latest:[]});
   handlers.cleanup=()=>({items:[],deleted:[],quiet:archived?[]:Array.from({length:40},(_,i)=>({
-    title:"Group "+i,preview:"Opening "+i,key:"k"+i}))});
+    title:"Same title",group_id:i+1,sender:i?"dev-1":"eng",preview:"Same opening",key:"k"+i}))});
   handlers.group=body=>({archived:archived=body.selected.length});
   await open("/#activity");
   await p.click("#open-inbox");await p.click("#organize>summary");
   await p.getByText("Quiet groups (40)").click();
+  assert.equal(await p.getByRole("checkbox",{name:/Group #1 · Sam/}).count(),1);
+  assert.equal(await p.getByRole("checkbox",{name:/Group #2 · Alex Reed/}).count(),1);
   await p.getByText("Select all quiet groups").click();
   await p.getByRole("button",{name:"Archive 40 groups"}).click();
   await p.getByText("Archived 40 groups.").waitFor();

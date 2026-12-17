@@ -128,7 +128,9 @@ def groups(db, now, ids=None):
                 g["restored"] = not g["archived"]
     # Use the worker's actual reply routes, including a nested or private
     # result still due back in this room. Do not guess from punctuation.
-    for r in org_replies.pending(db, now, include_waiting=True):
+    # An unanswered private check belongs to the sender in the originating
+    # room. Never name the other party, expose the check or schedule it twice.
+    for r in org_replies.pending(db, now, include_waiting=True, group_status=True):
         for key in {r["room"], r["return_room"]}:
             g = rooms.get(key)
             actor = r["actor"] if key == r["room"] else r["sender"]
@@ -172,7 +174,7 @@ def quiet(db, now):
         sender, body = db.execute("SELECT member_id,body FROM org_events WHERE id=?", (g["last"],)).fetchone()
         if sender != g["creator"] or org_chat.owner_tag(body):
             continue
-        result.append(dict(key=s["checkpoint"], title=g["title"], preview=body[:140],
+        result.append(dict(key=s["checkpoint"], title=g["title"], sender=sender, preview=body[:140],
                            stale=s["stale"], group_id=g["id"]))
         if len(result) >= 128:
             break
@@ -269,9 +271,13 @@ def _review(db, who, now, rooms):
     return (checks[:6] + finished[:2])[:6]
 
 
+def _reviewing(context):
+    return bool(context.get("review_due") or context.get("team_check"))
+
+
 def attach(db, now, who, context):
     chats = context.get("group_chats", [])
-    review = context.get("review_due") or context.get("team_check")
+    review = _reviewing(context)
     if not chats and not review:
         return
     rooms = groups(db, now, None if review else [c["id"] for c in chats])
@@ -322,7 +328,7 @@ def dispatch(db, now, who, mail, context):
             return _change(db, now, g, actor, action)
     # Membership, delegation, and the original unanswered post can change
     # independently during inference. Recheck all three at commit.
-    if context.get("review_due"):
+    if _reviewing(context):
         for option in _review(db, current, now, {key:g}):
             if (option["action"] == action and option.get("member_id") == mail.get("member_id")
                     and option in context.get("group_review", ())):

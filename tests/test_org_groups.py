@@ -147,6 +147,40 @@ class Groups(TestCase):
         self.decide(g,"owner")
         self.assertTrue(self.status(g)["concluded"])
 
+    def test_private_check_keeps_the_room_open_without_exposing_or_dispatching_the_child(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        g=f.owner_action("create_group",title="Build",members=["engineering","developers"])["group_id"]
+        f.owner_action("group_message",group_id=g,revision=1,body="@Mika Please confirm the build.")
+        self.assertTrue(f.tick(group_reply="I'm checking.",messages=[
+            dict(scripted.mail("engineering-team","Private build identifier?"),needs_reply=True)]))
+        f.restart()
+        with self.db() as db:
+            self.assertFalse(org_replies.pending(db,f.now))
+        self.assertEqual(self.status(g)["waiting"],["engineering"])
+        self.assertNotIn("Private build",json.dumps(self.page(g)))
+        self.assertFalse(self.status(g)["can_agree"])
+        self.assertTrue(f.tick(after=5,messages=[scripted.mail("engineering","Build confirmed.")]))
+        self.assertEqual(self.status(g)["waiting"],["engineering"])
+        self.assertTrue(f.tick(after=5,messages=[dict(action="group_message",group_id=g,body="Build ready.")]))
+        self.assertFalse(self.status(g)["waiting"])
+        self.assertTrue(self.status(g)["can_agree"])
+
+    def test_stale_reply_can_be_checked_on_an_ordinary_manager_turn(self):
+        f=self.f
+        lead="community-spanish"
+        g=f.owner_action("create_group",title="Review",members=["spanish-examples","engineering"])["group_id"]
+        f.owner_action("group_message",group_id=g,revision=1,body="@Kiko Can you review the guide?")
+        f.now+=3601
+        f.update("UPDATE org_minds SET next_at=?,review_at=?",f.now+86400,f.now+172800)
+        f.ask(lead,"Does anyone need help?")
+        self.assertTrue(f.tick(messages=[dict(action="check_group",group_id=g,member_id="spanish-examples")]))
+        self.assertFalse(f.sent[-1]["review_due"])
+        self.assertEqual(f.sent[-1]["team_check"][0]["reason"],"outstanding group reply")
+        self.assertEqual(self.page(g)["group"]["changes"][-1]["action"],"checked")
+        self.assertEqual(self.packet("spanish-examples")[0]["group_chats"][0]["status"]["update_requested_by"],lead)
+        self.assertNotIn("group_review",self.packet(lead)[0])
+
     def test_stale_review_is_not_reused_after_assignment_or_a_late_objection(self):
         f=self.f
         g=self.room()
@@ -173,6 +207,10 @@ class Groups(TestCase):
         send(2,["engineering","marketing"])
         self.assertEqual(len(f.rows("SELECT id FROM org_chat_groups")),1)
         self.assertEqual(self.page(1)["items"][1]["subject"],"Report 2")
+        self.assertEqual(self.packet("marketing")[0]["group_chats"][0]["posts"][1]["subject"],"Report 2")
+        with self.db() as db:
+            posts=org_chat._posts(db,"group:1",0,None,5,"marketing",True,0,title="Report 1")
+            self.assertNotIn("subject",posts[1])
         send(3,["engineering","community"])
         self.decide(1,"owner","archive_group")
         send(4)

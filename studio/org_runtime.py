@@ -692,6 +692,12 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     actor = _live(db,key,now)
     _check_context(db,now,context,revisions)
     who = member(db,actor)
+    from . import org_checkins
+    check_only = org_checkins.early(db,key)
+    if check_only and not org_checkins.current(db,now,actor,context):
+        # Another worker supplied the answer during inference. Keep the usage
+        # receipt, with no stale handoff, learning, or change to the calendar.
+        return _complete_turn(db,settings(db),key,now,usage,"Support request changed")
     from . import org_inboxes
     result=org_inboxes.coordinate(db,context,result)
     manager = who["rank"] != "staff"
@@ -724,8 +730,6 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             return _complete_held(db,actor,key,ctl,now,context,usage,title,report_id)
         report=f"Engineering received case #{receipt['case_id']} for a tested Studio patch.\n"+report
     declined = early_improvement and not (proposal and proposal.get("issue"))
-    from . import org_checkins
-    check_only = org_checkins.early(db,key)
     if who["reading_project"]:
         # An invited reading has no access to the member's routine or goals.
         next_at, focus, outlook = now, who["focus"], who["outlook"]

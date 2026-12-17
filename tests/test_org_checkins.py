@@ -44,6 +44,73 @@ class Support(TestCase):
         self.assertEqual(f.one("SELECT count(*) FROM org_assessments")[0],0)
         self.assertEqual(f.usage()["calls"],1)
 
+    def test_staggered_teams_get_one_overview_and_quiet_descendants_roll_up(self):
+        f=self.f
+        f.update("UPDATE org_minds SET last_at=last_at+30 WHERE id IN ('engineering','developers','community')")
+        self.assertTrue(f.tick(after=6*H))
+        overview=f.sent[-1]["team_check"]
+        self.assertEqual(f.sent[-1]["you"]["id"],"coordinator")
+        community=next(item for item in overview if item["member_id"]=="community")
+        self.assertEqual(community["reason"],"branch overview")
+        self.assertGreater(community["branch"]["quiet"],0)
+        self.assertNotIn("spanish-examples",str(overview))
+        f.restart()
+        self.assertFalse(f.tick(after=300))
+        self.assertFalse(f.tick(after=3*H))
+        self.assertEqual(f.usage()["calls"],1)
+
+    def test_preparation_must_still_match_all_reports(self):
+        f=self.f
+        self.blocked()
+        with store.database(f.path,write=True) as db:
+            store.event(db,f.now,"spanish-glossary","blocked","Other need","Another missing file.")
+        self.assertTrue(f.tick(after=H,before=lambda:f.update(
+            "UPDATE org_minds SET last_at=? WHERE id='spanish-examples'",f.now)))
+        self.assertEqual(f.usage()["calls"],0)
+        self.assertFalse(f.sent)
+
+    def test_resolution_during_inference_preserves_usage_but_cancels_obsolete_followup(self):
+        f=self.f
+        self.blocked()
+        self.assertTrue(f.tick(after=H,during=lambda:f.update(
+            "UPDATE org_minds SET last_at=? WHERE id='spanish-examples'",f.now),
+            messages=[scripted.mail("spanish-examples","Do you need help finding the transcript?")]))
+        self.assertEqual(f.usage()["calls"],1)
+        self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE kind='handoff'"))
+        f.restart()
+        self.assertFalse(f.tick(after=5))
+
+    def test_search_continuation_remains_one_operational_check(self):
+        from unittest.mock import Mock
+        from studio.cloud_provider import Provider
+        from studio.cloud_tools import Search
+        f=self.f
+        self.blocked()
+        def respond(*args,**kw):
+            if "continuation" in kw:
+                return f.provider(*args,**kw)
+            self.assertTrue(kw.get("lookup"))
+            kw["before_send"]()
+            return Search("Example","call_example",[]),scripted.USAGE
+        provider=Mock(spec=Provider)
+        provider.routed.return_value=respond
+        f.swarm.org_api_request=provider
+        f.swarm.org_cloud_engineering=True
+        self.assertTrue(f.tick(after=H))
+        self.assertEqual(f.usage()["calls"],2)
+        self.assertEqual(tuple(f.one("SELECT extra,turn FROM org_checkins")),(1,2))
+        self.assertEqual(f.one("SELECT next_at FROM org_minds WHERE id='community-spanish'")[0],scripted.NOW+24*H)
+        f.restart()
+        self.assertFalse(f.tick(after=H))
+
+    def test_later_assignment_cannot_be_named_as_the_cause_of_an_older_blocker(self):
+        f=self.f
+        self.blocked()
+        f.update("UPDATE org_projects SET lead_id='spanish-examples',created_at=?,updated_at=? WHERE id=7",
+                 f.now+60,f.now+60)
+        self.assertTrue(f.tick(after=H))
+        self.assertEqual(f.sent[-1]["team_check"][0]["project_id"],1)
+
     def test_blocker_reaches_the_right_manager_when_older_than_the_top_four_projects(self):
         f=self.f
         self.blocked()

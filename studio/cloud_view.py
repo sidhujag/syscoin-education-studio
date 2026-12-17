@@ -62,7 +62,7 @@ def snapshot(swarm, now=None, *, owner=False):
             inbox=org_chat.inbox(db,now)
             signals = cloud_presence.read(db,now)
             recent = dict(db.execute("""SELECT member_id,max(finished_at) FROM org_turns
-                    WHERE status='completed' GROUP BY member_id"""))
+                    WHERE status IN ('completed','answered') GROUP BY member_id"""))
             for person in members:
                 if last := recent.get(person["id"]):
                     person["last_turn"] = last

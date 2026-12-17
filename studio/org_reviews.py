@@ -182,7 +182,8 @@ reasoning cost. Regular hires grow with experience. Explain the need and cost tr
         guide+="""
 Check team_check for blocked or quiet reports. Respect planned waits and existing work.
 Resolve the specific need, continue the original discussion or give a relevant assignment when useful.
-Check whether your leads have supported their teams. Skip busywork and blanket status requests.
+Branch counts summarize older needs below that lead. Check whether your leads have supported their teams.
+Skip busywork and blanket status requests. A quiet period alone is not evidence of poor performance.
 This is operational support, separate from a formal assessment."""
     if context["review_due"]:
         cycle=db.execute("SELECT due,cursor FROM org_review_cycles WHERE manager=?",(actor,)).fetchone()

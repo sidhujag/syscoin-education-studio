@@ -38,11 +38,51 @@ def _occupied(db, now):
     return skip
 
 
-def _needs(db, now, manager=None):
+def _projects(db):
+    rows = db.execute("""SELECT id,lead_id,manager_id,status,created_at,updated_at
+        FROM org_projects p WHERE status IN ('proposed','active','blocked')
+        AND NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=p.work_id)
+        AND NOT EXISTS (SELECT 1 FROM org_project_updates u JOIN org_brief_links l
+            ON l.family='update' AND l.ref=u.id WHERE u.project_id=p.id)
+        ORDER BY status='blocked' DESC,updated_at,id""")
+    result = {}
+    for row in rows:
+        result.setdefault((row["manager_id"],row["lead_id"]),[]).append(row)
+    return result
+
+
+def _need(person, now, assigned, waiting):
+    last = person["last"]
+    at = person["signal_at"]
+    project = assigned[0] if assigned else None
+    if waiting is not None:
+        reason, since, project = "outstanding group reply", waiting, None
+    elif project and project["status"]=="blocked" and project["updated_at"]<=now-HOUR:
+        reason, since = "blocked project", project["updated_at"]
+    elif person["signal"]=="blocked" and last<=at<=now-HOUR:
+        # A later assignment is not evidence about the earlier blocker.
+        # Don't guess if several projects were open at that point.
+        prior = [p for p in assigned if p["created_at"]<=at]
+        project = prior[0] if len(prior)==1 else None
+        reason, since = "reported a blocker", at
+    elif max(last,project["updated_at"] if project else 0)<=now-QUIET:
+        reason = "quiet assignment" if project else "no recent turn"
+        since = max(last,project["updated_at"] if project else 0)
+    else:
+        return
+    item = dict(member_id=person["id"],reason=reason,since=since,next_at=person["next_at"])
+    if project:
+        item["project_id"] = project["id"]
+    return item
+
+
+def _needs(db, now, manager=None, *, occupied=None):
     """Select operational facts, never message bodies, private goals or calendar text."""
     from .cloud_view import _SHARED_EVENT
-    from . import org_replies
-    occupied = _occupied(db,now)
+    from . import org_agenda, org_replies
+    if occupied is None:
+        occupied = _occupied(db,now)
     seen = {}
     if _installed(db):
         seen = {(lead,member):at for lead,member,at in db.execute("""
@@ -50,56 +90,59 @@ def _needs(db, now, manager=None):
             WHERE c.at>? GROUP BY manager,j.value""",(now-QUIET,))}
     waiting = {}
     for r in org_replies.pending(db,now,include_waiting=True):
-        if r["room"]:
-            stamp = db.execute("SELECT created_at FROM org_events WHERE id=?",(r["event"],)).fetchone()[0]
-            if stamp<=now-HOUR:
-                waiting[r["actor"]] = min(stamp,waiting.get(r["actor"],now))
-    # A status can be blocked even when only the manager is allowed to
-    # change the board. Prefer that project to the four most recent cards.
-    people = db.execute(f"""SELECT m.id,m.parent_id,m.rank,b.next_at,
-          coalesce(b.last_at,m.created_at) AS last,
-          (SELECT e.id FROM org_events e WHERE e.member_id=m.id AND {_SHARED_EVENT}
-           ORDER BY e.id DESC LIMIT 1) AS signal
+        if r["room"] and r["asked_at"]<=now-HOUR:
+            waiting[r["actor"]] = min(r["asked_at"],waiting.get(r["actor"],now))
+    assignments = _projects(db)
+    rows = db.execute(f"""WITH RECURSIVE branch(id) AS (
+            SELECT id FROM org_members WHERE active AND parent_id=:manager
+            UNION SELECT m.id FROM org_members m JOIN branch ON m.parent_id=branch.id WHERE m.active)
+        SELECT m.id,m.parent_id,b.next_at,coalesce(b.last_at,m.created_at) AS last,
+               s.kind AS signal,s.created_at AS signal_at
         FROM org_members m JOIN org_minds b ON b.id=m.id
-        WHERE m.active AND m.parent_id IS NOT NULL AND (:manager IS NULL OR m.parent_id=:manager)
+        LEFT JOIN org_events s ON s.id=(SELECT e.id FROM org_events e
+            WHERE e.member_id=m.id AND {_SHARED_EVENT} ORDER BY e.id DESC LIMIT 1)
+        WHERE m.active AND m.parent_id IS NOT NULL AND (:manager IS NULL OR m.id IN branch)
           AND NOT EXISTS (SELECT 1 FROM org_reading z WHERE z.member_id=m.id)
-          AND b.next_at<253402300799""",{"manager":manager})
-    by_manager = {}
-    for person in people:
-        actor, lead = person["id"], person["parent_id"]
+          AND b.next_at<:stopped""",{"manager":manager,"stopped":org_agenda.STOPPED})
+    people = {p["id"]:p for p in rows}
+    direct, below = {}, {}
+    for actor, person in people.items():
         if actor in occupied:
             continue
-        last = person["last"]
-        signal = db.execute("SELECT kind,created_at FROM org_events WHERE id=?",(person["signal"],)).fetchone()
-        project = db.execute("""SELECT id,status,updated_at FROM org_projects p
-            WHERE lead_id=? AND manager_id=? AND status IN ('proposed','active','blocked')
-            AND NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
-            AND NOT EXISTS (SELECT 1 FROM org_project_updates u JOIN org_brief_links l
-                 ON l.family='update' AND l.ref=u.id WHERE u.project_id=p.id)
-            ORDER BY status='blocked' DESC,updated_at DESC,id DESC LIMIT 1""",(actor,lead)).fetchone()
-        since = last
-        if actor in waiting:
-            reason = "outstanding group reply"
-            since = waiting[actor]
-        elif signal and signal[0]=="blocked" and signal[1]>=last and signal[1]<=now-HOUR:
-            reason = "reported a blocker"
-            since = signal[1]
-        elif project and project["status"]=="blocked" and project["updated_at"]<=now-HOUR:
-            reason = "blocked project"
-            since = project["updated_at"]
-        elif last<=now-QUIET:
-            reason = "quiet assignment" if project else "no recent turn"
-        else:
+        lead = person["parent_id"]
+        key = (lead,actor)
+        item = _need(person,now,assignments.get(key,()),waiting.get(actor))
+        if not item or seen.get(key,-1)>=item["since"]:
             continue
-        if seen.get((lead,actor),-1)>=since:
+        direct[key] = item
+        # Give the direct manager first opportunity. Older needs roll up
+        # through the reporting line as counts, without names or work IDs.
+        if item["since"] > now-QUIET:
             continue
-        item = dict(member_id=actor,reason=reason,since=since,next_at=person["next_at"])
-        if project:
-            item["project_id"] = project["id"]
+        visited = set()
+        while lead in people and lead not in visited:
+            visited.add(lead)
+            parent = people[lead]["parent_id"]
+            if lead not in occupied and seen.get((parent,lead),-1)<item["since"]:
+                counts = below.setdefault((parent,lead),dict(quiet=0,blocked=0,since=item["since"]))
+                counts["quiet" if item["reason"] in ("quiet assignment","no recent turn") else "blocked"]+=1
+                counts["since"]=min(counts["since"],item["since"])
+            lead=parent
+    for key, counts in below.items():
+        person = people[key[1]]
+        row = direct.setdefault(key,dict(member_id=key[1],reason="branch overview",
+                                    since=counts["since"],next_at=person["next_at"]))
+        row["branch"] = dict(quiet=counts["quiet"],blocked=counts["blocked"])
+    by_manager = {}
+    for (lead,actor),item in direct.items():
         by_manager.setdefault(lead,[]).append(item)
-    for rows in by_manager.values():
-        rows.sort(key=lambda r:(r["reason"]=="no recent turn",r["since"],r["member_id"]))
+    for items in by_manager.values():
+        items.sort(key=lambda r:(_overview(r),r["since"],r["member_id"]))
     return by_manager
+
+
+def _overview(item):
+    return item["reason"] in ("no recent turn","branch overview")
 
 
 def prepare(db, who, now):
@@ -122,7 +165,7 @@ def candidate(db, now, ctl, used):
         return
     occupied = _occupied(db,now)
     choices = []
-    for lead,rows in _needs(db,now).items():
+    for lead,rows in _needs(db,now,occupied=occupied).items():
         if lead in occupied:
             continue
         manager = store.member(db,lead)
@@ -131,13 +174,16 @@ def candidate(db, now, ctl, used):
             continue
         # A quiet branch alone merits a coordinator overview, not a
         # separate paid check by every manager with sleeping staff.
-        if rows[0]["reason"]=="no recent turn" and manager["rank"]!="coordinator":
+        overview = _overview(rows[0])
+        if overview and (manager["rank"]!="coordinator" or (_installed(db) and db.execute(
+                "SELECT 1 FROM org_checkins WHERE manager=? AND extra AND at>?",
+                (lead,now-QUIET)).fetchone())):
             continue
         if db.execute("""SELECT 1 FROM org_turns WHERE member_id=?
             AND status IN ('failed','expired','interrupted') AND started_at>=?""",
             (lead,manager["last_at"])).fetchone():
             continue
-        choices.append((rows[0]["reason"]=="no recent turn",rows[0]["since"],lead))
+        choices.append((overview,rows[0]["since"],lead))
     return min(choices)[2] if choices else None
 
 
@@ -156,7 +202,7 @@ def current(db, now, actor, context):
     if not offered:
         return False
     pending = _needs(db,now,actor).get(actor,())
-    return any(row in pending for row in offered)
+    return all(row in pending for row in offered)
 
 
 def record(db, now, turn, actor, context):

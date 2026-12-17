@@ -423,10 +423,16 @@ function showConversation(row){
   $("pages").hidden=$("send").hidden=true;$("chat").hidden=false;
   if(!$("detail").open)$("detail").showModal();refresh();
 }
+const groupReceipts={restore:"Back in Groups.",archive:"Archived. A new message will bring it back.",
+  done:"Concluded.",vote:"Your agreement was recorded."};
 function groupStatus(group){
   const box=$("group-status"),s=group.status;
   box.hidden=!s;
   if(!s)return;
+  const receipt=$("receipt").textContent;
+  if((receipt===groupReceipts.archive&&!s.archived)||(receipt===groupReceipts.restore&&s.archived)||
+     (receipt===groupReceipts.done&&!s.concluded)||
+     (receipt===groupReceipts.vote&&(!s.agreed||s.can_agree||s.concluded)))text("receipt","");
   const labels=[s.concluded?"Concluded":s.stale?"Stale":"",s.archived?"Archived":""].filter(Boolean);
   if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
   const waiting=s.waiting?.map(memberName).join(", ");
@@ -451,8 +457,8 @@ function groupStatus(group){
         const result=await api("group",{action,group_id:group.id,checkpoint:s.checkpoint,
           version:state.version,request_id:crypto.randomUUID()});
         if(selected==="group:"+group.id&&!chat.hasDraft()&&!pendingPost)
-          text("receipt",action==="restore_group"?"Back in Groups.":action==="archive_group"?
-            "Archived. A new message will bring it back.":result.concluded?"Concluded.":"Your agreement was recorded.");
+          text("receipt",action==="restore_group"?groupReceipts.restore:action==="archive_group"?
+            groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote);
       });
     };
     actions.append(button);
@@ -537,6 +543,10 @@ function drawAudience(list){
   };
 }
 function drawBriefing(next){
+  if(chatPage>1&&!next.threads.length&&!next.more_threads){
+    changePage(chatPage-1);
+    return;
+  }
   site.check(next.items,expires());
   const same=briefing&&JSON.stringify(briefing)===JSON.stringify(next);
   briefing=next;
@@ -575,7 +585,8 @@ function drawBriefing(next){
     btn.append(copy,node("small","",row.created_at?elapsed(row.created_at):"New"));
     btn.onclick=()=>showConversation(row);return btn;
   });
-  $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty","Team chats will appear here.")]));
+  $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
+    chatKind==="archived"?"No archived groups.":chatKind==="stale"?"No stale groups.":"Team chats will appear here.")]));
   $("chat-back").hidden=chatPage===1;
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);

@@ -118,6 +118,33 @@ class InboxNoise(TestCase):
         self.assertEqual(f.sent[0]["team_inboxes"]["members"],42)
         self.assertEqual(f.one("SELECT question FROM org_chat_routes")[0],question)
 
+    def test_mixed_request_delivers_an_independent_build_check_and_returns_to_the_owner(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?,review_at=0",f.now+store.DAY)
+        source=f.ask("coordinator","How many inboxes are linked? Ask Mika to investigate the failing wallet build.")
+        self.assertTrue(f.tick(report="No linked inboxes. I asked Mika to investigate.",messages=[
+            scripted.mail("engineering","Investigate the failing wallet build.")]))
+        self.assertEqual(f.sent[-1]["team_inboxes"]["linked"],0)
+        f.restart()
+        self.assertTrue(f.tick(after=5,messages=[scripted.mail("coordinator","The build is green.")]))
+        self.assertEqual(f.sent[-1]["you"]["id"],"engineering")
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="Mika confirmed the build is green."))
+        answer=f.sent[-1]["owner_followups"][0]
+        self.assertEqual((answer["id"],answer["result"]),(source,"The build is green."))
+
+    def test_translated_assignment_can_name_the_requested_recipients_without_repeating_the_question(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+store.DAY)
+        f.ask("coordinator","Ask Mika and Suki to investigate the release. How many inboxes are linked?")
+        self.assertTrue(f.tick(messages=[
+            dict(action="create_group",title="Release",members=["engineering","developers"],teams=[],
+                 body="@Mika @Suki Revisen la publicación pendiente."),
+            dict(action="create_group",title="Quick check",members=["community","engineering"],teams=[],
+                 body="@Idris @Mika ¿Ya está listo? Confirmen, por favor.")]))
+        self.assertEqual(f.one("SELECT count(*) FROM org_chat_groups")[0],1)
+        self.assertEqual(f.one("SELECT title FROM org_chat_groups")[0],"Release")
+
     def test_local_count_uses_the_question_language_when_a_poll_is_refused(self):
         f=self.f
         f.ask("coordinator","¿Cuántos miembros del equipo tienen un buzón conectado? Responde en español.")

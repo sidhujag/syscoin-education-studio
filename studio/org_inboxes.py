@@ -431,16 +431,38 @@ def _team(text):
 
 
 _COUNT = re.compile(r"\b(?:how many|total|counts?|coverage|cu[aá]nt[oa]s)\b",re.I)
+_CLAUSES = re.compile(r"(?<=[?!.;])\s+|\n+|,\s+(?=(?:and|then|also|y|luego|además)\b)",re.I)
 
 
 def _inventory_query(query,*,count=False):
     """A separate product question must neither trigger nor hide a private count."""
-    for part in re.split(r"(?<=[?!.;])\s+|\n+",query):
+    for part in _CLAUSES.split(query):
         if (_ACCOUNT.search(part) and (_COUNT if count else _TOTAL).search(part)
                 and not _PRODUCT.search(part)
                 and (_INVENTORY.search(part) or _COVERAGE.search(part) or _MEMBER_ACCOUNT.search(part))):
             return True
     return False
+
+
+def _separate_work(query,mail,context):
+    """A count and a request for action can share a single owner message."""
+    from . import org_knowledge
+    other=" ".join(part for part in _CLAUSES.split(query) if not _inventory_query(part,count=True))
+    if not other.strip():
+        return False
+    body=mail.get("body","")
+    if _PRODUCT.search(other) and _PRODUCT.search(body):
+        return True
+    # The assignees may paraphrase or translate the task. A separately
+    # requested audience or shared subject is enough. Never treat the
+    # delivery tags or an automatic subject like "Quick check" as evidence.
+    terms=set(org_knowledge._terms(other))
+    if terms.intersection(org_knowledge._terms(re.sub(r"(?<!\w)@\w+","",body))):
+        return True
+    recipients=[mail["to"]] if mail.get("to") else mail.get("members",[])
+    named={p["id"] for p in context.get("contacts",()) if p.get("name")
+           and terms.intersection(org_knowledge._terms(p["name"]))}
+    return bool(recipients and not mail.get("teams") and set(recipients)<=named)
 
 
 def summary(db, query):
@@ -535,7 +557,7 @@ def coordinate(db, context, result):
         if counts and mail.get("action") in (None,"","create_group","group_message"):
             source=org_replies.origin(db,context,mail)
             owner=counts.get(source.get("event")) if source else None
-            if owner and not (_PRODUCT.search(owner) and _PRODUCT.search(body)):
+            if owner and not _separate_work(owner,mail,context):
                 return True
         return survey(body)
     outgoing=[m for m in result["messages"] if not poll(m)]

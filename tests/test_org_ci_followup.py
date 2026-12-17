@@ -259,6 +259,9 @@ class Followup(TestCase):
         self.assert_held()
         self.poll()
         self.assert_held()
+        self.f.now+=601
+        self.assert_held()
+        self.assertIn("no longer current",self.status()["followup"])
 
     def test_fresh_ci_review_returns_after_a_newer_team_proposal_is_declined(self):
         self.propose()

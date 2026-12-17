@@ -284,6 +284,46 @@ class Support(unittest.TestCase):
         self.assertEqual(counts(),(1,1))
         self.assertEqual(self.f.one("SELECT count(*) FROM org_case_sources WHERE source='x:812'")[0],1)
 
+    def test_delayed_requester_confirmation_survives_newer_questions_on_the_same_account(self):
+        self.intake()
+        self.human("draft_answer",draft=ANSWER,evidence=SOURCE)
+        self.human("verify_answer",approved=True,observed=ANSWER,reply_url=LINK)
+        self.human("confirm",approved=True,evidence=FEEDBACK)
+        correction=ANSWER+" Confirm which network you selected."
+        self.human("draft_answer",draft=correction,evidence=SOURCE,correcting=True)
+        def newer(first,count):
+            self.f.now+=21605
+            items=[post(first+i,at=self.f.now-i,text=QUESTION) for i in range(count)]
+            self.assertTrue(self.tick(X_ME,mentions(*items)))
+            self.restart()
+        newer(1001,22)
+        pending=self.view()["questions"][0]
+        self.assertEqual((pending["case_id"],pending["draft"]),(1,correction))
+        worker.edit(self.s,dict(action="verify_answer",case_id=1,revision=pending["revision"],
+                                approved=True,observed=correction,reply_url=LINK))
+        newer(2001,16)
+        board=self.view()
+        rows={q["case_id"]:q for q in board["questions"]}
+        self.assertEqual(set(rows),{1,*range(24,40)})
+        self.assertEqual((rows[1]["status"],rows[1]["reply_url"]),("answered",LINK.lower()))
+        self.assertEqual(rows[1]["draft"],"")
+        self.assertFalse(rows[1]["confirmed"])
+        ack=dict(action="confirm",case_id=1,revision=rows[1]["revision"],approved=True,
+                 evidence="https://x.com/Reader/status/922")
+        self.connect(rev=2,account_id="43",writable=False,purpose="support")
+        self.assertNotIn(1,[q["case_id"] for q in self.view()["questions"]])
+        with self.assertRaises(store.Conflict):worker.edit(self.s,ack)
+        self.connect(rev=3,writable=False,purpose="support")
+        self.assertTrue(self.tick(X_ME))
+        board=worker.edit(self.s,ack)
+        self.assertEqual(board["accounts"][0]["outcomes"]["requester_confirmed"],1)
+        self.assertTrue(next(q["confirmed"] for q in board["questions"] if q["case_id"]==1))
+        with self.assertRaises(store.Conflict):
+            worker.edit(self.s,dict(ack,evidence="https://x.com/Reader/status/923"))
+        newer(3001,16)
+        self.assertNotIn(1,[q["case_id"] for q in self.view()["questions"]])
+        self.assertEqual(self.view()["accounts"][0]["outcomes"]["requester_confirmed"],1)
+
     def test_topics_are_bound_to_bundled_sources(self):
         import json
         from pathlib import Path

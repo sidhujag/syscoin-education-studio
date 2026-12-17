@@ -74,12 +74,16 @@ def observe(db,task,now,verified):
     return True
 
 
+def _matching_proof(db,row,now):
+    evidence=_proof(db,row["job"],now)
+    if evidence and store.compact(evidence)==row["proof"]:
+        return evidence
+
+
 def _fresh(db,row,now):
     # Two normal poll intervals. A stalled watcher cannot authorize paid work.
     if row["checked"] and 0<=now-row["checked"]<=600:
-        evidence=_proof(db,row["job"],now)
-        if evidence and store.compact(evidence)==row["proof"]:
-            return evidence
+        return _matching_proof(db,row,now)
 
 
 def offer(db,actor,grant,now):
@@ -122,10 +126,10 @@ def review_hold(db,row,now):
     """Check both grants and the tested draft, even before the next poll."""
     if not row["checked"]:
         return "CI evidence changed"
+    if not _matching_proof(db,row,now):
+        return "draft or permission no longer current"
     if not 0<=now-row["checked"]<=600:
         return "CI refresh required"
-    if not _fresh(db,row,now):
-        return "draft or permission no longer current"
     return ""
 
 

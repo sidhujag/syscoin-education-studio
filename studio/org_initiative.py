@@ -333,11 +333,21 @@ def _subject(issue):
 
 
 def _open_assignments(db, repo, base):
-    return db.execute("""SELECT j.case_id,j.description,j.registration,j.status
+    from . import cloud_pull
+    for job in db.execute("""SELECT j.case_id,j.description,j.registration,j.status,j.pr_url,j.submit_pr,
+            r.registration AS registered
         FROM org_coding j JOIN org_cases c ON j.case_id=c.id
+        LEFT JOIN org_repositories r ON r.name=j.repo AND r.base=j.base
         WHERE j.repo=? COLLATE NOCASE AND j.base=? AND c.status!='answered'
           AND j.status IN ('queued','working','testing','submitting','ready','uncertain','opened','revision_requested')
-          AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id)""",(repo,base))
+          AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id)""",(repo,base)):
+        # A local patch from a superseded registration is history. An
+        # unresolved or published draft still blocks either arrival order.
+        if (job["registered"] and job["registration"]!=job["registered"]
+                and job["status"] in ("ready","revision_requested") and not job["pr_url"]
+                and not job["submit_pr"] and not cloud_pull.claimed(db,job["case_id"])):
+            continue
+        yield job
 
 
 def _open_subjects(db, repo, base):
@@ -351,8 +361,7 @@ def pending_private_case(db, repo, description, case_id):
         private = private_case(db,case_id)
         title = _subject(description.partition("\n")[0])
         for job in _open_assignments(db,repo["name"],repo["base"]):
-            if job["case_id"]==case_id or (job["registration"]!=repo["registration"]
-                                          and job["status"] in ("ready","revision_requested")):
+            if job["case_id"]==case_id:
                 continue
             if title==_subject(job["description"].partition("\n")[0]) and (private or private_case(db,job["case_id"])):
                 return job["case_id"]

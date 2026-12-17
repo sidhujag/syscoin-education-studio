@@ -99,6 +99,32 @@ class OutcomeCosts(TestCase):
     def test_aggregate_withdrawal_during_send_discards_only_the_stale_answer(self):
         self.aggregate_turn("during")
 
+    def test_first_study_start_invalidates_progress_only_owner_request(self):
+        case=self.fixture(agents.AgentStudies)
+        self.assertIn("recorded",case.send("rpc",agents.DESIGN))
+        question=case.offer("coordinator",messages=[dict(sender="owner",
+            body="How many pilots are running and what are the costs?")])[0]
+        routine=case.offer("coordinator")[0]
+        self.assertEqual(question["outcome_costs"],{"progress":{"studies":{"proposed":1}}})
+        self.assertTrue(org_experiments.current(case.db,case.now,question))
+        running=case.action("rpc","start")
+        cloud_learning.decide(case.db,case.now,dict(action="observe",request_id="first",id=running["id"],
+            revision=running["revision"],numerator=1,denominator=2,source_ref="Pilot",cost_micros=91))
+        self.assertFalse(org_experiments.current(case.db,case.now,question))
+        self.assertTrue(org_experiments.current(case.db,case.now,routine))
+        latest=costs.oversight(case.db,case.now)
+        self.assertEqual(latest["progress"]["studies"],{"running":1})
+        self.assertEqual(latest["categories"]["studies"]["reported_micros"],91)
+
+    def test_proposal_count_changes_before_any_cost_category_exists(self):
+        case=self.fixture(agents.AgentStudies)
+        self.assertIn("recorded",case.send("rpc",agents.DESIGN))
+        question=case.offer("coordinator",voice_request=dict(source="Studio call",
+            request="What are the pending pilot costs?"))[0]
+        self.assertIn("recorded",case.send("protocol",dict(agents.DESIGN,subject="Second pilot")))
+        self.assertEqual(costs.oversight(case.db,case.now),{"progress":{"studies":{"proposed":2}}})
+        self.assertFalse(org_experiments.current(case.db,case.now,question))
+
     def test_aggregate_checks_study_cost_changes_without_blocking_unrelated_work(self):
         case=self.fixture(agents.AgentStudies)
         running=case.start()

@@ -814,14 +814,19 @@ for the aggregate study record itself. Activity cannot verify an external delive
     return guide+caution
 
 
+def _study_totals(summary):
+    # Before the first start there are proposals but no cost category yet.
+    return (summary.get("progress",{}).get("studies"),summary.get("categories",{}).get("studies"))
+
+
 def current(db, now, context):
     # A private oversight question can carry study totals without an assignment.
     # Don't fence routine work on these totals or compare unrelated ledgers and wait times.
-    shown=context.get("outcome_costs",{}).get("categories",{}).get("studies")
-    if shown and _request_text(context):
+    shown=_study_totals(context.get("outcome_costs",{}))
+    if shown!=(None,None) and _request_text(context):
         from . import org_outcome_costs
         latest=org_outcome_costs.oversight(db,now) or {}
-        if shown!=latest.get("categories",{}).get("studies"):
+        if shown!=_study_totals(latest):
             return False
     info=context.get("experiments")
     if not info:

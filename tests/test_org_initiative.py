@@ -369,6 +369,19 @@ class Initiatives(TestCase):
     def test_retry_after_private_work_replaced_cancelled_owner_case(self):
         self._cancel_and_retry(False)
 
+    def test_previous_registration_local_owner_patch_allows_fresh_proposal(self):
+        self.owner_issue(description="Lost precision\nCheck the receipt.")
+        self.build(draft="")
+        self.assertEqual(self.job()["status"],"ready")
+        os.environ["CLOUD_ENGINEERING_PROFILES"]=json.dumps({REPO:dict(profile="pali-ts",snapshot="new")})
+        cloud_source.configure(self.f.swarm)
+        self.reopen()
+        self.wake("rpc")
+        self.decide(self.permission())
+        self.assertTrue(self.f.tick(after=10,repo_change=PROPOSE))
+        self.assertTrue(self.f.tick(after=10,repo_change=APPROVE))
+        self.assertEqual(self.job()["case_id"],2)
+
     def test_stale_review_and_duplicate_proposal_cannot_queue(self):
         self.queue()
         f=self.f

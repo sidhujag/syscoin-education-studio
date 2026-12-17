@@ -578,14 +578,15 @@ def view(db,now):
         result["posts"].append(item)
     briefs="org_public_briefs" if support.installed(db) else (
         "(SELECT NULL AS case_id,NULL AS held,NULL AS draft_revision,NULL AS reply_key)")
-    # Keep unresolved native edits above each provider's recent activity. A
-    # newly verified correction must also be visible for its confirmation.
+    # Keep unresolved native edits above recent activity. Older verified replies
+    # need their links for delayed acknowledgement, not another copy of the draft.
     result["questions"]=[dict(r) for r in db.execute(f"""WITH recent AS (
         SELECT q.case_id,row_number() OVER (PARTITION BY q.provider ORDER BY
             max(c.updated_at,coalesce(q.confirmed,0)) DESC,c.revision DESC,q.at DESC,q.case_id DESC) AS position
         FROM org_public_questions q JOIN org_cases c ON c.id=q.case_id)
         SELECT q.case_id,q.provider,q.account_id,
-        c.revision,c.status,c.draft,c.citation,t.url,t.reply_url,q.confirmed,q.evidence,COALESCE(b.held,0) AS held,
+        c.revision,c.status,CASE WHEN recent.position<=16 OR t.status!='answered' THEN c.draft ELSE '' END AS draft,
+        c.citation,t.url,t.reply_url,q.confirmed,q.evidence,COALESCE(b.held,0) AS held,
         (SELECT CASE WHEN h.revision=b.draft_revision THEN h.lead_id END
          FROM org_case_history h WHERE h.case_id=q.case_id AND h.operation='draft'
          ORDER BY h.revision DESC LIMIT 1) AS drafter,
@@ -593,7 +594,12 @@ def view(db,now):
          AND (b.reply_key IS NULL OR source=b.reply_key) ORDER BY rowid LIMIT 1) AS original_reply
         FROM org_public_questions q LEFT JOIN {briefs} b USING(case_id) JOIN org_cases c ON q.case_id=c.id
         JOIN org_case_threads t ON t.thread=q.source JOIN recent ON recent.case_id=q.case_id
-        WHERE recent.position<=16 OR (t.status!='answered' AND coalesce(b.held,0)=0 AND original_reply IS NOT NULL)
+        WHERE recent.position<=16 OR (coalesce(b.held,0)=0 AND (
+            (t.status!='answered' AND original_reply IS NOT NULL)
+            OR (c.status='answered' AND t.status='answered' AND q.confirmed IS NULL
+                AND EXISTS(SELECT 1 FROM org_public_accounts a WHERE a.provider=q.provider AND a.account_id=q.account_id)
+                AND EXISTS(SELECT 1 FROM org_case_sources s WHERE s.thread=t.thread AND s.kind='reply'
+                           AND s.url=t.reply_url AND s.created_at=t.answered_at))))
         ORDER BY (t.status!='answered' AND coalesce(b.held,0)=0 AND original_reply IS NOT NULL) DESC,recent.position""")]
     return result
 

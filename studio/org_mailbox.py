@@ -51,7 +51,7 @@ def _offer(db,who,context,schema):
             schema["properties"]["inbox_for"]={"type":"string"}
             return ("\nNo new inboxes are available to your team. For this private request use inbox_for "
                     "to check the named person or 'self'. Studio verifies scope before returning an address.")
-        return "\nNew inbox creation is off. Use your verified address if linked. Do not promise a new one."
+        return "\nSetup on connected inbox providers is off. Use your verified address if linked. Do not promise a new one."
     manager=who["rank"]!="staff"
     if not manager and not inbox.options(db,who["id"]):
         return "\nNo inbox connection is available for you to create an address."
@@ -59,7 +59,8 @@ def _offer(db,who,context,schema):
     return ("\nUse inbox_for to request one verified inbox when needed, including when asked to make one "
             "and report back. Use 'self'"+(" or the exact name or ID of someone reporting to you at any level" if manager else "")+
             ". Otherwise use ''. Check existing addresses first. Studio handles setup on a connected account, "
-            "confirms the result in private and never registers a new provider account. Don't poll colleagues or claim success in advance.")
+            "confirms the result in private. Only a separate signup_offer permits a new account. "
+            "Don't poll colleagues or claim success in advance.")
 
 
 def _target(db,actor,label):

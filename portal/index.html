@@ -278,13 +278,23 @@
 <p>Add <code>--check</code> to preview the report offline or <code>--once</code> for a single report. For a service, use <code>--token-file</code> with a protected file.</p>
 </details></div>
 </div>
-<div><form id="compute" autocomplete="off">
+<div>
 <label for="provider">Service</label>
 <select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option><option value="agentmail">AgentMail</option><option value="botsinbox">BotsInbox</option></select>
 <div id="mail-scope" hidden>
 <label for="mail-member">Who can use this account?</label>
 <select id="mail-member"><option value="">Whole team</option></select>
 </div>
+<details id="mail-signup" hidden>
+<summary id="signup-title"></summary>
+<p id="signup-note"></p>
+<label id="signup-field" hidden><span id="signup-label"></span>
+<input id="signup-entry" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="signup-note signup-format" disabled>
+</label>
+<small id="signup-format" hidden>3–32 lowercase letters or digits. Single hyphens may separate words.</small>
+<button id="signup-action" type="button" hidden></button>
+</details>
+<form id="compute" autocomplete="off">
 <p id="provider-state"></p>
 <p id="provider-help"></p>
 <div id="inbox-reconnect" hidden>

@@ -1,0 +1,113 @@
+"""One authorized AgentMail operation per worker tick. Never retry a possible write."""
+from hashlib import sha256
+import time
+
+from . import cloud_mail, org_capacity, org_correspondence as mail, org_grants, org_runtime, org_store as store
+
+_LEASE = 90
+# The scheduler and the claim transaction must skip a busy inbox alike.
+# Let an active read settle before rechecking a queued item, without delaying
+# other members, Stop, the original expiry or recovery after a possible POST.
+_NEXT = """SELECT o.* FROM org_mail_outbox o
+    WHERE (o.status='queued' AND (o.deadline<=?1 OR NOT EXISTS(
+        SELECT 1 FROM org_accounts a JOIN org_control c ON c.enabled AND c.epoch=o.epoch
+        WHERE a.member_id=o.actor AND a.channel='email' AND a.lease IS NOT NULL AND a.deadline>?1)))
+    OR (o.status IN ('checking','sending') AND o.deadline<=?1)
+    ORDER BY o.status='queued',o.id LIMIT 1"""
+_CHANGED = "Email not submitted. The inquiry, supporting evidence, permission or verified account changed."
+_UNKNOWN = "Email submission unconfirmed. Check the provider before taking further action. No automatic retry."
+
+
+def _eligible(db,swarm,row,now):
+    if (swarm.org_shutdown.is_set() or not org_runtime.api_authorized(db,swarm)
+            or mail._start(db)!=(row["epoch"],row["deployment"])
+            or not row["created"]<=now<row["deadline"] or not org_grants.current(db,now,row["claim"])
+            or mail._hash(row["choice"],row["subject"],row["body"])!=row["proof"]
+            or not mail.evidence_current(db,row)):
+        return
+    a=mail._account(db,row["actor"],now)
+    if a:
+        for option in mail._options(db,a,now,job=row):
+            g=option["grant"]
+            if db.execute("""SELECT 1 FROM org_grant_claims WHERE id=? AND grant_id=?
+                AND revision=? AND actor=? AND max_micros=? AND request_id=? AND evidence=?""",
+                (row["claim"],g["id"],g["revision"],row["actor"],row["max_micros"],
+                 org_grants._digest(row["origin"]),org_grants._digest(row["proof"]))).fetchone():
+                return a,option["source"]
+
+
+def _current(db,ident):
+    return db.execute("SELECT * FROM org_mail_outbox WHERE id=?",(ident,)).fetchone()
+
+
+def tick(service,clock=time.time):
+    """Reserve before accessing a credential and commit the send boundary before any POST."""
+    swarm=service.swarm
+    with store.database(swarm.db_path) as db:
+        if (swarm.org_shutdown.is_set() or not mail.installed(db)
+                or not db.execute(_NEXT,(int(clock()),)).fetchone()):
+            return False
+    with store.database(swarm.db_path,write=True) as db:
+        now=int(clock())
+        row=db.execute(_NEXT,(now,)).fetchone()
+        if not row or swarm.org_shutdown.is_set():
+            return False
+        if row["status"]=="sending":
+            mail.settle(db,now,row,"unknown",_UNKNOWN)
+            return True
+        # A superseded worker must not cancel the current worker's queued work.
+        if row["status"]=="queued" and not org_capacity.matches(db,swarm):
+            return False
+        ready=_eligible(db,swarm,row,now)
+        if not ready:
+            mail.settle(db,now,row,"cancelled",_CHANGED)
+            return True
+        a,source=ready
+        ident=row["id"]
+        db.execute("UPDATE org_mail_outbox SET status='checking',deadline=? WHERE id=?",
+                   (min(row["deadline"],now+_LEASE),ident))
+
+    sent=False
+    local=True
+    receipt=""
+    adapter=mail._adapter()
+
+    def before_send():
+        nonlocal sent
+        # The adapter already checked the provider identity and recipient. Recheck
+        # local consent and the key revision after those reads, at the write edge.
+        if sent or cloud_mail._key(service,a["provider"],a["revision"])!=credential:
+            raise store.Conflict(_CHANGED)
+        with store.database(swarm.db_path,write=True) as db:
+            latest=_current(db,ident)
+            if latest["status"]!="checking" or not _eligible(db,swarm,latest,int(clock())):
+                raise store.Conflict(_CHANGED)
+            db.execute("UPDATE org_mail_outbox SET status='sending' WHERE id=?",(ident,))
+        sent=True
+        return True
+
+    try:
+        credential=cloud_mail._key(service,a["provider"],a["revision"])
+        with store.database(swarm.db_path) as db:
+            current=_current(db,ident)
+            if current["status"]!="checking" or not _eligible(db,swarm,current,int(clock())):
+                raise store.Conflict(_CHANGED)
+        routing={}
+        if row["action"]!="meeting":
+            routing["message_id" if row["action"]=="email_reply" else "consent_id"]=source["message_id"]
+            routing["binding"]=source["binding"]
+        local=False
+        remote=adapter.send(credential,a["account"],expected=a["handle"],to=source["sender"],
+                            subject=row["subject"],text=row["body"],before_send=before_send,**routing)
+        if not sent or not isinstance(remote,str) or not remote.strip():
+            raise ValueError
+        receipt=sha256(remote.encode()).hexdigest()
+        status,issue="accepted","Provider accepted the email. Delivery is unconfirmed."
+    except adapter.Refused:
+        status,issue=(("failed","Provider declined the email. Check the inbox and permission.")
+                      if sent else ("cancelled",_CHANGED))
+    except Exception:
+        status,issue=("unknown",_UNKNOWN) if sent else ("cancelled",_CHANGED)
+    with store.database(swarm.db_path,write=True) as db:
+        mail.settle(db,int(clock()),_current(db,ident),status,issue,receipt=receipt,local=local)
+    return True

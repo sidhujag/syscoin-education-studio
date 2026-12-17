@@ -168,6 +168,16 @@ class HostedProvider(TestCase):
         self.http.getresponse.return_value = reply(response(item))
         self.assertEqual(self.error(schema=schema).usage, (125, 34))
 
+    def test_combined_optional_actions_are_explicit_on_wire_only(self):
+        schema=deepcopy(self.settings["schema"])
+        schema["properties"].update(correspondence={"anyOf":[{"type":"null"},{"type":"string"}]},
+                                   signup={"type":"string"},future_action={"type":"boolean"})
+        self.http.getresponse.return_value=reply(response({"title":"Good"}))
+        self.assertEqual(self.call(schema=schema),({"title":"Good"},(125,34)))
+        wire=json.loads(self.http.request.call_args.kwargs["body"])["text"]["format"]["schema"]
+        self.assertCountEqual(wire["required"],wire["properties"])
+        self.assertEqual(schema["required"],["title"])
+
     def test_study_choice_is_required_on_wire_but_old_receipts_still_decode(self):
         from studio import org_experiments
         for info in (dict(task=dict(step="review"), challenge=[1]),

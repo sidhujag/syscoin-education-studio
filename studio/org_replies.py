@@ -429,7 +429,11 @@ def _references(db,who,now,context,schema,inputs):
         visible={r["id"] for r in context["messages"] if r.get("body") and not r.get("held_event")}
         hidden=inputs.filter(db,now,"event",[r["id"] for r in rows])
         contacts={c["id"] for c in context["contacts"]}
-        private=[dict(id=r["id"],sender=r["sender"],body=r["body"]) for r in rows
+        # Registration has a durable return path. Do not solicit a competing
+        # manager response while the external worker is still pending.
+        from . import org_signup_returns
+        reserved=org_signup_returns.pending(db) if rows else set()
+        private=[dict(id=r["id"],sender=r["sender"],body=r["body"]) for r in rows if r["id"] not in reserved
                  if r["sender"] in contacts and (not r["unread"] or r["id"] in visible) and r["id"] not in hidden]
         if not coach and len(private)==1 and private[0]["id"] in visible:
             private=[]
@@ -590,11 +594,13 @@ def _defer_checks(db,actor,context,result):
     """An owner interruption can postpone an existing private check once, at ordinary pace."""
     if not questions(context) or context.get("simulation") or not _installed(db):
         return
+    from . import org_signup_returns
+    reserved=org_signup_returns.pending(db)
     for msg in context["messages"]:
         if msg.get("kind")!="handoff" or not msg.get("body") or msg.get("held_event"):
             continue
         key=msg["id"]
-        if any(m.get("to")==msg["sender"] and m.get("body","").strip()
+        if key in reserved or any(m.get("to")==msg["sender"] and m.get("body","").strip()
                and key in m.get("answering",[key]) for m in result["messages"]):
             continue
         # Restore this exact delivery only. A further omission stays available

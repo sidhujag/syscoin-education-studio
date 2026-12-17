@@ -3,8 +3,10 @@ import { $, node } from "./ui.js";
 const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
   correct:"Correct a post",rpc_rollout:"Roll out an RPC update",
-  service_read:"Read from a service",service_write:"Write to a service",service_compute:"Run service compute"
+  service_read:"Read from a service",service_write:"Write to a service",service_compute:"Run service compute",
+  email_reply:"Reply to an inquiry",email_send:"Email an opted-in contact"
 };
+const email=action=>action==="email_reply"||action==="email_send";
 const date=seconds=>new Date(seconds*1000).toLocaleString();
 function dollars(micros){
   if(micros==null)return "Unknown";
@@ -79,6 +81,11 @@ function field(parent,name,title,kind="text",initial=""){
   }
   wrap.append(el);parent.append(wrap);
   return el;
+}
+function confirmation(area,name,title){
+  const wrap=node("label","consent"),box=node("input");
+  box.name=name;box.type="checkbox";wrap.append(box,title);area.append(wrap);
+  return box;
 }
 function editor(title,save,commit,build){
   const box=detail(title),form=node("form"),area=node("fieldset"),submit=node("button","primary",save);
@@ -223,49 +230,54 @@ function grantForm(targets,people,commit,now,token){
     targets.forEach((t,i)=>selection.add(new Option(operations[t.action]+" · "+t.label,String(i))));
     const description=note("");area.append(description);
     const actor=field(area,"actor","Member","select");
-    const team=node("input"),include=node("label","consent");team.type="checkbox";team.name="team";
-    include.append(team,"Include all current reports");include.hidden=true;
+    const team=confirmation(area,"team","Include all current reports"),include=team.parentNode;
     const who=note("");who.setAttribute("role","status");
-    area.append(include,who);
+    area.append(who);
     const peopleList=[...people.values()].filter(p=>!p.simulated).sort((a,b)=>a.name.localeCompare(b.name));
     function chooseMember(){
       const target=targets[selection.value],previous=actor.value;
       actor.replaceChildren(new Option("Choose…",""));
       for(const p of peopleList){
         if(target?.operator&&target.operator!==p.id){
-          if(p.rank==="staff")continue;
+          if(email(target.action)||p.rank==="staff")continue;
           const ids=branch(people,p.id,true);
           if(!ids.includes(target.operator)||ids.some(id=>people.get(id).simulated))continue;
         }
         actor.add(new Option(identity(people,p.id)+" · "+p.role,p.id));
       }
       actor.value=target?.operator||previous;
+      actor.parentNode.hidden=email(target?.action);
       if(target?.operator)team.checked=false;
       if(!actor.value){actor.value="";team.checked=false;}
       const info=[];
       if(target){
         info.push(operations[target.action],target.label);
-        if(!target.label.includes(target.target)&&!target.action.startsWith("service_"))info.push(target.target);
+        if(!target.label.includes(target.target)&&!target.action.startsWith("service_")&&!email(target.action))info.push(target.target);
         info.push("Minimum per action "+dollars(target.minimum_micros));
         if(target.operator)info.push("Requires "+identity(people,target.operator));
         if(target.action.startsWith("service_"))info.push("Covers this category on this connection only. The per-action cap also applies.");
         if(target.action==="publish"||target.action==="correct")info.push("A manager’s approval can send the post publicly.");
+        if(target.action==="email_reply")info.push("Replies go to the sender. Calendar replies go only to the verified organizer.");
+        if(target.contact)info.push(target.contact.address,target.contact.purpose,"Consent ends "+date(target.contact.expires_at));
       }
       description.textContent=info.join(" · ");
     }
-    chooseMember();selection.onchange=chooseMember;
-    actor.onchange=()=>{team.checked=false;};
+    chooseMember();
     const numbers=node("div","learn-fields");area.append(numbers);
     const rate=field(numbers,"day_limit","Daily actions","number","1");rate.min="1";rate.max="1000";
     const hours=field(numbers,"hours","Hours valid","number","24");hours.min="2";hours.max="2160";
     const total=field(numbers,"limit","Total USD","usd","0"),max=field(numbers,"max","USD per action","usd","0");
+    const included=confirmation(area,"included","I confirmed my plan includes this email at no extra charge.");
+    selection.onchange=()=>{included.checked=false;chooseMember();};
+    actor.onchange=()=>{team.checked=included.checked=false;};
+    team.onchange=()=>{included.checked=false;};
     const price=note("");area.append(price);
     area.append(note("1–1,000 actions a day for 2–2,160 hours. Use up to six decimal places."));
     const proof=field(area,"evidence","Evidence required"),remedy=field(area,"remedy","How to undo or correct it");
     area.append(note("Use a brief instruction for each. Leave out credentials and personal data."));
     return ()=>{
       const target=targets[selection.value],actorId=actor.value,person=people.get(actorId);
-      const reports=person&&person.rank!=="staff"?branch(people,actorId,true):[];
+      const reports=person&&person.rank!=="staff"&&!email(target?.action)?branch(people,actorId,true):[];
       const simulated=reports.some(id=>people.get(id).simulated);
       include.hidden=reports.length<2||simulated;
       if(include.hidden)team.checked=false;
@@ -274,37 +286,122 @@ function grantForm(targets,people,commit,now,token){
       who.textContent=person?audience(ids)+(simulated?" · Cannot include a team with simulated members.":"")+
         (missing?" · Include the account operator.":""):"";
       const limit_micros=micros(total),max_micros=micros(max);
+      const zero=email(target?.action)&&max_micros===0;
+      included.parentNode.hidden=!zero;
+      if(!zero)included.checked=false;
       const warning=max_micros>limit_micros?"The per-action limit cannot exceed the total.":
+        target?.contact?.expires_at<=now()?"This contact’s consent expired. Refresh the list.":
         target&&max_micros<target.minimum_micros?"Allow at least "+dollars(target.minimum_micros)+" per action.":"";
       price.textContent=warning;max.setCustomValidity(warning);
       const evidence=proof.value.trim(),correction=remedy.value.trim();
-      if(!target||!person||person.simulated||missing||!evidence||!correction||!hours.validity.valid||!rate.validity.valid||
+      if(!target||!person||person.simulated||missing||(zero&&!included.checked)||!evidence||!correction||!hours.validity.valid||!rate.validity.valid||
         !total.validity.valid||!max.validity.valid||!Number.isSafeInteger(limit_micros)||!Number.isSafeInteger(max_micros))return;
       const day_limit=rate.valueAsNumber,expires_at=now()+hours.valueAsNumber*3600;
       return [{action:"grant",scope:token,actor:actorId,team:team.checked,operation:target.action,target:target.target,
-        day_limit,expires_at,limit_micros,max_micros,evidence,remedy:correction,confirm:true},
+        day_limit,expires_at,limit_micros,max_micros,evidence,remedy:correction,confirm:true,...(zero?{included:true}:{})},
         "Allow this action without asking each time?\n\n"+scope(people,actorId,team.checked)+"\n"+
         operations[target.action]+" · "+target.label+"\n"+target.target+
+        (target.contact?"\n"+target.contact.address+" · "+target.contact.purpose+"\nConsent ends "+date(target.contact.expires_at):"")+
+        (zero?"\nIncluded email pricing confirmed.":"")+
         "\nUp to "+day_limit+" per day until "+date(expires_at)+"\n"+dollars(limit_micros)+" total · "+
         dollars(max_micros)+" per action\n"+audience(ids)+"\nEvidence · "+evidence+"\nCorrection · "+correction];
     };
   });
 }
 
-function permissions(body,data,people,commit,now){
-  const targets=data.targets.filter(t=>Object.hasOwn(operations,t.action)&&data.actions.includes(t.action)&&
+const week=7*86400;
+function grantTargets(data,people,now){
+  const offered=data.targets.filter(t=>Object.hasOwn(operations,t.action)&&data.actions.includes(t.action)&&
     t.target&&t.label&&Number.isSafeInteger(t.minimum_micros)&&t.minimum_micros>=0&&
     (!t.operator||people.has(t.operator)&&!people.get(t.operator).simulated));
+  const replies=offered.filter(t=>t.action==="email_reply"&&t.operator&&t.target.startsWith("agentmail:"));
+  return offered.flatMap(t=>{
+    if(t.action==="email_reply")return replies.includes(t)?[t]:[];
+    if(t.action!=="email_send")return [t];
+    const contact=data.mail?.contacts.find(c=>c.actor===t.operator&&c.status==="active"&&c.expires_at>now&&
+      replies.some(r=>r.operator===c.actor&&t.target===r.target+":"+c.id));
+    return contact?[{...t,contact}]:[];
+  });
+}
+
+function contactForm(inquiries,people,commit,now){
+  return editor("Record a contact’s opt-in","Review opt-in",commit,area=>{
+    const source=field(area,"source","Recent inquiry","select");
+    for(const q of inquiries)source.add(new Option(q.sender+" · "+identity(people,q.actor)+" · "+date(q.at),String(q.id)));
+    const detail=note("");area.append(detail);
+    const name=field(area,"name","Contact name"),purpose=field(area,"purpose","Agreed purpose");
+    name.maxLength=64;purpose.maxLength=160;
+    area.append(note("Leave out links, addresses and private details."));
+    const hours=field(area,"hours","Hours of consent","number","24");
+    hours.min="1";hours.max="168";
+    const end=note("");area.append(end);
+    const consent=confirmation(area,"consent","The sender explicitly opted in for this purpose and period.");
+    source.onchange=()=>{name.value=purpose.value="";consent.checked=false;};
+    for(const el of [name,purpose,hours])el.oninput=()=>{consent.checked=false;};
+    return ()=>{
+      const item=inquiries.find(q=>String(q.id)===source.value);
+      detail.textContent=item?item.sender+" → "+identity(people,item.actor)+" · "+date(item.at):"";
+      const expires_at=item&&hours.validity.valid?Math.min(now()+hours.valueAsNumber*3600,item.at+week):0;
+      end.textContent=expires_at?expires_at<=now()?"This inquiry expired. Refresh the list.":
+        "Ends "+date(expires_at)+" · At most seven days after the inquiry.":"";
+      const person=name.value.trim(),reason=purpose.value.trim();
+      if(!item||expires_at<=now()||!consent.checked||!reason||!/\p{L}/u.test(person)||/[@<>]/.test(person+reason))return;
+      return [{action:"mail_contact",actor:item.actor,source:item.id,name:person,purpose:reason,expires_at,confirm:true},
+        "Record explicit opt-in for "+person+" ("+item.sender+")?\n"+identity(people,item.actor)+" · Inquiry #"+item.id+
+        "\n"+reason+"\nEnds "+date(expires_at)+". A separate permission is required to send email."];
+    };
+  });
+}
+
+function correspondence(body,mail,targets,people,commit,now){
+  if(!mail)return;
+  const operators=new Set(targets.filter(t=>t.action==="email_reply").map(t=>t.operator));
+  const {contacts,items}=mail;
+  if(!operators.size&&!contacts.length&&!items.length)return;
+  const inquiries=mail.inquiries.filter(q=>operators.has(q.actor)&&q.at<=now()&&q.at+week>now());
+  const box=detail("Email contacts and activity");
+  box.id="correspondence";
+  if(operators.size)box.append(node("p","","AgentMail replies need permission. Follow-up email needs the sender’s opt-in and a separate permission for that contact. BotsInbox only receives mail."));
+  if(inquiries.length)box.append(contactForm(inquiries,people,commit,now));
+  for(const c of contacts){
+    const status=c.status==="active"&&c.expires_at<=now()?"expired":c.status;
+    const who=identity(people,c.actor),row=detail(c.name+" · "+label(status),who);
+    row.append(facts([["Address",c.address],["Purpose",c.purpose],["Inquiry","#"+c.source],
+      ["Confirmed",c.confirmed_at?date(c.confirmed_at):null],["Consent ends",date(c.expires_at)],
+      ["Withdrawn",c.withdrawn?date(c.withdrawn):null]]));
+    if(status!=="withdrawn")row.append(button("Withdraw consent",()=>commit({action:"mail_withdraw",id:c.id},
+      "Withdraw consent for "+c.name+" ("+c.address+")?\n"+who+" · "+c.purpose+
+      "\nThis cancels unsent mail for this inquiry. A message already sent cannot be recalled."),"learn-change"));
+    box.append(row);
+  }
+  for(const item of items){
+    const who=identity(people,item.actor),type=item.action==="meeting"?"Calendar reply":operations[item.action]||label(item.action);
+    const status={accepted:"provider accepted",unknown:"delivery unconfirmed"}[item.status]||label(item.status);
+    const row=detail("Email #"+item.id+" · "+status,who+" · "+type);
+    row.append(facts([["Created",date(item.created)],["Finished",item.finished?date(item.finished):null],
+      ["Cost limit",dollars(item.max_micros)],["Receipt",item.receipt],["Note",item.issue]]));
+    if(["queued","checking"].includes(item.status)&&!item.finished)
+      row.append(button("Cancel unsent email",()=>commit({action:"mail_cancel",id:item.id},
+        "Cancel email #"+item.id+" before sending?\n"+who+" · "+type+" · "+date(item.created)),"learn-change"));
+    box.append(row);
+  }
+  body.append(box);
+}
+
+function permissions(body,data,people,commit,now){
+  const targets=grantTargets(data,people,now());
   if(!data.grants.length)body.append(node("p","","No standing permissions. Each permission covers one action on one target."));
   for(const g of data.grants){
     const op=operations[g.action]||label(g.action),actor=identity(people,g.actor);
     const status=g.expires_at<=now()&&g.status!=="revoked"?"expired":g.status;
     const saved=audience(g.members),target=targets.find(t=>t.target===g.target&&t.action===g.action);
-    const box=detail("#"+g.id+" · "+op,status+(g.available?"":" · Target unavailable")+" · "+actor+" · "+(target?.label||g.target));
+    const title=target?.label||(email(g.action)?"":g.target);
+    const box=detail("#"+g.id+" · "+op,status+(g.available?"":" · Target unavailable")+" · "+actor+(title?" · "+title:""));
     box.append(facts([["Approved people",saved],["Target",g.target],["Expires",date(g.expires_at)],
       ["Actions per day",g.day_limit],["Total",dollars(g.limit_micros)],["Per action",dollars(g.max_micros)],
       ["Spent",dollars(g.spent_micros)],["Held",dollars(g.held_micros)],["Evidence",g.evidence],["Correction",g.remedy]]));
     if(g.team)box.append(note("Only the approved reporting paths qualify. Later hires are excluded."));
+    if(email(g.action)&&g.included)box.append(note("Included email pricing confirmed."));
     if(status==="paused")box.append(note("To re-enable access, revoke this permission and create a new one."));
     const buttons=node("div","buttons");
     for(const action of status==="active"?["pause","revoke"]:status==="paused"?["revoke"]:[]){
@@ -317,6 +414,7 @@ function permissions(body,data,people,commit,now){
   }
   if(targets.length&&[...people.values()].some(p=>!p.simulated))body.append(grantForm(targets,people,commit,now,data.scope));
   else body.append(node("p","","No eligible targets. Connect a project account or configure a supported integration."));
+  correspondence(body,data.mail,targets,people,commit,now);
   body.append(button("Project accounts · X and Reddit",()=>{
     const resources=$("resources"),accounts=$("project-accounts");
     resources.open=accounts.open=true;
@@ -327,15 +425,34 @@ function permissions(body,data,people,commit,now){
 
 function matchesGrant(grant,intent){
   const b=intent.body;
-  return grant.action===b.operation&&["actor","team","target","expires_at","day_limit","limit_micros",
+  return grant.action===b.operation&&(!b.included||grant.included===true)&&["actor","team","target","expires_at","day_limit","limit_micros",
     "max_micros","evidence","remedy"].every(k=>grant[k]===b[k])&&
     JSON.stringify([...grant.members].sort())===JSON.stringify(intent.ids);
 }
 
+function matchesContact(row,intent){
+  const b=intent.body;
+  return row.address===intent.sender&&["actor","source","name","purpose","expires_at"].every(k=>row[k]===b[k]);
+}
+function mailReceipt(data,intent){
+  const b=intent.body,r=data.result,cancel=b.action==="mail_cancel";
+  const expected={mail_contact:"active",mail_withdraw:"withdrawn",mail_cancel:"cancelled"}[b.action];
+  if(!expected||r.status!==expected||!data.mail)throw Error();
+  const row=(cancel?data.mail.items:data.mail.contacts).find(item=>item.id===r.id);
+  if(!row)return "Receipt #"+r.id+" recorded. Refresh to review recent email activity.";
+  if(b.action==="mail_contact"){
+    if(!matchesContact(row,intent))throw Error();
+    if(row.status!=="active")return "Contact #"+r.id+" · Current state · "+label(row.status)+".";
+    return "Opt-in recorded. Use New permission to allow email to this contact.";
+  }
+  if(row.status!==expected)throw Error();
+  return cancel?"Email #"+r.id+" cancelled before sending.":"Consent withdrawn for contact #"+r.id+".";
+}
 function receipt(data,intent){
   const b=intent.body,r=data.result,study=b.action==="observe"||b.action==="stop_study";
-  if(data.request_id!==b.request_id||!Number.isSafeInteger(r?.id)||r.id<1||
-    !Number.isSafeInteger(r.revision)||r.revision<1||(b.id!=null&&r.id!==b.id))throw Error();
+  if(data.request_id!==b.request_id||!Number.isSafeInteger(r?.id)||r.id<1||(b.id!=null&&r.id!==b.id))throw Error();
+  if(b.action.startsWith("mail_"))return mailReceipt(data,intent);
+  if(!Number.isSafeInteger(r.revision)||r.revision<1)throw Error();
   const row=(study?data.studies:data.grants).find(item=>item.id===r.id);
   const costOnly=b.action==="observe"&&!("numerator" in b);
   if(b.action==="grant"){
@@ -383,9 +500,16 @@ function section(box,draw,{api,expires,members,owner,ask}){
     typeof data.scope==="string"&&data.scope.length&&Array.isArray(data.roster)&&
     data.roster.every(p=>p.id&&p.name&&typeof p.simulated==="boolean")&&
     Array.isArray(data.grants)&&data.grants.every(g=>Array.isArray(g.members))&&
-    Array.isArray(data.actions)&&Array.isArray(data.targets);
+    Array.isArray(data.actions)&&Array.isArray(data.targets)&&
+    (!data.mail||["contacts","items","inquiries"].every(key=>Array.isArray(data.mail[key])));
   function sameScope(intent){
     const b=intent.body;
+    if(b.action==="mail_contact"){
+      const mail=board?.mail;
+      return !!mail&&(mail.contacts.some(c=>matchesContact(c,intent))||
+        (intent.team===team&&b.expires_at>now()&&mail.inquiries.some(q=>
+          q.actor===b.actor&&q.id===b.source&&q.sender===intent.sender)));
+    }
     if(b.action!=="grant")return true;
     if(!board||intent.team!==signature(members())||intent.team!==team)return false;
     // The grant itself rotates the scope. Retry only the original payload to
@@ -421,8 +545,10 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const people=roster(data);
     team=signature(people);offset=data.now*1000-Date.now();
     asOf.textContent="Updated "+date(data.now);
+    const mailOpen=body.querySelector("#correspondence")?.open;
     stale=false;dirty=false;body.replaceChildren();
     draw(body,data,people,commit,now,ask);
+    if(mailOpen&&$("correspondence"))$("correspondence").open=true;
   }
   async function read(manual=false){
     if(!here()||loading||saving)return;
@@ -446,7 +572,8 @@ function section(box,draw,{api,expires,members,owner,ask}){
   function commit(payload,question,withdraw=false){
     if(!available()||pending)return;
     const ids=payload.action==="grant"?branch(roster(board),payload.actor,payload.team):[];
-    send({body:{...payload,request_id:crypto.randomUUID()},question,team,ids,withdraw});
+    const sender=payload.action==="mail_contact"?board.mail.inquiries.find(q=>q.id===payload.source&&q.actor===payload.actor)?.sender:null;
+    send({body:{...payload,request_id:crypto.randomUUID()},question,team,ids,sender,withdraw});
   }
   async function send(intent){
     if(!intent||!available()||!sameScope(intent)||!confirm(intent.question)||!available())return;

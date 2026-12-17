@@ -136,6 +136,12 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
+#mail-signup{margin:14px 0;padding:12px 0;border-block:1px solid var(--hair)}
+#mail-signup[open]:not([hidden])+#compute{display:none}
+#mail-signup summary{font-size:16px}
+#mail-signup p,#mail-signup button{margin-top:10px}
+#signup-field{display:block;margin-top:10px}
+#signup-entry{margin-top:5px}
 #project-accounts{margin:12px 0;border-block:1px solid var(--hair);padding:12px 0}
 #project-accounts[open]{padding-bottom:18px}
 #project-accounts summary{font-size:16px}

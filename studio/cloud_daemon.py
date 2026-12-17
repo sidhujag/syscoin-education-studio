@@ -50,9 +50,11 @@ def _wait(stop, interval, workspace, revision):
 def _external(db,swarm,now):
     """Reuse the scheduler snapshot. Idle installations need no extra connections."""
     from . import cloud_operations, cloud_requests, cloud_public, org_operations, org_requests
+    from . import cloud_correspondence, cloud_signup, org_correspondence
     # Process interrupted reservations even after Stop. The worker rechecks
     # authorizations under its own write lock and again at dispatch.
-    for ledger,worker in ((org_operations,cloud_operations),(org_requests,cloud_requests),(None,cloud_public)):
+    for ledger,worker in ((org_operations,cloud_operations),(org_requests,cloud_requests),
+                          (org_correspondence,cloud_correspondence),(None,cloud_public),(None,cloud_signup)):
         try:
             if ledger is None:
                 due=worker.due(db,swarm,now)
@@ -76,10 +78,10 @@ def _schedule(service, interval, heartbeat):
     if getattr(service,"org_pull",None) is not None:
         tasks += (cloud_pull.tick,)
     dispatchers = {}
-    # Leave space for public readings and all three external ledgers, even
+    # Leave space for public readings and all five external ledgers, even
     # while regular model turns occupy every authorized organization slot.
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
-          ThreadPoolExecutor(max_workers=service.config.workers+len(tasks)+4,thread_name_prefix="organization") as workers):
+          ThreadPoolExecutor(max_workers=service.config.workers+len(tasks)+6,thread_name_prefix="organization") as workers):
         while not stop.is_set():
             revision=None
             try:

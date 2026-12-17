@@ -18,6 +18,124 @@ export function resourcePanel({api,visible,expires,members}){
     else $("resource-refresh").before($("resource-status"));
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
+  const signup=$("mail-signup"),entry=$("signup-entry"),actionButton=$("signup-action");
+  const steps={
+    approve_registration:["Allow registration","AgentMail username","text",32],
+    revoke_registration:["Withdraw permission"],
+    attach_registration:["Request verification","Your verification email","email",254],
+    verify_registration:["Confirm code","Six-digit AgentMail code","password",6]
+  };
+  const registrationStates={
+    available:["New account · Optional","Off until you approve. No API key needed. The member or their manager can request one account. You handle verification."],
+    allowed:["Registration approved","The member or their manager can request registration."],
+    queued:["Registration queued","You can withdraw permission before registration starts."],
+    registering:["Registration in progress","Refresh Resources to check the result."],
+    receive_only:["Receive only","Use your own email to complete AgentMail verification. Only you can enter the code."],
+    attaching:["Verification requested","Wait for AgentMail, then refresh Resources."],
+    pending:["Verification needed","Enter the code AgentMail sent to you. Never share it in chat."],
+    verifying:["Checking verification","Refresh Resources to check the result."],
+    verified:["Account verified","Email replies and follow-ups still need separate permissions."],
+    revoked:["Registration permission withdrawn","Registration is off."],
+    expired:["Registration permission expired","Registration is off."],
+    refused:["Registration declined","Check with AgentMail before taking further action."],
+    unknown:["Registration unconfirmed","Check directly with AgentMail. Studio will not retry."],
+    held:["Registration on hold","Check directly with AgentMail. Studio will not retry."]
+  };
+  const registration=()=>$("provider").value==="agentmail"&&$("mail-member").value?
+    inventory?.registration?.[$("mail-member").value]:null;
+  const managed=r=>r&&!["available","expired","revoked","refused","verified"].includes(r.status);
+  let signupIdentity="";
+  function registrationAction(r){
+    const actor=$("mail-member").value, person=members().get(actor);
+    if(!r||!person||person.simulated||r.actor!==actor||r.name!==person.name||
+       !Number.isSafeInteger(r.revision)||r.revision<0||typeof r.scope!=="string"||!r.scope)return;
+    if(["allowed","queued"].includes(r.status))return "revoke_registration";
+    if(r.status==="receive_only")return "attach_registration";
+    if(r.status==="pending")return "verify_registration";
+    if(r.can_approve===true&&["available","expired","revoked"].includes(r.status)&&
+       !selectedProvider().configured&&!inventory.providers["botsinbox:"+actor]?.configured)return "approve_registration";
+  }
+  function validEntry(action){
+    if(action==="approve_registration")return /^(?=.{3,32}$)[a-z0-9]+(-[a-z0-9]+)*$/.test(entry.value);
+    if(action==="attach_registration")return !!entry.value&&entry.validity.valid;
+    if(action==="verify_registration")return /^[0-9]{6}$/.test(entry.value);
+    return action==="revoke_registration";
+  }
+  function drawRegistration(wait){
+    const r=registration(),action=registrationAction(r),step=steps[action];
+    const show=action||r&&r.actor===$("mail-member").value&&r.status!=="available";
+    const key=show?JSON.stringify([r.actor,r.status,r.revision,r.scope,action]):"";
+    if(key!==signupIdentity){
+      signupIdentity=key;entry.value="";
+      signup.open=!!(key&&managed(r));
+      if(!key){
+        text("signup-title","");text("signup-note","");
+      }else{
+        const [title,note]=registrationStates[r.status]||registrationStates.unknown;
+        text("signup-title",title);
+        const deadline=["allowed","queued"].includes(r.status)&&r.expires_at?" Until "+new Date(r.expires_at*1000).toLocaleString()+".":"";
+        text("signup-note",(r.username&&action!=="approve_registration"?r.username+" · ":"")+note+deadline);
+        actionButton.hidden=!step;
+        text("signup-action",step?.[0]||"");
+        $("signup-field").hidden=!step?.[1];
+        text("signup-label",step?.[1]||"");
+        $("signup-format").hidden=action!=="approve_registration";
+        entry.setAttribute("aria-describedby",$("signup-format").hidden?"signup-note":"signup-note signup-format");
+        entry.type=step?.[2]||"text";
+        // Keep one excess character so a pasted code or name cannot be silently shortened into a valid one.
+        entry.maxLength=(step?.[3]||32)+(entry.type==="email"?0:1);
+        entry.inputMode=entry.type==="password"?"numeric":entry.type==="email"?"email":"text";
+      }
+    }
+    signup.hidden=!key||keyEditing();
+    $("compute").hidden=!!managed(r);
+    if(!fresh()||signup.hidden||!resourceVisible())entry.value="";
+    entry.disabled=wait||signup.hidden||!step?.[1];
+    actionButton.disabled=wait||signup.hidden||!validEntry(action);
+  }
+  entry.oninput=()=>resourceControls();
+  $("signup-title").onclick=()=>{if(signup.open)entry.value="";};
+  signup.ontoggle=()=>resourceControls();
+  actionButton.onclick=async()=>{
+    const r=registration(),action=registrationAction(r);
+    if(!action||!resourceVisible()||!signup.open||signup.hidden||!fresh()||requesting||keyEditing()||
+       !$("ssh").hidden||actionButton.disabled||!validEntry(action))return;
+    const who=r.name+" ("+r.actor+")";
+    const question=action==="approve_registration"?
+      "Allow one AgentMail registration for "+who+" as "+entry.value+"?\nThe member or their manager can request it. You complete verification. This does not allow sending email.":
+      action==="revoke_registration"?"Withdraw registration permission for "+who+"?":
+      action==="attach_registration"?"Ask AgentMail to send a verification code to your email for "+who+"?":
+      "Submit your code to AgentMail to verify the account for "+who+"?";
+    if(!confirm(question)||!fresh()||!resourceVisible()||r!==registration()){
+      if(action!=="approve_registration")entry.value="";
+      resourceControls();return;
+    }
+    const payload={action,actor:r.actor,revision:r.revision,scope:r.scope,confirm:true};
+    if(action==="approve_registration")payload.username=entry.value;
+    if(action==="attach_registration")payload.human_email=entry.value;
+    if(action==="verify_registration")payload.otp_code=entry.value;
+    entry.value="";
+    const epoch=++resourceEpoch;
+    clearTimeout(resourceTimer);hideResources();requesting=true;resourceControls();
+    placeStatus();text("resource-status","Checking registration…");
+    try{
+      const result=await api("resource",payload);
+      if(epoch!==resourceEpoch||!resourceVisible())return;
+      const next=result.registration?.[r.actor];
+      if(!next||next.actor!==r.actor||!Number.isSafeInteger(next.revision)||next.revision<=r.revision||!next.scope||next.scope===r.scope||
+        (payload.username&&next.username!==payload.username))throw Error();
+      inventory=result;
+      syncServers();syncMail();text("resource-status","");
+    }catch(error){
+      if(epoch!==resourceEpoch||!resourceVisible())return;
+      inventory=null;
+      text("resource-status",error.status===428?"Confirm with Google, then refresh Resources.":
+        "Registration not confirmed. Refresh Resources to check its status before taking another action.");
+    }finally{
+      delete payload.otp_code;delete payload.human_email;
+      if(epoch===resourceEpoch){requesting=false;drawResources();nextReport();}
+    }
+  };
   let mailRoster, unconfirmedLink;
   function update(){
     // A dashboard poll already has the current roster, even without a paired server.
@@ -151,6 +269,7 @@ export function resourcePanel({api,visible,expires,members}){
   $("ssh-replace").onclick=()=>showLogin(true);
   $("ssh-remove").onclick=()=>resourcesRequest("revoke");
   function hideResources(){
+    entry.value="";
     clearTimeout(concealTimer);
     $("pairing").hidden=$("compute-secret").hidden=$("compute-hide").hidden=true;
     text("enrollment","");text("compute-secret","");
@@ -164,6 +283,7 @@ export function resourcePanel({api,visible,expires,members}){
     $("rent-ok").checked=false;$("compute-budget").value="";
     $("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
     $("mail-member").replaceChildren(new Option("Whole team",""));
+    drawRegistration(true);
     $("resource-body").hidden=true;
     $("compute-receipts").open=false;
     drawReceipts([]);
@@ -197,6 +317,10 @@ export function resourcePanel({api,visible,expires,members}){
     if(keyEditing()){
       $("provider").disabled=$("compute-show").disabled=$("compute-remove").disabled=$("compute-check").disabled=true;
       $("resource-refresh").disabled=$("pair").disabled=$("revoke").disabled=true;
+    }
+    drawRegistration(wait);
+    if($("compute").hidden){
+      for(const id of ["compute-save","compute-key","compute-check","compute-show","compute-remove"])$(id).disabled=true;
     }
   }
   function drawReceipts(jobs){
@@ -297,7 +421,7 @@ export function resourcePanel({api,visible,expires,members}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||projects.editing()||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||projects.editing()||!$("ssh").hidden||keyEditing()||entry.value||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
@@ -307,6 +431,7 @@ export function resourcePanel({api,visible,expires,members}){
     if(action==="save"&&formerMember())return;
     if(action!=="save"&&keyEditing())return;
     const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
+    if(action&&!server&&(managed(registration())||signup.open&&!signup.hidden))return;
     const target=$(server?"server":"provider"), current=()=>server?target.value:serviceSlot(), slot=current();
     const prev=server?inventory?.servers[slot]:selectedProvider();
     const name=target.selectedOptions[0].textContent+(!server&&mailService()?" · "+$("mail-member").selectedOptions[0].textContent.replace(/ · Saved$/,""):"");
@@ -373,7 +498,7 @@ export function resourcePanel({api,visible,expires,members}){
       if(inventory?.providers.clore.revision!==result.providers.clore.revision||
          inventory?.providers.runpod.revision!==result.providers.runpod.revision||
          inventory?.compute?.revision!==result.compute?.revision)$("rent-ok").checked=false;
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public};
+      inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public,registration:result.registration};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();syncMail();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",

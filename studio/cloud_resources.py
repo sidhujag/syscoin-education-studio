@@ -49,8 +49,10 @@ def _seal(cipher, slot, revision, updated, value):
 
 def _open(cipher, row):
     slot, revision, updated, nonce, sealed = row[:5]
-    if (not (hosts.server(slot) or slot in PROVIDERS or slot in PUBLIC or org_inboxes.provider_name(slot)) or revision < 0 or updated < 0
-            or len(nonce) != 12 or not 16 <= len(sealed) <= (24576 if hosts.server(slot) else 4112 if slot in PUBLIC else 1018)):
+    mail = org_inboxes.provider_name(slot)
+    large = slot in PUBLIC or (mail=="agentmail" and ":" in slot)
+    if (not (hosts.server(slot) or slot in PROVIDERS or slot in PUBLIC or mail) or revision < 0 or updated < 0
+            or len(nonce) != 12 or not 16 <= len(sealed) <= (24576 if hosts.server(slot) else 4112 if large else 1018)):
         raise VaultError(_INVALID)
     value = cipher.decrypt(nonce, sealed, _aad(slot, revision, updated))
     if hosts.server(slot):
@@ -129,7 +131,12 @@ def _report(service, db, cipher):
             if slot in result["providers"]:
                 result["providers"][slot]["existing_only"]=True
         now=int(time.time())
-        from . import org_public
+        from . import org_enrollment_signup, org_public
+        result["registration"] = org_enrollment_signup.view(org,now,result["providers"])
+        for actor,card in result["registration"].items():
+            slot="agentmail:"+actor
+            if card["status"] in org_enrollment_signup.RESERVED and slot in result["providers"]:
+                result["providers"][slot]["hint"]=""
         result["public"] = org_public.view(org,now)
         result["compute"] = org_compute.overview(org,now)
         for item in org_fleet.inventory(org,now):
@@ -214,9 +221,21 @@ def _probe(slot, key):
     return {"status":"unavailable"}
 
 
+def _available(service,slot):
+    """Under the resource lock, keep an unverified registration key sealed."""
+    if org_inboxes.provider_name(slot)=="agentmail" and ":" in slot:
+        from . import org_enrollment_signup, org_store
+        with org_store.database(service.swarm.db_path) as org:
+            if org_enrollment_signup.reserved(org,slot):
+                raise Conflict("Finish or review the registration for this member first.")
+
+
 def edit(service, data):
     """Called only after the portal verifies a fresh owner session."""
+    from . import cloud_signup
     slot, action, revision = (data.get(k) for k in ("slot", "action", "revision"))
+    if action in cloud_signup.ACTIONS:
+        return cloud_signup.manage(service,data)
     mail=org_inboxes.provider_name(slot)
     if action in ("identify","connect","update"):
         return hosts.edit(service,data)
@@ -244,11 +263,13 @@ def edit(service, data):
             extra["reconnected"]=len(links)
     if action == "check":
         with _database(service) as (db, cipher):
+            _available(service,slot)
             row = _locked(db,slot)
             if revision != row[1] or not (key := _open(cipher,row)):
                 raise Conflict("Refresh and choose a saved key.")
         extra["check"] = _probe(mail or slot,key.decode("ascii"))
     with _database(service) as (db, cipher):
+        _available(service,slot)
         if mail and ":" in slot and action=="save" and revision==0:
             db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
                           VALUES(%s,0,0,%s,%s) ON CONFLICT DO NOTHING""",

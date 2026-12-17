@@ -1,4 +1,4 @@
-"""Receive mail from an owner-connected AgentMail inbox. No sending or key storage.
+"""Receive mail from an owner-connected AgentMail inbox. No key storage.
 
 Incoming text and claimed sender addresses are untrusted data. Withheld entries
 are for owner review only. Commit a whole batch and deduplicate by source before
@@ -46,8 +46,12 @@ class MailCapacity(MailError):
     """The provider explicitly refused a creation because the account is full."""
 
 
-def _request(host, credential, path, *, params=None, body=None):
-    """One direct HTTPS call. The only write is creating a member inbox."""
+class Refused(MailError):
+    """An explicit refusal, distinct from an unconfirmed provider write."""
+
+
+def _request(host, credential, path, *, params=None, body=None, before_send=None):
+    """One direct HTTPS call. Sending requires the separate outbound authority gate."""
     if host not in (HOST, "api.botsinbox.com") or not path.startswith("/v0/"):
         raise MailError("Unsupported inbox provider.")
     if not isinstance(credential, str) or not re.fullmatch(r"[A-Za-z0-9._~+/=-]{8,4096}", credential):
@@ -56,8 +60,12 @@ def _request(host, credential, path, *, params=None, body=None):
     headers = {"Accept": "application/json", "Authorization": "Bearer " + credential,
                "User-Agent": "Syscoin-Education-Studio/1.0"}
     payload = None
+    if before_send is not None:
+        if (host != HOST or not callable(before_send) or params is not None or not body
+                or not re.fullmatch(r"/v0/inboxes/[^/?#]+/messages/(?:send|[^/?#]+/reply)", path)):
+            raise Refused("Unsupported outbound operation.")
     if body is not None:
-        if path != "/v0/inboxes":
+        if before_send is None and path != "/v0/inboxes":
             raise MailError("Unsupported inbox operation.")
         headers["Content-Type"] = "application/json"
         payload = json.dumps(body).encode("utf-8")
@@ -66,12 +74,18 @@ def _request(host, credential, path, *, params=None, body=None):
     try:
         with closing(HTTPSConnection(host, timeout=10)) as client:
             client.set_debuglevel(0)
+            if before_send is not None:
+                client.connect()
+                client.auto_open = False
+                before_send()
             client.request("POST" if payload else "GET", target, body=payload, headers=headers)
             with client.getresponse() as reply:
                 if host=="api.botsinbox.com" and payload and reply.status==403:
                     error=json.loads(reply.read(8192))
                     if isinstance(error,dict) and error.get("error")=="inbox_cap_reached":
                         raise MailCapacity("The provider account is full.")
+                if before_send is not None and reply.status in (400, 401, 403, 404, 422, 429):
+                    raise Refused("The mail provider declined the request.")
                 if reply.status not in (200, 201):
                     raise MailError(f"The inbox provider returned HTTP {reply.status}.")
                 raw = reply.read(_MAX_SIZE + 1)
@@ -289,6 +303,7 @@ def _received(row, inbox_id):
 
 def read(credential, inbox_id, *, since=None, check=None, expected=None):
     """Fetch only explicitly received plain text from a verified AgentMail inbox."""
+    from . import org_outbound
     since = _since(since)
     owner = identity(credential, inbox_id)
     if expected and owner["handle"].casefold()!=expected.casefold():
@@ -318,7 +333,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None):
     items = []
     for ident, (at, summary) in _oldest(candidates, since):
         if summary is None or _private(summary):
-            items.append(_hidden(ident, at))
+            items.append(org_outbound.screen(_hidden(ident, at), summary, owner))
             continue
         if check:
             check()
@@ -327,6 +342,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None):
             continue
         if message.get("message_id") != ident or _at(message.get("timestamp")) != at:
             raise MailError("The requested AgentMail message could not be confirmed.")
-        items.append(_item(ident, at, message, sender=message.get("from"),
-                           text=message.get("extracted_text") or message.get("text")))
+        item = _item(ident, at, message, sender=message.get("from"),
+                     text=message.get("extracted_text") or message.get("text"))
+        items.append(org_outbound.screen(item, message, owner, summary))
     return {**owner, "items": items}

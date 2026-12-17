@@ -70,6 +70,8 @@ def _state(g, now, enabled, paused):
             reason = "A reply is on hold. Check the pending turn in Settings."
         elif any(p["returning"] for p in pending.values()):
             reason = "A reply still needs to get back to the requester."
+        elif any(p["followup"] for p in pending.values()):
+            reason = "A follow-up is still pending."
         else:
             reason = "No reply has arrived yet."
     elif stale:
@@ -139,7 +141,8 @@ def groups(db, now, ids=None):
             event = r["event"] if key == r["room"] else r["question"]
             prior = g["pending"].get(actor)
             if not prior or event < prior["event"]:
-                g["pending"][actor] = dict(event=event, returning=r["answer"] is not None)
+                g["pending"][actor] = dict(event=event, returning=r["answer"] is not None,
+                                           followup=key==r["return_room"])
     times = {r[0]: r[1] for r in db.execute("""SELECT id,created_at FROM org_events
         WHERE id IN (SELECT value FROM json_each(?))""",
         (store.compact([p["event"] for g in rooms.values() for p in g["pending"].values()]),))}

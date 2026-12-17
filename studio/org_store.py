@@ -139,15 +139,17 @@ def init(path, now=None):
     now = int(time.time() if now is None else now)
     from . import org_chat, org_decisions
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_inboxes
+    from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
     with closing(connect(path)) as db, db:
-        db.executescript(roster.SCHEMA + knowledge.SCHEMA + SCHEMA + org_readers.SCHEMA + org_projects.SCHEMA + org_readers.ASSIGNMENTS + org_growth.SCHEMA
-                         + org_semantic.SCHEMA + org_personality.SCHEMA + org_agenda.SCHEMA
-                         + org_recall.SCHEMA + org_inboxes.SCHEMA + org_chat.SCHEMA
-                         + org_decisions.SCHEMA)
-        from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
-        db.executescript(org_coordination.SCHEMA + org_lineage.SCHEMA + org_cases.SCHEMA
-                         + org_engineering.SCHEMA + org_weekly.SCHEMA + org_coding.SCHEMA + org_improve.SCHEMA)
-        db.execute("BEGIN IMMEDIATE")
+        # executescript commits any preceding transaction. Start inside the
+        # script so schema, upgrades and roster have one durable commit.
+        db.executescript("\n".join((
+            "BEGIN IMMEDIATE;", roster.SCHEMA, knowledge.SCHEMA, SCHEMA, org_readers.SCHEMA,
+            org_projects.SCHEMA, org_readers.ASSIGNMENTS, org_growth.SCHEMA, org_semantic.SCHEMA,
+            org_personality.SCHEMA, org_agenda.SCHEMA, org_recall.SCHEMA, org_inboxes.SCHEMA,
+            org_chat.SCHEMA, org_decisions.SCHEMA, org_coordination.SCHEMA, org_lineage.SCHEMA,
+            org_cases.SCHEMA, org_engineering.SCHEMA, org_weekly.SCHEMA, org_coding.SCHEMA,
+            org_improve.SCHEMA)))
         org_coordination.upgrade(db)
         org_coding.upgrade(db)
         org_improve.upgrade(db)

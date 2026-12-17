@@ -158,6 +158,7 @@ class Groups(TestCase):
         with self.db() as db:
             self.assertFalse(org_replies.pending(db,f.now))
         self.assertEqual(self.status(g)["waiting"],["engineering"])
+        self.assertIn("follow-up",self.status(g)["reason"])
         self.assertNotIn("Private build",json.dumps(self.page(g)))
         self.assertFalse(self.status(g)["can_agree"])
         self.assertTrue(f.tick(after=5,messages=[scripted.mail("engineering","Build confirmed.")]))

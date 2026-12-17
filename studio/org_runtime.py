@@ -88,6 +88,10 @@ class Interrupted(Exception):
     pass
 
 
+class _SupportChanged(Interrupted):
+    """A known change ended an early check before the next provider send."""
+
+
 def api_model(swarm):
     """Only a hosted model with its request handler can run organization turns."""
     model = getattr(swarm, "org_api_model", None)
@@ -459,8 +463,8 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
         if brief_context is not None:
             _check_context(db,now,brief_context,revisions)
             from . import org_checkins
-            if not lookup and org_checkins.early(db,key) and not org_checkins.current(db,now,actor,brief_context):
-                raise Interrupted()
+            if org_checkins.early(db,key) and not org_checkins.current(db,now,actor,brief_context):
+                raise _SupportChanged()
         ctl = settings(db)
         used = allowance(db,now)
         if used["calls"] >= ctl["budget"]:
@@ -520,7 +524,9 @@ def _receipt(db, key, now, usage, status, result="", unspent=False, *, uncertain
            status=CASE WHEN status IN ('preparing','working') THEN ? ELSE status END,
            result=? WHERE id=? AND finished_at IS NULL""", (now,inp,out,unspent,status,result,key))
     if changed.rowcount and not uncertain:
-        org_dispatch.settle(db,key,now,completed=status=="completed")
+        # A superseded check ended before the next send. Even if its search
+        # was paid, the answer is known unsent and needs no retry.
+        org_dispatch.settle(db,key,now,completed=status=="completed" or (unspent and status=="superseded"))
     if changed.rowcount and hasattr(usage,"cached") and not unspent:
         from .cloud_usage import record
         record(db,key,usage)
@@ -1144,6 +1150,9 @@ def process_one(swarm, *, clock=time.time):
                 # Recording consumed the prior wake. An archive or reassignment
                 # can now cancel this correction without advancing ordinary work.
                 db.execute("INSERT OR REPLACE INTO org_brief_wakes VALUES(?,?,?)",(actor,*recovery))
+    except _SupportChanged:
+        with database(path,write=True) as db:
+            _receipt(db,key,int(clock()),None,"superseded","Support request changed",unspent=True)
     except Interrupted:
         with database(path,write=True) as db:
             # A sibling's provider error can stop the team without advancing

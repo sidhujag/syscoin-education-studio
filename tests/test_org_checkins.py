@@ -68,6 +68,11 @@ class Support(TestCase):
             "UPDATE org_minds SET last_at=? WHERE id='spanish-examples'",f.now)))
         self.assertEqual(f.usage()["calls"],0)
         self.assertFalse(f.sent)
+        f.restart()
+        self.assertFalse(f.tick(after=299))
+        self.assertTrue(f.tick(after=1))
+        self.assertEqual([x["member_id"] for x in f.sent[-1]["team_check"]],["spanish-glossary"])
+        self.assertEqual(f.usage()["calls"],1)
 
     def test_resolution_during_inference_preserves_usage_but_cancels_obsolete_followup(self):
         f=self.f
@@ -81,6 +86,12 @@ class Support(TestCase):
         self.assertFalse(f.tick(after=5))
 
     def test_search_continuation_remains_one_operational_check(self):
+        self.search_check(False)
+
+    def test_resolved_before_continuation_costs_only_the_confirmed_lookup(self):
+        self.search_check(True)
+
+    def search_check(self,resolved):
         from unittest.mock import Mock
         from studio.cloud_provider import Provider
         from studio.cloud_tools import Search
@@ -88,6 +99,8 @@ class Support(TestCase):
         self.blocked()
         def respond(*args,**kw):
             if "continuation" in kw:
+                if resolved:
+                    f.update("UPDATE org_minds SET last_at=? WHERE id='spanish-examples'",f.now)
                 return f.provider(*args,**kw)
             self.assertTrue(kw.get("lookup"))
             kw["before_send"]()
@@ -97,7 +110,9 @@ class Support(TestCase):
         f.swarm.org_api_request=provider
         f.swarm.org_cloud_engineering=True
         self.assertTrue(f.tick(after=H))
-        self.assertEqual(f.usage()["calls"],2)
+        self.assertEqual(f.usage()["calls"],1 if resolved else 2)
+        self.assertFalse(f.rows("SELECT * FROM org_pending_sends"))
+        self.assertEqual(len(f.sent),0 if resolved else 1)
         self.assertEqual(tuple(f.one("SELECT extra,turn FROM org_checkins")),(1,2))
         self.assertEqual(f.one("SELECT next_at FROM org_minds WHERE id='community-spanish'")[0],scripted.NOW+24*H)
         f.restart()

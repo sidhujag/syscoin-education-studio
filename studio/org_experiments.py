@@ -22,7 +22,10 @@ _GOALS = {
 }
 _TOPIC = re.compile(r"\b(?:stud(?:y|ies)|experiments?|hypothes[ie]s|controlled trial|cohort|experimentos?|estudios?)\b",re.I)
 _STUDY = r"\b(?:stud(?:y|ies)|experiments?|estudios?|experimentos?)\b"
-_LABEL = r"(?:(?:(?:number|no|n[úu]m(?:ero)?|id)\.?|n\.?[º°])\s*[:#]?|[:#])\s*"
+# Each message is its own source. Never join a noun or label at the end of
+# one question to a number in another.
+_GAP = r"[^\S\r\n]*"
+_LABEL = r"(?:(?:(?:number|no|n[úu]m(?:ero)?|id)\.?|n\.?[º°])"+_GAP+r"[:#]?|[:#])"+_GAP
 _DURATION = (r"ms|s|secs?|segs?|mins?|h|hrs?|seconds?|minutes?|hours?|(?:business\s+)?days?|weeks?|months?|years?|"
              r"segundos?|minutos?|horas?|d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?")
 _AMOUNT = (r"usd|cad|eur|gbp|sys|btc|eth|usdt|usdc|cents?|(?:us\s+)?dollars?|pounds?|"
@@ -34,7 +37,7 @@ _MEASURE = re.compile(r"[$€£]\s*\d+(?:[.,]\d+)?|\b\d+"+_UNIT,re.I)
 # of the sentence. Unknown units and compound quantities must not select a task.
 _BOUNDARY = (r"[^\S\n]*(?:$|[.,;:?!…)\]\n]|(?:and|or|but|after|before|because|if|for|until|running|is|was|has|"
              r"y|o|pero|despu[eé]s|antes|porque|si|para|hasta|activ[oa]|es|est[aá]|sigue)\b)")
-_NUMBER = re.compile(_STUDY+r"\s*(?:"+_LABEL+r"|(?=\d{1,16}\b"+_BOUNDARY+r"))(\d{1,16})\b(?![.,/]\d|%)",re.I)
+_NUMBER = re.compile(_STUDY+_GAP+r"(?:"+_LABEL+r"|(?=\d{1,16}\b"+_BOUNDARY+r"))(\d{1,16})\b(?![.,/]\d|%)",re.I)
 _OTHER_NUMBER = re.compile(r"\b(?:work|project|task|job|issue|pr|pull request|build|ticket|case|proyecto|tarea|"
                            r"release|versi[oó]n|lanzamiento)\b\s*(?:"+_LABEL+r")?v?\d+(?:\.\d+)*\b",re.I)
 _MAX_REQUESTS = 6

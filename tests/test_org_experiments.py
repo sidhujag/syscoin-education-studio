@@ -352,6 +352,16 @@ class AgentStudies(TestCase):
         ctx=self.offer("coordinator",messages=[dict(body="Check study 1"),dict(body="Hours are in UTC.")])[0]
         self.assertEqual(ctx["experiments"]["requested"]["id"],1)
 
+    def test_a_second_message_cannot_supply_the_study_number(self):
+        studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
+        for first in ("Check the study", "Revisa el estudio", "Check study #", "Mira el experimento n.º"):
+            with self.subTest(first=first):
+                ctx,schema,_=self.offer("coordinator",messages=[dict(body=first),dict(body="1 is the sample size.")])
+                self.assertNotIn("task",ctx.get("experiments",{}))
+                self.assertNotIn("stop_study",str(schema))
+                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
+                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
+
     def test_unnumbered_conversation_does_not_inherit_the_next_assignment(self):
         studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
         for text in ("Stop the second study.","Stop study No. unknown.","How did the experiment go?","Stop study #2.5."):

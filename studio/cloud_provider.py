@@ -272,8 +272,10 @@ class Provider:
             # Strict output requires all keys on the wire. An absent optional
             # choice in a saved reply must not invalidate the completed work.
             if name=="organization_turn":
-                for field in ("follow_up","inbox_for","decision_work","skill","economy","guide","study"):
-                    if field in spec.get("properties",{}) and field not in spec["required"]:
+                # A new optional action still needs a choice in every fresh
+                # strict response. Let the offered schema define the list.
+                for field in spec["properties"]:
+                    if field not in spec["required"]:
                         spec["required"].append(field)
                 # Older compute choices omit the optional trial parameters.
                 if compute:=spec.get("properties",{}).get("compute"):

@@ -17,7 +17,7 @@ import secrets
 import signal
 import time
 
-from . import cloud_calendar, cloud_voice, org_attendance, org_store as store
+from . import cloud_calendar, cloud_voice, org_attendance, org_invited, org_store as store
 from .attendee import Attendee
 
 LOG=logging.getLogger(__name__)
@@ -819,8 +819,10 @@ def _poll(service,calendar,api,now,running):
                     ON CONFLICT(id) DO UPDATE SET generation=generation+1 RETURNING generation""").fetchone()[0]
     _reconcile(service,api,now,running)
     error=None
+    replies=[]
     try:
-        events=calendar.poll(now)
+        events=(calendar.poll(now,replies=replies) if isinstance(calendar,cloud_calendar.Calendar)
+                else calendar.poll(now))
         if time.time()-now>=org_attendance.FRESH:
             raise store.Conflict("The calendar check took too long.")
     except Exception as exc:
@@ -842,6 +844,8 @@ def _poll(service,calendar,api,now,running):
         # A slow Calendar response must not backdate a departure into the
         # receipt grace period. Explicit owner holds still have their own cutoff.
         choices=org_attendance.sync(db,events,stamp)
+        org_invited.sync(db,getattr(getattr(service,"config",None),"owner",None),
+                         generation,now,stamp,() if error else replies)
         # Never schedule an active ticket belonging to a different watcher.
         selected={a:i for a,i in choices.items() if i.ticket in running or not db.execute(
             "SELECT 1 FROM org_calls WHERE ticket=?",(i.ticket,)).fetchone()}

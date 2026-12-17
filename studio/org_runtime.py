@@ -759,8 +759,11 @@ def _staffing_target(context,result):
     return source if type(source) is int and source in ids else 0
 
 
-def _separate_attendance(db,actor,now,context,result,receipt,marked):
-    """Keep attendance for a separate owner DM out of a staffing receipt."""
+_UNSENT_HANDOFF="I did not send the separate team message."
+
+
+def _separate_attendance(db,actor,now,context,result,receipt,marked,*,unsent=None):
+    """Keep attendance for a separate owner DM out of a staffing or mail receipt."""
     source=result.get("meet_request")
     if not receipt or context.get("group_request"):
         return False
@@ -779,6 +782,9 @@ def _separate_attendance(db,actor,now,context,result,receipt,marked):
     if not selected:
         return False
     from . import org_attendance, org_delivery, org_review_links
+    if unsent and selected[0]["id"] in unsent:
+        receipt+=" "+_UNSENT_HANDOFF
+        unsent.remove(selected[0]["id"])
     body=org_attendance.with_answer(receipt,{},dict(other_answer=_independent_answer(result)))
     org_delivery.acknowledge(db,actor,{"messages":selected},body,now=now)
     reply=event(db,now,actor,"progress","Meet attendance",body)
@@ -848,6 +854,8 @@ def _staged_receipt(result):
 
 def _independent_answer(result):
     """Do not turn a copied proposal into confirmation of an action."""
+    if result.get("other_answer_for")==0:
+        return ""
     try:
         answer=clean(result.get("other_answer",""),2000,"additional answer",optional=True)
     except ValueError:
@@ -905,6 +913,88 @@ def _decision_status(result,correction,outcomes):
         if isinstance(receipt,Held) or (correction and selected):
             parts.append(label+" held.")
     return " ".join(parts)
+
+
+def _mail_delivery(context,delivery,result):
+    """Keep private account receipts on their own questions, before advancing unread cursors."""
+    # Both account offers may be declined. A separate execution and its
+    # explicit answer still belong to just that owner's question.
+    if not (result.get("signup") or result.get("correspondence") or
+            (result.get("other_answer_for") and _staged_receipt(result) and _independent_answer(result))):
+        return delivery,{},set()
+    from . import org_signup_returns
+    ids=set(org_replies.questions(delivery))
+    source=org_signup_returns.source(context,result) if result.get("signup") else 0
+    other=ids-{source}
+    # Account actions suppress outbound team messages, including a request
+    # explicitly bound to another owner DM. Never send pre-execution claims.
+    single=next(iter(ids)) if len(ids)==1 and (source in ids or result.get("correspondence")) else None
+    unsent={m.get("for_owner",single) for m in result["messages"] if m.get("action")
+            or m.get("attendance_for") or m.get("subject","").strip() or m.get("body","").strip()} & ids
+    separate=set()
+    if result.get("meet_status") or result.get("meet_action","none")!="none":
+        # Leave this message for _separate_attendance and its own exact receipt.
+        requested=result.get("meet_request")
+        if requested in other and (result.get("signup") or len(ids)>1):
+            separate.add(requested)
+        elif not requested and result.get("signup") and result.get("meet_action")=="none":
+            separate=other.copy()
+    # Bind only to owner DMs in this packet. A receipt for a different
+    # operation (including Meet) cannot settle an unrelated question.
+    answer=_independent_answer(result)
+    target=result.get("other_answer_for") if answer else None
+    # A Meet request sharing the exact email or answer DM gets one receipt.
+    shared=separate & {result.get("email_question")} & {result.get("meet_request")} if result.get("correspondence") else set()
+    if target in separate and target==result.get("meet_request"):
+        shared.add(target)
+    separate-=shared
+    remaining=other-separate
+    email=set()
+    if result.get("correspondence"):
+        if "email_question" in result:
+            email=remaining & {result["email_question"]}
+        else:
+            # Earlier replies knew only the registration, Meet and handoff
+            # sources. Preserve the combined email reply when ambiguous.
+            email=(remaining-unsent-{target}) or remaining
+            if len(email)>1 and not answer and separate:
+                # No source tells us which DM requested the mail. The
+                # status alone cannot mark the rest of the batch read.
+                email=set()
+    answered=set()
+    if answer:
+        if target:
+            answered=ids & {target}
+        else:
+            # Keep a combined Meet answer only if no other question
+            # remains. An explicit handoff has its own outcome as well.
+            free=remaining-email
+            answered=(free-unsent) or free
+            if not answered and (not separate or len(email)>1):
+                answered=remaining
+    # An independent registration cannot take the task receipt away from
+    # an explicitly selected email question. Older turns have no selector.
+    primary={source} if result.get("signup") else email
+    if result.get("signup_question")==0 and result.get("email_question") in email:
+        primary=email
+    covered=primary | answered | email | unsent
+    if not result.get("signup") and "email_question" not in result and not target:
+        primary=covered
+    messages=[m for m in delivery["messages"] if m["id"] not in ids or
+              m["id"] in covered and m["id"] not in separate]
+    # One receipt per set of matching outcomes, with no duplicate answers.
+    outcomes={"email":email,"handoff":unsent,"answer":answered,"meet":shared}
+    # Independent account actions leave the main report unbound. Keep a
+    # refused task on the explicitly answered DM, never an inferred sibling.
+    if target in answered and not source and not email:
+        outcomes["task"]={target}
+    extra={}
+    for msg in messages:
+        key=msg["id"]
+        if key in other and key not in primary:
+            parts=frozenset(label for label,requests in outcomes.items() if key in requests)
+            extra.setdefault(parts,[]).append(msg)
+    return dict(delivery,messages=messages),extra,unsent
 
 
 def _append_task_answer(db,report_id,group_answer,answer):
@@ -1008,6 +1098,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # full original context for staffing checks and all other actions.
         pending = set(org_replies.questions(context)) - {source}
         delivery = dict(context,messages=[m for m in context["messages"] if m["id"] not in pending])
+    delivery,mail_answers,unsent=_mail_delivery(context,delivery,result)
+    separate_email=any("email" in parts for parts in mail_answers)
     # Wait for the vote before advancing an unrelated owner's attachment cursor.
     # A held project already has a separate rollback and correction path.
     review_mail=[]
@@ -1131,14 +1223,20 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 correction=cloud_turn.stage(db,who,key,now,context,result,trace=trace,inputs=inputs)
                 if not correction:
                     staged=_staged_receipt(result)
-            # An open task can remove the choice entirely. An explicitly
-            # unselected task still leaves the ordinary report untouched.
-            if not reader and (staged or correction or (not staffing and ("task" not in result or private_decision))):
+            # Other private offers can request a separate answer even if the
+            # member declined both mail and the optional execution slot.
+            mail_question=("signup_offer" in context or "mail_choices" in context) and org_replies.questions(delivery)
+            if not reader and (staged or correction or
+                    (not staffing and ("task" not in result or private_decision or mail_question))):
                 task_answer=_independent_answer(result)
             if correction:
                 # The offer can expire while a different member commits a task.
                 # Never circulate the planned launch as a completed action.
                 held = correction.detail
+                if result.get("signup") and result.get("signup_question")!=0:
+                    held+=" No registration was queued."
+                if result.get("correspondence") and result.get("email_question")!=0 and not separate_email:
+                    held+=" No email was queued."
                 result=dict(result,other_answer=held,follow_up="",team_lesson="",messages=[])
                 memory=""
         if not held:
@@ -1169,11 +1267,16 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     from . import org_mailbox
     attendance=departure or (None if held and not correction else org_attendance.apply(db,actor,now,context,result))
     # A task refusal replaces other_answer for the task receipt only.
-    separate=dict(result,other_answer=task_answer) if correction else result
-    if _separate_attendance(db,actor,now,context,separate,attendance,delivery["messages"]):
+    attendance_result=dict(result,other_answer=task_answer) if correction else result
+    reserved=any("answer" in parts for parts in mail_answers) or (
+        result.get("other_answer_for") and result["other_answer_for"] in org_replies.questions(delivery))
+    if reserved:
+        attendance_result=dict(attendance_result,other_answer="")
+    if _separate_attendance(db,actor,now,context,attendance_result,attendance,delivery["messages"],unsent=unsent):
         attendance=None
-        task_answer=""
-        result=dict(result,other_answer="")
+        if not reserved:
+            task_answer=""
+            result=dict(result,other_answer="")
     settled=set()
     mailbox=None if held else org_mailbox.request(db,actor,now,context,result,settled=settled)
     from . import org_skills, org_economy, org_routes, org_guides
@@ -1183,31 +1286,42 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     skill = None if held else org_skills.apply(db,who,context,result,now)
     contribution = None if held else org_economy.apply(db,who,context,result,now)
     experiment=None if held else org_experiments.apply(db,who,now,context,result)
-    from . import org_operations,org_public,org_requests
+    from . import org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup
     post=None if held else org_public.apply(db,who,context,result,now)
     rollout=None if held else org_operations.apply(db,who,context,result,now)
     request=None if held else org_requests.apply(db,who,context,result,now)
+    correspondence=None if held else org_correspondence.apply(db,who,context,result,now)
+    registration=None if held else org_enrollment_signup.apply(db,who,context,result,now)
     # Keep each private receipt paired with a fixed label safe for the decider.
     outcomes=(("study",experiment,"Study"),("public_post",post,"Public action"),
               ("rpc_rollout",rollout,"RPC rollout"),("service_request",request,"Service request"),
+              ("signup",registration,"Registration"),("correspondence",correspondence,"Email"),
               ("guide",guide,"Guide"),("skill",skill,"Skill"),("economy",contribution,"Credit"))
-    receipts=tuple(receipt for _,receipt,_ in outcomes)
-    if experiment or post or rollout or request:
+    external=(experiment,post,rollout,request)
+    tools=(guide,skill,contribution)
+    if any(external) or correspondence or registration:
         # These actions have their own delivery/review path. Do not circulate
         # the model's pre-execution claim as an independent status receipt.
         result=dict(result,messages=[],other_answer=_independent_answer(result))
-    rejected=any(isinstance(item,Held) for item in receipts)
+    rejected=any(isinstance(item,Held) for item in (*external,correspondence,registration,*tools))
     if rejected:
         # An uncommitted action cannot be announced or passed on as knowledge.
         signal="blocked"
         focus,outlook=who["focus"],who["outlook"]
         result=dict(result,other_answer=_independent_answer(result),messages=[])
     decision_notice=""
-    if delegation and (request or post or rollout) and not rejected:
+    if delegation and (registration or correspondence or request or post or rollout) and not rejected:
         # A draft or queue entry can still be awaiting review or delivery.
         # Only the private action receipt can confirm what actually happened.
         if _separate_question(delegation[1],_independent_answer(result)):
-            delegation=("Decision needed · Action unconfirmed",delegation[1])
+            pending=[]
+            if registration:
+                pending.append("Registration queued, unverified")
+            if correspondence:
+                pending.append("Email delivery unconfirmed")
+            if request or post or rollout:
+                pending.append("Action unconfirmed")
+            delegation=("Decision needed · "+" · ".join(pending),delegation[1])
         else:
             signal="blocked"
             decision_notice="I held the decision request because I couldn't separate it from the proposed action."
@@ -1223,9 +1337,43 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             decision_notice="I also held the decision request because I couldn't separate it from the proposed action."
     if signal=="delegate" and not org_decisions.enabled(db):
         signal = "owner"
+    separate=[]
+    if (registration or correspondence or correction) and mail_answers:
+        answer=task_answer if correction else _independent_answer(result)
+        email_receipt="No email was queued." if correction else correspondence
+        for parts,questions in mail_answers.items():
+            prefix=" ".join(filter(None,(attendance if "meet" in parts else "",
+                correction.detail if correction and "task" in parts else "",
+                email_receipt if "email" in parts else "",_UNSENT_HANDOFF if "handoff" in parts else "")))
+            text=answer if "answer" in parts else ""
+            body=org_attendance.with_answer(prefix,{},dict(other_answer=text)) if prefix else text
+            if body:
+                separate.append((questions,body))
+                unsent.difference_update(m["id"] for m in questions)
+        if any("meet" in parts for parts in mail_answers):
+            attendance=None
+        if separate_email:
+            correspondence=None
+        if any("answer" in parts for parts in mail_answers):
+            task_answer=""
+            # On refusal this field now holds the task receipt, which can
+            # still accompany a Meet status on the primary question.
+            if not correction:
+                result=dict(result,other_answer="")
+    # Keep independent actions in their own ledgers. Only combine the
+    # receipts when the owner requested both on the same message.
+    if registration and correspondence:
+        if result.get("email_question")==0:
+            correspondence=None
+        elif result.get("signup_question")==0 and result.get("email_question"):
+            registration=None
+    if correction and unsent:
+        held=report=held+" "+_UNSENT_HANDOFF
+    withheld=_UNSENT_HANDOFF if unsent and (registration or correspondence) else ""
     if signal not in ("delegate","owner"):
         delegation=None
     action_receipt=""
+    receipts=(*external,correspondence,registration,*tools,withheld)
     actions=(attendance,mailbox,*receipts)
     if any(actions) or (staged and signal=="owner") or (team_receipt and (delegation or staged or held)):
         if not reader and not held:
@@ -1243,7 +1391,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         action_receipt=" ".join(filter(None,(staged,team,*actions)))
         title=("Meet attendance" if attendance else "Inbox request" if mailbox else
                "Study decision" if experiment else "Project account" if post else "RPC rollout" if rollout else
-               "Service request" if request else "Reference guide" if guide else "Shared tool" if skill else "Contribution" if contribution else "Team change")
+               "Service request" if request else "Email" if correspondence else
+               "Account registration" if registration else
+               "Reference guide" if guide else "Shared tool" if skill else "Contribution" if contribution else "Team change")
         # A late return can still answer an independent question. Apply the
         # usual length and content checks without repeating a settled receipt.
         prefix=" ".join(filter(None,(staged,team,attendance,*receipts))) if settled else action_receipt
@@ -1419,7 +1569,14 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         result=dict(result,team_lesson="")
     if not retry and not pending_answer:
         # Bind once, after the outgoing messages have their final outcomes.
-        org_chat.answer(db,actor,chat_report,delivery["messages"]+followups)
+        messages=delivery["messages"]+followups
+        for questions,body in separate:
+            independent=event(db,now,actor,"progress","Additional answer",body)
+            org_lineage.inherit(db,"event",report_id,independent)
+            org_review_links.bind(db,independent,set(org_review_links.copied(db,context,body)))
+            org_chat.answer(db,actor,independent,questions)
+            messages=[m for m in messages if m not in questions]
+        org_chat.answer(db,actor,chat_report,messages)
     if task_answer and (not action_receipt or correction or failures or decision_held):
         _append_task_answer(db,chat_report,group_answer,task_answer)
     elif not failures and group_answer:
@@ -1635,12 +1792,19 @@ def process_one(swarm, *, clock=time.time):
             org_sessions.recall(db,who,now,context,inputs)
             instructions+=org_quality.offer(db,who,now,context,schema,inputs)
             instructions+=org_experiments.offer(db,who,now,context,schema)
-            from . import org_operations,org_public,org_requests
-            for capability in (org_operations,org_public,org_requests):
+            from . import org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup
+            for capability in (org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup):
                 instructions+=capability.offer(db,who,context,schema,now)
-            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study")):
+            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study","correspondence","signup")):
                 schema["properties"].setdefault("other_answer",{"type":"string"})
                 instructions+="\nUse other_answer for independent answers separate from the proposed action."
+            if {"signup","correspondence"} & schema["properties"].keys() and len(ids:=org_replies.questions(context))>1:
+                schema["properties"]["other_answer_for"]={"type":"integer","enum":[0,*ids]}
+                instructions+=("\nSet other_answer_for to the exact owner DM ID answered by other_answer, "
+                               "even if it also requests an action. Use 0 for no answer.")
+                if "correspondence" in schema["properties"]:
+                    schema["properties"]["email_question"]={"type":"integer","enum":[0,*ids]}
+                    instructions+=" Set email_question to the owner DM ID requesting correspondence, or 0 for none."
             if study_wake and not (support or any(context.get(k) for k in ("messages","voice_request",
                     "group_request","review_cycle","decision_request","meet","owner_followups"))):
                 if not context.get("experiments",{}).get("task"):

@@ -76,7 +76,7 @@ def _accounts(db,now):
 
 
 def _scope(db,now):
-    from . import cloud_services
+    from . import cloud_services, org_correspondence
     roster=[dict(r,simulated=bool(r["simulated"])) for r in db.execute("""
         SELECT id,name,role,rank,parent_id AS manager_id,
                EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id) AS simulated
@@ -84,6 +84,7 @@ def _scope(db,now):
     offers=[*_drafts(db),*_accounts(db,now)]
     for source in (org_operations,cloud_services):
         offers.extend((t,t["target"]) for t in source.targets(db,now))
+    offers.extend(org_correspondence.targets(db,now))
     changes=(list(map(tuple,db.execute("SELECT id,revision FROM org_grants ORDER BY id")))
              if org_grants.installed(db) else [])
     # The display name alone does not identify a checkout, account revision or rollout plan.
@@ -154,6 +155,9 @@ def _grant(db,now,data):
 
 def _apply(db,now,data):
     action=data.get("action")
+    if action in ("mail_contact","mail_withdraw","mail_cancel"):
+        from . import org_correspondence
+        return org_correspondence.edit(db,now,data)
     if action=="grant":
         return _grant(db,now,data)
     if action in ("pause","revoke"):
@@ -185,7 +189,9 @@ def decide(db,now,data):
 
 def view(db,now):
     """Always read current state, including after a retry of an older decision."""
+    from . import org_correspondence
     board=_scope(db,now)
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),
+                mail=org_correspondence.view(db,now),
                 studies=[_study(s) for s in org_learning.view(db,now)],
                 grants=_permissions(db,now,board["targets"]),outcomes=list(_outcomes(db,now)))

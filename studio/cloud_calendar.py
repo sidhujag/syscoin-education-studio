@@ -43,29 +43,56 @@ def _time(value):
     return int(result.timestamp())
 
 
-def invitations(events, owner, accounts, now):
+def invitations(events, owner, accounts, now, *, replies=None):
     """Admit confirmed occurrences only. Two simultaneous invitations require a choice."""
     found={}
+    eligible=[]
+    seen,duplicate=set(),set()
     for event in events:
+        if not isinstance(event,dict):
+            continue
+        ident=event.get("id")
+        if replies is not None and isinstance(ident,str):
+            if ident in seen:
+                duplicate.add(ident)
+            seen.add(ident)
+        organizer=event.get("organizer")
         if (event.get("status")!="confirmed" or event.get("attendeesOmitted")
-                or event.get("organizer",{}).get("email","").casefold()!=owner.casefold()):
+                or not isinstance(organizer,dict) or not isinstance(organizer.get("email"),str)
+                or organizer["email"].casefold()!=owner.casefold()):
             continue
         link=event.get("hangoutLink","")
-        if not re.fullmatch(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}",link):
+        if not isinstance(link,str) or not re.fullmatch(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}",link):
             continue
         try:
             start=_time(event["start"]["dateTime"])
             end=min(start+1800,_time(event["end"]["dateTime"]))
         except (TypeError,ValueError,KeyError):
             continue
-        if not start<=now<end or not event.get("id"):
+        if (not isinstance(ident,str) or not ident or end<=max(start,now)
+                or (start>now and (replies is None or start>=now+org_store.DAY))):
             continue
-        room=sha256((owner.casefold()+"\n"+event["id"]).encode()).hexdigest()
+        attendees=event.get("attendees")
+        if not isinstance(attendees,(list,tuple)):
+            continue
+        room=sha256((owner.casefold()+"\n"+ident).encode()).hexdigest()
         for actor,email in accounts.items():
-            matches=[a for a in event.get("attendees",()) if a.get("email","").casefold()==email.casefold()]
+            matches=[a for a in attendees if isinstance(a,dict) and isinstance(a.get("email"),str)
+                     and a["email"].casefold()==email.casefold()]
             if len(matches)==1 and matches[0].get("responseStatus") in ("accepted","needsAction","tentative"):
-                found.setdefault(actor,set()).add(Invitation(actor,room,link,start,end,email.casefold()))
-    return {a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}
+                invite=Invitation(actor,room,link,start,end,email.casefold())
+                if start<=now:
+                    found.setdefault(actor,set()).add(invite)
+                if replies is not None and matches[0]["email"].isascii():
+                    eligible.append((invite,event))
+    current={a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}
+    if replies is not None:
+        from . import org_invited
+        for invite,event in eligible:
+            if event["id"] not in duplicate and (invite.actor not in found or invite.actor in current):
+                if target:=org_invited.target(invite,event,owner):
+                    replies.append(target)
+    return current
 
 
 def contacts(db):
@@ -94,19 +121,38 @@ class Calendar:
         self.session=AuthorizedSession(Credentials.from_service_account_file(keyfile,scopes=[scope]))
         self.owner,self.workspace=owner,workspace
 
-    def poll(self, now):
+    def poll(self, now, *, replies=None):
         def stamp(t):
             return datetime.fromtimestamp(t,timezone.utc).isoformat()
         url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
+        detail="summary,recurringEventId,originalStartTime/dateTime," if replies is not None else ""
         params=dict(singleEvents="true",timeMin=stamp(now-1800),timeMax=stamp(now+1),
-                    maxResults=100,fields="nextPageToken,items(id,status,organizer/email,start/dateTime,"
+                    maxResults=100,fields=f"nextPageToken,items({detail}id,status,organizer/email,start/dateTime,"
                     "end/dateTime,hangoutLink,attendeesOmitted,attendees(email,responseStatus))")
+        if replies is not None:
+            replies.clear()
+            # Single expanded occurrences in time order. Future items must
+            # neither enter a call nor crowd current invitations off the page.
+            params.update(timeMax=stamp(now+org_store.DAY),orderBy="startTime",maxResults=101)
         r=self.session.get(url,params=params,timeout=6,allow_redirects=False)
         if r.status_code!=200:
             raise RuntimeError("Calendar read unavailable.")
         page=r.json()
-        if page.get("nextPageToken"):
-            raise RuntimeError("Invitation list is ambiguous.")
+        items=page.get("items",[])
+        if page.get("nextPageToken") or len(items)>100:
+            # Without a timed future boundary the current set may be incomplete.
+            # Never grant email authority from a partial snapshot.
+            if replies is None or not items or not _later(items[-1],now):
+                raise RuntimeError("Invitation list is ambiguous.")
+            if page.get("nextPageToken"):
+                replies=None
         with org_store.database(self.workspace) as db:
             accounts=contacts(db)
-        return invitations(page.get("items",[]),self.owner,accounts,now)
+        return invitations(items,self.owner,accounts,now,replies=replies)
+
+
+def _later(event, now):
+    try:
+        return _time(event["start"]["dateTime"])>now
+    except (TypeError,ValueError,KeyError):
+        return False

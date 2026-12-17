@@ -10,7 +10,8 @@ from . import org_roster, org_store as store
 
 
 SERVICE_ACTIONS = ("service_read", "service_write", "service_compute")
-ACTIONS = ("draft_pr", "social_read", "publish", "correct", "rpc_rollout", *SERVICE_ACTIONS)
+EMAIL_ACTIONS = ("email_reply", "email_send")
+ACTIONS = ("draft_pr", "social_read", "publish", "correct", "rpc_rollout", *SERVICE_ACTIONS, *EMAIL_ACTIONS)
 _MAX = 2**53-1  # Integer USD micros must survive a browser round trip.
 _FIELDS = {"action", "operation", "actor", "team", "target", "day_limit", "expires_at",
            "limit_micros", "max_micros", "evidence", "remedy", "confirm"}
@@ -79,6 +80,9 @@ def manage(db, now, data, targets):
             raise store.Conflict("Permission changed. Refresh and review it again.")
         return {"id": key, "revision": revision+1}
 
+    mail = data.get("operation") in EMAIL_ACTIONS
+    if mail:
+        fields.discard("included")
     if action != "grant" or fields != _FIELDS or data["confirm"] is not True:
         raise ValueError("Confirm the exact permission to grant.")
     operation, target = data["operation"], data["target"]
@@ -91,6 +95,17 @@ def manage(db, now, data, targets):
     daily = store.integer(data["day_limit"], 1, 1000, "actions per day")
     total = store.integer(data["limit_micros"], 0, _MAX, "total budget in USD micros")
     maximum = store.integer(data["max_micros"], 0, total, "per-action limit in USD micros")
+    if mail:
+        # Zero is an explicit assertion of included pricing. Never infer a free operation.
+        if data.get("included", False) is not (maximum == 0):
+            raise ValueError("Confirm included email pricing or set a positive upper bound.")
+        from . import org_correspondence
+        operator = next((t["operator"] for t,_ in org_correspondence.targets(db,now)
+                         if t["action"]==operation and t["target"]==target),None)
+        if operator not in paths:
+            raise ValueError("Choose the currently verified inbox and its operator.")
+        # A manager may authorize a team inbox. Only the pinned member may use it.
+        paths = {operator: paths[operator]}
     evidence = store.clean(data["evidence"], 240, "evidence required")
     remedy = store.clean(data["remedy"], 240, "correction plan")
     install(db)
@@ -118,6 +133,10 @@ def find(db, now, actor, action, target):
     row = db.execute("""SELECT g.* FROM org_grant_members m JOIN org_grants g ON m.grant_id=g.id
         WHERE m.member=? AND m.path=? AND g.action=? AND g.target=? AND g.status='active'
         AND g.created_at<=? AND ?<g.expires_at""", (actor, path, action, target, now, now)).fetchone()
+    if row and action in EMAIL_ACTIONS:
+        from . import org_correspondence
+        if not org_correspondence.bound(db, now, actor, action, target):
+            return None
     return dict(row) if row else None
 
 
@@ -138,10 +157,17 @@ def view(db, now):
     for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC"):
         item = dict(row)
         item["team"] = bool(item["team"])
+        if item["action"] in EMAIL_ACTIONS:
+            item["included"] = item["max_micros"] == 0
         if item["status"] != "revoked" and item["expires_at"] <= now:
             item["status"] = "expired"
         elif item["status"] == "active":
-            valid = find(db, now, item["actor"], item["action"], item["target"])
+            operator = item["actor"]
+            if item["action"] in EMAIL_ACTIONS:
+                member = db.execute("SELECT member FROM org_grant_members WHERE grant_id=?", (item["id"],)).fetchone()
+                if member:
+                    operator = member[0]
+            valid = find(db, now, operator, item["action"], item["target"])
             if not valid or valid["id"] != item["id"]:
                 item["status"] = "paused"
         item["spent_micros"], item["held_micros"], _ = _usage(db, now, item["id"])
@@ -160,6 +186,8 @@ def claim(db, now, actor, action, target, request_id, *, max_micros=0, evidence,
     if not grant or (grant_id is not None and (type(grant_id) is not int or grant_id != grant["id"])):
         return None
     if type(max_micros) is not int or not 0 <= max_micros <= grant["max_micros"]:
+        return None
+    if action in EMAIL_ACTIONS and max_micros != grant["max_micros"]:
         return None
     try:
         request = _digest(store.clean(request_id, 240, "request ID"))

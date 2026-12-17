@@ -41,6 +41,14 @@ Select one listed action and target. Set the expiry, daily limit, maximum per op
 | Publish or correct | A verified project account with writes enabled | Separate permission for each action. The current manager must also review the exact draft. Corrections refer to an existing accepted post. |
 | Testnet RPC rollout | An enabled, unexpired [operator plan](operations.md) for a primary and standby | The ordered pair, registrations, chain and group revision are bound. Enrolled servers need recent healthy reports. A busy or unresolved pair is unavailable. The controller checks live health, cost and rollback conditions independently. |
 | Read, write or compute | A [registered service connection](service-connections.md) | One permission covers the listed category on that connection version. Each call must fit the per-action limit and remaining allowance. |
+| Reply by email | A verified AgentMail inbox | The named member may answer an eligible inquiry. For a calendar invitation, only the verified organizer can receive the reply. BotsInbox receives only. |
+| Email a contact | An active opt-in from a recent inquiry to that inbox | One permission covers that member and contact for the agreed purpose. |
+
+### Email contacts
+
+In **Email contacts and activity**, choose a recent inquiry and record the sender’s explicit consent, name, purpose and duration. Studio takes the address directly from that inquiry. Consent expires at most seven days after the inquiry. Recording consent alone gives no sending authority. Use **New permission** to allow the contact email. If the per-action cap is zero, confirm the plan includes that operation at no extra charge.
+
+**Withdraw consent** cancels pending email for that inquiry. **Cancel unsent email** cancels an individual queued message or one still being checked. Email already submitted cannot be recalled. Provider acceptance does not confirm delivery.
 
 Blocked, disconnected or degraded accounts cannot receive a new grant. A displayed target confirms local eligibility only. It cannot verify a worker's live credentials, remote availability or the actual bill. Account reconnection to the same permanent identity or restoration of a staged target can make an existing grant usable again. Revoke the grant to end that permission.
 
@@ -48,6 +56,6 @@ Blocked, disconnected or degraded accounts cannot receive a new grant. A display
 
 Pause prevents new operations. Revoke ends the grant. Both remain available when an integration disappears. To replace paused access, revoke it and review a new grant. An operation already dispatched may finish after Stop or revocation. The ledger keeps unresolved amounts held and records late receipts without reopening permission. Check the provider before acting on an unconfirmed submission.
 
-The portal uses `GET /api/studio?op=learning` and `POST /api/studio?op=learning_action`. A new grant echoes the opaque `scope` from the displayed board and requires `confirm: true`. The server checks the roster, target bindings and permission revisions in the same transaction. Refresh and review again if they changed. Other decisions use the record's `id` and `revision`.
+The portal uses `GET /api/studio?op=learning` and `POST /api/studio?op=learning_action`. A new grant echoes the opaque `scope` from the displayed board and requires `confirm: true`. The server checks the roster, target bindings and permission revisions in the same transaction. Refresh and review again if they changed. Permission changes and study decisions use the record's `id` and `revision`. Email opt-in uses the member and inquiry IDs. Withdrawal and cancellation use the contact or queue ID.
 
-When a response is lost, retry with the original `request_id` and identical fields. The server returns the saved `result` with its ID and revision alongside a current board. A newer board can show a later pause or revocation. Reusing a request ID for different fields fails. No retry creates a second permission or observation.
+When a response is lost, retry with the original `request_id` and identical fields. The server returns the saved `result` with its ID and revision, or ID and status for correspondence, alongside a current board. A newer board can show a later pause, revocation or withdrawal. Reusing a request ID for different fields fails. No retry creates a second permission, contact or observation.

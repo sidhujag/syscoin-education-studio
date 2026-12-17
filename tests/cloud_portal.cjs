@@ -4881,3 +4881,421 @@ test("Owner surface · saved methods and provider outcomes stay separate from si
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.equal(posts.length,0);
 });
+
+const mailTarget={action:"email_reply",operator:"dev-1",label:"dev-1 · operator@example.invalid",
+  target:"agentmail:"+"a".repeat(64),minimum_micros:0};
+const inquiry={id:12,actor:"dev-1",sender:"example@example.invalid",at:now-7*86400+3600};
+const mailContact={id:8,actor:"dev-1",source:12,address:inquiry.sender,name:"June",purpose:"Answer the setup question",
+  status:"active",expires_at:now+3600};
+const mailSend={...mailTarget,action:"email_send",label:mailTarget.label+" → June",target:mailTarget.target+":8"};
+const contactFields="#correspondence form ",grantFields="#permissions form:has([name=target]) ";
+async function mailPage(t,width,setup=()=>{}){
+  return learningPage(t,width,"settings",board=>{
+    board.mail={contacts:[],items:[],inquiries:[inquiry]};
+    board.actions.push("email_reply","email_send");
+    board.targets=[mailTarget];
+    setup(board);
+  });
+}
+async function consentForm(page){
+  await page.inspect("Email contacts");await page.inspect("Record a contact");
+  const {p}=page;
+  await p.selectOption(contactFields+"[name=source]","12");
+  await p.fill(contactFields+"[name=name]",mailContact.name);
+  await p.fill(contactFields+"[name=purpose]",mailContact.purpose);
+}
+function activateConsent(board){
+  board.mail.inquiries=[];board.mail.contacts=[{...mailContact}];
+  board.targets.push(mailSend);board.scope="after contact";
+}
+function mailResult(board,b,id,status){
+  return {...board,request_id:b.request_id,result:{id,status}};
+}
+
+for(const width of [320,1180]){
+  test("Correspondence · one opt-in, exact contact permission and withdrawal "+width,async t=>{
+    const page=await mailPage(t,width);
+    const {p,handlers,data,posts,click,inspect,response}=page;
+    await consentForm(page);
+    assert.ok(await p.isDisabled(contactFields+"button"));
+    assert.match(await p.innerText(contactFields),/example@example.invalid.*Alex Reed/);
+    assert.equal(await p.locator(contactFields+"[name=address]").count(),0);
+    await p.check(contactFields+"[name=consent]");
+    await p.fill(contactFields+"[name=hours]","168");
+    assert.ok(!await p.isChecked(contactFields+"[name=consent]"));
+    await p.check(contactFields+"[name=consent]");
+    p.once("dialog",d=>d.dismiss());await click(contactFields+"button");
+    assert.equal(posts.length,0);
+    const questions=[];
+    p.on("dialog",d=>{questions.push(d.message());return d.accept();});
+    handlers.learning_action=b=>{
+      activateConsent(data);return mailResult(data,b,8,"active");
+    };
+    await click(contactFields+"button");await p.getByText(/Opt-in recorded/).waitFor();
+    assert.equal(posts.length,1);
+    assert.deepEqual(posts[0].body,{action:"mail_contact",actor:"dev-1",source:12,name:mailContact.name,
+      purpose:mailContact.purpose,expires_at:now+3600,confirm:true,request_id:posts[0].body.request_id});
+    assert.ok(!JSON.stringify(posts).includes(inquiry.sender));
+    assert.match(questions[0],/June.*example@example.invalid/);
+    assert.ok(questions[0].includes(mailContact.purpose));
+    assert.ok(await p.isHidden(contactFields+"button"));
+    await inspect("New permission");
+    await p.selectOption(grantFields+"[name=target]","1");
+    assert.match(await p.innerText(grantFields),/June.*example@example.invalid.*Answer the setup question/);
+    await p.fill(grantFields+"[name=limit]","0.1");await p.fill(grantFields+"[name=max]","0.050001");
+    await p.fill(grantFields+"[name=evidence]","Retain receipt");
+    await p.fill(grantFields+"[name=remedy]","Withdraw the contact");
+    assert.ok(await p.isHidden(grantFields+"[name=included]"));
+    handlers.learning_action=b=>{
+      data.grants=[grantReceipt(b,["dev-1"],{included:false})];return response(b);
+    };
+    await click(grantFields+"button");await p.getByText(/Permission granted/).waitFor();
+    const grant=posts[1].body;
+    assert.equal(grant.actor,"dev-1");assert.equal(grant.team,false);
+    assert.equal(grant.operation,"email_send");assert.equal(grant.target,mailSend.target);
+    assert.equal(grant.max_micros,50001);assert.ok(!("included" in grant));
+    assert.ok(!JSON.stringify(grant).includes(inquiry.sender));
+    assert.ok(questions[1].includes(mailContact.purpose)&&questions[1].includes(inquiry.sender));
+    await inspect("June · active");
+    handlers.learning_action=b=>{
+      data.mail.contacts[0].status="withdrawn";data.grants[0].available=false;data.targets=[mailTarget];
+      return mailResult(data,b,8,"withdrawn");
+    };
+    await click('#correspondence button:text-is("Withdraw consent")');
+    await p.getByText(/Consent withdrawn/).waitFor();
+    assert.deepEqual(posts[2].body,{action:"mail_withdraw",id:8,request_id:posts[2].body.request_id});
+    assert.ok(await p.isHidden("#correspondence button:has-text('Withdraw consent')"));
+    await inspect("New permission");
+    assert.equal(await p.locator(grantFields+"[name=target] option").count(),2);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  });
+  test("Correspondence · included pricing can only be confirmed for the selected inbox "+width,async t=>{
+    const page=await mailPage(t,width,board=>board.targets.push({action:"draft_pr",target:"example/guide",label:"Example",minimum_micros:0}));
+    const {p,inspect,click,posts,data,response,handlers}=page;
+    await inspect("New permission");await p.selectOption(grantFields+"[name=target]","0");
+    assert.deepEqual(await p.locator(grantFields+"[name=actor] option").evaluateAll(choices=>choices.map(c=>c.value)),["","dev-1"]);
+    assert.ok(await p.isHidden(grantFields+"[name=actor]"));
+    assert.ok(await p.isHidden(grantFields+"[name=team]"));
+    await p.fill(grantFields+"[name=evidence]","Keep receipt");await p.fill(grantFields+"[name=remedy]","Pause replies");
+    assert.ok(await p.isDisabled(grantFields+"button"));
+    assert.match(await p.innerText(grantFields),/verified organizer/);
+    await p.check(grantFields+"[name=included]");
+    assert.ok(await p.isEnabled(grantFields+"button"));
+    await p.selectOption(grantFields+"[name=target]","1");
+    assert.ok(await p.isHidden(grantFields+"[name=included]"));
+    assert.ok(await p.isVisible(grantFields+"[name=actor]"));
+    await p.selectOption(grantFields+"[name=target]","0");
+    assert.ok(!await p.isChecked(grantFields+"[name=included]"));
+    await p.check(grantFields+"[name=included]");
+    handlers.learning_action=b=>{
+      data.grants=[grantReceipt(b,["dev-1"],{included:true})];
+      return response(b);
+    };
+    p.once("dialog",d=>d.accept());await click(grantFields+"button");await p.getByText(/Permission granted/).waitFor();
+    assert.equal(posts.length,1);assert.equal(posts[0].body.included,true);assert.equal(posts[0].body.max_micros,0);
+    assert.equal(posts[0].body.operation,"email_reply");
+    await inspect("#3 · Reply");assert.match(await p.innerText("#permissions"),/Included email pricing confirmed/);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  });
+}
+
+test("Correspondence · receive-only providers, retired actors and simulations cannot opt in",async t=>{
+  const {p,posts}=await mailPage(t,390,board=>{
+    board.roster[2].simulated=true;
+    board.targets=[mailTarget,{...mailTarget,target:"botsinbox:123",operator:"eng"},{...mailTarget,operator:"former"}];
+  });
+  assert.ok(await p.isHidden("#correspondence"));
+  assert.ok(await p.isHidden(grantFields+"[name=target]"));
+  assert.equal(posts.length,0);
+});
+
+test("Correspondence · a manager’s inbox permission stays with its operator",async t=>{
+  const {p,inspect,click,posts,data,response,handlers}=await mailPage(t,390,board=>{
+    board.targets=[{...mailTarget,operator:"eng"},mailSend];
+    board.mail.contacts=[mailContact];
+  });
+  await inspect("New permission");await p.selectOption(grantFields+"[name=target]","0");
+  assert.equal(await p.locator(grantFields+"[name=target] option").count(),2);
+  assert.equal(await p.inputValue(grantFields+"[name=actor]"),"eng");
+  assert.ok(await p.isHidden(grantFields+"[name=team]"));
+  await p.check(grantFields+"[name=included]");
+  await p.fill(grantFields+"[name=evidence]","Keep receipt");await p.fill(grantFields+"[name=remedy]","Pause replies");
+  handlers.learning_action=b=>{
+    data.grants=[grantReceipt(b,["eng"],{included:true})];
+    return response(b);
+  };
+  p.once("dialog",d=>d.accept());await click(grantFields+"button");await p.getByText(/Permission granted/).waitFor();
+  assert.equal(posts[0].body.actor,"eng");assert.equal(posts[0].body.team,false);
+  await inspect("#3 · Reply");assert.match(await p.innerText("#permissions"),/1 person · eng/);
+});
+
+test("Correspondence · a different inquiry clears consent and an expired inquiry cannot submit",async t=>{
+  const page=await mailPage(t,320,board=>board.mail.inquiries.push({...inquiry,id:13,sender:"new@example.invalid",at:now-7*86400+4}));
+  const {p,posts}=page;
+  await consentForm(page);await p.check(contactFields+"[name=consent]");
+  await p.selectOption(contactFields+"[name=source]","13");
+  for(const key of ["name","purpose"])assert.equal(await p.inputValue(contactFields+"[name="+key+"]"),"");
+  assert.ok(!await p.isChecked(contactFields+"[name=consent]"));
+  await p.fill(contactFields+"[name=name]","Second person");await p.fill(contactFields+"[name=purpose]","Help setup");
+  await p.check(contactFields+"[name=consent]");
+  assert.ok(await p.isEnabled(contactFields+"button"));
+  await p.clock.fastForward(5000);
+  await p.locator("#correspondence form").evaluate(form=>form.requestSubmit(form.querySelector("button")));
+  assert.match(await p.innerText(contactFields),/inquiry expired/);
+  assert.equal(posts.length,0);
+});
+
+test("Correspondence · lost consent, withdrawal and replay preserve current truth",async t=>{
+  const page=await mailPage(t,390);
+  const {p,data,handlers,click,posts}=page;
+  await consentForm(page);await p.check(contactFields+"[name=consent]");
+  handlers.learning_action=b=>{
+    if(posts.length===1){
+      activateConsent(data);data.mail.contacts[0].status="withdrawn";data.targets=[];return "drop";
+    }
+    return mailResult(data,b,8,"active");
+  };
+  p.on("dialog",d=>d.accept());await click(contactFields+"button");
+  await p.getByText(/No confirmation/).waitFor();await click('#permissions button:text-is("Refresh")');
+  await p.getByText(/Still awaiting/).waitFor();
+  await click('#permissions button:text-is("Retry same request")');await p.getByText(/Current state · withdrawn/).waitFor();
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+  assert.doesNotMatch(await p.innerText("#permissions"),/Opt-in recorded/);
+});
+
+test("Correspondence · changing the original sender blocks an unresolved retry",async t=>{
+  const page=await mailPage(t,390);
+  const {p,data,handlers,click,posts}=page;
+  await consentForm(page);await p.check(contactFields+"[name=consent]");
+  handlers.learning_action=()=>{data.mail.inquiries=[{...inquiry,sender:"changed@example.invalid"}];return "drop";};
+  p.once("dialog",d=>d.accept());await click(contactFields+"button");
+  await p.getByText(/No confirmation/).waitFor();await click('#permissions button:text-is("Refresh")');
+  await p.getByText(/team or target changed/).waitFor();
+  assert.ok(await p.isDisabled('#permissions button:text-is("Retry same request")'));assert.equal(posts.length,1);
+});
+
+test("Correspondence · only queued or checking work can be cancelled, even on replay",async t=>{
+  const states=["queued","checking","sending","accepted","unknown","failed","cancelled"];
+  const {p,data,inspect,posts,handlers,click}=await mailPage(t,320,board=>{
+    board.targets=[];
+    board.mail.items=states.map((status,i)=>({id:i+1,actor:"dev-1",action:i===1?"meeting":"email_reply",
+      created:now-60,finished:i>2?now-1:null,receipt:i===3?"sample-receipt":"",max_micros:1000,issue:"",status}));
+  });
+  await inspect("Email contacts");
+  for(let i=1;i<=states.length;i++)await inspect("Email #"+i);
+  const cancel='#correspondence button:text-is("Cancel unsent email")';
+  assert.equal(await p.locator(cancel).count(),2);
+  assert.match(await p.innerText("#correspondence"),/Calendar reply/);
+  assert.match(await p.innerText("#correspondence"),/delivery unconfirmed/);
+  handlers.learning_action=b=>{
+    data.mail.items[0].status="cancelled";
+    return mailResult(data,b,posts.length===1?2:1,"cancelled");
+  };
+  p.on("dialog",d=>d.accept());await click(cancel);await p.getByText(/No confirmation/).waitFor();
+  assert.ok(await p.locator(cancel).last().isDisabled());
+  await click('#permissions button:text-is("Retry same request")');
+  await p.getByText(/Email #1 cancelled before sending/).waitFor();
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+  assert.deepEqual(posts[0].body,{action:"mail_cancel",id:1,request_id:posts[0].body.request_id});
+});
+
+async function registrationPage(t,width,status="available"){
+  const page=await resourcesPage(t,{width}),{inventory,p,handlers}=page;
+  const actor="dev-1",name="Alex Reed",slot="agentmail:"+actor;
+  const reg=inventory.registration={[actor]:{actor,name,revision:0,scope:"a".repeat(64)}};
+  const set=next=>{
+    const prior=reg[actor],revision=prior.revision+1;
+    reg[actor]={...prior,revision,status:next,username:next==="available"?"":"alex-qa",
+      scope:revision.toString(16).padStart(64,"0"),expires_at:now+3600,
+      can_approve:["available","revoked","expired"].includes(next)};
+    if(["receive_only","pending","verified","held"].includes(next))
+      inventory.providers[slot]={revision:1,configured:true,hint:"synthetic"};
+  };
+  const refresh=async()=>{
+    const done=p.waitForResponse(r=>r.url().endsWith("op=resources"));
+    await p.click("#resource-refresh");await done;
+    await p.waitForSelector("#resource-refresh:enabled");
+  };
+  set(status);
+  handlers.resource=body=>{
+    assert.equal(body.actor,actor);assert.equal(body.scope,reg[actor].scope);
+    assert.equal(body.revision,reg[actor].revision);assert.equal(body.confirm,true);
+    set(({approve_registration:"allowed",revoke_registration:"revoked",attach_registration:"pending",
+      verify_registration:"verified"})[body.action]);
+    return inventory;
+  };
+  await refresh();await p.selectOption("#provider","agentmail");
+  assert.ok(await p.isHidden("#mail-signup"));
+  await p.selectOption("#mail-member",actor);
+  return {...page,set,refresh,actor,slot,row:()=>reg[actor]};
+}
+
+for(const width of [320,1180]){
+  test("AgentMail registration · explicit permission for one member and withdrawal "+width,async t=>{
+    const {p,posts,row,set,refresh}=await registrationPage(t,width);
+    assert.match(await p.innerText("#signup-title"),/Optional/);
+    await p.click("#signup-title");
+    assert.match(await p.innerText("#signup-note"),/Off until you approve.*manager.*verification/);
+    assert.ok(await p.isHidden("#compute-key"));
+    assert.equal(await p.inputValue("#signup-entry"),"");
+    for(const value of ["ab","Alex","a--b","-alex","alex-","a@b","alex name","q".repeat(33)]){
+      await p.fill("#signup-entry",value);assert.ok(await p.isDisabled("#signup-action"));
+    }
+    await p.fill("#signup-entry","alex-qa");
+    await p.press("#signup-entry","Enter");
+    assert.equal(posts.length,0);
+    let prompt;
+    p.once("dialog",d=>{prompt=d.message();return d.dismiss();});
+    await p.click("#signup-action");
+    assert.match(prompt,/Alex Reed \(dev-1\).*alex-qa.*manager.*verification/is);assert.equal(posts.length,0);
+    const first=row();
+    p.once("dialog",d=>d.accept());await p.click("#signup-action");
+    await p.getByText("Registration approved",{exact:true}).waitFor();
+    assert.deepEqual(posts,[{op:"resource",body:{action:"approve_registration",actor:"dev-1",confirm:true,
+      scope:first.scope,revision:first.revision,username:"alex-qa"}}]);
+    assert.ok(await p.isHidden("#compute-key"));
+    set("queued");await refresh();
+    const queued=row();
+    await p.getByText("Registration queued").waitFor();
+    p.once("dialog",d=>d.accept());await p.click("#signup-action");
+    await p.getByText("Registration permission withdrawn").waitFor();
+    assert.deepEqual(posts[1].body,{action:"revoke_registration",actor:"dev-1",confirm:true,
+      scope:queued.scope,revision:queued.revision});
+    assert.ok(await p.isVisible("#compute-key"));assert.equal(await p.inputValue("#signup-entry"),"");
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  });
+
+  test("AgentMail registration · manual verification clears inputs and preserves leading zeros "+width,async t=>{
+    const {p,posts,row}=await registrationPage(t,width,"receive_only");
+    assert.equal(await p.inputValue("#signup-entry"),"");
+    assert.ok(await p.isHidden("#compute-show"));assert.ok(await p.isDisabled("#compute-key"));
+    const email="owner-check@example.invalid",code="004172";
+    await p.fill("#signup-entry","invalid");assert.ok(await p.isDisabled("#signup-action"));
+    await p.fill("#signup-entry",email);await p.press("#signup-entry","Enter");assert.deepEqual(posts,[]);
+    const prompts=[],attach=row();
+    p.on("dialog",d=>{prompts.push(d.message());return d.accept();});
+    await p.click("#signup-action");await p.getByText("Verification needed").waitFor();
+    assert.deepEqual(posts[0].body,{action:"attach_registration",actor:"dev-1",scope:attach.scope,
+      revision:attach.revision,confirm:true,human_email:email});
+    assert.equal(await p.inputValue("#signup-entry"),"");
+    assert.equal(await p.getAttribute("#signup-entry","type"),"password");
+    for(const value of ["12abcd","1234567","12345"]){
+      await p.fill("#signup-entry",value);assert.ok(await p.isDisabled("#signup-action"));
+    }
+    await p.fill("#signup-entry",code);await p.press("#signup-entry","Enter");
+    assert.equal(posts.length,1);
+    const pending=row();
+    await p.click("#signup-action");await p.getByText("Account verified").waitFor();
+    assert.deepEqual(posts[1].body,{action:"verify_registration",actor:"dev-1",scope:pending.scope,
+      revision:pending.revision,confirm:true,otp_code:code});
+    assert.equal(await p.inputValue("#signup-entry"),"");
+    const rendered=await p.evaluate(()=>[document.body.outerHTML,location.href,
+      JSON.stringify(localStorage),JSON.stringify(sessionStorage)].join(" "));
+    for(const value of [email,code])assert.ok(!rendered.includes(value)&&!prompts.join(" ").includes(value));
+    assert.ok(await p.isEnabled("#compute-show"));
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  });
+}
+test("AgentMail registration · missing authority, existing keys, retired members and other providers stay out",async t=>{
+  const {p,inventory,actor,slot,posts,refresh,row,handlers}=await registrationPage(t,390);
+  await p.click("#signup-title");await p.fill("#signup-entry","alex-qa");
+  await p.selectOption("#provider","botsinbox");await p.selectOption("#mail-member",actor);
+  assert.ok(await p.isHidden("#mail-signup"));assert.equal(await p.inputValue("#signup-entry"),"");
+  await p.selectOption("#provider","agentmail");await p.selectOption("#mail-member","eng");
+  assert.ok(await p.isHidden("#mail-signup"));await p.selectOption("#mail-member",actor);
+  row().can_approve=false;await refresh();assert.ok(await p.isHidden("#mail-signup"));
+  row().can_approve=true;
+  for(const key of [slot,"botsinbox:"+actor]){
+    inventory.providers[key]={revision:1,configured:true};await refresh();
+    assert.ok(await p.isHidden("#mail-signup"));delete inventory.providers[key];
+  }
+  await refresh();await p.click("#signup-title");await p.fill("#signup-entry","alex-qa");
+  const snapshot=handlers.snapshot();
+  handlers.snapshot=()=>({...snapshot,members:snapshot.members.filter(m=>m.id!==actor)});
+  await p.clock.fastForward(5100);await p.waitForSelector("#provider-help:has-text('left')");
+  assert.ok(await p.isHidden("#mail-signup"));assert.equal(await p.inputValue("#signup-entry"),"");
+  assert.deepEqual(posts,[]);
+});
+test("AgentMail registration · an unconfirmed former member without a key is still visible and read-only",async t=>{
+  const {p,inventory,posts,actor,slot,refresh,handlers}=await registrationPage(t,320,"unknown");
+  await p.selectOption("#provider","botsinbox");
+  const snapshot=handlers.snapshot();
+  handlers.snapshot=()=>({...snapshot,members:snapshot.members.filter(m=>m.id!==actor)});
+  delete inventory.providers[slot];
+  await p.clock.fastForward(5100);
+  await refresh();
+  await p.selectOption("#provider","agentmail");
+  assert.match(await p.textContent("#provider-help"),/paused.*Alex Reed/);
+  await p.selectOption("#mail-member",actor);
+  assert.match(await p.textContent("#signup-title"),/unconfirmed/);
+  assert.match(await p.textContent("#provider-help"),/read-only/);
+  assert.ok(await p.isDisabled("#signup-action"));
+  assert.ok(await p.isHidden("#compute"));
+  await p.selectOption("#provider","botsinbox");
+  assert.equal(await p.locator("#mail-member option[value='dev-1']").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+test("AgentMail registration · unresolved outcomes and late receipts cannot trigger a second request",async t=>{
+  const {p,posts,handlers,refresh,set,inventory}=await registrationPage(t,390,"pending");
+  const waiting=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.resource=()=>{started.resolve();return waiting.promise;};
+  await p.fill("#signup-entry","005551");p.on("dialog",d=>d.accept());await p.click("#signup-action");
+  await started.promise;
+  assert.ok(await p.isDisabled("#signup-action"));assert.equal(await p.inputValue("#signup-entry"),"");
+  assert.ok(await p.isDisabled("#mail-member"));
+  waiting.resolve("drop");
+  await p.getByText(/Registration not confirmed/).waitFor();
+  await p.clock.fastForward(35000);assert.equal(posts.length,1);
+  for(const status of ["unknown","held","registering","attaching","verifying"]){
+    set(status);await refresh();
+    assert.ok(await p.isHidden("#signup-action"));assert.ok(await p.isHidden("#compute-show"));
+  }
+  set("pending");await refresh();await p.fill("#signup-entry","001122");
+  handlers.resource=()=>inventory;
+  await p.click("#signup-action");await p.getByText(/Registration not confirmed/).waitFor();
+  assert.equal(posts.length,2);
+});
+test("AgentMail registration · verification draft clears on cancellation, switch, close and expiry",async t=>{
+  const {p,user,actor,posts}=await registrationPage(t,320,"pending");
+  const field="#signup-entry";
+  await p.fill(field,"001122");p.once("dialog",d=>d.dismiss());await p.click("#signup-action");
+  assert.equal(await p.inputValue(field),"");
+  await p.fill(field,"001122");await p.selectOption("#mail-member","eng");await p.selectOption("#mail-member",actor);
+  assert.equal(await p.inputValue(field),"");
+  await p.fill(field,"001122");await p.click("#signup-title");await p.click("#signup-title");
+  assert.equal(await p.inputValue(field),"");
+  await p.fill(field,"001122");user.fresh_until=now-1;await p.clock.fastForward(5100);await p.waitForSelector("#reauth");
+  assert.equal(await p.inputValue(field),"");assert.ok(await p.isDisabled("#signup-action"));
+  assert.deepEqual(posts,[]);
+});
+test("AgentMail registration · a delayed receipt stays with the selected member after reopening",async t=>{
+  const {p,actor,set,handlers,inventory,posts}=await registrationPage(t,390);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.resource=async b=>{
+    assert.equal(b.actor,actor);
+    started.resolve();await late.promise;
+    set("allowed");return inventory;
+  };
+  await p.click("#signup-title");await p.fill("#signup-entry","alex-qa");
+  p.once("dialog",d=>d.accept());await p.click("#signup-action");await started.promise;
+  assert.ok(await p.isDisabled("#provider")&&await p.isDisabled("#mail-member"));
+  await p.click("[data-view=team]");await p.waitForSelector("#team");
+  const finished=p.waitForResponse(r=>r.url().endsWith("op=resource"));
+  late.resolve();await (await finished).finished();
+  await p.click("#prefs");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+  assert.equal(await p.inputValue("#mail-member"),"");assert.ok(await p.isHidden("#mail-signup"));
+  await p.selectOption("#mail-member","eng");assert.ok(await p.isHidden("#mail-signup"));
+  await p.selectOption("#mail-member",actor);await p.getByText("Registration approved",{exact:true}).waitFor();
+  assert.equal(posts.length,1);
+});
+test("AgentMail registration · withdrawn authority and eligibility changes fail closed",async t=>{
+  const {p,handlers,posts,row,refresh}=await registrationPage(t,320);
+  await p.click("#signup-title");await p.fill("#signup-entry","alex-qa");
+  handlers.resource=()=>({status:409,error:"Review the new scope."});
+  p.once("dialog",d=>d.accept());await p.click("#signup-action");
+  await p.getByText(/Registration not confirmed/).waitFor();
+  assert.equal(await p.inputValue("#signup-entry"),"");
+  row().scope="b".repeat(64);row().can_approve=false;await refresh();
+  assert.ok(await p.isHidden("#mail-signup"));assert.equal(posts.length,1);
+});

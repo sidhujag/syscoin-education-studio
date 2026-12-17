@@ -12,7 +12,8 @@ import re
 import time
 import uuid
 
-from . import cloud_agents, cloud_events, cloud_provider as api, org_capacity, org_coding, org_runtime, org_store as store
+from . import (cloud_agents, cloud_events, cloud_provider as api, cloud_sponsor, org_capacity,
+               org_coding, org_runtime, org_store as store)
 from .org_engineering import Refused
 from .model import StepError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
 
@@ -196,14 +197,17 @@ def _claim(service,clock,hint=None):
         now=int(clock())
         if not installed(db) or not org_runtime.maintenance_allowed(db,service.swarm):
             return
+        owned="""SELECT s.*, t.member_id AS actor FROM org_response_steps s
+                 JOIN org_turns t ON t.id=s.turn
+                 JOIN org_coding j ON j.id=s.job AND j.engineer_id=t.member_id"""
         if hint is not None:
             if cloud_events.ready(db,now).get(cloud_events.RESPONSE)!=hint:
                 return
-            row=db.execute("""SELECT * FROM org_response_steps WHERE status='poll' AND turn=?
-                              AND token='' AND due<=?""",(hint,now)).fetchone()
+            row=db.execute(owned+""" WHERE s.status='poll' AND s.turn=?
+                                    AND s.token='' AND s.due<=?""",(hint,now)).fetchone()
         else:
-            row=db.execute("""SELECT * FROM org_response_steps WHERE status IN ('creating','poll')
-                           AND due<=? ORDER BY due,turn LIMIT 1""",(now,)).fetchone()
+            row=db.execute(owned+""" WHERE s.status IN ('creating','poll')
+                                   AND s.due<=? ORDER BY s.due,s.turn LIMIT 1""",(now,)).fetchone()
         if not row:
             return
         cloud_events.claim(db,cloud_events.RESPONSE,row["turn"])
@@ -247,10 +251,14 @@ def tick(service,clock=time.time,*,hint=None):
     active=False
     try:
         from openai import APIStatusError
-        revision,active=cloud_events.route(service.vault,"engineering")
+        # Even after retirement, a cancel belongs to the original turn's engineer.
+        member=cloud_sponsor.Member(step["actor"],"engineering")
+        revision,active=cloud_events.route(service.vault,member.sector)
         if revision==step["route_revision"]:
-            key=service.vault.for_sector("engineering")
+            key=cloud_sponsor.credential(member,service.vault.for_sector)
             with cloud_agents.client_for(key) as client:
+                if service.vault.metadata()["revision"]!=revision:
+                    raise ValueError("Engineering authorization changed.")
                 api_call=client.responses.with_raw_response
                 method=api_call.cancel if cancel else api_call.retrieve
                 raw=method(step["remote"]).http_response

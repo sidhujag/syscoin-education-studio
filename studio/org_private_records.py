@@ -143,10 +143,14 @@ class Records:
         if self._open(cipher,bytes.fromhex(row["binding"]),aad)!=binding:
             raise ValueError(_MISMATCH)
 
-    def _save(self,db,actor,slot,revision,kind,binding,label,value):
+    def _save(self,db,actor,slot,revision,kind,binding,label,value,*,notes_only=False):
         if not db.in_transaction:
             raise RuntimeError("Use a Studio write transaction.")
         cipher,old,rows=self._get(db,actor,slot,revision,put=kind!="forgotten")
+        # A note turn may create a new slot or change a live note. Only the
+        # trusted store can repurpose a tombstone or remove a service binding.
+        if notes_only and old and old["kind"]!="note":
+            raise store.Conflict(_STALE)
         if old and "forgotten" not in (kind,old["kind"]):
             if kind!=old["kind"]:
                 raise ValueError(_MISMATCH)
@@ -178,34 +182,35 @@ class Records:
             result.update(kind=kind,label=label)
         return result
 
-    def put_note(self,db,actor,slot,revision,label,text):
+    def put_note(self,db,actor,slot,revision,label,text,*,notes_only=False):
         text=store.clean(text,4096,"private note")
         if re.search(r"\b(?:password|passphrase|api[ _-]?key|(?:access|auth|refresh)[ _-]?token)\s*[:=]\s*\S",text,re.I):
             raise ValueError("Keep credentials out of private notes.")
-        return self._save(db,actor,slot,revision,"note",None,_display(label,slot),text.encode())
+        return self._save(db,actor,slot,revision,"note",None,_display(label,slot),text.encode(),
+                          notes_only=notes_only)
 
     def put_credential(self,db,actor,slot,revision,label,binding,value):
         if type(value) is not bytes or not 1<=len(value)<=16384 or type(slot) is not str:
             raise ValueError("Provide an opaque service credential.")
         return self._save(db,actor,slot,revision,"credential",_binding(binding),_display(label,slot,value),value)
 
-    def forget(self,db,actor,slot,revision):
-        return self._save(db,actor,slot,revision,"forgotten",None,"",b"")
+    def forget(self,db,actor,slot,revision,*,notes_only=False):
+        return self._save(db,actor,slot,revision,"forgotten",None,"",b"",notes_only=notes_only)
 
-    def list(self,db,actor):
+    def list(self,db,actor,*,notes_only=False):
         cipher,rows=self._rows(db,actor)
         return [dict(slot=r["slot"],revision=r["revision"],kind=r["kind"],
                      label=self._open(cipher,r["label"],store.compact(r[:5]).encode()+b":label").decode())
-                for r in rows.values() if r["kind"]!="forgotten"]
+                for r in rows.values() if r["kind"]!="forgotten" and (not notes_only or r["kind"]=="note")]
 
-    def count(self,db,actor):
+    def count(self,db,actor,*,notes_only=False):
         _,rows=self._rows(db,actor)
-        return sum(r["kind"]!="forgotten" for r in rows.values())
+        return sum(r["kind"]!="forgotten" and (not notes_only or r["kind"]=="note") for r in rows.values())
 
     def read_note(self,db,actor,slot,revision):
         cipher,row,_=self._get(db,actor,slot,revision)
         if row["kind"]!="note":
-            raise ValueError(_MISMATCH)
+            raise store.Conflict(_STALE)
         return self._open(cipher,row["value"],store.compact(row[:5]).encode()+b":value").decode()
 
     def use_credential(self,db,actor,slot,revision,binding):
@@ -224,3 +229,38 @@ class Records:
             except Exception:
                 pass  # Neither the adapter's return data nor its exception is public.
         raise Unavailable("Private service operation unavailable.")
+
+
+def notes_for(records,actor):
+    """Bind a trusted member once. Worker callers still supply the expected actor."""
+    if records is None:
+        return None
+    if (not isinstance(records,Records) or type(actor) is not str
+            or store.clean(actor,100,"member")!=actor):
+        raise Unavailable(_LOCKED)
+
+    def checked(requested):
+        if type(requested) is not str or requested!=actor:
+            raise Unavailable(_LOCKED)
+        return actor
+
+    class Notes:
+        # Neither the full store nor a mutable actor is part of this interface.
+        __slots__=()
+
+        def list(self,db,actor):
+            return records.list(db,checked(actor),notes_only=True)
+
+        def count(self,db,actor):
+            return records.count(db,checked(actor),notes_only=True)
+
+        def read_note(self,db,actor,slot,revision):
+            return records.read_note(db,checked(actor),slot,revision)
+
+        def put_note(self,db,actor,slot,revision,label,text):
+            return records.put_note(db,checked(actor),slot,revision,label,text,notes_only=True)
+
+        def forget(self,db,actor,slot,revision):
+            return records.forget(db,checked(actor),slot,revision,notes_only=True)
+
+    return Notes()

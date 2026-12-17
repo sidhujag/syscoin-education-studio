@@ -5,6 +5,7 @@ Use the [hosted Studio](docs/cloud-portal.md) to talk to Aster, follow work acro
 **Start here.** Message Aster from **Team** or **Settings → Remote work**. Open any member for their private chat and one-to-one call. Aster can coordinate the team while you are away once you have enabled the worker and set an allowance.
 
 - [How members remember, investigate and review each other’s work](docs/cloud-members.md)
+- [Set one member’s voice and memory, and see what the team shares](docs/member-pods.md)
 - [Deploy the portal and configure the worker](docs/cloud-portal.md)
 - [Give Engineering a pinned repository and review a tested change](docs/cloud-members.md#engineering)
 - [Connect a separate Google Meet participant service](docs/cloud-members.md#google-meet)

@@ -437,8 +437,15 @@ def _references(db,who,now,context,schema,inputs):
                  if r["sender"] in contacts and (not r["unread"] or r["id"] in visible) and r["id"] not in hidden]
         if not coach and len(private)==1 and private[0]["id"] in visible:
             private=[]
+    # A single question may arrive during an independent staffing decision.
+    # A held change must never take ownership of that question by default.
+    if len(ids)==1 and (management:=schema["properties"].get("management")):
+        # Keep the response schema identical across individual questions.
+        # The staffing transaction validates this ID against the original input.
+        management["properties"]["for_owner"]={"type":"integer"}
+        guidance+="\nSet management.for_owner to the owner message ID only if it requested this action, else 0."
     if not private and len(ids)<2 and not coach:
-        return ""
+        return guidance
     messages=schema["properties"]["messages"]["items"]
     for spec in messages.get("anyOf",[messages]):
         fields=spec["properties"]

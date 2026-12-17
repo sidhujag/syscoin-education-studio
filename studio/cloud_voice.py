@@ -5,14 +5,13 @@ import json
 import re
 import time
 
-from . import (cloud_memory, cloud_tools, org_attendance, org_continuity, org_recall, org_episodes, org_lineage,
+from . import (cloud_memory, cloud_sponsor, cloud_tools, org_attendance, org_continuity, org_recall, org_episodes, org_lineage,
                org_meet_memory, org_readers, org_sessions, org_spoken, org_store as store)
+from . import org_pods
 
 MODEL = "gpt-live-1.1"
 LENGTH = 30*60
 FINAL_RECEIPT_GRACE = org_attendance.RECEIPT_GRACE
-_VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
-           "coral","delta","willow","echo","alloy","shida","ripple","beacon","sage","cedar")
 _GUIDE = """Speak as this member of the Syscoin team. This is a new call.
 Listen for the other person's topic. A natural pause is fine. After they have had
 room to speak, you may offer a brief relevant thought or an open question if you
@@ -52,7 +51,7 @@ or search by topic. Keep these private references out of web searches and spoken
 
 
 def voice(actor):
-    return _VOICES[int(sha256(actor.encode()).hexdigest()[:8],16)%len(_VOICES)]
+    return org_pods.default_voice(actor)
 
 
 def _resources(db,who,now):
@@ -95,12 +94,15 @@ def _opening(db, actor, now, history):
              " Then pause and listen. If they speak first, just respond to them. Let them resume earlier topics.")])
 
 
-def _private_view(db,who,now,query="",*,person=None,before=None,own_notes=None,evidence=None):
+def _private_view(db,who,now,query="",*,person=None,before=None,own_notes=None,evidence=None,recall=None):
     """Read the same bounded private view for a stopped reply, redial or local detail lookup."""
     if org_readers.reading(who):
         return [],{}
-    read=org_continuity.context if person is not None else org_continuity.lookup
-    rows,view=read(db,who["id"],now,query,before=before,own_notes=own_notes,direct=True)
+    window=dict(before=before,own_notes=own_notes,direct=True)
+    if person is not None:
+        rows,view=org_continuity.context(db,who["id"],now,query,recall=recall,**window)
+    else:
+        rows,view=org_continuity.lookup(db,who["id"],now,query,**window)
     if evidence is not None:
         evidence.setdefault("dialogue",[]).append(view)
     if person is not None:
@@ -211,7 +213,7 @@ def setup(db, who, now, model, *, shared=False):
     backend=dict(model=model,instructions=instructions,parallel_tool_calls=False,reasoning=dict(effort="low"),
                  tools=tools)
     config=dict(model=MODEL,store=False,instructions=guide,input=items,
-                audio={"output":{"voice":voice(actor)}},
+                audio={"output":{"voice":org_pods.settings(db,actor).speaker}},
                 delegation=dict(type="responses",responses=backend,acknowledgement_delay_ms=600))
     if shared:
         config["audio"]["format"]={"type":"audio/pcm","rate":24000}
@@ -309,6 +311,13 @@ def preflight(service,ticket,*,address=None,admitted=False):
                 # still cost money. Keep it unconfirmed until a final receipt.
                 db.execute("UPDATE org_calls SET remote='pending' WHERE id=?",(call["id"],))
                 return profile
+        return cloud_sponsor.Member(who["id"],who["sector"])
+
+
+def credential(service,ticket,*,address=None):
+    """Resolve funding outside the workspace lock, only for the current opening call."""
+    member=preflight(service,ticket,address=address)
+    return cloud_sponsor.credential(member,service.vault.for_sector)
 
 
 def declined_start(service,ticket,remote,seconds):
@@ -352,10 +361,10 @@ def start(service,data,*,session_end=None):
     sdp,ticket=data["sdp"],data["ticket"]
     if not isinstance(sdp,str) or not sdp.startswith("v=0") or "m=audio " not in sdp or "m=video " in sdp:
         raise ValueError("An audio offer is required.")
-    config,sector=reserve(service,data["member"],ticket,
-                          expiry=session_end-30 if session_end is not None else None)
+    config,_=reserve(service,data["member"],ticket,
+                     expiry=session_end-30 if session_end is not None else None)
     try:
-        with sdk(service.vault.for_sector(sector)) as client:
+        with sdk(credential(service,ticket)) as client:
             preflight(service,ticket)
             reply=client.create(session=config,transport={"type":"webrtc","sdp":sdp})
             if reply.transport.type!="webrtc" or not reply.transport.sdp.startswith("v=0"):

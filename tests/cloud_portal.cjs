@@ -5960,3 +5960,130 @@ for(const width of [320,1180])test("Question paging restarts visibly when a new 
   assert.deepEqual(posts.map(r=>r.body),[2,3,2,1,2,3,1].map(page=>({action:"questions",provider:"x",page})));
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
+
+function memberChoices(member,revision=0,voice="",recall=6){
+  return {member,revision,voice,recall,default_voice:member==="eng"?"marin":"shimmer",
+    voices:["marin","shimmer","ash","cedar"]};
+}
+async function preferenceChat(t,width=390){
+  const page=await portal(t,{width}),{p,open,handlers}=page;
+  const choices={eng:memberChoices("eng"),"dev-1":memberChoices("dev-1")};
+  handlers.messages=member=>({member,preferences:choices[member],
+    items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  assert.ok(await p.isHidden("#member-preferences"));
+  await p.click("#profile-toggle");
+  assert.ok(await p.isHidden("#member-voice"));
+  await p.click("#member-preferences summary");
+  return {...page,choices};
+}
+for(const width of [320,390,1180])test("Voice and memory · explicit save and default keep a quoted draft "+width,async t=>{
+  const {p,choices,handlers,posts,reads}=await preferenceChat(t,width);
+  handlers["member-preferences"]=b=>({preferences:choices.eng=memberChoices("eng",b.revision+1,b.voice,b.recall)});
+  assert.equal(await p.inputValue("#member-voice"),"");
+  assert.match(await p.innerText("#member-voice option:checked"),/Default.*Marin/);
+  assert.equal(await p.inputValue("#member-recall"),"6");
+  assert.ok(await p.isDisabled("#preference-save"));
+  await p.click("#messages .reply-action");await p.fill("#draft","Review before sending");
+  const before=reads.length;
+  await p.selectOption("#member-voice","ash");await p.selectOption("#member-recall","3");
+  assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+  await p.clock.fastForward(3800);
+  assert.equal(await p.inputValue("#member-voice"),"ash");
+  assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
+  await p.click("#preference-save");await p.waitForSelector("#preference-note:text-is('Saved.')");
+  assert.ok(await p.isDisabled("#preference-save"));
+  await p.selectOption("#member-voice","");await p.click("#preference-save");
+  await p.waitForSelector("#preference-note:text-is('Saved.')");
+  assert.deepEqual(posts,[{op:"member-preferences",body:{member:"eng",revision:0,voice:"ash",recall:3}},
+    {op:"member-preferences",body:{member:"eng",revision:1,voice:"",recall:3}}]);
+  assert.equal(await p.inputValue("#draft"),"Review before sending");
+  assert.match(await p.innerText("#quote"),/Note from eng/);
+  assert.ok(await p.isEnabled("#post"));
+});
+test("Voice and memory · edits while saving survive a late receipt and an older poll",async t=>{
+  const {p,handlers,posts,choices}=await preferenceChat(t);
+  const ack=Promise.withResolvers();
+  handlers["member-preferences"]=()=>ack.promise;
+  await p.selectOption("#member-voice","ash");await p.click("#preference-save");
+  await p.waitForSelector("#preference-note:text-is('Saving…')");
+  await p.selectOption("#member-voice","cedar");await p.fill("#draft","A new message");
+  assert.ok(await p.isDisabled("#preference-save"));
+  ack.resolve({preferences:memberChoices("eng",1,"ash")});
+  await p.waitForSelector("#preference-note:has-text('Earlier choices saved')");
+  await p.clock.fastForward(3800);
+  assert.equal(await p.inputValue("#member-voice"),"cedar");
+  await p.click("#preference-reset");assert.equal(await p.inputValue("#member-voice"),"ash");
+  choices.eng=memberChoices("eng",2,"shimmer",3);
+  await p.selectOption("#member-voice","cedar");await p.clock.fastForward(3800);
+  await p.waitForSelector("#preference-note:has-text('Changed elsewhere')");
+  assert.equal(await p.inputValue("#member-voice"),"cedar");
+  await p.click("#preference-reset");
+  assert.equal(await p.inputValue("#member-voice"),"shimmer");assert.equal(await p.inputValue("#member-recall"),"3");
+  assert.equal(await p.inputValue("#draft"),"A new message");assert.equal(posts.length,1);
+});
+for(const issue of ["lost","conflict","wrong member","wrong choice","old receipt"])
+test("Voice and memory · settle from the next chat read after "+issue,async t=>{
+  const {p,choices,handlers,posts}=await preferenceChat(t);
+  handlers["member-preferences"]=()=>{
+    if(issue==="lost"){choices.eng=memberChoices("eng",1,"ash");return "drop";}
+    if(issue==="conflict"){choices.eng=memberChoices("eng",1,"cedar");return {status:409,error:"Review."};}
+    return {preferences:memberChoices(issue==="wrong member"?"dev-1":"eng",issue==="old receipt"?0:1,
+      issue==="wrong choice"?"shimmer":"ash")};
+  };
+  await p.selectOption("#member-voice","ash");await p.click("#preference-save");
+  await p.waitForSelector("#preference-note:has-text('Checking')");
+  assert.ok(await p.isDisabled("#preference-save"));
+  await p.clock.fastForward(3800);
+  const status=issue==="lost"?"Saved.":issue==="conflict"?"Changed elsewhere":"Save unconfirmed";
+  await p.locator("#preference-note").filter({hasText:status}).waitFor();
+  assert.equal(await p.inputValue("#member-voice"),"ash");
+  assert.equal(await p.isDisabled("#preference-save"),issue==="lost");
+  if(issue==="conflict"){
+    await p.click("#preference-reset");assert.equal(await p.inputValue("#member-voice"),"cedar");
+  }
+  assert.equal(posts.length,1);
+});
+test("Voice and memory · protect unsaved choices and ignore late saves across members",async t=>{
+  const {p,handlers,posts}=await preferenceChat(t);
+  const ack=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers["member-preferences"]=()=>{started.resolve();return ack.promise;};
+  await p.selectOption("#member-recall","3");
+  p.once("dialog",d=>d.dismiss());await p.click("#reports button");
+  assert.equal(await p.textContent("#person"),"Sam");
+  await p.click("#preference-save");await started.promise;
+  await p.click("#reports button");await p.waitForSelector("#messages:has-text('Note from dev-1')");
+  await p.click("#profile-toggle");await p.click("#member-preferences summary");
+  await p.fill("#draft","For Alex");
+  const response=p.waitForResponse(r=>r.url().endsWith("op=member-preferences"));
+  ack.resolve({preferences:memberChoices("eng",1,"",3)});await response;
+  await p.clock.fastForward(3800);
+  assert.equal(await p.textContent("#preference-note"),"");assert.equal(await p.inputValue("#member-recall"),"6");
+  assert.match(await p.innerText("#member-voice option:checked"),/Shimmer/);
+  assert.equal(await p.inputValue("#draft"),"For Alex");
+  assert.equal(posts.length,1);assert.equal(posts[0].body.member,"eng");
+});
+test("Voice and memory · hidden after retirement and unavailable in group or legacy chats",async t=>{
+  const {p,handlers,user,posts}=await preferenceChat(t);
+  await p.fill("#draft","Keep for copying");
+  const snap=handlers.snapshot();
+  handlers.snapshot=()=>({...snap,members:snap.members.filter(m=>m.id!=="eng")});
+  await p.clock.fastForward(3800);await p.waitForSelector("#former-note");
+  assert.ok(await p.isHidden("#member-preferences"));assert.equal(await p.inputValue("#draft"),"Keep for copying");
+  p.once("dialog",d=>d.accept());await p.click("#close");await p.click("#root button");
+  await p.waitForSelector("#messages article");await p.click("#profile-toggle");
+  assert.ok(await p.isHidden("#member-preferences"));
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["coordinator"]},
+    preferences:memberChoices("eng"),items:[]});
+  await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
+  await p.waitForSelector("#manage-group");await p.click("#profile-toggle");
+  assert.ok(await p.isHidden("#member-preferences"));assert.deepEqual(posts,[]);
+});
+test("Voice and memory · no viewer control or chat request",async t=>{
+  const {p,open,posts,reads}=await portal(t,{role:"viewer",width:320});
+  await open();await p.click("#branches button");await p.waitForSelector("#person-more");
+  assert.ok(await p.isHidden("#member-preferences"));
+  assert.ok(!reads.includes("messages"));assert.deepEqual(posts,[]);
+});

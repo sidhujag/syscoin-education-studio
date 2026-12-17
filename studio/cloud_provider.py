@@ -8,7 +8,7 @@ import json
 import math
 import re
 
-from . import cloud_understand, model as contract
+from . import cloud_sponsor, cloud_understand, model as contract
 from .model import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, StepError
 
 
@@ -269,17 +269,27 @@ class Provider:
     def __init__(self, load_key, *, for_sector=None, observe=None, block=None, compact_history=True):
         self._load_key = load_key
         self._for_sector = for_sector
+        self._member = None
         self._observe = observe
         self._block = block
         self._compact_history = compact_history
 
-    def routed(self, sector, observe, block=None):
-        load = (lambda: self._for_sector(sector)) if self._for_sector else self._load_key
-        return Provider(load,observe=observe,block=block,compact_history=self._compact_history)
+    def routed(self, identity, observe, block=None):
+        # Never mutate the shared provider. Concurrent members may use one sponsor.
+        scoped = Provider(self._load_key, for_sector=self._for_sector, observe=observe, block=block,
+                          compact_history=self._compact_history)
+        if type(identity) is cloud_sponsor.Member:
+            scoped._member = identity
+        elif self._for_sector is not None:
+            raise StepError(_CONFIG, unspent=True)
+        return scoped
 
     def credential(self):
         try:
-            key=self._load_key()
+            if self._member is not None and self._for_sector is not None:
+                key=cloud_sponsor.credential(self._member,self._for_sector)
+            else:
+                key=self._load_key()  # Standalone adapters may supply their own loader.
         except Exception:
             raise StepError(_KEY, fatal=True, unspent=True) from None
         if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,1000}", key):
@@ -417,6 +427,7 @@ class Provider:
         if call.route and call.route!="openai:"+model:
             from .org_routes import Adapter
             if (not isinstance(adapter,Adapter) or not sector or call.route.startswith("openai:")
+                    or self._member is not None and sector!=self._member.sector
                     or call.route.partition(":")[2]!=model):
                 raise StepError(_CONFIG,unspent=True)
             return cloud_infer.adapted(adapter,sector,call,model,effort,notes,before_send)

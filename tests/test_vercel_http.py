@@ -202,7 +202,8 @@ class VercelHTTP(TestCase):
             ids = [org_store.event(db,now,"owner","message","Owner direction",f"Private {i}",peer="coordinator")
                    for i in range(81)]
         first = self.client.get(path).json()
-        self.assertEqual(set(first), {"member","items","before","reports"})
+        self.assertEqual(set(first), {"member","items","before","reports","preferences"})
+        self.assertEqual(first["preferences"]["member"],"coordinator")
         self.assertEqual(first["before"], ids[-40])
         self.assertEqual([r["id"] for r in first["reports"]], reports[::-1][:5])
         self.assertEqual(first["reports"][0], dict(id=reports[-1],title="Report 5",kind="waiting",created_at=now))
@@ -217,10 +218,40 @@ class VercelHTTP(TestCase):
         self.assertEqual([item["id"] for page in (oldest,second,first) for item in page["items"]],ids)
         self.assertEqual(first["reports"], second["reports"])
         self.assertEqual(first["reports"], oldest["reports"])
+        self.assertEqual(first["preferences"], second["preferences"])
+        self.assertEqual(first["preferences"], oldest["preferences"])
+        change=dict(member="coordinator",revision=0,voice="cedar",recall=3)
+        saved=self.client.post(API+"member-preferences",json=change).json()["preferences"]
+        self.assertEqual(saved["revision"],1)
+        self.assertEqual(self.client.get(next_page).json()["preferences"],saved)
         viewer = self.open()
         self.login("reader",viewer)
         self.assertEqual(viewer.get(next_page).status_code,403)
         self.assertNotIn("Report 5",viewer.get(API+"snapshot").text)
+
+    def test_owner_changes_only_one_member_across_cold_instances(self):
+        self.login()
+        lead=API+"messages&member=engineering"
+        url=API+"member-preferences"
+        initial=self.client.get(DM).json()["preferences"]
+        other=self.client.get(lead).json()["preferences"]
+        voice=next(v for v in initial["voices"] if v!=initial["default_voice"])
+        change=dict(member="coordinator",voice=voice,recall=3,revision=0)
+        viewer=self.open()
+        self.login("reader",viewer)
+        self.assertEqual(viewer.post(url,json=change).status_code,403)
+        for extra in ({"recall":4},{"voice":"none"},{"revision":False},{"model":"other"},{"actor":"marketing"}):
+            self.assertEqual(self.client.post(url,json=change|extra).status_code,400)
+        client=self.cold(self.client)
+        result=self.client.post(url,json=change)
+        self.assertEqual(result.status_code,200)
+        expected=initial|change|{"revision":1}
+        self.assertEqual(result.json(),{"preferences":expected})
+        self.assertEqual(client.post(url,json=change).status_code,409)
+        self.assertEqual(client.get(DM).json()["preferences"],expected)
+        self.assertEqual(client.get(lead).json()["preferences"],other)
+        self.assertEqual(client.post(url,json=change|dict(revision=1,voice="",recall=6)).status_code,200)
+        self.assertEqual(self.client.get(DM).json()["preferences"],initial|{"revision":2})
 
     def test_history_cursor_is_one_positive_integer(self):
         self.login()
@@ -229,7 +260,8 @@ class VercelHTTP(TestCase):
             with self.subTest(before=bad):
                 self.assertEqual(self.client.get(path+bad).status_code,400)
         self.assertEqual(self.client.get(path+"9"*18).json(),
-                         {"member":"coordinator","items":[],"before":None,"reports":[]})
+                         {"member":"coordinator","items":[],"before":None,"reports":[],
+                          "preferences":self.client.get(DM).json()["preferences"]})
 
     def test_held_report_stays_hidden_even_when_reply_is_on_an_older_page(self):
         self.login()

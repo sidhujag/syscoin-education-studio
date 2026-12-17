@@ -368,6 +368,22 @@
 </div>
 <section id="person-more" hidden>
 <p id="description"></p>
+<details id="member-preferences" hidden>
+<summary>Voice and memory</summary>
+<div class="preference-fields">
+<label>Voice for new calls<select id="member-voice"></select></label>
+<label>Memory<select id="member-recall" aria-describedby="recall-hint">
+<option value="6">Standard · 6</option>
+<option value="3">Compact · 3</option>
+</select></label>
+</div>
+<small id="recall-hint">Memory limits background excerpts for future replies. Full chat history stays available.</small>
+<div class="buttons">
+<small id="preference-note" role="status"></small>
+<button type="button" id="preference-reset" class="quiet" hidden>Use saved</button>
+<button type="button" id="preference-save" disabled>Save</button>
+</div>
+</details>
 <div id="group-status" hidden></div>
 <div id="reports"></div>
 <div id="recent"></div>

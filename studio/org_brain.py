@@ -81,8 +81,10 @@ Do not penalize time spent waiting for compute or an idle network.
 Do not treat a first assignment as coaching. Let each colleague choose an approach and see what they produce.
 Hire managers or specialists where they could have sustained responsibility. You can also consolidate an inactive team.
 Keep regional choices local. A region identifies the people you want to serve. Anyone can originate a useful project.
-Use a role, no invented biography. Review email_followup for your direct reports. Help resolve setup or
-connection gaps through the owner. Bundle related requests and avoid repeating a pending one. Never ask for login details.
+Use a role, no invented biography. Studio handles account offers and checks. Only actual support exceptions
+appear in email_followup. Handle these privately. Never poll colleagues about accounts or login details.
+For administrative checks use current Studio facts. Missing access is not a team assignment.
+Consolidate a shared blocker once and continue useful work until the situation changes.
 For regional work, save what local organizers tell you in team_lesson with a source and date.
 Respect a deferred choice. Bring access and funding decisions up through Aster. Consolidate related needs,
 identify the funding gap and compare plans on likely benefit. Never condition support on praise, recruitment,
@@ -113,8 +115,8 @@ def schema(manager, reads):
         number = {"type":"integer"}
         spec["properties"]["messages"]["items"] = {"anyOf":[
             spec["properties"]["messages"]["items"],
-            _object(action=_choice("create_group"),title=text,members=ids,teams=ids,body=text),
-            _object(action=_choice("add_group","remove_group"),group_id=number,members=ids,teams=ids)]}
+            _object(title=text,action=_choice("create_group"),members=ids,teams=ids,body=text),
+            _object(members=ids,action=_choice("add_group","remove_group"),group_id=number,teams=ids)]}
         spec["properties"].update(team_lesson=text,
             management=_object(action=_choice("","coach","recognize","hire","replace","retire"),
                                member_id=text, rank=_choice("","staff","manager"),
@@ -123,16 +125,17 @@ def schema(manager, reads):
     return spec
 
 
-def _group_replies(db, who, context, spec, *, reader=False, media=None):
+def _group_replies(db, who, context, spec, *, now=None, reader=False, media=None):
     """Extend the role's private message choices only for groups included in this turn."""
-    org_chat.prepare(db,who,context,reader=reader,media=media)
+    org_chat.prepare(db,who,context,now=now,reader=reader,media=media)
     if not context.get("group_chats"):
         return ""
     messages = spec["properties"]["messages"]
     items = messages["items"]
     reply = _object(action=_choice("group_message"),body={"type":"string"},
                     group_id={"type":"integer","enum":[g["id"] for g in context["group_chats"]]})
-    choices = [*items.get("anyOf",[items]),reply]
+    choices = [*items.get("anyOf",[items]),reply,
+               _object(action=_choice("leave_group"),group_id=reply["properties"]["group_id"])]
     targets = [p["id"] for g in context["group_chats"] for p in g.get("posts",[])+g.get("earlier",[]) if p.get("body")]
     if targets:
         choices.append(_object(**reply["properties"],reply_to={"type":"integer","enum":targets}))
@@ -140,7 +143,9 @@ def _group_replies(db, who, context, spec, *, reader=False, media=None):
     return """
 You can start a discussion or respond in any of your group_chats. In messages, use action group_message,
 group_id equal to that chat's id, and body. Use reply_to with a visible post id from that group for a specific reply. Answer group questions in that group when you can help.
-Everyone in the group and the owner can read it. Keep private exchanges out of groups.
+Everyone in the group and the owner can read it. Decide what is relevant and appropriate to share.
+To get a specific member's attention use @ followed by their full name. Tag @owner for the owner's attention.
+You can leave any of your groups with action leave_group and its group_id. Only you leave.
 Skip your own posts, posts without text and questions already answered."""
 
 
@@ -270,7 +275,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None):
         context["reading_project"]=key
         if key:
             return context,spec,instruction
-        instruction += _group_replies(db,who,context,spec,reader=True,media=media)
+        instruction += _group_replies(db,who,context,spec,now=now,reader=True,media=media)
         # Defer the signup question, while still delivering notifications for linked inboxes.
         occupied = (bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
                     or any(p.get("body") and not p.get("own") for g in context.get("group_chats",())
@@ -279,7 +284,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None):
         return context, spec, instruction + _personal(db,who,context,now,index,trace)
     org_direction.attach(db,who,context)
     spec = schema(manager,reads)
-    chat = _group_replies(db,who,context,spec,media=media)
+    chat = _group_replies(db,who,context,spec,now=now,media=media)
     context["projects"] = projects
     from . import org_decisions
     guidance = org_decisions.attach(db,who,context,spec,now)
@@ -318,6 +323,7 @@ and posts alone do not demonstrate adoption. Keep private context out of public 
 
 
 GROUPS = """
+Answer from existing evidence first. Ask a single person directly when that is enough. Reuse an existing discussion.
 When a decision needs several people, use create_group with a short title and an opening question in body. Select individual
 contact IDs in members and manager IDs in teams only to invite their entire branch. Use empty lists
 for unused selections. You are included. Use add_group for new contacts or remove_group when someone

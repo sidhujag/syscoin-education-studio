@@ -58,13 +58,14 @@ async function portal(t,{role="owner",width=1150}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|inbox\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
-      const read=["session","snapshot","messages","conversation","briefing","settings","engineering","resources"].includes(op);
+      const read=["inbox","session","snapshot","messages","conversation","briefing","settings","engineering","resources"].includes(op)
+        ||(op==="cleanup"&&req.method()==="GET");
       const expected=["messages","conversation"].includes(op)?["op","member"]:["op"];
       if(["messages","conversation","engineering"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
@@ -97,6 +98,99 @@ async function portal(t,{role="owner",width=1150}={}){
   }
   return {p,open,user,config,handlers,reads,posts,scripts};
 }
+
+async function inboxFixture(t,width){
+  const page=await portal(t,{width}),{user,handlers}=page,snapshot=handlers.snapshot;
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
+  return page;
+}
+
+for(const width of [320,1180])test("Identify same-subject messages and restore batches at "+width,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);
+  handlers.inbox=()=>({unread:0,latest:[]});
+  const recipients=["eng","dev-1"];
+  handlers.cleanup=data=>data?{}:({digest:"reviewed",items:recipients.map((peer,n)=>({
+    thread:"pair:coordinator:"+peer,title:"Account choices",key:"message:"+(21+n),
+    posts:[{actor:"coordinator",id:21+n,body:"Please ask your reports."}]
+  })),deleted:recipients.map((peer,n)=>({sender:"coordinator",recipient:peer,first_message:11+n,
+    rooms:0,posts:1,id:"batch-"+n}))});
+  await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
+  const section=p.locator("#cleanup-results");
+  const choose=section.getByRole("checkbox",{name:/Aster → Alex Reed.*#22/});
+  await choose.check();
+  await section.getByRole("button",{name:"Move 1 to Trash"}).click();
+  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
+  assert.equal(await section.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).click();
+  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
+  assert.deepEqual(posts,[{op:"cleanup",body:{digest:"reviewed",selected:["message:22"]}},
+                          {op:"cleanup",body:{restore:"batch-0"}}]);
+});
+
+test("Inbox opens a buried mention before reading it and preserves counts beyond 64 threads",async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,320);
+  const latest=Array.from({length:64},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Group "+(i+1),
+    sender:"eng",count:1,kind:"mention"}));
+  handlers.inbox=()=>({unread:67,latest});
+  handlers.conversation=(thread,before)=>({thread,group:{id:1,title:"Group 1",revision:1,members:["eng","dev-1"]},
+    before:before?null:106,items:[{id:before?100:145,member_id:"eng",body:before?"@owner verify":"Other post",created_at:now}]});
+  handlers.seen=body=>body;
+  // Observe the receipt before another refresh can repair a short count.
+  await p.clock.pauseAt(new Date((now+10)*1000));
+  await open("/#activity");await p.tap("#open-inbox");
+  assert.equal(await p.locator("#inbox-items button").count(),64);
+  assert.equal(await p.locator("#chat-inbox").evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  await p.locator("#inbox-items button").first().press("Enter");
+  await p.waitForSelector('#open-inbox[aria-label="Inbox, 66 unread"]',{state:"attached"});
+  assert.match(await p.innerText("#messages article:focus"),/@owner verify/);
+  assert.deepEqual(posts,[{op:"seen",body:{thread:"group:1",through:100}}]);
+});
+
+for(const lost of [false,true])test("Inbox alerts require opt-in and keep a newer DM after a "+(lost?"lost":"late")+" read receipt",async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,1180);
+  await p.addInitScript(()=>{
+    window.notices=[];window.requests=0;
+    window.Notification=class{
+      static permission="default";
+      static async requestPermission(){window.requests++;return this.permission="granted";}
+      constructor(title,options){this.title=title;this.options=options;notices.push(this);}
+      close(){this.closed=true;this.onclose?.();}
+    };
+    let hidden=false;
+    Object.defineProperty(document,"hidden",{get:()=>hidden});
+    document.hasFocus=()=>!hidden;
+    window.hideTab=value=>{hidden=value;document.dispatchEvent(new Event("visibilitychange"));};
+  });
+  let id=0,release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const thread="dm:coordinator";
+  handlers.inbox=()=>id?{unread:1,latest:[{id,thread,kind:"dm",sender:"coordinator",count:1}]}:{unread:0,latest:[]};
+  handlers.messages=member=>({member,items:[{id,member_id:member,body:"Private content "+id,created_at:now}]});
+  handlers.seen=body=>body.through===1?pending:body;
+  await open("/#activity");await p.click("#open-inbox");
+  assert.equal(await p.evaluate(()=>requests),0);
+  await p.click("#inbox-notify");await p.click("#inbox-close");
+  assert.equal(await p.evaluate(()=>requests),1);
+  await p.evaluate(()=>hideTab(true));id=1;
+  await p.clock.fastForward(16000);await p.waitForFunction(()=>notices.length===1);
+  assert.doesNotMatch(await p.evaluate(()=>JSON.stringify(notices)),/Private content/);
+  await p.evaluate(()=>{hideTab(false);notices[0].onclick();});
+  await p.waitForSelector('#messages [data-message="1"]');
+  await p.evaluate(()=>hideTab(true));id=2;
+  await p.clock.fastForward(16000);await p.waitForFunction(()=>notices.length===2);
+  const prior=p.waitForEvent(lost?"requestfailed":"requestfinished",r=>r.url().includes("op=seen"));
+  release(lost?"drop":{through:1});await prior;
+  const poll=p.waitForResponse(r=>r.url().includes("op=inbox"));
+  await p.clock.fastForward(16000);await poll;
+  assert.equal(await p.evaluate(()=>notices.length===2&&!notices[1].closed),true);
+  assert.equal(await p.getAttribute("#open-inbox","aria-label"),"Inbox, 1 unread");
+  await p.evaluate(()=>hideTab(false));
+  await p.waitForSelector('#open-inbox[aria-label="Inbox"]',{state:"attached"});
+  assert.equal(await p.evaluate(()=>notices[1].closed),true);
+  assert.deepEqual(posts,[1,2].map(through=>({op:"seen",body:{thread,through}})));
+});
 
 test("Sign-in waits for the account choice, sends the nonce to GIS, handles denial and allows retry",async t=>{
   const {p,open,posts,scripts,handlers,user}=await portal(t,{width:390});
@@ -1236,7 +1330,9 @@ test("Changed group members cannot receive an older draft without a new confirma
   await open("/#activity");await p.click("#conversations button");await p.fill("#draft","Proposal");
   revision=3;
   await p.clock.fastForward(4000);
-  await p.waitForSelector("#audience");await p.click("#post");assert.equal(posts.length,0);
+  await p.waitForSelector("#audience");
+  assert.equal(await p.isDisabled("#post"),true);
+  await p.press("#draft","Enter");assert.equal(posts.length,0);
   p.once("dialog",dialog=>dialog.accept());await p.click("#audience");await p.click("#post");
   await p.waitForSelector("#receipt:has-text('Saved')");
   assert.deepEqual(posts,[{op:"group-message",body:{group_id:4,revision:3,body:"Proposal",version:7,request_id:posts[0].body.request_id}}]);
@@ -1314,7 +1410,9 @@ async function liveCall(t,width=390,pending=false){
   const fixture=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
   user.voice=true;
-  p.on("dialog",d=>d.accept());
+  const dialogs=[];
+  p.on("dialog",d=>{dialogs.push(d.message());return d.dismiss();});
+  t.after(()=>assert.deepEqual(dialogs,[]));
   await p.addInitScript(paused=>{
     window.audioTrace={stops:0,sent:[],peers:0};
     const track={enabled:true,stop(){audioTrace.stops++;}};
@@ -1343,9 +1441,36 @@ async function liveCall(t,width=390,pending=false){
   };
   await open();
   await p.click('[data-member="coordinator"]');
+  assert.match(await p.getAttribute("#call","title"),/Paid OpenAI Live.*transcript/);
+  assert.equal(await p.evaluate(()=>audioTrace.peers),0);
   await p.click("#call");
   return fixture;
 }
+
+for(const width of [320,1180])test("One click starts a call and a chat receipt refreshes the thread without losing a draft at "+width,async t=>{
+  const {p,handlers,posts}=await liveCall(t,width);
+  await p.waitForSelector("#mute");
+  assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="start").length,1);
+  await p.fill("#draft","Still writing");
+  let sends=0;
+  handlers.voice=body=>{
+    if(body.action!=="update")return {};
+    const {tools}=JSON.parse(body.payload);
+    if(!tools.length)return {events:[]};
+    sends++;
+    assert.equal(tools[0].name,"send_studio_message");
+    handlers.messages=member=>({member,items:[{id:19,member_id:member,body:"From this call",created_at:now}]});
+    return {message_id:19,events:[]};
+  };
+  await p.evaluate(()=>{
+    for(let i=0;i<2;i++)emitLive({type:"response.event",event:{type:"response.output_item.done",
+      item:{type:"function_call",call_id:"c_owner",name:"send_studio_message",arguments:'{"body":"From this call"}'}}});
+  });
+  await p.waitForSelector("#messages :text('From this call')");
+  assert.equal(sends,1);
+  assert.equal(await p.inputValue("#draft"),"Still writing");
+  assert.equal(await p.locator("#hangup").isVisible(),true);
+});
 
 for(const width of [390,1240])test("Private calls can cross the five-minute settings check and redial at "+width,async t=>{
   const {p,posts}=await liveCall(t,width);
@@ -1560,7 +1685,6 @@ test("Native WebRTC exchanges audio and Live data events with an offline peer",a
   // TURN services are configured and every HTTP request stays intercepted.
   await p.context().setOffline(false);
   user.voice=true;
-  p.on("dialog",d=>d.accept());
   await p.addInitScript(()=>{
     const OriginalAudio=window.Audio;
     window.Audio=class extends OriginalAudio{
@@ -1784,6 +1908,30 @@ test("A provider key enables member inbox requests without showing rental contro
     await p.waitForSelector("#resource-status:has-text('3 inboxes')");
   }
 });
+test("Reconnect uses only selected BotsInbox metadata and never uploads an unrelated file",async t=>{
+  const {p,code,posts,handlers}=await resourcesPage(t,{width:390});
+  const original=handlers.resource;
+  handlers.resource=data=>({...original(data),reconnected:JSON.parse(data.reconnect).length});
+  const row={member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"};
+  const file=rows=>p.setInputFiles("#inbox-file",{name:"links.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(rows))});
+  assert.equal(await p.isVisible("#inbox-file"),false);
+  await p.selectOption("#provider","botsinbox");
+  await file([row]);
+  await p.selectOption("#provider","agentmail");
+  assert.equal(await p.inputValue("#inbox-file"),"");
+  await p.selectOption("#provider","botsinbox");
+  await file([{...row,other:"unrelated"}]);
+  await p.fill("#compute-key",code);await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('Choose a Studio reconnect file')");
+  assert.equal(posts.length,0);
+  await file([row]);
+  assert.equal(await p.textContent("#compute-save"),"Verify and reconnect");
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('Reconnected 1 inbox.')");
+  assert.equal(await p.inputValue("#inbox-file"),"");
+  assert.equal(await p.inputValue("#compute-key"),"");
+  assert.equal(posts.length,1);
+});
 test("A member's invite address appears in their private chat only",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
   handlers.messages=member=>({member,email:member+"@example.invalid",items:[]});
@@ -1914,6 +2062,48 @@ test("An in-flight answer stays in its own chat when the owner switches members"
   assert.deepEqual(posts.map(i=>i.op),["message","reply"]);
 });
 
+for(const width of [320,1170])test("Chat suggestions are cached, editable, and never send themselves at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const items=[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}];
+  const offer="Who will run that check, and what still needs to pass before the release?";
+  let requests=0;
+  handlers.messages=member=>{
+    requests++;
+    return {member,items,follow_up:items.length===1?offer:""};
+  };
+  handlers.message=body=>{
+    items.push({id:5,member_id:"owner",body:body.body,created_at:now});
+    return {event_id:5};
+  };
+  await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
+  const draft=p.locator("#draft"),button=p.locator("#follow-up");
+  assert.equal(await button.textContent(),offer);
+  assert.equal(await button.evaluate(b=>b.scrollHeight<=b.clientHeight),true);
+  const initial=requests;
+  await draft.click();
+  assert.equal(await draft.inputValue(),"");
+  await draft.fill("My question");
+  assert.equal(await button.isVisible(),false);
+  await draft.fill("");
+  assert.equal(await button.isVisible(),true);
+  await draft.press("Tab");
+  assert.equal(await draft.inputValue(),offer);
+  await draft.fill("");
+  assert.equal(await button.isVisible(),true);
+  assert.equal(requests,initial);
+  await button.click();
+  assert.equal(await draft.inputValue(),offer);
+  assert.equal(await draft.evaluate(el=>document.activeElement===el),true);
+  await draft.fill("What still needs to pass?");
+  await p.clock.fastForward(3600);
+  assert.equal(await draft.inputValue(),"What still needs to pass?");
+  assert.equal(posts.length,0);
+  await draft.press("Enter");await p.waitForSelector('#messages [data-message="5"]');
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.body,"What still needs to pass?");
+  assert.equal(await button.isVisible(),false);
+});
+
 for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji and exact replies at "+width,async t=>{
   const {p,open,handlers,posts}=await portal(t,{width});
   const messages=[{id:3,member_id:"eng",body:"See https://syscoin.org/docs/quick-start. <test>",created_at:now-20}];
@@ -1936,7 +2126,7 @@ for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji 
   assert.ok((await p.locator("#draft").boundingBox()).height<=44);
   phase={label:"Reading messages",threads:["dm:eng"]};
   await p.clock.fastForward(3600);await p.waitForSelector("#typing");
-  assert.match(await p.textContent("#typing"),/Sam is thinking/);
+  assert.match(await p.textContent("#typing"),/Sam is reading messages/);
   await p.click("#messages .reply-action");
   await p.fill("#draft","OK !");
   await p.locator("#draft").evaluate(el=>el.setSelectionRange(3,3));

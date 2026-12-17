@@ -20,6 +20,15 @@ from tests.pg_fixture import pg_pool
 from tests.test_cloud_provider import reply, response
 
 
+def turn_input(request):
+    """Read the actual user item with or without cached developer guidance."""
+    items=request["input"]
+    if isinstance(items,list):
+        user,=[i for i in items if i.get("role")=="user"]
+        return user["content"]
+    return items
+
+
 class SharedDispatch(TestCase):
     def setUp(self):
         self.pool = self.enterContext(pg_pool())
@@ -76,7 +85,7 @@ class SharedDispatch(TestCase):
 
         def send(method, path, *, body, headers):
             request = json.loads(body)
-            actor = json.loads(request["input"])["you"]["id"]
+            actor = json.loads(turn_input(request))["you"]["id"]
             self.calls.append((actor, request["model"], request["reasoning"]["effort"]))
             if self.during:
                 self.during()
@@ -86,10 +95,26 @@ class SharedDispatch(TestCase):
                           management=dict(action="", member_id="", rank="", role="", region="", reason=""),
                           project=dict(action="", id=0, title="", body="", status="", lead_id=""),
                           deliverable=dict(kind="", title="", body="", code="", fixture="", revision_of=0))
+            if "group_reply" in request["text"]["format"]["schema"]["properties"]:
+                result["group_reply"]="I can check the second scale."
             conn.getresponse.return_value = reply(response(result))
 
         conn.request.side_effect = send
         return conn
+
+    def test_idle_worker_checks_small_revision_before_loading_new_work(self):
+        from unittest.mock import Mock
+        stop=Mock()
+        stop.wait.return_value=False
+        workspace=self.worker.swarm.db_path
+        revision=workspace.revision()
+        with org_store.database(workspace,write=True) as db:
+            db.execute("UPDATE org_control SET version=version+1")
+        cloud_daemon._wait(stop,5,workspace,revision)
+        stop.wait.assert_called_once_with(1)
+        stop.wait.reset_mock()
+        cloud_daemon._wait(stop,5,workspace,None)
+        stop.wait.assert_called_once_with(5)
 
     def test_daemon_heartbeat_shutdown_and_restart_honor_one_call(self):
         def pulse():

@@ -120,7 +120,10 @@ def _report(service, db, cipher):
     from . import org_compute, org_store
     result = _inventory(db,cipher)
     with org_store.database(service.swarm.db_path) as org:
-        from . import org_fleet
+        from . import org_fleet, org_inboxes
+        if org.execute("SELECT 1 FROM org_mail_pool WHERE provider='botsinbox' AND enabled=?",
+                       (org_inboxes.EXISTING_ONLY,)).fetchone():
+            result["providers"]["botsinbox"]["existing_only"]=True
         now=int(time.time())
         result["compute"] = org_compute.overview(org,now)
         for item in org_fleet.inventory(org,now):
@@ -214,18 +217,24 @@ def edit(service, data):
     fields = {"slot", "action", "revision"}
     if action == "save":
         fields.add("value")
+        if slot=="botsinbox" and "reconnect" in data:
+            fields.add("reconnect")
     if action=="pair" and "label" in data:
         fields.add("label")
     if (not (hosts.server(slot) or slot in PROVIDERS) or action not in actions or type(revision) is not int
             or revision < 0 or set(data) != fields):
         raise ValueError("Choose a resource, action and current revision.")
-    extra, value = {}, b""
+    extra, value, links = {}, b"", None
     if action == "save":
         key = data["value"]
         if (not isinstance(key, str) or not _KEY.fullmatch(key)
                 or key.startswith(("-----", "ssh-", "sr_", "sk-", "b3BlbnNzaC1rZXkt"))):
             raise ValueError("Provide one provider API key.")
         value = key.encode("ascii")
+        if "reconnect" in data:
+            from . import cloud_mail
+            links=cloud_mail.verify_links(key,data["reconnect"])
+            extra["reconnected"]=len(links)
     if action == "check":
         with _database(service) as (db, cipher):
             row = _locked(db,slot)
@@ -256,7 +265,7 @@ def edit(service, data):
                       sealed=%s, last_seen=NULL, hostname='', metrics='{}' WHERE slot=%s""", (updated, *sealed, slot))
         if slot in MAIL:
             from . import cloud_mail
-            cloud_mail.configure(service.swarm.db_path,slot,revision+1,bool(value),updated)
+            cloud_mail.configure(service.swarm.db_path,slot,revision+1,bool(value),updated,links=links)
         if slot in ("clore","runpod"):
             from . import cloud_rental
             cloud_rental.key_changed(service,slot)

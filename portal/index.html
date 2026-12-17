@@ -12,7 +12,7 @@
 <a class="brand" href="/"><img width="31" height="31" src="/syscoin.svg" alt="">Syscoin <b>Studio</b></a>
 <nav id="nav" aria-label="Workspace" hidden>
 <button data-view="team" aria-current="page">Team</button>
-<button data-view="activity">Work</button>
+<button data-view="activity">Work<span class="count" id="work-count" aria-hidden="true" hidden></span></button>
 <button data-view="engineering" id="engineering-tab" hidden>Review</button>
 <button data-view="settings" id="prefs" hidden>Settings</button>
 </nav>
@@ -30,7 +30,7 @@
 <div><span>Team API calls · 24h</span><strong id="budget">–</strong></div>
 </div></div>
 <section id="team" aria-label="Organization">
-<div class="row team-chat" id="team-chat" hidden><button class="primary" id="ask-aster">Message Aster</button><button class="quiet" id="team-threads">All chats</button></div>
+<div class="row team-chat" id="team-chat" hidden><button class="primary" id="ask-aster">Message Aster</button><button class="quiet" id="team-threads">All chats<span class="count" id="team-count" aria-hidden="true" hidden></span></button></div>
 <div class="map"><div id="root"></div><div id="branches"></div></div>
 <div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name or role" placeholder="Name or role"></label></div>
 <div id="filters" class="segments" aria-label="Teams"></div>
@@ -40,7 +40,7 @@
 <div class="columns" id="briefing" hidden>
 <section class="panel"><h2>Initiatives</h2>
 <div id="initiatives"></div><button class="quiet" id="show-more" hidden>Show more</button></section>
-<section class="panel chats"><div class="row"><h2>Conversations</h2><button type="button" id="new-group">New group</button></div>
+<section class="panel chats"><div class="row chat-heading"><h2>Conversations</h2><button type="button" class="quiet" id="open-inbox" hidden>Inbox<span class="count" id="inbox-count" aria-hidden="true" hidden></span></button><button type="button" id="new-group">New group</button></div>
 <div class="segments" id="chat-filter" aria-label="Filter conversations">
 <button data-kind="" aria-pressed="true">All</button><button data-kind="dm">Direct</button>
 <button data-kind="group">Groups</button><button data-kind="pair">Between agents</button>
@@ -203,6 +203,10 @@
 <select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option><option value="agentmail">AgentMail</option><option value="botsinbox">BotsInbox</option></select>
 <p id="provider-state"></p>
 <p id="provider-help"></p>
+<div id="inbox-reconnect" hidden>
+<label for="inbox-file">Existing inboxes (optional Studio JSON file)</label>
+<input id="inbox-file" type="file" accept=".json,application/json">
+</div>
 <label for="compute-key">Provider API key</label>
 <input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="1000">
 <div class="buttons"><button id="compute-save" type="submit">Save key</button>
@@ -231,6 +235,12 @@
 </section>
 </div>
 </main>
+<dialog id="chat-inbox" aria-labelledby="inbox-title">
+<div class="row"><h2 id="inbox-title">Inbox</h2><button id="inbox-close" class="icon" aria-label="Close inbox">×</button></div>
+<div id="inbox-items"></div>
+<div class="row"><small id="inbox-hint"></small><button id="inbox-notify" type="button">Enable alerts</button></div>
+<details id="organize"><summary>Clean up conversations</summary><div id="cleanup-results"></div></details>
+</dialog>
 <dialog id="job" aria-labelledby="job-title">
 <div class="row"><span class="eyebrow">Engineering</span><button id="close-job">Close</button></div>
 <h2 id="job-title"></h2>
@@ -247,7 +257,7 @@
 <small id="sector"></small>
 </div>
 <button type="button" id="manage-group" hidden>Members</button>
-<button type="button" id="call" aria-label="Call" title="Private Studio call" class="icon" hidden>
+<button type="button" id="call" aria-label="Call" title="Private call · Paid OpenAI Live, transcription and tools · Up to 30 min. Studio saves the transcript and discards audio." class="icon" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
 </button>
 <button id="close" class="icon" aria-label="Close member panel" title="Close">×</button>
@@ -283,6 +293,8 @@
 <div id="quote" class="quote" hidden></div>
 <div id="attachments" hidden></div>
 <div id="emoji-tray" role="group" aria-label="Choose an emoji" hidden></div>
+<div id="mentions" role="listbox" aria-label="Mention a group member" hidden></div>
+<button type="button" id="follow-up" aria-keyshortcuts="Tab" title="Click or press Tab to edit this suggestion" hidden></button>
 <div class="composer-bar">
 <input type="file" hidden multiple id="files" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm">
 <button class="icon" id="attach" type="button" aria-label="Attach photos or videos" title="Add photos or clips">+</button>

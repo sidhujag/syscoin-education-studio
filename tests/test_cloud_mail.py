@@ -39,6 +39,74 @@ class Mail(TestCase):
         with store.database(self.f.cold().swarm.db_path) as db:
             return cloud_calendar.contacts(db)
 
+    def recovery(self):
+        with store.database(self.path) as db:
+            rows=[dict(member_id=m,name=store.member(db,m)["name"],account_id="inbox-"+m,
+                       address=m+"@botsinbox.com")
+                  for m in ("coordinator","engineering","marketing","developers","community")]
+        tenant={row["account_id"]:row["address"] for row in rows}
+        listing=self.enterContext(patch.object(org_botsinbox,"_inboxes",return_value=(tenant,set())))
+        def connect(selected=rows,rev=0):
+            return self.f.action("resource",action="save",slot="botsinbox",revision=rev,
+                                 value=self.key,reconnect=json.dumps(selected))
+        return rows,tenant,listing,connect
+
+    def test_restore_five_verified_inboxes_without_provisioning_or_importing_mail(self):
+        rows,_,listing,connect=self.recovery()
+        result=connect()
+        listing.assert_called_once_with(self.key)
+        self.assertEqual(result["reconnected"],5)
+        self.assertTrue(result["providers"]["botsinbox"]["existing_only"])
+        self.assertNotIn(self.key,str(result))
+        self.assertEqual(self.contacts(),{r["member_id"]:r["address"] for r in rows})
+        with store.database(self.path,write=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_enrollment").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_notifications").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_accounts WHERE cursor=checked_at+1 AND cursor>0").fetchone()[0],5)
+            db.execute("UPDATE org_accounts SET cursor=1234 WHERE member_id='coordinator'")
+            db.execute("INSERT INTO org_enrollment VALUES('protocol',?,'botsinbox',?)",(self.now,self.now))
+        self.f.start(12)
+        connect(rev=1)
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT cursor FROM org_accounts WHERE member_id='coordinator'").fetchone()[0],1234)
+        self.assertIsNone(cloud_mail._reserve(self.path,self.now+1000))
+        self.assertFalse(self.created)
+        # Only a normal owner save with no reconnect file enables new requests.
+        self.f.action("resource",action="save",slot="botsinbox",revision=2,value=self.key)
+        self.assertEqual(cloud_mail._reserve(self.path,self.now+1000)[0],"protocol")
+
+    def test_subset_reconnect_does_not_refresh_omitted_inboxes(self):
+        rows,_,_,connect=self.recovery()
+        connect()
+        connect(selected=rows[:1],rev=1)
+        with store.database(self.path) as db:
+            self.assertEqual([r[0] for r in db.execute(
+                "SELECT member_id FROM org_accounts WHERE key_ref!=''")],["coordinator"])
+        self.assertEqual(self.contacts(),{"coordinator":rows[0]["address"]})
+        connect(rev=2)
+        self.assertEqual(self.contacts(),{r["member_id"]:r["address"] for r in rows})
+
+    def test_reconnect_rejects_incomplete_or_conflicting_links_atomically(self):
+        rows,tenant,listing,connect=self.recovery()
+        for bad in ([],[*rows,rows[0]],[dict(rows[0],credential="no")]):
+            with self.assertRaises(ValueError):
+                connect(bad)
+        listing.assert_not_called()
+        for wrong in (None,"different@botsinbox.com"):
+            tenant[rows[-1]["account_id"]]=wrong
+            with self.assertRaises(ValueError):
+                connect()
+        tenant[rows[-1]["account_id"]]=rows[-1]["address"]
+        with self.assertRaises(store.Conflict):
+            connect([*rows[:-1],dict(rows[-1],name="Earlier member")])
+        self.assertEqual(self.contacts(),{})
+        self.assertFalse(self.f.action("resources")["providers"]["botsinbox"]["configured"])
+        connect()
+        with self.assertRaises(store.Conflict):
+            connect([dict(rows[1],account_id=rows[0]["account_id"],address=rows[0]["address"])],1)
+        self.assertEqual(self.contacts(),{r["member_id"]:r["address"] for r in rows})
+        self.assertEqual(self.f.action("resources")["providers"]["botsinbox"]["revision"],1)
+
     def tick(self,seconds=0):
         self.now+=seconds
         cloud_mail.tick(self.f.cold(),lambda:self.now)
@@ -130,6 +198,18 @@ class Mail(TestCase):
         self.assertIn("protocol",self.contacts())
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+
+    def test_list_does_not_authorize_creation_after_stop(self):
+        self.setup_mail("botsinbox")
+        self.f.start(12)
+        def pause(*args):
+            self.f.stop()
+            return {},set()
+        with patch.object(org_botsinbox,"_inboxes",side_effect=pause) as listing,patch.object(org_mail,"_request") as send:
+            self.tick()
+            listing.assert_called_once()
+            send.assert_not_called()
+        self.assertEqual(self.contacts(),{})
 
     def test_removing_a_provider_during_confirmation_discards_the_result(self):
         self.setup_mail()

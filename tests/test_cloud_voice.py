@@ -88,6 +88,95 @@ class Live(TestCase):
     def end(self):
         self.f.action("voice",action="end",ticket=self.ticket)
 
+    def test_directory_every_member_sees_current_manager_and_owner_chart_with_no_old_memory(self):
+        from studio import cloud_memory,org_directory,org_projects
+        with store.database(self.path,write=True) as db:
+            members=list(db.execute("SELECT id,name,parent_id FROM org_members WHERE active"))
+            names={r["id"]:r["name"] for r in members}
+            for row in members:
+                who=store.member(db,row["id"])
+                with self.subTest(member=who["id"]):
+                    profile=cloud_memory.identity(db,who,self.now,private=True)
+                    reports=profile["management_chain"]
+                    self.assertEqual(reports[0]["name"] if reports else None,names.get(row["parent_id"]))
+                    self.assertEqual({r["name"] for r in profile["direct_reports"]},
+                        {r["name"] for r in members if r["parent_id"]==row["id"]})
+                    self.assertEqual(sum(map(len,profile["org_chart"]["direct_reports_by_manager"].values())),
+                                     len(members)-1)
+            org_projects.apply(db,store.member(db,"community-spanish"),self.now,dict(
+                action="create",id=0,title="Spanish first-run notes",body="Check the first-run guide.",
+                status="active",lead_id="spanish-examples"))
+            self.assertEqual(org_directory.lookup(db,"¿Quién dirige a Darío?")[0]["name"],"Dario Moss")
+        self.actor="spanish-examples"
+        config=self.start()
+        for fact in ("Kiko Lerma","Sol Miret","Spanish language community manager","Spanish first-run notes"):
+            self.assertIn(fact,config["instructions"])
+        details=self.tool_output(call("studio_status",refresh_servers=False))["member"]
+        self.assertEqual([r["name"] for r in details["management_chain"]],["Sol Miret","Idris Noll","Aster Venn"])
+        self.assertEqual(details["assigned_projects"][0]["title"],"Spanish first-run notes")
+        self.assertEqual(details["email"]["state"],"no linked inbox")
+        self.assertEqual(details["email"]["connected_providers"],[])
+        # An existing call should see changes without reconnecting or learning a new name from the owner.
+        with store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_members SET name='Revised Manager' WHERE id='community-spanish'")
+        self.assertEqual(self.tool_output(call("studio_status",refresh_servers=False))
+                         ["member"]["management_chain"][0]["name"],"Revised Manager")
+        self.end()
+
+    def test_running_owner_question_includes_chart_and_private_lookup_uses_current_reporting_path(self):
+        self.f.start(36)
+        self.dm("Does Dario report to you?")
+        self.assertTrue(self.f.tick(self.f.cold(),after=1))
+        self.assertEqual(self.packet["you"]["id"],"coordinator")
+        self.assertIn("Dario Moss",str(self.packet["org_chart"]["direct_reports_by_manager"]["Mika Soren"]))
+        self.assertEqual(self.packet["you"]["email"]["state"],"no linked inbox")
+        self.start()
+        dario=self.tool_output(call(query="Dario Moss"))["people"][0]
+        self.assertEqual([r["name"] for r in dario["management_chain"]],["Mika Soren","Aster Venn"])
+        self.assertNotIn("email",dario)
+
+    def test_call_sends_one_chat_message_immediately_even_when_stopped_and_no_echo(self):
+        self.actor="spanish-examples"
+        self.start()
+        tool=call("send_studio_message",body="¡Listo! Here are the two steps.")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies=list(pool.map(lambda _:self.commands(tools=[tool]),range(2)))
+        self.assertEqual(replies[0]["message_id"],replies[1]["message_id"])
+        for reply in replies:
+            self.assertEqual([e["type"] for e in reply["events"]],["response.item.create","response.create"])
+            self.assertEqual(json.loads(reply["events"][0]["item"]["output"]),
+                             {"sent":True,"message_id":reply["message_id"]})
+        self.assertFalse(self.tool_output(call("send_studio_message",body="Changed text."))["sent"])
+        self.assertFalse(self.tool_output(call("send_studio_message",body=" "))["sent"])
+        with self.assertRaises(ValueError):
+            self.commands(tools=[call("send_studio_message",body="Copy",to="engineering")])
+        self.assertEqual(self.tool_output(call("studio_status",refresh_servers=False))["requests"],[])
+        self.end()
+        cold=self.f.cold()
+        items=json.loads(cold.owner_action("messages",{},self.actor).body)["items"]
+        self.assertEqual([(m["member_id"],m["body"]) for m in items],[(self.actor,"¡Listo! Here are the two steps.")])
+        self.assertFalse(json.loads(cold.owner_action("messages",{},"coordinator").body)["items"])
+        self.assertEqual(self.f.rows(cold,"SELECT count(*) FROM org_turns"),[(0,)])
+        self.ticket=secrets.token_urlsafe(24)
+        self.assertIn("¡Listo!",str(self.start()["input"]))
+
+    def test_no_meet_chat_delivery_and_no_personal_inbox_in_group(self):
+        with store.database(self.path,write=True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                       VALUES('coordinator','email','botsinbox','synthetic','lead@example.invalid','botsinbox',1)""")
+            who=store.member(db,self.actor)
+            shared=cloud_voice.setup(db,who,self.now,self.f.config.model,shared=True)
+            self.assertNotIn("lead@example.invalid",str(shared))
+            self.assertNotIn("send_studio_message",str(shared))
+            with self.assertRaises(ValueError):
+                cloud_voice._tool(db,{"room":"group"},who,self.now,None,call("send_studio_message",body="Hi"))
+        self.assertIn("lead@example.invalid",self.start()["instructions"])
+        with store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_accounts SET issue='Needs verification'")
+        current=self.tool_output(call("studio_status",refresh_servers=False))["member"]
+        self.assertEqual(current["email"],{"state":"linked but unverified"})
+        self.assertNotIn("lead@example.invalid",str(current))
+
     def test_every_member_carries_their_own_habits_and_lessons_across_channels(self):
         from studio import org_personality, cloud_memory
         with store.database(self.path,write=True) as db:
@@ -116,7 +205,12 @@ class Live(TestCase):
                         self.assertNotIn(f"Use example {i-1} first.",profile["instructions"])
                         self.assertEqual(profile["audio"]["output"]["voice"],cloud_voice.voice(actor))
                         self.assertIn("search_studio",str(profile["delegation"]))
-                        self.assertEqual("Greet people when natural" in profile["instructions"],shared)
+                        self.assertEqual("Listen first" in profile["instructions"],shared)
+                        openings=[m for m in profile["input"] if m["role"]=="developer"]
+                        self.assertEqual(len(openings),int(not shared))
+                        if not shared:
+                            self.assertIn("Greet the caller immediately",openings[0]["content"][0]["text"])
+                            self.assertIn("If they speak first",openings[0]["content"][0]["text"])
                         self.assertEqual("Daybreak Blue" in profile["instructions"],not shared)
                         recall=cloud_voice._memory(db,who,"Lantern",self.now+60,None,shared)
                         self.assertEqual([r["body"] for r in recall["matches"]],
@@ -344,7 +438,7 @@ class Live(TestCase):
         config=self.start()
         schemas=config["delegation"]["responses"]["tools"]
         self.assertEqual([t["name"] for t in schemas if t["type"]=="function"],
-                         ["search_studio","remember_next","studio_work","studio_status"])
+                         ["search_studio","remember_next","studio_work","studio_status","leave_call","send_studio_message"])
         for name,args in (("search_studio",'{"query":"a","query":"b"}'),
                           ("search_studio",'{"query":"private","member":"engineering"}'),
                           ("remember_next",'{"thought":"draft","feeling":"unrecognized"}')):
@@ -356,6 +450,20 @@ class Live(TestCase):
         reply=self.commands(tools=[tool])
         return json.loads(next(e["item"]["output"] for e in reply["events"]
                                if e.get("item",{}).get("call_id")==tool["call_id"]))
+
+    def test_member_leaves_this_call_once_and_only_terminal_words_and_usage_can_follow(self):
+        self.start()
+        leave=call("leave_call")
+        result=self.commands(tools=[leave,call("send_studio_message",body="Late")])
+        self.assertTrue(result["leaving"])
+        self.assertEqual(result["events"],[])
+        self.assertTrue(self.commands(tools=[leave])["leaving"])
+        self.assertTrue(self.commands(tools=[call("studio_work",request="Too late")])["leaving"])
+        self.assertEqual(self.commands(lines=[line("Bye",0,"assistant")],seconds=9)["saved"],1)
+        self.end()
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT digest FROM org_voice_tools"),[("leave",)])
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT live_seconds FROM org_calls"),[(9,)])
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT count(*) FROM org_chat_log"),[(0,)])
 
     def test_private_explicit_quote_survives_live_delivery_and_redial(self):
         quote="Project #41 uses https://guide.example/diagram"
@@ -370,6 +478,40 @@ class Live(TestCase):
         self.end()
         self.ticket=secrets.token_urlsafe(24)
         self.assertIn(quote,str(self.start()["input"]))
+
+    def test_greet_by_relationship_and_leave_reconnect_open_to_the_caller(self):
+        def cue():
+            self.ticket=secrets.token_urlsafe(24)
+            return self.start()["input"][-1]["content"][0]["text"]
+        self.assertIn("first known private exchange",cue())
+        self.end()  # a connection alone establishes no introduction
+        self.assertIn("first known private exchange",cue())
+        self.end()
+        self.dm("Good to meet you, I'm the owner.")
+        self.assertIn("casual hello",cue())
+        self.commands(lines=[line("Can you hear me?")])
+        self.end()
+        self.assertIn("reconnect",cue())
+        self.end()
+        with patch.object(cloud_voice,"time",wraps=cloud_voice.time) as clock:
+            clock.time.return_value=self.now+125
+            self.assertIn("casual hello",cue())
+        self.end()
+        self.actor="marketing"
+        self.assertIn("first known private exchange",cue())
+
+    def test_voice_assignment_wakes_one_member_without_advancing_routine_work(self):
+        self.f.start(96)
+        self.assertTrue(self.f.tick(self.f.worker))
+        self.actor="developers"
+        self.start()
+        before=self.f.rows(self.f.worker,"SELECT next_at FROM org_control")
+        self.assertGreater(before[0][0],self.now)
+        self.tool_output(call("studio_work",request="Check both scales."))
+        self.assertEqual(self.f.rows(self.f.worker,"SELECT next_at FROM org_control"),before)
+        self.assertTrue(self.f.tick(self.f.worker,after=1))
+        self.assertEqual(self.packet["you"]["id"],self.actor)
+        self.assertFalse(self.f.tick(self.f.worker,after=2))
 
     def test_private_work_uses_one_normal_turn_after_start_and_links_to_its_report(self):
         self.start()
@@ -391,6 +533,10 @@ class Live(TestCase):
         self.assertEqual(first,self.tool_output(work))
         report=self.tool_output(read)["requests"][0]
         self.assertEqual((report["state"],report["report"]),("reviewed","Review the second scale."))
+        progress=self.commands()["progress"]
+        self.assertEqual(progress,self.commands()["progress"])
+        self.assertIn("reviewed",progress[f"work-{first['note']}"])
+        self.assertNotIn("scale",str(progress))
         self.assertEqual(self.f.rows(self.f.cold(),"SELECT count(*) FROM org_chat_log"),[(0,)])
         self.end()
         self.actor="engineering"
@@ -527,12 +673,48 @@ class Live(TestCase):
         self.assertTrue(all(c.kwargs==dict(monitor_only=True) for c in check.call_args_list))
         self.assertEqual(self.f.rows(self.f.owner,"SELECT max(seen) FROM org_servers"),[(0,)])
 
+    def test_meet_action_runs_once_as_admitted_member_without_private_history(self):
+        self.start()
+        private=self.tool_output(call("studio_work",request="Private supply plans."))
+        self.end()
+        self.ticket=secrets.token_urlsafe(24)
+        cloud_voice.reserve(self.f.owner,self.actor,self.ticket,room="room_42")
+        cloud_voice.mark_live(self.f.owner,self.ticket,"live_123")
+        def meet(*tools):
+            return cloud_voice.process(self.f.owner,self.ticket,{"tools":list(tools)},meeting=True)
+        def ask(tool):
+            return json.loads(meet(tool)["events"][0]["item"]["output"])
+        work=call("studio_work",request="Check both scales of our diagram with Engineering.")
+        read=call("studio_status",refresh_servers=False)
+        self.assertEqual(ask(read)["requests"],[])
+        first=ask(work)
+        self.assertEqual(first,ask(work))
+        self.assertIn("stopped",first["status"])
+        self.assertNotEqual(first["note"],private["note"])
+        self.assertFalse(self.f.tick(self.f.worker))
+        self.f.start(36)
+        self.assertTrue(self.f.tick(self.f.cold(),after=5))
+        self.assertEqual(self.packet["voice_request"]["source"],"Studio call")
+        self.assertNotIn("progress",meet())
+        self.assertTrue(self.f.tick(self.f.cold(),after=5))
+        self.assertEqual(self.packet["voice_request"]["source"],"Meet")
+        self.assertEqual(self.packet["voice_request"]["note"],first["note"])
+        self.assertEqual(self.packet["you"]["id"],self.actor)
+        status=ask(read)
+        self.assertNotIn("Private supply",str(status))
+        self.assertNotIn("servers",status)
+        report,=status["requests"]
+        self.assertEqual(report["state"],"reviewed")
+        self.assertEqual(list(meet()["progress"]),[f"work-{first['note']}"])
+        self.assertEqual(first,ask(work))
+
     def test_meet_has_no_private_work_or_server_refresh_and_no_model_selected_member(self):
         from studio import cloud_servers
         with store.database(self.path) as db:
             config=cloud_voice.setup(db,store.member(db,self.actor),self.now,self.f.config.model,shared=True)
         names={t.get("name") for t in config["delegation"]["responses"]["tools"]}
-        self.assertFalse(names.intersection({"studio_work","studio_status"}))
+        self.assertTrue({"studio_work","studio_status"}<=names)
+        self.assertNotIn("send_studio_message",names)
         self.start()
         with patch.object(cloud_servers,"refresh") as refresh:
             for item in [call("studio_status",refresh_servers="true"),

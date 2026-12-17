@@ -18,14 +18,89 @@ function linkPreview(body){
   return card;
 }
 
-export function chatPanel({api,name,steering,busy,refresh}){
+export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
-  const media=mediaDraft({api,hint,locked:()=>!!steering.selected()||$("send").hidden});
+  const media=mediaDraft({api,hint,changed:showQuestion,locked:()=>!!steering.selected()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh);
   const author=id=>id==="owner"?"You":name(id);
   let target=null,signature="",active=null,speaking=null;
+  const question=$("follow-up");
+  let offered=0,used=0;
+  function showQuestion(){
+    question.hidden=!offered||offered===used||!question.textContent||!!input.value||!!target||
+      !!steering.selected()||!$("attachments").hidden||!$("audience").hidden||$("send").hidden;
+  }
+  function accept(){
+    if(question.hidden||input.value||input.disabled||!active?.owner||busy()||steering.selected())return;
+    input.value=question.textContent;
+    input.focus();input.setSelectionRange(input.value.length,input.value.length);
+    resize();
+  }
+  question.onclick=accept;
+  $("steer").addEventListener("click",()=>queueMicrotask(showQuestion));
+  const menu=$("mentions");
+  let members=[],choice=0;
+  const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
+  function validTags(raw){
+    for(const match of raw.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
+      const tail=normalized(raw.slice(match.index+match[0].length));
+      const exact=label=>tail.startsWith(label)&&!/^[\p{L}\p{N}_'-]/u.test(tail.slice(label.length));
+      const names=members.map(id=>normalized(name(id)));
+      if(!names.some(exact)&&(names.filter(label=>exact(label.split(" ")[0])).length!==1||
+        directory().some(n=>exact(normalized(n))))){
+        hint("Check the @mention. Pick a current group member or edit the name.");
+        input.focus();return false;
+      }
+    }
+    return true;
+  }
+  function dismiss(){
+    menu.hidden=true;menu.replaceChildren();
+    input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
+  }
+  function highlight(i){
+    choice=(i+menu.children.length)%menu.children.length;
+    [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
+    const button=menu.children[choice];
+    input.setAttribute("aria-activedescendant",button.id);
+    button.scrollIntoView({block:"nearest"});
+  }
+  function suggest(){
+    dismiss();
+    if(!ready()||!members.length||!active?.group||!$("audience").hidden||input.selectionStart!==input.selectionEnd)return;
+    const end=input.selectionStart,match=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{M}\d'’.-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
+    if(!match)return;
+    const query=normalized(match[1]),start=end-match[1].length;
+    for(const id of members.filter(id=>normalized(name(id)).split(" ").some(w=>w.startsWith(query))||
+                                       normalized(name(id)).startsWith(query)).slice(0,8)){
+      const label=name(id);
+      if(normalized(label)===query)continue;
+      const button=node("button","","@"+label);
+      button.type="button";button.id="tag-option-"+menu.children.length;
+      button.setAttribute("role","option");
+      button.onmousedown=e=>e.preventDefault();
+      button.onclick=()=>{
+        if(!members.includes(id)||!$("audience").hidden)return dismiss();
+        const rest=input.value.slice(end);
+        const complete=normalized(label).slice(query.length);
+        const suffix=normalized(rest).startsWith(complete)?complete.length:
+          (rest.match(/^[\p{L}\p{M}'’-]+/u)?.[0].length||0);
+        const tail=rest.slice(suffix);
+        const space=tail&&/^[\s,.:;!?)]/u.test(tail)?"":" ";
+        if(input.value.length+label.length+space.length+start-end-suffix<=input.maxLength)
+          input.setRangeText(label+space,start,end+suffix,"end");
+        else hint("Shorten the message to fit this mention.");
+        dismiss();resize();input.focus();
+      };
+      menu.append(button);
+    }
+    if(!menu.children.length)return;
+    emojis(false);menu.hidden=false;
+    input.setAttribute("aria-controls",menu.id);highlight(0);
+  }
   function resize(){
+    showQuestion();
     input.style.height="0";
     input.style.height=Math.min(138,input.scrollHeight)+"px";
   }
@@ -51,6 +126,7 @@ export function chatPanel({api,name,steering,busy,refresh}){
   }
   function reply(item){
     target=item;
+    showQuestion();
     const strip=$("quote");
     strip.replaceChildren();strip.hidden=!item;
     if(item){
@@ -81,6 +157,8 @@ export function chatPanel({api,name,steering,busy,refresh}){
     $("person-more").hidden=!expanded;
   };
   function reset(){
+    offered=used=0;question.textContent="";question.hidden=true;
+    members=[];dismiss();
     active=speaking=target=null;signature="";
     viewer.reset();media.reset();emojis(false);
     $("typing").hidden=true;text("typing","");
@@ -91,8 +169,25 @@ export function chatPanel({api,name,steering,busy,refresh}){
     $("send").classList.remove("steering");
     hint("");
   }
-  input.oninput=resize;
+  input.oninput=()=>{resize();suggest();};
+  input.onclick=suggest;
+  input.onselect=()=>{if(input.selectionStart!==input.selectionEnd)dismiss();};
   input.onkeydown=e=>{
+    if(e.key==="Tab"&&!e.repeat&&!e.isComposing&&e.keyCode!==229&&!e.shiftKey&&!e.altKey&&
+        !e.ctrlKey&&!e.metaKey&&menu.hidden&&!question.hidden&&!busy()){
+      e.preventDefault();accept();return;
+    }
+    if(!menu.hidden&&input.selectionStart!==input.selectionEnd)dismiss();
+    if(!menu.hidden&&!e.isComposing&&e.keyCode!==229){
+      if(e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return;}
+      if(["ArrowDown","ArrowUp"].includes(e.key)){
+        e.preventDefault();highlight(choice+(e.key==="ArrowDown"?1:-1));return;
+      }
+      if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab")){
+        e.preventDefault();menu.children[choice].click();return;
+      }
+      if(["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
+    }
     if(e.key==="Enter"&&!e.isComposing&&!e.shiftKey&&e.keyCode!==229){
       e.preventDefault();
       if(!e.repeat&&!busy()&&!$("post").disabled&&!steering.selected())$("send").requestSubmit($("post"));
@@ -106,6 +201,7 @@ export function chatPanel({api,name,steering,busy,refresh}){
     }
   });
   $("detail").addEventListener("click",e=>{
+    if(!e.target.closest("#mentions,#draft"))dismiss();
     if(!e.target.closest("#emoji,#emoji-tray"))emojis(false);
   });
   $("steer").addEventListener("click",e=>{
@@ -120,11 +216,23 @@ export function chatPanel({api,name,steering,busy,refresh}){
     });
   },true);
   function page(){
+    offered=0;showQuestion();
     viewer.reset();signature="";
   }
   function draw(list){
+    const next=list.group?.members||[];
+    if(!ready()||JSON.stringify(next)!==JSON.stringify(members)||!$("audience").hidden) dismiss();
+    members=next;
     const allowReply=!$("send").hidden&&$("audience").hidden;
-    const key=JSON.stringify([list.items,list.directions,allowReply]);
+    const latest=list.items.at(-1);
+    offered=active?.owner&&allowReply&&!latest?.held&&latest?.member_id!=="owner"&&
+      typeof list.follow_up==="string"?latest?.id:0;
+    const proposal=offered?list.follow_up:"";
+    if(question.textContent!==proposal)question.textContent=proposal;
+    showQuestion();
+    const changes=list.group?.changes||[];
+    const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
+    const key=JSON.stringify([list.items,list.directions,allowReply,changes,Array.from(names,author)]);
     if(key===signature)return;
     const atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<40;
     const top=box.scrollTop;
@@ -141,7 +249,7 @@ export function chatPanel({api,name,steering,busy,refresh}){
       const time=new Date(item.created_at*1000);
       const stamp=node("time","",time.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+deliveryLabel(direction));
       stamp.title=time.toLocaleString();
-      head.append(node("strong","",author(item.member_id)),stamp);
+      head.append(node("strong","",author(item.member_id)+(item.simulated?" · Reader exercise":"")),stamp);
       if(item.id&&!item.held&&allowReply){
         const choose=node("button","reply-action","↩");
         choose.type="button";choose.title="Reply";choose.ariaLabel="Reply to "+author(item.member_id);
@@ -172,7 +280,20 @@ export function chatPanel({api,name,steering,busy,refresh}){
       article.append(bubble);
       return article;
     });
-    for(const old of previous.values())if(!entries.includes(old)){
+    // A marker is ordered after the last post visible when membership changed.
+    // It is never a selectable reply target or a separate unread message.
+    for(const change of [...changes].reverse()){
+      const who=author(change.actor),others=change.members.filter(id=>id!==change.actor);
+      const names=others.map(author).join(", ");
+      const verb=change.action==="created"?"created the group"+(names?" with "+names:""):
+        change.action==="left"?"left the group":change.action==="removed"?
+        (names?"removed "+names:"left the group"):(names?"added "+names:"joined the group");
+      const marker=node("p","membership",who+" "+verb);
+      marker.title=new Date(change.created_at*1000).toLocaleString();
+      const position=list.items.findIndex(item=>item.id>change.after_event);
+      entries.splice(position<0?list.items.length:position,0,marker);
+    }
+    for(const old of Array.from(box.children))if(!entries.includes(old)){
       for(const file of old.querySelectorAll(".chat-file"))file.release();
       old.remove();
     }
@@ -188,16 +309,18 @@ export function chatPanel({api,name,steering,busy,refresh}){
     const files=media.list(),raw=input.value;
     const body=raw.trim()?raw:files.length>1?files.length+" attachments":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
-    if(!body)return;
-    const quote=target;
+    if(!body||active?.group&&!validTags(body))return;
+    const quote=target,proposal=offered;
     return {
       fields:{body,...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{})},
       restart:()=>files.forEach(f=>{f.next=0;}),
       upload:async valid=>!files.length||media.upload(files,valid),
       saved(){
-        if(input.value===raw){input.value="";resize();}
+        if(proposal)used=proposal;
+        if(input.value===raw){dismiss();input.value="";resize();}
         if(target&&target===quote)reply(null);
         media.discard(files);
+        box.scrollTop=box.scrollHeight;
       }
     };
   }
@@ -205,18 +328,22 @@ export function chatPanel({api,name,steering,busy,refresh}){
     if(!active)return;
     const p=roster.get(selected);
     const relevant=thread||"dm:"+selected;
-    const focused=[];
+    const focused=[],labels=new Set();
     for(const m of roster.values()){
       const action=m.live?.find(job=>job.threads?.includes(relevant));
-      if(action)focused.push(m.name.split(" ")[0]);
+      if(action){
+        focused.push(m.name.split(" ")[0]);
+        labels.add((action.label||"Thinking").toLowerCase());
+      }
     }
     const phase=speaking===selected?"Speaking":p?.live?.filter(job=>!job.threads?.includes(relevant)).map(job=>job.label).join(" · ");
     if(p)text("sector",phase||(!p.live&&p.working?"Working now":active.sub));
     $("sector").classList.toggle("live",!!phase);
     const activity=$("typing");
     activity.hidden=!focused.length;
+    const action=labels.size===1?[...labels][0]:"working";
     const line=focused.length?focused.slice(0,3).join(", ")+(focused.length>3?" +"+(focused.length-3):"")+
-        (focused.length===1?" is thinking":" are thinking"):"";
+        (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
   return {reset,begin,draw,capture,hasDraft,resize,presence,page,

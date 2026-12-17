@@ -118,10 +118,10 @@ def resume(db, now, data):
     db.execute("DELETE FROM org_pending_sends WHERE turn_id=?", (key,))
     # A timeout defers the member for 15 minutes. Wake only queued input.
     # All shared cooldowns, spending and capacity checks still run normally.
-    from . import org_spoken
+    from . import org_replies, org_spoken
     actor=item["member_id"]
     if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1",(actor,)).fetchone()
-            or actor in org_spoken.requested(db,now)):
+            or actor in org_spoken.requested(db,now) or org_replies.due(db,actor=actor,now=now)):
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,actor))
     store.event(db,now,"owner","control",f"Resumed work for {item['name']}",
                 f"Approved another attempt after turn #{key}.",peer=item["member_id"])

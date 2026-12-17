@@ -443,6 +443,10 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         raise ValueError("Use a text query and a nonnegative result limit.")
     limit = min(limit, MAX_RESULTS)
     active = f"n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {scope}"
+    # A grouped Meet fragment can be half a number or a negation. Members
+    # recall it only through the complete, visibility-checked spoken view.
+    if member_id and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_parts'").fetchone():
+        active += " AND NOT EXISTS(SELECT 1 FROM org_meet_parts p WHERE p.note=n.id)"
     sample = query[:MAX_QUERY]
     if not limit:
         return []

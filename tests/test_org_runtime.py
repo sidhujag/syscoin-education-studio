@@ -77,6 +77,8 @@ class OrganizationRuntime(TestCase):
         result["project"] = dict(action="", id=0, title="", body="", status="", lead_id="")
         if rank != "staff":
             result.update(team_lesson="", management=dict(action="", member_id="", rank="", role="", region="", reason=""))
+        if "group_reply" in schema["properties"]:
+            result["group_reply"]="Group response for "+str(context["group_request"]["posts"][-1])
         for key, value in self.answer.items():
             if key in ("management", "deliverable"):
                 result[key].update(value)
@@ -126,7 +128,9 @@ class OrganizationRuntime(TestCase):
                                   memory="Keep proof and finality separate.", read="activity"))
         self.assertEqual([c["you"]["id"] for c in self.sent], ["coordinator","engineering","protocol","auxpow"])
         staff = self.sent[-1]
-        for field in ("charter", "direction", "staffing", "project"):
+        self.assertEqual(staff["direction"],self.sent[0]["direction"])
+        self.assertEqual(staff["charter"],self.sent[0]["charter"])
+        for field in ("staffing", "project"):
             self.assertNotIn(field, staff)
         self.assertNotIn("management", self.request.call_args.args[3]["properties"])
         self.assertNotIn("zksys", staff["available_readings"])
@@ -380,7 +384,9 @@ class OrganizationRuntime(TestCase):
         self.restart()
         self.assertTrue(self.tick(after=5,revisit_minutes=10080))
         self.assertFalse(self.tick(after=5))
-        self.assertEqual([p["id"] for turn in self.sent for p in turn["group_chats"][0]["posts"]], ids)
+        self.assertEqual([p["id"] for turn in self.sent for p in turn["group_chats"][0]["posts"]
+                          if p.get("sender")=="owner"],ids)
+        self.assertEqual([turn["group_request"]["posts"] for turn in self.sent],[ids[:6],ids[6:7],ids[7:]])
         self.assertEqual([turn["you"]["id"] for turn in self.sent], ["engineering"]*3)
 
     def test_group_reply_stops_when_a_member_outside_reporting_line_retires(self):
@@ -518,6 +524,19 @@ class OrganizationRuntime(TestCase):
         self.update("UPDATE org_turns SET result='Turn rejected. private prose. No changes applied.'")
         with store.database(self.path) as db:
             self.assertNotIn("private prose",runtime._repair_hint(db,"engineering",500))
+
+    def test_direct_question_only_wakes_its_recipient_during_routine_spacing(self):
+        self.swarm.org_parallelism = 2
+        authorize(self.swarm,self.now,self.request)
+        self.assertTrue(self.tick())
+        self.now+=1
+        self.owner_action("message",member_id="marketing",body="Please check the draft.")
+        siblings=[]
+        self.assertTrue(self.tick(during=lambda:siblings.append(self.tick())))
+        self.assertEqual([c["you"]["id"] for c in self.sent],["coordinator","marketing"])
+        self.assertEqual(siblings,[False])
+        self.assertFalse(self.tick(after=3))
+        self.assertTrue(self.tick(after=1))
 
     def test_local_work_failure_allows_another_worker_before_send(self):
         self.swarm.org_parallelism = 2

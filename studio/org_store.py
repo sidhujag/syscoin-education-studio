@@ -85,6 +85,13 @@ class Conflict(ValueError):
     """A second tab or a manager has already changed the record."""
 
 
+class TextLengthError(ValueError):
+    """Stable validation message with measurements only, never the rejected input."""
+    def __init__(self,label,limit,length):
+        super().__init__(f"Use up to {limit} characters for {label}.")
+        self.label,self.limit,self.length=label,limit,length
+
+
 def compact(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
@@ -93,7 +100,9 @@ def clean(value, limit, label="text", *, optional=False):
     if not isinstance(value, str) or CONTROLS.search(value) or re.search(r"[\ud800-\udfff]", value):
         raise ValueError(f"Use plain text for {label}.")
     value = value.strip()
-    if (not optional and not value) or len(value) > limit:
+    if len(value)>limit:
+        raise TextLengthError(label,limit,len(value))
+    if not optional and not value:
         raise ValueError(f"Use up to {limit} characters for {label}.")
     if text_rules.SECRET.search(value) or INLINE_SECRET.search(value):
         raise ValueError("Keep credentials and keys out of the organization.")
@@ -285,6 +294,9 @@ def retire(db, now, target, reason, replace, *, owner=False):
     # membership row remains available for conversation history.
     db.execute("""UPDATE org_chat_groups SET revision=revision+1 WHERE id IN
                   (SELECT group_id FROM org_chat_members WHERE member_id=?)""", (key,))
+    from . import org_chat
+    for room, in db.execute("SELECT group_id FROM org_chat_members WHERE member_id=?",(key,)):
+        org_chat.membership(db,now,room,key,"left",[key])
     interrupt(db, now, key)
     from . import org_dispatch
     org_dispatch.retire(db, key)

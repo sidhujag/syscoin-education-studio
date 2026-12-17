@@ -154,7 +154,7 @@ class Sessions(TestCase):
         def send(method,path,*,body,headers):
             original(method,path,body=body,headers=headers)
             packet=json.loads(body)
-            self.requests.append(packet)
+            self.requests.append(dict(packet,input=dispatch.turn_input(packet)))
             doc=json.loads(conn.getresponse.return_value.getvalue())
             part=doc["output"][-1]["content"][0]
             fields=packet["text"]["format"]["schema"]["properties"]
@@ -293,6 +293,66 @@ class Sessions(TestCase):
         self.assertNotIn("session_offer",self.requests[0]["input"])
         self.assertFalse(self.tick())
         self.assertEqual(self.wire,[])
+
+    def test_uncapped_session_is_durable_before_cancel_and_retries_only_cancel(self):
+        self.assign()
+        self.remote_status="in_progress"
+        self.provisional_cost=37
+        self.started=lambda:self.sessions[0]["spend_control"].update(limit=None)
+        original=self.handle
+        keys=[]
+        def transport(request):
+            if request.method=="POST" and request.url.path.endswith("/events"):
+                keys.append(request.headers["idempotency-key"])
+                if len(keys)==1:
+                    return httpx2.Response(429,headers={"retry-after":"120"},
+                        json={"error":{"message":"Wait before retrying"}})
+            return original(request)
+        with patch.object(self,"handle",side_effect=transport):
+            self.tick()
+            row,=self.rows()
+            self.assertEqual((row["session"],row["state"],row["cancel"]),("sess_1","running",1))
+            self.assertGreater(row["started"],0)
+            self.assertGreaterEqual(row["due"],self.now+120)
+            self.assertEqual(self.f.cold().settings()["sessions"]["reserved"],37)
+            self.assertFalse(self.tick())
+            self.now=row["due"]-8
+            self.assertTrue(self.tick())
+            self.assertEqual(self.rows()[0]["state"],"stopping")
+            self.assertTrue(self.tick())
+        self.assertEqual(keys,["stop-"+row["nonce"]]*2)
+        self.assertEqual(self.wire.count(("POST","")),1)
+        self.assertNotIn(("GET",""),self.wire)
+        self.assertEqual(self.rows()[0]["state"],"cancelled")
+
+    def test_lost_creation_and_worker_loss_during_cancel_preserve_discovered_id(self):
+        class WorkerLost(BaseException):
+            pass
+        self.assign()
+        self.lose=True
+        self.remote_status="in_progress"
+        self.started=lambda:self.sessions[0].pop("spend_control")
+        self.tick()
+        self.assertEqual(self.rows()[0]["state"],"unknown")
+        original=self.handle
+        def interrupted(request):
+            if request.method=="POST" and request.url.path.endswith("/events"):
+                raise WorkerLost
+            return original(request)
+        self.now+=10
+        with patch.object(self,"handle",side_effect=interrupted),self.assertRaises(WorkerLost):
+            self.tick()
+        row,=self.rows()
+        self.assertEqual((row["session"],row["cancel"],row["state"]),("sess_1",1,"running"))
+        self.assertEqual(self.f.cold().settings()["sessions"]["reserved"],25)
+        self.assertFalse(self.tick())
+        self.sessions[0]["spend_control"]={"limit":None}
+        self.now=row["due"]
+        self.tick()
+        self.tick()
+        self.assertEqual(self.wire.count(("POST","")),1)
+        self.assertEqual(self.wire.count(("GET","")),1)
+        self.assertEqual(self.rows()[0]["state"],"cancelled")
 
     def test_stop_mid_create_cancels_and_never_applies_text(self):
         self.assign()

@@ -5,7 +5,7 @@ Only the coordinating turn's final message can become the result.
 """
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import re
 
@@ -46,7 +46,8 @@ def _identity(remote, job):
 
 def _stores(remote, job):
     """A new member's first session creates stores. Reuse only the exact same pair."""
-    tools = {t.type:t for t in remote.agent.tools if t.type in ("memory","history")}
+    offered = getattr(getattr(remote,"agent",None),"tools",None) or ()
+    tools = {t.type:t for t in offered if getattr(t,"type",None) in ("memory","history")}
     ids = {}
     for name in ("memory","history"):
         value = getattr(tools.get(name),"store_id",None)
@@ -152,16 +153,30 @@ def create(api, job):
     remote = api.create(**plan(job))
     # The creation receipt can already contain final costs or refusal.
     state={"budget_reached":"limit","failed":"failed"}.get(remote.status,"running")
-    return Observation(state, _identity(remote, job), **_stores(remote,job), **_usage(remote))
+    session=_identity(remote,job)
+    if state=="running" and not _capped(remote,job):
+        # The worker must commit the creation receipt before attempting to cancel.
+        state="cancel_pending"
+    return Observation(state,session,**_stores(remote,job),**_usage(remote))
+
+
+def cancel(api,job,pending):
+    api.events.create(pending.session, events=[{"type":"agent.session.input.cancel"}],
+                      idempotency_key="stop-"+job["nonce"])
+    return replace(pending,state="stopping")
+
+
+def _capped(remote,job):
+    return _number(getattr(getattr(remote,"spend_control",None),"limit",None))==job["cents"]
 
 
 def _usage(remote):
-    usage=remote.usage
+    usage=getattr(remote,"usage",None)
     tokens=getattr(usage,"input_tokens_details",None)
-    return dict(spent=_number(remote.spend_control.consumed),
+    return dict(spent=_number(getattr(getattr(remote,"spend_control",None),"consumed",None)),
                 cached=_number(getattr(tokens,"cached_tokens",None)),
-                inputs=_number(usage.input_tokens) if usage else None,
-                outputs=_number(usage.output_tokens) if usage else None)
+                inputs=_number(getattr(usage,"input_tokens",None)),
+                outputs=_number(getattr(usage,"output_tokens",None)))
 
 
 def pages(resource, key, **kwargs):
@@ -278,7 +293,7 @@ def observe(api, job, *, cancel, lookup=None, steer=None):
             return Observation("unknown")
         remote = page.data[0]
     session = _identity(remote,job)
-    costs = remote.spend_control
+    capped = _capped(remote,job)
     stores=_stores(remote,job)
     details = dict(**stores,session=session,**_usage(remote))
     if remote.status in ("budget_reached","failed"):
@@ -286,18 +301,18 @@ def observe(api, job, *, cancel, lookup=None, steer=None):
     if remote.status == "idle":
         if cancel:
             return Observation("cancelled",**details)
-        if not stores or costs.limit!=job["cents"]:
+        if not stores or not capped:
             return Observation("failed",**details)
         report = _result(api,remote,job.get("directions",0),job.get("helpers",0),
                          expected=job.get("expected",()),brief=job["brief"])
         return Observation(**(report or {"state":"running"}),**details)
-    if (not cancel and remote.status=="requires_action" and stores and costs.limit==job["cents"]
+    if (not cancel and remote.status=="requires_action" and stores and capped
             and job["kind"]=="browser"):
         from . import cloud_browser
         prompts=cloud_browser.pending(remote)
         if prompts:
             return Observation("running",browser=prompts,**details)
-    if (not cancel and remote.status=="requires_action" and stores and costs.limit==job["cents"]
+    if (not cancel and remote.status=="requires_action" and stores and capped
             and lookup and (calls := _pending(remote))):
         outputs = lookup(calls)
         if outputs is not None:
@@ -307,11 +322,8 @@ def observe(api, job, *, cancel, lookup=None, steer=None):
             digest = sha256(repr([(a,b) for a,b,_ in calls]).encode()).hexdigest()
             api.events.create(session, events=events, idempotency_key="recall-"+job["nonce"]+"-"+digest)
             return Observation("running",**details)
-    if cancel or remote.status=="requires_action" or costs.limit!=job["cents"] or not stores:
-        if job.get("state")!="stopping":
-            api.events.create(session, events=[{"type":"agent.session.input.cancel"}],
-                              idempotency_key="stop-"+job["nonce"])
-        return Observation("stopping",**details)
+    if cancel or remote.status=="requires_action" or not capped or not stores:
+        return Observation("stopping" if job.get("state")=="stopping" else "cancel_pending",**details)
     if remote.status=="in_progress" and steer:
         steer(session)
     return Observation("running",**details)

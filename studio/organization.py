@@ -118,8 +118,8 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
             from . import cloud_direct
             cloud_direct.register(db,ident)
             return {"event_id":ident}
-        if not org_runtime.provider_hold(ctl,now):
-            db.execute("UPDATE org_control SET next_at=0")
+        # event() woke this recipient. _ready admits that owner request early
+        # without letting a second worker skip the ordinary schedule.
         return {"event_id":ident}
     raise ValueError("Unknown owner action.")
 

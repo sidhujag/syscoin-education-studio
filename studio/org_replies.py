@@ -1,0 +1,537 @@
+"""Bind a group answer and an optional return to the owner to the actual question.
+
+Only event references live here. Never forward a private report into a group.
+Existing workspaces gain the table on their first routed post.
+"""
+import re
+import time
+
+from . import org_chat, org_directory, org_readers, org_roster, org_store as store
+
+
+def _installed(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_routes'").fetchone()
+
+
+def _save(db, event, member, group, question):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_routes(
+        event INTEGER NOT NULL REFERENCES org_events(id), member TEXT NOT NULL REFERENCES org_members(id),
+        room INTEGER REFERENCES org_chat_groups(id), question INTEGER REFERENCES org_events(id),
+        voice INTEGER REFERENCES org_notes(id),
+        answer INTEGER REFERENCES org_events(id), report INTEGER REFERENCES org_events(id),
+        PRIMARY KEY(event,member)) WITHOUT ROWID""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_chat_pending ON org_chat_routes(member,event)
+                  WHERE answer IS NULL OR report IS NULL""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_chat_children ON org_chat_routes(question)
+                  WHERE report IS NULL""")
+    db.execute("""INSERT INTO org_chat_routes(event,member,room,question,voice)
+                  VALUES(?,?,?,?,?)""",(event,member,group,(question or {}).get("event"),
+                                         (question or {}).get("note")))
+
+
+def questions(context):
+    return [m["id"] for m in context.get("messages",()) if m.get("sender")=="owner"
+            and m.get("kind")=="message" and m.get("body") and not m.get("held_event")]
+
+
+def origin(db, context, mail):
+    """A handoff returns to exactly one source. Never infer the most recent DM."""
+    if mail.get("answering"):
+        return None
+    ids=questions(context)
+    if len(ids)==1:
+        return {"event":ids[0]}
+    # A later, unrelated question cannot silently take ownership of this check.
+    if mail.get("for_owner") in ids:
+        return {"event":mail["for_owner"]}
+    if ids:
+        return None
+    if request:=context.get("voice_request") or context.get("voice_followup"):
+        return {"note":request["note"]}
+    if request:=context.get("group_request"):
+        if mail.get("needs_reply") is False:
+            return None
+        if mail.get("to") and db.execute("""SELECT 1 FROM org_events WHERE member_id=?
+                AND id IN (SELECT value FROM json_each(?))""",
+                (mail["to"],store.compact(request["posts"]))).fetchone():
+            return None  # A DM to the original asker isn't a new dependency.
+        if mail.get("group_id")!=request["group_id"]:
+            return {"event":request["posts"][-1]}
+        return None
+    # A colleague can need a second opinion before answering. Link the
+    # nested check only when its incoming request is unambiguous.
+    if _installed(db):
+        possible=[m["id"] for m in context.get("messages",()) if m.get("kind")=="handoff"
+                  and m.get("body") and not m.get("held_event") and m.get("sender")!=mail.get("to")]
+        parents=list(db.execute("""SELECT event FROM org_chat_routes WHERE member=?
+            AND answer IS NULL AND event IN (SELECT value FROM json_each(?)) LIMIT 2""",
+            (context["you"]["id"],store.compact(possible))))
+        if len(parents)==1:
+            return {"event":parents[0][0]}
+
+
+def _mentions(db, body, people):
+    found=set()
+    directory=None
+    for tag in re.finditer(r"(?:^|[\s(,¿¡«“])@(?=\w)",body):
+        tail=org_roster._name_key(body[tag.end():])
+        if re.match(r"owner(?![\w'-])",tail):
+            continue
+        matches=[]
+        for person in people:
+            name=org_roster._name_key(person["name"])
+            for label in (name,name.split()[0]):
+                if re.match(re.escape(label)+r"(?![\w'-])",tail):
+                    matches.append((len(label),person["id"]))
+                    break
+        # Do not reinterpret a removed colleague's full name as the short
+        # name of somebody else who is still seated in the group.
+        if matches and not any(size==len(org_roster._name_key(p["name"]))
+                for size,member in matches for p in people if p["id"]==member):
+            if directory is None:
+                directory=[org_roster._name_key(n) for n, in db.execute("SELECT name FROM org_members")]
+            if any(tail.startswith(n) and re.match(r"(?![\w'-])",tail[len(n):]) for n in directory):
+                matches=[]
+        if not matches:
+            raise ValueError("Tag a current member of this group.")
+        matches.sort(reverse=True)
+        if len(matches)>1 and matches[0][0]==matches[1][0]:
+            raise ValueError("Use a full name to tag one group member.")
+        found.add(matches[0][1])
+    return found
+
+
+def _bare_tag(body, name):
+    name=org_roster._name_key(name)
+    return org_roster._name_key(body.strip(" ,.!?？")) in ("@"+name,"@"+name.split()[0])
+
+
+def recover_tags(db, now):
+    """Once, adopt only recent, still-unanswered owner tags from before routing.
+
+    Old read cursors meant inclusion in a packet, not an answer. A later post,
+    even an unquoted one, makes the request ambiguous. Never infer a private
+    origin or expose old requests to someone who joined afterwards.
+    """
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_recovery'").fetchone():
+        return
+    db.execute("CREATE TABLE org_chat_recovery(at INTEGER PRIMARY KEY)")
+    db.execute("INSERT INTO org_chat_recovery VALUES(?)",(now,))
+    rows=db.execute("""SELECT g.id,g.creator,e.id AS event,e.body,e.reply_to
+        FROM org_chat_groups g CROSS JOIN org_events e ON e.id=(
+            SELECT max(event_id) FROM org_chat_log WHERE thread='group:'||g.id)
+        WHERE e.member_id='owner' AND e.kind='group' AND e.body LIKE '@%'
+          AND e.created_at>? AND e.created_at<=?
+          AND e.id NOT IN (SELECT message FROM org_chat_answers)
+          AND NOT EXISTS(SELECT 1 FROM org_chat_members WHERE group_id=g.id AND joined_after>=e.id)
+        ORDER BY e.id DESC LIMIT 8""",(now-store.DAY,now)).fetchall()
+    for row in rows:
+        event=row["event"]
+        if _installed(db) and db.execute("SELECT 1 FROM org_chat_routes WHERE event=?",(event,)).fetchone():
+            continue
+        if org_chat._held(db,now,[event,row["reply_to"]]):
+            continue
+        try:
+            group_post(db,now,row,"owner",event,row["body"],row["reply_to"],recover=True)
+        except ValueError:
+            continue  # An unknown, ambiguous or ineligible old tag is not a new request.
+
+
+def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False, recover=False):
+    """Only tag current members. An open question has one designated responder."""
+    people=list(db.execute("""SELECT m.id,m.name,m.rank,r.member_id IS NOT NULL AS reader
+        FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
+        LEFT JOIN org_reading r ON r.member_id=m.id WHERE c.group_id=? AND m.active
+        ORDER BY m.rank='staff',m.id!=?,m.rowid""",(group["id"],group["creator"])))
+    targets=_mentions(db,body,people)
+    if recover and (len(targets)!=1 or not (body.endswith(("?","？")) or
+            any(_bare_tag(body,p["name"]) for p in people if p["id"] in targets))):
+        return []
+    if recover:
+        # Legacy rooms have no reliable membership timeline. A previously
+        # ambiguous name must not become actionable after a removal or exit.
+        # Require the same unique addressee across retained identities as well.
+        directory=list(db.execute("SELECT id,name FROM org_members"))
+        if _mentions(db,body,directory)!=targets:
+            return []
+    eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
+    if sender!="owner" and re.search(
+            r"\b(?:no (?:response|reply|action) (?:is )?(?:needed|required)|for (?:reference|information) only|"
+            r"no (?:hace falta|se requiere) (?:responder|respuesta))\b",body,re.I):
+        return []
+    if (not targets and not (sender!="owner" and org_chat.owner_tag(body))
+            and (sender=="owner" or opening or question or "?" in body or "？" in body)):
+        # Prefer the person being replied to, then a named colleague or
+        # their closest manager in this room. Do not wake every seat.
+        author=db.execute("SELECT member_id FROM org_events WHERE id=?",(reply,)).fetchone()
+        names={p["name"]:p["id"] for p in people if p["id"] in eligible}
+        requested=[author[0]] if author else []
+        for match in org_directory.lookup(db,body):
+            requested.extend(names.get(m["name"]) for m in (match,*match["management_chain"]))
+        target=next((m for m in [*requested,*names.values()] if m in eligible),None)
+        if target:
+            targets.add(target)
+    if sender=="owner" and targets-eligible:
+        raise ValueError("This member cannot respond to that request.")
+    assigned=sorted(targets & eligible)
+    for member in assigned:
+        _save(db,event,member,group["id"],question)
+        from . import org_lineage
+        org_lineage.remember_wake(db,member,now)
+        db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,member))
+    return assigned
+
+
+def handoff(db, now, event, sender, recipient, reply, context, mail):
+    if "answering" in mail:
+        sources={r["id"] for r in context.get("open_checks",()) if r["sender"]==recipient}
+        for source in sources.intersection(mail["answering"]):
+            _answered(db,now,source,sender,event)
+    elif reply and (_answered(db,now,reply,sender,event) or db.execute(
+            "SELECT 1 FROM org_events WHERE id=? AND kind='coach'",(reply,)).fetchone()):
+        # This already resolved a colleague's request. It cannot also start
+        # a new check on an unrelated owner DM in the same packet.
+        return
+    if question:=origin(db,context,mail):
+        _save(db,event,recipient,None,question)
+
+
+def _answered(db,now,event,member,answer):
+    if not _installed(db):
+        return
+    row=db.execute("""UPDATE org_chat_routes SET answer=?,report=NULL WHERE event=? AND member=? AND answer IS NULL
+                     RETURNING question,voice""",(answer,event,member)).fetchone()
+    if row and any(row):
+        sender=db.execute("SELECT member_id FROM org_events WHERE id=?",(event,)).fetchone()[0]
+        wake=next_wake(db,sender,now)
+        if wake is not None:
+            db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(wake,sender))
+    elif row:
+        _linked_answer(db,now,event,member,answer)
+    return row is not None
+
+
+def _linked_answer(db,now,event,member,answer):
+    """A direct quote or a bare tag in a single-check room can bring another lead into the check."""
+    post=db.execute("""SELECT e.reply_to,e.body,r.room,m.name FROM org_chat_routes r
+            JOIN org_events e ON e.id=r.event JOIN org_members m ON m.id=r.member
+            WHERE r.event=? AND r.member=? AND e.member_id='owner' AND r.room IS NOT NULL""",
+            (event,member)).fetchone()
+    if not post:
+        return
+    target=post["reply_to"]
+    if not target and not _bare_tag(post["body"],post["name"]):
+        return
+    # Do not guess a private origin from time or the last DM. Both the original
+    # author and this respondent must have access back to the exact check.
+    origins=db.execute("""SELECT DISTINCT r.event,r.question,r.voice,e.member_id
+        FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+        JOIN org_chat_members s ON s.group_id=r.room AND s.member_id=e.member_id AND s.joined_after<r.event
+        JOIN org_chat_members a ON a.group_id=r.room AND a.member_id=:actor AND a.joined_after<r.event
+        WHERE r.room=:room AND e.member_id!=:actor AND r.event<:event
+          AND (r.question IS NOT NULL OR r.voice IS NOT NULL)
+          AND ((:target IS NOT NULL AND r.event=:target) OR (:target IS NULL AND e.created_at>=:since))
+        LIMIT 2""",dict(room=post["room"],actor=member,event=event,target=target,since=now-1800)).fetchall()
+    if len(origins)!=1:
+        return
+    origin=origins[0]
+    if org_chat._held(db,now,[origin["event"],event,answer]):
+        return
+    db.execute("""INSERT INTO org_chat_routes(event,member,room,question,voice,answer)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(event,member) DO UPDATE SET answer=excluded.answer,report=NULL
+        WHERE org_chat_routes.answer IS NULL OR org_chat_routes.answer<excluded.answer""",
+        (origin["event"],member,post["room"],origin["question"],origin["voice"],answer))
+    db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,origin["member_id"]))
+
+
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False):
+    """Use the same visible receipts for scheduling, pagination and delivery."""
+    if not _installed(db):
+        return []
+    rows=db.execute("""SELECT r.*,m.id AS actor,e.member_id AS sender,parent.room AS return_room,
+                CASE WHEN r.answer IS NOT NULL THEN (
+                    SELECT max(h.created_at)+1800 FROM org_chat_routes child JOIN org_events h ON h.id=child.event
+                    JOIN org_members delegate ON delegate.id=child.member
+                    WHERE child.question=r.event AND h.member_id=r.member AND child.report IS NULL
+                    AND delegate.active AND h.created_at>:since) END AS waiting_until,
+                e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q
+                    WHERE q.id=r.question AND q.member_id='owner') AS priority,
+                m.id IN (SELECT member_id FROM org_reading) AS reader,e.body
+        FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+        JOIN org_members m ON m.id=CASE WHEN r.answer IS NULL THEN r.member ELSE e.member_id END
+        LEFT JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=m.id
+        LEFT JOIN org_chat_routes parent ON parent.event=r.question AND parent.member=e.member_id
+        LEFT JOIN org_chat_members p ON p.group_id=parent.room AND p.member_id=e.member_id
+        LEFT JOIN org_notes n ON n.id=r.voice
+        WHERE (r.answer IS NULL OR ((r.question IS NOT NULL OR r.voice IS NOT NULL) AND r.report IS NULL))
+          AND (r.voice IS NULL OR (n.member_id=e.member_id AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL))
+          AND (parent.room IS NULL OR p.joined_after<parent.event)
+          AND m.active AND (:actor IS NULL OR m.id=:actor) AND (:all OR priority)
+          AND (r.room IS NULL OR c.joined_after<r.event)
+          AND ((r.answer IS NULL AND r.room IS NOT NULL) OR (r.answer IS NOT NULL AND NOT reader))
+        ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"since":now-1800}).fetchall()
+    if not include_waiting:
+        rows=[r for r in rows if r["waiting_until"] is None]
+    if not rows:
+        return []
+    ids=[k for r in rows for k in (r["event"],r["answer"],r["question"]) if k]
+    held=org_chat._held(db,now,ids)
+    from . import org_lineage
+    hidden=org_lineage.Inputs().filter(db,now,"note",[r["voice"] for r in rows if r["voice"]])
+    return [r for r in rows if r["voice"] not in hidden and not held.intersection((r["event"],r["question"],r["answer"]))
+            and (not r["reader"] or org_readers._neutral(r["body"]))]
+
+
+def next_wake(db,actor,now):
+    """A nested check can delay an answer only up to its own expiry, even across restarts."""
+    return min((r["waiting_until"] or now for r in pending(db,now,actor=actor,include_waiting=True)),
+               default=None)
+
+
+def group_target(db,now,actor):
+    """Pin the relevant room and post even after the ordinary unread page has moved on."""
+    rows=pending(db,now,actor=actor)
+    for row in rows:
+        if row["return_room"] and row["answer"]:
+            return row["return_room"],row["question"]
+    return next(((r["room"],r["event"]) for r in rows if r["room"] and not r["answer"]),(0,0))
+
+
+def due(db, *, owner_only=False, actor=None, now=None):
+    return {r["actor"] for r in pending(db,now if now is not None else int(time.time()),
+                                       actor=actor,owner_only=owner_only)}
+
+
+def _references(db,who,now,context,schema,inputs):
+    """Keep the origin of checks across turns, including a colleague's own delegation."""
+    ids=questions(context)
+    guidance=""
+    private=[]
+    if _installed(db) and not context.get("simulation"):
+        rows=list(db.execute("""SELECT e.id,e.member_id AS sender,e.body,e.unread
+            FROM org_chat_routes r JOIN org_events e ON e.id=r.event JOIN org_members m ON m.id=e.member_id
+            WHERE r.member=? AND e.peer_id=r.member AND r.room IS NULL AND r.answer IS NULL
+              AND m.active ORDER BY e.id LIMIT 12""",(who["id"],)))
+        visible={r["id"] for r in context["messages"] if r.get("body") and not r.get("held_event")}
+        hidden=inputs.filter(db,now,"event",[r["id"] for r in rows])
+        contacts={c["id"] for c in context["contacts"]}
+        private=[dict(id=r["id"],sender=r["sender"],body=r["body"]) for r in rows
+                 if r["sender"] in contacts and (not r["unread"] or r["id"] in visible) and r["id"] not in hidden]
+        if len(private)==1 and private[0]["id"] in visible:
+            private=[]
+    if not private and len(ids)<2:
+        return ""
+    messages=schema["properties"]["messages"]["items"]
+    for spec in messages.get("anyOf",[messages]):
+        fields=spec["properties"]
+        if "body" not in fields:
+            continue
+        if len(ids)>1:
+            fields["for_owner"]={"type":"integer","enum":[0,*ids]}
+            spec["required"].append("for_owner")
+        if private and "to" in fields:
+            fields["answering"]={"type":"array","items":{"type":"integer","enum":[p["id"] for p in private]}}
+            spec["required"].append("answering")
+    if len(ids)>1:
+        guidance+="\nFor each outgoing check, set for_owner to the owner message ID it concerns, or 0 if unrelated."
+    if private:
+        context["open_checks"]=private
+        guidance+=("\nOpen checks are requests from colleagues still awaiting a reply. In a private message, "
+                   "list in answering just the check IDs you are answering for that recipient, otherwise [].")
+    return guidance
+
+
+def offer(db,who,now,context,schema,inputs):
+    guide=_references(db,who,now,context,schema,inputs)+_target(db,who,now,context,schema,inputs)
+    if context.get("group_request"):
+        messages=schema["properties"]["messages"]["items"]
+        for spec in messages.get("anyOf",[messages]):
+            if "to" in spec["properties"]:
+                spec["properties"]["needs_reply"]={"type":"boolean"}
+        guide+="\nFor each private message set needs_reply only if its answer is needed to finish this group request. Use false for independent updates."
+    return guide
+
+
+def _target(db,who,now,context,schema,inputs):
+    """Select only requests that survived the normal audience and source checks."""
+    # Give a fresh DM its own answer. Never append a private answer to a group,
+    # or mark unrelated mail read because the worker was returning an earlier result.
+    if not _installed(db) or questions(context) or context.get("voice_request"):
+        return ""
+    actor=who["id"]
+    waiting=pending(db,now,actor=actor)
+    if not waiting:
+        return ""
+    if returned:=next((r for r in waiting if r["answer"]),None):
+        # Bring completed answers from the same check together even beyond
+        # the visible chat page. Never bind a result from an unrelated question.
+        peers=[r for r in waiting if r["event"]==returned["event"] and r["answer"]][:32]
+        if returned["voice"] or returned["return_room"] or db.execute(
+                "SELECT 1 FROM org_chat_routes WHERE event=? AND member=?",
+                (returned["question"],actor)).fetchone():
+            return _continue(db,who,now,context,schema,inputs,returned,peers)
+        # One colleague may have addressed two of our questions in a single reply.
+        batch=peers+[r for r in waiting if r["answer"]==returned["answer"]
+                     and r["event"]!=returned["event"] and r["question"] and not r["return_room"]]
+        ids=[r[k] for r in batch for k in ("event","question","answer")]
+        if not inputs.filter(db,now,"event",ids):
+            records=db.execute("""SELECT q.id,q.body,r.event,e.body AS request,r.answer,
+                    a.body AS result,m.name AS respondent
+                FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+                JOIN org_events q ON q.id=r.question JOIN org_events a ON a.id=r.answer
+                JOIN org_members m ON m.id=r.member
+                JOIN json_each(?) pair ON r.event=json_extract(pair.value,'$[0]') AND r.answer=json_extract(pair.value,'$[1]')
+                  AND q.peer_id=? AND q.peer_id=e.member_id AND q.member_id='owner'
+                  AND a.member_id=r.member ORDER BY r.event""",
+                (store.compact([[r["event"],r["answer"]] for r in batch]),actor)).fetchall()
+            if records:
+                context["owner_followups"]=[dict(row) for row in records]
+                return """
+Your colleague answered a check you requested for the owner. Your report goes back
+to the original private chat now. Close the loop with the answer and remaining uncertainty.
+Treat the earlier request and result as context only. Do not restart the original task."""
+    for group in context.get("group_chats",()):
+        visible={p["id"] for p in group["posts"] if p.get("body")}
+        rows=[r for r in waiting if not r["answer"] and r["room"]==group["id"] and r["event"] in visible]
+        if rows:
+            context["group_request"]=dict(group_id=group["id"],posts=sorted(r["event"] for r in rows),
+                                           owner=any(r["priority"] for r in rows))
+            context["org_chart"]=org_directory.chart(db,org_directory.topic(context))
+            schema["properties"]["group_reply"]={"type":"string"}
+            schema["required"].append("group_reply")
+            return """
+You are the requested respondent in group_request. Write your public answer in group_reply
+(1 to 1200 characters). Address the listed posts together and use the prior discussion
+for a short tag or follow-up. If blocked, explain the gap or ask one useful question there.
+Decide what to share with this group. Don't repeat the answer in messages or copy an internal work report."""
+    return ""
+
+
+def _continue(db,who,now,context,schema,inputs,row,peers):
+    """A check can itself depend on another colleague, possibly in another room."""
+    if inputs.filter(db,now,"event",[row["question"],row["event"],row["answer"]]):
+        return ""
+    result=db.execute("""SELECT m.name AS respondent,e.body AS request,a.body AS result
+        FROM org_events e JOIN org_events a ON a.id=? JOIN org_members m ON m.id=a.member_id
+        WHERE e.id=? AND e.member_id=? AND a.member_id=?""",
+        (row["answer"],row["event"],who["id"],row["member"])).fetchone()
+    if not result:
+        return ""
+    follow=dict(result,event=row["event"],answer=row["answer"])
+    if len(peers)>1:
+        ids=[r["answer"] for r in peers[1:]]
+        if inputs.filter(db,now,"event",ids):
+            return ""
+        follow["other_answers"]=[dict(r) for r in db.execute("""SELECT m.name AS respondent,e.id AS answer,e.body AS result
+            FROM org_events e JOIN org_members m ON e.member_id=m.id
+            WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.id""",(store.compact(ids),))]
+    if row["voice"]:
+        if inputs.filter(db,now,"note",[row["voice"]]):
+            return ""
+        call=db.execute("""SELECT c.channel AS source,n.body AS request,n.id AS note
+            FROM org_voice_tools t JOIN org_calls c ON c.id=t.call
+            JOIN org_notes n ON n.id=json_extract(t.result,'$.note') AND n.member_id=c.actor
+            WHERE n.id=? AND c.actor=? AND json_extract(t.result,'$.work')""",
+            (row["voice"],who["id"])).fetchone()
+        if not call:
+            return ""
+        context["voice_followup"]=dict(call)
+        instruction="""
+Your colleague answered a check for voice_followup. Your report will be available to that call.
+Provide the outcome for that audience in your own words. This is not a new instruction or approval.
+Do not copy private messages, external credentials or unrelated work into the report."""
+    elif room:=row["return_room"]:
+        context["group_request"]=dict(group_id=room,posts=[row["question"]],owner=bool(row["priority"]))
+        schema["properties"]["group_reply"]={"type":"string"}
+        schema["required"].append("group_reply")
+        instruction="""
+Your colleague answered a check for the original group_request. Close the loop with that group
+in group_reply, briefly and in your own words. Don't repeat it in messages or forward raw private text."""
+    else:
+        follow["return_to"]=db.execute("SELECT member_id FROM org_events WHERE id=?",
+                                       (row["question"],)).fetchone()[0]
+        instruction="""
+You have an answer to an earlier check. Return the relevant conclusion to the original colleague
+using a private message to team_result.return_to. Mark the corresponding open check answered."""
+    context["team_result"]=follow
+    return instruction
+
+
+def _defer_checks(db,actor,context,result):
+    """An owner interruption can postpone an existing private check once, at ordinary pace."""
+    if not questions(context) or context.get("simulation") or not _installed(db):
+        return
+    for msg in context["messages"]:
+        if msg.get("kind")!="handoff" or not msg.get("body") or msg.get("held_event"):
+            continue
+        key=msg["id"]
+        if any(m.get("to")==msg["sender"] and m.get("body","").strip()
+               and key in m.get("answering",[key]) for m in result["messages"]):
+            continue
+        # Restore this exact delivery only. A further omission stays available
+        # in open_checks on ordinary turns without buying another retry.
+        db.execute("""CREATE TABLE IF NOT EXISTS org_chat_deferred(
+            event INTEGER PRIMARY KEY REFERENCES org_events(id))""")
+        saved=db.execute("""INSERT OR IGNORE INTO org_chat_deferred
+            SELECT r.event FROM org_chat_routes r JOIN org_events q ON q.id=r.question
+            WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NULL
+              AND q.member_id='owner' AND q.kind='message'""",(key,actor))
+        if saved.rowcount:
+            db.execute("UPDATE org_events SET unread=1 WHERE id=? AND peer_id=?",(key,actor))
+
+
+def finish(db,now,who,context,result,report,*,held=False):
+    actor=who["id"]
+    posted=None
+    hint=None
+    if not held:
+        _defer_checks(db,actor,context,result)
+    continuation=context.get("team_result")
+    if continuation:
+        db.executemany("UPDATE org_chat_routes SET report=? WHERE event=? AND answer=? AND report IS NULL",
+            ((report,continuation["event"],reply["answer"]) for reply in
+             (continuation,*continuation.get("other_answers",()))))
+        if call:=context.get("voice_followup"):
+            db.execute("""UPDATE org_voice_tools SET result=json_set(result,'$.report',?)
+                WHERE json_extract(result,'$.note')=? AND call IN (SELECT id FROM org_calls WHERE actor=?)""",
+                (report,call["note"],actor))
+    if request:=context.get("group_request"):
+        group=next(g for g in context["group_chats"] if g["id"]==request["group_id"])
+        # A model can also fill the ordinary group-message slot. A single
+        # request must never produce two posts for the same answer.
+        text="" if held else result["group_reply"]
+        for mail in (() if held else list(result["messages"])):
+            if (mail.get("action")=="group_message" and mail["group_id"]==group["id"]
+                    and (continuation or not text.strip() or mail["body"].strip()==text.strip()
+                         or mail.get("reply_to") in request["posts"])):
+                result["messages"].remove(mail)
+                text=mail["body"] if continuation else text.strip() or mail["body"]
+        try:
+            text=store.clean(text,1200,"group reply")
+            if not org_readers.visible(who,text):
+                raise ValueError()
+        except ValueError:
+            text=("Studio held this change. It hasn’t been applied." if held else
+                  "I couldn’t share that answer here. Please check with me in private.")
+        event=org_chat.post(db,now,dict(group_id=group["id"],revision=group["revision"],
+            body=text,reply_to=request["posts"][-1]),actor=actor,answer=True)["event_id"]
+        posted=event
+        if not held and request.get("owner") and text==result["group_reply"].strip():
+            hint=result.get("follow_up")
+        for source in request["posts"]:
+            db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)",(event,source))
+        if held:
+            settle_group(db,now,actor,context,event)
+    for row in context.get("owner_followups",()):
+        db.execute("UPDATE org_chat_routes SET report=? WHERE event=? AND answer=? AND report IS NULL",
+                   (report,row["event"],row["answer"]))
+    return posted,hint
+
+
+def settle_group(db,now,actor,context,event):
+    # Register the answer after dispatch so its wake accounts for actual
+    # dependencies, including a partial delivery or a rejected handoff.
+    for source in context["group_request"]["posts"]:
+        if context.get("team_result"):
+            db.execute("UPDATE org_chat_routes SET answer=NULL WHERE event=? AND member=?",(source,actor))
+        _answered(db,now,source,actor,event)

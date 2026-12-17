@@ -76,7 +76,7 @@ class InboxTests(TestCase):
         self.assertEqual(self.current()["accounts"][0]["state"],"connected")
 
     def test_stale_check_releases_only_its_own_lease(self):
-        def stop(*_):
+        def stop(*_,**kwargs):
             self.f.stop()
             return [item("Obsolete",self.f.now)]
         self.read.side_effect = stop
@@ -143,6 +143,7 @@ class InboxTests(TestCase):
         self.assertEqual(len({r["source"] for r in self.f.rows("SELECT source FROM org_notifications")}),2)
 
     def test_onboarding_remains_enabled_with_no_outstanding_assignment(self):
+        self.f.update("INSERT INTO org_mail_pool VALUES('botsinbox',1,1,0)")
         self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
             SELECT id,'email','botsinbox',id,id||'@example.invalid','demo.token'
             FROM org_members WHERE id!='rpc'""")

@@ -73,6 +73,19 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
+def _cache_guidance(payload):
+    """Mark the reusable guidance only, before the changing conversation and any media."""
+    if (payload["text"]["format"]["name"]!="organization_turn" or len(payload["instructions"])<5000
+            or not re.fullmatch(r"gpt-6\.[23]-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?",payload["model"])):
+        return
+    items=payload["input"]
+    if isinstance(items,str):
+        items=[dict(role="user",content=items)]
+    marker=dict(type="input_text",text=payload.pop("instructions"),prompt_cache_breakpoint={"mode":"explicit"})
+    payload["prompt_cache_options"]={"mode":"explicit"}
+    payload["input"]=[dict(role="developer",content=[marker]),*items]
+
+
 def _unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -212,6 +225,15 @@ class Provider:
             raise StepError(_CONFIG, unspent=True)
         try:
             spec = deepcopy(schema)
+            # Strict output requires all keys on the wire. A missing optional
+            # composer hint must never invalidate a finished paid answer.
+            if name=="organization_turn" and "follow_up" in spec.get("properties",{}) and "follow_up" not in spec["required"]:
+                spec["required"].append("follow_up")
+            if name=="organization_turn" and "group_reply" in spec.get("properties",{}):
+                messages=spec["properties"]["messages"]["items"]
+                for item in messages.get("anyOf",[messages]):
+                    if "needs_reply" in item["properties"] and "needs_reply" not in item["required"]:
+                        item["required"].append("needs_reply")
             _strict(spec)
             payload = {"model": model, "store": False, "max_output_tokens": output_tokens,
                        "instructions": instructions, "input": _json(context),
@@ -230,6 +252,7 @@ class Provider:
                     call,matches=continuation
                     payload["tool_choice"]="none"
                     payload["input"]=call.follow_up(payload["input"],matches)
+            _cache_guidance(payload)
             body = _json(payload).encode("utf-8")
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             raise StepError(_CONFIG, unspent=True) from None
@@ -241,10 +264,11 @@ class Provider:
             parts = [{"type":"input_text","text":_json(context)}]
             for image in images:
                 parts.extend(image.content())
-            if continuation is not None:
-                payload["input"][0]["content"] = parts
-            else:
+            if isinstance(payload["input"],str):
                 payload["input"] = [{"role":"user","content":parts}]
+            else:
+                user=next(item for item in payload["input"] if item.get("role")=="user")
+                user["content"]=parts
             body = _json(payload).encode("utf-8")
         key = self.credential()
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
@@ -276,7 +300,7 @@ class Provider:
             except (HTTPException, OSError, ValueError):
                 raise StepError(_NETWORK, uncertain=True) from None
         try:
-            result = _reply(status, response_headers, raw, spec, output_tokens, lookup=lookup)
+            result = _reply(status, response_headers, raw, schema, output_tokens, lookup=lookup)
         except StepError as exc:
             if self._block and str(exc) in (_AUTH,_QUOTA):
                 self._block(str(exc))

@@ -109,12 +109,9 @@ def attach(db, who, context):
             context["funding"]["managers"] = SUPPORT
     if manager:
         context["email_followup"] = org_inboxes.followup(db, who["id"])
-    if who["rank"] == "coordinator" or (
-            manager and who["parent_id"] == "coordinator" and who["sector"] in ("marketing", "community")):
-        context["markets"] = overview(db)
-    elif manager and who["sector"] in ("marketing", "community"):
+    if who["rank"] == "coordinator" or (manager and who["sector"] in ("marketing", "community")):
         context["markets"] = _regional_guide()
-    elif who["sector"] == "marketing":
+    elif who["sector"] in ("marketing","community"):
         context["channel_work"] = {"platforms": PLATFORMS, "outreach": OUTREACH}
 
 

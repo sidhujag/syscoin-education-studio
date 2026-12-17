@@ -120,7 +120,8 @@ def suggestions(db,state,context,now):
         from . import org_spoken
         ident=f"input-call-{request['note']}"
         note=next((r for r in org_spoken._pending(db,"coordinator",now)
-                   if r["requested"] and r["id"]==request["note"] and r["body"]==request["request"]),None)
+                   if r["requested"] and r["channel"]!="Meet" and r["id"]==request["note"]
+                   and r["body"]==request["request"]),None)
         if note and not db.execute("SELECT 1 FROM org_improve_jobs WHERE issue=?",(ident,)).fetchone():
             state["opportunities"].append(dict(id=ident,signal=f"input:call-{note['id']}",
                 title="Private call request for assessment",count=1,latest_at=note["created_at"],

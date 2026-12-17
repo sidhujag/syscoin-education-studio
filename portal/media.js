@@ -58,11 +58,12 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,locked}) {
+export function mediaDraft({api,hint,locked,changed}) {
   let entries=[];
   const input=$("files"),strip=$("attachments");
   function draw(){
     strip.replaceChildren();strip.hidden=!entries.length;
+    changed?.();
     for(const entry of entries){
       const frame=node("span","thumb"),image=node("img");
       image.alt=entry.file.name;

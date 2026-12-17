@@ -1,7 +1,8 @@
 """Cross-channel behaviour. Exercise the worker and its real SQLite history offline."""
 import unittest
+from unittest.mock import patch
 from tests import test_org_runtime as scripted
-from studio import cloud_voice, org_spoken, org_store as store
+from studio import cloud_voice, org_episodes, org_spoken, org_store as store, org_voice_recall
 
 
 class PersonalRecall(unittest.TestCase):
@@ -39,6 +40,19 @@ class PersonalRecall(unittest.TestCase):
         self.assertEqual(ctx["you"]["id"],actor)
         self.assertNotIn("_episode_rows",ctx)
         return ctx.get("earlier_studio",[])
+
+    def test_meet_display_handles_keep_literal_punctuation_when_ranking_questions(self):
+        names=["Ana (a_b_c)","a.b.c","a-b-c","a.b.c.","a b c","abc","What","Last","Meet"]
+        lines=[dict(id=i,note=i,after_event=0,at=self.f.now+i,via="Meet",room_id=1,sender="participant",
+                    sender_name=name,text="Is the build ready?" if i==0 else "The build was delayed.")
+               for i,name in enumerate(names)]
+        with patch.object(org_voice_recall,"rows",return_value=lines),store.database(self.f.path) as db:
+            def lookup(handle):
+                q="What did "+handle+" say in the last Meet?"
+                return [m["sender_name"] for m in org_episodes.statements(db,q,self.f.now+10,member="coordinator")]
+            self.assertEqual(lookup("A_B_C"),[names[0]])
+            self.assertEqual(lookup("a-b-c"),[names[2]])
+            self.assertEqual(lookup("a.b-c"),[])
 
     def test_a_reply_corrects_its_subject_across_a_restart_and_call(self):
         f=self.f

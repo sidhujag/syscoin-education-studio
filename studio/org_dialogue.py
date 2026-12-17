@@ -51,7 +51,8 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
         SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,l.thread,v.group_id,v.revision,
                m.name AS author_name,recipient.name AS recipient_name,
                e.id IN (SELECT id FROM org_simulated_events) AS simulated,
-               EXISTS(SELECT 1 FROM org_chat_answers a JOIN org_events q ON q.id=a.message
+               -- Resolve this report's few message IDs first, even for very long DM histories.
+               EXISTS(SELECT 1 FROM org_chat_answers a CROSS JOIN org_events q ON q.id=a.message
                       WHERE a.report=e.id AND q.member_id='owner' AND q.peer_id=:actor
                       AND q.kind IN ('message','decision')) AS answered
         FROM visible v JOIN org_events e ON e.id=v.id JOIN org_chat_log l ON l.event_id=e.id

@@ -57,6 +57,33 @@ class HostedProvider(TestCase):
         self.assertNotIn("fixture", str(caught.exception))
         return caught.exception
 
+    def test_astra_reuses_guidance_on_lookup_and_answer_without_caching_messages_or_images(self):
+        from studio.cloud_media import Preview
+        from studio.cloud_tools import Search
+        common="Choose the useful next action.\n"*190
+        self.http.getresponse.side_effect=[reply(response()) for _ in range(5)]
+        for images in ([],[Preview(5,0,"image/png",b"example")]):
+            first=None
+            for extra in (dict(lookup=True),dict(continuation=(Search("q","call",[]),[]))):
+                self.call(model="gpt-6.3-astra",instructions=common,images=images,**extra)
+                data=json.loads(self.http.request.call_args.kwargs["body"])
+                self.assertNotIn("instructions",data)
+                self.assertFalse(data["store"])
+                self.assertEqual(data["prompt_cache_options"],{"mode":"explicit"})
+                prefix,user,*rest=data["input"]
+                self.assertEqual(prefix,first or {"role":"developer","content":[dict(
+                    type="input_text",text=common,prompt_cache_breakpoint={"mode":"explicit"})]})
+                first=prefix
+                self.assertEqual(user["role"],"user")
+                self.assertNotIn("prompt_cache_breakpoint",json.dumps([user,*rest]))
+                self.assertEqual(json.loads(user["content"][0]["text"] if images else user["content"]),
+                                 self.settings["context"])
+                if images:
+                    self.assertEqual(user["content"][-1]["type"],"input_image")
+            self.assertEqual(rest[-1]["type"],"function_call_output")
+        self.call(instructions=common)
+        self.assertIn("instructions",json.loads(self.http.request.call_args.kwargs["body"]))
+
     def test_visible_media_survives_search_without_original_files_or_urls(self):
         from studio.cloud_media import Preview
         from studio.cloud_tools import Search
@@ -135,10 +162,25 @@ class HostedProvider(TestCase):
         self.assertEqual(schema, original)
         data = json.loads(self.http.request.call_args.kwargs["body"])
         choices = data["text"]["format"]["schema"]["properties"]["messages"]["items"]["anyOf"]
-        self.assertEqual(len({next(iter(c["properties"])) for c in choices}), 4)
+        self.assertEqual(len(choices),5)
+        self.assertEqual(len({next(iter(c["properties"])) for c in choices}),len(choices))
         item["messages"][0]["group_id"] = 10
         self.http.getresponse.return_value = reply(response(item))
         self.assertEqual(self.error(schema=schema).usage, (125, 34))
+
+    def test_group_dependency_is_explicit_on_the_wire_without_breaking_old_receipts(self):
+        schema=deepcopy(self.settings["schema"])
+        schema["properties"].update(group_reply={"type":"string"},
+            messages={"type":"array","items":{"type":"object","additionalProperties":False,
+                "properties":{"body":{"type":"string"},"needs_reply":{"type":"boolean"}},"required":["body"]}})
+        schema["required"].extend(["group_reply","messages"])
+        for fields in ({},{"needs_reply":False},{"needs_reply":True}):
+            item=dict(title="Good",group_reply="Ready.",messages=[dict(body="Update.",**fields)])
+            self.http.getresponse.return_value=reply(response(item))
+            self.assertEqual(self.call(schema=schema),(item,(125,34)))
+            wire=json.loads(self.http.request.call_args.kwargs["body"])["text"]["format"]["schema"]
+            self.assertEqual(wire["properties"]["messages"]["items"]["required"],["body","needs_reply"])
+        self.assertEqual(schema["properties"]["messages"]["items"]["required"],["body"])
 
     def test_local_configuration_rejected_before_key_or_send(self):
         for bad in (dict(name="organization_reply"), dict(model="a/b"), dict(images=(b"x",)),

@@ -47,6 +47,149 @@ class Chats(TestCase):
         f.update("UPDATE org_events SET unread=0 WHERE id=?",event)
         self.assertNotIn("protocol",{c["id"] for c in self.context("marketing")["contacts"]})
 
+    def test_owner_group_tag_targets_staff_and_uses_a_separate_public_answer(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        key=self.send("create_group",title="Who owns this?",members=["community","community-spanish","spanish-examples"])["group_id"]
+        sent=self.send("group_message",group_id=key,revision=1,body="@kiko Who is your manager?")["event_id"]
+        f.restart()
+        self.assertTrue(f.tick(report="Private status.",group_reply="Sol Miret is my manager."))
+        self.assertEqual(f.sent[-1]["you"]["id"],"spanish-examples")
+        self.assertEqual(f.sent[-1]["group_request"]["posts"],[sent])
+        f.restart()
+        self.assertFalse(f.tick(after=5))
+        chat=self.items("group:"+str(key))
+        self.assertEqual([(m["member_id"],m["body"]) for m in chat],
+            [("owner","@kiko Who is your manager?"),("spanish-examples","Sol Miret is my manager.")])
+        self.assertEqual(chat[-1]["reply"]["id"],sent)
+        self.assertFalse(self.items("dm:spanish-examples"))
+
+    def test_undelivered_handoff_corrects_group_answer_and_drops_its_proposed_memory(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        key=self.send("create_group",title="Build",members=["developers","community"])["group_id"]
+        self.send("group_message",group_id=key,revision=1,body="@Suki Check the build with Mika.")
+        before=tuple(f.one("SELECT focus,outlook FROM org_minds WHERE id='developers'"))
+        claim="I asked Mika about the build."
+        self.assertTrue(f.tick(group_reply=claim,follow_up="What did Mika say?",outlook=claim,
+            focus="Wait for Mika to reply.",memory=claim,team_lesson=claim,
+            messages=[scripted.mail("engineering",body) for body in ("First.","Second.","Build?")]))
+        f.restart()
+        with org_store.database(f.path) as db:
+            page=org_chat.history(db,f.now,"group:"+str(key))
+            self.assertEqual(len(page["items"]),2)
+            body=page["items"][-1]["body"]
+            self.assertIn("couldn't deliver",body)
+            self.assertNotIn("Two messages",body)
+            self.assertNotIn(claim,body)
+            self.assertFalse(org_chat.suggestion(db,page,None))
+            self.assertFalse(db.execute("SELECT 1 FROM org_outlooks WHERE body=?",(claim,)).fetchone())
+        self.assertEqual(tuple(f.one("SELECT focus,outlook FROM org_minds WHERE id='developers'")),before)
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='handoff'")[0],2)
+
+    def test_group_and_private_drafts_stay_on_the_latest_visible_answer_only(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        key=self.send("create_group",title="People",members=["engineering","developers"])["group_id"]
+        self.send("group_message",group_id=key,revision=1,body="@Mika What team are you on?")
+        self.assertTrue(f.tick(group_reply="Engineering.",follow_up="Who is on your team?"))
+        self.send("message",member_id="engineering",body="Who reports to you?")
+        self.assertTrue(f.tick(after=5,report="Several team leads.",follow_up="What are their names?"))
+        f.restart()
+        with org_store.database(f.path) as db:
+            for thread,expected in (("group:"+str(key),"Who is on your team?"),
+                                    ("dm:engineering","What are their names?")):
+                page=org_chat.history(db,f.now,thread)
+                self.assertEqual(org_chat.suggestion(db,page,None),dict(follow_up=expected))
+                page["items"][-1]["held"]=True
+                self.assertFalse(org_chat.suggestion(db,page,None))
+        self.assertEqual(len(f.sent),2)
+
+    def test_membership_markers_follow_messages_in_order_and_are_never_worker_posts(self):
+        key=self.send("create_group",title="Releases",members=["engineering","marketing"])["group_id"]
+        post=self.send("group_message",group_id=key,revision=1,body="@Mika Design review?")["event_id"]
+        self.send("add_group",group_id=key,revision=1,members=["auxpow"])
+        self.send("remove_group",group_id=key,revision=2,members=["marketing"])
+        with org_store.database(self.f.path,write=True) as db:
+            org_store.retire(db,self.f.now,org_store.member(db,"auxpow"),"Role ended.",False,owner=True)
+        self.f.restart()
+        with org_store.database(self.f.path) as db:
+            history=org_chat.history(db,self.f.now,"group:"+str(key))
+        self.assertEqual([r["id"] for r in history["items"]],[post])
+        self.assertEqual([(c["action"],c["after_event"],c["members"]) for c in history["group"]["changes"]],
+                         [("created",0,["engineering","marketing"]),("added",post,["auxpow"]),
+                          ("removed",post,["marketing"]),("left",post,["auxpow"])])
+        self.assertEqual(len(self.context("engineering")["group_chats"][0]["posts"]),1)
+
+    def test_members_can_leave_their_own_groups_from_a_turn(self):
+        group=self.send("create_group",title="Community help",members=["community","protocol","auxpow"])["group_id"]
+        for actor in ("auxpow","protocol"):
+            ctx=self.context(actor)
+            with org_store.database(self.f.path,write=True) as db:
+                who=org_store.member(db,actor)
+                message=dict(action="leave_group",group_id=group)
+                org_chat.dispatch(db,self.f.now,who,message,ctx)
+                with self.assertRaises(ValueError):
+                    org_chat.dispatch(db,self.f.now,who,message,ctx)
+            self.f.restart()
+            self.assertFalse(self.context(actor).get("group_chats"))
+            change=self.page(f"group:{group}")["group"]["changes"][-1]
+            self.assertEqual((change["action"],change["members"]),("left",[actor]))
+        self.assertEqual(self.context("community")["group_chats"][0]["revision"],3)
+
+    def test_agent_opens_group_and_returns_checked_answer_to_the_owners_question(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        question=self.send("message",member_id="coordinator",body="Check Dario Moss for me privately.")["event_id"]
+        self.assertTrue(f.tick(report="I requested confirmation.",messages=[
+            dict(action="create_group",title="Team roster verification",members=["engineering","marketing","developers","community"],
+                 teams=[],body="Check your current roster for Dario Moss. Confirm his immediate manager.")]))
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="Internal review.",group_reply="Dario Moss reports to me."))
+        self.assertEqual(f.sent[-1]["you"]["id"],"engineering")
+        self.assertNotIn("for me privately",json.dumps(f.sent[-1]))
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="Mika Soren confirmed Dario reports to her."))
+        self.assertEqual(f.sent[-1]["you"]["id"],"coordinator")
+        self.assertEqual(f.sent[-1]["owner_followups"][0]["id"],question)
+        self.assertIn("Dario Moss reports to me.",f.sent[-1]["owner_followups"][0]["result"])
+        dm=self.items("dm:coordinator")
+        self.assertEqual(dm[-1]["reply"]["id"],question)
+        self.assertEqual(dm[-1]["body"],"Mika Soren confirmed Dario reports to her.")
+        self.assertNotIn("Internal review.",str(dm))
+        self.assertEqual(len(self.items("group:1")),2)
+        f.restart()
+        self.assertFalse(f.tick(after=5))
+
+    def test_second_group_and_a_dm_back_to_the_asker_do_not_lose_the_owners_answer(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        question=self.send("message",member_id="coordinator",body="Get the code from Dario via Mika.")["event_id"]
+        self.assertTrue(f.tick(report="I asked Mika.",messages=[
+            dict(action="create_group",title="Code review",members=["engineering","marketing"],
+                 teams=[],body="@Mika please confirm with Dario.")]))
+        self.assertTrue(f.tick(after=5,report="Following up.",group_reply="I will check.",messages=[
+            dict(action="create_group",title="Confirm the code",members=["engineering-team","protocol"],
+                 teams=[],body="@Dario what is the code?")]))
+        self.assertTrue(f.tick(after=5,report="Verified.",group_reply="Our code is Juniper.",messages=[
+            dict(to="engineering",subject="Code",body="Juniper is confirmed.")]))
+        self.assertEqual(f.sent[-1]["you"]["id"],"engineering-team")
+        f.restart()
+        self.assertTrue(f.tick(after=5,group_reply="Dario confirmed Juniper."))
+        self.assertIn("Juniper",f.sent[-1]["team_result"]["result"])
+        self.assertTrue(f.tick(after=5,report="The code is Juniper."))
+        self.assertEqual(f.sent[-1]["owner_followups"][0]["id"],question)
+        self.assertIn("Juniper",self.items("dm:coordinator")[-1]["body"])
+
+    def test_full_name_of_absent_colleague_cannot_become_a_first_name_tag(self):
+        f=self.f
+        f.update("UPDATE org_members SET name='Luca Enzo' WHERE id='engineering'")
+        group=self.send("create_group",title="Heads",members=["engineering","community"])["group_id"]
+        with self.assertRaisesRegex(ValueError,"current member"):
+            self.send("group_message",group_id=group,revision=1,body="@Luca Ferrin please review")
+        self.assertEqual(self.send("group_message",group_id=group,revision=1,body="@Luca please review")["responders"],
+                         ["engineering"])
+
     def test_blocked_copy_gets_a_private_engineering_answer_via_its_manager(self):
         f = self.f
         f.ask("changes", "Is this release wording cleared?")
@@ -58,7 +201,10 @@ class Chats(TestCase):
         ]
         for i, (actor, recipient, body) in enumerate(route):
             f.restart()
-            self.assertTrue(f.tick(after=5, messages=[scripted.mail(recipient, body)]))
+            message=scripted.mail(recipient,body)
+            if i==3:
+                message["answering"]=[self.items("pair:changes:editorial")[0]["id"]]
+            self.assertTrue(f.tick(after=5, messages=[message]))
             packet = f.sent[-1]
             self.assertEqual(packet["you"]["id"], actor)
             self.assertIn("Daybreak Blue", " ".join(packet["work_scope"]))
@@ -186,7 +332,8 @@ class Chats(TestCase):
             self.assertNotIn("title",room)
             self.assertEqual(set(room["posts"][0]),{"id"})
             self.assertEqual(room["posts"][1]["body"],"Which word is unclear?")
-            self.assertNotIn("sender",room["posts"][1])
+            self.assertEqual(room["posts"][1]["sender"],"owner")
+            self.assertIn("auxpow",room["audience"])
             self.assertIn("group_message",instructions)
             choices = spec["properties"]["messages"]["items"]
             self.assertFalse(contract._matches(scripted.mail("auxpow"),choices))

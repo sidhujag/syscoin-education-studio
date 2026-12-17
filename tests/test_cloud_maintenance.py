@@ -63,7 +63,7 @@ class Maintenance(TestCase):
         default=conn.request.side_effect
         def send(method,path,*,body,headers):
             packet=json.loads(body)
-            context=json.loads(packet["input"])
+            context=json.loads(dispatch.turn_input(packet))
             spec=packet["text"]["format"]
             if spec["name"]=="engineering_issue":
                 self.requests.append(context)

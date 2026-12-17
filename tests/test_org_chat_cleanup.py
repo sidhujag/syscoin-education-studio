@@ -53,6 +53,8 @@ class InboxNoise(TestCase):
                 "Document how users change their email notification preferences in the app settings."):
             self.assertFalse(org_inboxes.survey(body),body)
         for body in (self.body,"Ask everyone to choose a personal email.",
+                     "No provider API is connected. Ask each team member whether they have a connected inbox.",
+                     "Please ask each report whether they have a configured mailbox.",
                      "No provider API is connected. Ask each team member whether they want an inbox or want to wait.",
                      "Check which members want a personal inbox and who would like help from customer support.",
                      "@Ann @May Please report whether your mailbox is configured.",
@@ -85,11 +87,49 @@ class InboxNoise(TestCase):
         self.assertEqual(f.usage()["calls"],1)
         with store.database(f.path) as db:
             self.assertFalse(org_inboxes.summary(db,"Do I have my own email address?"))
+            for topic in ("How many team members have a connected inbox?",
+                          "How many linked inboxes are there?", "What is our current mailbox count?",
+                          "How many people have a configured email address?"):
+                self.assertIn("team_inboxes",org_inboxes.summary(db,topic),topic)
             self.assertFalse(org_inboxes.summary(db,"What is the team doing right now?"))
             for topic in ("Please draft an email to the team announcing the workshop.",
                           "How many times did the prototype inbox crash?",
                           "How many unread emails do I have?"):
                 self.assertFalse(org_inboxes.summary(db,topic),topic)
+
+    def test_local_count_cannot_open_a_poll_or_swallow_an_unrelated_assignment(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+store.DAY)
+        count=f.ask("coordinator","How many people have a connected inbox?")
+        task=f.ask("coordinator","Have Mika check the Pali notification API.")
+        self.assertTrue(f.tick(messages=[
+            dict(action="create_group",title="Quick check",members=["engineering","developers"],
+                 teams=[],body="@Mika @Suki ¿Ya está listo? Confirmen, por favor.",for_owner=count),
+            dict(to="engineering",subject="Pali",body="Check the notification API.",for_owner=task)]))
+        self.assertEqual(f.one("SELECT count(*) FROM org_chat_groups")[0],0)
+        self.assertEqual(f.one("SELECT question FROM org_chat_routes")[0],task)
+        self.assertIn("0 linked inboxes",f.one("SELECT body FROM org_events WHERE title='Account setup'")[0])
+
+    def test_single_dm_with_two_requests_keeps_the_count_and_the_technical_handoff(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+store.DAY)
+        question=f.ask("coordinator","How many inboxes are linked? Ask Mika to check the Pali inbox status API.")
+        self.assertTrue(f.tick(messages=[scripted.mail("engineering","Check whether the inbox status API works.")]))
+        self.assertEqual(f.sent[0]["team_inboxes"]["members"],42)
+        self.assertEqual(f.one("SELECT question FROM org_chat_routes")[0],question)
+
+    def test_local_count_uses_the_question_language_when_a_poll_is_refused(self):
+        f=self.f
+        f.ask("coordinator","¿Cuántos miembros del equipo tienen un buzón conectado? Responde en español.")
+        self.assertTrue(f.tick(messages=[scripted.mail("engineering","¿Ya está todo listo?")]))
+        self.assertIn("No envié ninguna encuesta",f.one("SELECT body FROM org_events WHERE title='Account setup'")[0])
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='handoff'")[0],0)
+
+    def test_empty_message_slot_preserves_a_direct_count_answer(self):
+        f=self.f
+        f.ask("coordinator","What is the current inbox count?")
+        self.assertTrue(f.tick(report="No links yet.",messages=[dict(to="engineering",subject="",body="")]))
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE body='No links yet.'")[0],1)
 
     def test_interrupted_provisioning_is_not_a_request_for_help(self):
         from studio import cloud_mail

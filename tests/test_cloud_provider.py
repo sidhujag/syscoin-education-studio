@@ -168,6 +168,20 @@ class HostedProvider(TestCase):
         self.http.getresponse.return_value = reply(response(item))
         self.assertEqual(self.error(schema=schema).usage, (125, 34))
 
+    def test_group_dependency_is_explicit_on_the_wire_without_breaking_old_receipts(self):
+        schema=deepcopy(self.settings["schema"])
+        schema["properties"].update(group_reply={"type":"string"},
+            messages={"type":"array","items":{"type":"object","additionalProperties":False,
+                "properties":{"body":{"type":"string"},"needs_reply":{"type":"boolean"}},"required":["body"]}})
+        schema["required"].extend(["group_reply","messages"])
+        for fields in ({},{"needs_reply":False},{"needs_reply":True}):
+            item=dict(title="Good",group_reply="Ready.",messages=[dict(body="Update.",**fields)])
+            self.http.getresponse.return_value=reply(response(item))
+            self.assertEqual(self.call(schema=schema),(item,(125,34)))
+            wire=json.loads(self.http.request.call_args.kwargs["body"])["text"]["format"]["schema"]
+            self.assertEqual(wire["properties"]["messages"]["items"]["required"],["body","needs_reply"])
+        self.assertEqual(schema["properties"]["messages"]["items"]["required"],["body"])
+
     def test_local_configuration_rejected_before_key_or_send(self):
         for bad in (dict(name="organization_reply"), dict(model="a/b"), dict(images=(b"x",)),
                     dict(output_tokens=True), dict(output_tokens=1), dict(timeout=float("nan")),

@@ -22,6 +22,8 @@ def _save(db, event, member, group, question):
         PRIMARY KEY(event,member)) WITHOUT ROWID""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_chat_pending ON org_chat_routes(member,event)
                   WHERE answer IS NULL OR report IS NULL""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_chat_children ON org_chat_routes(question)
+                  WHERE report IS NULL""")
     db.execute("""INSERT INTO org_chat_routes(event,member,room,question,voice)
                   VALUES(?,?,?,?,?)""",(event,member,group,(question or {}).get("event"),
                                          (question or {}).get("note")))
@@ -47,6 +49,8 @@ def origin(db, context, mail):
     if request:=context.get("voice_request") or context.get("voice_followup"):
         return {"note":request["note"]}
     if request:=context.get("group_request"):
+        if mail.get("needs_reply") is False:
+            return None
         if mail.get("to") and db.execute("""SELECT 1 FROM org_events WHERE member_id=?
                 AND id IN (SELECT value FROM json_each(?))""",
                 (mail["to"],store.compact(request["posts"]))).fetchone():
@@ -198,8 +202,10 @@ def _answered(db,now,event,member,answer):
     row=db.execute("""UPDATE org_chat_routes SET answer=?,report=NULL WHERE event=? AND member=? AND answer IS NULL
                      RETURNING question,voice""",(answer,event,member)).fetchone()
     if row and any(row):
-        db.execute("""UPDATE org_minds SET next_at=min(next_at,?)
-            WHERE id=(SELECT member_id FROM org_events WHERE id=?)""",(now,event))
+        sender=db.execute("SELECT member_id FROM org_events WHERE id=?",(event,)).fetchone()[0]
+        wake=next_wake(db,sender,now)
+        if wake is not None:
+            db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(wake,sender))
     elif row:
         _linked_answer(db,now,event,member,answer)
     return row is not None
@@ -238,11 +244,16 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None):
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
     rows=db.execute("""SELECT r.*,m.id AS actor,e.member_id AS sender,parent.room AS return_room,
+                CASE WHEN r.answer IS NOT NULL THEN (
+                    SELECT max(h.created_at)+1800 FROM org_chat_routes child JOIN org_events h ON h.id=child.event
+                    JOIN org_members delegate ON delegate.id=child.member
+                    WHERE child.question=r.event AND h.member_id=r.member AND child.report IS NULL
+                    AND delegate.active AND h.created_at>:since) END AS waiting_until,
                 e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q
                     WHERE q.id=r.question AND q.member_id='owner') AS priority,
                 m.id IN (SELECT member_id FROM org_reading) AS reader,e.body
@@ -257,13 +268,10 @@ def pending(db,now,*,owner_only=False,actor=None):
           AND (parent.room IS NULL OR p.joined_after<parent.event)
           AND m.active AND (:actor IS NULL OR m.id=:actor) AND (:all OR priority)
           AND (r.room IS NULL OR c.joined_after<r.event)
-          AND ((r.answer IS NULL AND r.room IS NOT NULL)
-               OR (r.answer IS NOT NULL AND NOT reader AND NOT EXISTS(
-                    SELECT 1 FROM org_chat_routes child JOIN org_events h ON h.id=child.event
-                    JOIN org_members delegate ON delegate.id=child.member
-                    WHERE child.question=r.event AND h.member_id=r.member AND child.report IS NULL
-                    AND delegate.active AND h.created_at>:since)))
+          AND ((r.answer IS NULL AND r.room IS NOT NULL) OR (r.answer IS NOT NULL AND NOT reader))
         ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"since":now-1800}).fetchall()
+    if not include_waiting:
+        rows=[r for r in rows if r["waiting_until"] is None]
     if not rows:
         return []
     ids=[k for r in rows for k in (r["event"],r["answer"],r["question"]) if k]
@@ -272,6 +280,12 @@ def pending(db,now,*,owner_only=False,actor=None):
     hidden=org_lineage.Inputs().filter(db,now,"note",[r["voice"] for r in rows if r["voice"]])
     return [r for r in rows if r["voice"] not in hidden and not held.intersection((r["event"],r["question"],r["answer"]))
             and (not r["reader"] or org_readers._neutral(r["body"]))]
+
+
+def next_wake(db,actor,now):
+    """A nested check can delay an answer only up to its own expiry, even across restarts."""
+    return min((r["waiting_until"] or now for r in pending(db,now,actor=actor,include_waiting=True)),
+               default=None)
 
 
 def group_target(db,now,actor):
@@ -328,7 +342,14 @@ def _references(db,who,now,context,schema,inputs):
 
 
 def offer(db,who,now,context,schema,inputs):
-    return _references(db,who,now,context,schema,inputs)+_target(db,who,now,context,schema,inputs)
+    guide=_references(db,who,now,context,schema,inputs)+_target(db,who,now,context,schema,inputs)
+    if context.get("group_request"):
+        messages=schema["properties"]["messages"]["items"]
+        for spec in messages.get("anyOf",[messages]):
+            if "to" in spec["properties"]:
+                spec["properties"]["needs_reply"]={"type":"boolean"}
+        guide+="\nFor each private message set needs_reply only if its answer is needed to finish this group request. Use false for independent updates."
+    return guide
 
 
 def _target(db,who,now,context,schema,inputs):
@@ -499,10 +520,18 @@ def finish(db,now,who,context,result,report,*,held=False):
             hint=result.get("follow_up")
         for source in request["posts"]:
             db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)",(event,source))
-            if continuation:
-                db.execute("UPDATE org_chat_routes SET answer=NULL WHERE event=? AND member=?",(source,actor))
-            _answered(db,now,source,actor,event)
+        if held:
+            settle_group(db,now,actor,context,event)
     for row in context.get("owner_followups",()):
         db.execute("UPDATE org_chat_routes SET report=? WHERE event=? AND answer=? AND report IS NULL",
                    (report,row["event"],row["answer"]))
     return posted,hint
+
+
+def settle_group(db,now,actor,context,event):
+    # Register the answer after dispatch so its wake accounts for actual
+    # dependencies, including a partial delivery or a rejected handoff.
+    for source in context["group_request"]["posts"]:
+        if context.get("team_result"):
+            db.execute("UPDATE org_chat_routes SET answer=NULL WHERE event=? AND member=?",(source,actor))
+        _answered(db,now,source,actor,event)

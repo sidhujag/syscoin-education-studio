@@ -66,8 +66,10 @@ class SimulatedSandbox:
                     return NS(returncode=0, session_id=key, stdout=b'Ran 2 tests OK')
                 if self.failure == "stale":
                     return NS(returncode=0, session_id='old', stdout=b'[0,"5342",""]')
+                # Use the same outer deadline as run_command. The supervised
+                # process has its own 30-second ceiling, including under load.
                 result = subprocess.run([sys.executable,*args], cwd=folder, env={},
-                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=options["kill_after"])
                 return NS(returncode=result.returncode, session_id=key, stdout=result.stdout)
 
             session = NS(id=key,network_policy=NS(mode=self.policy),

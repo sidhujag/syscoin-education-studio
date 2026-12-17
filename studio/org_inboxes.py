@@ -401,7 +401,7 @@ _STATE = r"(?:set up|connected|configured|assigned|enabled|activated?|active|rea
 _MEMBER_ACCOUNT = re.compile(
     rf"\b(?:{_MAILBOX}|e-?mail)(?: (?:is|are|been|has been|have been|already|still|currently)){{0,2}} {_STATE}\b|"
     rf"\b(?:have|has|wants?|would like|needs?|assigned|offered|access to) "
-    rf"(?:(?:an?|their|your|own|studio|individual|personal|working|active) ){{0,4}}{_MAILBOX}\b|"
+    rf"(?:(?:an?|their|your|own|studio|work|individual|personal|{_STATE}) ){{0,4}}{_MAILBOX}\b|"
     r"\b(?:can (?:you|they|everyone|all members) receive (?:e-?)?mails?|recibir correos?|"
     r"(?:funciona[n]?|configurad[oa]s?|tiene[n]?) (?:(?:tu|su|el|un) )?(?:correo|buz[oó]n)|"
     r"(?:correo|buz[oó]n)(?: est[aá])? (?:configurad[oa]|activ[oa]|asignad[oa]))\b",re.I)
@@ -421,7 +421,7 @@ _PERMISSION = re.compile(r"\b(?:access|permission|connection|provisioning|acceso
 _ADDRESSEE = re.compile(r"(?<!\w)@\w")
 _TOTAL = re.compile(r"\b(?:members?|people|team|staff|reports|organi[sz]ation|total|how many|count|"
                     r"cu[aá]nt[oa]s|equipo|personas?|miembros?)\b",re.I)
-_COVERAGE = re.compile(r"\b(?:how many (?:inboxes|mailboxes|email accounts|email addresses)|"
+_COVERAGE = re.compile(rf"\b(?:how many (?:{_STATE} )?{_MAILBOX}|{_MAILBOX} counts?|"
                        r"(?:inbox|mailbox|email) (?:help|access)|"
                        r"cu[aá]nt[ao]s (?:buzones|cuentas de correo))\b",re.I)
 
@@ -430,10 +430,22 @@ def _team(text):
     return bool(_TEAM.search(text) or len(_ADDRESSEE.findall(text))>1)
 
 
+_COUNT = re.compile(r"\b(?:how many|total|counts?|coverage|cu[aá]nt[oa]s)\b",re.I)
+
+
+def _inventory_query(query,*,count=False):
+    """A separate product question must neither trigger nor hide a private count."""
+    for part in re.split(r"(?<=[?!.;])\s+|\n+",query):
+        if (_ACCOUNT.search(part) and (_COUNT if count else _TOTAL).search(part)
+                and not _PRODUCT.search(part)
+                and (_INVENTORY.search(part) or _COVERAGE.search(part) or _MEMBER_ACCOUNT.search(part))):
+            return True
+    return False
+
+
 def summary(db, query):
     """An explicit owner question can be answered from local state in one turn."""
-    if (not _ACCOUNT.search(query) or not _TOTAL.search(query) or _PRODUCT.search(query)
-            or not (_INVENTORY.search(query) or _COVERAGE.search(query) or _MEMBER_ACCOUNT.search(query))):
+    if not _inventory_query(query):
         return {}
     rows=list(_email_states(db))
     # A provider outage also needs management, but nobody asked for help in that case.
@@ -501,14 +513,30 @@ def record_notice(db,event,body):
 
 def coordinate(db, context, result):
     """Prevent administrative fan-out before committing actions, lessons or reminders."""
+    from . import org_replies
     from .org_store import compact
     informed=any(m.get("sender")=="owner" and m.get("body") and m.get("kind") in ("message","decision")
                  for m in context.get("messages",())) or context.get("voice_request") or context.get("owner_followups")
+    # A local count is complete evidence. Don't delegate that question even
+    # if a proposed poll uses a different language or doesn't mention mail.
+    # A second DM in the same packet can still request independent work.
+    counts={}
+    if context.get("team_inboxes"):
+        questions=set(org_replies.questions(context))
+        counts={m["id"]:m["body"] for m in context["messages"] if m.get("id") in questions
+                and _inventory_query(m["body"],count=True)}
     def poll(mail):
         body=" ".join(mail.get(k,"") for k in ("title","subject","body"))
+        if not body.strip():
+            return False
         if (not mail.get("action") and mail.get("to") in context.get("email_followup",{})
                 and not _team(body)):
             return False
+        if counts and mail.get("action") in (None,"","create_group","group_message"):
+            source=org_replies.origin(db,context,mail)
+            owner=counts.get(source.get("event")) if source else None
+            if owner and not (_PRODUCT.search(owner) and _PRODUCT.search(body)):
+                return True
         return survey(body)
     outgoing=[m for m in result["messages"] if not poll(m)]
     actions=("project","management","group_reply","revisit_minutes")
@@ -519,9 +547,20 @@ def coordinate(db, context, result):
         if stats:=context.get("team_inboxes"):
             linked=stats["linked"]
             attention=stats["need_attention"]
-            text=(f"Studio shows {linked} linked {'inbox' if linked==1 else 'inboxes'} for {stats['members']} members. "
-                  f"{stats['requested_help']} requested help and {attention} "
-                  f"{'needs' if attention==1 else 'need'} attention. "+text)
+            query=" ".join(counts.values())
+            if re.search(r"\b(?:cu[aá]nt[oa]s|en español|in Spanish)\b",query,re.I) and not re.search(
+                    r"\b(?:en ingl[eé]s|in English)\b",query,re.I):
+                available=("Las invitaciones son privadas." if provisioning(db) else
+                           "No hay un proveedor configurado para ofrecer nuevos buzones.")
+                requests=stats["requested_help"]
+                text=(f"Hay {linked} {'buzón vinculado' if linked==1 else 'buzones vinculados'} para {stats['members']} integrantes. "
+                      f"Recibimos {requests} {'solicitud' if requests==1 else 'solicitudes'} de ayuda. "
+                      f"{'Queda 1 caso pendiente' if attention==1 else f'Quedan {attention} casos pendientes'}. "
+                      f"{available} No envié ninguna encuesta.")
+            else:
+                text=(f"Studio shows {linked} linked {'inbox' if linked==1 else 'inboxes'} for {stats['members']} members. "
+                      f"{stats['requested_help']} requested help and {attention} "
+                      f"{'needs' if attention==1 else 'need'} attention. "+text)
         # Don't retry this as a failed delivery or retain a claim that it happened.
         result=dict(result, messages=outgoing, signal="waiting", title="Account setup", report=text,
                     focus="", memory="", team_lesson="", outlook="", follow_up="")
@@ -630,9 +669,11 @@ def _choices(db,actor,now):
 def prepare(db, actor, context, schema, now, *, allow_setup=True):
     """Separate untrusted messages and private account details from all inference."""
     if not context.get("group_request") and not context.get("simulation"):
-        question=" ".join(m["body"] for m in context.get("messages",())
-                if m.get("sender")=="owner" and m.get("kind") in ("message","decision") and m.get("body"))
-        context.update(summary(db,question))
+        for m in context.get("messages",()):
+            if (m.get("sender")=="owner" and m.get("kind") in ("message","decision")
+                    and m.get("body") and not m.get("held_event") and _inventory_query(m["body"])):
+                context.update(summary(db,m["body"]))
+                break
     accounts = [dict(r) for r in db.execute("""SELECT channel,checked_at,issue!='' AS unavailable
                                             FROM org_accounts WHERE member_id=?""",(actor,))]
     available = _choices(db,actor,now) if allow_setup else []

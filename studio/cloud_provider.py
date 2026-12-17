@@ -229,6 +229,11 @@ class Provider:
             # composer hint must never invalidate a finished paid answer.
             if name=="organization_turn" and "follow_up" in spec.get("properties",{}) and "follow_up" not in spec["required"]:
                 spec["required"].append("follow_up")
+            if name=="organization_turn" and "group_reply" in spec.get("properties",{}):
+                messages=spec["properties"]["messages"]["items"]
+                for item in messages.get("anyOf",[messages]):
+                    if "needs_reply" in item["properties"] and "needs_reply" not in item["required"]:
+                        item["required"].append("needs_reply")
             _strict(spec)
             payload = {"model": model, "store": False, "max_output_tokens": output_tokens,
                        "instructions": instructions, "input": _json(context),

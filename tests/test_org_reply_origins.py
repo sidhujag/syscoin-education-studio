@@ -29,6 +29,37 @@ class ReplyOrigins(TestCase):
         self.tick("coordinator",messages=[scripted.mail("engineering","Who manages Dario Moss?")])
         return first,self.history("pair:coordinator:engineering")[-1]["id"]
 
+    def answer_with_note(self,needs_reply):
+        source=self.f.ask("coordinator","Check the build with Mika.")
+        self.tick("coordinator",messages=[dict(action="create_group",title="Build",teams=[],
+            members=["engineering","marketing"],body="@Mika Confirm the build.")],revisit_minutes=10080)
+        note=scripted.mail("engineering-team","Please confirm." if needs_reply else "Design reserved the room.")
+        self.tick("engineering",group_reply="The build is Juniper.",revisit_minutes=10080,
+                  messages=[dict(note,needs_reply=needs_reply)])
+        return source
+
+    def test_independent_private_note_does_not_hold_up_group_answer(self):
+        question=self.answer_with_note(False)
+        packet=self.tick("coordinator",report="The build is Juniper.")
+        self.assertEqual(packet["owner_followups"][0]["id"],question)
+        self.assertEqual(packet["owner_followups"][0]["result"],"The build is Juniper.")
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE kind='handoff'")[0],1)
+
+    def test_unanswered_child_bounds_next_wake_even_after_an_interruption_and_restart(self):
+        f=self.f
+        question=self.answer_with_note(True)
+        deadline=f.now+1800
+        self.assertEqual(f.one("SELECT next_at FROM org_minds WHERE id='coordinator'")[0],deadline)
+        f.ask("coordinator","What is your role?")
+        self.assertNotIn("owner_followups",self.tick("coordinator",report="Coordinator.",revisit_minutes=10080))
+        self.tick("engineering-team",report="Not ready yet.",revisit_minutes=10080)
+        f.restart()
+        f.now=deadline-1
+        self.assertFalse(f.tick())
+        self.assertTrue(f.tick(after=1,report="The build is Juniper."))
+        self.assertEqual(f.sent[-1]["owner_followups"][0]["id"],question)
+        self.assertFalse(f.tick(after=5))
+
     def test_reply_is_not_a_new_check_on_a_different_owner_dm(self):
         f=self.f
         first,_=self.check()

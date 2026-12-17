@@ -913,6 +913,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
           and report==result["report"].strip() and db.execute(
               "SELECT 1 FROM org_chat_answers WHERE report=?",(report_id,)).fetchone()):
         org_chat.suggest(db,report_id,result["follow_up"])
+    if group_answer and not held:
+        org_replies.settle_group(db,now,actor,context,group_answer)
     if not failures and not who["reading_project"]:
         outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     if signal in ("owner","delegate") and not held and not failures:
@@ -963,8 +965,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # questions across a full page and arrivals during inference.
     from . import org_spoken
     voice_waiting = org_spoken.acknowledge(db,actor,now,context,key,report_id)
+    reply_at = org_replies.next_wake(db,actor,now)
+    if reply_at is not None:
+        next_at = min(next_at,reply_at)
     if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1 AND id>?", (actor,cutoff)).fetchone()
-            or org_replies.due(db,actor=actor,now=now)
             or voice_waiting or (not reader and org_inboxes.pending_invite(db,actor,now))):
         next_at = now
     review_at = now+REVIEW if manager and not declined and who["review_at"]<=now else who["review_at"]

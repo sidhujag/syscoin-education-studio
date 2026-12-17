@@ -20,7 +20,8 @@ from .attendee import Attendee
 
 LOG=logging.getLogger(__name__)
 _JOINED=("joined_recording","joined_not_recording")
-_DONE=("leaving","post_processing","ended","data_deleted","fatal_error")
+_DONE=("leaving","post_processing","ended","data_deleted")
+_DEPART=object()
 
 
 @asynccontextmanager
@@ -85,9 +86,11 @@ class Floor:
         return self.speaker!=actor and time.monotonic()<self.until
 
     def claim(self,actor,chunk):
+        return self.claim_frame(actor,b64decode(chunk,validate=True))
+
+    def claim_frame(self,actor,frame):
         if self.other(actor):
             return False
-        frame=b64decode(chunk,validate=True)
         if not frame or len(frame)%2:
             return False
         if not any(frame):
@@ -96,6 +99,54 @@ class Floor:
         self.speaker=actor
         self.until=max(now,self.until-.18)+len(frame)/48000+.18
         return True
+
+
+class _ForwardedAudio:
+    """Per-participant speech windows. Never infer delivery from the current speaker."""
+    def __init__(self):
+        self.started=time.monotonic()
+        self.cursor=0
+        self.windows=[]
+        self.input_end=0
+
+    def heard(self,event):
+        # Input and output transcripts share the Live session clock. An
+        # intervening question separates replies even when PCM arrives late.
+        self.input_end=max(self.input_end,event.end_ms)
+
+    def record(self,event,size,sent,arrived):
+        start,end=getattr(event,"start_ms",None),getattr(event,"end_ms",None)
+        timed=start is not None and end is not None
+        if not timed:
+            # Primary PCM is untimed. Prefer a session boundary, otherwise
+            # estimate from arrival and queued 24 kHz mono PCM16 duration.
+            start=self.cursor
+            if self.input_end>self.cursor:
+                start=self.input_end
+            elif self.cursor:
+                start=max(self.cursor,int((arrived-self.started)*1000))
+            end=start+size/48
+        self.cursor=end
+        if self.windows and self.windows[-1][1] is None:
+            if sent and not timed:
+                return
+            self.windows[-1][1]=start
+        if sent:
+            # Timestamped chunks prove only their own range. An untimed run
+            # remains open until the first suppressed chunk of this stream.
+            until=end if timed else None
+            if self.windows and self.windows[-1][1]==start:
+                self.windows[-1][1]=until
+            else:
+                self.windows.append([start,until])
+
+    def includes(self,event):
+        if event.end_ms<=event.start_ms:
+            return False
+        for start,end in reversed(self.windows):
+            if start<=event.start_ms:
+                return end is None or event.end_ms<=end
+        return False
 
 
 async def _first(*actions):
@@ -113,10 +164,11 @@ async def _first(*actions):
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
     """Forward audio immediately. Database and tool I/O run off the media path."""
     queue=asyncio.Queue(maxsize=32)
+    forwarded=_ForwardedAudio()
     lines=[]
     seen=set()
     draining=False
-    terminal_usage=False
+    clean_close=False
     last_output=None
     announced=False
     async def input_audio():
@@ -150,22 +202,28 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
                 submit()
 
     async def output_audio():
-        nonlocal terminal_usage,last_output,announced
+        nonlocal clean_close,last_output,announced
         async for event in live:
             if event.type=="session.output_audio.delta":
-                if not draining and floor.claim(actor,event.delta):
+                arrived=time.monotonic()
+                frame=b64decode(event.delta,validate=True)
+                sent=not draining and floor.claim_frame(actor,frame)
+                if sent:
                     await socket.send(json.dumps(dict(bot_id=bot,trigger="realtime_audio.bot_output",
                         data=dict(chunk=event.delta,sample_rate=24000)),separators=(",",":")))
                     last_output=time.monotonic()
                     if not announced and not queue.full():
                         queue.put_nowait(dict(lines=[],tools=[],speaking=True))
                         announced=True
+                forwarded.record(event,len(frame),sent,arrived)
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
                 if event.event_id in seen or not event.delta:
                     continue
                 seen.add(event.event_id)
                 role="user" if event.type=="session.input_transcript.delta" else "assistant"
-                if role=="assistant" and floor.other(actor):
+                if role=="user":
+                    forwarded.heard(event)
+                elif not forwarded.includes(event):
                     continue
                 part=lines[-1] if lines else None
                 if (not part or part["role"]!=role or len(part["text"])+len(event.delta)>1800
@@ -190,10 +248,13 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
                         outputs=usage.get("output_tokens"),
                         cached=(usage.get("input_tokens_details") or {}).get("cached_tokens"))])
             elif event.type in ("session.usage.updated","session.closed"):
-                if usage:=getattr(event,"usage",None):
-                    submit(seconds=usage.seconds)
-                if event.type=="session.closed":
-                    terminal_usage=usage is not None and getattr(usage,"seconds",None) is not None
+                final=event.type=="session.closed"
+                seconds=getattr(getattr(event,"usage",None),"seconds",None)
+                if seconds is not None:
+                    submit(seconds=seconds,terminal=final)
+                if final:
+                    clean_close=getattr(event,"reason","close_requested") in (
+                        "close_requested","remote_hangup","expired")
                     return
             elif event.type=="error":
                 detail=getattr(event,"error",None)
@@ -243,7 +304,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
                     await queue.join()
             if recorder.done() and not recorder.cancelled():
                 recorder.result()
-            if terminal_usage and confirmed is not None:
+            if clean_close and confirmed is not None:
                 confirmed.set()
         finally:
             reader.cancel()
@@ -255,6 +316,8 @@ async def _status(api,path,joined):
     while True:
         current=await asyncio.to_thread(api,path)
         state=current["state"]
+        if state=="fatal_error":
+            raise RuntimeError("The participant service reported a failure.")
         if state in _DONE:
             return
         if state in _JOINED:
@@ -274,10 +337,10 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                                               room=invite.room,expiry=invite.end))
     try:
         _,sector=await asyncio.shield(claim)
-    except asyncio.CancelledError:
+    except asyncio.CancelledError as exc:
         await asyncio.gather(claim,return_exceptions=True)
         if not claim.cancelled() and claim.exception() is None:
-            await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=True)
+            await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=exc.args!=(_DEPART,))
         raise
     try:
         async with lobby.slot() as (address,connected):
@@ -327,7 +390,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                     await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,first.session.id)
                     opened=True
                     def record(batch):
-                        return cloud_voice.process(service,invite.ticket,batch,meeting=True)
+                        terminal=batch.pop("terminal",False)
+                        return cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal)
                     await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed)
             deadline=asyncio.timeout(max(.01,invite.end-time.time()))
             try:
@@ -337,6 +401,11 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                 if not deadline.expired():
                     raise
             normal=not opened or confirmed.is_set()
+    except asyncio.CancelledError as exc:
+        # The watcher intentionally withdrew this guest or stopped the
+        # connector. Keep cancellation semantics after the bounded drain.
+        normal=exc.args==(_DEPART,) and (not opened or confirmed.is_set())
+        raise
     finally:
         try:
             if path:
@@ -358,14 +427,16 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
     try:
         while not stop.is_set():
             now=int(time.time())
+            verified=True
             try:
                 events=await asyncio.to_thread(calendar.poll,now)
             except Exception:
                 LOG.warning("Could not verify current invitations. Suspending participation.")
+                verified=False
                 events={}
             for actor,(invite,task) in tuple(running.items()):
                 if task.done() or invite!=events.get(actor):
-                    task.cancel()
+                    task.cancel(_DEPART if verified else None)
                     outcome,=await asyncio.gather(task,return_exceptions=True)
                     if isinstance(outcome,Exception):
                         LOG.warning("A voice call was interrupted. No automatic redial.")
@@ -383,7 +454,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                 pass
     finally:
         for _,task in running.values():
-            task.cancel()
+            task.cancel(_DEPART if stop.is_set() else None)
         await asyncio.gather(*(task for _,task in running.values()),return_exceptions=True)
 
 

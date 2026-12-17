@@ -37,8 +37,12 @@ def summary(db, now):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calls'").fetchone():
         sources.append("""SELECT v.inputs,v.outputs,v.cached,NULL FROM org_voice_usage v
                           JOIN org_calls c ON c.id=v.call WHERE c.start>?""")
-        voice=dict(db.execute("""SELECT sum(live_seconds) AS voice_seconds,
-                   count(*) FILTER(WHERE live_seconds IS NULL OR status='interrupted') AS voice_unreported
+        # Old workspaces and browser calls have no separate final receipt.
+        unknown="status='interrupted'"
+        if any(r[1]=="usage_final" for r in db.execute("PRAGMA table_info(org_calls)")):
+            unknown="coalesce(usage_final=0,status='interrupted')"
+        voice=dict(db.execute(f"""SELECT sum(live_seconds) AS voice_seconds,
+                   count(*) FILTER(WHERE live_seconds IS NULL OR {unknown}) AS voice_unreported
                    FROM org_calls WHERE start>? AND remote!=''""",(since,)).fetchone())
     query="""SELECT sum(input_tokens) AS inputs,sum(output_tokens) AS outputs,sum(cached) AS cached,
                     sum(written) AS writes, sum(input_tokens) FILTER(WHERE cached IS NOT NULL) AS measured,

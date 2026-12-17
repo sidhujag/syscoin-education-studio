@@ -145,10 +145,10 @@ def reserve(service, actor, ticket, *, room="", expiry=None):
             raise store.Conflict("A call is already in progress or has ended.")
         profile=None if room else setup(db,who,now,service.config.model)
         db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-            deployment,room,dm_cursor) VALUES(?,?,?,?,?,?,'opening',?,?,?,
+            deployment,room,usage_final,dm_cursor) VALUES(?,?,?,?,?,?,'opening',?,?,?,?,
             (SELECT coalesce(max(event_id),0) FROM org_chat_log WHERE thread=?))""",
             (ticket,actor,"Meet" if room else "Studio call",who["sector"],now,ends,key["revision"],
-             service.config.deployment,room,"dm:"+actor))
+             service.config.deployment,room,0 if room else None,"dm:"+actor))
         return profile,who["sector"]
 
 
@@ -302,7 +302,7 @@ def _voice_index():
     return hosted_index()
 
 
-def process(service,ticket,payload,*,meeting=False):
+def process(service,ticket,payload,*,meeting=False,terminal=False):
     if not isinstance(payload,dict) or set(payload)-{"lines","tools","seconds","responses","through","speaking"}:
         raise ValueError("Invalid call update.")
     tasks=payload.get("tools",[])
@@ -329,6 +329,11 @@ def process(service,ticket,payload,*,meeting=False):
                 raise store.Conflict("The call has ended.")
         call=org_spoken.acknowledge_dm(db,call,payload.get("through"))
         org_spoken.usage(db,call,now,payload)
+        if meeting and terminal:
+            # Only a final cumulative duration can confirm the amount. A
+            # transport failure can still be followed by a valid receipt.
+            db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
+                       (call["id"],payload.get("seconds")))
         count=org_spoken.write(db,call,who,payload.get("lines",[]),now)
         if draining:
             return {"saved":count,"events":[]}

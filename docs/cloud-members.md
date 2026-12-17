@@ -89,3 +89,7 @@ A group call uses a separate service on a host with a working [Attendee audio co
 5. Create a confirmed event as the owner. Invite the member addresses. The watcher considers a single unambiguous current event per member with a Meet link and an accepted, tentative or pending invitation. It skips declined invitations. It does not send an RSVP. Each invited member requests a separate attendee connection, with their own voice and memory. Admission remains with the host. The call ends by the scheduled end or 30 minutes from the start, whichever comes first.
 
 Start with a dedicated test event. Check the names in the participant list, ask a different follow-up of each member and verify departure. A successful local audio test alone cannot verify real Meet admission or playback.
+
+Studio matches each member’s transcript to audio forwarded to that participant. A transcript can arrive after another member starts speaking. Timestamped audio gives precise ranges. With untimed primary audio, Studio estimates transitions from the intervening question, frame lengths and arrival times. Very late or overlapping fragments can still be ambiguous. Forwarding audio does not confirm that someone heard it.
+
+Withdrawing an invite or stopping the connector lets Studio collect the final receipt. A clean close ends the call normally. If the final duration is missing or below an earlier total, the earlier seconds remain unconfirmed. A failed call can still have a confirmed duration.

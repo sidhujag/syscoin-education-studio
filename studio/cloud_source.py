@@ -109,11 +109,21 @@ def _retire_assignments(db, changed):
     cloud_background.clear(db)
 
 
-def configure(swarm):
-    """Synchronize the hosted registry atomically, without any network activity."""
-    desired = _registrations()
+def configure(swarm, *, epoch=None):
+    """Return None if a worker lost authority before its registry write."""
+    from . import org_capacity, org_runtime
     with org_store.database(swarm.db_path, write=True) as db:
         current = {row["name"]: dict(row) for row in db.execute("SELECT * FROM org_repositories")}
+        # Check the exact Start inside the writer lock. During a rolling deploy
+        # either worker can still be alive, including after an owner Stop.
+        if epoch is not None and epoch != org_store.settings(db)["epoch"]:
+            return None
+        pin = org_capacity._row(db)
+        if epoch is not None or (pin and pin["deployment"]):
+            # Only a never-started, empty registry can bootstrap before Start.
+            if not org_runtime.api_authorized(db, swarm) and (current or org_runtime._api_pin(db)):
+                return None
+        desired = _registrations()
         # The owner imports a private deployment pin separately. Keep it
         # through rolling restarts so pending work cannot be silently retargeted.
         if (source:=current.get(cloud_snapshot.REPO)) and source["path"]=="deployment":

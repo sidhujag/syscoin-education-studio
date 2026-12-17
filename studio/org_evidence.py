@@ -17,6 +17,23 @@ def install(db):
         job INTEGER NOT NULL REFERENCES org_task_tests(job), request INTEGER NOT NULL,
         execution INTEGER NOT NULL, source_note INTEGER NOT NULL, digest TEXT NOT NULL,
         PRIMARY KEY(job,request), UNIQUE(job,execution)) WITHOUT ROWID""")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_retire_trial_result'").fetchone():
+        return
+    # An execution correction bypasses ordinary notebook withdrawal. Retire
+    # just the affected answer and its live derivatives in that same write.
+    org_knowledge.install_inputs(db)
+    linked=org_knowledge.DEPENDENTS.format(source="SELECT note FROM org_sessions WHERE id=NEW.job")
+    for name,event in (
+            ("checks","UPDATE OF checks ON org_quality WHEN OLD.status='met' AND OLD.checks IS NOT NEW.checks"),
+            ("trial","UPDATE OF digest ON org_task_runs WHEN NEW.digest=''")):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_retire_{name}_result AFTER {event}
+            BEGIN
+                DELETE FROM org_note_terms WHERE note_id IN ({linked});
+                UPDATE org_notes SET withdrawn_at=max(created_at,unixepoch())
+                WHERE id IN ({linked}) AND withdrawn_at IS NULL AND superseded_by IS NULL;
+            END""")
+    # Apply the same retirement once to older, already invalidated bindings.
+    db.execute("UPDATE org_task_runs SET digest='' WHERE digest=''")
 
 
 def installed(db):
@@ -69,6 +86,24 @@ def _resolve(db,requests,offered=None):
     return pins
 
 
+_NUMBERS={word:i for i,word in enumerate("one two three four five six seven eight nine ten".split(),1)}
+_REQUIRES=re.compile(r"\b(\d{1,3}|"+'|'.join(_NUMBERS)+r")\s+"
+    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|compute|cpu|gpu)\s+){0,5}"
+    r"(?:executions?|trials?|benchmark runs?|compute runs?)\b")
+_EXECUTIONS=re.compile(r"\bexecution\s+ids?\s*[:=]?\s*(#?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|&)#?\d+)*)")
+
+
+def _minimum(choice):
+    # A structured requirement is authoritative. Older task descriptions may
+    # also specify a higher floor. Never allow a shorter evidence list to
+    # silently change that floor, including when every listed ID is a cache hit.
+    requested=store.integer(choice.get("minimum_executions",0),0,8,"trial count")
+    criteria=[choice.get("verify",""),*(t["test"] for t in choice.get("targets",()))]
+    for count in _REQUIRES.findall(key(" ".join(criteria))):
+        requested=max(requested,_NUMBERS[count] if count in _NUMBERS else int(count))
+    return requested
+
+
 def prepare(db,context,choice):
     offered=recent(context)
     # A retry may outlive the recent-runs carousel. Only its own manager's
@@ -81,6 +116,8 @@ def prepare(db,context,choice):
     if (not isinstance(requests,list) or len(requests)>8 or any(type(i) is not int or i not in offered for i in requests)
             or (pins:=_resolve(db,requests,offered)) is None):
         raise store.Conflict("Choose distinct, completed compute trials that are still available.")
+    if len(pins)<_minimum(choice):
+        raise store.Conflict("Link enough distinct, completed executions to satisfy the test.")
     # Older callers cannot distinguish unbound compute claims from unrelated
     # work. Return their result for inspection without granting experience.
     return not offered or "evidence_jobs" in choice,pins
@@ -114,7 +151,7 @@ def _pins(db,job):
 
 def current(db,job):
     pins=_pins(db,job)
-    return not pins or pins==_resolve(db,[r[0] for r in pins])
+    return not pins or (all(r[3] for r in pins) and pins==_resolve(db,[r[0] for r in pins]))
 
 
 def link(db,job,note):
@@ -124,10 +161,16 @@ def link(db,job,note):
 
 def trials(db,job):
     data=[]
-    for request,execution,_,_ in _pins(db,job):
+    pins=_pins(db,job)
+    if any(not r[3] for r in pins):
+        return []
+    for request,execution,_,_ in pins:
         run=org_compute.evidence(db,execution)
         if run:
+            # These observations are derived from the pinned inputs and output.
+            # Keep the digest stable for runs already assigned or reviewed.
             data.append(dict(request_id=request,reused=request!=execution,same_worker=run.get("same_worker"),
+                             **{k:run[k] for k in ("benchmark","metric","unit","value","target","outcome") if k in run},
                              **_facts(run)))
     return data
 
@@ -273,6 +316,14 @@ def review_packet(db,row):
 def satisfied(item):
     if item.get("unbound_evidence") or item.get("superseded"):
         return False
+    # Revalidate legacy jobs, and reject explicit IDs invented by a mistaken
+    # reviewer or executor. A request alias is never a second execution.
+    actual={r["execution_id"] for r in item.get("compute_trials",())}
+    if len(actual)<_minimum(dict(verify=item["criterion"],targets=item["targets"])):
+        return False
+    for references in _EXECUTIONS.findall(key(item["result"])):
+        if any(len(number)>19 or int(number) not in actual for number in re.findall(r"\d+",references)):
+            return False
     if "helper_tests" in item and len(item["helper_tests"])<item["requested_helpers"]:
         return False
     if "opened_sources" in item:

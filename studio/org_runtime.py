@@ -882,11 +882,21 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         finally:
             db.execute("RELEASE managed_turn")
     correction = None
+    review_held = False
+    recorded = None
     if not held:
         if context.get("quality_inbox") or context.get("quality_followup"):
             from . import org_quality
-            org_quality.review(db,who,now,context,result.get("quality") or {})
-        if not passed and ("compute" in result or "task" in result or "steer" in result):
+            decision=result.get("quality") or {}
+            recorded=org_quality.review(db,who,now,context,decision)
+            if decision.get("outcome") and not recorded:
+                # Do not publish an approval, delegation or lesson when the
+                # review ledger refused the vote. A blank vote simply defers.
+                review_held=True
+                held="Studio could not record this review. Check the full evidence and criteria before deciding."
+                result=dict(result,other_answer="",follow_up="",team_lesson="",messages=[])
+                memory=""
+        if not held and not passed and ("compute" in result or "task" in result or "steer" in result):
             from . import cloud_turn
             correction=cloud_turn.stage(db,who,key,now,context,result,trace=trace)
             if correction:
@@ -900,7 +910,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if held:
         # A proposed status change and its success claim must never outrun the board.
         focus,outlook=who["focus"],who["outlook"]
-        title, report, signal = "Task held" if correction else "Project change held", held, "blocked"
+        title, report, signal = ("Review held" if review_held else
+                                 "Task held" if correction else "Project change held"), held, "blocked"
         if correction and correction.state!="held":
             title,signal="Compute status","progress"
     if not held and actor=="coordinator":
@@ -947,10 +958,12 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     report_id = event(db,now,actor,signal,title,report,
                       attention=signal in ("owner","delegate") or repeats == 1,
                       sources=links,work_id=report_work,reply_to=retry)
+    if recorded and signal in ("owner","delegate"):
+        org_decisions.bind_review(db,report_id,decision["task_id"])
     if signal=="delegate":
         org_decisions.queue(db,now,report_id)
     group_answer,group_hint=org_replies.finish(db,now,who,context,result,report_id,held=bool(held),
-                                               correction=report if correction else "")
+                                               correction=report if correction or review_held else "")
     followups=context.get("owner_followups",[])
     if settled and not attendance and (len(followups)>1 or report==mailbox):
         followups=[m for m in followups if m["event"] not in settled]
@@ -1060,6 +1073,13 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     if signal in ("owner","delegate") and not held and not failures:
         org_inboxes.record_notice(db,report_id,report)
+    # A repeated reflection or lesson can reuse a pre-existing notebook row.
+    # Bind only notes first created by this turn, under the same write lock.
+    boundary=None
+    if (not held and staffing not in ("retire","replace") and (memory or result.get("team_lesson"))
+            and ((isinstance(plan,dict) and plan.get("inspired_by"))
+                 or any(context.get(k) for k in ("my_tasks","requested_tasks","quality_inbox","quality_followup")))):
+        boundary=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
     reflection = None
     if memory and not held:
         if isinstance(memory,dict):
@@ -1073,7 +1093,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         lesson = remember(db,now,actor,"team",who,"lesson",title,result["team_lesson"],"Team review")
     if not held and not failures:
         from . import org_perspective
-        org_perspective.influence(db,actor,key,now,plan,trace,team_lesson=lesson,work=work_id)
+        origin=org_perspective.influence(db,actor,key,now,plan,trace,team_lesson=lesson,work=work_id)
+        if boundary is not None:
+            org_perspective.link_results(db,context,result,boundary,reflection,lesson,origin)
     if observation:
         event(db,now,actor,"reading",observation["title"],observation["body"],sources=work.sources(observation))
         next_at = min(next_at, now+120)

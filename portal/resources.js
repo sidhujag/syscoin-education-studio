@@ -212,7 +212,7 @@ export function resourcePanel({api,visible,expires,members}){
       row.append(node("p",null,info.filter(Boolean).join(" · ")));
       if(job.benchmark&&job.value!=null){
         row.append(node("p",null,job.benchmark+" · "+job.outcome+" · "+
-          job.value.toPrecision(4)+"× speedup · target "+job.target+"×"));
+          job.value+"× speedup · target "+job.target+"×"));
       }
       if(job.output)row.append(node("code","pin",job.output));
       if(job.artifact_sha256){

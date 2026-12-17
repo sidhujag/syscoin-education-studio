@@ -6,7 +6,7 @@ from threading import Event
 import time
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from studio import cloud_daemon, cloud_engineering, cloud_source, org_builder, org_coding, org_runtime, org_store
 from tests.hosted_fixture import hosted, authorize
@@ -138,3 +138,73 @@ class PinRestart(TestCase):
                              ("interrupted",13,7,1))
             self.assertIsNone(db.execute("SELECT result FROM org_response_steps").fetchone()[0])
             self.assertEqual(tuple(db.execute("SELECT status,patch,head FROM org_coding").fetchone()),("stale","",""))
+
+    def boot(self,swarm,wait=None):
+        swarm.org_shutdown=Event()
+        service=SimpleNamespace(swarm=swarm,config=SimpleNamespace(workers=1),heartbeat=Mock())
+        with patch.object(cloud_daemon,"_wait",side_effect=wait or (lambda stop,*a:stop.set())), \
+                patch.object(org_runtime,"_ready",return_value=False),patch.object(org_runtime,"process_one") as turn:
+            cloud_daemon._schedule(service,5,30)
+        service.heartbeat.assert_called_once()
+        turn.assert_not_called()
+
+    def pin(self):
+        with org_store.database(self.path) as db:
+            return (db.execute("SELECT base FROM org_repositories").fetchone()[0],
+                    db.execute("SELECT status FROM org_coding").fetchone()[0],
+                    db.execute("SELECT count(*) FROM org_events WHERE title LIKE 'Engineering job #% needs review'").fetchone()[0])
+
+    def deployment(self,name):
+        from studio import org_capacity
+        with org_store.database(self.path,write=True) as db:
+            org_capacity.start(db,1,int(time.time()),deployment=name,ceiling=1)
+
+    def test_wrong_worker_cannot_replace_or_remove_active_approval(self):
+        self.deployment("current")
+        self.swarm.org_deployment="older"
+        for source in (REPO+"@"+B,""):
+            os.environ["CLOUD_REPOSITORIES"]=source
+            self.boot(self.swarm)
+            self.assertIsNone(cloud_source.configure(self.swarm))
+            self.assertEqual(self.pin(),(A,"queued",0))
+
+    def test_worker_heartbeats_before_start_then_syncs_on_next_cycle_once(self):
+        from studio import organization
+        self.deployment("older")
+        self.swarm.org_deployment="next"
+        os.environ["CLOUD_REPOSITORIES"]=REPO+"@"+B
+        seen=[]
+        def advance(stop,*args):
+            seen.append(self.pin()[0])
+            if len(seen)==1:
+                for action in ("stop","start"):
+                    with org_store.database(self.path) as db:
+                        version=org_store.settings(db)["version"]
+                    organization.act(self.swarm,dict(action=action,request_id=action,version=version,budget=96))
+            elif len(seen)==3:
+                stop.set()
+        with patch.object(cloud_source,"configure",wraps=cloud_source.configure) as sync:
+            self.boot(self.swarm,advance)
+        self.assertEqual(seen,[A,B,B])
+        self.assertEqual(sync.call_count,2)
+
+    def test_writer_rechecks_authorization_after_reading_the_epoch(self):
+        self.swarm.org_deployment="older"
+        self.deployment("older")
+        os.environ["CLOUD_REPOSITORIES"]=REPO+"@"+B
+        original=cloud_source.configure
+        def change(*args,**kwargs):
+            self.deployment("current")
+            return original(*args,**kwargs)
+        with patch.object(cloud_source,"configure",side_effect=change) as sync:
+            self.boot(self.swarm)
+        sync.assert_called_once()
+        self.assertEqual(self.pin(),(A,"queued",0))
+
+    def test_empty_first_boot_can_register_without_starting_paid_work(self):
+        path=self.path.with_name("new.sqlite")
+        org_store.init(path)
+        self.boot(SimpleNamespace(db_path=path,org_deployment="first"))
+        with org_store.database(path) as db:
+            self.assertFalse(org_store.settings(db)["enabled"])
+            self.assertEqual(db.execute("SELECT base FROM org_repositories").fetchone()[0],A)

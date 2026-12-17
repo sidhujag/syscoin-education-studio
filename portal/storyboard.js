@@ -138,19 +138,36 @@ export function storyboardPanel(work,send,ask){
     actions.append(revise);
   }
   if(m.issues.length)panel.append(node("small","",m.issues.join(" ")));
-  panel.append(actions);
-  const active=()=>panel.isConnected&&panel.closest("details")?.open;
+  const renewal=node("small");
+  renewal.setAttribute("aria-live","polite");
+  panel.append(renewal,actions);
+  const visible=()=>panel.isConnected&&panel.closest("details")?.open&&
+    !panel.closest("[hidden]")&&!document.hidden&&location.hash==="#activity";
   let busy=false;
   async function run(task){
-    if(busy||!active())return;
+    if(busy||!visible())return;
+    // Returning to Work does not revive an export started before navigation.
+    let left=false;
+    const leave=()=>{left=true;};
+    const active=()=>!left&&visible();
+    window.addEventListener("hashchange",leave);
+    document.addEventListener("visibilitychange",leave);
     busy=true;
     for(const el of panel.querySelectorAll("button,select"))el.disabled=true;
     notice.textContent="Checking this revision…";
-    try{await task();}
+    try{await task(active);}
     catch(error){
-      if([401,403,409].includes(error.status))panel.replaceChildren(node("p","","This preview expired. Refresh Work."));
+      if(error.status===428){
+        const link=node("a","story-renew","Confirm with Google");
+        link.href="/signin.html?confirm=1#activity";
+        renewal.replaceChildren(link,", then reopen this storyboard in Work to review it.");
+        notice.textContent="";
+      }else if([401,403,409].includes(error.status))panel.replaceChildren(node("p","","This preview expired. Refresh Work."));
       else notice.textContent=error.message||"Reopen this storyboard and try again.";
     }finally{
+      window.removeEventListener("hashchange",leave);
+      document.removeEventListener("visibilitychange",leave);
+      if(!active())notice.textContent="";
       busy=false;
       for(const el of panel.querySelectorAll("button,select"))el.disabled=false;
     }
@@ -160,7 +177,7 @@ export function storyboardPanel(work,send,ask){
     if(packet.pin!==m.pin||packet.language!==languages.value)throw Object.assign(Error(),{status:409});
     return packet;
   }
-  play.onclick=()=>run(async()=>{
+  play.onclick=()=>run(async active=>{
     if(preview.childNodes.length){transcript();notice.textContent="";return;}
     const packet=await load();
     if(!active())return;
@@ -169,7 +186,7 @@ export function storyboardPanel(work,send,ask){
     preview.replaceChildren(img);play.textContent="Stop preview";
     notice.textContent=packet.duration_ms/1000+" s · Silent loop with captions";
   });
-  save.onclick=()=>run(async()=>{
+  save.onclick=()=>run(async active=>{
     const packet=await load();
     if(!active())return;
     const ext=format.value;
@@ -201,7 +218,7 @@ export function storyboardPanel(work,send,ask){
       if(!confirm(question))return;
       run(async()=>{
         const next=await send({...fields,action,...(approving?{claims:true,rights:true}:{})});
-        if(active())panel.replaceWith(storyboardPanel({...work,media:next},send,ask));
+        if(panel.isConnected)panel.replaceWith(storyboardPanel({...work,media:next},send,ask));
       });
     };
   }

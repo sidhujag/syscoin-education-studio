@@ -183,6 +183,32 @@ class Incidents(TestCase):
         self.sample(50, "", {"cores":1,"load100":4}, revision=2)
         self.assertFalse(self.events(unread=True))
 
+    def test_delayed_report_cannot_backdate_recovery_or_revive_removed_slot(self):
+        self.sample(0, "failed")
+        self.watch(25)
+        self.watch(150)
+        initial = [row["id"] for row in self.events(unread=True)]
+        self.assertEqual(len(initial), 2)
+        with store.database(self.path,write=True) as db:
+            db.execute("DROP TABLE IF EXISTS org_server_observations")  # upgrade with both notices open
+        store.init(self.path,NOW+150)
+        self.sample(40, "active")
+        self.watch(41)
+        self.assertEqual([row["id"] for row in self.events(unread=True)],initial)
+        self.sample(151, "active")
+        self.assertFalse(self.events(unread=True))
+        with store.database(self.path,write=True) as db:
+            fleet.configure(db,"rpc",2,"",NOW+152)
+        store.init(self.path,NOW+153)
+        self.sample(154, "active")
+        with store.database(self.path,write=True) as db:
+            self.assertIsNone(fleet.begin_probe(db,"rpc",1))
+            self.assertFalse(fleet.inventory(db,NOW+154))
+            fleet.configure(db,"rpc",3,"Replacement",NOW+155)
+        self.sample(156, "active", revision=3)
+        with store.database(self.path) as db:
+            self.assertEqual(fleet.inventory(db,NOW+156)[0]["label"],"Replacement")
+
     def test_upgrade_retains_legacy_overdue_and_last_failure(self):
         self.sample(0, "failed")
         with store.database(self.path,write=True) as db:

@@ -164,12 +164,30 @@ class Evidence(TestCase):
         self.assertIn("evidence_jobs",schema["properties"]["task"]["properties"])
         return context
 
-    def trial_task(self,db,context,requests):
+    def trial_task(self,db,context,requests,**changes):
         who=store.member(db,f.AUTHOR)
         key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
                      VALUES(?,1,?,?,'fixture','completed')""",(f.AUTHOR,f.NOW,f.NOW+60)).lastrowid
-        org_sessions.stage(db,who,key,f.NOW+10,context,dict(TRIAL if requests else LOCAL,evidence_jobs=requests))
+        org_sessions.stage(db,who,key,f.NOW+10,context,
+                           dict(TRIAL if requests else LOCAL,evidence_jobs=requests,**changes))
         return db.execute("SELECT id FROM org_sessions WHERE turn=?",(key,)).fetchone()[0]
+
+    def test_missing_or_aliased_executions_cannot_support_replication(self):
+        with self.write() as db:
+            context=self.runs(db)
+            for requests in ([],[2],[1,2]):
+                with self.subTest(ids=requests),self.assertRaises(store.Conflict):
+                    self.trial_task(db,context,requests,**TRIAL,minimum_executions=0)
+            with self.assertRaises(store.Conflict):
+                self.trial_task(db,context,[2,3],minimum_executions=3,verify="Compare these results.")
+            self.assertFalse(db.execute("SELECT 1 FROM org_sessions").fetchone())
+            job=self.trial_task(db,context,[2,3],minimum_executions=2)
+            bad=TRIAL_RESULT.replace("1 and 3","1 and 4")
+            self.fixture.finish(db,job,"[1 yes] "+bad,helpers=0)
+            claim=trial_vote(job)
+            claim["evidence"][0]["quote"]=bad
+            self.assertEqual(self.fixture.review(db,claim),"pending")
+            self.assertFalse(org_reviews._proof(db,f.AUTHOR))
 
     def test_distinct_trials_can_earn_credit_then_withdrawal_revokes_after_restart(self):
         with self.write() as db:
@@ -201,6 +219,37 @@ class Evidence(TestCase):
             self.assertNotIn("verified",dict(org_growth._at_work(db,f.AUTHOR)))
             self.assertTrue(org_reviews._evidence(db,f.AUTHOR)["reassessment"])
             self.assertEqual(len(org_compute.distinct_evidence(db,[1,2,3])),1)
+
+    def test_threshold_and_negative_observation_survive_alias_and_manager_handoff(self):
+        with self.write() as db:
+            now=f.NOW
+            db.execute("UPDATE org_control SET enabled=1")
+            org_fleet.sample(db,"fixture",1,"Fixture CPU",now,{},offer=True)
+            samples=[42,4096,256,7660639,7660639,3,12,0,1]+[1_999_999,1_000_000]*5
+            who=store.member(db,"engineering")
+            for i,target in enumerate((2,2,1.99),1):
+                ctx={}
+                org_compute.attach(db,who,now,ctx,dict(properties={},required=[]))
+                key=org_compute.stage(db,who,i,now,ctx,dict(action="cpu",job=0,purpose="Public trial",
+                                      program="lookup-v1",seed=42,inputs=[target]))
+                if i!=2:
+                    self.assertEqual(org_compute.exchange(db,now,"fixture","cpu",{})["job"],key)
+                    org_compute.exchange(db,now+1,"fixture","cpu",dict(job=key,output=store.compact(samples)))
+                now+=2
+            note=db.execute("SELECT body FROM org_notes WHERE source='Compute receipt' ORDER BY id").fetchone()
+            self.assertIn("measured 1.999999× against 2× target",note[0])
+            ctx,schema=self.fixture.offer(db,f.AUTHOR)
+            actor=store.member(db,f.AUTHOR)
+            org_compute.attach(db,actor,now,ctx,schema)
+            org_sessions.attach(db,actor,now,ctx,schema)
+            job=self.trial_task(db,ctx,[2,3])
+            row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
+            trials=org_quality.assignment(db,row)["compute_trials"]
+            self.assertEqual([(r["execution_id"],r["target"],r["value"],r["outcome"]) for r in trials],
+                             [(1,2,1.999999,"negative"),(3,1.99,1.999999,"positive")])
+            self.fixture.finish(db,job,"[1 yes] "+TRIAL_RESULT,helpers=0)
+            review,=self.fixture.offer(db,self.boss)[0]["quality_inbox"]
+            self.assertEqual(review["compute_trials"],trials)
 
     def test_missing_declaration_is_unscored_empty_declaration_is_independent(self):
         with self.write() as db:

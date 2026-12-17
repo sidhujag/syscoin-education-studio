@@ -121,6 +121,14 @@ _VISIBLE = """(org_sessions.note IS NULL OR EXISTS (SELECT 1 FROM org_notes n WH
                AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL))"""
 
 
+def visible_sql(db):
+    """Read the indexed invalidation marker, even for pre-upgrade workspaces."""
+    if not org_evidence.installed(db):
+        return _VISIBLE
+    return _VISIBLE+""" AND (org_sessions.state!='completed' OR NOT EXISTS(
+        SELECT 1 FROM org_task_runs r WHERE r.job=org_sessions.id AND r.digest=''))"""
+
+
 def _numbers(text):
     return [int(n) for n in re.findall(r"(?i)\b(?:task|tarea)\s*(?:#\s*)?(\d{1,15})\b",text)[:4]]
 
@@ -148,7 +156,7 @@ def for_call(db, who, now, query=None, *, turns=()):
         criteria=f"actor=? AND (state IN {OPEN} OR updated>?)"
         args=(actor,now-store.DAY)
     rows=list(db.execute(f"""SELECT id,title,state,answer,actor,updated,event_id,turn
-        FROM org_sessions WHERE {_VISIBLE} AND {criteria}
+        FROM org_sessions WHERE {visible_sql(db)} AND {criteria}
         ORDER BY state IN {OPEN} DESC,updated DESC,id DESC LIMIT 8""",args))
     held=org_lineage.Inputs().filter(db,now,"event",[r["event_id"] for r in rows])
     if turns:
@@ -172,7 +180,7 @@ def recall(db, who, now, context, inputs):
     actor = who["id"]
     rows = list(db.execute(f"""SELECT id, actor, title, state, answer, updated, cents, spent, event_id,
         effort,verify,helper_count
-        FROM org_sessions WHERE {_VISIBLE} AND
+        FROM org_sessions WHERE {visible_sql(db)} AND
         ((actor=? AND ((NOT ? AND state IN {OPEN}) OR (state NOT IN {OPEN} AND updated>?))) OR
          ((actor=? OR ?='coordinator') AND id IN (SELECT value FROM json_each(?))))
         ORDER BY id IN (SELECT value FROM json_each(?)) DESC,id DESC LIMIT 8""",
@@ -191,7 +199,8 @@ def recall(db, who, now, context, inputs):
 
 
 def current(db, references):
-    return all(db.execute(f"SELECT 1 FROM org_sessions WHERE id=? AND state=? AND {_VISIBLE}",
+    predicate=visible_sql(db)
+    return all(db.execute(f"SELECT 1 FROM org_sessions WHERE id=? AND state=? AND {predicate}",
                           ref).fetchone() for ref in references)
 
 
@@ -217,9 +226,11 @@ def attach(db, who, now, context, schema):
     trial_guide=""
     if org_evidence.recent(context):
         schema["properties"]["task"]["properties"]["evidence_jobs"]={"type":"array","items":{"type":"integer"}}
+        schema["properties"]["task"]["properties"]["minimum_executions"]={"type":"integer","minimum":0,"maximum":8}
         trial_guide=("For scored work using compute_pool.recent, declare every supporting request ID in "
                      "task.evidence_jobs (up to 8). Use one request per distinct completed execution. "
-                     "Aliases do not count twice. Otherwise set evidence_jobs=[]. ")
+                     "Set task.minimum_executions to the number of distinct executions the criterion requires. "
+                     "Aliases do not count twice. Otherwise set evidence_jobs=[] and minimum_executions=0. ")
     return (
         "\nOwn your agenda. Work directly by default. Request a task only for additional work worth "
         "the expense. Otherwise return task with empty strings, zeros and targets=[]. Use a named teammate for "
@@ -303,7 +314,7 @@ def cards(db, now):
     rows=list(db.execute(f"""SELECT id,title,actor AS lead_id,state AS status,kind,updated AS updated_at,
         event_id,session,answer,spent,cents,inputs,outputs,cached,helper_count,turn_count,searches,commands,
         effort,verify,helpers
-        FROM org_sessions WHERE {_VISIBLE} ORDER BY state IN {OPEN} DESC,id DESC LIMIT 50"""))
+        FROM org_sessions WHERE {visible_sql(db)} ORDER BY state IN {OPEN} DESC,id DESC LIMIT 50"""))
     hidden=org_lineage.Inputs().filter(db,now,"event",[r["event_id"] for r in rows])
     visible=[dict(row,category="Task") for row in rows if row["event_id"] not in hidden]
     from . import org_quality

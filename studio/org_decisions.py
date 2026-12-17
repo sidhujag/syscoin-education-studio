@@ -44,7 +44,32 @@ def configure(db, now, data):
     return {"enabled":on}
 
 
+def bind_review(db,event,job):
+    """Pin a decision made alongside a recorded quality vote to its actual result."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_decision_reviews(
+        event INTEGER PRIMARY KEY REFERENCES org_events(id),
+        job INTEGER NOT NULL REFERENCES org_sessions(id), source INTEGER NOT NULL REFERENCES org_notes(id))""")
+    if not db.execute("""INSERT INTO org_decision_reviews
+            SELECT ?,id,note FROM org_sessions WHERE id=? AND state='completed' AND note IS NOT NULL""",
+            (event,job)).rowcount:
+        raise store.Conflict("The task result changed. Review the latest evidence first.")
+
+
+def _review_current(db,now,event):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_decision_reviews'").fetchone():
+        return True
+    bound=db.execute("SELECT job,source FROM org_decision_reviews WHERE event=?",(event,)).fetchone()
+    if not bound:
+        return True
+    from . import org_sessions
+    job=db.execute("SELECT * FROM org_sessions WHERE id=? AND note=?",tuple(bound)).fetchone()
+    return bool(job and org_sessions.current(db,[(job["id"],"completed")]) and
+                org_sessions.sources_current(db,job,now,org_lineage.Inputs()))
+
+
 def _available(db,now,row):
+    if not _review_current(db,now,row["id"]):
+        return False
     work = row["work_id"]
     if work and not db.execute("""SELECT 1 FROM org_work w WHERE id=? AND member_id=?
             AND NOT EXISTS (SELECT 1 FROM org_simulated_work WHERE id=w.id)

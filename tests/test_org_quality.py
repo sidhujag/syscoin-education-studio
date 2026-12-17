@@ -277,7 +277,7 @@ class Quality(TestCase):
 
 
 class WorkerJourney(TestCase):
-    def test_live_scheduler_and_session_receipt_across_restart_with_non_astra_helper(self):
+    def prepare(self,partial=False):
         from threading import Event
         from types import SimpleNamespace
         from studio import cloud_sessions
@@ -310,12 +310,56 @@ class WorkerJourney(TestCase):
         self.assertNotIn("reasoning",plan["agent"])
         # The hosted path needs actual page and helper receipts. A mock
         # final string and a helper count alone no longer establish credit.
-        from tests.test_org_evidence import observed,REPORT
-        result=observed()
+        from tests.test_org_evidence import observed,REPORT,PAGES
+        result=observed(text=REPORT.splitlines()[0],pages=PAGES[:1]) if partial else observed()
         cloud_sessions._record(f.swarm,job,result,lambda:NOW+2)
         f.restart()
         start(boss)
         idle=dict(kind="",title="",brief="",helpers=0,cents=0,targets=[],verify="")
+        return f,boss,job,idle,start
+
+    def test_unrecorded_approval_never_reaches_private_chat_or_decision_queue(self):
+        from studio import org_chat, org_decisions
+        f,boss,job,idle,_=self.prepare(partial=True)
+        with store.database(f.path,write=True) as db:
+            org_decisions.configure(db,f.now,dict(enabled=True))
+        f.ask(boss,"Were all four clients verified?")
+        claim="All four clients passed. I approved the review."
+        self.assertTrue(f.tick(after=10,quality=vote(job["id"],evidence=EVIDENCE[:1]),task=idle,
+                               report=claim,signal="delegate",memory=claim,team_lesson=claim))
+        f.restart()
+        with store.database(f.path) as db:
+            self.assertIsNone(org_decisions.pending(db,f.now))
+            answer=org_chat.history(db,f.now,"dm:"+boss)["items"][-1]["body"]
+            self.assertIn("could not record",answer)
+            self.assertNotIn(claim,answer)
+            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body=?",(claim,)).fetchone())
+            self.assertEqual(db.execute("SELECT status FROM org_quality").fetchone()[0],"pending")
+
+    def test_withdrawal_removes_a_review_based_escalation_and_invalidates_old_detail(self):
+        from studio import org_decisions
+        f,boss,job,idle,start=self.prepare()
+        with store.database(f.path,write=True) as db:
+            org_decisions.configure(db,f.now,dict(enabled=True))
+        self.assertTrue(f.tick(after=10,quality=vote(job["id"]),task=idle,signal="delegate",
+                               report="Should we include the four verified results in our guide?"))
+        start("coordinator")
+        self.assertTrue(f.tick(after=5,task=idle,signal="owner",report="Awaiting a decision.",
+            team_decision=dict(action="escalate",body="Should we include these results?")))
+        with store.database(f.path,write=True) as db:
+            item,=org_decisions.owner_requests(db,f.now)
+            note=db.execute("SELECT note FROM org_sessions WHERE id=?",(job["id"],)).fetchone()[0]
+            org_knowledge.withdraw(db,note,now=f.now)
+        f.restart()
+        with store.database(f.path,write=True) as db:
+            self.assertFalse(list(org_decisions.owner_requests(db,f.now)))
+            with self.assertRaises(store.Conflict):
+                org_decisions.owner_answer(db,f.now,dict(event_id=item["id"],revision=item["revision"],
+                    member_id=boss,work_id=item["work_id"],work_version=item["work_version"],body="Yes"))
+
+    def test_live_scheduler_and_session_receipt_across_restart_with_non_astra_helper(self):
+        from tests.test_org_evidence import REPORT
+        f,boss,job,idle,_=self.prepare()
         self.assertTrue(f.tick(after=10,quality=vote(job["id"]),task=idle))
         review,=f.sent[-1]["quality_inbox"]
         self.assertEqual((review["brief"],review["targets"],review["result"]),(BRIEF,TARGETS,REPORT))

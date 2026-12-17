@@ -1,4 +1,5 @@
 """Numeric receipts through the ordinary queue. All hosts and claims are synthetic."""
+from decimal import Decimal
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -93,6 +94,66 @@ class NumericTrials(TestCase):
         self.assertEqual(self.receipt(third)["state"],"queued")
         self.assertIsNone(self.request(4,NOW+store.DAY+2))
         self.assertEqual(self.exchange(NOW+store.DAY+2)["job"],third)
+
+    def test_new_turn_only_joins_a_live_peer_even_before_the_next_worker_poll(self):
+        for i,(deadline,expired) in enumerate(((1800,"cancelled"),(150,"unknown"))):
+            start=NOW+3000*i
+            turn=10*i+1
+            first=self.request(turn,start,fresh=True)
+            if expired=="unknown":
+                self.assertEqual(self.exchange(start)["job"],first)
+            at=start+deadline
+            self.assertIsNone(self.request(turn+1,at-1,"engineering",fresh=True))
+            store.init(self.path,at)
+            self.assertIsNone(self.request(turn,at,fresh=True))
+            replacement=self.request(turn+2,at,"marketing",fresh=True)
+            self.assertIsNotNone(replacement)
+            self.assertEqual(self.receipt(first)["state"],expired)
+            self.assertIsNone(self.request(turn+2,at,fresh=True))
+            self.assertEqual(self.exchange(at,"second")["job"],replacement)
+            if expired=="unknown":
+                self.assertTrue(self.exchange(at,job=first,output="4")["expired"])
+            self.exchange(at+1,"second",job=replacement,output="9")
+
+    def test_identical_work_survives_a_queued_replication_losing_its_source(self):
+        first=self.request(1)
+        self.finish(first)
+        replica=self.request(2,NOW+2,"engineering",fresh=True,job=first,program="")
+        with store.database(self.path,write=True) as db:
+            note=db.execute("SELECT note FROM org_compute WHERE id=?",(first,)).fetchone()[0]
+            org_knowledge.withdraw(db,note,now=NOW+3)
+        replacement=self.request(3,NOW+4,"marketing",fresh=True)
+        self.assertEqual(self.receipt(replica)["state"],"cancelled")
+        self.assertEqual(self.exchange(NOW+4)["job"],replacement)
+
+    def test_owner_safe_integer_projection_does_not_change_the_experiment(self):
+        inputs=[2**53-1,2**53+1,-(2**53+1),0.125]
+        ident=self.request(1,program="print(INPUTS)",inputs=inputs)
+        code=self.finish(ident,output=store.compact(inputs))
+        alias=self.request(2,NOW+2,"marketing",program="print(INPUTS)",inputs=inputs)
+        self.assertEqual(self.receipt(alias)["inputs"],inputs)
+        self.assertIn("INPUTS="+store.compact(inputs),code)
+        with store.database(self.path) as db:
+            jobs=pool.overview(db,NOW+3)["jobs"]
+            browser=json.loads(store.compact(jobs),parse_int=float)
+            self.assertEqual([j["inputs"] for j in browser],[[inputs[0],str(inputs[1]),str(inputs[2]),0.125]]*2)
+            self.assertEqual([j["output"] for j in jobs],[store.compact(inputs)]*2)
+            self.assertEqual(jobs[0]["input_sha256"],self.receipt(ident)["input_sha256"])
+
+    def test_fine_decimal_output_does_not_become_zero_or_lose_its_fraction(self):
+        ident=self.request(1)
+        raw="[1.35e-412,1000000000000000000.125,1.35e-112,-0.0]"
+        self.assertEqual(self.exchange()["job"],ident)
+        for invalid in ("1.0000000000000000000001e24","1e99999999999999999999","Infinity","[1,null]"):
+            with self.assertRaises(ValueError):
+                self.exchange(NOW+1,job=ident,output=invalid)
+        self.exchange(NOW+1,job=ident,output=raw)
+        self.assertEqual(self.exchange(NOW+2,job=ident,output=raw),{"ok":True})
+        alias=self.request(2,NOW+3,"marketing")
+        result=self.receipt(alias)["output"]
+        self.assertEqual(json.loads(result,parse_float=Decimal),json.loads(raw,parse_float=Decimal))
+        self.assertEqual(result,self.receipt(ident)["output"])
+        self.assertEqual(self.receipt(alias)["artifact_sha256"],sha256(result.encode()).hexdigest())
 
     def test_complete_validated_vector_in_dashboard_member_memory_and_reuse(self):
         vector=[1.2345678901234567e-12]*64

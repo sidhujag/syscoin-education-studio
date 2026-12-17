@@ -66,7 +66,8 @@ const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,
     return true;
   },
   open(row){
-    if(row.kind==="decision")return decisions.open(Number(row.thread.slice(9)),row.id);
+    if(row.kind==="decision")return openDecision({id:Number(row.thread.slice(9)),revision:row.id,
+      lead_id:row.sender,title:row.title});
     if(conversation()===row.thread){
       inboxTarget=row;
       if(messageCursor)openPage(null);else refresh();
@@ -566,6 +567,9 @@ function drawAudience(list){
     audience=next;pendingPost=null;$("audience").hidden=true;$("post").disabled=false;text("receipt","");
   };
 }
+function openDecision(source){
+  return decisions.open(source,state.inbox,view==="activity"?briefing?.items:null);
+}
 function drawBriefing(next){
   if(chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -583,7 +587,7 @@ function drawBriefing(next){
   text("initiatives-title",projectPage===1?"Initiatives":"Projects · page "+projectPage);
   drawWork(cards.slice(0,maxWork),{
     memberName, elapsed, available:id=>roster.has(id),
-    decide:item=>decisions.open(item.id,item.revision),
+    decide:openDecision,
     storyboard:body=>api("storyboard",body),
     details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
     browser:item=>{
@@ -705,6 +709,12 @@ function leaveChat(){
 }
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();leaveChat();};
+$("initiatives").addEventListener("click",event=>{
+  if(!event.target.closest("a.story-renew"))return;
+  if(!owner()||retired||busy||view!=="activity"){event.preventDefault();return;}
+  if((edited.size||$("issue").value||chat.hasDraft()||pendingPost||pendingControl)&&
+    !confirm("Discard unsaved edits and drafts to confirm your account?"))event.preventDefault();
+});
 $("call-renew").onclick=e=>{
   e.preventDefault();
   if(!owner()||!selected||thread||busy||retired)return;
@@ -985,7 +995,7 @@ async function refresh(){
       if(state.enabled&&$("receipt").textContent==="Saved. The team is stopped.")text("receipt","");
     }
     inbox.update(next.inbox);
-    decisions.check(next.inbox);
+    decisions.check(next.inbox,brief?.items);
     text("account",user.email+" · "+user.role);
     $("prefs").hidden=$("engineering-tab").hidden=!owner();$("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}

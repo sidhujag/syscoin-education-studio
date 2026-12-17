@@ -25,6 +25,30 @@ def install(db):
             issue = _reading(json.loads(row["metrics"]),row["service"],"")
             db.execute("""UPDATE org_servers SET missing_notice=notice, notice=0, issue=?, since=?
                           WHERE slot=?""", (issue, row["seen"] if issue else 0, row["slot"]))
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_server_observations'").fetchone():
+        # Keep the last revision even after removal. A late probe cannot
+        # recreate a disconnected slot or close a newer incident.
+        db.execute("""CREATE TABLE org_server_observations(
+            slot TEXT PRIMARY KEY, revision INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
+            checked INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""INSERT INTO org_server_observations(slot,revision,checked)
+            SELECT s.slot,s.revision,max(s.created,s.seen,coalesce(n.created_at,0),coalesce(g.created_at,0))
+            FROM org_servers s LEFT JOIN org_events n ON s.notice=n.id
+                               LEFT JOIN org_events g ON s.missing_notice=g.id""")
+
+
+def begin_probe(db, slot, revision):
+    """Order worker and on-demand checks before either leaves the workspace."""
+    install(db)
+    row = db.execute("""INSERT INTO org_server_observations(slot,revision,generation) VALUES(?,?,1)
+        ON CONFLICT(slot) DO UPDATE SET generation=generation+1
+        WHERE revision=excluded.revision AND NOT removed RETURNING generation""",(slot,revision)).fetchone()
+    return row[0] if row else None
+
+
+def current_probe(db, slot, revision, probe):
+    return db.execute("""SELECT 1 FROM org_server_observations
+        WHERE slot=? AND revision=? AND generation=? AND NOT removed""",(slot,revision,probe)).fetchone()
 
 
 def _clear(db, notice, now):
@@ -35,6 +59,12 @@ def _clear(db, notice, now):
 
 def configure(db, slot, revision, label, now):
     install(db)
+    if not db.execute("""INSERT INTO org_server_observations(slot,revision,checked,removed) VALUES(?,?,?,?)
+        ON CONFLICT(slot) DO UPDATE SET revision=excluded.revision,generation=generation+1,
+            checked=excluded.checked,removed=excluded.removed
+        WHERE revision<excluded.revision OR (revision=excluded.revision AND NOT removed AND checked<=excluded.checked)
+        """,(slot,revision,now,int(not label))).rowcount:
+        return
     prior = db.execute("SELECT notice,missing_notice FROM org_servers WHERE slot=?",(slot,)).fetchone()
     if prior:
         for notice in prior:
@@ -65,17 +95,22 @@ def _reading(metrics, service, previous):
     return ", ".join(faults)
 
 
-def sample(db, slot, revision, label, now, metrics, *, service="", offer=False, jobs=False):
+def sample(db, slot, revision, label, now, metrics, *, service="", offer=False, jobs=False, probe=None):
     install(db)
+    if probe is not None and not current_probe(db,slot,revision,probe):
+        return False
+    order = db.execute("SELECT * FROM org_server_observations WHERE slot=?",(slot,)).fetchone()
+    if order and (revision < order["revision"] or
+                  (revision == order["revision"] and (order["removed"] or now < order["checked"]))):
+        return False
     row = db.execute("SELECT * FROM org_servers WHERE slot=?",(slot,)).fetchone()
-    if row and (revision < row["revision"] or
-                (revision == row["revision"] and now < (row["seen"] or row["created"]))):
-        return
     if not row or revision!=row["revision"]:
         configure(db, slot, revision, label, now)
     elif row["service"] and not service:
         # A capacity-only sample cannot verify an already monitored service.
         service = "unknown"
+    db.execute("""UPDATE org_server_observations SET generation=generation+1,checked=?
+                  WHERE slot=?""",(now,slot))
     db.execute("""UPDATE org_servers SET seen=?,metrics=?,service=?,job_mode=? WHERE slot=?""",
                (now,store.compact(metrics),service,int(jobs or offer),slot))
     db.execute("DELETE FROM org_compute_hosts WHERE slot=?",(slot,))
@@ -84,6 +119,7 @@ def sample(db, slot, revision, label, now, metrics, *, service="", offer=False, 
     if offer and not reading:
         db.execute("INSERT INTO org_compute_hosts VALUES(?,?,?)",(slot,revision,now))
     _update(db,now,latest,reading)
+    return True
 
 
 def _missing(row,now):
@@ -148,8 +184,10 @@ def _update(db, now, row, reading=None):
 def watch(db, now):
     if installed(db):
         install(db)
-        for row in db.execute("SELECT * FROM org_servers").fetchall():
+        for row in db.execute("""SELECT s.* FROM org_servers s JOIN org_server_observations o
+                                 ON s.slot=o.slot WHERE o.checked<=?""",(now,)).fetchall():
             _update(db, now, row)
+        db.execute("UPDATE org_server_observations SET checked=? WHERE NOT removed AND checked<?",(now,now))
 
 
 def inventory(db,now):

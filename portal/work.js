@@ -153,43 +153,73 @@ export function drawWork(items,actions){
 // can resolve it. Keep text and the request ID across a lost response.
 export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   let current;
+  const validId=value=>Number.isSafeInteger(value)&&value>0;
   function close(){
     if(current){
       current.dialog.close();current.dialog.remove();current=null;
     }
   }
-  function check(inbox){
-    if(current&&inbox&&!current.sending&&!inbox.latest.some(row=>
-       row.thread==="decision:"+current.id&&row.id===current.revision))current.stale();
+  function matches(source,card){
+    return card?.category==="Decision"&&card.status==="needs_decision"&&
+      ["id","revision","lead_id","title","work_id","work_version","question","recommendation"]
+        .every(key=>!(key in source)||source[key]===card[key]);
   }
-  async function open(id,revision){
+  function check(inbox,cards){
+    if(!current||current.changed)return;
+    const source=current.source;
+    if(inbox&&!inbox.latest.some(row=>row.kind==="decision"&&row.thread==="decision:"+source.id&&
+       row.id===source.revision&&row.sender===source.lead_id&&row.title===source.title))return current.stale();
+    if(cards){
+      const card=cards.find(row=>matches(source,row));
+      if(!card)return current.stale();
+      current.source=card;
+    }
+  }
+  async function open(source,inbox,cards){
     if(!ready()||current)return;
+    const {id,revision}=source,who=memberName(source.lead_id);
+    let data,request,unconfirmed=false;
     const dialog=node("dialog","site-request"),content=node("div"),status=node("p","","Loading…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea");
-    const item=current={id,revision,dialog,stale(){
+    const item=current={source,dialog,stale(){
       item.changed=true;
       content.replaceChildren();
-      send.disabled=input.disabled=true;
-      status.textContent="This request is no longer current. Check Work before answering.";
+      input.value="";input.disabled=true;
+      if(item.sending)return;
+      // A successful write also removes its source. Only replay the exact
+      // original request, on demand, to retrieve its idempotent receipt.
+      send.disabled=!unconfirmed;
+      send.textContent=unconfirmed?"Retry same answer":"Send decision";
+      later.textContent=unconfirmed?"Close":"Later";
+      status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
+        "This request is no longer current. Check Work before answering.";
     }};
     const live=()=>item===current;
     const pinned=version();
+    function dismiss(){
+      if(item.sending)return;
+      close();
+      if(unconfirmed)notice("Answer unconfirmed. Check "+who+"’s private chat.");
+    }
     dialog.setAttribute("aria-label","Owner decision");
-    dialog.oncancel=e=>{e.preventDefault();if(!item.sending)close();};
-    later.type="button";later.onclick=close;
+    dialog.oncancel=e=>{e.preventDefault();dismiss();};
+    later.type="button";later.onclick=dismiss;
     send.type="submit";send.disabled=true;
     input.required=true;input.rows=3;input.maxLength=1200;
     input.oninput=()=>{send.disabled=item.changed||!input.value.trim();};
     status.setAttribute("role","status");
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
     document.body.append(dialog);dialog.showModal();later.focus();
-    let data,request;
+    check(inbox,cards);
+    if(item.changed)return;
     try{data=await api("briefing",null,"&item=decision:"+id);}
-    catch(e){if(live())status.textContent=e.message||"Reopen this request to try again.";return;}
+    catch(e){if(live()&&!item.changed)status.textContent=e.message||"Reopen this request to try again.";return;}
     if(!live()||item.changed)return;
-    if(data.id!==id||data.revision!==revision||data.category!=="Decision")return item.stale();
-    const who=memberName(data.lead_id);
+    if(!matches(item.source,data)||!validId(id)||!validId(revision)||revision<=id||!data.lead_id)return item.stale();
+    const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
+    if(!linked)return item.stale();
+    item.source=data;
     content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
        node("p","",data.question),node("strong","","Aster’s recommendation"),node("p","",data.recommendation));
     if(data.work){
@@ -204,22 +234,31 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     status.textContent="";
     form.onsubmit=async e=>{
       e.preventDefault();
-      const body=input.value.trim();
-      if(!live()||!ready()||item.changed||item.sending||!body)return;
-      if(request?.body!==body)request={request_id:crypto.randomUUID(),version:pinned,event_id:id,
-        revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body};
+      if(!live()||!ready()||item.sending||(item.changed&&!unconfirmed))return;
+      const body=item.changed?request.body:input.value.trim();
+      if(!body)return;
+      if(request?.body!==body){
+        unconfirmed=false;
+        request={request_id:crypto.randomUUID(),version:pinned,event_id:id,
+          revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body};
+      }
       item.sending=send.disabled=later.disabled=input.disabled=true;
       status.textContent="Sending…";
       try{
-        await api("decision",request);
+        const receipt=await api("decision",request);
+        if(receipt?.ok!==true||receipt.version!==request.version||receipt.question_id!==id||
+           receipt.member_id!==request.member_id||!validId(receipt.event_id)||
+           receipt.event_id<=revision||("request_id" in receipt&&receipt.request_id!==request.request_id))
+          throw Error("No matching decision receipt.");
         if(live()){close();notice("Decision sent to "+who+".");}
       }catch(e){
         if(!live())return;
         item.sending=later.disabled=false;
-        if(e.status===409)item.stale();
+        unconfirmed=e.status!==409&&(unconfirmed||!e.status||e.status>=500);
+        if(e.status===409||item.changed)item.stale();
         else{
           send.disabled=input.disabled=false;
-          status.textContent=e.status?e.message:"No confirmation received. Retry the same answer to check.";
+          status.textContent=unconfirmed?"No confirmation received. Retry the same answer to check.":e.message;
         }
       }finally{refresh();}
     };

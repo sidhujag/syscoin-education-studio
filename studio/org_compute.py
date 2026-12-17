@@ -3,6 +3,7 @@
 The model can request work, reuse a receipt, or reprioritize its subtree. Only
 the dispatcher sees hosts and billing. All transitions use the workspace writer.
 """
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import NamedTuple
 import json
@@ -167,11 +168,16 @@ def overview(db, now):
         return dict(revision=0,enabled=False,hosts=0,currency="",allowance="",issue="",jobs=[],leases=[])
     plan = policy(db)
     extended="runpod_key" in plan.keys()
+    jobs=_receipts(db,db.execute("SELECT * FROM org_compute ORDER BY id DESC LIMIT 20"))
+    # Browser JSON decoders round integers outside the safe range. Only the
+    # owner projection uses decimal strings. The worker and digest keep numbers.
+    for job in jobs:
+        job["inputs"]=[str(n) if type(n) is int and abs(n)>=2**53 else n for n in job["inputs"]]
     details="provider,reference,device," if extended else "'clore' AS provider,'gpu' AS device,"
     return dict(runpod=bool(extended and plan["runpod_key"]),runpod_limit=plan["runpod_limit"] if extended else "",
                 revision=plan["revision"],enabled=bool(plan["clore_key"]),hosts=_machines(db,now),
                 currency=plan["currency"],allowance=plan["allowance"],issue=plan["issue"],
-                jobs=_receipts(db,db.execute("SELECT * FROM org_compute ORDER BY id DESC LIMIT 20")),
+                jobs=jobs,
                 leases=[dict(row) for row in db.execute(f"""SELECT {details}id,job,machine,amount,currency,daily,started,
                     until,last_seen,CASE WHEN until<=? THEN 'window ended' ELSE state END AS state
                     FROM org_rentals ORDER BY id DESC LIMIT 10""",(now,))])
@@ -261,7 +267,7 @@ def _finish(db,job,now,state,output):
     if state=="completed" and job["benchmark"]==org_benchmark.NAME:
         measured=org_benchmark.measure(json.loads(output),job["seed"],json.loads(job["inputs"])[0])
         title+=f" · {measured['outcome']}"
-        body=(f"{job['benchmark']} seed {job['seed']}, measured {measured['value']:.5g}× "
+        body=(f"{job['benchmark']} seed {job['seed']}, measured {measured['value']}× "
               f"against {measured['target']}× target. "+body)
     db.execute("UPDATE org_compute SET state=?,finished=?,output=? WHERE id=?",(state,now,output,job["id"]))
     store.event(db, now, job["actor"], "compute", title, body)
@@ -397,6 +403,9 @@ def admit(db, who, key, now, context, choice):
     ctl=store.settings(db)
     if db.execute("SELECT 1 FROM org_compute WHERE turn=?",(key,)).fetchone():
         return Receipt("existing","This request already has a job. No new run started.")
+    # A worker may not have polled since a deadline or withdrawal. Only join a
+    # job still eligible in this same transaction, including after a restart.
+    expire(db,now)
     prior=db.execute("""SELECT * FROM org_compute WHERE fingerprint=? AND
         state IN ('running','queued') AND epoch=? ORDER BY id DESC LIMIT 1""",
         (digest,ctl["epoch"])).fetchone()
@@ -444,6 +453,18 @@ def pending(db,device):
         ORDER BY priority DESC, id LIMIT 1""",(device,)).fetchone()
 
 
+def _result_number(token):
+    """Keep ordinary float receipts stable without rounding a finer reported decimal."""
+    try:
+        exact=Decimal(token)
+    except InvalidOperation:
+        raise ValueError("Invalid decimal result.") from None
+    if not exact.is_finite() or exact.copy_abs()>10**24:
+        raise ValueError("Expected finite numeric results.")
+    value=float(exact)
+    return value if Decimal(str(value))==exact else exact
+
+
 def exchange(db,now,worker,device,data,*,accept=True,image=""):
     """A worker may only finish its own live claim and never receives private context."""
     if not worker or device not in ("cpu",*RENTED):
@@ -463,13 +484,16 @@ def exchange(db,now,worker,device,data,*,accept=True,image=""):
             return {"ok":True,"expired":True}
         output=data["output"]
         if output!="failed":
-            numbers=json.loads(output)
-            if cloud_tensor.number(numbers):
+            numbers=json.loads(output,parse_float=_result_number)
+            if not isinstance(numbers,list):
                 numbers=[numbers]
-            if (not isinstance(numbers,list) or not 1<=len(numbers)<=64 or not all(map(cloud_tensor.number,numbers))
+            if (not 1<=len(numbers)<=64 or not all(type(n) is Decimal or cloud_tensor.number(n) for n in numbers)
                     or (device in RENTED and len(numbers)!=cloud_tensor.validate(json.loads(job["program"])))):
                 raise ValueError("Expected finite numeric results.")
-            output=store.compact(numbers)
+            # Only validated JSON numbers reach this canonical numeric vector.
+            output="["+",".join(map(str,numbers))+"]"
+            if len(output)>2200:
+                raise ValueError("Invalid result.")
         if job["state"]=="running":
             _finish(db,job,now,"failed" if output=="failed" else "completed",output)
         elif job["output"]!=output:

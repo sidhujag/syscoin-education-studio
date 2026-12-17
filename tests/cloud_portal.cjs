@@ -109,21 +109,25 @@ async function inboxFixture(t,width){
   return page;
 }
 
-for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
-  const {p,open,handlers,posts}=await inboxFixture(t,width);
+async function decisionFixture(t,width){
+  const page=await inboxFixture(t,width),{p,handlers}=page;
   const item={category:"Decision",id:13,revision:18,lead_id:"eng",status:"needs_decision",
     title:"Release decision",question:"Can we release the build?",recommendation:"Keep it internal.",
     updated_at:now,work_id:22,work_version:3};
-  let pending=true,attempt=0;
-  handlers.inbox=()=>pending?{unread:1,latest:[{thread:"decision:13",id:18,kind:"decision",sender:"eng",
+  const items=[item],detail={...item,work:{title:"Build",body:"Reproduction steps"}};
+  const receipt={ok:true,version:7,event_id:30,question_id:item.id,member_id:item.lead_id};
+  handlers.inbox=()=>items.length?{unread:1,latest:[{thread:"decision:13",id:18,kind:"decision",sender:"eng",
       title:item.title,count:1}]}:{unread:0,latest:[]};
-  handlers.briefing=(_member,_before,_job,q)=>q.has("item")&&q.get("item")==="decision:13"?
-    {...item,work:{title:"Build",body:"Reproduction steps"}}:{items:pending?[item]:[],threads:[],retired:[]};
-  handlers.decision=()=>{if(!attempt++)return "drop";pending=false;return {ok:true};};
+  handlers.briefing=(_member,_before,_job,q)=>q.get("item")==="decision:13"?detail:{items,threads:[],retired:[]};
+  return {...page,items,detail,receipt,dialog:p.getByRole("dialog",{name:"Owner decision"})};
+}
+
+for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
+  const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
+  handlers.decision=()=>{if(posts.length===1)return "drop";items.pop();return receipt;};
   await open("/#activity");
   await p.click("#open-inbox");
   await p.locator("#inbox-items button").click();
-  const dialog=p.getByRole("dialog",{name:"Owner decision"});
   await dialog.locator("textarea").waitFor();
   assert.match(await dialog.innerText(),/Sam.*Decision #13/);
   assert.match(await dialog.innerText(),/Can we release the build\?/);
@@ -149,6 +153,110 @@ for(const width of [320,1180])test("Owner decision stays in Inbox and Work until
   assert.match(posts[0].body.request_id,/^[a-f0-9-]{36}$/);
   assert.deepEqual(posts[0],{op:"decision",body:{request_id:posts[0].body.request_id,version:7,event_id:13,
     revision:18,member_id:"eng",work_id:22,work_version:3,body:"Hold for the next build."}});
+});
+
+for(const width of [320,1180])test("A lost committed decision retries the identical request only on demand at "+width,async t=>{
+  const {p,open,handlers,posts,config,items,receipt,dialog}=await decisionFixture(t,width);
+  const saved=new Map();
+  handlers.decision=body=>{
+    if(!saved.has(body.request_id)){
+      assert.equal(items.pop().id,body.event_id);
+      saved.set(body.request_id,receipt);
+      config.version++;
+      return "drop";
+    }
+    if(posts.length===2)return {status:503,error:"Temporary failure"};
+    return saved.get(body.request_id);
+  };
+  await open("/#activity");
+  await p.click("#open-inbox");await p.click("#inbox-items button");
+  await dialog.locator("textarea").fill("Hold this version.");
+  await dialog.getByRole("button",{name:"Send decision"}).click();
+  const unknown=dialog.getByText(/Answer unconfirmed.*Check Sam.*private chat/);
+  await unknown.waitFor();
+  assert.equal(await dialog.locator("textarea").count(),0);
+  assert.doesNotMatch(await dialog.innerText(),/Keep it internal|Hold this version/);
+  await p.locator("#initiatives article").waitFor({state:"detached"});
+  assert.equal(await p.textContent("#inbox-count"),"");
+  assert.equal(await p.textContent("#work-count"),"");
+  await p.clock.fastForward(32000);
+  assert.equal(posts.length,1);
+  const retry=dialog.getByRole("button",{name:"Retry same answer"});
+  await retry.click();await unknown.waitFor();
+  assert.equal(posts.length,2);
+  assert.doesNotMatch(await p.textContent("#alert"),/Decision sent/);
+  await retry.click();await dialog.waitFor({state:"detached"});
+  assert.match(await p.textContent("#alert"),/Decision sent to Sam/);
+  assert.deepEqual(posts,[posts[0],posts[0],posts[0]]);
+  assert.equal(saved.size,1);
+});
+
+test("A decision withdrawn during submission hides its source and a refused replay stays closed",async t=>{
+  const {p,open,handlers,posts,items,dialog}=await decisionFixture(t,390);
+  let release;
+  const delayed=new Promise(done=>{release=done;});
+  handlers.decision=()=>posts.length===1?delayed:{status:409,error:"Decision withdrawn."};
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer"}).click();
+  await dialog.locator("textarea").fill("Hold.");
+  await dialog.getByRole("button",{name:"Send decision"}).click();
+  items.pop();
+  await p.clock.fastForward(16000);
+  await dialog.locator("textarea").waitFor({state:"detached"});
+  assert.doesNotMatch(await dialog.innerText(),/Keep it internal/);
+  assert.equal(posts.length,1);
+  release("drop");
+  await dialog.getByRole("button",{name:"Retry same answer"}).click();
+  await dialog.getByText(/no longer current/).waitFor();
+  assert.ok(await dialog.getByRole("button",{name:"Send decision"}).isDisabled());
+  assert.doesNotMatch(await p.textContent("#alert"),/Decision sent/);
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+});
+
+test("A decision is confirmed only for the exact question, recipient and new answer event",async t=>{
+  const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,390);
+  const faults=[{member_id:"dev-1"},{question_id:14},{ok:false},{event_id:0},{event_id:18},
+    {event_id:"30"},{event_id:undefined},{version:8},{request_id:"other"}];
+  handlers.decision=()=>{
+    if(faults.length)return {...receipt,...faults.shift()};
+    items.pop();return receipt;
+  };
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer"}).click();
+  await dialog.locator("textarea").fill("Hold.");
+  const send=dialog.getByRole("button",{name:"Send decision"});
+  const count=faults.length;
+  for(let i=0;i<count;i++){
+    await send.click();await dialog.getByText(/No confirmation/).waitFor();
+    assert.doesNotMatch(await p.textContent("#alert"),/Decision sent/);
+    assert.equal(await dialog.locator("textarea").inputValue(),"Hold.");
+    assert.equal(posts.length,i+1);
+  }
+  await send.click();await dialog.waitFor({state:"detached"});
+  assert.match(await p.textContent("#alert"),/Decision sent to Sam/);
+  assert.deepEqual(posts,Array(count+1).fill(posts[0]));
+});
+
+test("Decision details stay bound to the Inbox recipient and Work revision",async t=>{
+  const {p,open,posts,items,detail,dialog}=await decisionFixture(t,390);
+  await open("/#activity");
+  const stale=dialog.getByText(/no longer current/);
+  const later=dialog.getByRole("button",{name:"Later"});
+  detail.lead_id="dev-1";
+  await p.click("#open-inbox");await p.click("#inbox-items button");await stale.waitFor();
+  assert.equal(await dialog.locator("textarea").count(),0);
+  await later.click();
+  detail.lead_id="eng";detail.work_version++;
+  const answer=p.locator("#initiatives").getByRole("button",{name:"Answer"});
+  await answer.click();await stale.waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/Keep it internal/);
+  await later.click();
+  detail.work_version--;
+  await answer.click();await dialog.locator("textarea").fill("Hold.");
+  items[0].work_version++;
+  await p.clock.fastForward(16000);await stale.waitFor();
+  assert.equal(await dialog.locator("textarea").count(),0);
+  assert.deepEqual(posts,[]);
 });
 
 test("A withdrawn decision closes its source and cannot be submitted",async t=>{
@@ -1329,6 +1437,24 @@ test("Compute receipts preserve complete numeric output and label reuse without 
   await p.click('[data-view="team"]');
   await p.waitForSelector("#team");
   assert.equal(await p.textContent("#compute-results"),"");
+});
+
+test("Compute details distinguish a near miss and retain large input integers",async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width:320});
+  const item={device:"cpu",state:"completed",finished:now-1,artifact_sha256:"b".repeat(64)};
+  inventory.compute={jobs:[
+    {...item,id:2,purpose:"Compare",benchmark:"lookup-v1",inputs:[2],target:2,value:1.999999,outcome:"negative"},
+    {...item,id:1,purpose:"Numbers",inputs:["9007199254740993","-9007199254740993",0.125]}]};
+  await p.click("#resource-refresh");
+  await p.click("#compute-receipts>summary");
+  await p.click('#compute-results [data-job="2"]>summary');
+  assert.match(await p.textContent('#compute-results [data-job="2"]'),/negative · 1\.999999× speedup · target 2×/);
+  await p.click('#compute-results [data-job="1"]>summary');
+  await p.click('#compute-results [data-job="1"] details summary');
+  const details=await p.textContent('#compute-results [data-job="1"] details code');
+  assert.deepEqual(JSON.parse(details).inputs,inventory.compute.jobs[1].inputs);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
 });
 
 test("Pairing is scoped, shows once, expires and displays only current capacity",async t=>{
@@ -2975,6 +3101,96 @@ test("Mail selector follows hires without server polling or disturbing a scoped 
   await p.fill("#compute-key","");await p.selectOption("#mail-member","new-hire");
   assert.equal(await p.inputValue("#mail-member"),"new-hire");
   assert.equal(reads.filter(x=>x==="resources").length,resources);assert.deepEqual(posts,[]);
+});
+
+async function storyboardPage(t,width){
+  const page=await portal(t,{width}),{user,handlers}=page;
+  user.briefing=true;
+  const media={project_id:3,work_id:19,author:"eng",pin:"d".repeat(64),review_id:0,
+    languages:["en"],issues:[],review:"pending"};
+  const card={id:3,category:"Project",lead_id:"eng",title:"Drawing the route",status:"active",updated_at:now};
+  handlers.briefing=(_a,_b,_c,params)=>params.get("item")
+    ?{...card,manager_id:"coordinator",work:{id:19,version:1,title:"Map",body:"Two steps",kind:"storyboard",
+      media,story:{language:"en",rights:"original",frames:[{scene:"studio",caption:"Start"}]},
+      sources:[{title:"Source",url:"https://syscoin.org"}]}}
+    :{items:[{...card,media_revision:[media.pin,media.review_id]}],threads:[],retired:[]};
+  return {...page,media};
+}
+
+for(const width of [320,1170]){
+  test("Storyboard renewal guards drafts and returns to Work without approving at "+width,async t=>{
+    const {p,open,user,handlers,posts,media}=await storyboardPage(t,width);
+    user.fresh_until=now-1;
+    handlers.storyboard=body=>{
+      assert.equal(body.action,"approve");
+      if(user.fresh_until<now)return {status:428,error:"Sign in again."};
+      return {...media,review_id:1,review:"owner"};
+    };
+    handlers.login=()=>{user.fresh_until=now+300;return user;};
+    await open("/#settings");await p.fill("#goal","Unsent project direction");
+    await p.click("[data-view=activity]");await p.click(".initiative summary");
+    p.once("dialog",d=>d.accept());await p.getByText("Review rights and claims").click();
+    const renew=p.locator(".storyboard").getByRole("link",{name:"Confirm with Google"});
+    await renew.waitFor();
+    assert.equal(await p.locator('a[href*="confirm=1"]:visible').count(),1);
+    let warning;
+    p.once("dialog",d=>{warning=d.message();return d.dismiss();});await renew.click();
+    assert.match(warning,/unsaved edits/);assert.equal(await p.inputValue("#goal"),"Unsent project direction");
+    assert.equal(p.url(),origin+"/#activity");assert.equal(posts.length,1);
+    p.once("dialog",d=>d.accept());await renew.click();
+    await p.waitForSelector("#google button");assert.equal(p.url(),origin+"/signin.html?confirm=1#activity");
+    await p.click("#google button");await p.waitForSelector("#activity .initiative");
+    assert.equal(p.url(),origin+"/#activity");
+    await p.click(".initiative summary");await p.getByText(/Awaiting review/).waitFor();
+    assert.deepEqual(posts.map(r=>r.op),["storyboard","nonce","login"]);
+    p.once("dialog",d=>d.accept());await p.getByText("Review rights and claims").click();
+    await p.getByText(/Owner reviewed/).waitFor();assert.equal(posts.length,4);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  });
+
+  test("Storyboard export expires on navigation even if Work is reopened at "+width,async t=>{
+    const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+    const files=[];
+    p.on("download",file=>files.push(file.suggestedFilename()));
+    let started;
+    const packet={language:"en",pin:media.pin,vtt:"WEBVTT\n"};
+    handlers.storyboard=body=>{
+      assert.equal(body.action,"export");
+      return posts.length>2?packet:new Promise(resolve=>started(()=>resolve(packet)));
+    };
+    await open("/#activity");await p.click(".initiative summary");
+    await p.getByLabel("Download format").selectOption("vtt");
+    const save=p.locator(".storyboard").getByRole("button",{name:"Download"});
+    for(const back of [false,true]){
+      const request=new Promise(resolve=>{started=resolve;});
+      await save.click();const release=await request;
+      await p.click("[data-view=team]");await p.waitForSelector("#team");
+      if(back){await p.click("[data-view=activity]");await save.waitFor();}
+      release();
+      await p.waitForFunction(()=>!document.querySelector(".storyboard .primary").disabled);
+      if(!back){await p.click("[data-view=activity]");await save.waitFor();}
+      assert.equal(await p.locator(".storyboard [role=status]").textContent(),"");
+      assert.deepEqual(files,[]);
+    }
+    const ready=p.waitForEvent("download");await save.click();await ready;
+    assert.deepEqual(files,["lesson-19-v1-dddddddddd-en.vtt"]);assert.equal(posts.length,3);
+  });
+}
+
+test("Storyboard keeps a completed review after the owner navigates away",async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,390);
+  let started;
+  const request=new Promise(resolve=>{started=resolve;});
+  handlers.storyboard=body=>new Promise(resolve=>{
+    assert.equal(body.action,"hold");started(()=>resolve({...media,review_id:1,review:"held"}));
+  });
+  await open("/#activity");await p.click(".initiative summary");
+  p.once("dialog",d=>d.accept());await p.getByText("Hold for correction").click();
+  const finish=await request;
+  await p.click("[data-view=team]");await p.waitForSelector("#team");
+  finish();await p.getByText("Clear hold").waitFor({state:"attached"});
+  await p.click("[data-view=activity]");await p.getByText(/On hold · original/).waitFor();
+  assert.equal(posts.length,1);
 });
 
 for(const width of [320,1180])test("Storyboard captions, review, revising and stale approvals at "+width,async t=>{

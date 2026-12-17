@@ -19,6 +19,8 @@ def install(db):
             db.execute(f"ALTER TABLE org_quality ADD COLUMN {name} {definition}")
     db.execute("CREATE INDEX IF NOT EXISTS org_quality_inbox ON org_quality(reviewer,status,job)")
     _install_tests(db)
+    if org_evidence.installed(db):
+        org_evidence.install(db)  # Upgrade previous proof records before a new Start.
 
 
 def _install_tests(db):
@@ -333,6 +335,7 @@ def review(db,who,now,context,decision):
     store.event(db,now,actor,"review",f"Task #{ident} review · {outcome}",
                 f"Check the evidence for task #{ident}.",peer=peer,notify=bool(peer and peer!=actor),
                 attention=outcome=="escalate" and not peer)
+    return outcome
 
 
 def check_followup(db,who,now,context,choice,targets):

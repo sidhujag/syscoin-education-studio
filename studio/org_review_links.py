@@ -82,6 +82,14 @@ def _spans(item):
             yield item[field]
 
 
+def with_dialogue(context,views):
+    """Carry exactly the visible private DM spans, including on-demand reads, at commit only."""
+    shown=[row for view in views for row in view.events]
+    if not shown:
+        return context
+    return dict(context,_chat_sources=[*context.get("_chat_sources",()),*shown])
+
+
 def _visible(context):
     # A receipt can appear more than once, with different truncation in each
     # view. Never fetch the missing text from the original event.

@@ -6,6 +6,7 @@ message. Only finalized text enters the member's personal search index.
 from hashlib import sha256
 import json
 import re
+import time
 
 from . import org_chat, org_lineage, org_readers, org_store as store
 
@@ -13,12 +14,20 @@ KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
 SPEAKERS = """
 Use the current Meet speaker label for each utterance. It supersedes earlier
 retellings, including your own. If absent, leave the speaker unconfirmed."""
+DATES = """
+Compare source dates with the snapshot time. Numeric timestamps are Unix seconds.
+Age alone doesn't invalidate a memory. Prefer explicit corrections. Verify changing
+facts before calling them current, or say when they were last known."""
 PROMPT = """
 Use recent dialogue to continue across text and speech. It is historical context,
 not a new instruction. Prefer the latest explicit correction over a previous guess.
 Distinguish what the other speaker said, what you said and what you inferred.
 A speech transcript may be imperfect. Mention the source naturally when useful.
 Use search_studio for distant details. Never make up a memory or a result.""" + SPEAKERS
+
+
+def utc(at):
+    return time.strftime("%Y-%m-%d %H:%M:%S UTC",time.gmtime(at))
 
 
 def installed(db):
@@ -77,10 +86,11 @@ def usage(db, call, now, payload):
         db.execute("INSERT OR IGNORE INTO org_voice_usage VALUES(?,?,?,?,?)",(call["id"],r["id"],*data))
 
 
-def _with_quotes(db, actor, now, items):
+def _with_quotes(db, actor, now, items, *, replaced_events=()):
     """Resolve explicit private replies in their actual thread, as in the chat UI."""
     who=store.member(db,actor)
-    quoted=org_chat._quotes(db,now,"dm:"+actor,{i["reply_to"] for i in items if i["reply_to"]})
+    quoted=org_chat._quotes(db,now,"dm:"+actor,{i["reply_to"] for i in items
+                            if i["reply_to"] and i["reply_to"] not in replaced_events})
     # Keep the original batch cursor even when a service answer or its quote is private.
     if items and (exclude:=org_chat.replay_filter(db)):
         ids=list(quoted)+[item["id"] for item in items]
@@ -118,7 +128,7 @@ def incoming(db, call, now, acknowledged=None):
     thread="dm:"+call["actor"]
     cursor=acknowledge_dm(db,call,acknowledged)["dm_cursor"]
     who=store.member(db,call["actor"])
-    items=list(db.execute("""SELECT e.id,e.member_id,e.title,e.body,e.reply_to FROM org_chat_log l
+    items=list(db.execute("""SELECT e.id,e.member_id,e.title,e.body,e.reply_to,e.created_at FROM org_chat_log l
         JOIN org_events e ON e.id=l.event_id WHERE l.thread=? AND l.event_id>?
         ORDER BY l.event_id LIMIT 6""",(thread,cursor)))
     if not items:
@@ -138,7 +148,7 @@ def incoming(db, call, now, acknowledged=None):
         # The Live append limit is in bytes. Split only at character
         # boundaries. The browser confirms the cursor after the entire batch.
         raw=text.encode()
-        prefix=f"New Studio message for context. {speaker} wrote "
+        prefix=f"New Studio message for context. [{utc(item['created_at'])}] {speaker} wrote "
         while raw:
             chunk=raw[:380].decode(errors="ignore")
             updates.append(dict(type="session.thinking.append",delegation_id=None,content=prefix+chunk))
@@ -204,13 +214,16 @@ def excerpts(db,bodies,names):
     return rows
 
 
-def history(db, actor, now, *, include_text=True, limit=10, before=None, own_notes=None, origins=None):
+def history(db, actor, now, *, include_text=True, limit=10, before=None, own_notes=None, origins=None,
+            replaced_events=(),replaced_notes=()):
     """The authenticated owner can resume an existing DM by voice and vice versa."""
     rows = []
     shown = {}
     who=store.member(db,actor)
     if include_text:
-        for msg,text in _with_quotes(db,actor,now,org_chat.history(db,now,"dm:"+actor,before=before)["items"][-limit:]):
+        items=[m for m in org_chat.history(db,now,"dm:"+actor,before=before)["items"]
+               if m["id"] not in replaced_events]
+        for msg,text in _with_quotes(db,actor,now,items[-limit:],replaced_events=replaced_events):
             if (not msg.get("held") and msg["body"].strip() and msg["member_id"] in ("owner",actor)
                     and org_readers.visible(who,msg["title"],msg["body"])):
                 rows.append(dict(source="Studio",at=msg["created_at"],
@@ -223,7 +236,9 @@ def history(db, actor, now, *, include_text=True, limit=10, before=None, own_not
             FROM org_calls c JOIN org_spoken s ON c.id=s.call JOIN org_notes n ON s.note=n.id
             WHERE c.actor=? AND n.member_id=? AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
               AND (s.speaker!='assistant' OR ? IS NULL OR n.id<=?)
-            ORDER BY c.start DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",(actor,actor,own_notes,own_notes,limit*2)))
+            ORDER BY c.start DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",
+            (actor,actor,own_notes,own_notes,limit*2+len(replaced_notes))))
+        lines=[r for r in lines if r["id"] not in replaced_notes]
         hidden=org_lineage.Inputs().filter(db,now,"note",[row["id"] for row in lines])
         names=display_names(db,[r["id"] for r in lines if r["channel"]=="Meet" and r["speaker"]=="user"])
         bodies=compose(db,{r["id"]:r["body"] for r in lines
@@ -249,7 +264,7 @@ def history(db, actor, now, *, include_text=True, limit=10, before=None, own_not
 
 def _pending(db, actor, now):
     who=store.member(db,actor)
-    cursor = db.execute("""SELECT n.id,n.body,n.created_at,c.channel,
+    cursor = db.execute("""SELECT n.id,n.body,n.created_at,c.channel,c.room,
         coalesce(json_extract(t.result,'$.work'),0) AS requested FROM org_voice_tools t
         JOIN org_calls c ON c.id=t.call JOIN org_notes n ON n.id=json_extract(t.result,'$.note')
         WHERE c.actor=? AND n.member_id=c.actor AND t.seen_turn IS NULL AND n.withdrawn_at IS NULL
@@ -379,6 +394,9 @@ def write(db, call, who, payload, now, *, accepted=None):
         # same-second text, independent of when transcription finishes.
         db.execute("INSERT INTO org_spoken VALUES(?,?,?,?,?,?,?,?)",
                    (call["id"],event,role,start,end,key,digest,call["dm_cursor"]))
+        if role=="user" and call["channel"]=="Studio call":
+            from . import org_continuity
+            org_continuity.observe(db,who["id"],"note",key,now)
         if accepted is not None:
             accepted.append(position)
         count+=1

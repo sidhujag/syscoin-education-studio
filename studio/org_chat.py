@@ -68,7 +68,7 @@ def pair(a, b):
     return "pair:" + ":".join(sorted((a, b)))
 
 
-def record(db, key, sender, kind, peer):
+def record(db, key, sender, kind, peer, *, historical=False):
     if sender == "owner" and peer and kind in ("message", "decision"):
         thread = "dm:" + peer
     elif (kind == "owner" or (kind == "owner_update" and peer == "owner")) and sender not in ("owner", "studio"):
@@ -77,7 +77,10 @@ def record(db, key, sender, kind, peer):
         thread = pair(sender, peer)
     else:
         return
-    db.execute("INSERT OR IGNORE INTO org_chat_log(event_id,thread) VALUES(?,?)", (key,thread))
+    linked=db.execute("INSERT OR IGNORE INTO org_chat_log(event_id,thread) VALUES(?,?)", (key,thread))
+    if linked.rowcount and not historical and sender=="owner":
+        from . import org_continuity
+        org_continuity.observe(db,peer,"event",key)
 
 
 def upgrade(db):
@@ -87,7 +90,7 @@ def upgrade(db):
     db.execute("INSERT INTO org_chat_origin SELECT coalesce(max(id),0)+1 FROM org_events")
     for row in db.execute("""SELECT id,member_id,kind,peer_id FROM org_events
                 WHERE kind IN ('message','decision','handoff','owner','owner_update','recognize','coach')"""):
-        record(db, *row)
+        record(db, *row, historical=True)
     # Only include a report if the pre-chat question had been read, and the
     # first completed, non-Standup turn began after it. Old data has no reply IDs.
     db.execute("""INSERT OR IGNORE INTO org_chat_log(event_id,thread,inferred)

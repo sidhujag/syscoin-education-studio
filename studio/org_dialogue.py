@@ -3,6 +3,7 @@
 These are private excerpts, never assignments, work grants or a new audience.
 Keep the original rows for revalidation if an excerpt is used on a turn.
 """
+from heapq import merge
 from itertools import islice
 
 from . import org_conversation, org_chat, org_coordination, org_delivery, org_meet_history, org_readers, org_store
@@ -38,33 +39,39 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
         restrictions += """ AND NOT EXISTS (SELECT 1 FROM org_brief_links b
                                   WHERE b.family='event' AND b.ref=e.id)
                           AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"""
-    if ids is not None:
-        restrictions += " AND e.id IN (SELECT value FROM json_each(:ids))"
-    records = db.execute(f"""WITH visible(id,group_id,revision) AS (
-            SELECT id,NULL,NULL FROM org_events WHERE kind!='group'
-              AND (member_id=:actor OR (peer_id=:actor AND (unread=0 OR
-                  (:direct AND member_id='owner' AND kind IN ('message','decision')))))
-            UNION ALL
-            SELECT l.event_id,g.id,g.revision FROM org_chat_members c
-              JOIN org_chat_groups g ON g.id=c.group_id
-              JOIN org_chat_log l ON l.thread='group:'||g.id
-              JOIN org_events p ON p.id=l.event_id
-              WHERE c.member_id=:actor AND l.event_id>c.joined_after AND p.created_at>=g.created_at
-                AND (l.event_id<=c.seen OR p.member_id=:actor OR :pending))
-        SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,l.thread,v.group_id,v.revision,
+    # Drive each cursor by its existing descending index. Sorting all visible
+    # events together would visit the entire history before yielding one row.
+    def stream(source,scope,order="e.id",*,group=None,revision=None,**params):
+        exact = f" AND {order} IN (SELECT value FROM json_each(:ids))" if ids is not None else ""
+        return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,
+               l.thread,:group_id AS group_id,:revision AS revision,
                m.name AS author_name,recipient.name AS recipient_name,
                e.id IN (SELECT id FROM org_simulated_events) AS simulated,
-               -- Resolve this report's few message IDs first, even for very long DM histories.
                EXISTS(SELECT 1 FROM org_chat_answers a CROSS JOIN org_events q ON q.id=a.message
                       WHERE a.report=e.id AND q.member_id='owner' AND q.peer_id=:actor
                       AND q.kind IN ('message','decision')) AS answered
-        FROM visible v JOIN org_events e ON e.id=v.id JOIN org_chat_log l ON l.event_id=e.id
-          LEFT JOIN org_members m ON m.id=e.member_id
-          LEFT JOIN org_members recipient ON recipient.id=e.peer_id
-        WHERE l.inferred=0 AND e.work_id IS NULL AND (m.id IS NOT NULL OR e.member_id='owner')
-          AND e.created_at BETWEEN 1 AND :now AND length(e.body) BETWEEN 1 AND 1200 {restrictions}
-        ORDER BY e.id DESC""",dict(actor=actor,now=now,ids=org_store.compact(ids),direct=direct,pending=pending))
-    for row in records:
+            FROM {source}
+              LEFT JOIN org_members m ON m.id=e.member_id
+              LEFT JOIN org_members recipient ON recipient.id=e.peer_id
+            WHERE {scope} {exact} AND l.inferred=0 AND e.work_id IS NULL
+              AND (m.id IS NOT NULL OR e.member_id='owner') AND e.created_at BETWEEN 1 AND :now
+              AND length(e.body) BETWEEN 1 AND 1200 {restrictions}
+            ORDER BY {order} DESC""",dict(actor=actor,now=now,ids=org_store.compact(ids),
+                direct=direct,pending=pending,group_id=group,revision=revision,**params))
+
+    private="org_events e CROSS JOIN org_chat_log l ON l.event_id=e.id"
+    streams=[stream(private,"e.member_id=:actor AND e.kind!='group'"),
+             stream(private,"""e.peer_id=:actor AND e.member_id!=:actor AND e.kind!='group'
+                AND (e.unread=0 OR (:direct AND e.member_id='owner' AND e.kind IN ('message','decision')))""")]
+    for group in db.execute("""SELECT g.id,g.revision,g.created_at,c.joined_after,c.seen FROM org_chat_members c
+            JOIN org_chat_groups g ON g.id=c.group_id WHERE c.member_id=?""",(actor,)):
+        streams.append(stream("org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id",
+            """l.thread=:thread AND l.event_id>:joined AND e.created_at>=:created
+               AND (l.event_id<=:seen OR e.member_id=:actor OR :pending)""","l.event_id",
+            group=group["id"],revision=group["revision"],thread="group:"+str(group["id"]),
+            joined=group["joined_after"],seen=group["seen"],created=group["created_at"]))
+    # Apply the limit after every SQL and text filter, not before them.
+    for row in merge(*streams,key=lambda r:r["id"],reverse=True):
         via = _channel(row,actor)
         body = row["body"]
         if (not via or org_delivery.REFERENCE.search(body) or org_conversation.confidential(body)

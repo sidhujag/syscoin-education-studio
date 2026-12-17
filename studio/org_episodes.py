@@ -134,7 +134,7 @@ def _handles(text):
 
 
 def statements(db, query, now, index=None, vector=None, *, member, notes=(), evidence=None, exclude=(), direct=False,
-               before=None, own_notes=None):
+               before=None, own_notes=None, replaced_events=(), replaced_notes=()):
     """Find a member's own exchanges. A channel narrows recall only when requested."""
     if not query or not history._safe(query) or owner._private_request(owner._words(query)):
         return []
@@ -162,7 +162,10 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         # A private call already receives the owner's DM, even with work
         # stopped. Searching that DM must not consume the worker's unread flag.
         messages = reader.rows(db,member,now,direct=direct) if key=="chat" else reader.rows(db,member,now)
+        replaced = replaced_events if key=="chat" else replaced_notes
         for original in messages:
+            if original["id"] in replaced:
+                continue
             if key=="chat" and before is not None and original["id"]>=before:
                 continue
             if key=="voice" and own_notes is not None and original["sender"]=="you" and original["id"]>own_notes:

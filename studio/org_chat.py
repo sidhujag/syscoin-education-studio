@@ -118,12 +118,20 @@ def _asks_for_permission(text):
     from . import org_inboxes
     permission=r"(?:access|permissions?|approval|authori[sz]ation|acceso|permisos?|aprobaci[oó]n|autorizaci[oó]n)"
     text=text.casefold().replace("’","'")
+    # Don't start a new question inside a quoted title or reported speech.
+    text=re.sub(r'«[^»\n]*»|“[^”\n]*”|"[^"\n]*"',
+                lambda m:" … . " if m[0][-2] in ".!?" else " … ",text)
     # Keep a trailing "please" on the question, but split before "please approve".
     text=re.sub(r",\s*(please|por favor)(?=[.!?]|$)",r" \1",text)
-    for part in re.split(r"[.!¿¡,;:—–\n]|(?<=\?)",text):
+    for part in re.split(r"[.!¿¡,;:—–\n]|(?<=\?)|\s+(?:and|but|y|pero)\s+(?=(?:i|we|please|necesit\w+|solicit\w+|por favor)\b)",text):
         clause=" ".join(part.split())
         if not clause:
             continue
+        # A question directed to the owner needs a reply. Keep the reported
+        # words of another person or a question inside a quotation as news.
+        if re.match(r"(?:(?:can|could|will|would|may) (?:you|i|we)\b|do you mind\b|"
+                    r"(?:puedo|puedes|podr[ií]as?|me autorizas|nos autorizas)\b)",clause) and clause.endswith("?"):
+            return True
         # A polite fragment can be the whole question. A statement that
         # permission to do something was granted is a different act.
         if clause.endswith(("?"," please"," por favor")) and re.match(rf"{permission} (?:to|for|para) ",clause):
@@ -135,8 +143,25 @@ def _asks_for_permission(text):
                       r"puedo|podemos|podr[ií]amos|me|nos|please|kindly|por favor) )+","",clause)
         if action==clause and action.startswith(("have ","tener ")):
             continue
-        if re.match(r"(?:approve|authori[sz]e|allow|enable|activate|reconnect|connect|configure|set up|"
-                    r"aprueba|aprobar|autorizar?|habilitar?|activar?|conectar?|configurar?|vincular?)\b",action):
+        if action==clause:
+            # Bare "reconnect" can be the subject of a status report. Only
+            # check that subject's predicate. A failed import, for instance,
+            # can still be the object of a genuine permission request.
+            if re.match(r"(?:reconnect|connect|link|set up|request|grant) "
+                        r"(?:(?:to|for|with|on) (?:(?!to |for |the failed )[\w-]+ ){1,6})?"
+                        r"(?:failed|fails|succeeded|worked|completed|timed out|is|was|has|unavailable|expired)\b",action):
+                continue
+            if (re.match(r"(?:re)?conectar\b",action) and
+                    re.search(r"\b(?:falló|volvió a fallar|funcionó|resultó|fue|tardó)\b",action)):
+                continue
+            # English "set up" and Spanish "solicitamos" share past and
+            # present forms. Past-time modifiers distinguish the short reports.
+            if (action.startswith(("set up ","solicitamos ")) and
+                    re.search(r"\b(?:yesterday|last (?:night|week)|this morning|ago|ayer|anoche|"
+                              r"esta mañana|la semana pasada|el mes pasado|hace \d+ \w+)\b",action)):
+                continue
+        if re.match(r"(?:approve|authori[sz]e|allow|let|enable|activate|reconnect|connect|configure|set up|turn on|"
+                    r"aprueba|aprobar|autorizas?|autorizar|habilitar?|activar?|(?:re)?conectar?|configurar?|vincular?)\b",action):
             return True
         if re.match(r"(?:link|add|agregar?)\b(?! (?:to|is|was|failed|expired)\b)",action) and org_inboxes._access_request(action):
             return True
@@ -199,15 +224,17 @@ def owner_update(db,now,who,context,mail,work_id,*,reports=()):
     visible=[row for row in recent if row["id"] not in hidden]
     identical=[row["id"] for row in visible if key(row["body"])==target]
     if identical:
-        shown=update_work(db,identical)
-        if not attachment or attachment in shown.values():
+        if not attachment:
             return
+        shown=update_work(db,identical)
         # Put an explicitly requested attachment on this turn's actual DM.
-        # Never edit an older message that may already have been read.
+        # An old FYI does not replace a fresh answer. Never edit an older message.
         for report in reports:
             if report in identical and report not in shown:
                 _link_update(db,report,attachment)
                 return
+        if attachment in shown.values():
+            return
     if sum(row["kind"]=="owner_update" and row["pending"] for row in visible)>=2:
         return
     jobs=org_review_links.dependencies(db,context,mail,prior=True,attachment=attachment)

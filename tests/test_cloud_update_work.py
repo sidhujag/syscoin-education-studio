@@ -73,6 +73,28 @@ class UpdateWork(TestCase):
     def test_bare_update_cannot_repeat_a_decision_with_separate_work(self):
         self.coalesced(True,False)
 
+    def test_new_owner_request_can_open_the_same_attachment(self):
+        t=self.fixture(updates.PrivateUpdates)
+        f=t.f
+        member="engineering"
+        text="Caption brief attached."
+        t.turn(member,[updates.update(text,attach_work=-1)],deliverable=brief("Use the shorter caption."))
+        original=t.notes()[0][0]
+        with updates.org_store.database(f.path,write=True) as db:
+            updates.org_chat.seen(db,dict(thread="dm:"+member,through=original))
+        f.restart()
+        question=f.ask(member,"Could you send the brief again?")
+        t.turn(member,[updates.update(text,attach_work=1)],report=text)
+        self.assertEqual(len(t.notes()),1)
+        f.restart()
+        self.web.service.swarm=f.swarm
+        for prefix in ("messages&member=","conversation&member=dm:"):
+            first,_,reply=self.get(prefix+member)["items"]
+            self.assertEqual(reply["answers"],[question])
+            self.assertEqual(first["work"],reply["work"])
+            self.assertEqual(self.get("briefing&item=update:"+str(reply["id"]))["work"]["body"],
+                             "Use the shorter caption.")
+
     def test_explicit_correction_replaces_link_without_retargeting_the_old_message(self):
         t=self.fixture(updates.PrivateUpdates)
         t.turn("engineering",[updates.update("First draft.",attach_work=-1)],deliverable=brief("Old caption"))

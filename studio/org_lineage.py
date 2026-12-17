@@ -5,7 +5,7 @@ again before saving its result. The owner's original audit records remain intact
 """
 from contextlib import contextmanager
 
-from . import org_project_sources, org_review_links, org_store as store
+from . import org_group_sources, org_project_sources, org_review_links, org_store as store
 
 
 SCHEMA = """
@@ -155,12 +155,13 @@ class Inputs:
         self.note_ids = ()
         self.sessions = []
         self.review_events = set()
+        self.group_titles = set()
         self.project_fields = set()
         self.verified = ()
         self.people = {}
 
     def current(self, db, now):
-        if not org_project_sources.current(db,self.project_fields):
+        if not org_group_sources.current(db,self.group_titles) or not org_project_sources.current(db,self.project_fields):
             return False
         if self.review_events and org_review_links.hidden(db,self.review_events):
             return False
@@ -330,12 +331,15 @@ class Inputs:
                 work["inspect"] = kept[0]
                 if kept[1:]:
                     work["also_attached"] = kept[1:]
-        for chat in context.get("group_chats", ()):
+        chats=context.get("group_chats", ())
+        self.group_titles=org_group_sources.mask(db,{g["id"]:g for g in chats if g.get("title")})
+        for chat in chats:
             recent = chat["posts"]+chat.get("earlier",[])
             held = self.filter(db,now,"event",(p["id"] for p in recent))
             for post in recent:
                 if post["id"] in held:
                     post.pop("body",None)
+                    post.pop("subject",None)
                     post.pop("reply",None)
                 elif post.get("reply") and self.filter(db,now,"event",[post["reply"]["id"]]):
                     post.pop("reply",None)

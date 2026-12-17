@@ -147,7 +147,8 @@ def inbox(db,now):
         threads[key]["count"]+=1
     # An escalation has its own identity and stays actionable even after the
     # owner reads the chat. Never merge two decisions into a DM read cursor.
-    from . import org_decisions
+    from . import org_decisions, org_group_sources
+    org_group_sources.mask(db,{int(k[6:]):r for k,r in threads.items() if k.startswith("group:")})
     decisions=[dict(kind="decision",thread="decision:"+str(item["id"]),id=item["revision"],
                     sender=item["lead_id"],title=item["title"],count=1)
                for item in org_decisions.owner_requests(db,now)]
@@ -278,7 +279,9 @@ def history(db, now, thread, before=None):
     if meta:
         from . import org_groups
         first=items[-1]["id"] if more else 0
-        meta["status"]=org_groups.groups(db,now,[meta["id"]])[meta["id"]]["status"]
+        room=org_groups.groups(db,now,[meta["id"]])[meta["id"]]
+        original=meta["title"]
+        meta.update(title=room["title"],status=room["status"])
         changes=_changes(db,meta["id"],first,before)+org_groups.markers(db,meta["id"],first,before)
         meta["changes"]=sorted(changes,key=lambda c:(c["after_event"],c["revision"],c["created_at"]))
     held = _held(db,now,[i["id"] for i in items])
@@ -286,8 +289,11 @@ def history(db, now, thread, before=None):
         item["answers"] = [int(i) for i in item["answers"].split(",")] if item["answers"] else []
         if item["id"] in held:
             item.update(title="Source on hold",body="This message is awaiting source review.",work_id=None,held=True)
-        elif meta and item["title"]!=meta["title"]:
-            item["subject"]=item["title"]
+        elif meta:
+            if item["title"]==original:
+                item["title"]=meta["title"]
+            else:
+                item["subject"]=item["title"]
     targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in items if not i.get("held")}
     quotes = _quotes(db,now,thread,{v for v in targets.values() if v})
     for item in items:
@@ -597,5 +603,6 @@ def dispatch(db, now, who, mail, context):
                         opening=True,subject=store.clean(data["title"],72,"group name"))
         receipt = change(db,now,data,actor=actor,allowed=allowed)
         if action=="create_group":
-            return post(db,now,dict(group_id=receipt["group_id"],revision=1,body=data["body"]),
+            opening=post(db,now,dict(group_id=receipt["group_id"],revision=1,body=data["body"]),
                  actor=actor,question=org_replies.origin(db,context,mail),opening=True)
+            return dict(opening,created_room=receipt["group_id"])

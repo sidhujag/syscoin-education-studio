@@ -160,6 +160,36 @@ class Handoffs(TestCase):
         self.assertIn(fixture.FACT,str(packet["direct_history"]))
         self.assertNotIn(fixture.FACT,str(packet["messages"]))
 
+    def test_open_check_is_the_only_remaining_copy_of_a_finding(self):
+        self.f.owner_action("message",member_id=self.boss,body="Ask Bina to verify the result.")
+        self.assign("Please verify this. "+fixture.FACT)
+        self.t.turn(PEER,report="Reading the request.")
+        for first,second in (("Plan the meeting.","Review slides."),("Check the venue.","Plan lunch.")):
+            self.t.turn(self.boss,messages=[mail(PEER,first),mail(PEER,second)])
+            self.t.turn(PEER,report="Reviewing the agenda.")
+        packet=self.assert_copied_reply_retires()
+        self.assertEqual([key for key,value in packet.items() if fixture.FACT in str(value)],["open_checks"])
+
+    def test_followup_carries_only_the_text_shown_from_each_individual_answer(self):
+        from studio import org_review_links
+        key=self.assign(fixture.FACT,AGENDA)
+        other=self.f.one("SELECT id FROM org_events WHERE body=?",AGENDA)[0]
+        shown=dict(answer=key,result=fixture.FACT)
+        agenda=dict(answer=other,result=AGENDA)
+        with store.database(self.f.path) as db:
+            for packet in (
+                dict(team_result=dict(shown,other_answers=[agenda])),
+                dict(team_result=dict(agenda,other_answers=[shown])),
+                dict(owner_followups=[shown,agenda]),
+                dict(team_result=dict(event=key,request=fixture.FACT,**agenda)),
+                dict(coaching_request=dict(id=key,body=fixture.FACT)),
+            ):
+                with self.subTest(packet=packet):
+                    self.assertEqual(set(org_review_links.copied(db,packet,fixture.FACT)),{self.job})
+                    self.assertFalse(list(org_review_links.copied(db,packet,AGENDA)))
+            redacted=dict(team_result=dict(agenda,other_answers=[dict(shown,result="Held.")]))
+            self.assertFalse(list(org_review_links.copied(db,redacted,fixture.FACT)))
+
     def test_private_finding_copied_into_an_independent_group_answer(self):
         self.t.turn(self.boss,quality=q.vote(self.job),messages=[
             dict(action="create_group",members=[PEER],teams=[],title="Examples",

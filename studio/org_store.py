@@ -215,7 +215,7 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
         from . import org_lineage
         org_lineage.inherit(db,"event",reply_to,key)
     if notify:
-        if kind in ("project","handoff"):
+        if kind in ("project","handoff","decision"):
             from . import org_coordination, org_lineage
             if org_coordination.integrated(db):
                 org_lineage.remember_wake(db,peer,now)

@@ -59,6 +59,40 @@ class Decisions(TestCase):
     def answer(self,payload):
         return organization.act(self.f.swarm,payload,now=self.f.now)
 
+    def separate_receipt(self,receipt,**result):
+        f=self.f
+        private="Our meeting is on Friday."
+        source=f.ask("engineering","Handle the request, ask Aster about examples and confirm our date.")
+        self.assertTrue(f.tick(signal="delegate",title="Build decision",report=QUESTION,other_answer=private,**result))
+        f.restart()
+        with store.database(f.path) as db:
+            item=org_chat.history(db,f.now,"dm:engineering")["items"][-1]
+        self.assertEqual(item["answers"],[source])
+        self.assertIn(receipt,item["body"])
+        self.assertEqual(item["body"].count(private),1)
+        self.assertTrue(f.tick(after=5,team_decision=dict(action="resolve",body="Choose A.")))
+        packet=f.sent[-1]
+        request=packet["decision_request"]
+        self.assertEqual((request["title"],request["body"]),("Build decision",QUESTION))
+        self.assertNotIn(private,str(packet))
+        self.assertFalse(f.rows("SELECT 1 FROM org_chat_answers WHERE report=?",request["event_id"]))
+
+    def test_inbox_receipt_does_not_replace_the_question_or_relay_the_private_answer(self):
+        from studio import cloud_mail
+        cloud_mail.configure(self.f.path,"botsinbox:auxpow",1,True,self.f.now)
+        self.separate_receipt("queued",inbox_for="auxpow")
+
+    def test_meet_status_stays_separate_from_a_delegated_question(self):
+        from studio import org_attendance
+        from tests.test_org_attendance import event
+        f=self.f
+        invite=event("engineering",f.now)
+        with store.database(f.path,write=True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                       VALUES('engineering','email','agentmail','engineering',?,'test',?)""",(invite.address,f.now))
+            org_attendance.sync(db,{"engineering":invite},f.now)
+        self.separate_receipt("Meet status",meet_action="none",meet_status=True)
+
     def test_reopen_read_without_answering_then_return_one_private_direction(self):
         f=self.f
         item=self.escalate()
@@ -250,6 +284,36 @@ class Decisions(TestCase):
         self.assertEqual(self.work(),[item])
         self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='decision'")[0],1)
 
+    def check_project_wake(self,*,follow_up):
+        f=self.f
+        with store.database(f.path,write=True) as db:
+            project=org_coordination.create(db,f.now,
+                dict(track="marketing",title="Example",body="Review the wording."),direct_marketing=True)["project_id"]
+        item=self.escalate("marketing",draft=True)
+        def due():
+            return f.one("SELECT next_at FROM org_minds WHERE id='marketing'")[0]
+        prior=due()
+        self.answer(self.payload(item))
+        self.assertLess(due(),prior)
+        if follow_up:
+            message=f.owner_action("message",member_id="marketing",body="Review tomorrow's agenda.")["event_id"]
+        with store.database(f.path,write=True) as db:
+            org_coordination.owner_review(db,f.now,dict(project_id=project,decision="archive",
+                                         revision=org_coordination.brief(db,project)["revision"]))
+        f.restart()
+        if follow_up:
+            self.assertTrue(f.tick(after=5))
+            self.assertEqual([m["id"] for m in f.sent[-1]["messages"]],[message])
+        else:
+            self.assertEqual(due(),prior)
+            self.assertFalse(f.tick(after=5))
+
+    def test_archived_owner_direction_does_not_buy_an_empty_turn(self):
+        self.check_project_wake(follow_up=False)
+
+    def test_new_dm_keeps_its_wake_after_archive(self):
+        self.check_project_wake(follow_up=True)
+
     def test_a_returned_brief_supersedes_the_question_without_forging_an_owner_answer(self):
         f=self.f
         first=self.escalate()
@@ -438,6 +502,30 @@ class Decisions(TestCase):
 
     def test_independent_hold_cannot_claim_either_owner_input(self):
         self.check_mixed_hold("first",independent=True)
+
+    def test_delegated_question_survives_a_verified_succession(self):
+        f=self.f
+        actor="engineering-team"
+        f.update("UPDATE org_control SET staffing=1")
+        f.update("UPDATE org_minds SET next_at=?,review_at=0",f.now+2*store.DAY)
+        f.ask(actor,"Check in with RPC.")
+        self.assertTrue(f.tick(after=5,management=proposal("coach","rpc")))
+        coach=f.one("SELECT id FROM org_events WHERE kind='coach'")[0]
+        self.assertTrue(f.tick(after=5,messages=[dict(scripted.mail(actor,"I need help testing."),check_in=coach)]))
+        self.assertTrue(f.tick(after=5))
+        f.now+=store.DAY+5
+        source=f.ask(actor,"Replace RPC and ask Aster about the release.")
+        self.assertTrue(f.tick(after=5,management=proposal("replace","rpc"),signal="delegate",
+                        title="The seat is vacant",report=QUESTION))
+        f.restart()
+        with store.database(f.path) as db:
+            answer,=[m for m in org_chat.history(db,f.now,"dm:"+actor)["items"] if source in m["answers"]]
+        self.assertIn("took over from",answer["body"])
+        self.assertNotIn(QUESTION,answer["body"])
+        self.assertTrue(f.tick(after=5,team_decision=dict(action="resolve",body="Keep it internal.")))
+        request=f.sent[-1]["decision_request"]
+        self.assertEqual(request["body"],QUESTION)
+        self.assertIn("took over from",request["title"])
 
     def staffing_replies(self,action,*,permitted=False,decision=False,independent=False):
         f=self.f

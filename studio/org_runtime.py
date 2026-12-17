@@ -730,6 +730,30 @@ def _staffing_held(db,who,key,ctl,now,context,usage,error,result):
     _complete_held(db,actor,key,ctl,now,context,usage,title,report,resume_at=resume_at)
 
 
+def _independent_answer(result):
+    """Do not turn a copied proposal into confirmation of an action."""
+    try:
+        answer=clean(result.get("other_answer",""),2000,"additional answer",optional=True)
+    except ValueError:
+        return ""
+    if answer and any(result.get(k,"").strip()==answer for k in ("report","group_reply")):
+        return ""
+    return answer
+
+
+def _append_task_answer(db,report_id,group_answer,answer):
+    """Delivery can replace either receipt. Amend only the final bound chat answer."""
+    from . import org_attendance
+    key=group_answer or report_id
+    row=db.execute("""SELECT body FROM org_events WHERE id=? AND
+                   EXISTS(SELECT 1 FROM org_chat_answers WHERE report=?)""",(key,key)).fetchone()
+    if not row or answer in row["body"].splitlines() or row["body"].endswith((" "+answer,"\n"+answer)):
+        return
+    body=org_attendance.with_answer(row["body"],{},dict(other_answer=answer),limit=1200 if group_answer else 2000)
+    if body!=row["body"]:
+        db.execute("UPDATE org_events SET body=? WHERE id=?",(body,key))
+
+
 def _finish(db, key, now, context, result, usage, observation, spec, trace=(), invited_through=0, *,
             revisions, early_improvement=False):
     actor = _live(db,key,now)
@@ -875,19 +899,27 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                            ("calculation:"+str(scoped["revision"]),scratch,scoped["project_id"]))
             event(db,now,actor,"returned","Studio submission held" if scoped else "Project change held",held,work_id=scratch)
         db.execute("RELEASE brief_submission")
+    # Only the manager's explicit question belongs on Aster's decision queue.
+    # Save it before composing the verified outcomes for the requester.
+    delegation=(title,report) if signal=="delegate" else None
+    team_receipt=""
     if staffing:
         try:
             if not held:
-                receipt=_decision(db,now,who,result["management"],context)
+                team_receipt=_decision(db,now,who,result["management"],context)
                 if staffing in ("retire","replace"):
                     # Succession depends on live reporting capacity. The roster's
                     # receipt replaces guesses about a vacancy or a successor.
                     title="Team change"
-                    report=receipt
-                    memory=receipt
-                    result=dict(result,team_lesson=receipt,messages=[])
+                    report=memory=team_receipt
+                    result=dict(result,team_lesson=team_receipt,messages=[])
+                    if delegation:
+                        # The authored request is separate from the actual
+                        # succession, which may include an automatic backfill.
+                        label="Manager request · Verified roster · "+team_receipt
+                        delegation=(label if len(label)<=125 else "Manager request · Check the current roster",delegation[1])
                 else:
-                    report=receipt+"\n"+report
+                    report=team_receipt+"\n"+report
         except ValueError as error:
             db.execute("ROLLBACK TO managed_turn")
             return _staffing_held(db,who,key,ctl,now,context,usage,error,result)
@@ -958,47 +990,74 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     attendance=None if held and not correction else org_attendance.apply(db,actor,now,context,result)
     settled=set()
     mailbox=None if held else org_mailbox.request(db,actor,now,context,result,settled=settled)
-    action_receipt=" ".join(filter(None,(attendance,mailbox)))
-    if action_receipt:
-        title="Meet attendance" if attendance else "Inbox request"
+    task_answer=""
+    if signal!="delegate":
+        delegation=None
+    action_receipt=""
+    actions=(attendance,mailbox)
+    if any(actions) or (team_receipt and (delegation or held)):
+        if not reader and not held:
+            task_answer=_independent_answer(result)
+        team=team_receipt
+        if team:
+            # A combined turn cannot revive a guessed roster outcome via
+            # the legacy report fallback or disclose staffing in a group.
+            result=dict(result,other_answer=held or task_answer)
+            if context.get("group_request"):
+                team="Team action recorded."
+        action_receipt=" ".join(filter(None,(team,*actions)))
+        title=("Meet attendance" if attendance else "Inbox request" if mailbox else "Team change")
         # A late return can still answer an independent question. Apply the
         # usual length and content checks without repeating a settled receipt.
-        prefix="" if settled and not attendance else action_receipt
+        prefix=" ".join(filter(None,(team,attendance))) if settled else action_receipt
         report=org_attendance.with_answer(prefix,context,result,
                 limit=1200 if context.get("group_request") else 2000).strip() or action_receipt
-        memory=""
-        result=dict(result,follow_up="",team_lesson="")
+        memory=team_receipt if staffing in ("retire","replace") else ""
+        result=dict(result,follow_up="",team_lesson=memory)
         if context.get("group_request"):
             result["group_reply"]=report
+            # Independent answers to the group stay on its post.
+            report=prefix or action_receipt
     from . import org_review_links
     org_review_links.bind_work(db,context,work_id,spec)
     if changed_text:
         org_project_sources.bind(db,context,changed_text)
     report_work = work_id
+    decision_held=False
     if signal in ("owner","delegate"):
         try:
             report_work = work.attachment(db,context,result.get("decision_work",0),work_id)
         except ValueError as error:
-            title,report,signal = "Decision held",str(error),"blocked"
+            title,signal = "Decision held","blocked"
+            decision_held=True
+            report=" ".join(filter(None,(action_receipt,str(error))))
+            if context.get("group_request"):
+                result["group_reply"]=report
+            delegation = None
             report_work = None
             memory = ""
             result = dict(result,follow_up="",team_lesson="")
-    report_id = event(db,now,actor,signal,title,report,
+    event_title,event_body=delegation or (title,report)
+    report_id = event(db,now,actor,signal,event_title,event_body,
                       attention=signal in ("owner","delegate") or repeats == 1,
                       sources=links,work_id=report_work,reply_to=retry or pending_answer)
     if review_job is not None and signal in ("owner","delegate"):
         org_decisions.bind_review(db,report_id,review_job)
     if signal=="delegate":
         org_decisions.queue(db,now,report_id)
-    group_answer,group_hint=(None,None) if pending_answer else org_replies.finish(db,now,who,context,result,report_id,held=bool(held),
-                                               correction=report if correction or review_held else "")
     followups=context.get("owner_followups",[])
     if settled and not attendance and (len(followups)>1 or report==mailbox):
         followups=[m for m in followups if m["event"] not in settled]
+    chat_report=report_id
+    if delegation and action_receipt:
+        chat_report=event(db,now,actor,"progress",title,report,sources=links,work_id=report_work)
+        org_lineage.inherit(db,"event",report_id,chat_report)
+    group_answer,group_hint=(None,None) if pending_answer else org_replies.finish(db,now,who,context,result,chat_report,held=bool(held),
+                                               correction=report if correction or review_held else "")
     if retry:
         org_chat.answer(db,actor,report_id,followups)
     elif not pending_answer:
-        org_chat.answer(db,actor,report_id,delivery["messages"]+followups)
+        org_chat.answer(db,actor,chat_report,delivery["messages"]+followups)
         org_chat.mark_received(db,actor,context)
     failures=[]
     def failed_message(title,reason):
@@ -1023,8 +1082,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             try:
                 posted=org_chat.dispatch(db,now,who,mail,context)
                 if isinstance(posted,dict) and posted.get("event_id"):
-                    jobs=org_review_links.dependencies(db,context,mail,reply=mail.get("reply_to"),prior=True)
-                    org_review_links.bind(db,posted["event_id"],jobs)
+                    from . import org_group_sources
+                    org_group_sources.bind(db,context,posted,mail)
             except ValueError as error:
                 db.execute("ROLLBACK TO group_chat")
                 failed_message("Group message held",str(error))
@@ -1079,35 +1138,39 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # action as a fact in the owner's chat, a lesson or a reflection.
         title="Message delivery incomplete"
         report="I couldn't deliver every message. "+" ".join(dict.fromkeys(failures))
-        if action_receipt:
-            report=action_receipt+" "+report
+        receipt=action_receipt
+        if receipt:
+            report=receipt+" "+report
         # An actionable question is the decision record itself. Keep its
         # wording and revision intact. The linked return records the failure.
-        if signal not in ("owner","delegate"):
-            db.execute("UPDATE org_events SET title=?,body=? WHERE id=?",(title,report[:2000],report_id))
+        if signal not in ("owner","delegate") or chat_report!=report_id:
+            db.execute("UPDATE org_events SET title=?,body=? WHERE id=?",(title,report[:2000],chat_report))
         if group_answer:
             # All linked follow-ups read this same event. Keep the delivery
             # details in the private receipt, even if the sender left the room.
             db.execute("UPDATE org_events SET body=? WHERE id=?",
-                       ((action_receipt+" " if action_receipt else "")+
+                       ((receipt+" " if receipt else "")+
                         "I couldn't deliver every message, so I can't confirm the result.",group_answer))
         focus,outlook=who["focus"],who["outlook"]
         memory=None
         result=dict(result,team_lesson="")
-    elif group_answer:
+    if task_answer and (failures or decision_held):
+        _append_task_answer(db,chat_report,group_answer,task_answer)
+    elif not failures and group_answer:
         org_chat.suggest(db,group_answer,group_hint)
-    elif (not held and not retry and not context.get("group_request") and result.get("follow_up")
+    elif (not failures and not held and not retry and not context.get("group_request") and result.get("follow_up")
           and report==result["report"].strip() and db.execute(
               "SELECT 1 FROM org_chat_answers WHERE report=?",(report_id,)).fetchone()):
         org_chat.suggest(db,report_id,result["follow_up"])
     if group_answer and not held:
         org_replies.settle_group(db,now,actor,context,group_answer)
-    if not held and not failures:
-        org_review_links.responses(db,context,report_id,group_answer)
+    org_review_links.responses(db,context,report_id,group_answer)
+    if chat_report!=report_id:
+        org_review_links.responses(db,context,chat_report,None)
     if not held and not failures and not who["reading_project"]:
         outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     if signal in ("owner","delegate") and not held and not failures:
-        org_inboxes.record_notice(db,report_id,report)
+        org_inboxes.record_notice(db,report_id,event_body)
     # A repeated reflection or lesson can reuse a pre-existing notebook row.
     # Bind only notes first created by this turn, under the same write lock.
     boundary=None
@@ -1158,7 +1221,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # Group cursors cover only posts actually supplied. Preserve directed
     # questions across a full page and arrivals during inference.
     from . import org_spoken
-    voice_waiting = org_spoken.acknowledge(db,actor,now,context,key,report_id)
+    voice_waiting = org_spoken.acknowledge(db,actor,now,context,key,chat_report)
     reply_at = org_replies.next_wake(db,actor,now)
     if reply_at is not None:
         next_at = min(next_at,reply_at)

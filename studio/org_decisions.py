@@ -279,8 +279,10 @@ def answer(db, now, context, result, *, review_job=None):
                         work_id=request["work_id"] if action=="escalate" else None)
     if review_job is not None:
         bind_review(db,reply,review_job)
-    if peer:
-        from . import org_review_links
-        org_review_links.bind(db,reply,{job for _,job,_ in org_review_links.links(db,[ident])})
+    # Both the question and a newly quoted result can invalidate this
+    # direction, even if the review happened on a much earlier turn.
+    from . import org_review_links
+    org_review_links.bind(db,reply,org_review_links.dependencies(
+        db,context,dict(body=body),reply=ident))
     db.execute("UPDATE org_decision_queue SET action=?,answer_id=? WHERE event_id=?",(action,reply,ident))
     return action

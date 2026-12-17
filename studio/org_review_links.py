@@ -61,7 +61,7 @@ def received(context):
 
 def _spans(item):
     """Keep fields separate. Adjoining a heading and a body can invent a quote."""
-    for field in ("title","body","text"):
+    for field in ("title","subject","body","text"):
         if isinstance(item.get(field),str) and item[field]:
             yield item[field]
 
@@ -69,7 +69,7 @@ def _spans(item):
 def _visible(context):
     # A receipt can appear more than once, with different truncation in each
     # view. Never fetch the missing text from the original event.
-    for key in ("messages","direct_history","earlier_owner_messages","_chat_sources"):
+    for key in ("messages","open_checks","direct_history","earlier_owner_messages","_chat_sources"):
         for row in context.get(key,()):
             if not row.get("held_event"):
                 yield row.get("id"),row
@@ -82,16 +82,24 @@ def _visible(context):
             yield post["id"],post
             if reply:=post.get("reply"):
                 yield reply["id"],reply
+    if coach:=context.get("coaching_request"):
+        yield coach.get("id"),coach
     for row in context.get("owner_followups",()):
+        yield row.get("id"),row
         yield row.get("event"),{"body":row.get("request")}
         yield row.get("answer"),{"body":row.get("result")}
+    if follow:=context.get("team_result"):
+        yield follow.get("event"),{"body":follow.get("request")}
+        for row in (follow,*follow.get("other_answers",())):
+            yield row.get("answer"),{"body":row.get("result")}
     if request:=context.get("decision_request"):
         yield request["event_id"],request
 
 
 def _relayed(db,context):
     """Return only text already shown to the member, paired with its task origin."""
-    from . import org_project_sources
+    from . import org_group_sources, org_project_sources
+    yield from org_group_sources.relayed(db,context)
     yield from org_project_sources.relayed(db,context)
     messages={}
     for key,row in _visible(context):
@@ -210,17 +218,22 @@ def responses(db,context,report,group):
         parents=(context["group_request"]["posts"] if key==group else
                  [m["event"] for m in context.get("owner_followups",())])
         title,body=db.execute("SELECT title,body FROM org_events WHERE id=?",(key,)).fetchone()
-        bind(db,key,dependencies(db,context,dict(title=title,body=body,answering=parents)))
+        # Group posts inherit the room title even on unrelated replies.
+        bind(db,key,dependencies(db,context,dict(title="" if key==group else title,body=body,answering=parents)))
+
+
+def source_missing(db):
+    """For an individual reviewed source l, without replaying a trial."""
+    from . import org_sessions
+    return f"""NOT EXISTS(SELECT 1 FROM org_sessions WHERE id=l.job AND note=l.source
+        AND state='completed' AND cancel=0 AND {org_sessions.visible_sql(db)})"""
 
 
 def unavailable(db,*,installed_here=False):
     """For event alias e. Check indexed receipts without ever replaying a trial."""
     if not installed_here and not installed(db):
         return "0"
-    from . import org_sessions
-    return f"""EXISTS(SELECT 1 FROM org_review_events l WHERE l.event=e.id
-        AND NOT EXISTS(SELECT 1 FROM org_sessions WHERE id=l.job AND note=l.source
-        AND state='completed' AND cancel=0 AND {org_sessions.visible_sql(db)}))"""
+    return f"""EXISTS(SELECT 1 FROM org_review_events l WHERE l.event=e.id AND {source_missing(db)})"""
 
 
 def hidden(db,ids,*,watch=None):

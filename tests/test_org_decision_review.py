@@ -65,6 +65,53 @@ class DecisionReview(TestCase):
         self.t.withdraw(source)
         self.stale(item)
 
+    def recalled_direction(self,action,*,independent=False):
+        job,source=self.t.result("engineering")
+        self.t.turn("coordinator",quality=q.vote(job),memory=fixture.FACT)
+        ident=self.request()
+        body=RECOMMEND if independent else "Use this observation. "+fixture.FACT
+        packet=self.t.turn("coordinator",signal="progress",report="Reviewed the question.",
+                           team_decision=dict(action=action,body=body))
+        self.assertEqual(packet["decision_request"]["event_id"],ident)
+        self.assertIn(fixture.FACT,str(packet["memory"]))
+        return source,body
+
+    def test_old_finding_copied_to_a_recommendation_disables_the_open_card_on_withdrawal(self):
+        source,body=self.recalled_direction("escalate")
+        item,=self.work()
+        self.assertEqual(item["recommendation"],body)
+        self.t.withdraw(source)
+        self.stale(item)
+
+    def test_old_finding_copied_to_a_private_direction_is_withheld_on_withdrawal(self):
+        source,body=self.recalled_direction("resolve")
+        self.t.withdraw(source)
+        self.f.restart()
+        self.assertNotIn(body,str(self.t.turn("marketing","Any guidance?")))
+
+    def test_recalling_a_finding_does_not_bind_a_separate_recommendation(self):
+        source,_=self.recalled_direction("escalate",independent=True)
+        item,=self.work()
+        self.t.withdraw(source)
+        self.f.restart()
+        self.assertEqual(self.work(),[item])
+        self.assertTrue(self.submit(item)["ok"])
+
+    def test_a_failed_colleague_delivery_cannot_detach_a_pending_question_from_its_evidence(self):
+        from tests.test_org_runtime import mail
+        job,source=self.t.result()
+        self.t.turn(self.t.boss,quality=q.vote(job),messages=[mail("engineering","Check this. "+fixture.FACT)])
+        packet=self.t.turn("engineering","Ask Aster about these examples.",signal="delegate",
+            report=QUESTION+" "+fixture.FACT,messages=[mail(self.t.boss,v) for v in ("First.","Second.","Third.")])
+        self.assertIn(fixture.FACT,str(packet["messages"]))
+        self.assertTrue(self.f.rows("SELECT 1 FROM org_events WHERE title='Waiting on a reply'"))
+        with store.database(self.f.path) as db:
+            self.assertIsNotNone(org_decisions.pending(db,self.f.now))
+        self.t.withdraw(source)
+        self.f.restart()
+        with store.database(self.f.path) as db:
+            self.assertIsNone(org_decisions.pending(db,self.f.now))
+
     def paired(self):
         first,one=self.t.result()
         second,two=self.t.result("engineering")

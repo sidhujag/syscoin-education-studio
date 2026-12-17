@@ -172,6 +172,7 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before)
+                pauses = org_chat.reply_status(db,now,history["thread"])
                 suggestion=org_chat.suggestion(db,history,before)
                 from . import cloud_direct
                 direct = cloud_direct.latest(db,member,now) if not before else None
@@ -194,7 +195,7 @@ class Service:
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
-                             "before":history["before"], "reports":reports,**suggestion,
+                             "before":history["before"], "reports":reports,**suggestion,**pauses,
                              **({"direct":direct} if direct else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})

@@ -387,6 +387,7 @@ function memberName(id){
 }
 function resetThread(){
   inboxTarget=null;inbox.release();
+  text("reply-hold","");
   stopWatching();
   waitingRoster=null;
   steering.reset();chat.reset();
@@ -652,6 +653,10 @@ $("direct-ask").onclick=()=>{
 function drawMessages(list){
   if((thread?list.thread:list.member)!==selected)return;
   if(thread)drawAudience(list);
+  const paused=list.reply_holds||[];
+  const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
+  const note=paused.length?"Chat replies from "+people+" are paused. Review in Settings → Remote work.":"";
+  if($("reply-hold").textContent!==note)text("reply-hold",note);
   if(!thread)steering.draw(list.task);
   direct=list.direct||null;
   drawDirect();
@@ -705,6 +710,7 @@ function drawMessages(list){
       if(item.reply?.id===id||item.answers?.includes(id))remaining.delete(item.member_id);
     }
     if(list.group)for(const id of remaining)if(!list.group.members.includes(id))remaining.delete(id);
+    for(const id of paused)remaining.delete(id);
     // A busy group may have moved the entire exchange onto an older page.
     // The current window can no longer establish who is still expected to reply.
     if(thread&&list.before&&id<list.before)remaining.clear();

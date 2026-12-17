@@ -244,7 +244,7 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None,include_waiting=False):
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,owner_room=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
@@ -266,10 +266,12 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False):
         WHERE (r.answer IS NULL OR ((r.question IS NOT NULL OR r.voice IS NOT NULL) AND r.report IS NULL))
           AND (r.voice IS NULL OR (n.member_id=e.member_id AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL))
           AND (parent.room IS NULL OR p.joined_after<parent.event)
+          AND (:room IS NULL OR (r.room=:room AND r.answer IS NULL AND e.member_id='owner'))
           AND m.active AND (:actor IS NULL OR m.id=:actor) AND (:all OR priority)
           AND (r.room IS NULL OR c.joined_after<r.event)
           AND ((r.answer IS NULL AND r.room IS NOT NULL) OR (r.answer IS NOT NULL AND NOT reader))
-        ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"since":now-1800}).fetchall()
+        ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"since":now-1800,
+                                          "room":owner_room}).fetchall()
     if not include_waiting:
         rows=[r for r in rows if r["waiting_until"] is None]
     if not rows:

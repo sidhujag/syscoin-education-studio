@@ -1320,6 +1320,39 @@ test("Work gives an initiative and a private follow-up without sending on click"
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
 
+for(const width of [320,1180])test("Paused chat replies show who needs review without another send at "+width,async t=>{
+  const {p,user,open,handlers,posts,config}=await portal(t,{width});
+  config.enabled=config.authorized=user.briefing=true;
+  let pauses=["coordinator"];
+  handlers.messages=member=>({member,items:[],reply_holds:pauses.filter(id=>id===member)});
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},
+    items:[],reply_holds:pauses});
+  handlers["group-message"]=()=>({event_id:5,responders:["eng","coordinator"]});
+  await open();await p.click("#ask-aster");
+  await p.waitForSelector("#reply-hold:has-text('Aster')");
+  assert.match(await p.innerText("#reply-hold"),/paused.*Settings.*Remote work/);
+  await p.fill("#draft","Keep this question");
+  pauses=[];await p.clock.fastForward(4000);
+  await p.waitForSelector("#reply-hold",{state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Keep this question");
+  assert.equal(posts.length,0);
+  await p.fill("#draft","");await p.click("#close");await p.click("#team-threads");
+  await p.click("#conversations button");
+  await p.fill("#draft","@Sam @Aster What is ready?");
+  pauses=["coordinator"];await p.click("#post");
+  await p.waitForSelector("#reply-hold:has-text('Aster')");
+  await p.waitForFunction(()=>document.querySelector("#receipt").textContent==="Waiting for Sam.");
+  assert.equal(await p.evaluate(()=>document.querySelector("#chat").scrollWidth<=document.querySelector("#chat").clientWidth),true);
+  pauses=["coordinator","eng"];await p.clock.fastForward(4000);
+  await p.waitForSelector("#reply-hold:has-text('Sam')");
+  assert.equal(await p.innerText("#receipt"),"");
+  await p.click("#close");await p.click('[data-view="team"]');
+  await p.click('[data-member="dev-1"]');await p.waitForSelector("#detail[open]");
+  assert.equal(await p.isVisible("#reply-hold"),false);
+  assert.deepEqual(posts.map(r=>r.op),["group-message"]);
+});
+
 test("Changed group members cannot receive an older draft without a new confirmation",async t=>{
   const {p,user,open,handlers,posts}=await portal(t);
   user.briefing=true;

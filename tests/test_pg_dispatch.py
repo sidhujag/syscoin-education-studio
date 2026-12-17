@@ -329,6 +329,54 @@ class SharedDispatch(TestCase):
         self.assertEqual(self.rows(cold, "SELECT sum(charged) FROM org_turns"), [(3,)])
         self.assertEqual(cold.settings()["held_turns"], [])
 
+    def test_uncertain_send_is_visible_only_to_affected_chats_without_resubmission(self):
+        from studio import org_chat
+        class WorkerLost(BaseException):
+            pass
+        self.action("message",member_id="coordinator",body="Check the diagram.",
+                    request_id="diagram",version=1)
+        self.start(8)
+        def disappear():
+            raise WorkerLost()
+        self.during=disappear
+        with self.assertRaises(WorkerLost):
+            self.tick(self.worker)
+        self.during=None
+        def read(service,member):
+            op="conversation" if ":" in member else "messages"
+            res=service.owner_action(op,{},member)
+            self.assertEqual(res.status_code,200)
+            return json.loads(res.body).get("reply_holds")
+        self.assertIsNone(read(self.owner,"coordinator"))  # still within the live lease
+        cold=self.cold()
+        self.assertTrue(self.tick(cold,org_runtime.LEASE))
+        with org_store.database(cold.swarm.db_path,write=True) as db:
+            def room(title,body,actor):
+                key=org_chat.change(db,self.now,dict(action="create_group",title=title,
+                    members=["coordinator","engineering","community"]))["group_id"]
+                org_chat.post(db,self.now,dict(group_id=key,revision=1,body=body),actor=actor)
+                return f"group:{key}"
+            waiting=room("Waiting","@Aster Please verify this.","owner")
+            other=room("Other","@Mika What changed?","owner")
+            team=room("Internal","@Aster What changed?","engineering")
+        calls=len(self.calls)
+        for service in (self.owner,cold):
+            for member in ("coordinator","dm:coordinator",waiting):
+                self.assertEqual(read(service,member),["coordinator"])
+            for member in ("engineering",other,team,"pair:coordinator:engineering"):
+                self.assertIsNone(read(service,member))
+        self.stop()
+        self.assertIsNone(read(cold,"coordinator"))
+        self.assertIsNone(read(cold,waiting))
+        self.start(8)
+        self.assertEqual(read(cold,waiting),["coordinator"])
+        held,=cold.settings()["held_turns"]
+        self.action("control",action="resume_turn",turn_id=held["turn_id"],confirm_spend=True,
+                    request_id="review-hold",version=cold.settings()["version"])
+        self.assertIsNone(read(cold,waiting))
+        self.assertIsNone(read(self.owner,"coordinator"))
+        self.assertEqual(len(self.calls),calls)
+
     def test_expired_preparation_cannot_spend_after_the_other_pool_reclaims_it(self):
         self.start(1)
 

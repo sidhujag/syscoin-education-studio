@@ -234,6 +234,22 @@ def _quotes(db, now, thread, targets):
            (thread,store.compact(sorted(targets)))) if r["id"] not in hidden}
 
 
+def reply_status(db, now, thread):
+    """Only disclose pauses that affect replies in this owner conversation."""
+    if thread.startswith("pair:"):
+        return {}
+    from . import org_dispatch, org_replies
+    paused={r["member_id"] for r in org_dispatch.held(db,now)}
+    if not paused or not store.settings(db)["enabled"]:
+        return {}
+    kind,key=thread.split(":")
+    if kind=="dm":
+        paused.intersection_update([key])
+    else:
+        paused.intersection_update(r["actor"] for r in org_replies.pending(db,now,owner_room=int(key)))
+    return {"reply_holds":sorted(paused)} if paused else {}
+
+
 def history(db, now, thread, before=None):
     parts = thread.split(":")
     meta = {}

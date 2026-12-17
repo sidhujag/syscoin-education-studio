@@ -1508,6 +1508,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # An unused private slot can still contain a schema-required contact ID.
     # It has no content to deliver and must not displace a real message.
     actions = 0
+    update=None
     for mail in (() if held else result["messages"]):
         if not mail.get("action") and not mail.get("attendance_for") and not mail["subject"].strip() and not mail["body"].strip():
             continue
@@ -1530,6 +1531,12 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 db.execute("RELEASE group_chat")
             continue
         recipient = mail["to"]
+        if recipient=="owner" and manager and not reader:
+            # Keep an FYI out of handoff routing. The private reply and any
+            # decision need to exist first so an echo can be skipped safely.
+            if update is None:
+                update=mail
+            continue
         if recipient not in recipients or not db.execute(
                 "SELECT 1 FROM org_members WHERE id=? AND active",(recipient,)).fetchone():
             failed_message("Message stayed here","Choose a current contact from your reporting line.")
@@ -1631,6 +1638,12 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # owner question can still be answered independently of that task.
         if signal=="owner" and not (any(other_receipts) or staffing or pending_answer or retry):
             org_decisions.direct(db,now,report_id,context,result)
+    if update and not (held or failures or rejected or correction or pending_answer):
+        try:
+            org_chat.owner_update(db,now,who,context,update,work_id,reports=(chat_report,report_id))
+        except ValueError as error:
+            # The optional message must never replace an independent answer.
+            event(db,now,actor,"returned","Private update held",str(error))
     # A repeated reflection or lesson can reuse a pre-existing notebook row.
     # Bind only notes first created by this turn, under the same write lock.
     boundary=None

@@ -2937,6 +2937,46 @@ for(const width of [320,1170])test("Chat suggestions are cached, editable, and n
   assert.equal(await button.isVisible(),false);
 });
 
+for(const [width,kind] of [[320,"owner_update"],[1170,"owner_update"],[320,"progress"],[1170,"owner"]])
+test("Private updates open only the attached work revision on "+kind+" at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const work={id:4,version:2,title:"Spanish caption"},item={id:15,member_id:"eng",kind,
+    body:"Correction attached.",created_at:now,work};
+  let reads=0,release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  handlers.messages=member=>({member,items:[{...item,id:12,work:null,work_unavailable:true},item]});
+  handlers.briefing=async(_member,_before,_job,query)=>{
+    assert.equal(query.get("item"),"update:15");
+    reads++;
+    if(reads===3)await pending;
+    return {message_id:15,work:{...work,version:reads===2?3:2,body:"Use 0.0025 SYS. <test>"}};
+  };
+  await open();await p.click("#branches button");
+  const link=p.locator("#messages summary"),body=p.locator("#messages details .answer");
+  await link.waitFor();
+  assert.equal(await link.textContent(),"Work #4 · Revision 2 · Spanish caption");
+  assert.equal(await p.locator("#messages").getByText("Attachment no longer available.").count(),1);
+  assert.equal(reads,0);
+  await p.fill("#draft","Keep this draft");
+  await link.click();await body.waitFor();
+  assert.equal(await body.textContent(),"Use 0.0025 SYS. <test>");
+  assert.equal(await p.locator("#messages test").count(),0);
+  await link.click();await body.waitFor({state:"detached"});
+  await link.click();await p.waitForSelector("#messages small:has-text('attachment changed')");
+  assert.equal(await body.count(),0);
+  await link.click();
+  const delayed=p.waitForResponse(reply=>reply.url().includes("item=update:15"));
+  await link.click();
+  await p.waitForSelector("#messages details small:has-text('Loading')");
+  item.held=true;delete item.work;item.body="This message is awaiting source review.";
+  await p.clock.fastForward(3600);await link.waitFor({state:"detached"});
+  release();await delayed;
+  await p.clock.fastForward(3600);
+  assert.equal(await p.locator("#messages").getByText("Use 0.0025 SYS.",{exact:false}).count(),0);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji and exact replies at "+width,async t=>{
   const {p,open,handlers,posts}=await portal(t,{width});
   const messages=[{id:3,member_id:"eng",body:"See https://syscoin.org/docs/quick-start. <test>",created_at:now-20}];

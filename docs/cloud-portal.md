@@ -4,6 +4,17 @@ One Vercel project serves the portal, the Python API at `/api/studio` and a [bac
 
 **Team** opens the people and their conversations. Select **All chats** for the full list of direct and group conversations. **Work** shows initiatives and shared work. **Review** holds private engineering decisions. **Settings** controls access to paid work. Read [how Aster and the team work](cloud-members.md) for delegation, memory, calls and the optional Studio improvement grant.
 
+### Updates from the team
+
+Aster and managers can start a private conversation when they have news worth sharing.
+Open **Work → Conversations → Inbox** to see who wrote to you. You can reply in that chat
+or read it and move on. Reading an update leaves any separate owner decision open.
+
+Members decide whether to send an update during normal work. There is no scheduled digest
+or extra model request. Each sender can leave two unread updates at a time. Studio skips
+repeated wording for a day. These limits apply to optional updates only. Replies to your
+questions and requests for a decision keep their usual delivery paths.
+
 ## Set up the project
 
 1. Import the repository root into Vercel. Keep the build settings in `vercel.json` and choose a stable production domain. In Environment Variables, enable [access to system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables). The API and daemon need `VERCEL_ENV` and `VERCEL_DEPLOYMENT_ID` to verify that they run the same production release.

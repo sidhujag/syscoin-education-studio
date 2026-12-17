@@ -18,6 +18,29 @@ function linkPreview(body){
   return card;
 }
 
+function attachedWork(api,item){
+  const work=item.work,detail=node("details","trace"),body=node("div");
+  detail.append(node("summary","","Work #"+work.id+" · Revision "+work.version+" · "+work.title),body);
+  let serial=0;
+  detail.ontoggle=async()=>{
+    const request=++serial;
+    if(!detail.open){body.replaceChildren();return;}
+    const current=()=>detail.isConnected&&detail.open&&serial===request;
+    body.replaceChildren(node("small","","Loading…"));
+    try{
+      const data=await api("briefing",null,"&item=update:"+item.id);
+      if(!current())return;
+      if(data.message_id!==item.id||data.work?.id!==work.id||data.work.version!==work.version||
+         data.work.title!==work.title||typeof data.work.body!=="string")
+        throw Error("This attachment changed. Refresh the conversation.");
+      body.replaceChildren(node("p","answer",data.work.body));
+    }catch(error){
+      if(current())body.replaceChildren(node("small","",error.message||"Reopen the attachment to retry."));
+    }
+  };
+  return detail;
+}
+
 export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
@@ -279,6 +302,10 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
       const body=answerWithSources(item.body),link=linkPreview(body);
       bubble.append(body);
       if(link)bubble.append(link);
+      if(!item.held){
+        if(item.work)bubble.append(attachedWork(api,item));
+        else if(item.work_unavailable)bubble.append(node("small","","Attachment no longer available."));
+      }
       article.append(bubble);
       return article;
     });

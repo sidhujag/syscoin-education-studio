@@ -27,7 +27,8 @@ class Sessions(TestCase):
         self.plans=[]
         self.sessions=[]
         self.task=dict(kind="review",brief="Check the readme and diagram separately.",
-                       title="Review the quickstart",helpers=1,cents=25)
+                       title="Review the quickstart",helpers=1,cents=25,verify="",targets=[])
+        self.answer="Use eight decimals for the example."
         self.remote_status="idle"
         self.started=None
         self.lose=False
@@ -42,7 +43,7 @@ class Sessions(TestCase):
         self.lose_steer=False
         self.idle_race=False
         self.steer=None
-        self.quality=dict(task_id=0,outcome="",reason="",evidence="",route="",cents=0)
+        self.quality=dict(task_id=0,outcome="",reason="",complete=False,evidence=[],route="",cents=0)
         self.on_poll=None
         self.api=self.enterContext(patch.object(openai,"DefaultHttpxClient",side_effect=self.client))
         self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("No external calls")))
@@ -99,8 +100,8 @@ class Sessions(TestCase):
                 def message(turn,text,phase="final_answer"):
                     return dict(id="msg",turn_id=turn,status="completed",role="assistant",phase=phase,
                                 type="message",content=[dict(type="output_text",text=text)])
-                rows=[message("child","An unfinished opinion."),message("root","Thinking.","commentary"),
-                      message("root","Use eight decimals for the example."),
+                rows=[message("child","[1 yes] Precision. Independently rendered 1.20000000 SYS."),message("root","Thinking.","commentary"),
+                      message("root",self.answer),
                       dict(type="web_search_call",id="web",status="completed",action=dict(type="search")),
                       dict(type="web_search_call",id="web-open",status="completed",action=dict(type="open_page")),
                       dict(type="web_search_call",id="web-lost",status="incomplete",action=dict(type="search")),
@@ -550,7 +551,9 @@ class Sessions(TestCase):
         f.owner=f.cold()
         f.worker=f.cold()
         f.worker.heartbeat()
-        self.task.update(effort=effort,verify="Reproduce and recheck the disagreeing example." if effort else "")
+        self.task.update(effort=effort,verify="Reproduce and recheck the disagreeing example." if effort else "",
+                         targets=[dict(subject="Precision",test="Are eight decimals required?",accept="yes")]
+                         if effort else [])
 
     def test_persistent_parallel_check_lives_through_restart_and_returns_to_member(self):
         from studio import cloud_view
@@ -581,7 +584,7 @@ class Sessions(TestCase):
         item=cloud_briefing.read(self.f.cold().swarm)["items"][0]
         self.assertEqual((item["effort"],item["verify"],item["helper_count"]),
                          ("persistent",self.task["verify"],1))
-        self.task.update(effort="",verify="",helpers=0)
+        self.task.update(effort="",verify="",targets=[],helpers=0)
         self.target("coordinator")
         task=json.loads(self.requests[-1]["input"])["my_tasks"][0]
         self.assertEqual((task["verify"],task["helpers_used"]),(item["verify"],1))
@@ -788,10 +791,11 @@ class Sessions(TestCase):
 
     def quality_case(self):
         self.astra()
+        self.answer="[1 yes] Precision. Use eight decimals for the example."
         self.enable()
         self.f.start(200)
         requested=self.task.copy()
-        empty=dict(kind="",brief="",title="",helpers=0,cents=0,effort="",verify="")
+        empty=dict(kind="",brief="",title="",helpers=0,cents=0,effort="",verify="",targets=[])
         self.task=empty
         self.assertTrue(self.f.tick(self.f.worker))
         actor,boss=self.f.rows(self.f.owner,"""SELECT id,parent_id FROM org_members
@@ -819,7 +823,8 @@ class Sessions(TestCase):
         self.assertEqual(receipt["author"],actor)
         self.assertEqual(receipt["answers_from_helpers"],1)
         self.assertEqual(receipt["criterion"],requested["verify"])
-        self.assertNotIn(requested["brief"],str(receipt))
+        self.assertEqual(receipt["brief"],requested["brief"])
+        self.assertEqual(receipt["targets"],requested["targets"])
         self.task=dict(requested,followup=1,helpers=0,effort="max",cents=16)
         self.review_turn(actor)
         self.assertEqual(len(self.rows()),1)
@@ -835,7 +840,7 @@ class Sessions(TestCase):
         self.assertEqual(self.f.rows(self.f.cold(),"SELECT job,followup FROM org_quality"),[(1,2)])
         self.tick()
         self.tick()
-        self.task.update(kind="",followup=0,cents=0,helpers=0,effort="",verify="")
+        self.task.update(kind="",followup=0,cents=0,helpers=0,effort="",verify="",targets=[])
         self.quality.update(task_id=2)
         self.review_turn(boss)
         self.assertEqual(json.loads(self.requests[-1]["input"])["quality_inbox"][0]["previous"],1)
@@ -867,7 +872,7 @@ class Sessions(TestCase):
         from studio import org_quality
         actor,boss,_=self.quality_case()
         self.quality.update(task_id=1,outcome="met",reason="Both commands succeeded.",
-                            evidence="Use eight decimals")
+                            complete=True,evidence=[dict(target=1,disposition="yes",quote="Use eight decimals")])
         for exits in ((1,0),(0,1),(None,0),(0,0)):
             with org_store.database(self.path,write=True) as db:
                 db.execute("UPDATE org_sessions SET kind='check',verify='Both commands must exit 0.',commands=2")
@@ -879,10 +884,10 @@ class Sessions(TestCase):
     def test_manager_needs_real_evidence_and_one_result_cannot_be_credited_twice(self):
         actor,boss,requested=self.quality_case()
         self.quality.update(task_id=1,outcome="met",reason="Rechecked the example's precision.",
-                            evidence="Unrelated, made-up answer.")
+                            complete=True,evidence=[dict(target=1,disposition="yes",quote="Unrelated, made-up answer.")])
         self.review_turn(boss)
         self.assertEqual(self.f.rows(self.f.worker,"SELECT status FROM org_quality"),[("pending",)])
-        self.quality.update(evidence="Use eight decimals")
+        self.quality["evidence"][0]["quote"]="Use eight decimals"
         self.review_turn(boss)
         self.assertEqual(self.f.rows(self.f.worker,"SELECT status FROM org_quality"),[("met",)])
         self.review_turn(boss)
@@ -940,8 +945,9 @@ class Sessions(TestCase):
             with patch.object(cloud_agents,"pages",side_effect=empty_child):
                 self.tick()
         self.assertEqual(self.rows()[0]["helper_count"],0)
-        self.quality.update(task_id=1,outcome="met",reason="Claimed agreement.",evidence="Use eight decimals")
-        self.task.update(kind="",helpers=0,cents=0,effort="",verify="")
+        self.quality.update(task_id=1,outcome="met",reason="Claimed agreement.",complete=True,
+                            evidence=[dict(target=1,disposition="yes",quote="Use eight decimals")])
+        self.task.update(kind="",helpers=0,cents=0,effort="",verify="",targets=[])
         self.review_turn("coordinator")
         self.assertEqual(self.f.rows(self.f.worker,"SELECT status FROM org_quality"),[("pending",)])
 

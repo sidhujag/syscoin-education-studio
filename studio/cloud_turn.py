@@ -82,27 +82,31 @@ def offer(db, swarm, who, now, context, schema):
     return description,lookup
 
 
-def stage(db, who, key, now, context, result):
-    """Commit one execution route with the originating turn. No external calls here."""
+def stage(db, who, key, now, context, result, *, trace=()):
+    """Commit one execution route and return any correction to a planned success."""
     task=result.get("task") or {}
     compute=result.get("compute") or {}
     steer=result.get("steer") or {}
-    pool=compute.get("action") in ("cpu",*org_compute.RENTED)
+    db.execute("SAVEPOINT stage_task")
     try:
         if steer.get("task_id"):
             if (task.get("kind") or compute.get("action") or
                     steer["task_id"] not in {r["id"] for r in context.get("steerable_tasks",())}):
                 raise ValueError("Choose one running assignment.")
             org_steering.queue(db,now,who["id"],steer["task_id"],steer["body"])
-            return True
+            return
         if task.get("kind"):
-            if pool:
+            if compute.get("action"):
                 raise ValueError("Select one execution route.")
-            org_sessions.stage(db,who,key,now,context,task)
+            org_sessions.stage(db,who,key,now,context,task,trace=trace)
         if compute.get("action") and not task.get("kind"):
-            org_compute.stage(db,who,key,now,context,compute)
+            receipt=org_compute.admit(db,who,key,now,context,compute)
+            if receipt.detail:
+                return receipt
     except ValueError:
+        db.execute("ROLLBACK TO stage_task")
         org_store.event(db,now,who["id"],"returned","Task held",
                         "No task started. Check the brief, current resources and remaining allowance.")
-        return False
-    return True
+        return org_compute.Receipt("held","The execution request needs revision. No task started.")
+    finally:
+        db.execute("RELEASE stage_task")

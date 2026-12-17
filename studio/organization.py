@@ -83,6 +83,9 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         raise Conflict("That action is unavailable on the hosted worker.")
     if action=="chat_seen":
         return org_chat.seen(db,data)
+    if action=="decision":
+        from . import org_decisions
+        return org_decisions.owner_answer(db,now,data)
     from . import org_groups
     if action in org_groups.OWNER_ACTIONS:
         return org_groups.owner(db,now,data)

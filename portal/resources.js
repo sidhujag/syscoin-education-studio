@@ -1,4 +1,4 @@
-import { $, text } from "./ui.js";
+import { $, text, node } from "./ui.js";
 
 export function resourcePanel({api,visible,expires,members}){
   const fresh=()=>expires()>Date.now();
@@ -161,6 +161,8 @@ export function resourcePanel({api,visible,expires,members}){
     $("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
     $("mail-member").replaceChildren(new Option("Whole team",""));
     $("resource-body").hidden=true;
+    $("compute-receipts").open=false;
+    drawReceipts([]);
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
   function resourceControls(){
@@ -192,8 +194,40 @@ export function resourcePanel({api,visible,expires,members}){
       $("resource-refresh").disabled=$("pair").disabled=$("revoke").disabled=true;
     }
   }
+  function drawReceipts(jobs){
+    const list=$("compute-results"), expanded=new Set(
+      Array.from(list.querySelectorAll("details[open]"),item=>item.dataset.job));
+    $("compute-receipts").hidden=!jobs.length;
+    list.replaceChildren(...jobs.map(job=>{
+      const row=node("details");
+      row.dataset.job=String(job.id);
+      row.open=expanded.has(row.dataset.job);
+      const state=job.reused?(job.execution_id?"reused #"+job.execution_id:"reused · original unknown"):job.state;
+      row.append(node("summary",null,"#"+job.id+" · "+state+" · "+job.purpose));
+      const info=[job.device,job.execution_id?"Run #"+job.execution_id:""];
+      if(job.replication_of)info.push("Repeat of #"+job.replication_of);
+      if(job.same_worker)info.push("Same worker");
+      if(job.finished)info.push(new Date(job.finished*1000).toLocaleString());
+      if(job.seed!=null)info.push("Seed "+job.seed);
+      row.append(node("p",null,info.filter(Boolean).join(" · ")));
+      if(job.benchmark&&job.value!=null){
+        row.append(node("p",null,job.benchmark+" · "+job.outcome+" · "+
+          job.value.toPrecision(4)+"× speedup · target "+job.target+"×"));
+      }
+      if(job.output)row.append(node("code","pin",job.output));
+      if(job.artifact_sha256){
+        const provenance=node("details");
+        provenance.append(node("summary",null,"Run details"),node("code","pin",JSON.stringify({
+          inputs:job.inputs,seeds:job.seeds,environment:job.environment,code_commit:job.code_commit,code_sha256:job.code_sha256,
+          input_sha256:job.input_sha256,artifact_sha256:job.artifact_sha256})));
+        row.append(provenance);
+      }
+      return row;
+    }));
+  }
   function drawResources(){
     $("resource-body").hidden=!inventory;
+    drawReceipts(inventory?.compute?.jobs||[]);
     if(!inventory){resourceControls();return;}
     const target=$("server").value, provider=$("provider").value;
     const s=inventory.servers[target]||{}, p=selectedProvider();

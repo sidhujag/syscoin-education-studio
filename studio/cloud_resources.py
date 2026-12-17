@@ -314,6 +314,9 @@ def heartbeat(service, data, token):
 def owned_batch(service, token, data):
     from . import org_store, org_runtime, org_compute
     slot = data.pop("slot",None)
+    image = data.pop("image","")
+    if not isinstance(image,str) or image and not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
+        raise ValueError("Invalid batch image.")
     if not hosts.server(slot) or not _TOKEN.fullmatch(token):
         raise PermissionError()
     with _database(service, reporter=True) as (pg,cipher):
@@ -330,4 +333,4 @@ def owned_batch(service, token, data):
                  WHERE slot=? AND revision=? AND seen>?""",(slot,row[1],now-90)).fetchone():
                 return {"stop":True}
             return org_compute.exchange(db,now,f"{slot}:{row[1]}","cpu",data,
-                                        accept=org_runtime.api_authorized(db,service.swarm))
+                                        accept=org_runtime.api_authorized(db,service.swarm),image=image)

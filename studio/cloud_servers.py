@@ -152,7 +152,7 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
             if not db.execute("SELECT 1 FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision)).fetchone():
                 return
             worker=f"{slot}:{revision}"
-            task=org_compute.exchange(db,now,worker,"cpu",{})
+            task=org_compute.exchange(db,now,worker,"cpu",{},image=result[2])
             if "job" not in task:
                 return
     return slot, revision, info, {**task,"image":result[2]}

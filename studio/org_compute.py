@@ -4,10 +4,12 @@ The model can request work, reuse a receipt, or reprioritize its subtree. Only
 the dispatcher sees hosts and billing. All transitions use the workspace writer.
 """
 from hashlib import sha256
+from typing import NamedTuple
 import json
+import os
 import re
 
-from . import cloud_tensor, org_store as store
+from . import cloud_tensor, org_benchmark, org_store as store
 
 
 def installed(db):
@@ -15,6 +17,12 @@ def installed(db):
 
 
 RENTED=("gpu","gpu-large","cpu-large")
+
+# Older workspaces are readable before their first write. A legacy completion
+# with no worker is a cache hit with no reliable execution ID or finish time.
+_FIELDS = {"execution_id":"INTEGER", "fresh":"INTEGER NOT NULL DEFAULT 0", "seed":"INTEGER",
+           "inputs":"TEXT NOT NULL DEFAULT '[]'", "benchmark":"TEXT NOT NULL DEFAULT ''",
+           "replication_of":"INTEGER", "image":"TEXT NOT NULL DEFAULT ''","code_commit":"TEXT"}
 
 
 def install(db):
@@ -25,6 +33,14 @@ def install(db):
             db.execute("ALTER TABLE org_rentals ADD COLUMN provider TEXT DEFAULT 'clore'")
             db.execute("ALTER TABLE org_rentals ADD COLUMN reference TEXT DEFAULT ''")
             db.execute("ALTER TABLE org_rentals ADD COLUMN device TEXT DEFAULT 'gpu'")
+        present={column[1] for column in db.execute("PRAGMA table_info(org_compute)")}
+        for name,definition in _FIELDS.items():
+            if name not in present:
+                db.execute(f"ALTER TABLE org_compute ADD COLUMN {name} {definition}")
+        if "execution_id" not in present:
+            db.execute("UPDATE org_compute SET execution_id=id WHERE worker!=''")
+        if not any(col[1]=="image" for col in db.execute("PRAGMA table_info(org_rentals)")):
+            db.execute("ALTER TABLE org_rentals ADD COLUMN image TEXT NOT NULL DEFAULT ''")
         return
     for statement in (
         """CREATE TABLE org_compute_policy(id INTEGER PRIMARY KEY, revision INTEGER DEFAULT 0,
@@ -37,13 +53,15 @@ def install(db):
               epoch INTEGER, policy INTEGER, created INTEGER, device TEXT, purpose TEXT, program TEXT,
               fingerprint TEXT, state TEXT, priority INTEGER DEFAULT 0, worker TEXT DEFAULT '',
               started INTEGER DEFAULT 0, deadline INTEGER DEFAULT 0, finished INTEGER DEFAULT 0,
-              output TEXT DEFAULT '', feedback TEXT DEFAULT '', note INTEGER DEFAULT 0)""",
+              output TEXT DEFAULT '', feedback TEXT DEFAULT '', note INTEGER DEFAULT 0, """
+              + ", ".join(f"{name} {definition}" for name,definition in _FIELDS.items()) + ")",
         "CREATE INDEX org_batch_schedule ON org_compute(state, device, priority, id)",
         "CREATE INDEX org_batch_hash ON org_compute(fingerprint, id)",
         """CREATE TABLE org_rentals(id INTEGER PRIMARY KEY, policy INTEGER, epoch INTEGER, job INTEGER,
               machine INTEGER, amount TEXT, currency TEXT, daily TEXT, started INTEGER, until INTEGER,
               state TEXT, last_seen INTEGER DEFAULT 0, verifier TEXT UNIQUE,
-              provider TEXT DEFAULT 'clore', reference TEXT DEFAULT '', device TEXT DEFAULT 'gpu')"""):
+              provider TEXT DEFAULT 'clore', reference TEXT DEFAULT '', device TEXT DEFAULT 'gpu',
+              image TEXT NOT NULL DEFAULT '')"""):
         db.execute(statement)
 
 
@@ -55,12 +73,93 @@ def _machines(db,now):
     return db.execute("SELECT count(*) FROM org_compute_hosts WHERE seen>? AND seen<=?", (now-90,now)).fetchone()[0]
 
 
-def _receipt(row):
+def _available(db,row):
+    # Withdrawal of the original note removes every alias from future evidence.
+    return not row["note"] or bool(db.execute("""SELECT 1 FROM org_notes WHERE id=?
+        AND superseded_by IS NULL AND withdrawn_at IS NULL""",(row["note"],)).fetchone())
+
+
+def _receipt(db,row):
+    row=dict(row)
+    if not _available(db,row):
+        return None
     receipt = {field:row[field] for field in
-               ("id","actor","device","purpose","state","created","finished","feedback","priority")}
+               ("id","actor","device","purpose","state","created","started","finished","feedback","priority")}
+    reused=row["state"]=="completed" and not row["worker"]
+    execution=row["id"] if row["worker"] else row.get("execution_id")
+    origin=row
+    if reused and not execution:
+        receipt.update(started=None,finished=None)
+    if reused and execution:
+        original=db.execute("SELECT * FROM org_compute WHERE id=? AND worker!=''",(execution,)).fetchone()
+        if not original or not _available(db,original):
+            return None
+        origin=dict(original)
+    inputs=json.loads(origin.get("inputs","[]"))
+    seed=origin.get("seed")
+    benchmark=origin.get("benchmark","")
+    device=origin["device"]
+    environment=dict(device=device,runner="vector-float32" if device in RENTED else "offline-python",
+                     image=origin.get("image") or None)
+    if device in RENTED:
+        seeds=[step[2] for step in json.loads(origin["program"]) if step[0] in ("normal","uniform")]
+        receipt["seeds"]=seeds
+        if len(seeds)==1:
+            seed=seeds[0]
+    # Public numeric inputs can be embedded in the program or explicitly bound.
+    # The hash of the dispatched bytes always covers both.
+    code=sha256(origin["program"].encode()).hexdigest()
+    bound=store.compact([benchmark,seed,inputs]) if device=="cpu" and (inputs or seed is not None) else ""
+    receipt.update(execution_id=execution,execution_actor=origin["actor"] if execution else None,
+                   reused=reused,fresh=bool(row.get("fresh")),replication_of=origin.get("replication_of"),
+                   seed=seed,inputs=inputs,benchmark=benchmark,environment=environment,
+                   code_sha256=code,code_commit=origin.get("code_commit"),
+                   input_sha256=sha256(bound.encode()).hexdigest() if bound else code,
+                   ready_at=receipt["finished"] or None,cents=None,artifact_sha256=None,
+                   metric="numeric result",unit="number",outcome="unscored",samples=0,successes=None)
+    if origin.get("replication_of") and origin["worker"]:
+        previous=db.execute("SELECT worker FROM org_compute WHERE id=?",(origin["replication_of"],)).fetchone()
+        receipt["same_worker"]=bool(previous and previous[0]==origin["worker"])
+    if benchmark==org_benchmark.NAME:
+        receipt.update(metric="lookup speedup",unit="x",target=inputs[0])
     if row["output"]:
-        receipt["output"] = row["output"][:1200]
+        # Validated, finite vectors are already bounded by exchange. Keep the
+        # canonical string so browser number parsing cannot round large ints.
+        receipt["output"] = row["output"]
+    if execution and row["state"]=="completed":
+        receipt.update(samples=1,artifact_sha256=sha256(row["output"].encode()).hexdigest())
+        if benchmark==org_benchmark.NAME:
+            result=org_benchmark.measure(json.loads(row["output"]),seed,inputs[0])
+            for key in ("python","architecture"):
+                environment[key]=result.pop(key)
+            receipt.update(result)
+        if reused:
+            receipt.update(samples=0,successes=0 if receipt["successes"] is not None else None)
     return receipt
+
+
+def evidence(db,job_id):
+    """One public numeric receipt. Never return submitted code or host identities."""
+    if type(job_id) is not int or not 0<job_id<2**63 or not installed(db):
+        return None
+    row=db.execute("SELECT * FROM org_compute WHERE id=?",(job_id,)).fetchone()
+    return _receipt(db,row) if row else None
+
+
+def distinct_evidence(db,job_ids):
+    """Resolve aliases to completed observations without counting a reused request twice."""
+    results={}
+    for key in job_ids:
+        result=evidence(db,key)
+        if not result or result["state"]!="completed" or not (origin:=result["execution_id"]):
+            continue
+        if origin not in results:
+            results[origin]=evidence(db,origin) if result["reused"] else result
+    return list(results.values())
+
+
+def _receipts(db,rows):
+    return [result for row in rows if (result:=_receipt(db,row))]
 
 
 def overview(db, now):
@@ -72,7 +171,7 @@ def overview(db, now):
     return dict(runpod=bool(extended and plan["runpod_key"]),runpod_limit=plan["runpod_limit"] if extended else "",
                 revision=plan["revision"],enabled=bool(plan["clore_key"]),hosts=_machines(db,now),
                 currency=plan["currency"],allowance=plan["allowance"],issue=plan["issue"],
-                jobs=[_receipt(row) for row in db.execute("SELECT * FROM org_compute ORDER BY id DESC LIMIT 20")],
+                jobs=_receipts(db,db.execute("SELECT * FROM org_compute ORDER BY id DESC LIMIT 20")),
                 leases=[dict(row) for row in db.execute(f"""SELECT {details}id,job,machine,amount,currency,daily,started,
                     until,last_seen,CASE WHEN until<=? THEN 'window ended' ELSE state END AS state
                     FROM org_rentals ORDER BY id DESC LIMIT 10""",(now,))])
@@ -107,10 +206,10 @@ def attach(db,who,now,context,schema):
         return ""
     recent = db.execute("""SELECT * FROM org_compute
         ORDER BY (state IN ('running','queued')) DESC,id DESC LIMIT 8""").fetchall()
-    shared = {r["id"]:_receipt(r) for r in [*own,*recent]}
+    shared = _receipts(db,{r["id"]:r for r in [*own,*recent]}.values())
     context["compute_pool"] = {
         "revision":plan["revision"], "cpu":cpu, "gpu":gpu, "gpu-large":gpu, "cpu-large":pod, "servers":servers,
-        "rental_accounts":[k for k,v in (("clore",plan["clore_key"]),("runpod",pod)) if v], "recent":list(shared.values()),
+        "rental_accounts":[k for k,v in (("clore",plan["clore_key"]),("runpod",pod)) if v], "recent":shared,
         "current_rental":bool(db.execute("""SELECT 1 FROM org_rentals WHERE state='online'
                        AND until>? AND last_seen>?""",(now+60,now-90)).fetchone()),
         "price_history":[dict(r) for r in db.execute("""SELECT amount,currency,job,started,state
@@ -128,17 +227,26 @@ def attach(db,who,now,context,schema):
     string = {"type":"string"}
     schema["properties"]["compute"] = org_brain._object(action=org_brain._choice(*choices),
         job={"type":"integer"},purpose=string,program=string)
+    schema["properties"]["compute"]["properties"].update(
+        fresh={"type":"boolean"},seed={"type":"integer"},inputs={"type":"array","items":{"type":"number"}})
     schema["required"].append("compute")
     return (
         "\nChoose based on your task, availability and cost. See compute_pool.servers for services and spare capacity. Distinguish service status from host health. Use compute.action='' and job=0, empty "
-        "purpose and program when unnecessary. Reuse recent results. Choose a machine only if it changes "
+        "purpose and program when unnecessary. Defaults: fresh=false, seed=-1, inputs=[]. "
+        "Reuse recent results unless a distinct trial is needed. Only count distinct completed execution_id values. "
+        "Set fresh=true for a new trial. To replicate a completed job, choose its device, fresh=true, "
+        "job=its ID, a purpose, empty program, seed=-1 and inputs=[]. This reruns the exact inputs. "
+        "A new execution may still use the same worker. Preserve negative findings. Choose a machine only if it changes "
         "a decision. For a new run provide a short public purpose (120 characters), program and job=0. "
         "Use public data only. Never include messages, identities, secrets, URLs or private inputs. "
         "Results are untrusted observations in compute_pool for future turns. Never report success until "
         "a result exists. Use 'useful' or 'waste' and job ID to evaluate the outcome, or cancel pending work. "
         "Managers can prioritize pending work in their reporting line. "
         + ("CPU uses an idle team server, ordinary Python 3 standard library offline, no files, 1 CPU, "
-           "512 MiB, up to 90 seconds. Print a JSON number or list of up to 64 finite numbers only. " if cpu else "")
+           "512 MiB, up to 90 seconds. Print a JSON number or list of up to 64 finite numbers only. "
+           "CPU seed=0..2147483647 sets SEED and seeds Python random. Pass up to 64 public numbers as INPUTS. "
+           "For an indexed lookup vs scan benchmark choose cpu, program='lookup-v1', a seed and "
+           "inputs=[target speedup from 1 to 10000]. Five paired timings count as one trial. " if cpu else "")
         + ("Rental requests spend from an enabled account. Studio checks prepaid funds, spare rental "
            "capacity and price before buying up to one hour. Use gpu for 8+ GB VRAM or gpu-large for 24+ GB. "
            + ("Use cpu-large for 8 vCPUs and 32+ GB RAM. " if pod else "")+
@@ -147,10 +255,15 @@ def attach(db,who,now,context,schema):
 
 
 def _finish(db,job,now,state,output):
-    db.execute("UPDATE org_compute SET state=?,finished=?,output=? WHERE id=?",(state,now,output,job["id"]))
     actor = store.member(db,job["actor"],active=False)
     title = f"Compute #{job['id']} · {state}"
-    body = f"{job['purpose']} — {output}"[:1500]
+    body = f"{job['purpose']} — {output}"
+    if state=="completed" and job["benchmark"]==org_benchmark.NAME:
+        measured=org_benchmark.measure(json.loads(output),job["seed"],json.loads(job["inputs"])[0])
+        title+=f" · {measured['outcome']}"
+        body=(f"{job['benchmark']} seed {job['seed']}, measured {measured['value']:.5g}× "
+              f"against {measured['target']}× target. "+body)
+    db.execute("UPDATE org_compute SET state=?,finished=?,output=? WHERE id=?",(state,now,output,job["id"]))
     store.event(db, now, job["actor"], "compute", title, body)
     # Relevance-based personal recall survives across other sessions and conversations.
     if actor["active"]:
@@ -158,6 +271,18 @@ def _finish(db,job,now,state,output):
         db.execute("UPDATE org_compute SET note=? WHERE id=?",(note,job["id"]))
         if store.settings(db)["enabled"]:
             db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,actor["id"]))
+
+
+def _reuse(db,ident,actor,now,prior):
+    """A request may cite one original worker result. It is never a second observation."""
+    db.execute("""UPDATE org_compute SET state='completed',execution_id=?,started=?,finished=?,
+                  output=?,note=?,image=? WHERE id=?""",
+               (prior["id"],prior["started"],prior["finished"],prior["output"],
+                prior["note"] if prior["actor"]==actor else 0,prior["image"],ident))
+    store.event(db,now,actor,"compute",f"Compute #{ident} reused execution #{prior['id']}",
+                "No new run. The original result and time are unchanged.")
+    if store.settings(db)["enabled"]:
+        db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,actor))
 
 
 def _prepare(action, source):
@@ -170,67 +295,144 @@ def _prepare(action, source):
     return source
 
 
+def _experiment(db,pool,choice):
+    action,ref=choice["action"],choice["job"]
+    fresh=choice.get("fresh",False)
+    seed=store.integer(choice.get("seed",-1),-1,2**31-1,"seed")
+    inputs=choice.get("inputs",[])
+    if (type(fresh) is not bool or type(inputs) is not list or len(inputs)>64
+            or not all(map(cloud_tensor.number,inputs))):
+        raise ValueError()
+    if ref:
+        if (not fresh or seed!=-1 or inputs or choice["program"] or
+                not any(item["id"]==ref for item in pool["recent"])):
+            raise ValueError()
+        prior=evidence(db,ref)
+        if (not prior or prior["state"]!="completed" or not prior["execution_id"]
+                or prior["device"]!=action):
+            raise ValueError()
+        origin=db.execute("SELECT * FROM org_compute WHERE id=?",(prior["execution_id"],)).fetchone()
+        return (origin["program"],True,origin["seed"],origin["inputs"],origin["benchmark"],
+                origin["id"],origin["code_commit"])
+    source=store.clean(choice["program"],6000,"program")
+    seed=None if seed<0 else seed
+    benchmark=""
+    commit=None
+    if action in RENTED:
+        if seed is not None or inputs:
+            raise ValueError()  # Vector graphs carry their own seeds and values.
+    elif source==org_benchmark.NAME:
+        if len(inputs)!=1 or not 1<=inputs[0]<=10000:
+            raise ValueError()
+        benchmark=org_benchmark.NAME
+        source=org_benchmark.source(seed)
+        # Only the built-in fixture comes from the Studio checkout. Never
+        # attribute an arbitrary member's program to the deployment commit.
+        revision=os.getenv("VERCEL_GIT_COMMIT_SHA","")
+        if re.fullmatch(r"[0-9a-f]{40}",revision):
+            commit=revision
+    elif seed is not None or inputs:
+        prefix=f"SEED={seed}\nINPUTS={store.compact(inputs)}\n"
+        if seed is not None:
+            prefix+="import random\nrandom.seed(SEED)\n"
+        source=prefix+source
+    if len(source.encode())>6000:
+        raise ValueError()
+    program=_prepare(action,source)
+    return program,fresh,seed,store.compact(inputs),benchmark,None,commit
+
+
+class Receipt(NamedTuple):
+    state: str
+    detail: str = ""
+    job: int | None = None
+
+
 def stage(db, who, key, now, context, choice):
+    """The numeric API returns an ID only when a new job record was created."""
+    return admit(db,who,key,now,context,choice).job
+
+
+def admit(db, who, key, now, context, choice):
     if not choice or not choice["action"]:
-        return
+        return Receipt("idle")
+    install(db)
     actor = who["id"]
+    def held(reason):
+        store.event(db,now,actor,"returned","Compute request held",reason)
+        return Receipt("held",reason)
     action,ref = choice["action"],choice["job"]
     pool = context.get("compute_pool",{})
     plan = policy(db)
     if plan["revision"]!=pool.get("revision"):
-        store.event(db,now,actor,"returned","Compute request held","Shared compute settings changed.")
-        return
+        return held("Shared compute settings changed. No job was changed or started.")
     if action in ("prioritize","cancel","useful","waste"):
         if not any(r["id"]==ref for r in pool["recent"]):
-            return
+            return held("The requested job is no longer available.")
         job=db.execute("SELECT * FROM org_compute WHERE id=?", (ref,)).fetchone()
         if not job or not _managed(db,who,job["actor"]):
-            return
+            return held("That job cannot be changed from here.")
         if action=="cancel" and job["state"]=="queued":
             _finish(db,job,now,"cancelled","Withdrawn before execution.")
         elif action=="prioritize" and who["rank"]!="staff" and job["state"]=="queued":
             db.execute("UPDATE org_compute SET priority=1 WHERE id=?",(ref,))
         elif action in ("useful","waste") and job["state"] in ("completed","failed"):
             db.execute("UPDATE org_compute SET feedback=? WHERE id=?",(action,ref))
-        return
-    if action not in ("cpu",*RENTED) or ref!=0 or not pool.get(action):
-        return
+        else:
+            return held("This change no longer applies to that job.")
+        return Receipt("updated")
+    if action not in ("cpu",*RENTED) or type(ref) is not int or not pool.get(action):
+        return held("The requested compute is unavailable. No job started.")
     try:
         purpose=store.clean(choice["purpose"],120,"public purpose")
-        source=store.clean(choice["program"],6000,"program")
-        if len(source.encode())>6000 or re.search(r'(?i)https?://|[\w.-]+@[\w.-]+',source+purpose):
+        program,fresh,seed,inputs,benchmark,replica,commit=_experiment(db,pool,choice)
+        if len(program.encode())>6000 or re.search(r'(?i)https?://|[\w.-]+@[\w.-]+',program+purpose):
             raise ValueError()
-        program=_prepare(action,source)
     except (SyntaxError,ValueError,TypeError,RecursionError,OverflowError):
-        store.event(db,now,actor,"returned","Compute request held","Check the public program, format and size.")
-        return
-    digest=sha256((action+":"+program).encode()).hexdigest()
-    prior=db.execute("""SELECT * FROM org_compute WHERE fingerprint=? AND
-        (state IN ('running','queued') OR (state='completed' AND finished>?)) ORDER BY id DESC LIMIT 1""",
-        (digest,now-store.DAY)).fetchone()
+        return held("No job started. Check the public program, format and size.")
+    identity=action+":"+program
+    if seed is not None or inputs!="[]" or benchmark:
+        identity=store.compact([action,program,seed,inputs,benchmark])
+    digest=sha256(identity.encode()).hexdigest()
     ctl=store.settings(db)
-    if prior and prior["state"] in ("running","queued") and prior["epoch"]==ctl["epoch"]:
+    if db.execute("SELECT 1 FROM org_compute WHERE turn=?",(key,)).fetchone():
+        return Receipt("existing","This request already has a job. No new run started.")
+    prior=db.execute("""SELECT * FROM org_compute WHERE fingerprint=? AND
+        state IN ('running','queued') AND epoch=? ORDER BY id DESC LIMIT 1""",
+        (digest,ctl["epoch"])).fetchone()
+    if prior:
         store.event(db,now,actor,"returned","Compute already underway",f"Follow job #{prior['id']} for the result.")
-        return
+        return Receipt("existing",f"Job #{prior['id']} is already underway. No new run started.")
+    prior=None if fresh else db.execute("""SELECT * FROM org_compute WHERE fingerprint=? AND worker!=''
+        AND state='completed' AND finished>? AND finished<=? ORDER BY finished DESC,id DESC LIMIT 1""",
+        (digest,now-store.DAY,now)).fetchone()
     ident=db.execute("""INSERT INTO org_compute
-        (actor,turn,epoch,policy,created,device,purpose,program,fingerprint,state)
-        VALUES(?,?,?,?,?,?,?,?,?,'queued')""",
-        (actor,key,ctl["epoch"],plan["revision"],now,action,purpose,program,digest)).lastrowid
-    if prior and prior["state"]=="completed":
-        saved=db.execute("SELECT * FROM org_compute WHERE id=?",(ident,)).fetchone()
-        _finish(db,saved,now,"completed",prior["output"])
-    else:
-        store.event(db,now,actor,"compute",f"Compute #{ident} queued",purpose)
+        (actor,turn,epoch,policy,created,device,purpose,program,fingerprint,state,
+         fresh,seed,inputs,benchmark,replication_of,code_commit)
+        VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)""",
+        (actor,key,ctl["epoch"],plan["revision"],now,action,purpose,program,digest,
+         int(fresh),seed,inputs,benchmark,replica,commit)).lastrowid
+    if prior and _available(db,prior):
+        _reuse(db,ident,actor,now,prior)
+        return Receipt("reused",f"Job #{ident} reused execution #{prior['id']}. No new run started.",ident)
+    store.event(db,now,actor,"compute",f"Compute #{ident} queued",purpose)
+    return Receipt("queued",job=ident)
 
 
 def expire(db,now):
     if not installed(db):
         return
+    install(db)
     ctl=store.settings(db)
     rev=policy(db)["revision"]
     stale=db.execute("""SELECT * FROM org_compute WHERE
         (state='queued' AND (created<=? OR epoch!=? OR policy!=? OR ?=0 OR
-          NOT EXISTS(SELECT 1 FROM org_members WHERE id=actor AND active=1)))
+          NOT EXISTS(SELECT 1 FROM org_members WHERE id=actor AND active=1)
+          OR (replication_of IS NOT NULL AND NOT EXISTS(
+              SELECT 1 FROM org_compute original LEFT JOIN org_notes n ON original.note=n.id
+              WHERE original.id=org_compute.replication_of AND original.state='completed'
+                AND (original.note=0 OR (n.id IS NOT NULL AND n.withdrawn_at IS NULL
+                                         AND n.superseded_by IS NULL))))))
         OR (state='running' AND deadline<=?)""",(now-1800,ctl["epoch"],rev,ctl["enabled"],now)).fetchall()
     for job in stale:
         _finish(db,job,now,"cancelled" if job["state"]=="queued" else "unknown",
@@ -242,14 +444,17 @@ def pending(db,device):
         ORDER BY priority DESC, id LIMIT 1""",(device,)).fetchone()
 
 
-def exchange(db,now,worker,device,data,*,accept=True):
+def exchange(db,now,worker,device,data,*,accept=True,image=""):
     """A worker may only finish its own live claim and never receives private context."""
+    if not worker or device not in ("cpu",*RENTED):
+        raise PermissionError()
     expire(db,now)
     if data:
         if (set(data)!={"job","output"} or type(data["job"]) is not int or
                 not isinstance(data["output"],str) or len(data["output"])>2200):
             raise ValueError("Invalid result.")
-        job=db.execute("SELECT * FROM org_compute WHERE id=? AND worker=?",(data["job"],worker)).fetchone()
+        job=db.execute("SELECT * FROM org_compute WHERE id=? AND worker=? AND device=?",
+                       (data["job"],worker,device)).fetchone()
         if not job:
             raise PermissionError()
         if job["state"]=="unknown" and job["deadline"]<=now:
@@ -277,6 +482,6 @@ def exchange(db,now,worker,device,data,*,accept=True):
     job=pending(db,device)
     if not job:
         return {"ok":True}
-    db.execute("""UPDATE org_compute SET state='running',worker=?,started=?,deadline=? WHERE id=?""",
-               (worker,now,now+(300 if device in RENTED else 150),job["id"]))
+    db.execute("""UPDATE org_compute SET state='running',execution_id=id,worker=?,started=?,deadline=?,image=?
+                  WHERE id=?""",(worker,now,now+(300 if device in RENTED else 150),image,job["id"]))
     return {"ok":True,"job":job["id"],"program":job["program"]}

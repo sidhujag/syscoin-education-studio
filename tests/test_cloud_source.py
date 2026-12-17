@@ -78,25 +78,48 @@ class CloudRegistry(TestCase):
                     self.fail("Unapproved source")
         self.assertFalse(source.allowed(initial[0]))
 
-    def test_active_job_fences_pin_changes_without_partial_registry_updates(self):
+    def assign(self, name=NAME):
+        row = registry(self.swarm)[name]
+        with org_store.database(self.swarm.db_path, write=True) as db:
+            request = dict(repo=name, base=row["base"], approved=True, submit_pr=False, registration=row["registration"],
+                           description="Check the example.", request_id="synthetic-"+name)
+            return org_coding._start(db, 1800000000, org_store.settings(db), request, None, None)["job_id"]
+
+    def test_changed_or_removed_pin_revokes_only_affected_leases(self):
+        with pins(f"{NAME}@{BASE},other/repo@{BASE}"):
+            source.configure(self.swarm)
+        unchanged = self.assign("other/repo")
+        for i, status in enumerate(org_coding.ACTIVE):
+            with pins(f"{NAME}@{BASE},other/repo@{BASE}"):
+                source.configure(self.swarm)
+            row = registry(self.swarm)[NAME]
+            job = self.assign()
+            with org_store.database(self.swarm.db_path, write=True) as db:
+                db.execute("UPDATE org_coding SET status=?,lease='old',deadline=42 WHERE id=?", (status,job))
+            config = f"other/repo@{BASE}" + (f",{NAME}@{'b'*40}" if i%2 else "")
+            with self.subTest(status=status), pins(config):
+                source.configure(self.swarm)
+                source.configure(self.swarm)
+                with org_store.database(self.swarm.db_path) as db:
+                    prior=db.execute("SELECT * FROM org_coding WHERE id=?", (job,)).fetchone()
+                    self.assertEqual((prior["status"],prior["lease"],prior["deadline"]),("stale","",0))
+                    self.assertEqual((prior["base"],prior["registration"]),(BASE,row["registration"]))
+                    self.assertFalse(org_coding.applicable(db,prior))
+                    self.assertEqual(db.execute("SELECT status FROM org_coding WHERE id=?", (unchanged,)).fetchone()[0],"queued")
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE title=? AND attention=1",
+                        (f"Engineering job #{job} needs review",)).fetchone()[0],1)
+                with self.assertRaises(eng.Refused), source.checkout(row):
+                    self.fail("The old checkout is no longer allowed")
+
+    def test_invalid_configuration_keeps_active_approval_intact(self):
         source.configure(self.swarm)
         row = registry(self.swarm)[NAME]
-        with org_store.database(self.swarm.db_path, write=True) as db:
-            request = dict(repo=NAME, base=BASE, approved=True, submit_pr=False, registration=row["registration"],
-                           description="Check the example.", request_id="synthetic")
-            org_coding._start(db, 1800000000, org_store.settings(db), request, None, None)
-        for status in org_coding.ACTIVE:
-            with org_store.database(self.swarm.db_path, write=True) as db:
-                db.execute("UPDATE org_coding SET status=?", (status,))
+        self.assign()
+        with pins(f"{NAME}@{'b'*40},invalid"), self.assertRaises(eng.Refused):
             source.configure(self.swarm)
-            for config in ("", f"other/repo@{BASE},{NAME}@{'b'*40}"):
-                with self.subTest(status=status, config=config), pins(config), self.assertRaises(eng.Refused):
-                    source.configure(self.swarm)
-                self.assertEqual(registry(self.swarm), {NAME: row})
-        with org_store.database(self.swarm.db_path, write=True) as db:
-            db.execute("UPDATE org_coding SET status='cancelled'")
-        with pins(""):
-            self.assertEqual(source.configure(self.swarm), [])
+        self.assertEqual(registry(self.swarm)[NAME],row)
+        with org_store.database(self.swarm.db_path) as db:
+            self.assertEqual(db.execute("SELECT status FROM org_coding").fetchone()[0],"queued")
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires local test PostgreSQL")
     def test_postgres_restart_keeps_same_workspace_revision(self):

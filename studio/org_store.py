@@ -208,6 +208,9 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
          compact(sources), work_id, reply_to)).lastrowid
     from . import org_chat
     org_chat.record(db,key,actor,kind,peer)
+    if kind=="handoff" and work_id:
+        from . import org_projects
+        org_projects.pin(db,"handoff",key,work_id)
     if reply_to:
         from . import org_lineage
         org_lineage.inherit(db,"event",reply_to,key)
@@ -336,6 +339,10 @@ def retire(db, now, target, reason, replace, *, owner=False):
             knowledge.withdraw(db, note["id"], now=now)
     pending = db.execute("SELECT count(*) FROM org_events WHERE peer_id=? AND unread=1", (key,)).fetchone()[0]
     db.execute("UPDATE org_events SET unread=0 WHERE peer_id=? AND unread=1", (key,))
+    # A successor takes over projects, never the former member's private decisions.
+    db.execute("""UPDATE org_events SET resolved_at=? WHERE member_id=? AND attention=1
+                  AND resolved_at IS NULL AND id IN (SELECT event_id FROM org_decision_queue
+                  WHERE action IS NULL OR action='escalate')""",(now,key))
     verb = "Replaced" if replacement else "Retired"
     title = f"{verb} {target['name']}"
     summary = f"{reason}\nArchived unread messages: {pending}. Review open work before reassignment."

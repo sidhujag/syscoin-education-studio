@@ -533,7 +533,8 @@ also pause or block it. Never supply your own deliverable on these reviews. Leav
 A local_accepted brief is ready for private use under Aster's review. Do not request that approval again.
 Only the owner can separately sign off for export or editions. No brief approval authorizes publication.
 Assigned lead: on your active engineering or marketing stage, ask specialists for input as needed.
-Submit your own deliverable together with an update (empty status and lead_id). Engineering should give
+Submit your own deliverable together with an update (attach_work=-1, empty status and lead_id).
+For progress without submission use attach_work=0. Engineering should give
 reproducible evidence and remaining uncertainty. Marketing should create an accurate, reviewable local
 draft drawing on the technical findings, never an announcement that something shipped. Respect any
 platforms the owner specifies. Otherwise choose channels and formats for the intended audience. You may report

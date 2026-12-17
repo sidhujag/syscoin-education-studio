@@ -231,14 +231,26 @@ class Provider:
             # Strict output requires all keys on the wire. An absent optional
             # choice in a saved reply must not invalidate the completed work.
             if name=="organization_turn":
-                for field in ("follow_up","inbox_for"):
+                for field in ("follow_up","inbox_for","decision_work"):
                     if field in spec.get("properties",{}) and field not in spec["required"]:
                         spec["required"].append(field)
-            if name=="organization_turn" and "group_reply" in spec.get("properties",{}):
+                # Older compute choices omit the optional trial parameters.
+                if compute:=spec.get("properties",{}).get("compute"):
+                    compute["required"]=list(compute["properties"])
+                if task:=spec.get("properties",{}).get("task"):
+                    task["required"]=list(task["properties"])
+                project=spec.get("properties",{}).get("project",{})
+                if "attach_work" in project.get("properties",{}) and "attach_work" not in project["required"]:
+                    project["required"].append("attach_work")
+                management=spec["properties"].get("management",{})
+                if "for_owner" in management.get("properties",{}) and "for_owner" not in management["required"]:
+                    management["required"].append("for_owner")
+            if name=="organization_turn" and "messages" in spec.get("properties",{}):
                 messages=spec["properties"]["messages"]["items"]
                 for item in messages.get("anyOf",[messages]):
-                    if "needs_reply" in item["properties"] and "needs_reply" not in item["required"]:
-                        item["required"].append("needs_reply")
+                    for field in ("needs_reply","check_in","attach_work"):
+                        if field in item["properties"] and field not in item["required"]:
+                            item["required"].append(field)
             _strict(spec)
             payload = {"model": model, "store": False, "max_output_tokens": output_tokens,
                        "instructions": instructions, "input": _json(context),

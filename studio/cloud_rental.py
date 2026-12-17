@@ -292,9 +292,9 @@ def tick(service,clock=time.time):
                 return
             until=now+3600
             lease=db.execute("""INSERT INTO org_rentals(policy,epoch,job,machine,amount,currency,daily,started,
-                until,state,verifier,provider,reference,device) VALUES(?,?,?,?,?,?,?,?,?,'submitting',?,?,?,?)""",
+                until,state,verifier,provider,reference,device,image) VALUES(?,?,?,?,?,?,?,?,?,'submitting',?,?,?,?,?)""",
                 (revision,job["epoch"],ident,machine,str(amount),currency,str(rate*24 if pod else rate),now,until,
-                 sha256(token.encode("ascii")).hexdigest(),provider,name,device)).lastrowid
+                 sha256(token.encode("ascii")).hexdigest(),provider,name,device,_IMAGE)).lastrowid
             db.execute("UPDATE org_compute_policy SET issue='',retry=0")
     # No provider create retry after this commit. Dirty shutdown or lost response retains the hold.
     reference=""
@@ -357,4 +357,4 @@ def exchange(service,token,data,clock=time.time):
             return {"stop":True}
         db.execute("UPDATE org_rentals SET state='online',last_seen=? WHERE id=?",(now,row["id"]))
         db.execute("UPDATE org_compute_policy SET issue='' WHERE issue=?",(_UNKNOWN,))
-        return jobs.exchange(db,now,worker,device,data)
+        return jobs.exchange(db,now,worker,device,data,image=row["image"] if "image" in row.keys() else "")

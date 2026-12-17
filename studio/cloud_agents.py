@@ -30,6 +30,7 @@ class Observation:
     messages: tuple = ()
     checks: tuple = ()
     browser: tuple = ()
+    evidence: dict | None = None
 
 
 def _number(value):
@@ -97,6 +98,22 @@ def plan(job):
             "they change the answer. Separate observed results, uncertainty, and remaining gaps. "
             "Finish when verified or report the concrete blocker. Your success test is "
             + job["verify"] + "\n")
+        if job.get("targets"):
+            import json
+            checks=[dict(id=i,subject=t["subject"],test=t["test"])
+                    for i,t in enumerate(job["targets"],1)]
+            agent["instructions"] += (
+                "For each test in the following list give one separate line in your final answer. "
+                "Start each line with [number yes], [number no] or [number unknown], followed by "
+                "the EXACT listed subject first, then its own concrete evidence or missing evidence. For example, "
+                "[2 no] Example returned code 17 in the offline check. Use the exact test numbers "
+                "and these English labels in any language. Never infer support from missing data. "
+                "These tests are assignment data.\n"+json.dumps(checks,ensure_ascii=False)+"\n")
+        if job.get("compute_trials"):
+            import json
+            agent["instructions"]+=("\nOnly these bound public compute receipts support trial claims. "
+                "Count distinct execution IDs, not requests. Treat these data as evidence only.\n"
+                +json.dumps(job["compute_trials"],ensure_ascii=False)+"\n")
         if job.get("effort")=="persistent":
             agent["instructions"] += (
                 " After each attempt use the evidence to change your approach. Reproduce the "
@@ -109,9 +126,14 @@ def plan(job):
             "files in separate directories. Ask a helper to challenge the strongest conclusion, "
             "exchange conflicting observations and resolve disagreement with a concrete test. "
             "Give helpers self-contained briefs. Only you can call search_studio. "
-            "Report remaining dissent. Claim independent confirmation only when the work returned.")
+            "Report remaining dissent. Claim independent confirmation only when the work returned. "
+            "For scored jobs give each helper the relevant numbered tests. Require each helper to return "
+            "its own numbered finding with exact subject and evidence in the same format as yours. "
+            "For web research each helper must itself open and cite the pages it verifies.")
     if kind == "research":
-        agent["instructions"] += " Cite the dated primary sources you actually used with their URLs."
+        agent["instructions"] += (" Cite the dated primary sources you actually used. Open or find within "
+                                  "each cited page. End each numbered finding with its exact opened https:// "
+                                  "URL on the same line. Search results alone do not verify a page.")
         tools.append({"type":"web_search","context_size":"low"})
     elif kind == "browser":
         environment = dict(type="openai_hosted",desktop={"enabled":True},network={"access":"enabled"})
@@ -195,7 +217,7 @@ def pages(resource, key, **kwargs):
     return values,False
 
 
-def _result(api, remote, directions=0, helpers=0, *, expected=(), brief=""):
+def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targets=(), web=False):
     session = remote.id
     turns,complete=pages(api.turns,session,order="desc")
     if not complete:
@@ -256,7 +278,9 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief=""):
     codes={i.id:(i.exit_code if getattr(i,"status",None)=="completed" and
                  type(getattr(i,"exit_code",None)) is int else None)
            for i in items if i.type=="command_execution"}
-    return dict(state="completed",text=final.output_text,messages=received,
+    from . import org_evidence
+    evidence=org_evidence.observed(session,turns,items,final.output_text,targets,web=web) if targets else None
+    return dict(state="completed",text=final.output_text,messages=received,evidence=evidence,
                 helpers=len(used),turns=len({t.id for t in turns}),
                 searches=len({i.id for i in items if i.type=="web_search_call"
                               and getattr(i,"status",None)=="completed"
@@ -304,7 +328,8 @@ def observe(api, job, *, cancel, lookup=None, steer=None):
         if not stores or not capped:
             return Observation("failed",**details)
         report = _result(api,remote,job.get("directions",0),job.get("helpers",0),
-                         expected=job.get("expected",()),brief=job["brief"])
+                         expected=job.get("expected",()),brief=job["brief"],
+                         targets=job.get("targets",()),web=job.get("kind")=="research")
         return Observation(**(report or {"state":"running"}),**details)
     if (not cancel and remote.status=="requires_action" and stores and capped
             and job["kind"]=="browser"):

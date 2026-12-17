@@ -92,7 +92,7 @@ def main():
                 ready = bool(image and idle(sample))
                 outcome = report(args.origin, token, {**data, **sample,"offer":ready})
                 if outcome=="accepted" and (ready or pending):
-                    reply = exchange(args.origin,token,{"slot":args.slot,**pending},"batch")
+                    reply = exchange(args.origin,token,{"slot":args.slot,"image":image,**pending},"batch")
                     if reply.get("ok"):
                         pending = {}
                         if "job" in reply:

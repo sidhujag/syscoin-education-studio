@@ -110,6 +110,7 @@ class Compute(TestCase):
         with self.assertRaises(PermissionError):
             self.gpu(dict(job=1,output="[0.9]"))
         self.assertEqual(self.state()["jobs"][0]["state"],"completed")
+        self.assertEqual(self.state()["jobs"][0]["environment"]["image"],order["image"])
         with org_store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_notes WHERE source='Compute receipt'").fetchone()[0],1)
             for actor in ("engineering","marketing","community","developers","design","community-spanish"):
@@ -202,10 +203,12 @@ class Compute(TestCase):
         self.assertFalse(self.orders)
         def batch(**more):
             return cloud_resources.owned_batch(self.worker,self.pair,{"slot":"faucet",**more})
-        self.assertEqual(batch(),dict(ok=True,job=1,program=CPU["program"]))
+        image="sha256:"+"1"*64
+        self.assertEqual(batch(image=image),dict(ok=True,job=1,program=CPU["program"]))
         self.assertEqual(batch(),{"ok":True})
         self.assertEqual(batch(job=1,output="499500"),{"ok":True})
         self.assertEqual(self.state()["jobs"][0]["output"],"[499500]")
+        self.assertEqual(self.state()["jobs"][0]["environment"]["image"],image)
         self.f.action("resource",action="revoke",slot="faucet",revision=1)
         with self.assertRaises(PermissionError):
             batch(job=1,output="499500")
@@ -221,6 +224,7 @@ class Compute(TestCase):
         offer(False)
         self.assertEqual(self.state()["hosts"],0)
         self.assertEqual(batch(),{"stop":True})
+        self.assertEqual(batch(image="sha256:"+"a"*64),{"stop":True})
         offer(True)
         self.assertEqual(batch()["job"],1)
         offer(False)

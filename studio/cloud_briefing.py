@@ -1,7 +1,7 @@
 """A short owner briefing. The shared dashboard remains metadata-only."""
 import re
 import time
-from . import org_chat, org_lineage, org_store
+from . import org_chat, org_decisions, org_lineage, org_store, org_storyboard
 
 
 def _writing_limits(db,now):
@@ -22,16 +22,43 @@ def _writing_limits(db,now):
                    category="Turn",updated_at=row["finished_at"])
 
 
-def read(swarm, now=None, *, kind="", page=1):
+def _projects(db, now, page):
+    """Page visible cards. A withdrawn source cannot count toward a page or a next link."""
+    size = 60
+    skip = (page-1)*size
+    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,
+          (SELECT w.id FROM org_work w WHERE w.id=p.work_id AND w.kind='storyboard') AS storyboard
+          FROM org_projects p WHERE NOT EXISTS
+          (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=p.id)
+          ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC""")
+    visible = []
+    inputs = org_lineage.Inputs()
+    while batch:=rows.fetchmany(size+1):
+        allowed = inputs.projects(db,now,[dict(r) for r in batch])
+        if skip>=len(allowed):
+            skip -= len(allowed)
+            continue
+        visible.extend(allowed[skip:])
+        skip = 0
+        if len(visible)>size:
+            break
+    return visible[:size],len(visible)>size
+
+
+def read(swarm, now=None, *, kind="", page=1, project_page=None):
     now=int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
         cards=list(_writing_limits(db,now))
-        # Keep withdrawn source text and its derivatives out of the briefing.
-        rows=[dict(r) for r in db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision
-              FROM org_projects p WHERE NOT EXISTS
-              (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=p.id)
-              ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC LIMIT 60""")]
-        for row in org_lineage.Inputs().projects(db,now,rows):
+        cards.extend(org_decisions.owner_requests(db,now))
+        projects,more_projects = _projects(db,now,project_page or page)
+        for row in projects:
+            # A withdrawal or a review need not change the project timestamp.
+            if work:=row.pop("storyboard"):
+                try:
+                    info=org_storyboard.details(db,now,row["id"],work)["media"]
+                    row["media_revision"]=[info["pin"],info["review_id"]]
+                except (ValueError,TypeError):
+                    row["media_revision"]=[]
             cards.append(dict(row,category="Project"))
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_cloud_jobs'").fetchone():
             from . import cloud_engineering
@@ -56,22 +83,30 @@ def read(swarm, now=None, *, kind="", page=1):
         threads=[{k:row[k] for k in ("thread","preview","created_at","title","revision","unread",
                                      "stale","archived","concluded") if k in row}
                  for row in inbox["items"]]
-        cards.sort(key=lambda r:(not r.get("browser"),not r.get("review"),r["status"]!="blocked",
+        cards.sort(key=lambda r:(not r.get("browser"),r["category"]!="Decision",not r.get("review"),r["status"]!="blocked",
                                 r["status"] in ("done","paused","answered","accepted","historical","cancelled","completed"),
                                 -r["updated_at"]))
         return dict(items=cards,threads=threads,retired=inbox["retired"],more_threads=inbox["more"],
+                    more_projects=more_projects,
                     stale_groups=inbox["stale_groups"],archived_groups=inbox["archived_groups"])
 
 
 def details(swarm,item,now=None):
     """Resolve the current owner-visible brief on demand. Never return raw work inputs."""
-    match = re.fullmatch(r"(project|case):([1-9][0-9]{0,17})",item)
+    match = re.fullmatch(r"(project|case|decision):([1-9][0-9]{0,17})",item)
     if not match:
         raise ValueError("Choose a project or case.")
     kind,key = match[1],int(match[2])
     now = int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
-        if kind=="case":
+        if kind=="decision":
+            decision=next(org_decisions.owner_requests(db,now,key),None)
+            if decision:
+                if decision["work_id"]:
+                    decision["work"]=dict(db.execute("SELECT title,body FROM org_work WHERE id=?",
+                                                     (decision["work_id"],)).fetchone())
+                return decision
+        elif kind=="case":
             row = db.execute("""SELECT id,title,lead_id,updated_at,revision,status,criteria,next_action,
                     due_at,decision,evidence FROM org_cases c WHERE c.id=?
                     AND NOT EXISTS (SELECT 1 FROM org_coding j WHERE j.case_id=c.id)""",(key,)).fetchone()
@@ -89,11 +124,24 @@ def details(swarm,item,now=None):
                 detail = dict(row)
                 work = detail.pop("work_id")
                 if work and not inputs.filter(db,now,"work",[work]):
-                    result = db.execute("""SELECT w.id,w.title,w.body,w.version,w.ok FROM org_work w
+                    result = db.execute("""SELECT w.id,w.title,w.body,w.version,w.ok,w.kind FROM org_work w
                          WHERE w.id=? AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
                          (work,)).fetchone()
                     if result:
-                        detail["work"] = dict(result)
+                        if result["kind"]=="storyboard":
+                            try:
+                                media=org_storyboard.details(db,now,key,work)
+                                detail["work"]=dict(result,**media)
+                            except (ValueError,TypeError):
+                                detail["work_notice"]=(
+                                    "This storyboard is out of date. Ask the lead to attach the current revision."
+                                    if org_storyboard.stale(db,work) else
+                                    "The storyboard changed or is no longer available.")
+                        else:
+                            detail["work"]={k:result[k] for k in result.keys() if k!="kind"}
+                        from . import org_projects
+                        if not org_projects.confirmed(db,key,work):
+                            detail["unconfirmed_work"] = True
                 return detail
     raise org_store.Conflict("That item is no longer available. Refresh Work.")
 

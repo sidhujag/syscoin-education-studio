@@ -30,13 +30,22 @@ def _item(db, actor, key):
     item["simulated"] = bool(row["simulated"])
     if row["story"]:
         item["story"] = json.loads(row["story"])
+    if item["story"] and not item["simulated"]:
+        from . import org_storyboard
+        item.update(org_storyboard.review_flags(db,key))
+        if actor!=item["member_id"] and (excerpts:=org_storyboard.evidence(item["sources"])):
+            item["media_evidence"]=excerpts
     return item
 
 
 def _references(message):
     # Only owners can explicitly share by ID. References in colleague prose
     # are not grants to see arbitrary work.
-    if message["sender"] == "owner":
+    if message["sender"]=="owner" and message.get("kind")=="decision":
+        # The decision belongs only to the original revision. Other IDs in
+        # the answer can be comparisons, never additional attachments.
+        return [("work",message["work_id"])] if message.get("work_id") else []
+    if message["sender"] == "owner" and message.get("kind")!="project":
         return list(dict.fromkeys((kind.lower(), int(key)) for kind,key in REFERENCE.findall(message["body"])))
     if message.get("work_id"):
         return [("work",message["work_id"])]
@@ -88,7 +97,21 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
     assigned, focus = False, set()
     owner_review = False
     for row in rows:
-        references = _references(dict(row))
+        row = dict(row)
+        work = row["work_id"]
+        if work and row["kind"] in ("handoff","project"):
+            if row["kind"]=="handoff":
+                confirmed = org_projects.pinned(db,"handoff",row["id"],work)
+            else:
+                assignment = db.execute("SELECT id FROM org_projects WHERE assignment_id=?",(row["id"],)).fetchone()
+                confirmed = assignment and org_projects.confirmed(db,assignment[0],work)
+            if not confirmed:
+                # Retain the original receipt on disk. The legacy auto-prefix
+                # must not become an instruction to fetch the unverified work.
+                row.update(work_id=None,unconfirmed_work=True)
+                if row["kind"]=="handoff":
+                    row["body"] = row["body"].removeprefix(f"Work #{work}\n")
+        references = _references(row)
         if studio:
             # An explicit owner review and an incoming project assignment
             # must never consume one another's material or delivery cursor.
@@ -232,6 +255,9 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
     for project in projects:
         key = project["work_id"]
         if key in items:
+            if items[key].get("stale_media"):
+                items[key].setdefault("historical_for",[]).append(project["id"])
+                continue
             items[key].setdefault("current_for",[]).append(project["id"])
             root = db.execute("SELECT root FROM org_work WHERE id=?", (key,)).fetchone()[0]
             linked.setdefault(root,[]).append((key, project["id"]))
@@ -240,7 +266,7 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
             root = db.execute("SELECT root FROM org_work WHERE id=?", (key,)).fetchone()[0]
             history = [pid for current,pid in linked.get(root,[]) if key != current]
             if history:
-                item["historical_for"] = history
+                item.setdefault("historical_for",[]).extend(history)
     work = {"mine":mine}
     if items:
         work["inspect"], *extra = items.values()
@@ -286,4 +312,8 @@ def acknowledge(db, actor, context, report, *, decision=None, now=None, held=Fal
             continue
         db.execute("UPDATE org_events SET unread=0 WHERE id=? AND peer_id=?", (msg["id"],actor))
         db.execute("DELETE FROM org_delivery WHERE event_id=?", (msg["id"],))
+        if (msg.get("kind")=="handoff" and msg.get("reply_to") and msg.get("body")
+                and not msg.get("held_event") and now is not None):
+            from . import org_replies
+            org_replies.coaching_read(db,msg["id"],at=now)
     return retry

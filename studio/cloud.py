@@ -25,7 +25,7 @@ NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
          "inbox","cleanup"}
-WRITES = {"nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "assignment", "seen", "cleanup",
+WRITES = {"storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser"}
 
 
@@ -140,6 +140,10 @@ class Service:
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member, *, session_end=None):
+        if op=="decision":
+            if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
+                raise ValueError("Choose a current decision and supply your answer.")
+            return response(organization.act(self.swarm,dict(data,action="decision")))
         if op in ("inbox","seen","cleanup"):
             from . import org_chat_cleanup
             writing=op=="seen" or (op=="cleanup" and bool(data))
@@ -156,6 +160,9 @@ class Service:
             from . import cloud_direct
             # The provider call must run outside the save transaction.
             return response(cloud_direct.reply(self,data))
+        if op=="storyboard":
+            from . import org_storyboard
+            return response(org_storyboard.action(self.swarm,data))
         if op=="voice":
             from . import cloud_voice
             return response(cloud_voice.route(self,data,session_end=session_end))
@@ -167,7 +174,8 @@ class Service:
                         raise ValueError("Open a work item or a page separately.")
                     return response(cloud_briefing.details(self.swarm,data["item"]))
                 return response(cloud_briefing.read(self.swarm,kind=data.get("kind",""),
-                    page=organization._cursor(data,"page") or 1))
+                    page=organization._cursor(data,"page") or 1,
+                    project_page=organization._cursor(data,"project_page")))
             return response(cloud_briefing.conversation(self.swarm,member,organization._cursor(data,"before")))
         if op == "settings":
             return response(self.settings())
@@ -377,6 +385,7 @@ class Service:
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
         if (op in ("save-key","reveal-key","resource","browser") or (op=="compute" and data.get("action")!="disable")
+                or (op=="storyboard" and data.get("action") in ("approve","release"))
                 or (op=="sessions" and data.get("daily")!=0)
                 or (op=="maintenance" and data.get("enabled") is not False)
                 or (op=="control" and data.get("action") in ("start","resume_turn"))
@@ -447,7 +456,7 @@ def routes(service=None):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before"} if op in ("messages","conversation") else
                    {"op","job","before"} if op=="engineering" else
-                   {"op","kind","page","item"} if op=="briefing" else {"op"})
+                   {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
             return error(400, "Invalid query.")
         if any(sum(part.strip().split("=",1)[0] == name for line in header.getlist("cookie")
@@ -492,7 +501,7 @@ def routes(service=None):
                     for k,v in data.items()):
                 return error(400, "Invalid request.")
         elif op == "briefing":
-            data = {k:query[k] for k in ("kind","page","item") if k in query}
+            data = {k:query[k] for k in ("kind","page","project_page","item") if k in query}
         elif op == "engineering":
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:

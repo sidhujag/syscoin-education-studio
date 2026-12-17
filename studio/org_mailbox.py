@@ -155,7 +155,7 @@ def _origin(db,now,source,ident,member=None,*,checks=None):
             return
         if row["peer_id"]!=row["actor"] or not row["question"] or row["question"]>=event:
             return
-        if row["kind"]=="message" and row["sender"]=="owner":
+        if row["kind"] in ("message","decision") and row["sender"]=="owner":
             if db.execute("SELECT 1 FROM org_chat_log WHERE event_id=? AND thread=?",
                           (row["question"],"dm:"+row["actor"])).fetchone():
                 return row

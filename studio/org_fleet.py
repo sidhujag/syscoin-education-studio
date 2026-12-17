@@ -4,6 +4,9 @@ import json
 from . import org_compute, org_store as store
 
 
+_OVERDUE = "Capacity report overdue"
+
+
 def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_servers'").fetchone()
 
@@ -13,19 +16,29 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_servers(
         slot TEXT PRIMARY KEY, revision INTEGER, label TEXT, created INTEGER, seen INTEGER DEFAULT 0,
         service TEXT DEFAULT '', metrics TEXT DEFAULT '{}', issue TEXT DEFAULT '', since INTEGER DEFAULT 0,
-        notice INTEGER DEFAULT 0, job_mode INTEGER DEFAULT 0)""")
+        notice INTEGER DEFAULT 0, job_mode INTEGER DEFAULT 0, missing_notice INTEGER DEFAULT 0)""")
+    if not db.execute("SELECT 1 FROM pragma_table_info('org_servers') WHERE name='missing_notice'").fetchone():
+        db.execute("ALTER TABLE org_servers ADD COLUMN missing_notice INTEGER DEFAULT 0")
+        # The previous format overwrote health with the delivery gap. Preserve
+        # its existing notification and recover the last measured symptom.
+        for row in db.execute("SELECT * FROM org_servers WHERE issue=?", (_OVERDUE,)).fetchall():
+            issue = _reading(json.loads(row["metrics"]),row["service"],"")
+            db.execute("""UPDATE org_servers SET missing_notice=notice, notice=0, issue=?, since=?
+                          WHERE slot=?""", (issue, row["seen"] if issue else 0, row["slot"]))
 
 
-def _clear(db, notice):
+def _clear(db, notice, now):
     if notice:
-        db.execute("UPDATE org_events SET unread=0 WHERE id=? AND kind='infrastructure'",(notice,))
+        db.execute("""UPDATE org_events SET unread=0, resolved_at=?
+                      WHERE id=? AND kind='infrastructure'""",(now,notice))
 
 
 def configure(db, slot, revision, label, now):
     install(db)
-    prior = db.execute("SELECT notice FROM org_servers WHERE slot=?",(slot,)).fetchone()
+    prior = db.execute("SELECT notice,missing_notice FROM org_servers WHERE slot=?",(slot,)).fetchone()
     if prior:
-        _clear(db,prior[0])
+        for notice in prior:
+            _clear(db,notice,now)
     db.execute("DELETE FROM org_compute_hosts WHERE slot=?",(slot,))
     db.execute("DELETE FROM org_servers WHERE slot=?",(slot,))
     if label:
@@ -33,37 +46,49 @@ def configure(db, slot, revision, label, now):
                    (slot,revision,label,now))
 
 
-def problem(sample, status):
-    if status and status!="active":
-        return "Monitored service " + status
-    if sample.get("disk_total_mib") and (sample["disk_free_mib"]*10 <= sample["disk_total_mib"]
-                                         or sample["disk_free_mib"]<4096):
-        return "Low free disk"
-    if sample.get("ram_available_mib",2048)<1024:
-        return "Low available memory"
-    if sample.get("cores") and sample.get("load100",0) >= 100*sample["cores"]:
-        return "Sustained CPU load"
-    return ""
+def _reading(metrics, service, previous):
+    """Keep one incident, clearing each condition only on a matching reading."""
+    prior = set(previous.split(", "))
+    faults = []
+    if service and service != "active":
+        faults.append("Monitored service " + service)
+    total, free = metrics.get("disk_total_mib"), metrics.get("disk_free_mib")
+    memory = metrics.get("ram_available_mib")
+    cores, load = metrics.get("cores"), metrics.get("load100")
+    for label, unhealthy in (
+        ("Low free disk", (free * 10 <= total or free < 4096) if total and free is not None else None),
+        ("Low available memory", memory < 1024 if memory is not None else None),
+        ("Sustained CPU load", load >= 100 * cores if cores and load is not None else None),
+    ):
+        if unhealthy or (unhealthy is None and label in prior):
+            faults.append(label)
+    return ", ".join(faults)
 
 
 def sample(db, slot, revision, label, now, metrics, *, service="", offer=False, jobs=False):
     install(db)
     row = db.execute("SELECT * FROM org_servers WHERE slot=?",(slot,)).fetchone()
+    if row and (revision < row["revision"] or
+                (revision == row["revision"] and now < (row["seen"] or row["created"]))):
+        return
     if not row or revision!=row["revision"]:
         configure(db, slot, revision, label, now)
+    elif row["service"] and not service:
+        # A capacity-only sample cannot verify an already monitored service.
+        service = "unknown"
     db.execute("""UPDATE org_servers SET seen=?,metrics=?,service=?,job_mode=? WHERE slot=?""",
                (now,store.compact(metrics),service,int(jobs or offer),slot))
     db.execute("DELETE FROM org_compute_hosts WHERE slot=?",(slot,))
-    if offer and not problem(metrics,service):
+    latest = db.execute("SELECT * FROM org_servers WHERE slot=?",(slot,)).fetchone()
+    reading = _reading(metrics,service,latest["issue"])
+    if offer and not reading:
         db.execute("INSERT INTO org_compute_hosts VALUES(?,?,?)",(slot,revision,now))
-    _update(db, now, db.execute("SELECT * FROM org_servers WHERE slot=?",(slot,)).fetchone())
+    _update(db,now,latest,reading)
 
 
-def _issue(row,now):
+def _missing(row,now):
     stamp = row["seen"] or row["created"]
-    if stamp <= now-90 or stamp>now:
-        return "Capacity report overdue"
-    return problem(json.loads(row["metrics"]),row["service"])
+    return stamp <= now-90 or stamp>now
 
 
 def _lead(db):
@@ -72,33 +97,57 @@ def _lead(db):
     return leader[0] if leader else "coordinator"
 
 
-def _update(db, now, row):
-    issue=_issue(row,now)
-    notice=row["notice"]
-    since=row["since"]
-    if issue!=row["issue"]:
-        _clear(db,notice)
-        if notice and not issue:
-            store.event(db,now,"infrastructure","infrastructure",row["label"]+" recovered",
-                        "Capacity reports returned to normal.",peer=_lead(db))
-        since, notice = now, 0
-    if issue and notice:
-        target=db.execute("SELECT peer_id FROM org_events WHERE id=?",(notice,)).fetchone()
-        if not target or target[0] != _lead(db):
-            _clear(db,notice)
-            notice=0
-    if (issue and not notice and store.settings(db)["enabled"]
-            and (issue=="Capacity report overdue" or now-since>=25)):
-        notice=store.event(db, now,"infrastructure","infrastructure", row["label"]+" · "+issue,
-             "Investigate the latest infrastructure reading. Coordinate with the team and verify recovery. "
-             "An overdue reading alone cannot confirm an outage.", peer=_lead(db),notify=True)
-    if (issue,since,notice)!=(row["issue"],row["since"],row["notice"]):
-        db.execute("UPDATE org_servers SET issue=?,since=?,notice=? WHERE slot=?",
-                   (issue,since,notice,row["slot"]))
+def _notify(db, now, row, notice, issue):
+    """Update the open incident in place. Only a new recipient needs another wake."""
+    title = row["label"] + " · " + issue
+    target = _lead(db)
+    if notice:
+        event = db.execute("SELECT peer_id,title FROM org_events WHERE id=? AND kind='infrastructure'",
+                           (notice,)).fetchone()
+        if event:
+            if event["peer_id"] != target:
+                db.execute("UPDATE org_events SET peer_id=?,title=?,unread=1 WHERE id=?",
+                           (target,title,notice))
+                db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?", (now,target))
+            elif event["title"] != title:
+                db.execute("UPDATE org_events SET title=? WHERE id=?", (title,notice))
+            return notice
+    body = ("Check the reporting path. An overdue reading alone cannot confirm an outage."
+            if issue == _OVERDUE else
+            "Investigate the last unhealthy reading. Coordinate with the team and verify recovery.")
+    return store.event(db, now,"infrastructure","infrastructure",title,body,peer=target,notify=True)
+
+
+def _update(db, now, row, reading=None):
+    missing = _missing(row,now)
+    notice, gap = row["notice"], row["missing_notice"]
+    issue, since = row["issue"], row["since"]
+    if reading is not None:
+        _clear(db,gap,now)
+        gap = 0
+        if issue and not reading:
+            _clear(db,notice,now)
+            if notice:
+                store.event(db,now,"infrastructure","infrastructure",row["label"]+" recovered",
+                            "A fresh reading verified recovery.",peer=_lead(db))
+            since, notice = 0, 0
+        elif reading and not issue:
+            since = row["seen"]
+        issue = reading
+    if (issue or missing) and store.settings(db)["enabled"]:
+        if issue and (notice or now-since >= 25):
+            notice = _notify(db,now,row,notice,issue)
+        if missing:
+            gap = _notify(db,now,row,gap,_OVERDUE)
+    state = issue,since,notice,gap
+    if state != (row["issue"],row["since"],row["notice"],row["missing_notice"]):
+        db.execute("UPDATE org_servers SET issue=?,since=?,notice=?,missing_notice=? WHERE slot=?",
+                   (*state,row["slot"]))
 
 
 def watch(db, now):
     if installed(db):
+        install(db)
         for row in db.execute("SELECT * FROM org_servers").fetchall():
             _update(db, now, row)
 
@@ -110,10 +159,14 @@ def inventory(db,now):
     for row in db.execute("""SELECT s.*,h.seen AS offered FROM org_servers s
                 LEFT JOIN org_compute_hosts h ON h.slot=s.slot AND h.revision=s.revision
                 ORDER BY s.label,s.slot"""):
-        recent=now-90 < row["seen"] <= now
+        recent=bool(row["seen"] and now-90 < row["seen"] <= now)
         info=dict(label=row["label"],slot=row["slot"],recent=recent,
                   available=bool(recent and row["offered"] and now-90 < row["offered"] <= now),
-                  issue=_issue(row,now))
+                  issue=_OVERDUE if _missing(row,now) else row["issue"])
+        if row["issue"] and row["issue"] != _OVERDUE:
+            info["unhealthy_since"] = row["since"]
+            if not recent:
+                info["last_problem"] = row["issue"]
         if recent:
             if row["service"]:
                 info["service"]=row["service"]

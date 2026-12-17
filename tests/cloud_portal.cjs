@@ -58,7 +58,7 @@ async function portal(t,{role="owner",width=1150}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|inbox\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|inbox\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
@@ -76,6 +76,7 @@ async function portal(t,{role="owner",width=1150}={}){
         if(url.searchParams.has("item"))expected.push("item");
         if(url.searchParams.has("kind"))expected.push("kind");
         if(url.searchParams.has("page"))expected.push("page");
+        if(url.searchParams.has("project_page"))expected.push("project_page");
       }
       assert.deepEqual([...url.searchParams.keys()],expected);
       assert.equal(req.method(),read?"GET":"POST");
@@ -107,6 +108,68 @@ async function inboxFixture(t,width){
   handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
   return page;
 }
+
+for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);
+  const item={category:"Decision",id:13,revision:18,lead_id:"eng",status:"needs_decision",
+    title:"Release decision",question:"Can we release the build?",recommendation:"Keep it internal.",
+    updated_at:now,work_id:22,work_version:3};
+  let pending=true,attempt=0;
+  handlers.inbox=()=>pending?{unread:1,latest:[{thread:"decision:13",id:18,kind:"decision",sender:"eng",
+      title:item.title,count:1}]}:{unread:0,latest:[]};
+  handlers.briefing=(_member,_before,_job,q)=>q.has("item")&&q.get("item")==="decision:13"?
+    {...item,work:{title:"Build",body:"Reproduction steps"}}:{items:pending?[item]:[],threads:[],retired:[]};
+  handlers.decision=()=>{if(!attempt++)return "drop";pending=false;return {ok:true};};
+  await open("/#activity");
+  await p.click("#open-inbox");
+  await p.locator("#inbox-items button").click();
+  const dialog=p.getByRole("dialog",{name:"Owner decision"});
+  await dialog.locator("textarea").waitFor();
+  assert.match(await dialog.innerText(),/Sam.*Decision #13/);
+  assert.match(await dialog.innerText(),/Can we release the build\?/);
+  assert.match(await dialog.innerText(),/Keep it internal/);
+  assert.match(await dialog.innerText(),/Work #22 · Revision 3/);
+  assert.equal(await dialog.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  await dialog.getByRole("button",{name:"Later"}).click();
+  assert.equal(await p.textContent("#inbox-count"),"1");
+  assert.deepEqual(posts,[]);
+  await p.locator("#initiatives").getByRole("button",{name:"Answer"}).click();
+  const send=dialog.getByRole("button",{name:"Send decision"});
+  await dialog.locator("textarea").fill("  ");
+  assert.ok(await send.isDisabled());
+  await dialog.locator("textarea").fill("Hold for the next build.");
+  await send.click();
+  await dialog.getByText(/No confirmation/).waitFor();
+  assert.equal(await dialog.locator("textarea").inputValue(),"Hold for the next build.");
+  await send.click();
+  await dialog.waitFor({state:"detached"});
+  await p.locator("#initiatives article").waitFor({state:"detached"});
+  assert.equal(posts.length,2);
+  assert.deepEqual(posts[0],posts[1]);
+  assert.match(posts[0].body.request_id,/^[a-f0-9-]{36}$/);
+  assert.deepEqual(posts[0],{op:"decision",body:{request_id:posts[0].body.request_id,version:7,event_id:13,
+    revision:18,member_id:"eng",work_id:22,work_version:3,body:"Hold for the next build."}});
+});
+
+test("A withdrawn decision closes its source and cannot be submitted",async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,390);
+  const item={category:"Decision",id:5,revision:6,lead_id:"eng",status:"needs_decision",title:"Review",question:"Release?",
+              recommendation:"Private recommendation",updated_at:now,work_id:0,work_version:0};
+  let visible=true;
+  handlers.inbox=()=>visible?{unread:1,latest:[{thread:"decision:5",id:6,kind:"decision",sender:"eng",
+      title:item.title,count:1}]}:{unread:0,latest:[]};
+  handlers.briefing=(_member,_before,_job,q)=>q.get("item")==="decision:5"?
+    item:{items:visible?[item]:[],threads:[],retired:[]};
+  await open("/#activity");
+  await p.click("#open-inbox");await p.click("#inbox-items button");
+  const dialog=p.getByRole("dialog",{name:"Owner decision"});
+  await dialog.locator("textarea").fill("Hold.");
+  visible=false;await p.clock.fastForward(16000);
+  await dialog.getByText(/no longer current/).waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/Private recommendation/);
+  assert.ok(await dialog.getByRole("button",{name:"Send decision"}).isDisabled());
+  assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Identify same-subject messages and restore batches at "+width,async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,width);
@@ -1247,6 +1310,26 @@ async function resourcesPage(t,options={}){
   await p.click("#resources summary");await p.waitForSelector("#resource-body");
   return {...scope,inventory,token,code};
 }
+
+test("Compute receipts preserve complete numeric output and label reuse without another run",async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width:320});
+  const output="["+Array(64).fill("1.2345678901234567e-12").join(",")+"]";
+  const item={device:"cpu",state:"completed",execution_id:1,finished:now-3600,seed:0,
+    purpose:"Compare two batches",output,artifact_sha256:"a".repeat(64)};
+  inventory.compute={jobs:[{...item,id:2,reused:true},{...item,id:1}]};
+  await p.click("#resource-refresh");
+  await p.click("#compute-receipts>summary");
+  await p.click('#compute-results [data-job="2"]>summary');
+  assert.match(await p.textContent('#compute-results [data-job="2"]>summary'),/reused #1/);
+  assert.equal(await p.textContent('#compute-results [data-job="2"]>code'),output);
+  assert.match(await p.textContent('#compute-results [data-job="2"]>p'),/Seed 0/);
+  await p.click('#compute-results [data-job="2"] details summary');
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+  await p.click('[data-view="team"]');
+  await p.waitForSelector("#team");
+  assert.equal(await p.textContent("#compute-results"),"");
+});
 
 test("Pairing is scoped, shows once, expires and displays only current capacity",async t=>{
   const {p,inventory,posts,token}=await resourcesPage(t,{width:360});
@@ -2470,6 +2553,47 @@ test("A changed whole-team selection has to be opened and checked again",async t
   assert.equal(await p.locator("#group-people input:checked").count(),0);
 });
 
+for(const width of [320,1180])test("Older projects and older chats page independently at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const project=id=>({id,category:"Project",title:"Exercise "+id,lead_id:"eng",
+    status:"active",updated_at:now,revision:id});
+  let withdrawn=false;
+  handlers.briefing=(_,before,job,q)=>{
+    if(q.has("item")){
+      assert.equal(q.get("item"),"project:1");
+      return {...project(1),body:"Original release instructions.",manager_id:"eng"};
+    }
+    const chat=+(q.get("page")||1),page=+(q.get("project_page")||chat);
+    return {retired:[],more_threads:chat===1,more_projects:page===1&&!withdrawn,
+      threads:[{thread:"dm:eng",preview:"Conversation "+chat,created_at:now}],
+      items:page===1?Array.from({length:60},(_,i)=>project(61-i)):withdrawn?[]:[project(1)]};
+  };
+  await open("/#activity");
+  await p.click("#chat-more");
+  await p.waitForSelector("#conversations :text-is('Conversation 2')");
+  await p.waitForSelector("#initiatives :text-is('Exercise 61')");
+  for(let i=0;i<6;i++)await p.click("#show-more:has-text('Show more')");
+  assert.equal(await p.locator("#initiatives article").count(),60);
+  await p.click("#show-more:has-text('More projects')");
+  await p.click("#initiatives details summary");
+  await p.waitForSelector("#initiatives :text-is('Original release instructions.')");
+  assert.equal(await p.locator("#initiatives article").count(),1);
+  assert.ok((await p.textContent("#conversations")).includes("Conversation 2"));
+  await p.click("#chat-back");
+  await p.waitForSelector("#conversations :text-is('Conversation 1')");
+  assert.ok((await p.textContent("#initiatives")).includes("Original release instructions."));
+  await p.click("#project-back");
+  await p.waitForSelector("#initiatives :text-is('Exercise 61')");
+  for(let i=0;i<7;i++)await p.click("#show-more");
+  await p.waitForSelector("#initiatives :text-is('Exercise 1')");
+  withdrawn=true;
+  await p.clock.fastForward(20000);
+  await p.waitForSelector("#initiatives :text-is('Exercise 61')");
+  assert.equal(await p.isVisible("#project-back"),false);
+  assert.deepEqual(posts,[]);
+});
+
 test("All chats discovers older pages, pairs, empty groups and restored replies",async t=>{
   const {p,open,handlers,user}=await portal(t,{width:320});
   user.briefing=true;
@@ -2851,4 +2975,99 @@ test("Mail selector follows hires without server polling or disturbing a scoped 
   await p.fill("#compute-key","");await p.selectOption("#mail-member","new-hire");
   assert.equal(await p.inputValue("#mail-member"),"new-hire");
   assert.equal(reads.filter(x=>x==="resources").length,resources);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Storyboard captions, review, revising and stale approvals at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const m={project_id:7,work_id:11,author:"eng",pin:"b".repeat(64),review_id:0,
+    languages:["en","es"],issues:[],review:"pending"};
+  const card={id:7,category:"Project",lead_id:"eng",title:"Field notes",status:"active",updated_at:now};
+  let held=false;
+  handlers.briefing=(_a,_b,_c,params)=>params.get("item")
+    ?{...card,manager_id:"coordinator",work:{id:11,version:2,title:"Lesson",body:"Two steps",kind:"storyboard",
+      media:{...m,supersedes:9},story:{language:"en",rights:"original",subtitles:{es:["Primero <i>","Después"]},
+      frames:[{scene:"studio",caption:"First"},{scene:"outdoors",caption:"Second"}]},
+      sources:[{title:"Evidence",url:"https://syscoin.org"}]}}
+    :{items:[{...card,media_revision:[m.pin,m.review_id]}],threads:[],retired:[]};
+  handlers.storyboard=body=>{
+    assert.equal(body.pin,m.pin);assert.equal(body.work_id,11);assert.equal(body.project_id,7);
+    assert.equal(body.review_id,m.review_id);
+    if(held)return {status:409,error:"Held"};
+    if(body.action==="approve"){
+      assert.equal(body.rights,true);assert.equal(body.claims,true);
+      m.review_id++;m.review="owner";return m;
+    }
+    assert.equal(body.action,"export");assert.equal(body.language,"es");
+    return {svg:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360"/></svg>',
+      language:"es",pin:m.pin,duration_ms:8000};
+  };
+  await open("/#activity");
+  await p.click(".initiative summary");
+  await p.getByText("First",{exact:true}).waitFor();
+  assert.deepEqual(posts,[]);
+  await p.getByLabel("Caption language").selectOption("es");
+  await p.getByText("Primero <i>").waitFor();
+  assert.equal(await p.locator(".storyboard i").count(),0);
+  assert.equal(await p.locator(".storyboard .citation").getAttribute("href"),"https://syscoin.org/");
+  await p.getByRole("button",{name:"Preview",exact:true}).click();
+  await p.locator(".storyboard img").waitFor();
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await p.getByText("Stop preview",{exact:true}).click();
+  p.once("dialog",d=>d.dismiss());
+  await p.getByText("Review rights and claims").click();
+  assert.equal(posts.length,1);
+  p.once("dialog",d=>d.accept());
+  await p.getByText("Review rights and claims").click();
+  await p.getByText(/Owner reviewed/).waitFor();
+  await p.clock.runFor(11000);
+  await p.getByText("Ask for revision").click();
+  assert.match(await p.inputValue("#draft"),/Work #11.*Project #7/);
+  assert.equal(posts.length,2);
+  await p.fill("#draft","");
+  await p.reload();
+  await p.click(".initiative summary");
+  held=true;
+  await p.getByRole("button",{name:"Download",exact:true}).click();
+  await p.getByText(/preview expired/).waitFor();
+  assert.equal(await p.locator(".storyboard .citation").count(),0);
+});
+
+for(const width of [320,1180])test("Storyboard hold clearance and reassigned correction at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const m={project_id:5,work_id:9,author:"eng",pin:"e".repeat(64),review_id:3,
+    languages:["en"],issues:[],review:"owner"};
+  const card={id:5,category:"Project",lead_id:"dev-1",title:"Installation",status:"active",updated_at:now};
+  handlers.briefing=(_a,_b,_c,params)=>params.get("item")
+    ?{...card,manager_id:"coordinator",work:{id:9,version:1,title:"Lesson",body:"First steps",kind:"storyboard",
+      media:{...m},story:{language:"en",rights:"original",frames:[{scene:"studio",caption:"Setup"},
+        {scene:"outdoors",caption:"Check"}]},sources:[{title:"Guide",url:"https://syscoin.org"}]}}
+    :{items:[{...card,media_revision:[m.pin,m.review_id]}],threads:[],retired:[]};
+  handlers.storyboard=body=>{
+    assert.deepEqual(body,{project_id:5,work_id:9,pin:m.pin,review_id:m.review_id,
+      action:m.review==="owner"?"hold":"release"});
+    m.review_id++;m.review=body.action==="hold"?"held":"pending";
+    return m;
+  };
+  await open("/#activity");
+  await p.click(".initiative summary");
+  let question;
+  p.once("dialog",d=>{question=d.message();return d.accept();});
+  await p.getByText("Hold for correction").click();
+  await p.getByText(/On hold · original/).waitFor();
+  assert.match(question,/Work #9 in every project/);
+  assert.equal(await p.getByText("Review rights and claims").count(),0);
+  p.once("dialog",d=>d.dismiss());
+  await p.getByText("Clear hold").click();
+  assert.equal(posts.length,1);
+  p.once("dialog",d=>{question=d.message();return d.accept();});
+  await p.getByText("Clear hold").click();
+  await p.getByText(/Awaiting review · original/).waitFor();
+  assert.match(question,/Each project will need a new review/);
+  await p.getByText("Review rights and claims").waitFor();
+  await p.getByText("Ask for revision").click();
+  assert.equal(await p.textContent("#person"),"Alex Reed");
+  assert.match(await p.inputValue("#draft"),/your own.*Work #9.*Project #5.*citations/);
+  assert.deepEqual(posts.map(row=>row.body.action),["hold","release"]);
 });

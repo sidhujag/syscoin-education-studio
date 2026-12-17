@@ -70,11 +70,14 @@ def supersede(db, project, now, assignment=None):
     refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=?
               UNION SELECT ?"""
     params = (project,assignment)
-    # Aster must not answer a question against the owner's old brief. Keep the
-    # original report and any escalation that already reached the owner.
+    # A replacement brief supersedes the original question, even when Aster
+    # has already sent a recommendation. Retain both events for history.
     db.execute(f"""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
-                AND id IN ({refs}) AND id IN
-                (SELECT event_id FROM org_decision_queue WHERE action IS NULL)""",(now,*params))
+                AND id IN (SELECT event_id FROM org_decision_queue WHERE action IS NULL OR action='escalate')
+                AND (id IN ({refs}) OR work_id IN
+                    (SELECT ref FROM org_brief_links WHERE family='work' AND project_id=?)
+                    OR id IN (SELECT event_id FROM org_decision_queue WHERE answer_id IN ({refs})))""",
+               (now,*params,project,*params))
     # Keep still-open human questions visible, but never forward an old
     # question against a replacement assignment.
     db.execute(f"""INSERT OR IGNORE INTO org_decision_queue(event_id,queued_at,action)
@@ -131,6 +134,12 @@ def team_focus(db, people):
     return people
 
 
+def _alerts(db, ids):
+    keys = ",".join("?" for _ in ids)
+    return tuple(tuple(row) for row in db.execute(f"""SELECT id,title,unread,resolved_at,peer_id
+        FROM org_events WHERE kind='infrastructure' AND id IN ({keys}) ORDER BY id""", ids))
+
+
 class Inputs:
     """A turn can consult several records without mixing separate assignments."""
 
@@ -141,11 +150,16 @@ class Inputs:
         self.batches = set()
         self.episodes = None
         self.speakers = None
+        self.alerts = None
         self.note_ids = ()
         self.sessions = []
         self.people = {}
 
     def current(self, db, now):
+        if self.alerts:
+            ids,prior = self.alerts
+            if _alerts(db,ids) != prior:
+                return False
         if self.speakers:
             from . import org_spoken
             ids,prior=self.speakers
@@ -223,6 +237,9 @@ class Inputs:
         if not org_coordination.integrated(db):
             return
         messages = context["messages"]
+        alerts = [m["id"] for m in messages if m.get("kind") == "infrastructure"]
+        if alerts:
+            self.alerts = alerts, _alerts(db,alerts)
         actor = context["you"]["id"]
         if request := context.get("decision_request"):
             self.filter(db,now,"event",[request["event_id"]])

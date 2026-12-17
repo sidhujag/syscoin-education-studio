@@ -30,10 +30,10 @@ def offer(db,who,context,schema):
     guidance=_offer(db,who,context,schema)
     if "inbox_for" in schema["properties"] and not context.get("group_request"):
         ids=org_replies.questions(context)+list(_checks(context))
-        if len(ids)>1:
+        if ids:
             schema["properties"]["inbox_question"]={"type":"integer","enum":[0,*ids]}
             guidance+=("\nSet inbox_question to the ID of the owner message or colleague's check requesting "
-                       "that inbox. Use 0 if unrelated. Put answers to other owner questions in other_answer.")
+                       "that inbox. Use 0 for independent setup or no request. Put answers to other owner questions in other_answer.")
     return guidance
 
 
@@ -108,16 +108,14 @@ def _receipts(db,*,create=False):
 def _answering(context,result):
     checks=_checks(context)
     chosen=result.get("inbox_question")
-    if chosen:
+    if chosen is not None:
         return chosen if chosen in checks else None
-    # A single unambiguous reply is also a structured selection. In particular,
-    # a fresh DM arriving alongside this check does not own the receipt.
+    # Compatibility with older replies without a selection. Even a single
+    # answered check can be unrelated to an independent setup this turn.
     answered={key for key,sender in checks.items() for mail in result.get("messages",())
               if mail.get("to")==sender and mail.get("body","").strip()
               and key in mail.get("answering",[key])}
-    if len(answered)>1:
-        # Old replies can cover several checks without selecting a source.
-        # Retain the legacy filter only within the explicitly answered set.
+    if answered:
         answered={m["id"] for key in ("messages","open_checks") for m in context.get(key,())
                   if m["id"] in answered and inbox._ACCOUNT.search(m.get("body") or "")}
     return next(iter(answered)) if len(answered)==1 else None
@@ -215,7 +213,8 @@ def request(db,actor,now,context,result):
     label=result.get("inbox_for","").strip()
     private,question=_destination(context)
     source=_answering(context,result) if label else None
-    if source:
+    standalone=bool(label and result.get("inbox_question")==0)
+    if source or standalone:
         private,question=False,None
     linked_question=result.get("inbox_question")
     if (label and private and type(linked_question)==int and not question and not context.get("voice_request")
@@ -246,11 +245,13 @@ def request(db,actor,now,context,result):
     # The original manager owns a delegated receipt. A different DM at the
     # delegate should see only its independent answer.
     def reply(text):
-        if source and not follow and org_replies.questions(context) and result.get("other_answer"):
+        if (source or standalone) and not follow and org_replies.questions(context):
+            if not result.get("other_answer"):
+                return None
             try:
-                return store.clean(result["other_answer"][:1500],1500,"additional answer",optional=True) or text
+                return store.clean(result["other_answer"][:1500],1500,"additional answer",optional=True) or None
             except ValueError:
-                return text
+                return None
         if follow and len(context.get("owner_followups",()))>1 and not result.get("other_answer"):
             separate=result.get("report","").strip()
             if separate and separate!=text:

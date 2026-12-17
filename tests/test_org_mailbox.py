@@ -322,6 +322,24 @@ class Requests(TestCase):
         self.assertTrue(f.tick(after=5,report="Still pending."))
         self._assert_private_receipt(q)
 
+    def test_unrelated_setup_does_not_replace_a_check_or_a_private_answer(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:engineering",1,True,f.now)
+        f.ask("coordinator","Ask Mika which release Flint is checking.")
+        self.assertTrue(f.tick(messages=[scripted.mail("engineering","Which release is he checking?")]))
+        f.ask("engineering","Who covers protocol?")
+        self.assertTrue(f.tick(after=5,email_plan="agentmail",inbox_for="self",inbox_question=0,
+                               messages=[scripted.mail("coordinator","Flint is checking release 7.3.")],
+                               other_answer="Flint covers protocol."))
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="Flint is checking release 7.3."))
+        with store.database(f.path,write=True) as db:
+            org_mailbox.receipt(db,"engineering",f.now+2,address="verified@example.invalid")
+            for thread,answer in [("dm:engineering","Flint covers protocol."),("dm:coordinator","7.3")]:
+                entries=org_chat.history(db,f.now+3,thread)["items"]
+                self.assertIn(answer,entries[-1]["body"])
+                self.assertNotIn("verified@example.invalid",str(entries))
+
     def test_one_of_two_checks_is_selected_without_using_their_wording(self):
         f=self.f
         cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)

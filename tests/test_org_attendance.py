@@ -112,6 +112,50 @@ class Attendance(TestCase):
             self.assertIn("staying out",body)
             self.assertIn("Sol",body)
 
+    def test_later_question_does_not_renew_superseded_attendance_command(self):
+        f=self.f
+        first=self.join()
+        room=f.owner_action("create_group",title="Pali",members=[ACTOR,PEER])["group_id"]
+        old=f.owner_action("group_message",group_id=room,revision=1,body="@Kiko rejoin.")["event_id"]
+        f.ask(ACTOR,"Please leave for privacy.")
+        f.owner_action("group_message",group_id=room,revision=1,body="@Kiko and what's your role?")
+        self.assertTrue(f.tick(meet_action="leave"))
+        self.assertTrue(f.tick(after=5,meet_action="join",meet_request=old,other_answer="I work on Spanish examples."))
+        self.assertNotIn(old,f.sent[-1]["meet"]["current_requests"])
+        cloud_voice.end(self.service,first,departed=True)
+        f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        with self.db() as db:
+            self.assertIn("Spanish examples",org_chat.history(db,f.now,"group:"+str(room))["items"][-1]["body"])
+
+    def test_older_group_leave_and_later_role_do_not_reverse_owner_rejoin(self):
+        f=self.f
+        first=self.join()
+        room=f.owner_action("create_group",title="Pali",members=[ACTOR,PEER])["group_id"]
+        old=f.owner_action("group_message",group_id=room,revision=1,body="@Kiko please leave.")["event_id"]
+        f.ask(ACTOR,"The private part is over, please rejoin.")
+        f.owner_action("group_message",group_id=room,revision=1,body="@Kiko what do you do?")
+        self.assertTrue(f.tick(meet_action="rejoin"))
+        cloud_voice.end(self.service,first,departed=True)
+        f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertTrue(f.tick(after=5,meet_action="leave",meet_request=old,other_answer="I work on Spanish examples."))
+        self.assertNotIn(old,f.sent[-1]["meet"]["current_requests"])
+        self.assertIn(ACTOR,self.sync())
+
+    def test_another_watcher_shortens_both_admission_and_transcript(self):
+        from studio import cloud_meet
+        ticket=self.join()
+        self.events[ACTOR]=replace(self.events[ACTOR],end=self.f.now+6)
+        self.f.now+=4
+        cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:self.events),None,self.f.now,set())
+        self.f.now+=3
+        lines=[dict(id="before",role="assistant",text="Goodbye.",**{"from":5800,"to":5999}),
+               dict(id="after",role="assistant",text="Late.",**{"from":6000,"to":6080})]
+        result=cloud_voice.process(self.service,ticket,dict(lines=lines,seconds=7),meeting=True,terminal=True)
+        self.assertEqual(result["accepted"],[0])
+        self.assertEqual(self.f.one("SELECT expires FROM org_calls WHERE ticket=?",ticket)[0],self.f.now-1)
+
     def test_calendar_poll_order_including_empty_result_and_replacement(self):
         from studio import cloud_meet
         now=self.f.now

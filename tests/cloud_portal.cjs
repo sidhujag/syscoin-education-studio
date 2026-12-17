@@ -2089,6 +2089,26 @@ test("A local token file can only reconnect a selected set of existing inboxes",
   for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
   assert.equal((await p.textContent("body")).includes(key),false);
 });
+test("Lost reconnect receipt checks the saved scope without resending or granting provisioning",async t=>{
+  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
+  const original=handlers.resource;
+  handlers.resource=data=>{
+    original(data).providers.botsinbox.existing_only=true;
+    return "drop";
+  };
+  const choose=(selector,name,text)=>p.setInputFiles(selector,{name,mimeType:"text/plain",buffer:Buffer.from(text)});
+  await p.selectOption("#provider","botsinbox");
+  await choose("#inbox-file","links.json",JSON.stringify([{member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"}]));
+  await choose("#inbox-token","demo.token",code);
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('No confirmation')");
+  await p.click("#resource-refresh");
+  await p.waitForSelector("#resource-status:has-text('Check the linked addresses')");
+  for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
+  assert.equal(await p.isDisabled("#compute-save"),true);
+  assert.match(await p.textContent("#provider-state"),/Existing inboxes only/);
+  assert.equal(posts.length,1);
+});
 test("A retirement while opening a reconnect file cancels cleanly",async t=>{
   const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
   await p.selectOption("#provider","botsinbox");

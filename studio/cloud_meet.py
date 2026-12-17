@@ -326,6 +326,11 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 part=lines[-1] if lines else None
                 if (not part or part["role"]!=role or len(part["text"])+len(event.delta)>1800
                         or event.start_ms<part["from"] or event.start_ms-part["to"]>900
+                        # Keep completed sentences independent if the next
+                        # caption crosses a newly shortened meeting cutoff.
+                        or (role=="assistant" and event.start_ms>=part["to"]
+                            and part["text"].rstrip().endswith((".","?","!","。","？","！"))
+                            and not (part["text"].endswith(".") and event.delta[0].isdigit()))
                         # Preserve every pause, including a short reply and a split
                         # decimal. Only speaker evidence can bridge a pause later.
                         or (role=="user" and (event.start_ms!=part["to"]

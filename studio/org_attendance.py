@@ -76,6 +76,19 @@ def _change(db, ticket, state, *, through=None):
         WHERE ticket=?""",(state,state,_last(db) if through is None else through,ticket))
 
 
+def _pending(db,actor,after,seen=()):
+    """Outstanding instructions to this same member, across conversations."""
+    params=(actor,after,store.compact(seen))
+    if db.execute("""SELECT 1 FROM org_events WHERE member_id='owner' AND peer_id=?
+            AND kind='message' AND unread AND id>?
+            AND id NOT IN (SELECT value FROM json_each(?))""",params).fetchone():
+        return True
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_routes'").fetchone()
+        and db.execute("""SELECT 1 FROM org_chat_routes r JOIN org_events e ON r.event=e.id
+            WHERE r.member=? AND e.member_id='owner' AND e.id>? AND r.answer IS NULL
+            AND e.id NOT IN (SELECT value FROM json_each(?))""",params).fetchone())
+
+
 def sync(db, events, now):
     """Publish a verified poll. Never extend a cutoff or follow a substituted link."""
     if not events and not installed(db):
@@ -96,10 +109,17 @@ def sync(db, events, now):
             continue
         invite=replace(invite,end=min(invite.end,row["expires"]),attempt=row["attempt"])
         db.execute("UPDATE org_attendance SET checked=?,expires=? WHERE ticket=?",(now,invite.end,ticket))
+        if invite.end<row["expires"]:
+            # The watcher publishing a shorter invitation may not own the
+            # socket. Close the same receipt window in this transaction.
+            db.execute("""UPDATE org_calls SET expires=min(expires,?) WHERE ticket=?
+                       AND channel='Meet' AND status IN ('opening','live')""",(invite.end,ticket))
         if row["state"]=="active":
             current[actor]=invite
             continue
-        if (row["state"] not in ("ready","return") or row["bot"]
+        if row["state"]=="waiting" and _pending(db,actor,row["after_event"]):
+            continue
+        if (row["state"] not in ("ready","return","waiting") or row["bot"]
                 or _another_visit(db,actor,invite.binding,invite.room,now)):
             continue
         if db.execute("""SELECT 1 FROM org_calls WHERE actor=? AND status IN ('opening','live')
@@ -107,7 +127,7 @@ def sync(db, events, now):
                     (channel='Studio call' AND expires>? AND coalesce(last_ping,start)>=?))""",
                 (actor,now-RECEIPT_GRACE,now,now-120)).fetchone():
             continue
-        if row["state"]=="return":
+        if row["state"] in ("return","waiting"):
             invite=replace(invite,attempt=invite.attempt+1)
             db.execute("""UPDATE org_attendance SET ticket=?,attempt=?,state='ready',revision=revision+1
                           WHERE ticket=?""",(invite.ticket,invite.attempt,ticket))
@@ -254,16 +274,17 @@ def in_call(db,ticket):
         return _reference(row)
 
 
-def _source(db,actor,context):
+def _sources(db,actor,context):
     # Priority can be inherited from a delegated task. It isn't an owner instruction.
     ids=[m["id"] for m in context.get("messages",()) if m.get("sender")=="owner"
          and m.get("kind","message")=="message" and m.get("body") and not m.get("held_event")]
     if group:=context.get("group_request"):
         ids=group["posts"] if not context.get("team_result") else []
-    if ids:
-        return db.execute("""SELECT max(id) FROM org_events WHERE member_id='owner'
+    if not ids:
+        return []
+    return [r[0] for r in db.execute("""SELECT id FROM org_events WHERE member_id='owner'
             AND id IN (SELECT value FROM json_each(?)) AND
-            ((kind='message' AND peer_id=?) OR kind='group')""",(store.compact(ids),actor)).fetchone()[0]
+            ((kind='message' AND peer_id=?) OR kind='group') ORDER BY id""",(store.compact(ids),actor))]
 
 
 def due(db,now):
@@ -286,8 +307,8 @@ def offer(db,actor,now,context,schema):
     row=_current(db,actor,now)
     if not row or row["state"]=="decide" and row["expires"]<=now+15:
         return ""
-    source=_source(db,actor,context)
-    owner=bool(source and source>row["after_event"])
+    sources=_sources(db,actor,context)
+    owner=bool(sources and sources[-1]>row["after_event"])
     group=context.get("group_request")
     handoff=any(m.get("kind")=="handoff" and m.get("body") and m["id"]>row["after_event"]
                 for m in context.get("messages",()))
@@ -298,6 +319,8 @@ def offer(db,actor,now,context,schema):
     # Unlike the short-lived action reference, this opaque identifier
     # survives admission and a reconnect to the same invitation.
     info["occurrence"]=_occurrence(row)
+    if owner and _pending(db,actor,sources[0],sources):
+        info["pending_through"]=_last(db)
     if row["state"]=="decide":
         peers=db.execute("""SELECT m.name,a.attempt FROM org_attendance a
             JOIN org_calls c ON c.ticket=a.ticket JOIN org_members m ON m.id=a.actor
@@ -311,6 +334,11 @@ def offer(db,actor,now,context,schema):
     schema["properties"]["meet_status"]={"type":"boolean"}
     schema["properties"]["other_answer"]={"type":"string"}
     schema["required"].append("meet_action")
+    if len(sources)>1:
+        info["current_requests"]=[i for i in sources if i>row["after_event"]]
+        schema["properties"]["meet_request"]={"type":"integer","enum":[0,*sources]}
+        return GUIDE+("\nSet meet_request to the exact message ID asking for the change. Only current_requests "
+                      "can change attendance. Use 0 for no change. Later unrelated questions never renew an old instruction.")
     return GUIDE
 
 
@@ -366,7 +394,13 @@ def apply(db,actor,now,context,result):
         return
     action=result.get("meet_action","none")
     row=_matching(db,actor,now,info["reference"])
-    source=_source(db,actor,context)
+    sources=_sources(db,actor,context)
+    # The most recent message in a batch may have nothing to do with Meet.
+    # For a previously stored response without a source use the oldest
+    # possible instruction, never a later question to lift a privacy hold.
+    source=result.get("meet_request",sources[0] if sources else None)
+    if action!="none" and sources and source not in sources:
+        return "I couldn’t match the attendance change to a current request."
     if action=="leave":
         if source and not row and installed(db):
             for candidate in db.execute("SELECT * FROM org_attendance WHERE actor=? AND expires>?",(actor,now)):
@@ -379,7 +413,7 @@ def apply(db,actor,now,context,result):
                        action,owner=bool(source),through=source)["status"]
     try:
         if action=="none":
-            if source and result.get("meet_status",True):
+            if sources and result.get("meet_status",True):
                 current=_current(db,actor,now)
                 if not current or _occurrence(current)!=info.get("occurrence"):
                     return "I can’t confirm my attendance. The invitation has changed or is no longer current."
@@ -390,12 +424,15 @@ def apply(db,actor,now,context,result):
         # Don't let an older turn race a newer request to stay out. The next
         # turn has the full conversation, including same-second corrections.
         after=source or (row["after_event"] if row else 0)
-        if (db.execute("""SELECT 1 FROM org_events WHERE member_id='owner' AND peer_id=?
-                AND kind='message' AND unread AND id>?""",(actor,after)).fetchone()
-                or db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_routes'").fetchone()
-                and db.execute("""SELECT 1 FROM org_chat_routes r JOIN org_events e ON r.event=e.id
-                    WHERE r.member=? AND e.member_id='owner' AND e.id>? AND r.answer IS NULL""",
-                    (actor,after)).fetchone()):
+        if _pending(db,actor,after,sources):
+            # A different thread can already have a newer question queued.
+            # Preserve the owner's order, but wait for that question before
+            # admission. A later leave cancels the pending return on its own.
+            if (source and row and row["state"]!="ready" and info.get("pending_through")
+                    and not _pending(db,actor,info["pending_through"])
+                    and request(db,actor,now,info["reference"],action,owner=True,through=source)["accepted"]):
+                _change(db,row["ticket"],"waiting")
+                return "I’ll check the newer message before rejoining. Admission is pending."
             return "A newer message arrived. I haven’t requested admission. Ask me again if I should join."
         return request(db,actor,now,info["reference"],action,owner=bool(source),through=source)["status"]
     finally:

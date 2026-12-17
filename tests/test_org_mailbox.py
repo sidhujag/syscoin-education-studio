@@ -270,6 +270,88 @@ class Requests(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_inbox_receipts").fetchone())
         self.assertEqual(f.usage()["calls"],3)
 
+    def _ask_manager(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)
+        q=f.ask("coordinator","Ask Mika for Bina’s inbox.")
+        self.assertTrue(f.tick(messages=[scripted.mail("engineering","Arrange an inbox for Bina.")]))
+        return q,f.one("SELECT id FROM org_events WHERE kind='handoff'")[0]
+
+    def test_delegate_receipt_ignores_a_different_dm_and_survives_a_pause_before_return(self):
+        f=self.f
+        q,handoff=self._ask_manager()
+        other=f.ask("engineering","Who covers protocol?")
+        self.assertTrue(f.tick(after=5,inbox_for="auxpow",inbox_question=handoff,
+                               other_answer="Flint Ochoa covers protocol.",
+                               messages=[scripted.mail("coordinator","Waiting for verification.")]))
+        self.assertEqual(tuple(f.one("SELECT requester,question,handoff FROM org_inbox_receipts")),
+                         ("coordinator",q,handoff))
+        with store.database(f.path,write=True) as db:
+            reply=org_chat.history(db,f.now,"dm:engineering")["items"][-1]
+            self.assertEqual((reply["answers"],reply["body"]),([other],"Flint Ochoa covers protocol."))
+            org_mailbox.receipt(db,"auxpow",f.now,problem="Checking again later.",waiting=True)
+        cloud_mail.configure(f.path,"agentmail:auxpow",2,False,f.now+1)
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="No request submitted."))
+        with store.database(f.path) as db:
+            self.assertIn("on hold",org_chat.history(db,f.now,"dm:coordinator")["items"][-1]["body"])
+        cloud_mail.configure(f.path,"agentmail:auxpow",3,True,f.now+1)
+        f.restart()
+        self._assert_private_receipt(q)
+
+    def _assert_private_receipt(self,q):
+        f=self.f
+        with store.database(f.path,write=True) as db:
+            for _ in range(2):
+                org_mailbox.receipt(db,"auxpow",f.now+2,address="verified@example.invalid")
+            history=org_chat.history(db,f.now+3,"dm:coordinator")["items"]
+            self.assertEqual(sum("verified@example.invalid" in m["body"] for m in history),1)
+            self.assertEqual(history[-1]["reply_to"],q)
+            self.assertNotIn("verified@example.invalid",str(org_chat.history(db,f.now+3,"dm:engineering")))
+
+    def test_nested_with_restarts_keeps_one_delivery_on_the_root_question(self):
+        f=self.f
+        q,handoff=self._ask_manager()
+        self.assertTrue(f.tick(after=5,messages=[scripted.mail("protocol","Set up the requested inbox.")]))
+        f.restart()
+        self.assertTrue(f.tick(after=5,inbox_for="auxpow",messages=[scripted.mail("engineering","Requested.")]))
+        self.assertEqual(tuple(f.one("SELECT requester,question FROM org_inbox_receipts")),("coordinator",q))
+        f.restart()
+        self.assertTrue(f.tick(after=5,messages=[dict(scripted.mail("coordinator","Pending."),answering=[handoff])]))
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="Still pending."))
+        self._assert_private_receipt(q)
+
+    def test_one_of_two_checks_is_selected_without_using_their_wording(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)
+        other=f.ask("coordinator","Please ask who covers protocol.")
+        original=f.ask("coordinator","Please check setup too.")
+        self.assertTrue(f.tick(messages=[dict(scripted.mail("engineering","First question"),for_owner=other),
+                                        dict(scripted.mail("engineering","Second question"),for_owner=original)]))
+        checks=[r[0] for r in f.rows("SELECT id FROM org_events WHERE kind='handoff' ORDER BY id")]
+        both=dict(scripted.mail("coordinator","Flint covers protocol. Pending."),answering=checks)
+        self.assertTrue(f.tick(after=5,inbox_for="auxpow",inbox_question=checks[1],messages=[both]))
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="Flint covers protocol."))
+        self.assertEqual(len(f.sent[-1]["owner_followups"]),2)
+        with store.database(f.path) as db:
+            self.assertIn("Flint covers protocol.",org_chat.history(db,f.now,"dm:coordinator")["items"][-1]["body"])
+        self._assert_private_receipt(original)
+
+    def test_retired_delegate_cannot_pass_the_address_to_a_replacement(self):
+        f=self.f
+        self._ask_manager()
+        self.assertTrue(f.tick(after=5,inbox_for="auxpow",messages=[scripted.mail("coordinator","Pending.")]))
+        self.assertTrue(f.tick(after=5))
+        with store.database(f.path,write=True) as db:
+            replacement=store.retire(db,f.now+1,store.member(db,"engineering"),"New branch owner.",True,owner=True)
+        f.restart()
+        with store.database(f.path,write=True) as db:
+            org_mailbox.receipt(db,"auxpow",f.now+2,address="private@example.invalid")
+            for actor in ("coordinator","engineering",replacement):
+                self.assertNotIn("private@example.invalid",str(org_chat.history(db,f.now+3,"dm:"+actor)))
+
     def test_private_plan_only_intent_and_repeated_grant(self):
         f=self.f
         slot="botsinbox:auxpow"

@@ -782,7 +782,7 @@ function drawMeet(meet,stale=false){
   bar.hidden=false;
   const waiting=voice.active()&&["ready","return"].includes(meet.state);
   const label=waiting?"waiting for your call to end":{ready:"waiting to join",active:"connecting",return:"rejoining",decide:"disconnected",
-    dropped:"checking connection",out:"out of call"}[meet.state]||meet.state;
+    waiting:"checking newer message",dropped:"checking connection",out:"out of call"}[meet.state]||meet.state;
   const warning=meetRequest?.failed?" · "+(meetRequest.choice==="leave"?"Leave unconfirmed. Try again.":"Change unconfirmed. Try again."):"";
   text("meet-status",meetStale?"Meet · status unconfirmed. Checking again."+
     (meetRequest?.failed?" "+(meetRequest.choice==="leave"?"Leave":"Change")+" unconfirmed.":""):

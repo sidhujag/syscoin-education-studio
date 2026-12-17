@@ -1121,9 +1121,6 @@ def process_one(swarm, *, clock=time.time):
                 schema["properties"]["other_answer"]={"type":"string"}
                 instructions+=("\nIf requesting an inbox, put any answer to other questions in other_answer. "
                                "In a group it must be suitable for the group. Otherwise leave it empty.")
-                if not context.get("group_request") and len(ids:=org_replies.questions(context))>1:
-                    schema["properties"]["inbox_question"]={"type":"integer","enum":[0,*ids]}
-                    instructions+=" Set inbox_question to the owner message ID requesting that inbox, or 0 if none."
             if (context.get("group_request",{}).get("owner") if context.get("group_request") else
                     context.get("owner_followups") or any(m.get("sender")=="owner" and m.get("body")
                     and m.get("kind")=="message" for m in context["messages"])):

@@ -15,7 +15,7 @@ export function resourcePanel({api,visible,expires,members}){
     else $("resource-refresh").before($("resource-status"));
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
-  let mailRoster;
+  let mailRoster, unconfirmedLink;
   function update(){
     // A dashboard poll already has the current roster, even without a paired server.
     // Keep the picker and any draft untouched when its labels and IDs have not changed.
@@ -153,7 +153,7 @@ export function resourcePanel({api,visible,expires,members}){
     text("enrollment","");text("compute-secret","");
   }
   function resetResources(){
-    resourceEpoch++;requesting=false;inventory=null;mailRoster=null;
+    resourceEpoch++;requesting=false;inventory=null;mailRoster=null;unconfirmedLink=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
@@ -176,6 +176,7 @@ export function resourcePanel({api,visible,expires,members}){
     }
     $("inbox-token-picker").hidden=$("provider").value!=="botsinbox"||!$("inbox-file").files.length;
     $("compute-key").disabled=wait||inactive||!!tokenFile();
+    if(!tokenFile()&&!$("compute-key").value.trim())$("compute-save").disabled=true;
     if(inactive){
       $("compute-save").disabled=$("inbox-token").disabled=$("inbox-file").disabled=true;
       $("inbox-token-picker").hidden=true;
@@ -339,8 +340,17 @@ export function resourcePanel({api,visible,expires,members}){
         remove:"Key removed.",reveal:"",check:""})[action]||"";
       if(file){
         if(!result.reconnected)throw Error();
+        unconfirmedLink=null;
         $("inbox-file").value="";
         message="Reconnected "+result.reconnected+(result.reconnected===1?" inbox.":" inboxes.");
+      }else if(!action&&unconfirmedLink?.slot===slot){
+        const provider=selectedProvider();
+        if(provider.configured&&provider.existing_only&&provider.revision===unconfirmedLink.revision&&
+           unconfirmedLink.file===$("inbox-file").files[0]&&!keyEditing()){
+          $("inbox-file").value="";
+          message="Existing inboxes only. The connection changed. Check the linked addresses before retrying.";
+        }
+        unconfirmedLink=null;
       }
       if(action==="check"){
         const c=result.check;
@@ -365,6 +375,7 @@ export function resourcePanel({api,visible,expires,members}){
         text("resource-status","Couldn’t verify all the inboxes. Check the key, team and reconnect file. Nothing was saved.");
         return;
       }
+      if(file)unconfirmedLink={slot,revision:prev.revision+1,file};
       placeStatus();
       inventory=null;
       text("resource-status",e.status?e.message:"No confirmation. Refresh before trying again.");
@@ -386,6 +397,7 @@ export function resourcePanel({api,visible,expires,members}){
   for(const id of ["server","provider","mail-member"])$(id).onchange=()=>{
     $("rent-ok").checked=false;
     if(id==="provider"||id==="mail-member"){
+      unconfirmedLink=null;
       $("compute-budget").value=$("inbox-file").value=$("inbox-token").value=$("compute-key").value="";
       if(id==="provider"){
         $("mail-member").value="";

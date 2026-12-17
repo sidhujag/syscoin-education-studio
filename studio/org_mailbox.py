@@ -16,7 +16,28 @@ def _private_topic(context):
     return " ".join(topics)
 
 
+def _checks(context):
+    """Only delivered messages or current, explicit open checks can be selected."""
+    if any(context.get(k) for k in ("group_request","voice_request","voice_followup","owner_followups","team_result")):
+        return {}
+    checks={m["id"]:m["sender"] for m in context.get("messages",())
+            if m.get("kind")=="handoff" and m.get("body") and not m.get("held_event")}
+    checks.update((m["id"],m["sender"]) for m in context.get("open_checks",()))
+    return checks
+
+
 def offer(db,who,context,schema):
+    guidance=_offer(db,who,context,schema)
+    if "inbox_for" in schema["properties"] and not context.get("group_request"):
+        ids=org_replies.questions(context)+list(_checks(context))
+        if len(ids)>1:
+            schema["properties"]["inbox_question"]={"type":"integer","enum":[0,*ids]}
+            guidance+=("\nSet inbox_question to the ID of the owner message or colleague's check requesting "
+                       "that inbox. Use 0 if unrelated. Put answers to other owner questions in other_answer.")
+    return guidance
+
+
+def _offer(db,who,context,schema):
     if context.get("reading_project") or "huddle" in context:
         return ""
     if not inbox.provisioning(db,who["id"]):
@@ -74,59 +95,138 @@ def _receipts(db,*,create=False):
             return False
         db.execute("""CREATE TABLE org_inbox_receipts(
             member_id TEXT NOT NULL, requester TEXT NOT NULL, question INTEGER, waiting INTEGER DEFAULT 0,
-            voice_notes TEXT NOT NULL DEFAULT '[]',
+            voice_notes TEXT NOT NULL DEFAULT '[]', handoff INTEGER,
             PRIMARY KEY(member_id,requester))""")
-    elif "voice_notes" not in fields:
-        db.execute("ALTER TABLE org_inbox_receipts ADD COLUMN voice_notes TEXT NOT NULL DEFAULT '[]'")
+    else:
+        if "voice_notes" not in fields:
+            db.execute("ALTER TABLE org_inbox_receipts ADD COLUMN voice_notes TEXT NOT NULL DEFAULT '[]'")
+        if "handoff" not in fields:
+            db.execute("ALTER TABLE org_inbox_receipts ADD COLUMN handoff INTEGER")
     return True
 
 
-def _remember_handoff(db,actor,context,ident):
-    # Record the structured action on one actual incoming check. Do not
-    # infer an origin from timing, names in a reply or a pending provider.
-    if context.get("group_request") or context.get("voice_request") or context.get("voice_followup"):
-        return
-    checks=[m["id"] for m in context.get("messages",()) if m.get("kind")=="handoff"
-            and not m.get("held_event") and inbox._ACCOUNT.search(m.get("body") or "")]
-    if len(checks)!=1 or not org_replies._installed(db):
-        return
-    event=checks[0]
-    if db.execute("""SELECT 1 FROM org_chat_routes r LEFT JOIN org_events q ON q.id=r.question
-                WHERE r.member=? AND r.event=? AND r.answer IS NULL AND r.room IS NULL
-                AND (r.voice IS NOT NULL OR (q.member_id='owner' AND q.kind='message'))""",
-                  (actor,event)).fetchone():
-        db.execute("""CREATE TABLE IF NOT EXISTS org_mail_handoffs(
-            event INTEGER PRIMARY KEY REFERENCES org_events(id), target TEXT NOT NULL REFERENCES org_members(id))""")
-        db.execute("INSERT OR IGNORE INTO org_mail_handoffs VALUES(?,?)",(event,ident))
+def _answering(context,result):
+    checks=_checks(context)
+    chosen=result.get("inbox_question")
+    if chosen:
+        return chosen if chosen in checks else None
+    # A single unambiguous reply is also a structured selection. In particular,
+    # a fresh DM arriving alongside this check does not own the receipt.
+    answered={key for key,sender in checks.items() for mail in result.get("messages",())
+              if mail.get("to")==sender and mail.get("body","").strip()
+              and key in mail.get("answering",[key])}
+    if len(answered)>1:
+        # Old replies can cover several checks without selecting a source.
+        # Retain the legacy filter only within the explicitly answered set.
+        answered={m["id"] for key in ("messages","open_checks") for m in context.get(key,())
+                  if m["id"] in answered and inbox._ACCOUNT.search(m.get("body") or "")}
+    return next(iter(answered)) if len(answered)==1 else None
 
 
-def _returned(db,actor,context):
+def _origin(db,now,source,ident,member=None):
+    """Walk back through the exact checks. Never cross a group or a shared call."""
+    if not org_replies._installed(db):
+        return
+    try:
+        path={p["id"] for p in org_roster._lineage(db,ident)}
+    except ValueError:
+        return
+    event=source
+    while event:
+        row=db.execute("""SELECT r.*,e.member_id AS actor,q.kind,q.member_id AS sender,q.peer_id
+            FROM org_chat_routes r JOIN org_events e ON e.id=r.event AND e.peer_id=r.member
+            JOIN org_chat_log l ON l.event_id=e.id AND l.thread LIKE 'pair:%'
+            LEFT JOIN org_events q ON q.id=r.question
+            WHERE e.kind='handoff' AND r.event=? AND r.room IS NULL""",(event,)).fetchone()
+        if (not row or member and row["member"]!=member or
+                row["member"] not in path or row["actor"] not in path
+                or org_chat._held(db,now,[event,row["question"],row["answer"],row["report"]])):
+            return
+        if row["voice"]:
+            from . import org_lineage, org_spoken
+            if (org_spoken.installed(db) and not org_lineage.Inputs().filter(db,now,"note",[row["voice"]])
+                    and db.execute("""SELECT 1 FROM org_voice_tools t JOIN org_calls c ON c.id=t.call
+                       JOIN org_notes n ON n.id=json_extract(t.result,'$.note') AND n.member_id=c.actor
+                       WHERE c.actor=? AND c.channel='Studio call' AND n.id=? AND json_extract(t.result,'$.work')=1
+                       AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL""",
+                       (row["actor"],row["voice"])).fetchone()):
+                return row
+            return
+        if row["peer_id"]!=row["actor"] or not row["question"] or row["question"]>=event:
+            return
+        if row["kind"]=="message" and row["sender"]=="owner":
+            if db.execute("SELECT 1 FROM org_chat_log WHERE event_id=? AND thread=?",
+                          (row["question"],"dm:"+row["actor"])).fetchone():
+                return row
+            return
+        event,member=row["question"],row["actor"]
+
+
+def _listen(db,ident,actor,question,note=None,source=None):
+    _receipts(db,create=True)
+    db.execute("""INSERT INTO org_inbox_receipts(member_id,requester,question,handoff) VALUES(?,?,?,?)
+        ON CONFLICT(member_id,requester) DO UPDATE SET question=coalesce(excluded.question,question),
+        handoff=excluded.handoff""",(ident,actor,question,source))
+    if note:
+        db.execute("""UPDATE org_inbox_receipts SET voice_notes=json_insert(voice_notes,'$[#]',?)
+                      WHERE member_id=? AND requester=? AND ? NOT IN (SELECT value FROM json_each(voice_notes))""",
+                   (note,ident,actor,note))
+
+
+def _remember_handoff(db,actor,now,source,ident,*,pending=True):
+    row=_origin(db,now,source,ident,actor)
+    if not row or row["report"]:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS org_mail_handoffs(
+        event INTEGER PRIMARY KEY REFERENCES org_events(id), target TEXT NOT NULL REFERENCES org_members(id),
+        source INTEGER REFERENCES org_events(id))""")
+    if not any(col[1]=="source" for col in db.execute("PRAGMA table_info(org_mail_handoffs)")):
+        db.execute("ALTER TABLE org_mail_handoffs ADD COLUMN source INTEGER")
+    db.execute("INSERT OR IGNORE INTO org_mail_handoffs(event,target,source) VALUES(?,?,?)",
+               (row["event"],ident,source))
+    if pending:
+        _listen(db,ident,row["actor"],row["question"],row["voice"],source)
+
+
+def _returned(db,actor,now,context):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_mail_handoffs'").fetchone():
         return
     rows=context.get("owner_followups",())
     if context.get("voice_followup"):
         rows=[context.get("team_result") or {}]
-    if len(rows)!=1:
-        return
-    row=rows[0]
-    linked=db.execute("""SELECT h.target FROM org_mail_handoffs h JOIN org_chat_routes r USING(event)
-       JOIN org_events e ON e.id=r.event WHERE e.member_id=? AND r.event=? AND r.answer=?
-       AND r.room IS NULL AND r.report IS NULL""",(actor,row.get("event"),row.get("answer"))).fetchone()
-    return linked[0] if linked else None
+    linked=[]
+    for row in rows:
+        hand=db.execute("""SELECT h.* FROM org_mail_handoffs h JOIN org_chat_routes r USING(event)
+           JOIN org_events e ON e.id=r.event WHERE e.member_id=? AND r.event=? AND r.answer=?
+           AND r.room IS NULL AND r.report IS NULL""",(actor,row.get("event"),row.get("answer"))).fetchone()
+        if hand:
+            source=dict(hand).get("source") or hand["event"]
+            origin=_origin(db,now,source,hand["target"])
+            if origin and origin["event"]==hand["event"]:
+                linked.append((hand["target"],origin["question"],source))
+            else:
+                return None,None,None
+    if len(linked)==1:
+        return linked[0]
 
 
 def request(db,actor,now,context,result):
     """Resolve the current reporting chain at commit. Reuse the normal worker and its stable request."""
     label=result.get("inbox_for","").strip()
     private,question=_destination(context)
+    source=_answering(context,result) if label else None
+    if source:
+        private,question=False,None
     linked_question=result.get("inbox_question")
     if (label and private and type(linked_question)==int and not question and not context.get("voice_request")
             and not context.get("voice_followup") and linked_question in org_replies.questions(context)):
         question=linked_question
-    follow=False
+    follow=_returned(db,actor,now,context) if private else None
+    if follow:
+        label,question,source=follow
+        if not label:
+            return "That earlier inbox request is no longer current. I can’t confirm an address."
     if not label and private:
-        label=_returned(db,actor,context)
-        follow=bool(label)
         # email_plan also authorizes self-setup. Bind it only after the
         # exact choice was accepted in this turn for an inbox question.
         topic=_private_topic(context)
@@ -143,26 +243,47 @@ def request(db,actor,now,context,result):
     if not target:
         return "I couldn’t identify one current member on my team. No inbox was requested."
     ident=target["id"]
+    # The original manager owns a delegated receipt. A different DM at the
+    # delegate should see only its independent answer.
+    def reply(text):
+        if source and not follow and org_replies.questions(context) and result.get("other_answer"):
+            try:
+                return store.clean(result["other_answer"][:1500],1500,"additional answer",optional=True) or text
+            except ValueError:
+                return text
+        if follow and len(context.get("owner_followups",()))>1 and not result.get("other_answer"):
+            separate=result.get("report","").strip()
+            if separate and separate!=text:
+                return text+"\n\n"+separate[:1500]
+        return text
     mine=ident==actor
     subject="My" if mine else target["name"]+"’s"
     linked=db.execute("SELECT 1 FROM org_accounts WHERE member_id=? AND channel='email'",(ident,)).fetchone()
     if linked:
         from . import cloud_calendar
+        if source and not follow:
+            _remember_handoff(db,actor,now,source,ident,pending=False)
         address=cloud_calendar.contacts(db).get(ident)
         if not address:
-            return subject+" existing inbox needs verification. I didn’t request a duplicate."
+            return reply(subject+" existing inbox needs verification. I didn’t request a duplicate.")
         if private:
-            return subject+" verified address is "+address+"."
-        return subject+" inbox is already linked."
+            return reply(subject+" verified address is "+address+".")
+        return reply(subject+" inbox is already linked.")
     available=inbox.options(db,ident)
-    if not available:
-        return "I need an inbox connection enabled for "+("me" if mine else target["name"])+". No new inbox was requested."
     previous=db.execute("""SELECT provider FROM org_mail_requests WHERE member_id=?
               UNION ALL SELECT lower(plan) FROM org_enrollment WHERE member_id=? LIMIT 1""",(ident,ident)).fetchone()
+    voice=context.get("voice_request") or context.get("voice_followup")
     if previous and previous[0] in available.values():
         slot=previous[0]
     elif follow:
-        return subject+" earlier inbox request could not be verified. I didn’t start another."
+        if previous and previous[0]:
+            # A delegation saved before the receipt migration may still need
+            # its listener when the original connection becomes available.
+            _listen(db,ident,actor,question,voice and voice.get("note"),source)
+            return reply(subject+" earlier inbox request is on hold. I need the original connection enabled to verify it.")
+        return reply(subject+" earlier inbox request could not be verified. I didn’t start another.")
+    elif not available:
+        return reply("I need an inbox connection enabled for "+("me" if mine else target["name"])+". No new inbox was requested.")
     elif db.execute("SELECT 1 FROM org_mail_requests WHERE member_id=?",(ident,)).fetchone():
         return subject+" earlier inbox request needs verification on its original connection. I didn’t start another."
     else:
@@ -170,20 +291,13 @@ def request(db,actor,now,context,result):
         db.execute("""INSERT INTO org_enrollment(member_id,issued_at,plan,decided_at) VALUES(?,?,?,?)
                      ON CONFLICT(member_id) DO UPDATE SET plan=excluded.plan,decided_at=excluded.decided_at""",
                    (ident,now,slot,now))
-    if not private:
-        _remember_handoff(db,actor,context,ident)
     if private:
-        _receipts(db,create=True)
-        db.execute("""INSERT INTO org_inbox_receipts(member_id,requester,question) VALUES(?,?,?)
-            ON CONFLICT(member_id,requester) DO UPDATE SET question=coalesce(excluded.question,question)""",
-            (ident,actor,question))
-        voice=context.get("voice_request") or context.get("voice_followup")
-        if voice and voice.get("note"):
-            db.execute("""UPDATE org_inbox_receipts SET voice_notes=json_insert(voice_notes,'$[#]',?)
-                          WHERE member_id=? AND requester=?""",(voice["note"],ident,actor))
+        _listen(db,ident,actor,question,voice and voice.get("note"),source)
+    elif source:
+        _remember_handoff(db,actor,now,source,ident)
     paused=db.execute("SELECT retry_at>? FROM org_mail_pool WHERE provider=?",(now,slot)).fetchone()[0]
-    return subject+(" inbox request is waiting for the provider." if paused else
-                    " inbox request is queued for verification.")+(" I’ll follow up here." if private else "")
+    return reply(subject+(" inbox request is waiting for the provider." if paused else
+                 " inbox request is queued for verification.")+(" I’ll follow up here." if private else ""))
 
 
 def retired(db,ident,now):
@@ -201,6 +315,16 @@ def receipt(db,ident,now,*,address=None,problem=None,waiting=False):
         if (waiting and row["waiting"]==waiting) or not db.execute(
                 "SELECT 1 FROM org_members WHERE id=? AND active",(actor,)).fetchone():
             continue
+        if row["handoff"]:
+            origin=_origin(db,now,row["handoff"],ident)
+            if not origin or origin["actor"]!=actor or origin["question"]!=row["question"]:
+                continue
+            # A pending private follow-up reads current verification status.
+            # It must not duplicate a separate copy of the same address.
+            if not origin["report"] and db.execute(
+                    "SELECT 1 FROM org_chat_routes WHERE event=? AND answer IS NOT NULL",
+                    (row["handoff"],)).fetchone():
+                continue
         target=_target(db,actor,ident)
         if not target and not db.execute("SELECT active FROM org_members WHERE id=? AND active",(ident,)).fetchone():
             text="That member left the team. I can’t verify a new inbox for them."

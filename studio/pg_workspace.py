@@ -61,6 +61,11 @@ class Workspace:
             pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_workspace'))")
             from . import cloud_media
             cloud_media.install(pg)
+            # Calendar polling happens independently of worker scaling. This
+            # single receipt contains no event links or invited addresses.
+            pg.execute("""CREATE TABLE IF NOT EXISTS studio_calendar_check(
+                id integer PRIMARY KEY CHECK(id=1), seen timestamptz NOT NULL,
+                deployment text NOT NULL, ok boolean NOT NULL)""")
             if pg.execute("SELECT to_regclass('studio_workspace') IS NULL").fetchone()[0]:
                 pg.execute("""CREATE TABLE studio_workspace (
                     id integer PRIMARY KEY CHECK(id=1), format integer NOT NULL,

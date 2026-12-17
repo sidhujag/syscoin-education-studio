@@ -563,6 +563,16 @@ test("Settings distinguish one saved key from eight simultaneous turns and separ
   assert.deepEqual(posts,[]);
 });
 
+test("Email and calendar have independent receipts even with the worker online",async t=>{
+  const {p,config,open}=await portal(t,{width:320});
+  config.mail={linked:5,attention:0,recent:4};
+  config.calendar={state:"unknown",seen:null};
+  await open("/#settings");
+  assert.match(await p.textContent("#heartbeat"),/Worker online/);
+  assert.match(await p.textContent("#mail-health"),/5 linked.*4 checked.*paused/);
+  assert.match(await p.textContent("#calendar-health"),/No calendar check/);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
 test("Team overrides add, reveal, replace, and remove only the selected key at the global revision",async t=>{
   const {p,open,posts}=await routed(t);
   const teamKey=key+"2020",replacement=key+"3030";
@@ -1407,6 +1417,63 @@ test("Member outcomes remain open on refresh, private details never enter a pref
 });
 
 
+for(const width of [320,1180])test("Meet controls keep Leave apart from Join after a privacy request at "+width,async t=>{
+  const {p,user,handlers,posts,open}=await portal(t,{width});
+  user.voice=true;
+  let meet={reference:"initial",state:"ready",actions:["leave","join"]};
+  handlers.messages=member=>({member,items:[],meet});
+  handlers.voice=()=>({meet:meet={reference:"held",state:"staying out",actions:["join"]}});
+  await open();
+  await p.click('[data-member="coordinator"]');
+  await p.waitForSelector("#meet-leave");
+  const {x,y,width:w,height:h}=await p.locator("#meet-leave").boundingBox();
+  await p.mouse.click(x+w/2,y+h/2);
+  await p.waitForSelector('#meet-return:text-is("Join")');
+  assert.equal(await p.evaluate(([x,y])=>document.elementFromPoint(x,y)?.id,[x+w/2,y+h/2])==="meet-return",false);
+  await p.mouse.click(x+w/2,y+h/2);
+  assert.deepEqual(posts.map(x=>x.body.intent),["leave"]);
+});
+for(const width of [320,1180])test("Meet controls are scoped to the member, preserve drafts and never retry at "+width,async t=>{
+  const {p,user,handlers,posts,open}=await portal(t,{width});
+  user.voice=true;
+  let meet={reference:"original",state:"connected",actions:["leave","rejoin"]};
+  handlers.messages=member=>({member,items:[],meet:member==="coordinator"?meet:null});
+  handlers.voice=body=>{
+    assert.equal(body.action,"meet");assert.equal(body.member,"coordinator");
+    assert.equal(body.reference,meet.reference);
+    if(body.intent==="leave"){
+      meet={reference:"private",state:"staying out",actions:["join"]};
+      return "drop";
+    }
+    if(body.intent==="join")return {meet:meet={reference:"new",state:"connected",actions:["leave","rejoin"]}};
+    return {meet:meet={reference:"reconnecting",state:"return",actions:["leave"]}};
+  };
+  await open();
+  await p.click('[data-member="coordinator"]');
+  await p.waitForSelector("#meet-leave");
+  assert.ok(await p.isDisabled("#call"));
+  assert.equal(await p.innerText("#meet-return"),"Rejoin");
+  assert.equal(await p.evaluate(()=>document.querySelector("#meet-bar").scrollWidth<=document.querySelector("#meet-bar").clientWidth),true);
+  await p.fill("#draft","Keep this draft");
+  await p.click("#meet-leave");
+  await p.waitForSelector('#meet-return:text-is("Join")');
+  assert.ok(await p.isHidden("#meet-leave"));
+  assert.ok(await p.isEnabled("#call"));
+  assert.equal(posts.length,1);
+  await p.click("#meet-return");
+  await p.waitForSelector('#meet-return:text-is("Rejoin")');
+  await p.click("#meet-return");
+  await p.waitForSelector('#meet-status:text("rejoining")');
+  assert.ok(await p.isHidden("#meet-return"));
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");
+  assert.deepEqual(posts.map(x=>x.body.intent),["leave","join","rejoin"]);
+  await p.fill("#draft","");
+  await p.click("#close");
+  await p.click('[data-member="eng"]');
+  await p.waitForSelector("#draft");
+  assert.ok(await p.isHidden("#meet-bar"));
+});
+
 async function liveCall(t,width=390,pending=false){
   const fixture=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
@@ -1909,6 +1976,75 @@ test("A provider key enables member inbox requests without showing rental contro
     await p.waitForSelector("#resource-status:has-text('3 inboxes')");
   }
 });
+test("A dedicated mail connection stays scoped across service switches and refresh",async t=>{
+  const {p,inventory,posts,handlers,code}=await resourcesPage(t,{width:320});
+  assert.equal(await p.isVisible("#mail-member"),false);
+  await p.selectOption("#provider","botsinbox");
+  assert.equal(await p.inputValue("#mail-member"),"");
+  await p.selectOption("#mail-member","dev-1");
+  const slot="botsinbox:dev-1";
+  const original=handlers.resource;
+  handlers.resource=data=>{
+    assert.equal(data.slot,slot);
+    inventory.providers[slot]??={revision:0,configured:false};
+    return original(data);
+  };
+  await p.fill("#compute-key",code);
+  assert.equal(await p.isDisabled("#mail-member"),true);
+  await p.click("#compute-save");
+  await p.waitForSelector("#compute-check");
+  assert.equal(await p.inputValue("#mail-member"),"dev-1");
+  assert.equal(posts[0].body.slot,slot);
+  assert.equal(posts[0].body.revision,0);
+  await p.selectOption("#mail-member","eng");
+  assert.equal(await p.isVisible("#compute-show"),false);
+  await p.selectOption("#provider","agentmail");
+  assert.equal(await p.inputValue("#mail-member"),"");
+  await p.selectOption("#provider","botsinbox");
+  assert.equal(await p.isVisible("#compute-show"),false);
+  await p.selectOption("#mail-member","dev-1");
+  await p.click("#compute-check");
+  await p.waitForSelector("#resource-status:has-text('3 inboxes')");
+  assert.doesNotMatch(await p.textContent("#resource-status"), / · Saved/);
+  assert.equal(posts[1].body.revision,1);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+test("Mail scope stays personal if a member leaves before a key is entered",async t=>{
+  const {p,posts,handlers}=await resourcesPage(t,{width:320});
+  await p.selectOption("#provider","agentmail");
+  await p.selectOption("#mail-member","dev-1");
+  const before=handlers.snapshot();
+  handlers.snapshot=()=>({...before,version:8,members:before.members.filter(m=>m.id!=="dev-1")});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#provider-help:has-text('left')");
+  await p.click("#resource-refresh");
+  await p.waitForFunction(()=>document.querySelector("#mail-member").selectedOptions[0].text.includes("Former member"));
+  assert.equal(await p.inputValue("#mail-member"),"dev-1");
+  assert.ok(await p.isDisabled("#compute-key"));
+  assert.ok(await p.isDisabled("#compute-save"));
+  assert.equal(posts.length,0);
+  await p.selectOption("#mail-member","eng");
+  assert.ok(await p.isEnabled("#compute-key"));
+});
+test("Mail check clears its success on an automatic refresh after revocation",async t=>{
+  const {p,inventory,handlers}=await resourcesPage(t,{width:320});
+  const slot="botsinbox:dev-1";
+  inventory.servers.sequencer.configured=true;
+  inventory.providers[slot]={configured:true,revision:1,hint:"saved"};
+  handlers.resource=()=>({...inventory,check:{status:"ok",count:1,more:false}});
+  await p.selectOption("#server","sequencer");
+  await p.click("#resource-refresh");
+  await p.waitForSelector("#resource-refresh:enabled");
+  await p.selectOption("#provider","botsinbox");
+  await p.selectOption("#mail-member","dev-1");
+  await p.click("#compute-check");
+  await p.waitForSelector("#resource-status:has-text('1 inbox')");
+  assert.match(await p.textContent("#resource-status"),/Developer connected · 1 inbox$/);
+  inventory.providers[slot]={configured:false,revision:2};
+  await p.clock.fastForward(31000);
+  await p.waitForSelector("#provider-state:has-text('No key saved')");
+  assert.equal(await p.textContent("#resource-status"),"");
+});
 test("Reconnect uses only selected BotsInbox metadata and never uploads an unrelated file",async t=>{
   const {p,code,posts,handlers}=await resourcesPage(t,{width:390});
   const original=handlers.resource;
@@ -1932,6 +2068,72 @@ test("Reconnect uses only selected BotsInbox metadata and never uploads an unrel
   assert.equal(await p.inputValue("#inbox-file"),"");
   assert.equal(await p.inputValue("#compute-key"),"");
   assert.equal(posts.length,1);
+});
+test("A local token file can only reconnect a selected set of existing inboxes",async t=>{
+  const {p,posts,handlers,code:key}=await resourcesPage(t,{width:320});
+  const original=handlers.resource;
+  handlers.resource=data=>({...original(data),reconnected:JSON.parse(data.reconnect).length});
+  const rows=[{member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"}];
+  const choose=(selector,name,text)=>p.setInputFiles(selector,{name,mimeType:"text/plain",buffer:Buffer.from(text)});
+  await p.selectOption("#provider","botsinbox");
+  assert.equal(await p.isVisible("#inbox-token"),false);
+  await choose("#inbox-file","links.json",JSON.stringify(rows));
+  await choose("#inbox-token","notes.txt",key);
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('.token file')");
+  assert.equal(posts.length,0);
+  await choose("#inbox-token","synthetic.token",key+"\n");
+  assert.equal(await p.isDisabled("#compute-key"),true);
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('Reconnected 1 inbox.')");
+  assert.equal(posts.length,1);
+  for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
+  assert.equal((await p.textContent("body")).includes(key),false);
+});
+test("Lost reconnect receipt checks the saved scope without resending or granting provisioning",async t=>{
+  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
+  const original=handlers.resource;
+  handlers.resource=data=>{
+    original(data).providers.botsinbox.existing_only=true;
+    return "drop";
+  };
+  const choose=(selector,name,text)=>p.setInputFiles(selector,{name,mimeType:"text/plain",buffer:Buffer.from(text)});
+  await p.selectOption("#provider","botsinbox");
+  await choose("#inbox-file","links.json",JSON.stringify([{member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"}]));
+  await choose("#inbox-token","demo.token",code);
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('No confirmation')");
+  await p.click("#resource-refresh");
+  await p.waitForSelector("#resource-status:has-text('Check the linked addresses')");
+  for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
+  assert.equal(await p.isDisabled("#compute-save"),true);
+  assert.match(await p.textContent("#provider-state"),/Existing inboxes only/);
+  assert.equal(posts.length,1);
+});
+test("A retirement while opening a reconnect file cancels cleanly",async t=>{
+  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
+  await p.selectOption("#provider","botsinbox");
+  await p.selectOption("#mail-member","dev-1");
+  const row={member_id:"dev-1",name:"Alex Reed",account_id:"one",address:"alex@botsinbox.com"};
+  await p.setInputFiles("#inbox-file",{name:"links.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify([row]))});
+  await p.setInputFiles("#inbox-token",{name:"demo.token",mimeType:"text/plain",buffer:Buffer.from(code)});
+  await p.evaluate(()=>{
+    const read=File.prototype.text;
+    File.prototype.text=async function(){
+      if(this.name==="demo.token")await new Promise(resolve=>window.completeRead=resolve);
+      return read.call(this);
+    };
+  });
+  await p.click("#compute-save");
+  await p.waitForFunction(()=>!!window.completeRead);
+  const before=handlers.snapshot();
+  handlers.snapshot=()=>({...before,version:8,members:before.members.filter(m=>m.id!=="dev-1")});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#provider-help:has-text('left')");
+  await p.evaluate(()=>window.completeRead());
+  await p.waitForSelector("#resource-status:has-text('Nothing was sent')");
+  assert.equal(posts.length,0);
+  assert.equal(await p.inputValue("#inbox-token"),"");
 });
 test("A member's invite address appears in their private chat only",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
@@ -2554,4 +2756,99 @@ for(const width of [320,1180])test("Quiet group selection is independent of Tras
   assert.equal(posts[0].body.action,"archive_quiet");
   assert.equal(posts[0].body.selected.length,40);
   assert.equal(await p.evaluate(()=>document.querySelector("#chat-inbox").scrollWidth<=innerWidth),true);
+});
+
+for(const width of [320,1180]){
+  test("Meet outage locks admission and expires Leave until a current observation "+width,async t=>{
+    const {p,user,handlers,posts,open}=await portal(t,{width});
+    user.voice=true;
+    await p.clock.pauseAt(new Date((now+1)*1000));
+    let meet={reference:"old",state:"connected",actions:["leave","rejoin"],ends:now+18};
+    const read=handlers.messages=member=>({member,items:[],meet});
+    await open();await p.click('[data-member="coordinator"]');
+    await p.waitForSelector('#meet-status:has-text("connected")');
+    await p.fill("#draft","Keep this private.");
+    handlers.messages=()=>({status:503,error:"Unavailable"});
+    await p.clock.fastForward(6000);
+    await p.waitForSelector('#detail #meet-status:has-text("unconfirmed")');
+    assert.equal(await p.isEnabled("#meet-leave"),true);
+    assert.equal(await p.isDisabled("#meet-return"),true);
+    await p.clock.fastForward(76000);
+    await p.waitForSelector("#meet-leave:disabled");
+    assert.equal(await p.isDisabled("#call"),true);
+    assert.doesNotMatch(await p.innerText("#meet-status"),/connected|left|staying out/i);
+    await p.waitForSelector('#alert:has-text("interrupted")');
+    meet={...meet,reference:"new",ends:now+360};handlers.messages=read;
+    await p.clock.fastForward(5000);
+    await p.waitForSelector('#meet-return:enabled');
+    assert.equal(await p.innerText("#meet-status"),"Meet · connected");
+    meet=null;
+    await p.clock.fastForward(5000);
+    await p.waitForSelector("#call:enabled");
+    assert.ok(await p.isHidden("#meet-bar"));
+    assert.equal(await p.inputValue("#draft"),"Keep this private.");
+    assert.deepEqual(posts,[]);
+  });
+  test("Meet keeps a missing Leave receipt visible without carrying the command forward "+width,async t=>{
+    const {p,user,handlers,posts,open}=await portal(t,{width});
+    user.voice=true;
+    let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
+    handlers.messages=member=>({member,items:[],meet});
+    handlers.voice=()=>{meet=null;return "drop";};
+    await open();await p.click('[data-member="coordinator"]');await p.click("#meet-leave");
+    await p.waitForSelector('#detail #meet-warning:has-text("Leave unconfirmed")');
+    assert.ok(await p.isHidden("#meet-bar"));
+    meet={reference:"different",state:"staying out",actions:["join"],ends:now+600};
+    await p.clock.fastForward(5000);
+    await p.waitForSelector('#meet-return:text-is("Join")');
+    assert.ok(await p.isVisible("#meet-warning"));
+    assert.ok(await p.locator("#meet-dismiss").evaluate(button=>{
+      const text=document.createRange();
+      text.selectNodeContents(button);
+      return text.getClientRects().length===1 && button.scrollWidth<=button.clientWidth+1;
+    }));
+    await p.click("#meet-dismiss");
+    assert.ok(await p.isHidden("#meet-warning"));
+    assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);
+  });
+  test("A retired member loses Meet and composer actions without losing a private draft "+width,async t=>{
+    const {p,user,handlers,config,posts,open}=await portal(t,{width});
+    user.voice=true;user.direct_model=config.model;
+    handlers.messages=member=>({member,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
+    await open();await p.click('[data-member="dev-1"]');await p.waitForSelector("#meet-return:enabled");
+    await p.fill("#draft","For Alex alone.");
+    const snapshot=handlers.snapshot();
+    handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="dev-1"?{...m,id:"replacement"}:m)});
+    await p.clock.fastForward(5100);
+    await p.waitForSelector("#former-note");
+    await p.clock.fastForward(5100);
+    assert.ok(await p.isHidden("#meet-return")&&await p.isHidden("#call")&&await p.isHidden("#direct-mode"));
+    assert.ok(await p.isDisabled("#post")&&await p.isVisible("#draft")&&!await p.isEditable("#draft"));
+    await p.press("#draft","Enter");
+    assert.equal(await p.inputValue("#draft"),"For Alex alone.");
+    assert.deepEqual(posts,[]);
+    p.once("dialog",d=>d.accept());await p.click("#close");await p.click('[data-member="replacement"]');
+    await p.waitForSelector("#meet-return:enabled");
+    assert.ok(await p.isEditable("#draft"));assert.equal(await p.inputValue("#draft"),"");
+  });
+}
+
+test("Mail selector follows hires without server polling or disturbing a scoped draft",async t=>{
+  const {p,handlers,reads,posts,code}=await resourcesPage(t,{width:320});
+  await p.selectOption("#provider","botsinbox");await p.selectOption("#mail-member","eng");
+  const snapshot=handlers.snapshot();
+  const resources=reads.filter(x=>x==="resources").length;
+  await p.evaluate(()=>window.checkedOption=document.querySelector("#mail-member").selectedOptions[0]);
+  await p.clock.fastForward(5100);
+  await p.waitForTimeout(75);
+  assert.equal(await p.evaluate(()=>window.checkedOption===document.querySelector("#mail-member").selectedOptions[0]),true);
+  await p.fill("#compute-key",code);
+  handlers.snapshot=()=>({...snapshot,members:[...snapshot.members,{...snapshot.members[2],name:"Rita",id:"new-hire"}]});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#mail-member option[value="new-hire"]',{state:"attached"});
+  assert.equal(await p.inputValue("#mail-member"),"eng");
+  assert.equal(await p.inputValue("#compute-key"),code);assert.ok(await p.isDisabled("#mail-member"));
+  await p.fill("#compute-key","");await p.selectOption("#mail-member","new-hire");
+  assert.equal(await p.inputValue("#mail-member"),"new-hire");
+  assert.equal(reads.filter(x=>x==="resources").length,resources);assert.deepEqual(posts,[]);
 });

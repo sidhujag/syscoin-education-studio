@@ -22,6 +22,15 @@ class BotsInboxTests(MailFixture):
     def provision(self, local_part="digital-member", *, member="first", workspace="workspace"):
         return bots.provision(KEY, member, "Digital Member", workspace, local_part=local_part)
 
+    def test_only_an_explicit_create_capacity_refusal_is_a_full_account(self):
+        self.replies.extend([LIST,(403,{"error":"inbox_cap_reached","cap":5})])
+        with self.assertRaises(bots.mail.MailCapacity):
+            self.provision("another-member")
+        self.replies.extend([LIST,(403,{"error":"permission_denied"})])
+        with self.assertRaises(bots.MailError) as denied:
+            self.provision("another-member")
+        self.assertNotIsInstance(denied.exception,bots.mail.MailCapacity)
+
     def test_authorized_list_verifies_active_id_and_discards_extra_fields(self):
         self.replies.append(LIST)
         self.assertEqual(bots.identity(KEY, "box-1"), OWNER)

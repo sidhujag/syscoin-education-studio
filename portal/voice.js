@@ -3,7 +3,7 @@ import { $, text, citation } from "./ui.js";
 // WebRTC carries the sound. Only completed text fragments and local tool calls
 // cross the Studio API. A pending microphone permission may outlive this dialog.
 export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSaved=()=>{}) {
-  let member, active;
+  let member, active, inMeet=false;
   const finishing=new Map();
   const caller=$("call"), status=value=>text("call-status",value);
   const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";
@@ -29,7 +29,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   }
   function view(call) {
     caller.hidden=!!call||!member;
-    caller.disabled=finishing.has(member?.id);
+    caller.disabled=inMeet||finishing.has(member?.id);
     $("hangup").hidden=!call;
     $("mute").hidden=!call?.ready;
     $("call-bar").classList.toggle("live",!!call?.ready);
@@ -294,7 +294,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     }
   }
   caller.onclick=()=>{
-    if(!member||active||finishing.has(member.id))return;
+    if(!member||active||inMeet||finishing.has(member.id))return;
     const remaining=(sessionEnd()??Infinity)-Date.now()/1000;
     $("call-renew").hidden=remaining>=90;
     if(remaining<90){status("Your Studio session is ending.");return;}
@@ -318,11 +318,19 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   });
   return {
     active:()=>!!active,
+    prepareTransfer(){
+      // A delayed permission result cannot start a private call over Meet.
+      if(active&&!active.started)close("Private call cancelled.");
+    },
+    meeting(state){
+      inMeet=["loading","connected","connecting","leaving","return"].includes(state);
+      view(active);
+    },
     sent(id){
       if(active?.ready&&active.member.id===id)flush(active,[],true);
     },
     select(person){
-      if(member?.id!==person?.id){close();clearSources();status("");$("call-renew").hidden=true;}
+      if(member?.id!==person?.id){inMeet=false;close();clearSources();status("");$("call-renew").hidden=true;}
       member=person;
       view(active);
       $("call-bar").hidden=!person;

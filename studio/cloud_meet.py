@@ -17,12 +17,13 @@ import secrets
 import signal
 import time
 
-from . import cloud_calendar, cloud_voice, org_store as store
+from . import cloud_calendar, cloud_voice, org_attendance, org_store as store
 from .attendee import Attendee
 
 LOG=logging.getLogger(__name__)
 _JOINED=("joined_recording","joined_not_recording")
-_DONE=("leaving","post_processing","ended","data_deleted")
+_GONE=("post_processing","ended","data_deleted")
+_DONE=("leaving",*_GONE)
 _DEPART=object()
 
 
@@ -78,6 +79,50 @@ def audio(event, bot):
     return chunk
 
 
+# Prefer whole words, but bound unspaced scripts by code point. Never split
+# an amount across updates, even when it touches text or uses a decimal comma.
+_CAPTION_TOKEN=re.compile(
+    r"[+−-]?[.,]?\d+(?:[.,'’_٬٫\u202f\u00a0]\d+| \d{3}\b)*(?:[eE][+−-]?\d+)?(?:[%‰]| [A-Z]{2,8}\b)?"
+    r"|[^\W\d_]{1,24}|.",re.S)
+
+
+def _caption_messages(update):
+    """Frame one accepted utterance for Live. Count the prefix and escaped JSON as well."""
+    if "said" in update:
+        field,prefix="said","Studio member in this Meet: "
+    else:
+        field,prefix="heard","Meet speaker update (display label only): "
+    content=prefix+store.compact(update)
+    if len(content.encode())<=500:
+        yield content
+        return
+
+    # A transcript is at most 2400 characters. Leave space for part numbers
+    # and the same display label on every append.
+    head={**update,field:"","part":"2400/2400"}
+    budget=500-len((prefix+store.compact(head)).encode())
+    if budget<96:  # Invalid metadata. Names have at most 60 characters.
+        return
+    parts=[]
+    line=""
+    size=0
+    for word in _CAPTION_TOKEN.findall(update[field]):
+        cost=len(store.compact(word).encode())-2
+        if cost>budget:
+            word="[value omitted]"
+            cost=len(word)
+        if size+cost>budget:
+            parts.append(line)
+            line=""
+            size=0
+        line+=word
+        size+=cost
+    if line:
+        parts.append(line)
+    for i,part in enumerate(parts,1):
+        yield prefix+store.compact({**update,field:part,"part":f"{i}/{len(parts)}"})
+
+
 class Floor:
     """Shared room state. Track each attendee's window and give one member the floor."""
     def __init__(self):
@@ -93,7 +138,7 @@ class Floor:
         """Supply the caption of audio suppressed on other Studio tiles, without replaying audio."""
         for listener,inbox in self.listeners.items():
             if listener!=actor and self.admitted[listener]<=started:
-                inbox.append("Studio member in this Meet: "+store.compact({"name":name,"said":words[:220]}))
+                inbox.append(dict(name=name,said=words.strip()))
 
     def opening(self,actor,quiet_ms):
         if self.opened or self.speaker or quiet_ms<1800 or actor!=next(iter(self.listeners),None):
@@ -180,6 +225,16 @@ class _ForwardedAudio:
         return False
 
 
+async def _finish(action):
+    """A second cancellation must not tear down a bounded receipt drain."""
+    task=asyncio.ensure_future(action)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task,return_exceptions=True)
+        raise
+
+
 async def _first(*actions):
     jobs=[asyncio.create_task(f) for f in actions]
     try:
@@ -189,13 +244,18 @@ async def _first(*actions):
     finally:
         for task in jobs:
             task.cancel()
-        await asyncio.gather(*jobs,return_exceptions=True)
+        await _finish(asyncio.gather(*jobs,return_exceptions=True))
 
 
-async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None):
+async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
+                on_exit=None):
     """Forward audio immediately. Database and tool I/O run off the media path."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
+    # A caption can arrive after its audio, even after departure. Bind each
+    # new listener to the first frame actually sent during their admission.
+    audiences=[]
+    played_end=0
     lines=[]
     seen=set()
     draining=False
@@ -210,6 +270,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     async def input_audio():
         nonlocal quiet_ms
         async for raw in socket:
+            if draining:
+                return
             chunk=audio(json.loads(raw),bot)
             if floor.other(actor):
                 # Keep the input clock continuous while suppressing another tile's echo.
@@ -221,6 +283,17 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 else:
                     quiet_ms+=len(samples)/24
             await live.send({"type":"session.input_audio.append","audio":chunk})
+
+    def playback(batch):
+        # Freeze eligibility before storage can yield to a room change. An
+        # open untimed audio window alone cannot prove an unplayed tail.
+        if name:
+            for index,line in enumerate(batch):
+                if line["role"]=="assistant" and line["to"]<=played_end:
+                    for offset,stamp in reversed(audiences):
+                        if offset<=line["from"]:
+                            yield index,min(stamp,forwarded.started+line["from"]/1000)
+                            break
 
     def submit(tools=None,*,force=False,**usage):
         nonlocal announced
@@ -242,7 +315,13 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 usage["speaking"]=talking
                 announced=talking
         if batch or tools or usage:
-            queue.put_nowait(dict(lines=batch,tools=tools or [],**usage))
+            queue.put_nowait((dict(lines=batch,tools=tools or [],**usage),tuple(playback(batch))))
+
+    async def send_caption(update):
+        for content in _caption_messages(update):
+            if draining:
+                return
+            await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
 
     async def heartbeat():
         pulse=time.monotonic()+12
@@ -252,7 +331,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 if opener:=floor.opening(actor,quiet_ms):
                     await live.send(opener)
                 while inbox and not draining:
-                    await live.send(dict(type="session.thinking.append",delegation_id=None,content=inbox.popleft()))
+                    await send_caption(inbox.popleft())
             if time.monotonic()>=pulse:
                 pulse=time.monotonic()+12
                 submit(responses=[])
@@ -260,7 +339,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 submit()
 
     async def output_audio():
-        nonlocal clean_close,last_output,announced,last_input
+        nonlocal clean_close,last_output,announced,last_input,played_end
         async for event in live:
             if event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
@@ -271,9 +350,18 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         data=dict(chunk=event.delta,sample_rate=24000)),separators=(",",":")))
                     last_output=time.monotonic()
                     if not announced and not queue.full():
-                        queue.put_nowait(dict(lines=[],tools=[],speaking=True))
+                        queue.put_nowait((dict(lines=[],tools=[],speaking=True),()))
                         announced=True
                 forwarded.record(event,len(frame),sent,arrived)
+                if sent:
+                    if not audiences or any(t>audiences[-1][1] for t in floor.admitted.values()):
+                        start=getattr(event,"start_ms",None)
+                        if start is None:
+                            start=int(forwarded.cursor-len(frame)/48)
+                        # Repeated offsets cannot admit a new listener to
+                        # earlier words still pending a storage receipt.
+                        audiences.append((max(start,played_end),arrived))
+                    played_end=max(played_end,forwarded.cursor)
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
                 if event.event_id in seen or not event.delta:
                     continue
@@ -283,11 +371,16 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     last_input=time.monotonic()
                     floor.opened=True
                     forwarded.heard(event)
-                elif not forwarded.includes(event):
+                elif not forwarded.includes(event) or (draining and event.end_ms>played_end):
                     continue
                 part=lines[-1] if lines else None
                 if (not part or part["role"]!=role or len(part["text"])+len(event.delta)>1800
                         or event.start_ms<part["from"] or event.start_ms-part["to"]>900
+                        # Keep completed sentences independent if the next
+                        # caption crosses a newly shortened meeting cutoff.
+                        or (role=="assistant" and event.start_ms>=part["to"]
+                            and part["text"].rstrip().endswith((".","?","!","。","？","！"))
+                            and not (part["text"].endswith(".") and event.delta[0].isdigit()))
                         # Preserve every pause, including a short reply and a split
                         # decimal. Only speaker evidence can bridge a pause later.
                         or (role=="user" and (event.start_ms!=part["to"]
@@ -332,21 +425,34 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     continue
                 raise RuntimeError("Live could not continue the conversation.")
 
+    def share_saved(lines,played,result):
+        if not played:
+            return
+        # A count cannot identify which lines survived a cutoff or a filter.
+        if "accepted" in result:
+            accepted={i for i in result["accepted"] if type(i) is int}
+        elif result.get("saved")==len(lines):
+            accepted=range(len(lines))
+        else:
+            return
+        for index,stamp in played:
+            if index in accepted:
+                floor.heard(actor,name,lines[index]["text"],stamp)
+
     async def persist():
+        nonlocal draining
         progress={}
         while True:
-            batch=await queue.get()
+            batch,played=await queue.get()
             try:
                 if draining:
                     batch["tools"]=[]
                 result=await asyncio.to_thread(record,batch)
+                share_saved(batch["lines"],played,result)
                 if result.get("leaving"):
+                    draining=True
                     leaving.set()
                     continue
-                if not draining and name and result.get("saved")==len(batch["lines"]):
-                    for line in batch["lines"]:
-                        if line["role"]=="assistant":
-                            floor.heard(actor,name,line["text"],forwarded.started+line["from"]/1000)
                 for event in result["events"]:
                     if draining:
                         break
@@ -362,27 +468,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         while True:
             await asyncio.sleep(2)
             for update in await captions():
-                if not draining:
-                    await live.send(dict(type="session.thinking.append",delegation_id=None,
-                        content="Meet speaker update (display label only): "+store.compact(update)))
+                await send_caption(update)
 
-    recorder=asyncio.create_task(persist())
-    reader=asyncio.create_task(output_audio())
-    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
-    if captions:
-        sources.append(asyncio.create_task(identify()))
-    try:
-        done,_=await asyncio.wait([reader,recorder,*sources],return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            task.result()
-    finally:
-        # Stop transmitting audio immediately, even on cancellation by the
-        # invitation watcher. Keep the reader alive for the last receipt.
-        draining=True
-        floor.listeners.pop(actor,None)
-        floor.admitted.pop(actor,None)
-        for task in sources:
-            task.cancel()
+    async def drain():
         try:
             if not reader.done() and not recorder.done():
                 with contextlib.suppress(TimeoutError,ConnectionError,RuntimeError):
@@ -408,6 +496,35 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             recorder.cancel()
             await asyncio.gather(recorder,reader,*sources,return_exceptions=True)
 
+    recorder=asyncio.create_task(persist())
+    reader=asyncio.create_task(output_audio())
+    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
+    if captions:
+        sources.append(asyncio.create_task(identify()))
+    disruption=False
+    try:
+        done,_=await asyncio.wait([reader,recorder,*sources],return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+        disruption=not leaving.is_set() and (sources[0] in done or reader in done and not clean_close)
+    except Exception as error:
+        # WebSocket closure is separate from invalid PCM, bad identity or a
+        # failed tool. The latter do not justify a fresh paid session.
+        from websockets.exceptions import ConnectionClosed
+        disruption=isinstance(error,(ConnectionClosed,ConnectionError,EOFError,TimeoutError))
+        raise
+    finally:
+        # Stop transmitting audio immediately, even on cancellation by the
+        # invitation watcher. Keep the reader alive for the last receipt.
+        draining=True
+        floor.listeners.pop(actor,None)
+        floor.admitted.pop(actor,None)
+        for task in sources:
+            task.cancel()
+        if on_exit:
+            on_exit(disruption)
+        await _finish(drain())
+
 
 async def _status(api,path,joined):
     while True:
@@ -424,14 +541,61 @@ async def _status(api,path,joined):
         await asyncio.sleep(2 if joined.is_set() else .6)
 
 
+def _bot(service,ticket,bot):
+    with store.database(service.swarm.db_path,write=True) as db:
+        db.execute("UPDATE org_attendance SET bot=? WHERE ticket=?",(bot,ticket))
+        active=org_attendance.allowed(db,ticket,int(time.time()))
+    if not active:
+        raise store.Conflict("Meet attendance changed.")
+
+
+def _leave(api,path,disruption):
+    # A media stream going quiet alone says nothing about host removal.
+    # Only a still-admitted participant can offer an agent a recovery choice.
+    dropped=False
+    if disruption:
+        with contextlib.suppress(Exception):
+            dropped=api(path)["state"] in _JOINED
+    receipt=api(path+"/leave",{}) or {}
+    return dropped,receipt.get("state") in _GONE
+
+
+async def _control(service,ticket):
+    """Listen for a privacy stop even in the lobby or during a quiet call."""
+    def active():
+        with store.database(service.swarm.db_path) as db:
+            return org_attendance.allowed(db,ticket,int(time.time()))
+    while await asyncio.to_thread(active):
+        await asyncio.sleep(1)
+
+
+async def _close_start(live,service,ticket,remote):
+    # A change during the paid handshake forbids all media and tools. Read
+    # only the closing receipt, just as we would after a normal departure.
+    seconds=None
+    with contextlib.suppress(Exception):
+        async with asyncio.timeout(1.5):
+            await live.send(dict(type="session.close"))
+            async for event in live:
+                if event.type=="session.closed":
+                    seconds=getattr(getattr(event,"usage",None),"seconds",None)
+                    break
+    await asyncio.to_thread(cloud_voice.declined_start,service,ticket,remote,seconds)
+
+
 async def visit(service, api, lobby, invite, floor, *, connect=sdk):
     """Wait for real admission before opening a paid Live session."""
     path=None
     normal=False
     opened=False
     confirmed=asyncio.Event()
+    departure=None
+    def leave(disruption):
+        nonlocal departure
+        if path and not departure:
+            departure=asyncio.create_task(asyncio.to_thread(_leave,api,path,disruption))
     claim=asyncio.create_task(asyncio.to_thread(cloud_voice.reserve,service,invite.actor,invite.ticket,
-                                              room=invite.room,expiry=invite.end))
+                                              room=invite.room,expiry=invite.end,invitation=invite))
     try:
         _,sector=await asyncio.shield(claim)
     except asyncio.CancelledError as exc:
@@ -466,6 +630,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                 if not re.fullmatch(r"bot_[a-zA-Z0-9_-]+",bot):
                     raise ValueError("Missing participant ID.")
                 path="/"+bot
+                await asyncio.to_thread(_bot,service,invite.ticket,bot)
                 return bot
             # A cancelled coroutine cannot undo an in-flight HTTP POST. Recover
             # the issued participant ID before the outer cleanup runs.
@@ -488,13 +653,21 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                 async with connect(key) as live:
                     profile=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,
                                                     address=invite.address,admitted=True)
-                    async with asyncio.timeout(10):
-                        await live.send(dict(type="session.start",session=profile))
-                        first=await live.recv()
-                    if first.type!="session.started":
-                        raise RuntimeError("Missing Live acknowledgement.")
-                    await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,first.session.id)
-                    opened=True
+                    remote=None
+                    try:
+                        async with asyncio.timeout(10):
+                            # Cancellation after this send can race the acknowledgement.
+                            # A confirmed exit from an empty lobby is no longer sufficient.
+                            opened=True
+                            await live.send(dict(type="session.start",session=profile))
+                            first=await live.recv()
+                        if first.type!="session.started":
+                            raise RuntimeError("Missing Live acknowledgement.")
+                        remote=first.session.id
+                        await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,remote)
+                    except (Exception,asyncio.CancelledError):
+                        await _finish(_close_start(live,service,invite.ticket,remote))
+                        raise
                     revisions=0
                     def record(batch):
                         nonlocal revisions
@@ -505,7 +678,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                         if result.get("saved") and any(line["role"]=="user" for line in batch["lines"]):
                             revisions+=1
                         return result
-                    if time.time()-invite.start>45:
+                    if invite.attempt or time.time()-invite.start>45:
                         floor.opened=True
                     if track:
                         from .cloud_captions import Captions
@@ -530,11 +703,11 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                         return []
                     await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
                                 name=plan["bot_name"],captions=identify if track else None,
-                                boundary=speakers.boundary if track else None)
+                                boundary=speakers.boundary if track else None,on_exit=leave)
             deadline=asyncio.timeout(max(.01,invite.end-time.time()))
             try:
                 async with deadline:
-                    await _first(_status(api,path,joined),media())
+                    await _first(_status(api,path,joined),media(),_control(service,invite.ticket))
             except TimeoutError:
                 if not deadline.expired():
                     raise
@@ -545,22 +718,151 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
         normal=exc.args==(_DEPART,) and (not opened or confirmed.is_set())
         raise
     finally:
-        try:
-            if path:
-                await asyncio.to_thread(api,path+"/leave",{})
-        finally:
-            floor.reserved.discard(invite.ticket)
-            await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal)
+        # A Calendar cancellation can race a participant that is already
+        # closing. Keep its slot until the final database write has finished.
+        async def settle():
+            dropped=departed=False
+            try:
+                leave(False)
+                if departure:
+                    dropped,departed=await departure
+            finally:
+                try:
+                    await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal,
+                                            disrupted=dropped,departed=departed)
+                finally:
+                    floor.reserved.discard(invite.ticket)
+        await _finish(settle())
 
 
 def _name(service,invite):
-    with store.database(service.swarm.db_path) as db:
+    with store.database(service.swarm.db_path,write=True) as db:
         cloud_calendar.verify(db,invite.actor,invite.address)
+        now=int(time.time())
+        cloud_voice.current(db,service,invite.ticket,now,status="opening")
+        org_attendance.check(db,invite.ticket,now)
+        # A lost create receipt has an unknown outcome. Never POST again.
+        if not db.execute("""UPDATE org_attendance SET bot='?' WHERE ticket=?
+                         AND state='active' AND bot=''""",(invite.ticket,)).rowcount:
+            raise store.Conflict("This visit is already pending or has ended.")
         return store.member(db,invite.actor)["name"]
+
+
+def _abandoned(workspace,ticket,now):
+    """Recheck the creation marker under the same lock as _name before releasing a slot."""
+    with store.database(workspace,write=True) as db:
+        row=db.execute("""SELECT a.state,a.bot,a.attempt,c.expires FROM org_attendance a
+                    JOIN org_calls c USING(ticket) WHERE a.ticket=? AND c.status='opening'
+                    AND a.bot IN ('','?') AND (c.start<=? OR c.expires<=?)""",
+                    (ticket,now-325,now-cloud_voice.FINAL_RECEIPT_GRACE)).fetchone()
+        if not row:
+            return
+        db.execute("UPDATE org_calls SET status='interrupted',finished=? WHERE ticket=?",(now,ticket))
+        if row["state"]=="active":
+            # An empty marker proves no create could have left this process.
+            # An unknown receipt retains its marker and cannot authorize a return.
+            retry=(not row["bot"] and row["attempt"]<org_attendance.MAX_RETURNS and row["expires"]>now+15)
+            org_attendance.leaving(db,ticket,now,returning=retry)
+
+
+def _reconcile(service,api,now,running):
+    """Finish a named participant after a delayed exit or a connector restart."""
+    workspace=service.swarm.db_path
+    with store.database(workspace) as db:
+        if not org_attendance.installed(db):
+            return False
+        waiting=db.execute("""SELECT a.ticket,a.bot,a.state,c.status,coalesce(c.last_ping,c.start),c.expires
+                      FROM org_attendance a JOIN org_calls c ON c.ticket=a.ticket
+                      WHERE a.cleanup_until>? AND (a.bot!='' OR c.status='opening')""",(now,)).fetchall()
+    for ticket,bot,intent,status,seen,expires in waiting:
+        if ticket in running:
+            continue
+        active=status in ("opening","live")
+        if active and now<expires+cloud_voice.FINAL_RECEIPT_GRACE and (
+                intent!="active" or now-seen<(325 if status=="opening" else 45)):
+            continue
+        if bot in ("","?"):
+            if status=="opening":
+                _abandoned(workspace,ticket,now)
+            continue
+        # A second watcher leaves healthy connections alone. A stopped one
+        # may have left its participant in the room without an audio relay.
+        try:
+            path="/"+bot
+            state=api(path)["state"]
+            dropped=False
+            if state not in _DONE:
+                dropped=status=="live" and state in _JOINED
+                state=(api(path+"/leave",{}) or {}).get("state")
+            if active:
+                cloud_voice.end(service,ticket,failed=True,disrupted=dropped,departed=state in _GONE)
+            elif state in _GONE:
+                with store.database(workspace,write=True) as db:
+                    org_attendance.cleared(db,ticket,now)
+        except Exception:
+            LOG.warning("Could not confirm a prior Meet exit. Return remains on hold.")
+    return True
+
+
+class _Retained(dict):
+    """A superseded poll may keep current visits but cannot publish health."""
+
+
+def _poll(service,calendar,api,now,running):
+    workspace=service.swarm.db_path
+    # Allocate the ordering fence before external I/O. An empty Calendar is
+    # just as authoritative as a populated one, including on first startup.
+    with store.database(workspace,write=True) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS org_calendar_poll(
+                    id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL)""")
+        generation=db.execute("""INSERT INTO org_calendar_poll VALUES(1,1)
+                    ON CONFLICT(id) DO UPDATE SET generation=generation+1 RETURNING generation""").fetchone()[0]
+    _reconcile(service,api,now,running)
+    error=None
+    try:
+        events=calendar.poll(now)
+        if time.time()-now>=org_attendance.FRESH:
+            raise store.Conflict("The calendar check took too long.")
+    except Exception as exc:
+        error=exc
+        events={}
+    with store.database(workspace,write=True) as db:
+        stamp=int(time.time())
+        if db.execute("SELECT generation FROM org_calendar_poll").fetchone()[0]!=generation:
+            # A superseded read may neither authorize admission nor tear down
+            # another watcher's confirmed connection. Use only persisted limits.
+            retained=_Retained()
+            for ticket in running if isinstance(running,dict) else ():
+                if org_attendance.installed(db) and org_attendance.allowed(db,ticket,stamp):
+                    row=db.execute("SELECT expires FROM org_attendance WHERE ticket=?",(ticket,)).fetchone()
+                    if row:
+                        invite=running[ticket]
+                        retained[invite.actor]=replace(invite,end=min(invite.end,row[0]))
+            return retained
+        # A slow Calendar response must not backdate a departure into the
+        # receipt grace period. Explicit owner holds still have their own cutoff.
+        choices=org_attendance.sync(db,events,stamp)
+        # Never schedule an active ticket belonging to a different watcher.
+        selected={a:i for a,i in choices.items() if i.ticket in running or not db.execute(
+            "SELECT 1 FROM org_calls WHERE ticket=?",(i.ticket,)).fetchone()}
+    if error is not None:
+        raise error
+    return selected
+
+
+def _observed(service,ok):
+    # Record actual Calendar reads, even on days with no invitations. A
+    # missing receipt conveys no assurance of participant or audio readiness.
+    if observe:=getattr(service,"calendar_checked",None):
+        try:
+            observe(ok)
+        except Exception:
+            LOG.warning("Could not save Calendar check status.")
 
 
 async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
     running={}
+    observation=None
     floors={}
     finished={}
     shortened={}
@@ -572,11 +874,13 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
             now=int(time.time())
             verified=True
             try:
-                events=await asyncio.to_thread(calendar.poll,now)
+                attached={i.ticket:i for i,t in running.values() if not t.done()}
+                events=await asyncio.to_thread(_poll,service,calendar,api,now,attached)
             except Exception:
                 LOG.warning("Could not verify current invitations. Suspending participation.")
                 verified=False
                 events={}
+            departing=[]
             for actor,(invite,task) in tuple(running.items()):
                 current=events.get(actor)
                 # A duration edit alone can shorten the current authorization.
@@ -597,10 +901,17 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                     if timer:=shortened.pop(actor,None):
                         timer.cancel()
                     depart(task,_DEPART if verified else None)
-                    outcome,=await asyncio.gather(task,return_exceptions=True)
-                    if isinstance(outcome,Exception):
-                        LOG.warning("A voice call was interrupted. No automatic redial.")
+                    departing.append((actor,task))
                     finished[invite.ticket]=invite.start+cloud_voice.LENGTH
+            if departing:
+                outcomes=await asyncio.gather(*(t for _,t in departing),return_exceptions=True)
+                for (actor,_),outcome in zip(departing,outcomes):
+                    if isinstance(outcome,store.Conflict):
+                        # A private reservation may have won before claim().
+                        # The durable ticket itself excludes a repeated POST.
+                        finished.pop(running[actor][0].ticket,None)
+                    if isinstance(outcome,Exception):
+                        LOG.warning("A voice call was interrupted. Return requires a separate decision.")
                     del running[actor]
             for actor,invite in events.items():
                 if actor not in running and invite.ticket not in finished and not stop.is_set():
@@ -608,11 +919,25 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                     running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
             finished={k:v for k,v in finished.items() if v>now}
             floors={e.room:floors[e.room] for e,_ in running.values()}
+            # A health write is optional and can block. Depart and save final
+            # usage before attempting it, including on Calendar failure.
+            if (not isinstance(events,_Retained) and hasattr(service,"calendar_checked")
+                    and (not observation or observation.done())):
+                # Keep at most one health write outstanding. The next Calendar
+                # poll must still be able to withdraw a guest while it waits.
+                observation=asyncio.create_task(asyncio.to_thread(_observed,service,verified))
+            halted=asyncio.create_task(stop.wait())
             try:
-                await asyncio.wait_for(stop.wait(),interval)
-            except TimeoutError:
-                pass
+                # A finished connection can have a pending transfer. Refresh
+                # Calendar on departure instead of sleeping a full poll cycle.
+                await asyncio.wait([halted,*(t for _,t in running.values())],
+                                   timeout=interval,return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                halted.cancel()
+                await asyncio.gather(halted,return_exceptions=True)
     finally:
+        if observation and not observation.done():
+            observation.cancel()
         for timer in shortened.values():
             timer.cancel()
         for _,task in running.values():

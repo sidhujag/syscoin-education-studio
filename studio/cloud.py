@@ -101,8 +101,15 @@ class Service:
                 (self.config.model, self.config.deployment, self.config.workers)).fetchone()
         return row or (None,False)
 
+    def calendar_checked(self,ok):
+        observed=time.time()
+        with self.pool.connection() as pg:
+            pg.execute("""INSERT INTO studio_calendar_check VALUES(1,to_timestamp(%s),%s,%s)
+                ON CONFLICT(id) DO UPDATE SET seen=excluded.seen,deployment=excluded.deployment,ok=excluded.ok
+                WHERE studio_calendar_check.seen<=excluded.seen""",(observed,self.config.deployment,ok))
+
     def settings(self):
-        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance
+        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes
         with org_store.database(self.swarm.db_path) as db:
             ctl = org_store.settings(db)
             running = bool(ctl["enabled"])
@@ -114,12 +121,19 @@ class Service:
             sessions = org_sessions.overview(db,now)
             usage = cloud_usage.summary(db,now)
             maintenance=cloud_maintenance.view(self,db,now)
+            mail=org_inboxes.health(db,now)
         with self.pool.connection() as pg:
             media=cloud_media.usage(pg)
+            calendar=pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
+                 CASE WHEN seen<=clock_timestamp()-interval '60 seconds' THEN 'stale'
+                      WHEN deployment!=%s THEN 'different build'
+                      WHEN ok THEN 'checked' ELSE 'failed' END
+                 FROM studio_calendar_check WHERE id=1""",(self.config.deployment,)).fetchone()
         last_seen, online = self.presence()
         routes = self.vault.routes()
         return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
-                    last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,
+                    last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,mail=mail,
+                    calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
                     staffing=bool(ctl["staffing"]),maintenance=maintenance,
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
@@ -177,7 +191,8 @@ class Service:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before)
                 suggestion=org_chat.suggestion(db,history,before)
-                from . import cloud_direct
+                from . import cloud_direct, org_attendance
+                meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar
                 address = cloud_calendar.contacts(db).get(member)
@@ -200,6 +215,7 @@ class Service:
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**suggestion,
                              **({"direct":direct} if direct else {}),
+                             **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
         with self.pool.connection() as pg:

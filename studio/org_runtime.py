@@ -333,7 +333,8 @@ def _claim(db, now, *, swarm, hosted_model):
     # cannot permanently consume the whole allowance. Owner messages take precedence.
     unavailable = sorted(org_dispatch.blocked(db).union(_busy_engineers(db,now)))
     decision = org_decisions.pending(db,now)
-    from . import org_improve, org_spoken
+    from . import org_improve, org_spoken, org_attendance
+    recoveries = org_attendance.due(db,now) if not priority_only else set()
     from . import cloud_maintenance
     coordinator_due = decision is not None or (not priority_only
             and cloud_maintenance.authorized(db,hosted_model) and org_improve.due(db,now))
@@ -348,7 +349,7 @@ def _claim(db, now, *, swarm, hosted_model):
         SELECT m.id,m.rank FROM org_members m JOIN org_minds b ON m.id=b.id
         LEFT JOIN pending p ON p.peer_id=m.id
         WHERE m.active AND (b.next_at<=? OR (m.rank!='staff' AND b.review_at BETWEEN 1 AND ?)
-                            OR (m.id='coordinator' AND ?))
+                            OR (m.id='coordinator' AND ?) OR m.id IN (SELECT value FROM json_each(?)))
           AND m.id NOT IN (SELECT value FROM json_each(?))
           AND (? IS NULL OR m.id IN (SELECT value FROM json_each(?)))
           AND NOT EXISTS(SELECT 1 FROM org_turns t WHERE t.member_id=m.id AND t.status IN ('preparing','working'))
@@ -361,8 +362,9 @@ def _claim(db, now, *, swarm, hosted_model):
                ELSE coalesce(b.last_at,m.created_at) END,
           CASE WHEN m.rank='coordinator' THEN 0 WHEN m.parent_id='coordinator' THEN 1
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT 1""",
-               (now-900,now,now,coordinator_due,compact(unavailable),recipients,recipients,
-                compact(sorted(set(org_spoken.requested(db,now))|org_replies.due(db,now=now))),coordinator_due,now)).fetchone()
+               (now-900,now,now,coordinator_due,compact(sorted(recoveries)),compact(unavailable),recipients,recipients,
+                compact(sorted(set(org_spoken.requested(db,now))|org_replies.due(db,now=now)|recoveries)),
+                coordinator_due,now)).fetchone()
     if not chosen and not priority_only and not active and not reserved:
         from . import org_checkins
         lead = org_checkins.candidate(db,now,ctl,allowance(db,now)["calls"])
@@ -465,6 +467,12 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
             from . import org_checkins
             if org_checkins.early(db,key) and not org_checkins.current(db,now,actor,brief_context):
                 raise _SupportChanged()
+            if ((info:=brief_context.get("meet",{})).get("state")=="decide" and
+                    not any(brief_context.get(k) for k in ("messages","voice_request","group_request",
+                                                            "owner_followups","review_cycle","team_check"))):
+                from . import org_attendance
+                if not org_attendance.current_decision(db,actor,now,info):
+                    raise _SupportChanged("Meet invitation changed")
         ctl = settings(db)
         used = allowance(db,now)
         if used["calls"] >= ctl["budget"]:
@@ -705,7 +713,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # receipt, with no stale handoff, learning, or change to the calendar.
         return _complete_turn(db,settings(db),key,now,usage,"Support request changed")
     from . import org_inboxes
-    result=org_inboxes.coordinate(db,context,result)
+    result=org_inboxes.coordinate(db,context,result,now)
     manager = who["rank"] != "staff"
     ctl = settings(db)
     title = clean(result["title"],125,"title")
@@ -740,8 +748,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # An invited reading has no access to the member's routine or goals.
         next_at, focus, outlook = now, who["focus"], who["outlook"]
     else:
+        returning = context.get("meet",{}).get("state")=="decide" and who["next_at"]>now
         next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
-                                   observed=context.get("agenda",[]),keep_routine=declined or check_only)
+                                   observed=context.get("agenda",[]),keep_routine=declined or check_only or returning)
     org_inboxes.acknowledge(db,actor,now,context,result)
     # Prose is written before the new reading is fetched. Only a calculation
     # actually supplied with that observation may cite it as its input.
@@ -843,6 +852,22 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                               AND kind='blocked' AND title='Project change held'""",(actor,retry)).fetchone()[0]
         if repeats == 1:
             report += " Check the current assignment and send a correction or return the brief."
+    from . import org_attendance, org_mailbox
+    attendance=None if held else org_attendance.apply(db,actor,now,context,result)
+    settled=set()
+    mailbox=None if held else org_mailbox.request(db,actor,now,context,result,settled=settled)
+    action_receipt=" ".join(filter(None,(attendance,mailbox)))
+    if action_receipt:
+        title="Meet attendance" if attendance else "Inbox request"
+        # A late return can still answer an independent question. Apply the
+        # usual length and content checks without repeating a settled receipt.
+        prefix="" if settled and not attendance else action_receipt
+        report=org_attendance.with_answer(prefix,context,result,
+                limit=1200 if context.get("group_request") else 2000).strip() or action_receipt
+        memory=""
+        result=dict(result,follow_up="",team_lesson="")
+        if context.get("group_request"):
+            result["group_reply"]=report
     report_id = event(db,now,actor,signal,title,report,
                       attention=signal in ("owner","delegate") or repeats == 1,
                       sources=links,work_id=work_id,reply_to=retry)
@@ -850,6 +875,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         org_decisions.queue(db,now,report_id)
     group_answer,group_hint=org_replies.finish(db,now,who,context,result,report_id,held=bool(held))
     followups=context.get("owner_followups",[])
+    if settled and not attendance and (len(followups)>1 or report==mailbox):
+        followups=[m for m in followups if m["event"] not in settled]
     if retry:
         org_chat.answer(db,actor,report_id,followups)
     else:
@@ -866,7 +893,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # It has no content to deliver and must not displace a real message.
     actions = 0
     for mail in (() if held else result["messages"]):
-        if not mail.get("action") and not mail["subject"].strip() and not mail["body"].strip():
+        if not mail.get("action") and not mail.get("attendance_for") and not mail["subject"].strip() and not mail["body"].strip():
             continue
         if actions >= 3:
             failed_message("Message limit reached",
@@ -888,11 +915,26 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 "SELECT 1 FROM org_members WHERE id=? AND active",(recipient,)).fetchone():
             failed_message("Message stayed here","Choose a current contact from your reporting line.")
             continue
-        text = clean(mail["body"],1200,"message")
+        try:
+            text=org_attendance.private_answer(db,actor,now,context,result,mail,attendance)
+            reply=mail.get("attendance_for") or org_replies.reply_target(context,mail)
+            answering=org_replies.answering_check(db,actor,recipient,mail,reply)
+        except ValueError as error:
+            failed_message("Message held",str(error))
+            continue
         if work_id:
             text = f"Work #{work_id}\n"+text
-        if not work_id and db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=?
-                 AND kind='handoff' AND body=? AND created_at>? LIMIT 1""",(actor,recipient,text,now-3600)).fetchone():
+        # Independent checks can have identical automatically generated
+        # answers. The attendance ID was validated against the recipient above.
+        check=mail.get("attendance_for")
+        if check is not None and db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=?
+                AND kind='handoff' AND reply_to=? LIMIT 1""",(actor,recipient,check)).fetchone():
+            failed_message("Already answered","This attendance check already has an answer.")
+            continue
+        prior=None if work_id or check is not None or answering else db.execute("""SELECT id FROM org_events WHERE
+                 member_id=? AND peer_id=? AND kind='handoff' AND body=? AND created_at>?
+                 ORDER BY id DESC LIMIT 1""",(actor,recipient,text,now-3600)).fetchone()
+        if prior and not org_replies.repeated_check(db,recipient,context,mail,prior[0]):
             failed_message("Already sent","This colleague already received that message. Add new information before following up.")
             continue
         # A ping-pong loop cannot take over another member's mailbox.
@@ -901,16 +943,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         if count>=2:
             failed_message("Waiting on a reply","Two messages are already waiting with this person.")
             continue
-        incoming = [m for m in context["messages"] if m.get("sender")==recipient
-                    and m.get("body") and not m.get("held_event") and m.get("kind") in ("handoff","coach")]
-        received = [m["id"] for m in incoming if m["kind"]=="coach"] or [m["id"] for m in incoming]
         # Supply a neutral heading without copying a private report into another conversation.
         subject = clean(mail["subject"],125,"subject",optional=True) or "Team message"
-        reply=received[0] if len(received)==1 else None
-        if "answering" in mail:
-            matches=[c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient
-                     and c["id"] in mail["answering"]]
-            reply=matches[-1] if matches else None
         sent=event(db,now,actor,"handoff",subject,text,
                    peer=recipient,notify=True,work_id=work_id,reply_to=reply)
         org_inboxes.record_support(db,context,recipient,sent)
@@ -920,12 +954,15 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # action as a fact in the owner's chat, a lesson or a reflection.
         title="Message delivery incomplete"
         report="I couldn't deliver every message. "+" ".join(dict.fromkeys(failures))
+        if action_receipt:
+            report=action_receipt+" "+report
         db.execute("UPDATE org_events SET title=?,body=? WHERE id=?",(title,report[:2000],report_id))
         if group_answer:
             # All linked follow-ups read this same event. Keep the delivery
             # details in the private receipt, even if the sender left the room.
             db.execute("UPDATE org_events SET body=? WHERE id=?",
-                       ("I couldn't deliver every message, so I can't confirm the result.",group_answer))
+                       ((action_receipt+" " if action_receipt else "")+
+                        "I couldn't deliver every message, so I can't confirm the result.",group_answer))
         focus,outlook=who["focus"],who["outlook"]
         memory=None
         result=dict(result,team_lesson="")
@@ -991,7 +1028,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if reply_at is not None:
         next_at = min(next_at,reply_at)
     if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1 AND id>?", (actor,cutoff)).fetchone()
-            or voice_waiting or (not reader and org_inboxes.pending_invite(db,actor,now))):
+            or voice_waiting
+            or (not reader and org_inboxes.pending_invite(db,actor,now))):
         next_at = now
     review_at = now+REVIEW if manager and not declined and who["review_at"]<=now else who["review_at"]
     if manager and "review_cycle" in context:
@@ -1078,8 +1116,9 @@ def process_one(swarm, *, clock=time.time):
             support = org_checkins.early(db,key)
             if support and not context.get("team_check"):
                 raise Interrupted()
+            from . import org_attendance
             if (actor=="coordinator" and who["next_at"]>now and not 0<who["review_at"]<=now
-                    and "decision_request" not in context and not support):
+                    and "decision_request" not in context and not support and actor not in org_attendance.due(db,now)):
                 # Early turns need a still-current decision or improvement offer.
                 if "improve_studio" not in schema["properties"]:
                     raise Interrupted()
@@ -1088,6 +1127,13 @@ def process_one(swarm, *, clock=time.time):
             inputs = org_lineage.Inputs()
             inputs.prepare(db,now,context,trace)
             instructions+=org_replies.offer(db,who,now,context,schema,inputs)
+            instructions+=org_attendance.offer(db,actor,now,context,schema)
+            from . import org_mailbox
+            instructions+=org_mailbox.offer(db,who,context,schema)
+            if "inbox_for" in schema["properties"]:
+                schema["properties"]["other_answer"]={"type":"string"}
+                instructions+=("\nIf requesting an inbox, put any answer to other questions in other_answer. "
+                               "In a group it must be suitable for the group. Otherwise leave it empty.")
             if (context.get("group_request",{}).get("owner") if context.get("group_request") else
                     context.get("owner_followups") or any(m.get("sender")=="owner" and m.get("body")
                     and m.get("kind")=="message" for m in context["messages"])):
@@ -1150,9 +1196,9 @@ def process_one(swarm, *, clock=time.time):
                 # Recording consumed the prior wake. An archive or reassignment
                 # can now cancel this correction without advancing ordinary work.
                 db.execute("INSERT OR REPLACE INTO org_brief_wakes VALUES(?,?,?)",(actor,*recovery))
-    except _SupportChanged:
+    except _SupportChanged as exc:
         with database(path,write=True) as db:
-            _receipt(db,key,int(clock()),None,"superseded","Support request changed",unspent=True)
+            _receipt(db,key,int(clock()),None,"superseded",str(exc) or "Support request changed",unspent=True)
     except Interrupted:
         with database(path,write=True) as db:
             # A sibling's provider error can stop the team without advancing

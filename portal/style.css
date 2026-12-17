@@ -126,6 +126,7 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
+#compute #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
 #resource-body>div{min-width:0}
@@ -221,7 +222,19 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .view-only #person-more{max-height:63dvh}
 #person-more h3{font-size:15px;margin-top:8px}
 #recent:empty,#description:empty{display:none}
-#detail #call-bar,#detail #call-sources{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
+#detail #call-bar,#detail #call-sources,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
+#detail #meet-notice{padding:9px 20px;border-bottom:1px solid var(--hair);flex:none;flex-wrap:nowrap}
+#meet-dismiss{flex:none;white-space:nowrap}
+#meet-warning{min-width:0;overflow-wrap:anywhere}
+#meet-warning,#former-note{color:#eccb85}
+#detail.former :is(#task-option,#direct-mode,#send button,#emoji-tray,#mentions,.reply-action){display:none}
+#detail.former #draft{grid-column:1/-1}
+#meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
+#meet-status{min-width:0;overflow-wrap:anywhere;color:var(--mint)}
+#meet-bar button{font-size:13px;padding:7px 4px;grid-row:1}
+/* Repeated taps on Leave must never land on a newly revealed Join. */
+#meet-leave{grid-column:2}
+#meet-return{grid-column:3}
 #chat{display:flex;flex:1;flex-direction:column;min-height:0;padding:0 18px 14px;gap:6px}
 #pages{justify-content:center;padding-top:8px}
 #pages button{font-size:12px}

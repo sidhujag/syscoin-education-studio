@@ -61,13 +61,31 @@ EMAIL_POLICY = ("Choose an individual inbox from the connected providers when of
 _MANAGER_HELP = "Manager help requested."
 
 
+def provider_name(slot):
+    """A bare service is shared. A qualified slot belongs to exactly one stable member ID."""
+    if isinstance(slot,str):
+        name,sep,actor=slot.partition(":")
+        if name in _PROVIDERS and (not sep or re.fullmatch(r"[a-z0-9_.-]{1,128}",actor)):
+            return name
+
+
+def options(db,actor):
+    """Return a provider choice, never a key, preferring the member's own connection."""
+    rows=db.execute("""SELECT provider FROM org_mail_pool WHERE enabled=1
+        AND (instr(provider,':')=0 OR substr(provider,instr(provider,':')+1)=?)
+        ORDER BY provider""",(actor,))
+    return {name:slot for slot, in rows if (name:=provider_name(slot))}
+
+
 def _read(credentials, row, *, check=None):
     provider = row["provider"]
+    if row["channel"]=="email" and ":" in provider and provider.partition(":")[2]!=row["member_id"]:
+        raise Conflict("This inbox belongs to a different member.")
     token = credentials(provider)
     if row["channel"] == "email":
         if check:
             check()
-        data = _PROVIDERS[provider].read(token,row["account_id"],since=row["cursor"],
+        data = _PROVIDERS[provider_name(provider)].read(token,row["account_id"],since=row["cursor"],
                                          check=check,expected=row["handle"])
     else:
         data = org_social.read(provider,token,since=max(0,row["cursor"]-1))
@@ -146,7 +164,7 @@ def enroll(db, now, actor):
     person = member(db,actor)
     # A historical choice is not an active offer. In particular, checking
     # reconnected inboxes does not grant permission to provision others.
-    if not provisioning(db):
+    if not options(db,actor):
         return False
     if _email_state(db,actor)["state"] != "unassigned":
         return False
@@ -200,6 +218,20 @@ def _mail_source(db, key, item, sources):
     return canonical
 
 
+_POLL_SECONDS=120
+
+
+def health(db,now):
+    """Owner-only counts. Reconnecting an address has not yet read its inbox."""
+    return dict(db.execute("""SELECT count(*) AS linked,
+          count(*) FILTER (WHERE issue!='' OR key_ref='' OR coalesce(p.enabled,0)=0) AS attention,
+          count(*) FILTER (WHERE issue='' AND key_ref!='' AND p.enabled
+              AND checked_at>? AND next_at=checked_at+?) AS recent
+          FROM org_accounts a JOIN org_members m ON m.id=a.member_id
+          LEFT JOIN org_mail_pool p ON p.provider=a.provider
+          WHERE m.active AND a.channel='email'""",(now-300,_POLL_SECONDS)).fetchone())
+
+
 def _save(db, row, items, now):
     key, channel = row["member_id"], row["channel"]
     email = channel=="email"
@@ -240,7 +272,7 @@ def _save(db, row, items, now):
                        (title,url if calendar else "",int(calendar),key,channel,source))
     db.execute("""UPDATE org_accounts SET checked_at=?,cursor=max(cursor,?),next_at=?,issue='',
                   lease=NULL,deadline=0 WHERE member_id=? AND channel=?""",
-               (now,min(latest,now),now+(120 if email else 3600),key,channel))
+               (now,min(latest,now),now+(_POLL_SECONDS if email else 3600),key,channel))
     if new_invite:
         # Only a newly delivered invitation may advance an active member's normal turn.
         db.execute("""UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?
@@ -351,9 +383,14 @@ def _email_states(db, *, manager=None, actor=None):
              WHEN EXISTS(SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
                    WHERE r.member_id=m.id AND (p.enabled!=1 OR p.retry_at>0 AND r.attempt='')) THEN 'needs_manager'
              WHEN e.member_id IS NULL THEN 'unassigned'
-             WHEN e.decided_at IS NULL THEN 'choosing'
+             WHEN e.decided_at IS NULL THEN CASE WHEN a.member_id IS NULL AND EXISTS(
+               SELECT 1 FROM org_mail_pool p WHERE p.enabled=1 AND
+               (instr(p.provider,':')=0 OR substr(p.provider,instr(p.provider,':')+1)=m.id))
+               THEN 'choosing' ELSE 'unassigned' END
              WHEN e.plan=? THEN 'needs_manager'
              WHEN trim(e.plan)='' OR lower(e.plan) LIKE 'defer%' THEN 'deferred'
+             WHEN a.member_id IS NULL AND EXISTS(SELECT 1 FROM org_mail_pool p
+                       WHERE p.provider=lower(e.plan) AND p.enabled!=1) THEN 'needs_manager'
              ELSE 'proposed' END AS state
         FROM org_members m LEFT JOIN org_accounts a ON a.member_id=m.id AND a.channel='email'
         LEFT JOIN org_enrollment e ON e.member_id=m.id WHERE m.active""" + where, params)
@@ -363,16 +400,24 @@ def _email_state(db, actor):
     return _email_states(db,actor=actor).fetchone()
 
 
-def provisioning(db):
-    return bool(db.execute("SELECT 1 FROM org_mail_pool WHERE enabled=1").fetchone())
+def provisioning(db, actor=None):
+    """At least one unlinked, active person can actually use a grant in scope."""
+    return bool(db.execute("""WITH RECURSIVE team(id) AS (
+        SELECT id FROM org_members WHERE active AND id=?
+        UNION SELECT m.id FROM org_members m JOIN team ON team.id=m.parent_id WHERE m.active)
+        SELECT 1 FROM org_mail_pool p JOIN org_members m ON m.active AND
+            (instr(p.provider,':')=0 OR substr(p.provider,instr(p.provider,':')+1)=m.id)
+        WHERE p.enabled=1 AND (? IS NULL OR m.id IN team)
+        AND NOT EXISTS(SELECT 1 FROM org_accounts WHERE member_id=m.id AND channel='email')
+        AND NOT EXISTS(SELECT 1 FROM org_mail_requests WHERE member_id=m.id AND provider!=p.provider)
+        LIMIT 1""",(actor,actor)).fetchone())
 
 
 def followup(db, manager):
     """Hand off actual exceptions only. An absent address is never an assignment."""
-    offered=provisioning(db)
     return {r["id"]:"attention" if r["attention"] else r["state"]
             for r in _email_states(db,manager=manager) if r["attention"] or
-            (offered and r["state"]=="needs_manager")}
+            (r["state"]=="needs_manager" and options(db,r["id"]))}
 
 
 def report_states(db, manager):
@@ -549,33 +594,105 @@ def _access_request(text):
         and not _PRODUCT.search(text))
 
 
-def _mail_revision(db):
-    # Only a change in available accounts should reopen the same setup decision.
-    return tuple(tuple(row) for row in db.execute(
-        "SELECT provider,revision,enabled FROM org_mail_pool ORDER BY provider"))
+def _notice_scope(db,body):
+    # An unrelated member's grant is neither an answer nor a reason to ask again.
+    names=tuple(sorted(_requested_people(db,body)-{None}))
+    available=any(options(db,actor) for actor in names) if names else provisioning(db)
+    if available:
+        return None
+    grants=tuple(tuple(row) for row in db.execute(
+        "SELECT provider,revision,enabled FROM org_mail_pool ORDER BY provider")
+        if not names or ":" not in row[0] or row[0].partition(":")[2] in names)
+    return str((names,grants) if names else grants)
 
 
-def _asked(db):
+def _asked(db,scope):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_mail_notice'").fetchone():
         return db.execute("SELECT 1 FROM org_mail_notice WHERE revision=?",
-                          (str(_mail_revision(db)),)).fetchone()
+                          (scope,)).fetchone()
     # Existing workspaces predate the explicit record. Adopt their prior request.
-    if not _mail_revision(db):
-        return any(_access_request(row[0]) for row in db.execute(
+    if not db.execute("SELECT 1 FROM org_mail_pool").fetchone():
+        return any(_access_request(row[0]) and _notice_scope(db,row[0])==scope for row in db.execute(
             "SELECT body FROM org_events WHERE kind IN ('owner','delegate') ORDER BY id DESC"))
 
 
 def record_notice(db,event,body):
-    if _access_request(body) and not provisioning(db):
+    if _access_request(body) and (scope:=_notice_scope(db,body)):
         db.execute("""CREATE TABLE IF NOT EXISTS org_mail_notice(
                       revision TEXT PRIMARY KEY, event INTEGER REFERENCES org_events(id))""")
-        db.execute("INSERT OR IGNORE INTO org_mail_notice VALUES(?,?)",(str(_mail_revision(db)),event))
+        db.execute("INSERT OR IGNORE INTO org_mail_notice VALUES(?,?)",(scope,event))
 
 
-def coordinate(db, context, result):
+def _status_people(db,text):
+    return _requested_people(db,re.sub(r"['’]s\b","",text))
+
+
+def _status_reply(db,now,context,result,mail,text):
+    """Replace only a private status clause with a local observation. Never forward a poll."""
+    from . import cloud_calendar,org_mailbox
+    recipient=mail.get("to")
+    status=_MEMBER_ACCOUNT.search(mail.get("body",""))
+    if (not recipient or mail.get("action") or not status or _team(text)
+            or _ASK_PEOPLE.search(text) or re.search(r"[?？¿@]",text)):
+        return
+    if "answering" in mail:
+        checks=[m["id"] for m in context.get("open_checks",()) if m["sender"]==recipient
+                and m["id"] in mail["answering"]]
+    else:
+        checks=[m["id"] for m in context.get("messages",()) if m.get("sender")==recipient
+                and m.get("kind")=="handoff" and m.get("body") and not m.get("held_event")]
+    targets=[(check,target) for check in checks
+             if (target:=org_mailbox.status_target(db,now,context,result,check,recipient))]
+    if len(targets)!=1:
+        return
+    source,ident=targets[0]
+    # A single reply can answer another question from this same manager.
+    # Keep independent sentences, never the proposed status or its private address.
+    body=mail["body"]
+    before,after="",""
+    start,end=0,len(body)
+    for boundary in _CLAUSES.finditer(body):
+        if boundary.end()<=status.start():
+            before,start=body[:boundary.start()].strip(),boundary.end()
+        elif boundary.start()>=status.end():
+            after,end=body[boundary.end():].strip(),boundary.start()
+            break
+    clause=body[start:end]
+    people=_status_people(db,clause)
+    if people and people!={ident}:
+        return
+    # A declaration can omit the name on a single validated check. Without
+    # that explicit subject, keep the existing guard against asking the recipient.
+    if not people and re.search(r"\b(?:you|your|whether|if|confirm|report)\b",clause,re.I):
+        return
+    if survey(before) or survey(after):
+        return
+    state="verified" if ident in cloud_calendar.contacts(db) else "not yet verified"
+    current=f"Check #{source}. {member(db,ident)['name']}’s inbox is {state}."
+    limit=1200
+    attendance=mail.get("attendance_for")
+    if attendance and context.get("meet"):
+        # Delivery prepends the Meet status. A simultaneous join or leave
+        # can still change it, so allow for the longer unavailable notice.
+        from . import org_attendance
+        prefix=org_attendance._status(db,context["you"]["id"],now,context["meet"])
+        limit-=len(prefix)+2 if result.get("meet_action","none")=="none" else 100
+    combined="\n".join(filter(None,(before,current,after)))
+    if len(combined)>limit or not (before or after):
+        # Attendance is added at delivery, so its answer need not be in the
+        # model's text. Keep only these two explicitly addressed private checks.
+        combined=current
+        if "answering" in mail:
+            mail=dict(mail,answering=[key for key in checks if key in (source,attendance)])
+    return dict(mail,subject="Inbox update",body=combined)
+
+
+def coordinate(db, context, result, now=None):
     """Prevent administrative fan-out before committing actions, lessons or reminders."""
     from . import org_replies
     from .org_store import compact
+    if now is None:
+        now=int(time.time())
     informed=any(m.get("sender")=="owner" and m.get("body") and m.get("kind") in ("message","decision")
                  for m in context.get("messages",())) or context.get("voice_request") or context.get("owner_followups")
     # A local count is complete evidence. Don't delegate that question even
@@ -586,26 +703,35 @@ def coordinate(db, context, result):
         questions=set(org_replies.questions(context))
         counts={m["id"]:m["body"] for m in context["messages"] if m.get("id") in questions
                 and _inventory_query(m["body"],count=True)}
-    def poll(mail):
+    def filtered(mail):
         body=" ".join(mail.get(k,"") for k in ("title","subject","body"))
         if not body.strip():
-            return False
+            return mail
         if (not mail.get("action") and mail.get("to") in context.get("email_followup",{})
                 and not _team(body)):
-            return False
+            return mail
         if counts and mail.get("action") in (None,"","create_group","group_message"):
             source=org_replies.origin(db,context,mail)
             owner=counts.get(source.get("event")) if source else None
             if owner and not _separate_work(db,owner,mail,context["you"]["id"]):
-                return True
-        return survey(body)
-    outgoing=[m for m in result["messages"] if not poll(m)]
+                return
+        return _status_reply(db,now,context,result,mail,body) if survey(body) else mail
+    outgoing=[sent for m in result["messages"] if (sent:=filtered(m))]
     actions=("project","management","group_reply","revisit_minutes")
     held=len(outgoing)!=len(result["messages"]) or any(survey(compact(result.get(k))) for k in actions)
+    result=dict(result,messages=outgoing)
+    # A provider can verify an inbox while the model is composing a count.
+    # Recompute only a requested aggregate and leave the inference packet untouched.
+    stats=context.get("team_inboxes")
+    if counts:
+        latest=summary(db,next(iter(counts.values())))["team_inboxes"]
+        if latest!=stats:
+            held=True
+            stats=latest
     if held:
         text=("Studio handles inbox offers privately. I didn’t send a team survey." if provisioning(db)
               else "No provider is set up to offer new inboxes. I didn’t send a team survey.")
-        if stats:=context.get("team_inboxes"):
+        if stats:
             linked=stats["linked"]
             attention=stats["need_attention"]
             query=" ".join(counts.values())
@@ -638,7 +764,7 @@ def coordinate(db, context, result):
         if key in result and survey(compact(result[key])):
             result[key]=""
     if (result["signal"] in ("owner","delegate") and _access_request(result["report"])
-            and not provisioning(db) and _asked(db)):
+            and (scope:=_notice_scope(db,result["report"])) and _asked(db,scope)):
         if informed:
             # Answer an explicit owner message without reopening a second decision.
             result=dict(result,signal="progress")
@@ -693,9 +819,13 @@ def view(db, actor, now):
                 if not row:
                     state = "waiting"
                 if progress == "proposed":
-                    choice = "Requested personal provider · " + task["plan"]
+                    choice = "Requested personal provider · " + task["plan"].partition(":")[0]
                 elif progress == "choosing":
                     choice = "Choosing a personal provider on their next turn."
+                elif progress == "unassigned":
+                    choice = "No personal setup available."
+                elif progress == "needs_manager" and task["plan"]!=_MANAGER_HELP:
+                    choice = "Inbox verification needs attention."
                 else:
                     choice = task["plan"] or "Choice deferred."
                 detail = (detail+" " if detail else "") + choice
@@ -721,10 +851,10 @@ def _choices(db,actor,now):
         WHERE r.member_id=e.member_id)""",(actor,)).fetchone()
     if not row:
         return []
-    available=[r[0] for r in db.execute("SELECT provider FROM org_mail_pool WHERE enabled=1 ORDER BY provider")]
-    if row["decided_at"] is not None and (row["plan"].casefold() in available or row["decided_at"]>now-DAY):
+    available=options(db,actor)
+    if row["decided_at"] is not None and (row["plan"].casefold() in available.values() or row["decided_at"]>now-DAY):
         return []
-    return available
+    return list(available)
 
 
 def prepare(db, actor, context, schema, now, *, allow_setup=True):
@@ -753,7 +883,7 @@ def prepare(db, actor, context, schema, now, *, allow_setup=True):
         context["inbox"] = {"accounts":accounts,"notifications":[
             {"id":r["id"],"channel":r["channel"],"at":r["at"],
              "kind":"calendar invitation" if r["calendar"] else "notification"} for r in items]}
-        instruction += "\nYour private inbox shows notifications only. You cannot send, accept or join from a turn."
+        instruction += "\nYour inbox shows notification types only. Do not send mail, RSVP or treat notifications as Meet admission."
     return instruction
 
 
@@ -772,4 +902,6 @@ def acknowledge(db, actor, now, context, result):
         choice = choice.strip().casefold() if isinstance(choice,str) else ""
         if choice not in (*available,"defer"):
             choice = _MANAGER_HELP
+        elif choice in available:
+            choice=options(db,actor)[choice]
         db.execute("UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=?", (choice,now,actor))

@@ -219,7 +219,7 @@ class Departures(IsolatedAsyncioTestCase):
         path=Path(root)/"studio.db"
         org_store.init(path)
         now=int(time.time())
-        actor="coordinator"
+        actor="auxpow" if exit_kind=="retire" else "coordinator"
         email="invited@example.invalid"
         with org_store.database(path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
@@ -231,6 +231,15 @@ class Departures(IsolatedAsyncioTestCase):
         peer=Peer()
         loop=asyncio.get_running_loop()
         closed,started,stop=asyncio.Event(),asyncio.Event(),asyncio.Event()
+        if exit_kind=="settling":
+            ending,release=asyncio.Event(),threading.Event()
+            finish=cloud_voice.end
+            def hold_end(*args,**kwargs):
+                loop.call_soon_threadsafe(ending.set)
+                if not release.wait(3):
+                    raise AssertionError("Timed out waiting for final accounting.")
+                return finish(*args,**kwargs)
+            self.enterContext(patch.object(cloud_voice,"end",side_effect=hold_end))
         leaves=[]
         class Live:
             async def recv(self):
@@ -272,9 +281,12 @@ class Departures(IsolatedAsyncioTestCase):
                 stop.set()
 
         events={actor:invite}
-        def poll(_):
-            if exit_kind=="calendar outage" and started.is_set():
-                raise OSError("fixture")
+        def poll(stamp):
+            if not events:
+                if stamp<at:
+                    return {actor:invite}  # poll started before the simulated edit
+                if exit_kind=="calendar outage":
+                    raise OSError("fixture")
             return dict(events)
         async with asyncio.timeout(5):
             watcher=asyncio.create_task(meet.watch(service,Item(poll=poll),api,
@@ -283,7 +295,16 @@ class Departures(IsolatedAsyncioTestCase):
                 await started.wait()
                 if exit_kind=="stop":
                     stop.set()
-                elif exit_kind=="withdraw":
+                elif exit_kind=="retire":
+                    with org_store.database(path,write=True) as db:
+                        org_store.retire(db,int(time.time()),org_store.member(db,actor),"Seat changed.",True,owner=True)
+                        self.assertEqual(db.execute("SELECT state FROM org_attendance").fetchone()[0],"held")
+                elif exit_kind in ("withdraw","calendar outage"):
+                    # The buffered 500–800 ms words precede a withdrawal at
+                    # nine seconds. A real withdrawal at t=0 keeps no speech.
+                    with org_store.database(path) as db:
+                        at=db.execute("SELECT start+9 FROM org_calls").fetchone()[0]
+                    self.enterContext(patch("time.time",return_value=at))
                     events.clear()
                 elif exit_kind=="shorten":
                     from dataclasses import replace
@@ -298,10 +319,18 @@ class Departures(IsolatedAsyncioTestCase):
                     stop.set()
                 elif exit_kind=="watcher lost":
                     watcher.cancel()
-                elif exit_kind!="calendar outage":
+                else:
                     peer.bad_audio=exit_kind=="wrong bot"
                     peer.done.set()
-                if exit_kind=="watcher lost":
+                if exit_kind=="settling":
+                    await ending.wait()
+                    watcher.cancel()
+                    try:
+                        await asyncio.wait([watcher],timeout=.04)
+                        self.assertFalse(watcher.done(),"Watcher left before the call receipt committed.")
+                    finally:
+                        release.set()
+                if exit_kind in ("watcher lost","settling"):
                     with self.assertRaises(asyncio.CancelledError):
                         await watcher
                 else:
@@ -314,12 +343,27 @@ class Departures(IsolatedAsyncioTestCase):
         self.assertTrue(closed.is_set())
         self.assertEqual(peer.frames,[])
         with org_store.database(path) as db:
-            self.assertEqual([w["text"] for w in org_spoken.history(db,actor,int(time.time()),
-                              include_text=False)],["Last words"])
-            status,=db.execute("SELECT status FROM org_calls").fetchone()
-            usage=cloud_usage.summary(db,now)
-            failures=org_improve.voice_signals(db,now)["recent"]["counts"].get("delivery_failed",0)
+            if exit_kind=="retire":
+                self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            else:
+                self.assertEqual([w["text"] for w in org_spoken.history(db,actor,int(time.time()),
+                                  include_text=False)],["Last words"])
+            status,finished=db.execute("SELECT status,finished FROM org_calls").fetchone()
+            # The simulated withdrawal advances nine seconds and can cross
+            # a UTC hour boundary. Report the bucket containing the outcome.
+            usage=cloud_usage.summary(db,finished)
+            failures=org_improve.voice_signals(db,finished)["recent"]["counts"].get("delivery_failed",0)
             return status,usage["voice_seconds"],usage["voice_unreported"],failures
+
+    async def test_cancellation_waits_for_final_database_commit(self):
+        self.assertEqual(await self.simulate("settling",seconds=11),("ended",11,0,0))
+
+    async def test_delivery_failure_over_an_hour_boundary(self):
+        self.enterContext(patch("time.time",return_value=1800003599))
+        self.assertEqual(await self.simulate("calendar outage"),("interrupted",13,0,1))
+
+    async def test_retiring_an_active_member_closes_the_relay_and_only_settles_usage(self):
+        self.assertEqual(await self.simulate("retire",seconds=11),("ended",11,0,0))
 
     async def test_calendar_shortening_limits_buffered_words_but_keeps_receipt(self):
         self.assertEqual(await self.simulate("shorten",seconds=12),("ended",12,0,0))
@@ -410,6 +454,212 @@ class Departures(IsolatedAsyncioTestCase):
             self.assertEqual((usage["voice_seconds"],usage["voice_unreported"]),(13,2))
 
 
+class ReturnWatch(IsolatedAsyncioTestCase):
+    """Real connector, tools and call receipts. No socket, microphone or online account."""
+    async def asyncSetUp(self):
+        self.path=Path(self.enterContext(TemporaryDirectory()))/"studio.db"
+        org_store.init(self.path)
+        self.service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1),for_sector=lambda _:None),
+                          swarm=Item(db_path=self.path),config=Item(deployment="test",model="test"))
+        self.now=int(time.time())
+        self.actor="engineering"
+        email="member@example.invalid"
+        self.invite=cloud_calendar.Invitation(self.actor,"abc","https://meet.google.com/abc-defg-hij",
+                                               self.now-15,self.now+420,email)
+        with org_store.database(self.path,write=True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
+                   key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",
+                   (self.actor,email,self.now))
+        self.stop=asyncio.Event()
+        self.calendar=Item(poll=lambda _:{self.actor:self.invite})
+        self.visits=[]
+        self.leaves=[]
+        self.states={}
+        self.started=asyncio.Queue()
+        self.delay=False
+
+    def api(self,path,body=None):
+        if not path:
+            self.visits.append(body)
+            bot="bot_"+str(len(self.visits))
+            self.states["/"+bot]="joined_not_recording"
+            return dict(id=bot)
+        if path.endswith("/leave"):
+            self.leaves.append(path)
+            self.states[path[:-6]]="leaving" if self.delay else "ended"
+        return {"state":self.states[path.removesuffix("/leave")]}
+
+    @asynccontextmanager
+    async def slot(self):
+        self.peer=Peer()
+        ready=asyncio.get_running_loop().create_future()
+        ready.set_result(self.peer)
+        yield "wss://voice.invalid/test",ready
+
+    @asynccontextmanager
+    async def connect(self,_):
+        q=asyncio.Queue()
+        class Live:
+            async def recv(inner):
+                if getattr(self,"withdraw_start",False):
+                    self.change(await self.wait("connecting"),"leave")
+                return Item(type="session.started",session=Item(id="live_test"))
+            async def send(inner,event):
+                if event["type"]=="session.close":
+                    await asyncio.sleep(getattr(self,"close_delay",0))
+                    await q.put(Item(type="session.closed",reason="close_requested",usage=Item(seconds=7)))
+            async def __aiter__(inner):
+                self.started.put_nowait(q)
+                while True:
+                    yield await q.get()
+        yield Live()
+
+    @asynccontextmanager
+    async def worker(self):
+        self.stop.clear()
+        async def attend(*args):
+            await meet.visit(*args,connect=self.connect)
+        task=asyncio.create_task(meet.watch(self.service,self.calendar,self.api,self,self.stop,
+                                           interval=.03,attend=attend))
+        try:
+            async with asyncio.timeout(6):
+                yield
+        finally:
+            self.stop.set()
+            await asyncio.wait_for(task,2)
+
+    async def wait(self,state):
+        from studio import org_attendance
+        while True:
+            with org_store.database(self.path) as db:
+                view=org_attendance.view(db,self.actor,int(time.time()))
+            if view and view["state"]==state:
+                return view["reference"]
+            await asyncio.sleep(.015)
+
+    def change(self,reference,intent):
+        return cloud_voice.route(self.service,dict(action="meet",member=self.actor,
+                                  reference=reference,intent=intent))
+
+    async def test_start_acknowledged_during_withdrawal_only_keeps_receipts(self):
+        self.withdraw_start=True
+        async with self.worker():
+            await self.wait("staying out")
+        with org_store.database(self.path) as db:
+            row=db.execute("SELECT remote,live_seconds,usage_final,status FROM org_calls").fetchone()
+            self.assertEqual(tuple(row),("live_test",7,1,"interrupted"))
+            self.assertEqual(cloud_usage.summary(db,self.now)["voice_seconds"],7)
+        self.assertEqual(self.leaves,["/bot_1/leave"])
+
+    async def test_slow_poll_and_health_write_do_not_use_up_the_exit_grace(self):
+        clock=[self.now]
+        observed=[]
+        def deleted(_):
+            clock[0]+=6
+            return {}
+        def observe(ok):
+            if self.leaves and self.calendar.poll==deleted:
+                with org_store.database(self.path) as db:
+                    observed.append(tuple(db.execute("SELECT live_seconds,usage_final,status FROM org_calls").fetchone()))
+                clock[0]+=2
+                self.calendar.poll=lambda _:{}
+        self.service.calendar_checked=observe
+        with patch("time.time",side_effect=lambda:clock[0]):
+            async with self.worker():
+                await self.started.get()
+                self.calendar.poll=deleted
+                while not observed:
+                    await asyncio.sleep(.015)
+        self.assertEqual(observed,[(7,1,"ended")])
+        self.assertEqual(len(self.leaves),1)
+
+    async def test_pending_status_does_not_block_next_calendar_withdrawal(self):
+        busy=threading.Event()
+        done=threading.Event()
+        def observe(ok):
+            busy.set()
+            done.wait(4)
+        async with self.worker():
+            await self.started.get()
+            self.service.calendar_checked=observe
+            try:
+                self.assertTrue(await asyncio.to_thread(busy.wait,1))
+                self.calendar.poll=lambda _:{}
+                async with asyncio.timeout(2):
+                    while not self.leaves:
+                        await asyncio.sleep(.01)
+                self.assertEqual(len(self.leaves),1)
+                with org_store.database(self.path) as db:
+                    self.assertEqual(db.execute("SELECT state FROM org_attendance").fetchone()[0],"held")
+            finally:
+                done.set()
+
+    async def test_poll_during_member_departure_does_not_cancel_final_usage(self):
+        self.close_delay=.15
+        async with self.worker():
+            q=await self.started.get()
+            await q.put(Item(type="response.event",event={"type":"response.output_item.done",
+                              "item":dict(type="function_call",name="leave_call",call_id="bye",arguments="{}")}))
+            await self.wait("staying out")
+        with org_store.database(self.path) as db:
+            row=db.execute("SELECT status,live_seconds,usage_final FROM org_calls").fetchone()
+            self.assertEqual(tuple(row),("ended",7,1))
+
+    async def test_link_drop_choices_delayed_bot_exit_and_intentional_voice_exit(self):
+        async with self.worker():
+            await self.started.get()
+            self.delay=True
+            self.peer.done.set()
+            await self.wait("dropped")
+            self.assertEqual(len(self.visits),1)
+            self.states["/bot_1"]="ended"
+            reference=await self.wait("decide")
+            await asyncio.sleep(.12)
+            self.assertEqual(len(self.visits),1)
+            self.delay=False
+            self.change(reference,"rejoin")
+            q=await self.started.get()
+            await q.put(Item(type="response.event",event={"type":"response.output_item.done",
+                             "item":dict(type="function_call",name="leave_call",call_id="bye",arguments="{}")}))
+            await self.wait("staying out")
+        async with self.worker():
+            await asyncio.sleep(.14)
+        self.assertEqual(len(self.visits),2)
+        self.assertEqual(self.leaves,["/bot_1/leave","/bot_2/leave"])
+        self.assertNotEqual(*[v["deduplication_key"] for v in self.visits])
+        with org_store.database(self.path) as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT live_seconds,usage_final FROM org_calls")],
+                             [(7,1),(7,1)])
+
+    async def test_voice_reconnect_then_owner_privacy_while_rejoining(self):
+        async with self.worker():
+            q=await self.started.get()
+            self.delay=True
+            await q.put(Item(type="response.event",event={"type":"response.output_item.done",
+                   "item":dict(type="function_call",name="meet_attendance",call_id="audio",
+                               arguments='{"action":"rejoin","reference":"here"}')}))
+            ref=await self.wait("departure unconfirmed")
+            self.change(ref,"leave")
+            self.states["/bot_1"]="ended"
+            ref=await self.wait("staying out")
+            await asyncio.sleep(.12)
+            self.assertEqual(len(self.visits),1)
+            self.delay=False
+            self.change(ref,"join")
+            await self.started.get()
+            self.change(await self.wait("connected"),"leave")
+            await self.wait("staying out")
+            self.assertEqual(len(self.visits),2)
+
+    async def test_host_departure_is_not_a_reconnect_opportunity(self):
+        async with self.worker():
+            await self.started.get()
+            self.states["/bot_1"]="ended"
+            self.peer.done.set()
+            await self.wait("out")
+            self.assertEqual(len(self.visits),1)
+
+
 class CaptionParts(TestCase):
     ticket="meet_pali_test_000000000"
     first="The Pali amount is 0."
@@ -420,6 +670,7 @@ class CaptionParts(TestCase):
         org_store.init(self.path)
         service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
                      swarm=Item(db_path=self.path),config=Item(deployment="local",model="fixture"))
+        self.service=service
         cloud_voice.reserve(service,"coordinator",self.ticket,room="pali")
         cloud_voice.mark_live(service,self.ticket,"fixture")
         self.now=int(time.time())+10
@@ -439,6 +690,44 @@ class CaptionParts(TestCase):
         with org_store.database(self.path) as db:
             return [(r.get("display_name"),r["text"]) for r in
                     org_spoken.history(db,"coordinator",self.now,include_text=False)]
+
+    def test_long_speaker_updates_and_revocations_preserve_the_entire_correction(self):
+        first=("To make sure everyone understands the Pali fee before we publish the updated wallet example, "
+               "the only value we should use in that screenshot is 0.0025 SYS, not 0.025 SYS")
+        second="Revisemos el importe. "*8+"−0,0025 SYS"
+        line=dict(id="three",role="user",text=first+" "+second)
+        line.update({"from":2200,"to":5200})
+        cloud_voice.process(self.service,self.ticket,dict(lines=[line]),meeting=True)
+        def caption(uid,name,start,end,text):
+            return dict(speaker_uuid=uid,timestamp_ms=start,duration_ms=end-start,
+                        speaker_name=name,transcription=dict(transcript=text))
+        def update(*rows):
+            self.track.ingest(rows,[],self.now)
+            return self.track.reconcile(self.path,self.ticket)
+        self.assertEqual(update(caption("a","Ana",2200,5200,line["text"])),
+                         [dict(display="Ana",heard=line["text"])])
+        self.assertEqual(update(caption("a","Ana",2200,5200,"")),
+                         [dict(display="unknown",heard=line["text"])])
+        self.track.boundary("three",len(first),4100)
+        self.assertEqual(update(caption("a","Ana",2200,4100,first),caption("b","Luis",4100,5200,second)),
+                         [dict(display="Ana",heard=first),dict(display="Luis",heard=second)])
+        self.assertEqual(self.history()[-2:],[("Ana",first),("Luis",second)])
+
+    def test_chat_during_call_rechecks_the_speaker_before_sending_and_saving(self):
+        from studio import org_lineage
+        self.evidence(self.first+self.last)
+        with org_store.database(self.path) as db:
+            lines=org_spoken.history(db,"coordinator",self.now,include_text=False)
+            self.assertEqual(lines[0]["display_name"],"Mark")
+            prior=org_lineage.Inputs()
+            prior.prepare(db,self.now,{"recent_dialogue":lines,"messages":[],"you":{"id":"coordinator"},
+                                      "contacts":[],"memory":[]},[])
+            self.assertTrue(prior.current(db,self.now))
+        self.evidence("A different sentence.")
+        with org_store.database(self.path) as db:
+            self.assertFalse(prior.current(db,self.now))
+            self.assertTrue(all("display_name" not in line for line in
+                org_spoken.history(db,"coordinator",self.now,include_text=False)))
 
     def test_one_caption_links_immutable_notes_until_correction(self):
         separate=[(None,self.first),(None,self.last)]

@@ -20,7 +20,9 @@ def scope(context, schema, *, capacity=False, maintain=False, diagnostics=False)
     kinds = fields["deliverable"]["properties"]["kind"]
     kinds["enum"] = [kind for kind in kinds["enum"] if kind not in ("program","chart")]
     guidance=("\nHosted turn. Use the available readings and write material for review. "
-              "Report test results only from an actual receipt. This turn cannot join calls or publish.")
+              "Report test results only from an actual receipt. This turn cannot publish. "
+              "Only meet_action can change your attendance in a verified current Meet. "
+              "If unavailable, say so when asked. Do not claim to join, leave or reconnect.")
     if maintain:
         guidance+=(" Assess recurring problems as part of routine oversight. Ask Engineering to investigate "
             "inconclusive observations. Use improve_studio only for justified platform changes. A message_id "

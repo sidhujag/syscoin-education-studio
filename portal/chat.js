@@ -21,7 +21,7 @@ function linkPreview(body){
 export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
-  const media=mediaDraft({api,hint,changed:showQuestion,locked:()=>!!steering.selected()||$("send").hidden});
+  const media=mediaDraft({api,hint,changed:showQuestion,locked:()=>input.readOnly||!!steering.selected()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh);
   const author=id=>id==="owner"?"You":name(id);
   let target=null,signature="",active=null,speaking=null;
@@ -173,6 +173,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}
   input.onclick=suggest;
   input.onselect=()=>{if(input.selectionStart!==input.selectionEnd)dismiss();};
   input.onkeydown=e=>{
+    if(input.readOnly)return;
     if(e.key==="Tab"&&!e.repeat&&!e.isComposing&&e.keyCode!==229&&!e.shiftKey&&!e.altKey&&
         !e.ctrlKey&&!e.metaKey&&menu.hidden&&!question.hidden&&!busy()){
       e.preventDefault();accept();return;
@@ -223,7 +224,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}
     const next=list.group?.members||[];
     if(!ready()||JSON.stringify(next)!==JSON.stringify(members)||!$("audience").hidden) dismiss();
     members=next;
-    const allowReply=!$("send").hidden&&$("audience").hidden;
+    const allowReply=!input.readOnly&&!$("send").hidden&&$("audience").hidden;
     const latest=list.items.at(-1);
     offered=active?.owner&&allowReply&&!latest?.held&&latest?.member_id!=="owner"&&
       typeof list.follow_up==="string"?latest?.id:0;

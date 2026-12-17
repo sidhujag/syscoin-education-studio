@@ -4,7 +4,7 @@ import re
 import secrets
 import time
 
-from . import cloud_resources as resources, org_inboxes as inbox, org_store as store
+from . import cloud_resources as resources, org_inboxes as inbox, org_mail, org_mailbox, org_store as store
 
 
 def verify_links(key, raw):
@@ -35,10 +35,10 @@ def verify_links(key, raw):
     return rows
 
 
-def _link(db,rows,now):
+def _link(db,provider,rows,now,continuous):
     # Do not renew permission for omitted inboxes on a subset reconnect.
     db.execute("""UPDATE org_accounts SET issue='Inbox not selected.', key_ref=''
-        WHERE channel='email' AND provider='botsinbox'""")
+        WHERE channel='email' AND provider=?""",(provider,))
     for row in rows:
         actor,ident,address=row["member_id"],row["account_id"],row["address"]
         if (store.member(db,actor)["name"]!=row["name"]
@@ -46,52 +46,84 @@ def _link(db,rows,now):
                 or inbox.reconnecting(db,actor,"email",now)):
             raise store.Conflict("Member or pending inbox changed.")
         old=db.execute("""SELECT member_id,provider,account_id,handle FROM org_accounts
-            WHERE channel='email' AND (member_id=? OR handle=? OR (provider='botsinbox' AND account_id=?))""",
-            (actor,address,ident)).fetchall()
+            WHERE channel='email' AND (member_id=? OR handle=? OR (provider=? AND account_id=?))""",
+            (actor,address,provider,ident)).fetchall()
         if old:
-            if [tuple(r) for r in old]!=[(actor,"botsinbox",ident,address)]:
+            if [tuple(r) for r in old]!=[(actor,provider,ident,address)]:
                 raise store.Conflict("Inbox already assigned.")
-            db.execute("""UPDATE org_accounts SET issue='',checked_at=?,next_at=max(?,cursor),
-                          key_ref='botsinbox' WHERE member_id=? AND channel='email'""",(now,now,actor))
+            # The provider reads an inclusive cursor. Skip the entire second of
+            # reauthorization unless access to this exact inbox was uninterrupted.
+            cutoff=0 if actor in continuous else now+1
+            db.execute("""UPDATE org_accounts SET issue='',checked_at=?,next_at=max(?,cursor,?),
+                          cursor=max(cursor,?),key_ref=provider WHERE member_id=? AND channel='email'""",
+                       (now,now,cutoff,cutoff,actor))
         else:
             # No historical mail, creation request, or agent wake on reconnect.
             db.execute("""INSERT INTO org_accounts(
                     member_id,channel,provider,account_id,handle,key_ref,checked_at,cursor,next_at)
-                    VALUES(?,'email','botsinbox',?,?,'botsinbox',?,?,?)""",
-                    (actor,ident,address,now,now+1,now+1))
+                    VALUES(?,'email',?,?,?,?,?,?,?)""",
+                    (actor,provider,ident,address,provider,now,now+1,now+1))
 
 
 def configure(path,provider,revision,enabled,now,*,links=None):
-    """The owner grants access once per provider. Each member chooses an inbox."""
+    """Each connection is granted either to the team or to one active member."""
+    if not inbox.provider_name(provider):
+        raise ValueError("Unknown inbox provider.")
+    target=provider.partition(":")[2] or None
     with store.database(path,write=True) as db:
+        if target and enabled:
+            store.member(db,target)
+            if links and [r["member_id"] for r in links]!=[target]:
+                raise ValueError("Select only this member's inbox.")
+        previous=db.execute("SELECT enabled FROM org_mail_pool WHERE provider=?",(provider,)).fetchone()
+        was=previous[0] if previous else 0
+        # Capture selected IDs before _link invalidates omitted ones. A key
+        # renewal on a continuous grant must not discard undelivered messages.
+        continuous={row[0] for row in db.execute("""SELECT member_id FROM org_accounts
+            WHERE channel='email' AND provider=? AND key_ref!=''""",(provider,))} if was and links else set()
         mode=inbox.EXISTING_ONLY if links else int(enabled)
         db.execute("INSERT OR REPLACE INTO org_mail_pool VALUES(?,?,?,0)",(provider,revision,mode))
         if mode==1:
-            db.execute("""UPDATE org_accounts SET key_ref=provider WHERE channel='email'
-                          AND provider=? AND key_ref=''""",(provider,))
+            db.execute("""UPDATE org_accounts SET key_ref=provider,cursor=max(cursor,?)
+                          WHERE channel='email' AND provider=? AND (?=0 OR key_ref='')""",
+                       (now+1,provider,was))
+            if was!=1:
+                # Reconcile unknown creation on its original client ID, without
+                # extending mail access across a lapse in consent.
+                db.execute("""UPDATE org_enrollment SET decided_at=? WHERE lower(plan)=?
+                            AND NOT EXISTS(SELECT 1 FROM org_accounts WHERE member_id=org_enrollment.member_id
+                             AND channel='email')""",(now+1,provider))
             db.execute("INSERT OR IGNORE INTO org_enrollment_policy VALUES(1)")
             # A new option reopens unresolved choices, but a possibly
             # submitted request must retain its original provider and ID.
             db.execute("""UPDATE org_enrollment SET decided_at=NULL,plan='' WHERE decided_at IS NOT NULL
+                AND ?!=1 AND (? IS NULL OR member_id=?)
                 AND lower(plan) NOT IN (SELECT provider FROM org_mail_pool WHERE enabled=1)
                 AND member_id NOT IN (SELECT member_id FROM org_mail_requests)
                 AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=org_enrollment.member_id
-                    AND a.channel='email')""")
-            for row in list(inbox._email_states(db)):
+                    AND a.channel='email')""",(was,target,target))
+            for row in list(inbox._email_states(db,actor=target)):
                 if not row["linked"] and row["state"]=="unassigned":
                     inbox.enroll(db,now,row["id"])
         elif not db.execute("SELECT 1 FROM org_mail_pool WHERE enabled=1").fetchone():
             db.execute("DELETE FROM org_enrollment_policy")
-        db.execute("""UPDATE org_accounts SET next_at=?,lease=NULL,deadline=0,
+        db.execute("""UPDATE org_accounts SET next_at=max(?,cursor),lease=NULL,deadline=0,
                    issue=? WHERE channel='email' AND provider=?""",
                    (now,"Verify the new connection." if enabled else "Provider disconnected.",provider))
-        db.execute("UPDATE org_mail_requests SET next_at=?,attempt='' WHERE provider=?",(now,provider))
+        # Grant edits invalidate the old read and commit authority, but a POST
+        # may already be in flight. Only its worker or expiry can release it.
+        db.execute("""UPDATE org_mail_requests SET next_at=?,attempt='' WHERE provider=?
+                      AND (attempt='' OR next_at<=?)""",(now,provider,now))
         if links:
-            _link(db,links,now)
+            _link(db,provider,links,now,continuous)
+            for row in links:
+                org_mailbox.receipt(db,row["member_id"],now,address=row["address"])
+        if mode!=1:
+            _pause(db,provider,now,"That connection no longer permits new inboxes. I couldn’t verify a new address.")
 
 
 def _key(service,provider,revision):
-    if provider not in resources.MAIL:
+    if not inbox.provider_name(provider):
         raise ValueError("Unknown inbox provider.")
     with resources._database(service) as (db,cipher):
         row=resources._locked(db,provider)
@@ -105,14 +137,18 @@ _NEXT="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS
            JOIN org_mail_pool p ON lower(e.plan)=p.provider AND p.enabled=1
            LEFT JOIN org_mail_requests x ON x.member_id=e.member_id
            WHERE m.active AND p.retry_at<=? AND coalesce(x.next_at,0)<=?
+           AND (instr(p.provider,':')=0 OR substr(p.provider,instr(p.provider,':')+1)=m.id)
+           AND (x.member_id IS NULL OR x.provider=p.provider)
+           AND NOT EXISTS(SELECT 1 FROM org_mail_requests other WHERE other.provider=p.provider
+               AND other.attempt!='' AND other.next_at>?)
            AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=m.id AND a.channel='email')
-           ORDER BY e.decided_at,m.id LIMIT 1"""
+           ORDER BY x.member_id IS NULL,e.decided_at,m.id LIMIT 1"""
 
 
 def _reserve(path,now):
     with store.database(path,write=True) as db:
         ctl=store.settings(db)
-        row=db.execute(_NEXT,(now,now)).fetchone()
+        row=db.execute(_NEXT,(now,now,now)).fetchone()
         if not ctl["enabled"] or not row:
             return None
         # Stable across a lost POST response and worker or key replacement.
@@ -120,8 +156,17 @@ def _reserve(path,now):
         client=row["client_id"] or secrets.token_hex(16)
         name=row["old_name"] or row["name"]
         attempt=secrets.token_hex(16)
-        db.execute("INSERT OR REPLACE INTO org_mail_requests VALUES(?,?,?,?,?,?)",
+        db.execute("""INSERT INTO org_mail_requests VALUES(?,?,?,?,?,?)
+                      ON CONFLICT(member_id) DO UPDATE SET attempt=excluded.attempt,next_at=excluded.next_at""",
                    (actor,provider,client,name,attempt,now+180))
+        if inbox.provider_name(provider)=="botsinbox":
+            # BotsInbox has no client-id retry. Only a brand-new request
+            # gets one write permit. Legacy outstanding aliases might have
+            # reached the provider already, so they can only be reconciled.
+            db.execute("""CREATE TABLE IF NOT EXISTS org_mail_permits(
+                     client_id TEXT PRIMARY KEY REFERENCES org_mail_requests(client_id) ON DELETE CASCADE)""")
+            if not row["client_id"]:
+                db.execute("INSERT INTO org_mail_permits VALUES(?)",(client,))
         return actor,provider,row["revision"],client,name,attempt,ctl["epoch"],row["decided_at"]
 
 
@@ -131,6 +176,7 @@ def _provision(service,now,clock):
     if not claim:
         return
     actor,provider,revision,client,name,attempt,epoch,requested=claim
+    adapter=inbox.provider_name(provider)
 
     def current(db):
         ctl=store.settings(db)
@@ -147,34 +193,76 @@ def _provision(service,now,clock):
             if not current(db):
                 raise ValueError("Inbox permission changed.")
 
+    def authorize_alias():
+        # Spend the permit only after a complete listing and immediately
+        # before dispatch. Keep it spent across timeouts, crashes, expired
+        # leases and grant changes. Missing from a list does not prove a
+        # previous write failed.
+        with store.database(path,write=True) as db:
+            if not current(db) or not db.execute(
+                    "DELETE FROM org_mail_permits WHERE client_id=?",(client,)).rowcount:
+                raise ValueError("Could not confirm the earlier inbox request.")
+
+    full=False
     try:
         key=_key(service,provider,revision)
         check()
         options={"check":check}
-        if provider=="botsinbox":
+        if adapter=="botsinbox":
             stem=re.sub("[^a-z0-9]","",name.lower())[:11] or "mail"
             options["local_part"]=stem+"-"+client[:20]
+            options["before_write"]=authorize_alias
         # Both providers verify ownership and address before returning.
-        result=inbox._PROVIDERS[provider].provision(key,actor,name,client,**options)
+        result=inbox._PROVIDERS[adapter].provision(key,actor,name,client,**options)
+    except org_mail.MailCapacity:
+        full=True
+        result=None
     except (ValueError, OSError, KeyError, TypeError):
         result=None
     with store.database(path,write=True) as db:
         if not current(db):
+            # This attempt has returned. A new grant may verify the same
+            # alias, but a late callback must never unlock its successor.
+            released=db.execute("""UPDATE org_mail_requests SET attempt='',next_at=?
+                WHERE member_id=? AND attempt=?""",(int(clock()),actor,attempt)).rowcount
+            if released and full and adapter=="botsinbox":
+                # A definite refusal under an old grant wrote nothing.
+                db.execute("INSERT OR IGNORE INTO org_mail_permits VALUES(?)",(client,))
             return
         at=int(clock())
         # Recovery may confirm the original creation hours later. Start
         # the first poll at consent time so invitations in that gap survive.
-        since=max(at-30*store.DAY,min(requested or now,at))
+        since=max(at-30*store.DAY,min(requested or now,at+1))
         if result and db.execute("""INSERT OR IGNORE INTO org_accounts(
                  member_id,channel,provider,account_id,handle,key_ref,checked_at,cursor,next_at)
                  VALUES(?,'email',?,?,?,?,?,?,?)""",
-                 (actor,provider,result["account_id"],result["handle"],provider,at,since,at)).rowcount:
+                 (actor,provider,result["account_id"],result["handle"],provider,at,since,max(at,since))).rowcount:
             db.execute("DELETE FROM org_mail_requests WHERE member_id=?",(actor,))
             store.event(db,at,"studio","account","Email ready",peer=actor)
+            org_mailbox.receipt(db,actor,at,address=result["handle"])
+        elif full:
+            # A confirmed refusal leaves existing mail checks available.
+            # Do not try another identity or silently submit to another provider.
+            db.execute("UPDATE org_mail_pool SET enabled=? WHERE provider=?",(inbox.EXISTING_ONLY,provider))
+            db.execute("DELETE FROM org_mail_requests WHERE member_id=?",(actor,))
+            _pause(db,provider,at,"That provider account is full. I need another connection or more capacity.",full=True)
         else:
             # A provider limit must not start a series of other account writes.
             db.execute("UPDATE org_mail_pool SET retry_at=? WHERE provider=?",(at+3600,provider))
             db.execute("UPDATE org_mail_requests SET attempt='',next_at=? WHERE member_id=?",(at+3600,actor))
+            org_mailbox.receipt(db,actor,at,problem="I couldn’t verify that inbox yet. I’ll check again later.",waiting=True)
+
+
+def _pause(db,provider,now,reason,*,full=False):
+    for actor, in list(db.execute("""SELECT member_id FROM org_enrollment WHERE lower(plan)=?
+               AND NOT EXISTS(SELECT 1 FROM org_accounts WHERE member_id=org_enrollment.member_id
+                              AND channel='email')""",(provider,))):
+        # Pausing the key does not lose a member's persisted choice. Keep
+        # private follow-ups for requests which resume under a later grant.
+        terminal=full and not db.execute("SELECT 1 FROM org_mail_requests WHERE member_id=?",(actor,)).fetchone()
+        org_mailbox.receipt(db,actor,now,problem=reason,waiting=0 if terminal else org_mailbox.PAUSED)
+        if terminal:
+            db.execute("UPDATE org_enrollment SET plan='',decided_at=? WHERE member_id=?",(now,actor))
 
 
 def tick(service,clock=time.time):
@@ -186,7 +274,7 @@ def tick(service,clock=time.time):
         providers=dict(db.execute("SELECT provider,revision FROM org_mail_pool WHERE enabled"))
         if not providers:
             return
-        pending=db.execute(_NEXT,(now,now)).fetchone()
+        pending=db.execute(_NEXT,(now,now,now)).fetchone()
     if pending:
         _provision(service,now,clock)
     for _ in range(4):

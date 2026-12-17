@@ -140,11 +140,17 @@ class Inputs:
         self.scope = None
         self.batches = set()
         self.episodes = None
+        self.speakers = None
         self.note_ids = ()
         self.sessions = []
         self.people = {}
 
     def current(self, db, now):
+        if self.speakers:
+            from . import org_spoken
+            ids,prior=self.speakers
+            if org_spoken.attribution(db,ids)!=prior:
+                return False
         if self.people:
             from . import org_directory
             if any(org_directory.lookup(db,q)!=rows for q,rows in self.people.items()):
@@ -208,7 +214,11 @@ class Inputs:
         return visible
 
     def prepare(self, db, now, context, trace):
-        from . import org_coordination
+        from . import org_coordination, org_spoken
+        ids=sorted({row["note"] for row in context.get("recent_dialogue",())
+                    if row.get("source")=="Meet" and row.get("role")=="user" and row.get("note")})
+        if ids:
+            self.speakers=ids,org_spoken.attribution(db,ids)
         self.episodes = context.pop("_episode_rows",None)
         if not org_coordination.integrated(db):
             return

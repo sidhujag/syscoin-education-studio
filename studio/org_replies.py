@@ -36,7 +36,7 @@ def questions(context):
 
 def origin(db, context, mail):
     """A handoff returns to exactly one source. Never infer the most recent DM."""
-    if mail.get("answering"):
+    if mail.get("answering") or mail.get("attendance_for"):
         return None
     ids=questions(context)
     if len(ids)==1:
@@ -184,6 +184,60 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         org_lineage.remember_wake(db,member,now)
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,member))
     return assigned
+
+
+def reply_target(context,mail):
+    recipient=mail["to"]
+    if "answering" in mail:
+        matches=[c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient
+                 and c["id"] in mail["answering"]]
+        if len(set(mail["answering"]))!=len(matches):
+            raise ValueError("Answer only this recipient’s open checks.")
+        return matches[-1] if matches else None
+    incoming=[m for m in context["messages"] if m.get("sender")==recipient and m.get("body")
+              and not m.get("held_event") and m.get("kind") in ("handoff","coach")]
+    received=[m["id"] for m in incoming if m["kind"]=="coach"] or [m["id"] for m in incoming]
+    return received[0] if len(received)==1 else None
+
+
+def answering_check(db,actor,recipient,mail,reply):
+    """Repeated wording is fine for a different open question, once per answer."""
+    if not reply or not _installed(db):
+        return False
+    ids=set(mail.get("answering") or [reply])
+    rows=list(db.execute("""SELECT r.answer FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+        WHERE r.event IN (SELECT value FROM json_each(?)) AND r.member=? AND r.room IS NULL
+        AND e.kind='handoff' AND e.member_id=? AND e.peer_id=?""",
+        (store.compact(sorted(ids)),actor,recipient,actor)))
+    if not rows and not mail.get("answering"):
+        return False
+    if len(rows)!=len(ids) or any(row["answer"] is not None for row in rows):
+        raise ValueError("This check is no longer waiting for an answer.")
+    return True
+
+
+def repeated_check(db,recipient,context,mail,prior):
+    """Allow the same check again only after a result and a fresh owner question."""
+    if not _installed(db):
+        return False
+    source=origin(db,context,mail) or {}
+    if question:=source.get("event"):
+        # Check the actual author. A linked colleague request may have owner
+        # priority, but only a new owner post can reopen a completed check.
+        return bool(db.execute("""SELECT 1 FROM org_chat_routes r
+            JOIN org_events e ON e.id=? AND e.member_id='owner' AND e.kind IN ('message','group')
+            WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NOT NULL
+            AND r.report<e.id AND r.question IS NOT e.id""",(question,prior,recipient)).fetchone())
+    voice=context.get("voice_request") or {}
+    if voice.get("source")=="Studio call" and source.get("note")==voice.get("note"):
+        return bool(db.execute("""SELECT 1 FROM org_chat_routes r
+            JOIN org_events e ON e.id=r.report
+            JOIN org_notes n ON n.id=? AND n.member_id=e.member_id
+            JOIN org_voice_tools t ON t.seen_turn IS NULL AND json_extract(t.result,'$.note')=n.id
+            WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NOT NULL
+            AND coalesce(json_extract(t.result,'$.after_event')>=e.id,n.created_at>e.created_at)
+            AND r.voice IS NOT n.id""",(voice["note"],prior,recipient)).fetchone())
+    return False
 
 
 def handoff(db, now, event, sender, recipient, reply, context, mail):
@@ -496,10 +550,11 @@ def finish(db,now,who,context,result,report,*,held=False):
         _defer_checks(db,actor,context,result)
     continuation=context.get("team_result")
     if continuation:
-        db.executemany("UPDATE org_chat_routes SET report=? WHERE event=? AND answer=? AND report IS NULL",
+        published=db.executemany("UPDATE org_chat_routes SET report=? WHERE event=? AND answer=? AND report IS NULL",
             ((report,continuation["event"],reply["answer"]) for reply in
              (continuation,*continuation.get("other_answers",()))))
-        if call:=context.get("voice_followup"):
+        # A provider can already have delivered the authoritative private receipt.
+        if published.rowcount and (call:=context.get("voice_followup")):
             db.execute("""UPDATE org_voice_tools SET result=json_set(result,'$.report',?)
                 WHERE json_extract(result,'$.note')=? AND call IN (SELECT id FROM org_calls WHERE actor=?)""",
                 (report,call["note"],actor))

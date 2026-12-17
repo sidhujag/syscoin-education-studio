@@ -106,7 +106,8 @@
 <p>Studio encrypts your keys. Stop work and wait for active turns to finish before editing. Key changes reset permissions for managed sessions and Studio fixes.</p>
 <dl class="scope">
 <dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public Python projects in Vercel Sandbox.</dd>
-<dt>Google Meet</dt><dd>A separate voice host handles calendar invitations and admission. It can run on a team server.</dd>
+<dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
+<dt>Google Meet</dt><dd><span id="calendar-health">Calendar status unavailable.</span> The voice host can run on a team server.</dd>
 <dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
 </dl>
 </div>
@@ -203,11 +204,19 @@
 <div><form id="compute" autocomplete="off">
 <label for="provider">Service</label>
 <select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option><option value="agentmail">AgentMail</option><option value="botsinbox">BotsInbox</option></select>
+<div id="mail-scope" hidden>
+<label for="mail-member">Who can use this account?</label>
+<select id="mail-member"><option value="">Whole team</option></select>
+</div>
 <p id="provider-state"></p>
 <p id="provider-help"></p>
 <div id="inbox-reconnect" hidden>
 <label for="inbox-file">Existing inboxes (optional Studio JSON file)</label>
 <input id="inbox-file" type="file" accept=".json,application/json">
+<div id="inbox-token-picker" hidden>
+<label for="inbox-token">Use an existing BotsInbox key file instead of typing the key</label>
+<input id="inbox-token" type="file" accept=".token">
+</div>
 </div>
 <label for="compute-key">Provider API key</label>
 <input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="1000">
@@ -270,6 +279,15 @@
 <div id="reports"></div>
 <div id="recent"></div>
 </section>
+<div id="meet-notice" class="row" hidden>
+<small id="meet-warning" role="status"></small>
+<button type="button" id="meet-dismiss">Dismiss</button>
+</div>
+<div id="meet-bar" class="row" hidden>
+<small id="meet-status" role="status"></small>
+<button id="meet-leave" type="button" title="Stay out of this meeting until you ask for a return">Leave</button>
+<button id="meet-return" type="button" title="Request admission to the current invitation with paid Live audio">Join</button>
+</div>
 <div id="call-bar" class="row" hidden>
 <small id="call-status" role="status"></small>
 <a id="call-renew" href="/signin.html?confirm=1" hidden>Sign in to call again</a>
@@ -286,6 +304,7 @@
 </div>
 <div id="messages" role="log" aria-live="polite" aria-labelledby="chat-label"></div>
 <div id="typing" role="status" hidden></div>
+<small id="former-note" role="status" hidden>This member has left. You can still copy your draft.</small>
 <button id="audience" hidden>Review group members</button>
 <div class="row" id="task-option" hidden><small id="target-task"></small><button type="button" id="steer">Steer task</button></div>
 <div id="direct-mode" hidden>

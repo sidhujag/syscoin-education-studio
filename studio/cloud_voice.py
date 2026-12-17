@@ -5,12 +5,12 @@ import json
 import re
 import time
 
-from . import (cloud_memory, cloud_tools, org_recall, org_episodes, org_lineage,
+from . import (cloud_memory, cloud_tools, org_attendance, org_recall, org_episodes, org_lineage,
                org_meet_memory, org_sessions, org_spoken, org_store as store)
 
 MODEL = "gpt-live-1.1"
 LENGTH = 30*60
-FINAL_RECEIPT_GRACE = 8
+FINAL_RECEIPT_GRACE = org_attendance.RECEIPT_GRACE
 _VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
            "coral","delta","willow","echo","alloy","shida","ripple","beacon","sage","cedar")
 _GUIDE = """Speak as this member of the Syscoin team. This is a new call.
@@ -155,7 +155,7 @@ def setup(db, who, now, model, *, shared=False):
         items.append(_opening(db,actor,now,history))
     tools=[dict(type="web_search"),cloud_toolkit.schema(),cloud_toolkit.schema(cloud_toolkit.remember_next),
            cloud_toolkit.schema(cloud_toolkit.studio_work),cloud_toolkit.schema(cloud_toolkit.studio_status),
-           cloud_toolkit.schema(cloud_toolkit.leave_call)]
+           cloud_toolkit.schema(cloud_toolkit.leave_call),cloud_toolkit.schema(cloud_toolkit.meet_attendance)]
     guide+=("\nYou decide when your part in this call is over. You can wrap up and use leave_call. "
             "A natural pause or waiting for someone else is fine. No need to fill it or hang up.")
     guide+=("\nWhen you agree to act, use studio_work during the conversation. You can ask colleagues, "
@@ -163,6 +163,14 @@ def setup(db, who, now, model, *, shared=False):
             "Say what actually happened, including whether the team is stopped. A queued request is pending.")
     instructions=_BACKEND+("\nUse studio_work once per commitment. Include intended recipients and outcome. "
         "Use studio_status to check actual results. An ordinary comment or question is not a task.")
+    attendance=("\nFor your own Meet attendance use meet_attendance, never a task or a pasted link. "
+        "Leaving Meet means stay out until the owner explicitly asks you back. "
+        "Don't claim arrival or departure in advance. Finish speaking before changing calls. ")
+    attendance+=("In Meet, leave_call leaves now. If asked to reconnect for audio, use rejoin with reference 'here'."
+            if shared else "On a fresh owner request check studio_status for your current Meet invitation, "
+            "actions and reference. Joining ends this private call. No invitation means you cannot join.")
+    guide+=attendance
+    instructions+=attendance
     if not shared:
         tools.append(cloud_toolkit.schema(cloud_toolkit.send_studio_message))
         instructions+=("\nFor a requested message to the owner's chat use send_studio_message now. "
@@ -184,7 +192,7 @@ def setup(db, who, now, model, *, shared=False):
     return config
 
 
-def reserve(service, actor, ticket, *, room="", expiry=None):
+def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None):
     # Load the SDK before reserving the workspace writer on a cold start.
     from . import cloud_toolkit
     if not isinstance(ticket,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{20,96}",ticket):
@@ -201,11 +209,14 @@ def reserve(service, actor, ticket, *, room="", expiry=None):
         # calls after several missed pings. Admission can take longer for Meet.
         db.execute("""UPDATE org_calls SET status='interrupted',finished=?
             WHERE actor=? AND status IN ('opening','live') AND
-            (expires<=? OR (channel='Studio call' AND coalesce(last_ping,start)<?))""",
-            (now,actor,now,now-120))
+            ((channel='Meet' AND expires<=?) OR
+             (channel='Studio call' AND (expires<=? OR coalesce(last_ping,start)<?)))""",
+            (now,actor,now-FINAL_RECEIPT_GRACE,now,now-120))
         if ends<=now or db.execute("""SELECT 1 FROM org_calls WHERE ticket=? OR
-            (actor=? AND status IN ('opening','live') AND expires>?)""",(ticket,actor,now)).fetchone():
+            (actor=? AND status IN ('opening','live'))""",(ticket,actor)).fetchone():
             raise store.Conflict("A call is already in progress or has ended.")
+        if invitation:
+            org_attendance.claim(db,invitation,now)
         profile=None if room else setup(db,who,now,service.config.model)
         db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
             deployment,room,usage_final,dm_cursor) VALUES(?,?,?,?,?,?,'opening',?,?,?,?,
@@ -223,16 +234,18 @@ def shorten(service,ticket,expiry):
                    (expiry,ticket))
 
 
-def current(db, service, ticket, now, *, revision=None, status="live", closing=False):
+def current(db, service, ticket, now, *, revision=None, status="live", closing=False, settling=False):
     call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone() if org_spoken.installed(db) else None
-    grace=FINAL_RECEIPT_GRACE if closing and status=="live" else 0
-    if (not call or call["status"]!=status or now>=call["expires"]+grace
+    if (not call or call["status"]!=status
             or call["deployment"]!=service.config.deployment or revision is not None and call["revision"]!=revision):
         raise store.Conflict("The call has ended or settings changed.")
-    who=store.member(db,call["actor"])
+    who=store.member(db,call["actor"],active=not settling)
+    grace=FINAL_RECEIPT_GRACE if status=="live" and (closing or not who["active"]) else 0
+    if now>=call["expires"]+grace:
+        raise store.Conflict("The call has ended or settings changed.")
     if call["sector"]!=who["sector"]:
         raise store.Conflict("The member's role changed.")
-    return call,who
+    return call,who if who["active"] else None
 
 
 def mark_live(service,ticket,remote):
@@ -240,6 +253,8 @@ def mark_live(service,ticket,remote):
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
         call,_=current(db,service,ticket,now,revision=revision,status="opening")
+        if call["room"]:
+            org_attendance.check(db,ticket,now)
         db.execute("UPDATE org_calls SET status='live',remote=?,start=?,last_ping=? WHERE id=?",
                    (remote,now,now,call["id"]))
         return call["expires"]
@@ -248,21 +263,39 @@ def mark_live(service,ticket,remote):
 def preflight(service,ticket,*,address=None,admitted=False):
     """Admission may take minutes. Recheck the grant before opening paid audio."""
     revision=service.vault.metadata()["revision"]
-    with store.database(service.swarm.db_path) as db:
+    with store.database(service.swarm.db_path,write=admitted) as db:
         now=int(time.time())
         call,who=current(db,service,ticket,now,revision=revision,status="opening")
         if call["room"]:
             from . import cloud_calendar
+            org_attendance.check(db,ticket,now)
             cloud_calendar.verify(db,who["id"],address)
             if admitted:
-                return setup(db,who,now,service.config.model,shared=True)
+                profile=setup(db,who,now,service.config.model,shared=True)
+                # A connection lost while waiting for session.started can
+                # still cost money. Keep it unconfirmed until a final receipt.
+                db.execute("UPDATE org_calls SET remote='pending' WHERE id=?",(call["id"],))
+                return profile
 
 
-def end(service,ticket,*,failed=False):
+def declined_start(service,ticket,remote,seconds):
+    """An attempted Live start lost its authority before passing any audio."""
+    with store.database(service.swarm.db_path,write=True) as db:
+        call=db.execute("""SELECT * FROM org_calls WHERE ticket=? AND channel='Meet'
+                        AND remote='pending'""",(ticket,)).fetchone()
+        if call:
+            org_spoken.usage(db,call,int(time.time()),{"seconds":seconds})
+            db.execute("UPDATE org_calls SET remote=?,usage_final=? WHERE id=?",
+                       (remote or "pending",int(seconds is not None),call["id"]))
+
+
+def end(service,ticket,*,failed=False,disrupted=False,departed=False):
     with store.database(service.swarm.db_path,write=True) as db:
         if org_spoken.installed(db):
             now=int(time.time())
-            before=db.execute("SELECT status FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+            before=db.execute("SELECT status,room FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+            if before and before["room"]:
+                org_attendance.finished(db,ticket,now,disrupted=disrupted,departed=departed)
             if db.execute("""UPDATE org_calls SET status=?,finished=? WHERE ticket=?
                           AND status IN ('live','opening')""",
                        ("interrupted" if failed else "ended",now,ticket)).rowcount:
@@ -350,17 +383,41 @@ def _tool(db,call,who,now,index,task,status=None):
         search=lambda q: _memory(db,who,q,now,index,bool(call["room"])),
         message=None if call["room"] else lambda body: _message(db,call,who,now,call_id,body),
         status=status,
-        leave=lambda:_leave(db,call,call_id),
+        leave=lambda:_leave(db,call,call_id,now),
+        attend=lambda action,reference:_attend(db,call,call_id,now,action,reference),
         work=lambda request: _remember(db,call,who,now,call_id,request,"neutral",work=True),
         remember=lambda thought,feeling: _remember(db,call,who,now,call_id,thought,feeling))
     return cloud_toolkit.invoke(access,call_id,task.get("name"),task["arguments"])
 
 
-def _leave(db,call,call_id):
+def _attend(db,call,call_id,now,action,reference):
+    digest=sha256(store.compact(["meet",action,reference]).encode()).hexdigest()
+    prior=db.execute("SELECT digest,result FROM org_voice_tools WHERE call=? AND request=?",
+                     (call["id"],call_id)).fetchone()
+    if prior:
+        if prior["digest"]!=digest:
+            return {"error":"This request ID was already used."}
+        return json.loads(prior["result"])
+    actor=call["actor"]
+    if call["room"]:
+        if reference!="here" or action=="join" or not (bound:=org_attendance.in_call(db,call["ticket"])):
+            return {"error":"Only your current Meet is available."}
+        reference=bound
+    result=org_attendance.request(db,actor,now,reference,action,owner=not call["room"])
+    if result["accepted"] and (call["room"] or action!="leave"):
+        return _leave(db,call,call_id,now,decided=True)
+    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
+               (call["id"],call_id,digest,store.compact(result)))
+    return result
+
+
+def _leave(db,call,call_id,now,*,decided=False):
     if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND request=?",
                   (call["id"],call_id)).fetchone():
         return {"error":"This request ID was already used."}
     receipt={"leaving":True}
+    if call["room"] and not decided:
+        org_attendance.decline(db,call["ticket"],now)
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,'leave',?)",
                (call["id"],call_id,store.compact(receipt)))
     return receipt
@@ -402,6 +459,7 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
             raise store.Conflict("The follow-up changed.")
         receipt=json.loads(prior[1])
         receipt.pop("report",None)
+        receipt.pop("after_event",None)
         return receipt
     note=store.remember(db,now,who["id"],"personal",who,"lesson","Voice follow-up",thought,
                         f"{call['channel']} follow-up · {call['id']} · {call_id}")
@@ -412,8 +470,11 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
                       "Queued. Team stopped. Work waits for Start.")
         # The member-specific wake below and org_spoken.requested let this
         # request run early. Other people keep their current schedule.
+    # Save the order of the request and completed reports inside this
+    # transaction. Same-second timestamps do not establish that order.
+    saved=dict(result,after_event=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]) if work else result
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
-               (call["id"],call_id,digest,store.compact(result)))
+               (call["id"],call_id,digest,store.compact(saved)))
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,who["id"]))
     return result
 
@@ -428,6 +489,8 @@ def _status(db,who,now,*,meeting_call=None):
     org_directory.orient(db,who,state["member"],private=not meeting_call)
     if meeting_call:
         return state
+    if invitation:=org_attendance.view(db,who["id"],now):
+        state["meet"]=invitation
     state["member"].update(org_directory.private(db,who,now))
     if who["focus"] and not org_lineage.Inputs().filter(db,now,"focus:"+who["id"],[1]):
         state["member"]["focus"]=who["focus"]
@@ -508,11 +571,25 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
     refresh=False
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
-        closing=not tasks and bool(payload.get("lines") or payload.get("responses")
-                                   or payload.get("seconds") is not None)
-        call,who=current(db,service,ticket,now,revision=revision,closing=closing)
+        # During departure an already queued media/tool batch may arrive
+        # before the final receipt. Ignore its actions without killing the
+        # recorder that still owns the terminal usage and earlier speech.
+        withdrawn=meeting and not org_attendance.allowed(db,ticket,now)
+        closing=withdrawn or (not tasks and bool(payload.get("lines") or payload.get("responses")
+                                   or payload.get("seconds") is not None))
+        call,who=current(db,service,ticket,now,revision=revision,closing=closing,settling=True)
         if bool(call["room"])!=meeting:
             raise store.Conflict("Wrong audience.")
+        org_spoken.usage(db,call,now,payload)
+        if meeting and terminal:
+            # Only a final cumulative duration can confirm the amount. A
+            # transport failure can still be followed by a valid receipt.
+            db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
+                       (call["id"],payload.get("seconds")))
+        if who is None:
+            # A retired member may settle this ticket only. Never write
+            # speech, advance message cursors or run tools for a successor.
+            return {"saved":0,"events":[],"leaving":True}
         draining=closing and now>=call["expires"]
         # A last fragment can straddle the cutoff. It cannot cancel a valid
         # usage receipt or another speaker's earlier words in the same batch.
@@ -520,25 +597,26 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         lines=payload.get("lines",[])
         if not isinstance(lines,list) or len(lines)>24:
             raise ValueError("Invalid spoken history.")
-        timely=[line for line in lines if not isinstance(line,dict)
-                or type(line.get("to")) is not int or line["to"]<=cutoff]
+        positions=[i for i,line in enumerate(lines) if not isinstance(line,dict)
+                   or type(line.get("to")) is not int or line["to"]<=cutoff]
+        timely=[lines[i] for i in positions]
         if lines and not timely and payload.get("seconds") is None and not payload.get("responses"):
-            if draining:
+            if draining and not withdrawn:
                 raise store.Conflict("The call has ended.")
         call=org_spoken.acknowledge_dm(db,call,payload.get("through"))
-        org_spoken.usage(db,call,now,payload)
-        if meeting and terminal:
-            # Only a final cumulative duration can confirm the amount. A
-            # transport failure can still be followed by a valid receipt.
-            db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
-                       (call["id"],payload.get("seconds")))
-        count=org_spoken.write(db,call,who,timely,now)
+        accepted=[] if meeting and lines else None
+        count=org_spoken.write(db,call,who,timely,now,accepted=accepted)
+        receipt={"saved":count,"events":[]}
+        if accepted is not None:
+            receipt["accepted"]=[positions[i] for i in accepted]
+        if withdrawn:
+            return dict(receipt,leaving=True)
         if draining:
-            return {"saved":count,"events":[]}
+            return receipt
         # A member can leave only this connection. Keep the terminal transcript
         # and duration path live, including after a lost browser acknowledgment.
         if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone():
-            return {"saved":count,"events":[],"leaving":True}
+            return dict(receipt,leaving=True)
         if "speaking" in payload:
             from . import cloud_presence
             cloud_presence.speaking(db,call,payload["speaking"],now)
@@ -557,7 +635,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
                     return info or {}
                 return {}
             result=_tool(db,call,who,now,index,task,status)
-            if task.get("name")=="leave_call" and result.get("leaving"):
+            if result.get("leaving"):
                 leaving=True
                 break
             if task.get("name")=="send_studio_message" and result.get("sent"):
@@ -569,7 +647,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         if outputs and not leaving:
             outputs.append(dict(type="response.create"))
         updates,through=org_spoken.incoming(db,call,now)
-        result={"saved":count,"events":updates+outputs}
+        result=dict(receipt,events=updates+outputs)
         if leaving:
             result.update(leaving=True,events=[])
         if progress:=_progress(db,call,who,now):
@@ -598,6 +676,17 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
 
 
 def route(service,data,*,session_end=None):
+    if data.get("action")=="meet" and set(data)=={"action","member","reference","intent"}:
+        actor=data["member"]
+        if not isinstance(actor,str):
+            raise ValueError("Choose a member.")
+        with store.database(service.swarm.db_path,write=True) as db:
+            now=int(time.time())
+            store.member(db,actor)
+            result=org_attendance.request(db,actor,now,data["reference"],data["intent"],owner=True)
+            if not result["accepted"]:
+                raise store.Conflict(result["status"])
+            return {"meet":org_attendance.view(db,actor,now)}
     if data.get("action")=="start":
         return start(service,data,session_end=session_end)
     if (data.get("action")=="end" and set(data) in ({"action","ticket"},{"action","ticket","confirmed"})

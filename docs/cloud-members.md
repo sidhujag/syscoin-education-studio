@@ -98,13 +98,19 @@ Engineering receives an alert if a monitored service stays unhealthy, the machin
 
 ## Inboxes
 
-To reconnect existing BotsInbox addresses, select **BotsInbox** and choose the Studio JSON file under **Existing inboxes** before entering the provider key. Use **Verify and reconnect**. Studio checks each member and mailbox against that account. A mismatch stops the import. This option checks only the selected inboxes and skips old mail. Saving a key without a file permits new inbox creation.
+In **Settings → Resources → Service**, choose AgentMail or BotsInbox. Use **Whole team** for a shared provider account or select a single member for a dedicated connection. Only the Studio owner can add or change the connection. Each member can have one primary verified invite address. A new hire does not inherit a former member’s connection.
+
+To reconnect existing BotsInbox addresses, select the Studio JSON file under **Existing inboxes** before entering the provider key. You can select the matching local `.token` file instead of pasting that key. Use **Verify and reconnect**. Studio checks each selected member and mailbox against that account. A mismatch stops the import. This option checks only the selected inboxes. After a disconnection or omission, Studio skips mail dated at or before the second you restore access. An inbox selected throughout keeps its previous reading position. For a dedicated connection the file must contain only that member.
+
+Saving a key without a reconnect file permits inbox creation on that connection. Check the provider’s limits and charges first. Additional keys on one account share its quota. Studio does not register provider accounts. Studio checks unfinished creation requests before trying another address on the same connection. An explicit BotsInbox capacity rejection pauses new requests on that connection while verified mail stays available.
 
 Studio offers account choices individually. No manager needs to poll a team for email status. To clean up old polls, stop team work, open **Work → Inbox → Clean up conversations**, and review the suggested items from the last run. **Move to Trash** hides the selected history and cancels its pending replies. Selecting everything also retires the associated reminders and reflections. You can restore a batch while stopped. Restoration never replays the messages. Usage receipts stay intact.
 
-In **Settings → Resources → Service**, select AgentMail or BotsInbox. Saving a provider key authorizes the worker to create and check individual inboxes on that account. Check the provider’s limits and charges first. Each member can choose a connected provider, defer, or ask for help. Existing and future members use the same setup. Closing the browser has no effect on the worker.
+Members can request their own inbox, defer, or ask for help. Managers can request one for a member anywhere in their reporting line. Aster can request one for any member. Try “Make yourself an inbox and tell me your address” in a private chat or call. Studio can send the verified result back in that chat without an extra model call. One hosted worker handles multiple accounts and checks up to four due inboxes per pass. A successful check schedules the next one two minutes later. Closing the browser has no effect on the worker.
 
 The member’s private chat shows their verified invite address. The worker checks ownership before linking an inbox. During team work, members receive notification counts and types. A notification alone cannot authorize sending mail, spending or entering a meeting. Removing a provider key stops new requests with that key. It leaves the provider’s inboxes in place.
+
+Settings shows how many linked inboxes the worker checked in the last five minutes. The separate Calendar status reflects recent invitation checks by the Meet host. A successful Calendar check does not establish participant admission or two-way audio.
 
 ## Google Meet
 
@@ -117,6 +123,16 @@ A group call uses a separate service on a host with a working [Attendee audio co
 5. Create a confirmed event as the owner. Invite the member addresses. The watcher considers a single unambiguous current event per member with a Meet link and an accepted, tentative or pending invitation. It skips declined invitations. It does not send an RSVP. Each invited member requests a separate attendee connection, with their own voice and memory. Admission remains with the host. The call ends by the scheduled end or 30 minutes from the start, whichever comes first.
 
 Start with a dedicated test event. Check the names in the participant list, ask a different follow-up of each member and verify departure. A successful local audio test alone cannot verify real Meet admission or playback.
+
+### Leaving and returning
+
+Ask an invited member directly in chat, tag them in a group, or speak to them in Meet. For example, “I can’t hear you. Please rejoin.” A private voice call can hand off to the member’s current invitation. Studio closes the private call before requesting admission. No command can supply a new meeting link.
+
+The member’s chat shows Meet controls while the connector sees a current invitation. **Leave** works independently of team turns. It keeps the member out for the rest of this occurrence, even across restarts, until the owner explicitly asks them back. Check the actual Meet participant list before discussing anything private. A request or a pending departure does not confirm that the participant has left.
+
+If an admitted member loses their audio connection while their participant is still in the room, the connector closes that participant first. A running worker then lets the member decide whether to return using the time left and recent connections of other Studio members. The decision uses the normal turn allowance. A stopped team can still use the chat buttons. Studio never treats a speaker label as owner permission.
+
+Every return requires fresh Calendar eligibility, confirmed departure of the previous participant and new host admission. Each has a separate paid Live receipt and shares the earliest confirmed end. To bound repeated failures, a member gets up to two self-directed returns and five returns total per occurrence. An uncertain participant creation stays blocked. An overlapping Calendar replacement on the same Meet link keeps a leave instruction or an unconfirmed departure in effect, even when the start time changes. The next nonoverlapping standup has its own invitation. If the host ends the meeting or removes a member, Studio does not interpret that as a dropped audio stream.
 
 When the connector has matching timed captions, members can use speaker labels to follow a discussion across languages. Unclear or overlapping speech can remain unattributed. The labels are display names and grant no control over the owner's account. A member may finish and leave their own call early.
 

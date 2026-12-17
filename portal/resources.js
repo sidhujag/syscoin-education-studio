@@ -1,10 +1,59 @@
 import { $, text } from "./ui.js";
 
-export function resourcePanel({api,visible,expires}){
+export function resourcePanel({api,visible,expires,members}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer;
+  const tokenFile=()=>$("provider").value==="botsinbox"&&$("inbox-file").files.length&&$("inbox-token").files[0];
+  const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
+  const mailService=()=>["agentmail","botsinbox"].includes($("provider").value);
+  const serviceSlot=()=>$("provider").value+(mailService()&&$("mail-member").value?":"+$("mail-member").value:"");
+  const formerMember=()=>mailService()&&!!$("mail-member").value&&!members().has($("mail-member").value);
+  function placeStatus(inForm=false){
+    if(inForm)$("compute").append($("resource-status"));
+    else $("resource-refresh").before($("resource-status"));
+  }
+  const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
+  let mailRoster, unconfirmedLink;
+  function update(){
+    // A dashboard poll already has the current roster, even without a paired server.
+    // Keep the picker and any draft untouched when its labels and IDs have not changed.
+    if(inventory&&mailService()){
+      const current=members(), selected=$("mail-member").value;
+      if(current.size!==mailRoster?.size||[...current].some(([id,p])=>{
+        const old=mailRoster.get(id);
+        return !old||old.name!==p.name||old.role!==p.role;
+      })){
+        if(selected&&mailRoster?.has(selected)&&!current.has(selected)&&!requesting)text("resource-status","");
+        syncMail();
+      }
+    }
+    resourceControls();
+  }
+  function syncMail(){
+    $("mail-scope").hidden=!mailService();
+    if(!mailService())return;
+    const select=$("mail-member"), selected=select.value, prefix=$("provider").value+":";
+    mailRoster=members();
+    const people=new Map(mailRoster);
+    // A refresh during editing must never broaden a personal connection.
+    if(selected&&!people.has(selected))people.set(selected,{name:"Former member",role:selected});
+    for(const slot of Object.keys(inventory.providers)){
+      if(slot.startsWith(prefix)&&inventory.providers[slot].configured&&!people.has(slot.slice(prefix.length))){
+        people.set(slot.slice(prefix.length),{name:"Former member",role:slot.slice(prefix.length)});
+      }
+    }
+    const choices=[new Option("Whole team","")];
+    for(const [id,person] of [...people].sort((a,b)=>a[1].name.localeCompare(b[1].name))){
+      const saved=inventory.providers[prefix+id]?.configured;
+      const option=new Option(person.name+(person.role?" · "+person.role:"")+(saved?" · Saved":""),id);
+      option.disabled=!saved&&!members().has(id);
+      choices.push(option);
+    }
+    select.replaceChildren(...choices);
+    select.value=selected;
+  }
   function closeLogin(){
     $("ssh").reset();
     $("ssh").hidden=true;
@@ -13,6 +62,7 @@ export function resourcePanel({api,visible,expires}){
   }
   function showLogin(replace=false){
     if(!fresh()||requesting||!inventory)return;
+    placeStatus();
     const server=inventory.servers[$("server").value];
     if(!replace){
       $("ssh-label").value=server?.label||($("server").value==="new"?"":$("server").selectedOptions[0].textContent);
@@ -103,11 +153,13 @@ export function resourcePanel({api,visible,expires}){
     text("enrollment","");text("compute-secret","");
   }
   function resetResources(){
-    resourceEpoch++;requesting=false;inventory=null;
+    resourceEpoch++;requesting=false;inventory=null;mailRoster=null;unconfirmedLink=null;
+    placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
     $("rent-ok").checked=false;$("compute-budget").value="";
-    $("compute-key").value=$("inbox-file").value="";
+    $("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
+    $("mail-member").replaceChildren(new Option("Whole team",""));
     $("resource-body").hidden=true;
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
@@ -116,16 +168,26 @@ export function resourcePanel({api,visible,expires}){
     const editing=!$("ssh").hidden;
     const wait=requesting||!fresh()||!inventory||editing;
     for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
-    $("ssh-open").disabled=$("ssh-remove").disabled=wait||!!$("compute-key").value;
-    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","compute-key","inbox-file"]){
+    const inactive=formerMember();
+    if(!fresh()||inactive)$("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
+    $("ssh-open").disabled=$("ssh-remove").disabled=wait||keyEditing();
+    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","inbox-file","inbox-token"]){
       $(id).disabled=wait;
     }
-    if(!fresh())$("compute-key").value=$("inbox-file").value="";
-    for(const id of ["provider","server","resource-refresh"])$(id).disabled=requesting||editing;
+    $("inbox-token-picker").hidden=$("provider").value!=="botsinbox"||!$("inbox-file").files.length;
+    $("compute-key").disabled=wait||inactive||!!tokenFile();
+    if(!tokenFile()&&!$("compute-key").value.trim())$("compute-save").disabled=true;
+    if(inactive){
+      $("compute-save").disabled=$("inbox-token").disabled=$("inbox-file").disabled=true;
+      $("inbox-token-picker").hidden=true;
+      text("provider-help","This member has left. Choose another member before saving a connection.");
+    }
+    for(const id of ["provider","server","resource-refresh","mail-member"])$(id).disabled=requesting||editing;
+    if(keyEditing())$("mail-member").disabled=true;
     $("rent-off").disabled=requesting||editing;
     $("rent-start").disabled=wait||!$("rent-ok").checked||!!$("compute-key").value;
     for(const id of ["rent-ok","currency","compute-budget"])$(id).disabled=wait||!!$("compute-key").value;
-    if($("compute-key").value){
+    if(keyEditing()){
       $("provider").disabled=$("compute-show").disabled=$("compute-remove").disabled=$("compute-check").disabled=true;
       $("resource-refresh").disabled=$("pair").disabled=$("revoke").disabled=true;
     }
@@ -134,7 +196,7 @@ export function resourcePanel({api,visible,expires}){
     $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
     const target=$("server").value, provider=$("provider").value;
-    const s=inventory.servers[target]||{}, p=inventory.providers[provider];
+    const s=inventory.servers[target]||{}, p=selectedProvider();
     const ssh=s.mode==="ssh";
     $("report-mode").hidden=ssh||target==="new"||!$("ssh").hidden;
     $("ssh-remove").hidden=!ssh||!$("ssh").hidden;
@@ -158,13 +220,14 @@ export function resourcePanel({api,visible,expires}){
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
     text("provider-state",p.configured?"Saved "+p.hint+(p.existing_only?" · Existing inboxes only":""):"No key saved");
-    const mail=provider==="agentmail"||provider==="botsinbox";
+    const mail=mailService();
     $("inbox-reconnect").hidden=provider!=="botsinbox";
     const linking=provider==="botsinbox"&&$("inbox-file").files.length>0;
     const pod=provider==="runpod";
     text("provider-help",linking?"Studio will verify every address and check existing inboxes only. No new inboxes will be created.":
       p.existing_only?"Studio checks linked inboxes. Saving a key without a file allows members to create inboxes on your plan.":
-      mail?"Members can request their own inbox on this account. While work runs, Studio creates and checks inboxes within your provider plan. Provider limits and charges apply.":
+      mail?($("mail-member").value?"Only this member can use this connection. ":"Members can use this shared connection. ")+
+        "While work runs, Studio creates and checks inboxes on request. Provider limits and charges apply.":
       pod?"Check access lists pods. Rentals need balance, catalog, pod creation and termination access.":
       "Check access lists orders. Rentals need wallet, marketplace and order creation access.");
     const compute=inventory.compute;
@@ -194,27 +257,41 @@ export function resourcePanel({api,visible,expires}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||!$("ssh").hidden||$("compute-key").value||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
   }
   async function resourcesRequest(action="",poll=false){
     if(!resourceVisible()||requesting||!$("ssh").hidden||action&&(!fresh()||!inventory))return;
-    if(action!=="save"&&$("compute-key").value)return;
+    if(action==="save"&&formerMember())return;
+    if(action!=="save"&&keyEditing())return;
     const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
-    const target=$(server?"server":"provider"), slot=target.value;
-    const prev=inventory?.[area][slot], name=target.selectedOptions[0].textContent;
-    const file=action==="save"&&slot==="botsinbox"&&$("inbox-file").files[0];
+    const target=$(server?"server":"provider"), current=()=>server?target.value:serviceSlot(), slot=current();
+    const prev=server?inventory?.servers[slot]:selectedProvider();
+    const name=target.selectedOptions[0].textContent+(!server&&mailService()?" · "+$("mail-member").selectedOptions[0].textContent.replace(/ · Saved$/,""):"");
+    const file=action==="save"&&target.value==="botsinbox"&&$("inbox-file").files[0];
+    const token=file&&tokenFile();
     if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
           remove:"Remove the saved key for "})[action]+name+"?"))return;
     const epoch=++resourceEpoch;
     clearTimeout(resourceTimer);hideResources();
     requesting=true; resourceControls();
-    if(!poll)text("resource-status",action?"Checking…":"Refreshing…");
+    const inline=!!action&&!server&&mailService();
+    if(!poll){
+      placeStatus(inline);
+      text("resource-status",action?"Checking…":"Refreshing…");
+    }
     try{
       const payload=action?{action,slot,revision:prev.revision}:null;
+      function stillSelected(){
+        if(epoch!==resourceEpoch||!resourceVisible())return false;
+        if(fresh()&&!formerMember()&&current()===slot&&file===$("inbox-file").files[0]&&
+           (!token||token===tokenFile()))return true;
+        text("resource-status","Reconnect canceled. Nothing was sent.");
+        return false;
+      }
       if(file){
         try{
           if(file.size>16384)throw Error();
@@ -223,14 +300,33 @@ export function resourcePanel({api,visible,expires}){
           if(!Array.isArray(rows)||!rows.length||rows.length>64||rows.some(row=>
              !row||Object.keys(row).length!==fields.length||fields.some(k=>typeof row[k]!=="string"||!row[k])||
              !row.address.endsWith("@botsinbox.com")))throw Error();
+          if(!stillSelected())return;
+          const member=$("mail-member").value;
+          if(member&&(rows.length!==1||rows[0].member_id!==member)){
+            text("resource-status","Choose a reconnect file for this member only. Nothing was sent.");
+            return;
+          }
           payload.reconnect=JSON.stringify(rows);
         }catch{
           if(epoch===resourceEpoch)text("resource-status","Choose a Studio reconnect file with member names, IDs and BotsInbox addresses.");
           return;
         }
-        if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||target.value!==slot)return;
       }
-      if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
+      if(token){
+        // This selection is valid for just this verified reconnect. Never
+        // copy it into a form field or fall back to granting provisioning.
+        try{
+          if(!token.name.endsWith(".token")||token.size>1004)throw Error();
+          payload.value=(await token.text()).trim();
+          if(!/^[A-Za-z0-9._+/-]{16,1000}={0,2}$/.test(payload.value)||
+             /^(-----|ssh-|sr_|sk-|b3BlbnNzaC1rZXkt)/.test(payload.value))throw Error();
+        }catch{
+          if(epoch===resourceEpoch)text("resource-status","Choose a BotsInbox .token file containing one provider key.");
+          return;
+        }
+        if(!stillSelected())return;
+        $("inbox-token").value="";
+      }else if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
       if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
@@ -238,22 +334,34 @@ export function resourcePanel({api,visible,expires}){
          inventory?.providers.runpod.revision!==result.providers.runpod.revision||
          inventory?.compute?.revision!==result.compute?.revision)$("rent-ok").checked=false;
       inventory={servers:result.servers,providers:result.providers,compute:result.compute};
-      syncServers();
+      if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
+      syncServers();syncMail();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
         remove:"Key removed.",reveal:"",check:""})[action]||"";
       if(file){
         if(!result.reconnected)throw Error();
+        unconfirmedLink=null;
         $("inbox-file").value="";
         message="Reconnected "+result.reconnected+(result.reconnected===1?" inbox.":" inboxes.");
+      }else if(!action&&unconfirmedLink?.slot===slot){
+        const provider=selectedProvider();
+        if(provider.configured&&provider.existing_only&&provider.revision===unconfirmedLink.revision&&
+           unconfirmedLink.file===$("inbox-file").files[0]&&!keyEditing()){
+          $("inbox-file").value="";
+          message="Existing inboxes only. The connection changed. Check the linked addresses before retrying.";
+        }
+        unconfirmedLink=null;
       }
       if(action==="check"){
         const c=result.check;
-        message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+(slot==="runpod"?" pods":slot==="clore"?" orders":" inboxes"):
+        const one=c.count===1&&!c.more;
+        const unit=slot==="runpod"?(one?" pod":" pods"):slot==="clore"?(one?" order":" orders"):(one?" inbox":" inboxes");
+        message=(formerMember()?"Former member’s saved key":name)+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+unit:
           c.status==="denied"?" denied access. Check the key and its permissions.":" could not be reached. Try again later.");
       }
       if(action==="pair"||action==="reveal"){
         const pair=action==="pair", secret=pair?result.token:result.value;
-        if(fresh()&&slot===target.value&&secret){
+        if(fresh()&&slot===current()&&secret){
           text(pair?"enrollment":"compute-secret",secret);
           if(pair)$("pairing").hidden=false;
           else $("compute-secret").hidden=$("compute-hide").hidden=false;
@@ -267,26 +375,36 @@ export function resourcePanel({api,visible,expires}){
         text("resource-status","Couldn’t verify all the inboxes. Check the key, team and reconnect file. Nothing was saved.");
         return;
       }
+      if(file)unconfirmedLink={slot,revision:prev.revision+1,file};
+      placeStatus();
       inventory=null;
       text("resource-status",e.status?e.message:"No confirmation. Refresh before trying again.");
     }finally{
       if(epoch===resourceEpoch){
         requesting=false;drawResources();nextReport();
+        if(inline&&resourceVisible()&&$("resource-status").textContent)$("resource-status").scrollIntoView({block:"nearest"});
       }
     }
   }
   // The toggle event is deferred. Clear the file selection on the closing click.
   $("resources").querySelector("summary").addEventListener("click",()=>{
-    if($("resources").open){closeLogin();hideResources();$("inbox-file").value="";}
+    if($("resources").open){closeLogin();hideResources();$("inbox-file").value=$("inbox-token").value="";}
   });
   $("resources").ontoggle=()=>{
     if(resourceVisible())resourcesRequest();
     else resetResources();
   };
-  for(const id of ["server","provider"])$(id).onchange=()=>{
+  for(const id of ["server","provider","mail-member"])$(id).onchange=()=>{
     $("rent-ok").checked=false;
-    if(id==="provider")$("compute-budget").value=$("inbox-file").value="";
-    closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
+    if(id==="provider"||id==="mail-member"){
+      unconfirmedLink=null;
+      $("compute-budget").value=$("inbox-file").value=$("inbox-token").value=$("compute-key").value="";
+      if(id==="provider"){
+        $("mail-member").value="";
+        if(inventory)syncMail();
+      }
+    }
+    placeStatus();closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
     if(id==="server"&&$("server").value==="new")showLogin();
   };
   for(const id of ["currency","compute-budget","compute-key"])$(id).addEventListener("input",()=>{
@@ -294,7 +412,11 @@ export function resourcePanel({api,visible,expires}){
     resourceControls();
   });
   $("rent-ok").onchange=resourceControls;
-  $("inbox-file").onchange=()=>{hideResources();text("resource-status","");drawResources();};
+  $("inbox-file").onchange=()=>{$("inbox-token").value="";hideResources();text("resource-status","");drawResources();};
+  $("inbox-token").onchange=()=>{
+    if(tokenFile())$("compute-key").value="";
+    hideResources();text("resource-status","");drawResources();
+  };
   async function rentalPermission(enable){
     const provider=$("provider").value, pod=provider==="runpod";
     if(!resourceVisible()||!inventory?.compute||requesting||!(pod||provider==="clore"))return;
@@ -327,5 +449,5 @@ export function resourcePanel({api,visible,expires}){
   $("dismiss-code").onclick=$("compute-hide").onclick=hideResources;
   for(const [id,action] of Object.entries({pair:"pair",revoke:"revoke","compute-check":"check",
     "compute-show":"reveal","compute-remove":"remove"}))$(id).onclick=()=>resourcesRequest(action);
-  return {reset:resetResources,hide:hideResources,update:resourceControls};
+  return {reset:resetResources,hide:hideResources,update};
 }

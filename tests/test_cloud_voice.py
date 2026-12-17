@@ -438,7 +438,8 @@ class Live(TestCase):
         config=self.start()
         schemas=config["delegation"]["responses"]["tools"]
         self.assertEqual([t["name"] for t in schemas if t["type"]=="function"],
-                         ["search_studio","remember_next","studio_work","studio_status","leave_call","send_studio_message"])
+                         ["search_studio","remember_next","studio_work","studio_status","leave_call",
+                          "meet_attendance","send_studio_message"])
         for name,args in (("search_studio",'{"query":"a","query":"b"}'),
                           ("search_studio",'{"query":"private","member":"engineering"}'),
                           ("remember_next",'{"thought":"draft","feeling":"unrecognized"}')):
@@ -513,6 +514,21 @@ class Live(TestCase):
         self.assertEqual(self.packet["you"]["id"],self.actor)
         self.assertFalse(self.f.tick(self.f.worker,after=2))
 
+    def test_retired_member_settles_usage_without_tools_or_new_speech(self):
+        self.actor="auxpow"
+        self.start()
+        with store.database(self.path,write=True) as db:
+            store.retire(db,self.now,store.member(db,self.actor),"Seat changed",True,owner=True)
+        outcome=self.commands(seconds=6,lines=[line("Retired")],tools=[call("studio_work",request="New project")])
+        self.assertEqual(outcome,dict(saved=0,events=[],leaving=True))
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT live_seconds FROM org_calls"),[(6,)])
+        for table in ("org_spoken","org_voice_tools"):
+            self.assertFalse(self.f.rows(self.f.owner,"SELECT 1 FROM "+table))
+        with patch("time.time",return_value=self.now+cloud_voice.FINAL_RECEIPT_GRACE):
+            with self.assertRaises(store.Conflict):
+                cloud_voice.process(self.f.owner,self.ticket,{"seconds":7})
+        self.end()
+
     def test_private_work_uses_one_normal_turn_after_start_and_links_to_its_report(self):
         self.start()
         work=call("studio_work",request="Compare both scales in the diagram and report the difference.")
@@ -543,6 +559,33 @@ class Live(TestCase):
         self.ticket=secrets.token_urlsafe(24)
         self.start()
         self.assertEqual(self.tool_output(read)["requests"],[])
+
+    def test_voice_inbox_status_follows_the_private_receipt_across_redial(self):
+        from studio import cloud_mail,org_mailbox
+        cloud_mail.configure(self.path,"agentmail:auxpow",1,True,self.now)
+        self.start()
+        first=self.tool_output(call("studio_work",request="Set up an inbox for Bina and tell me when ready."))
+        self.f.start(36)
+        original=dispatch.response
+        def setup(result):
+            result["inbox_for"]="auxpow"
+            return original(result)
+        with patch.object(dispatch,"response",side_effect=setup):
+            self.assertTrue(self.f.tick(self.f.cold(),after=5))
+        read=call("studio_status",refresh_servers=False)
+        self.assertIn("queued",self.tool_output(read)["requests"][0]["report"])
+        with store.database(self.path,write=True) as db:
+            org_mailbox.receipt(db,"auxpow",self.now,problem="Checking again",waiting=True)
+        self.assertEqual(self.tool_output(read)["requests"][0]["report"],"Checking again")
+        with store.database(self.path,write=True) as db:
+            org_mailbox.receipt(db,"auxpow",self.now,address="test@example.invalid")
+        self.end()
+        self.ticket=secrets.token_urlsafe(24)
+        self.start()
+        item,=self.tool_output(read)["requests"]
+        self.assertEqual(item["id"],first["note"])
+        self.assertIn("test@example.invalid",item["report"])
+        self.end()
 
     def test_held_hire_closes_only_its_own_voice_request_across_workers(self):
         self.actor="engineering-team"

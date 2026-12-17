@@ -3,10 +3,12 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_learning, org_grants, org_knowledge, org_outcome_costs as costs, org_store as store
+from studio import cloud_learning, org_experiments, org_grants, org_knowledge, org_outcome_costs as costs
+from studio import org_sessions, org_store as store
 from tests import (test_cloud_learning as desk, test_org_economy as economy,
                    test_org_experiments as agents, test_org_grants as permissions,
-                   test_org_initiative as initiatives, test_org_learning as studies, test_org_quality as quality)
+                   test_org_initiative as initiatives, test_org_learning as studies, test_org_quality as quality,
+                   test_org_runtime as scripted)
 
 
 class OutcomeCosts(TestCase):
@@ -61,6 +63,59 @@ class OutcomeCosts(TestCase):
         self.assertIsNone(row["per_adoption_micros"])
         self.assertIsNone(row["per_outcome_micros"])
 
+    def aggregate_turn(self,phase):
+        case=self.fixture(studies.Learning)
+        org_experiments.install(case.db)
+        kept=case.call(case.verify(case.due()),"decide",**studies.LEARN)
+        case.db.execute("UPDATE org_control SET enabled=1,budget=96")
+        case.db.commit()
+        worker=self.fixture(scripted.OrganizationRuntime)
+        worker.path,worker.now=case.path,case.now
+        worker.restart()
+        actor="coordinator"
+        question=worker.ask(actor,"How many confirmed outcomes and adoptions do we have? Include reported costs.")
+        def withdraw():
+            with store.database(worker.path,write=True) as db:
+                cloud_learning.decide(db,worker.now,dict(action="stop_study",request_id="withdraw-tally",
+                    id=kept["id"],revision=kept["revision"],reason="Correct a mistaken tally."))
+        stale="One outcome and one adoption."
+        self.assertTrue(worker.tick(after=5,report=stale,**{phase:withdraw}))
+        self.assertEqual(tuple(worker.one("SELECT status,charged FROM org_turns")),("interrupted",int(phase=="during")))
+        self.assertEqual(len(worker.sent),int(phase=="during"))
+        worker.restart()
+        self.assertFalse(worker.rows("SELECT id FROM org_events WHERE body=?",stale))
+        self.assertTrue(worker.one("SELECT unread FROM org_events WHERE id=?",question)[0])
+        self.assertTrue(worker.tick(after=10,report="No verified outcome remains."))
+        packet=worker.sent[-1]
+        self.assertEqual(packet["you"]["id"],actor)
+        self.assertNotIn("experiments",packet)
+        row=packet["outcome_costs"]["categories"]["studies"]
+        self.assertEqual((row["outcomes"],row.get("adopted",0),row["reported_micros"]),(0,0,2_200_000))
+        self.assertFalse(worker.one("SELECT unread FROM org_events WHERE id=?",question)[0])
+
+    def test_aggregate_withdrawal_before_send_avoids_charge(self):
+        self.aggregate_turn("before")
+
+    def test_aggregate_withdrawal_during_send_discards_only_the_stale_answer(self):
+        self.aggregate_turn("during")
+
+    def test_aggregate_checks_study_cost_changes_without_blocking_unrelated_work(self):
+        case=self.fixture(agents.AgentStudies)
+        running=case.start()
+        db,now=case.db,case.now
+        permissions.issue(db)
+        claim=permissions.reserve(db,max_micros=60)
+        question=case.offer("coordinator",voice_request=dict(source="Studio call",
+                            request="What are the reported costs of our pilot observations?"))[0]
+        routine=case.offer("coordinator")[0]
+        self.assertIn("studies",question["outcome_costs"]["categories"])
+        self.assertTrue(org_grants.finish(db,now,claim,"failed",spent_micros=33))
+        self.assertTrue(org_experiments.current(db,now,question))
+        cloud_learning.decide(db,now,dict(action="observe",request_id="tally",id=running["id"],
+            revision=running["revision"],numerator=1,denominator=2,source_ref="Pilot",cost_micros=71))
+        self.assertFalse(org_experiments.current(db,now,question))
+        self.assertTrue(org_experiments.current(db,now,routine))
+
     def test_sessions_keep_failed_costs_and_retract_evidence_after_withdrawal(self):
         case=self.fixture(quality.Quality)
         now=quality.NOW
@@ -102,6 +157,29 @@ class OutcomeCosts(TestCase):
                 self.assertEqual(row["held_micros"],max(0,20-peak)*10_000)
                 self.assertEqual((row["unknown"],row["pending"]),(1,1))
                 self.assertIsNone(row["per_outcome_micros"])
+
+    def test_late_higher_receipt_extends_only_the_remaining_hold_until_exact_expiry(self):
+        case=self.fixture(quality.Quality)
+        at=quality.NOW
+        with store.database(case.path,write=True) as db:
+            key=case.launch(db)
+            db.execute("""UPDATE org_sessions SET started=?,updated=?,state='failed',
+                       session='demo',spent=7,peak_cents=7 WHERE id=?""",(at,at+122,key))
+            job=db.execute("SELECT id,nonce FROM org_sessions WHERE id=?",(key,)).fetchone()
+            org_sessions.record_peak(db,at+142,job,"demo",12)
+            org_sessions.record_peak(db,at+150,job,"demo",12)
+        store.init(case.path,at+160)
+        with store.database(case.path) as db:
+            db.execute("PRAGMA query_only=ON")
+            for offset,held in ((122,80_000),(141,80_000),(142,0)):
+                with self.subTest(offset=offset):
+                    now=at+store.DAY+offset
+                    self.assertEqual(org_sessions.reserved(db,now),20 if held else 0)
+                    board=cloud_learning.view(db,now)["costs"]["tasks"]
+                    aster=costs.oversight(db,now)["categories"]["tasks"]
+                    for view in (board,board["members"][0],aster):
+                        self.assertEqual(view["reported_micros"],120_000)
+                        self.assertEqual(view.get("held_micros",0),held)
 
     def test_expense_reconciliation_actor_and_zero_or_unknown_prices(self):
         case=self.fixture(permissions.StandingPermissions)

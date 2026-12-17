@@ -343,11 +343,10 @@ def _methods(db, now, cohorts, actor="coordinator", *, findings=None):
     evidence=studies._evidence(db,now)
     eligible=org_guides.recommendations(db,now,actor)
     found=[]
-    retired=set()
     seen=set()
     for row in db.execute("""SELECT *,json_extract(design,'$.cohort') AS kind,
             json_extract(design,'$.subject') AS subject,json_extract(design,'$.baseline_subject') AS baseline_subject
-            FROM org_studies WHERE source='community' AND (shared=1 OR decision IN ('reject','revise'))
+            FROM org_studies WHERE source='community' AND shared=1
             AND end<=? ORDER BY end DESC,updated DESC,id DESC""",(now,)):
         subjects=[c["subject"] for c in cohorts if (c["subject"],row["metric"]) in wanted
                   and c["kind"]==row["kind"] and studies.related(row,c["baseline_subject"])
@@ -355,17 +354,12 @@ def _methods(db, now, cohorts, actor="coordinator", *, findings=None):
         if not subjects:
             continue
         item=studies._report(db,now,row,evidence,actor)
-        if not item["verified"]:
+        # A repeat can compare against the winner instead of its original control.
+        # Check the winner's own history, including private evidence, before
+        # offering either its lesson or its method to a new cohort.
+        if not item["shared"] or not eligible(item) or _retired(db,now,item,evidence):
             continue
-        # A private negative can retire a method, but cannot supply a lesson.
-        # Filter the older adoption before it can also set the cohort objective.
         metric=item["metric"]
-        if item["decision"]!="adopt":
-            retired.update((s,metric,item["method_digest"]) for s in subjects)
-        else:
-            subjects=[s for s in subjects if (s,metric,item["method_digest"]) not in retired]
-        if not subjects or not item["shared"] or not eligible(item):
-            continue
         fresh=[s for s in subjects if (s,metric) not in seen]
         if findings is not None and fresh:
             findings.append(dict(_basis(item),lesson=item["lesson"],subjects=fresh))
@@ -383,7 +377,7 @@ def _mentioned(text,subject):
 
 
 def _retired(db,now,report,evidence=None):
-    """A named subject or prior assignment can recall a method without an open cohort."""
+    """Retire an adoption against its own comparison, regardless of where it is recalled."""
     if report["decision"]!="adopt":
         return False
     for row in db.execute("""SELECT * FROM org_studies WHERE source=? AND metric=?
@@ -821,6 +815,14 @@ for the aggregate study record itself. Activity cannot verify an external delive
 
 
 def current(db, now, context):
+    # A private oversight question can carry study totals without an assignment.
+    # Don't fence routine work on these totals or compare unrelated ledgers and wait times.
+    shown=context.get("outcome_costs",{}).get("categories",{}).get("studies")
+    if shown and _request_text(context):
+        from . import org_outcome_costs
+        latest=org_outcome_costs.oversight(db,now) or {}
+        if shown!=latest.get("categories",{}).get("studies"):
+            return False
     info=context.get("experiments")
     if not info:
         return True

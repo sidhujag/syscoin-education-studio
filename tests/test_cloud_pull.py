@@ -134,11 +134,12 @@ class Draft(BuilderFixture,TestCase):
         return self.change(path,data)
 
     def tick(self,offset=0):
-        return cloud_pull.tick(self.service,lambda: NOW+offset)
+        self.poll_at=NOW+offset
+        return cloud_pull.tick(self.service,lambda: self.poll_at)
 
     def read(self):
         with org_store.database(self.path) as db:
-            return cloud_pull.read(db,self.job)
+            return cloud_pull.read(db,self.job,now=getattr(self,"poll_at",NOW))
 
     def published(self):
         self.assertTrue(self.tick())

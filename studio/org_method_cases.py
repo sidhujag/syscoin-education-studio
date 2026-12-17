@@ -24,7 +24,17 @@ def _live(db, job, now):
     return row and org_sessions.sources_current(db,row,now,org_lineage.Inputs())
 
 
-def _next(db, who, now, returns, base, candidate, updated):
+def _after_review(db, row, card):
+    # The head observed at scoring includes any revision already committed
+    # that second, even if the manager prepared the review before publication.
+    if "review_revision" in row.keys() and row["review_revision"] is not None:
+        return card["trial_revision"]>row["review_revision"]
+    # Legacy misses have no revision receipt. A tied timestamp proves no order.
+    return db.execute("""SELECT 1 FROM org_quality q JOIN org_guides g ON g.id=?
+        WHERE q.job=? AND q.reviewed<g.updated""",(card["id"],row["job"])).fetchone() is not None
+
+
+def _next(db, who, now, returns, base, candidate, card):
     """Choose the recorded failure here, never accept a case ID from the guide author."""
     if not guides._installed(db,"org_method_cases"):
         return
@@ -36,8 +46,7 @@ def _next(db, who, now, returns, base, candidate, updated):
             row=_case(db,mandate["task_id"])
             if (row and row["artifact"]==base and row["phase"]=="baseline"
                     and row["outcome"]=="negative" and not mandate.get("superseded")
-                    and mandate["supervisor"]!=row["author"] and db.execute(
-                    "SELECT 1 FROM org_quality WHERE job=? AND reviewed<=?",(row["job"],updated)).fetchone()):
+                    and mandate["supervisor"]!=row["author"] and _after_review(db,row,card)):
                 return dict(phase="replay",followup=row["job"])
         return
 
@@ -75,8 +84,7 @@ def _options(db, who, now, context, *, shown=()):
         options.append(pair)
         if "trial_revision" in card:
             candidate=f"guide:{card['id']}/v:{card['trial_revision']}"
-            updated=db.execute("SELECT updated FROM org_guides WHERE id=?",(card["id"],)).fetchone()[0]
-            if trial:=_next(db,who,now,context.get("quality_followup",()),base,candidate,updated):
+            if trial:=_next(db,who,now,context.get("quality_followup",()),base,candidate,card):
                 pair.append(dict(method=candidate,prior=base,**trial))
     # Keep the fallback alongside every candidate. No examples or full cards
     # go into routine prompts.
@@ -136,7 +144,8 @@ def pin(db, job, choice):
     db.execute("""CREATE TABLE IF NOT EXISTS org_method_cases(
         job INTEGER PRIMARY KEY REFERENCES org_sessions, artifact TEXT NOT NULL, pin TEXT NOT NULL,
         author TEXT NOT NULL, phase TEXT NOT NULL, prior TEXT NOT NULL, previous INTEGER REFERENCES org_sessions,
-        family TEXT NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT 'unknown')""")
+        family TEXT NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT 'unknown',
+        review_revision INTEGER)""")
     db.execute("CREATE INDEX IF NOT EXISTS org_method_history ON org_method_cases(artifact,phase,job)")
     fields,controls=choice
     db.execute("""INSERT INTO org_method_cases(job,artifact,pin,author,phase,prior,previous,family,fingerprint)
@@ -198,7 +207,14 @@ def reviewed(db, item, actor, outcome, coverage):
     elif ((missed and org_evidence.satisfied(item)) or item["check_results"].get("failed")
           or item["assessment"]["status"]=="needs_revision"):
         label="negative"
-    db.execute("UPDATE org_method_cases SET outcome=? WHERE job=?",(label,row["job"]))
+    if label=="negative" and row["phase"]=="baseline":
+        if "review_revision" not in row.keys():
+            db.execute("ALTER TABLE org_method_cases ADD COLUMN review_revision INTEGER")
+        guide=int(guides._TRIAL.fullmatch(row["artifact"])[1])
+        db.execute("""UPDATE org_method_cases SET outcome=?,
+            review_revision=(SELECT revision FROM org_guides WHERE id=?) WHERE job=?""",(label,guide,row["job"]))
+    else:
+        db.execute("UPDATE org_method_cases SET outcome=? WHERE job=?",(label,row["job"]))
 
 
 def details(db, jobs):

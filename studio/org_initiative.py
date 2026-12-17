@@ -104,7 +104,7 @@ def grant(db, now, data, target):
     return result
 
 
-def annotate(db, grants):
+def annotate(db, grants, now):
     if not installed(db):
         return
     by_id = {g["id"]:g for g in grants}
@@ -112,14 +112,14 @@ def annotate(db, grants):
                              WHERE p.grant_id=s.grant_id) AS used FROM org_patch_scopes s"""):
         item = by_id[row["grant_id"]]
         item["initiative"] = {k:row[k] for k in ("repo","base","category","goal","proposals","attempts","terms","used")}
-        latest = _latest(db,row["grant_id"])
+        latest,hold = _queue(db,row["grant_id"],now)
         if latest:
-            failure = org_ci_followup.linked(db,latest["id"])
+            eligible = item["available"] and item["status"]=="active" and not row["retired"]
+            item["initiative"]["pending"] = bool(eligible and _pending(latest,hold))
             status = (f"Case #{latest['case_id']} · {latest['status']}" if latest["case_id"]
                       else "declined" if latest["decision"]=="decline"
-                      else "CI evidence changed" if failure and not failure["checked"]
-                      else "awaiting review" if item["available"] and item["status"]=="active" and not row["retired"]
-                      else "permission unavailable")
+                      else "permission unavailable" if not eligible
+                      else hold or "awaiting review")
             lineage = f"Proposal #{latest['id']}"
             if "predecessor" in latest.keys() and latest["predecessor"]:
                 lineage += f" revises #{latest['predecessor']}"
@@ -138,10 +138,37 @@ def private_case(db, case):
     return installed(db) and db.execute("SELECT reviewer FROM org_patch_proposals WHERE case_id=?",(case,)).fetchone()
 
 
-def _latest(db, key):
-    return db.execute("""SELECT p.*,j.status FROM org_patch_proposals p LEFT JOIN org_coding j
-        ON j.id=(SELECT max(id) FROM org_coding WHERE case_id=p.case_id)
-        WHERE p.grant_id=? ORDER BY p.id DESC LIMIT 1""",(key,)).fetchone()
+def _pending(row,hold):
+    return row["status"] in (*org_coding.ACTIVE,"ready","uncertain","revision_requested") or (
+        not row["decision"] and not hold)
+
+
+def _queue(db,key,now):
+    """Pick the same actionable item for the worker, Learning and @access.
+
+    A temporarily stale CI review can become current after another proposal.
+    Keep its place behind a newer open review or job. Held submissions still
+    count against the original limit, but cannot strand the remaining slots.
+    """
+    latest = None
+    for row in db.execute("""SELECT p.*,j.status,s.retired,s.epoch,g.target,t.status AS submitted
+            FROM org_patch_proposals p JOIN org_patch_scopes s USING(grant_id)
+            JOIN org_grants g ON g.id=p.grant_id JOIN org_turns t ON t.id=p.proposed
+            LEFT JOIN org_coding j ON j.id=(SELECT max(id) FROM org_coding WHERE case_id=p.case_id)
+            WHERE p.grant_id=? ORDER BY p.id DESC""",(key,)):
+        hold = ""
+        if not row["decision"]:
+            if not _permitted(db,now,row,row["actor"]):
+                hold = "author no longer eligible"
+            elif row["submitted"]!="completed":
+                hold = "submission incomplete"
+            elif failure:=org_ci_followup.linked(db,row["id"]):
+                hold = org_ci_followup.review_hold(db,failure,now)
+        if _pending(row,hold):
+            return row,hold
+        if latest is None:
+            latest = row,hold
+    return latest or (None,"")
 
 
 def _prior(row):
@@ -205,10 +232,9 @@ def _available(db, actor, now):
             continue
         key = scope["grant_id"]
         brief = {k:scope[k] for k in ("grant_id","repo","base","category","goal","evidence","remedy","attempts")}
-        latest = _latest(db,key)
-        if latest and not latest["decision"] and org_ci_followup.current(db,latest["id"],now):
-            if (latest["reviewer"]==actor and _permitted(db,now,scope,latest["actor"]) and
-                    db.execute("SELECT 1 FROM org_turns WHERE id=? AND status='completed'",(latest["proposed"],)).fetchone()):
+        latest,hold = _queue(db,key,now)
+        if latest and _pending(latest,hold):
+            if not latest["decision"] and latest["reviewer"]==actor:
                 review = dict(id=latest["id"],author=latest["actor"],issue=latest["issue"],
                               observation=latest["evidence"],regression=latest["regression"])
                 if failure:=org_ci_followup.linked(db,latest["id"]):
@@ -218,8 +244,7 @@ def _available(db, actor, now):
                     review["previous"] = _prior(previous)
                 yield dict(brief,review=review)
             continue
-        if (latest and latest["status"] in (*org_coding.ACTIVE,"ready","uncertain","revision_requested")
-                or not _permitted(db,now,scope,actor)):
+        if not _permitted(db,now,scope,actor):
             continue
         reviewer = next((r for r in spec["reviewers"] if r!=actor),None)
         used = db.execute("SELECT count(*) FROM org_patch_proposals WHERE grant_id=?",(key,)).fetchone()[0]
@@ -307,12 +332,30 @@ def _subject(issue):
     return " ".join(issue.casefold().split())
 
 
-def _open_subjects(db, repo, base):
-    work = db.execute("""SELECT j.description FROM org_coding j JOIN org_cases c ON j.case_id=c.id
+def _open_assignments(db, repo, base):
+    return db.execute("""SELECT j.case_id,j.description,j.registration,j.status
+        FROM org_coding j JOIN org_cases c ON j.case_id=c.id
         WHERE j.repo=? COLLATE NOCASE AND j.base=? AND c.status!='answered'
           AND j.status IN ('queued','working','testing','submitting','ready','uncertain','opened','revision_requested')
           AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id)""",(repo,base))
-    return {_subject(description.partition("\n")[0]) for description, in work}
+
+
+def _open_subjects(db, repo, base):
+    return {_subject(j["description"].partition("\n")[0]) for j in _open_assignments(db,repo,base)}
+
+
+def pending_private_case(db, repo, description, case_id):
+    # A proposal prepends the title to its evidence. Match that title in both
+    # arrival orders without merging unrelated owner tickets with a common header.
+    if installed(db):
+        private = private_case(db,case_id)
+        title = _subject(description.partition("\n")[0])
+        for job in _open_assignments(db,repo["name"],repo["base"]):
+            if job["case_id"]==case_id or (job["registration"]!=repo["registration"]
+                                          and job["status"] in ("ready","revision_requested")):
+                continue
+            if title==_subject(job["description"].partition("\n")[0]) and (private or private_case(db,job["case_id"])):
+                return job["case_id"]
 
 
 def _assignment(db, now, ident, author):
@@ -349,7 +392,9 @@ def _proof(observation, regression):
     # Ignore cosmetic differences and rearranged text. The independent reviewer
     # still decides whether new evidence actually addresses the prior finding.
     text = unicodedata.normalize("NFKC",observation+" "+regression).casefold()
-    return set(re.findall(r"[^\W_]+",text))
+    # A negative amount is a distinct input. Treat the Unicode minus and
+    # keyboard minus as the same sign without counting stray punctuation.
+    return set(re.findall(r"(?<!\w)[+-]?\d+(?:\.\d+)?(?!\w)|[^\W_]+",text.replace("−","-")))
 
 
 def _submit(db, who, now, turn, brief, choice):

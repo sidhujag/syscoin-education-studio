@@ -255,6 +255,34 @@ class Initiatives(TestCase):
         self.assertEqual(self.job()["status"],"stale")
         self.assertEqual(f.usage()["calls"],2)
 
+    def test_departed_team_author_does_not_consume_the_rest_of_the_grant(self):
+        from studio import org_access
+        f=self.f
+        self.decide(dict(self.permission(proposals=4),actor="engineering",team=True))
+        self.assertTrue(f.tick(repo_change=PROPOSE))
+        with store.database(f.path,write=True) as db:
+            successor=store.retire(db,f.now,store.member(db,"rpc"),"Replacement requested",True,owner=True)
+        self.reopen()
+        grant,=self.board()["grants"]
+        self.assertEqual(grant["initiative"]["used"],1)
+        self.assertIn("author no longer eligible",grant["initiative"]["latest"])
+        with store.database(f.path) as db:
+            self.assertFalse(list(patches._available(db,successor,f.now)))
+            self.assertFalse(any("review" in item for item in patches._available(db,"engineering",f.now)))
+            member=store.member(db,"auxpow")
+            view=org_access.lookup(db,member,"@access",f.now)
+            self.assertEqual(view["grants"][0]["state"],"ready")
+            self.assertEqual(view["grants"][0]["remaining"],3)
+        self.wake("auxpow")
+        self.assertTrue(f.tick(after=10,repo_change=dict(PROPOSE,issue="Truncation in the CSV exporter")))
+        peer,=f.sent[-1]["private_engineering"]
+        self.assertFalse({"review","reconsider"} & peer.keys())
+        self.assertEqual(self.board()["grants"][0]["initiative"]["used"],2)
+        self.assertTrue(f.tick(after=10,repo_change=dict(APPROVE,proposal=2)))
+        self.assertEqual([tuple(row) for row in f.rows(
+            "SELECT actor,decision,job FROM org_patch_proposals ORDER BY id")],
+            [("rpc","",None),("auxpow","approve",1)])
+
     def test_manager_cannot_review_own_proposal(self):
         f=self.f
         self.wake("engineering")
@@ -305,6 +333,41 @@ class Initiatives(TestCase):
         self.assertEqual(len(self.f.rows("SELECT * FROM org_coding")),1)
         self.assertEqual(self.job()["description"],"Lost precision\nVerify the amount display.")
         self.assertIsNone(self.f.one("SELECT job FROM org_patch_proposals")[0])
+
+    def test_pending_private_assignment_is_not_duplicated_by_a_new_owner_issue(self):
+        self.queue()
+        self.reopen()
+        with self.assertRaisesRegex(ValueError,"case #1"):
+            self.owner_issue(description=" LOST   precision\nTest this too.")
+        self.assertEqual(len(self.f.rows("SELECT * FROM org_coding")),1)
+        self.owner_issue(description="Lost precision in a separate feature")
+        self.assertEqual(len(self.f.rows("SELECT * FROM org_coding")),2)
+
+    def _cancel_and_retry(self,private_first):
+        if private_first:
+            self.queue()
+        else:
+            self.owner_issue(description="Lost precision\nReview the receipt.")
+        old=self.job()
+        self.f.owner_action("cancel_coding",job_id=old["id"],case_id=old["case_id"],revision=old["revision"])
+        if private_first:
+            self.owner_issue(description="Lost precision\nCheck the full amount.")
+        else:
+            self.wake("rpc")
+            self.decide(self.permission())
+            self.assertTrue(self.f.tick(after=10,repo_change=PROPOSE))
+            self.assertTrue(self.f.tick(after=10,repo_change=APPROVE))
+        self.reopen()
+        with self.assertRaisesRegex(ValueError,"case #2"):
+            self.owner_issue(case_id=old["case_id"],revision=old["revision"],previous_job_id=old["id"],
+                             description="Also check the decimal places.")
+        self.assertEqual([r[0] for r in self.f.rows("SELECT id FROM org_coding WHERE status='queued'")],[2])
+
+    def test_retry_after_owner_replaced_cancelled_private_case(self):
+        self._cancel_and_retry(True)
+
+    def test_retry_after_private_work_replaced_cancelled_owner_case(self):
+        self._cancel_and_retry(False)
 
     def test_stale_review_and_duplicate_proposal_cannot_queue(self):
         self.queue()
@@ -387,6 +450,24 @@ class Initiatives(TestCase):
         self.assertEqual([tuple(r) for r in f.rows("SELECT id,predecessor FROM org_patch_proposals ORDER BY id")],
                          [(1,None),(2,1)])
         self.assertFalse(f.rows("PRAGMA foreign_key_check"))
+
+    def test_signed_observation_is_new_proof_but_another_minus_glyph_is_not(self):
+        f=self.f
+        self.decide(self.permission(proposals=3))
+        example="Input 0.25000000 renders as 0.25."
+        signed=example.replace("Input ","Input −")
+        self.assertTrue(f.tick(repo_change=dict(PROPOSE,observation=example)))
+        self.assertTrue(f.tick(after=10,repo_change=DECLINE))
+        self.assertTrue(f.tick(after=10,repo_change=dict(REVISE,observation=signed)))
+        self.assertEqual(self.board()["grants"][0]["initiative"]["used"],2)
+        self.assertTrue(f.tick(after=10,repo_change=dict(DECLINE,proposal=2)))
+        review=f.sent[-1]["private_engineering"][0]["review"]
+        self.assertEqual((review["previous"]["observation"],review["observation"]),(example,signed))
+        duplicate=dict(REVISE,predecessor=2,observation=signed.replace("−","-"))
+        self.assertTrue(f.tick(after=10,repo_change=duplicate))
+        self.assertEqual(self.board()["grants"][0]["initiative"]["used"],2)
+        self.assertEqual(len(f.rows("SELECT id FROM org_grant_claims")),2)
+        self.assertFalse(f.rows("SELECT id FROM org_coding"))
 
     def test_repetition_and_cosmetic_edits_cannot_spend_a_proposal_slot(self):
         self.decline()

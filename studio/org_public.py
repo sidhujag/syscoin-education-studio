@@ -468,13 +468,14 @@ def collect(db,a,items,now):
     """Use only confirmed public, addressed questions. Never put provider text into model instructions."""
     lead=db.execute("""SELECT id FROM org_members WHERE active AND parent_id='coordinator'
                        AND sector='community'""").fetchone()
-    if not lead or not items:
+    if not items:
         return 0
     support.install(db)
     permission=grant(db,now,a,"social_read")
     count=0
     for item in items:
-        if not a["connected"] < item["at"] <= now:
+        recheck=item.get("recheck",False)
+        if not 0 < item["at"] <= now or (not recheck and item["at"]<=a["connected"]):
             continue
         if a["provider"]=="reddit" and not item["url"].lower().startswith(
                 "https://www.reddit.com/r/"+a["subreddit"].lower()+"/comments/"):
@@ -485,14 +486,15 @@ def collect(db,a,items,now):
             continue
         hint=support.classify(item["text"],a["handle"])
         topic=digest(re.findall(r"\w+",re.sub(r"@\w+","",item["text"].casefold())))
-        if db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
+        if recheck or db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
             # A changed or withdrawn request cannot silently invite another response.
             db.execute("""INSERT INTO org_public_briefs(case_id,connection,permission,revision,subject,language,held)
-                SELECT case_id,0,0,0,'','',1 FROM org_public_questions WHERE source=? AND (topic!=? OR ?)
+                SELECT case_id,0,0,0,'','',1 FROM org_public_questions
+                WHERE provider=? AND account_id=? AND source=? AND (topic!=? OR ?)
                 ON CONFLICT(case_id) DO UPDATE SET held=1""",
-                (source,topic,hint is None or not re.search(r"[?¿？]",item["text"])))
+                (a["provider"],a["account_id"],source,topic,hint is None or not re.search(r"[?¿？]",item["text"])))
             continue
-        if hint is None or not re.search(r"[?¿？]",item["text"]):
+        if not lead or hint is None or not re.search(r"[?¿？]",item["text"]):
             continue
         case=cases.act(db,now,dict(action="case_create",approved=True,lead_id=lead[0],url=url,
             request_id="public:"+source,title=f"Public {a['provider']} question · {item['id']}",
@@ -576,7 +578,13 @@ def view(db,now):
         result["posts"].append(item)
     briefs="org_public_briefs" if support.installed(db) else (
         "(SELECT NULL AS case_id,NULL AS held,NULL AS draft_revision,NULL AS reply_key)")
-    result["questions"]=[dict(r) for r in db.execute(f"""SELECT q.case_id,q.provider,q.account_id,
+    # Keep unresolved native edits above each provider's recent activity. A
+    # newly verified correction must also be visible for its confirmation.
+    result["questions"]=[dict(r) for r in db.execute(f"""WITH recent AS (
+        SELECT q.case_id,row_number() OVER (PARTITION BY q.provider ORDER BY
+            max(c.updated_at,coalesce(q.confirmed,0)) DESC,c.revision DESC,q.at DESC,q.case_id DESC) AS position
+        FROM org_public_questions q JOIN org_cases c ON c.id=q.case_id)
+        SELECT q.case_id,q.provider,q.account_id,
         c.revision,c.status,c.draft,c.citation,t.url,t.reply_url,q.confirmed,q.evidence,COALESCE(b.held,0) AS held,
         (SELECT CASE WHEN h.revision=b.draft_revision THEN h.lead_id END
          FROM org_case_history h WHERE h.case_id=q.case_id AND h.operation='draft'
@@ -584,7 +592,9 @@ def view(db,now):
         (SELECT url FROM org_case_sources WHERE thread=q.source AND kind='reply'
          AND (b.reply_key IS NULL OR source=b.reply_key) ORDER BY rowid LIMIT 1) AS original_reply
         FROM org_public_questions q LEFT JOIN {briefs} b USING(case_id) JOIN org_cases c ON q.case_id=c.id
-        JOIN org_case_threads t ON t.thread=q.source ORDER BY q.at DESC LIMIT 16""")]
+        JOIN org_case_threads t ON t.thread=q.source JOIN recent ON recent.case_id=q.case_id
+        WHERE recent.position<=16 OR (t.status!='answered' AND coalesce(b.held,0)=0 AND original_reply IS NOT NULL)
+        ORDER BY (t.status!='answered' AND coalesce(b.held,0)=0 AND original_reply IS NOT NULL) DESC,recent.position""")]
     return result
 
 

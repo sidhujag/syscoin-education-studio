@@ -6,6 +6,7 @@ from studio import (cloud_briefing, cloud_view, org_chat, org_coordination, org_
                     org_store as store, org_work)
 from tests import test_org_decisions as route, test_org_decision_review as review
 from tests import test_org_quality as quality, test_org_runtime as turns
+from tests.test_org_paired_answers import TASK
 
 
 class OwnerWait(TestCase):
@@ -29,6 +30,96 @@ class OwnerWait(TestCase):
                                decision_work=-1 if draft else 0,
                                deliverable=turns.BRIEF if draft else {},**extra))
         self.assertEqual(f.sent[-1]["you"]["id"],actor)
+
+    def _enable_task(self):
+        from studio import org_sessions
+        f=self.f
+        f.swarm.org_cloud_engineering=True
+        model=f.swarm.org_api_model
+        with store.database(f.path,write=True) as db:
+            org_sessions.configure(db,f.now,dict(revision=0,daily=100,model=model,key_revision=1,
+                confirm_spend=True),model=model,key_revision=1)
+
+    def _read_proactive_question(self,**extra):
+        f=self.f
+        self.question(**extra)
+        card,=self.route.work()
+        self.assertEqual((card["route"],card["question"],card["updated_at"]),("direct",route.QUESTION,f.now))
+        with store.database(f.path,write=True) as db:
+            org_chat.seen(db,dict(through=card["id"],thread="dm:engineering"))
+        f.restart()
+        self.assertEqual(self.route.work(),[card])
+        self.assertEqual((self.wait()["open"],self.wait()["oldest_at"]),(1,f.now))
+        inbox=self.route.inbox()
+        self.assertEqual(inbox["unread"],1)
+        self.assertEqual(inbox["latest"][0]["kind"],"decision")
+        return card
+
+    def test_expiring_an_independent_task_keeps_the_original_owner_clock(self):
+        from studio import cloud_sessions, org_sessions
+        self._enable_task()
+        card=self._read_proactive_question(task=TASK)
+        f=self.f
+        job=f.one("SELECT * FROM org_sessions")
+        f.swarm.org_parallelism=1
+        self.assertEqual(job["state"],"queued")
+        with store.database(f.path) as db:
+            self.assertTrue(org_sessions.valid(db,job,org_sessions.deadline(job)-1,f.swarm))
+        f.now=org_sessions.deadline(job)
+        self.assertIsNone(cloud_sessions._claim(f.swarm,lambda:f.now))
+        self.assertEqual(f.one("SELECT state FROM org_sessions")[0],"cancelled")
+        f.restart()
+        self.assertEqual(self.route.work(),[card])
+        self.assertEqual(self.wait()["oldest_at"],card["updated_at"])
+        self.route.answer(self.route.payload(card))
+        self.assertEqual(self.wait()["mean_seconds_30d"],org_sessions.QUICK_WINDOW)
+
+    def test_answer_does_not_reschedule_the_task_or_repeat_a_handoff(self):
+        f=self.f
+        self._enable_task()
+        card=self._read_proactive_question(task=TASK,messages=[turns.mail("protocol")])
+        job=dict(f.one("SELECT * FROM org_sessions"))
+        f.now+=43
+        self.route.answer(self.route.payload(card))
+        f.restart()
+        self.assertEqual([dict(row) for row in f.rows("SELECT * FROM org_sessions")],[job])
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='handoff'")[0],1)
+        self.assertEqual(self.wait()["mean_seconds_30d"],43)
+
+    def test_task_in_an_ordinary_dm_reply_is_not_a_proactive_question(self):
+        self._enable_task()
+        self.f.ask("engineering","Can you review the examples?")
+        self.question(task=TASK)
+        self.assertEqual(self.f.one("SELECT state FROM org_sessions")[0],"queued")
+        self.assertFalse(self.route.work())
+        self.assertFalse(self.wait()["open"])
+
+    def test_blank_contact_slot_does_not_hide_the_owner_question(self):
+        self._read_proactive_question(messages=[dict(to="protocol",subject="",body="")])
+        self.assertFalse(self.f.rows("SELECT id FROM org_events WHERE kind='handoff'"))
+
+    def test_owner_answer_leaves_an_independent_handoff_pending(self):
+        card=self._read_proactive_question(messages=[turns.mail("protocol")])
+        payload=self.route.payload(card)
+        receipt=self.route.answer(payload)
+        self.f.restart()
+        self.assertEqual(self.route.answer(payload),receipt)
+        self.assertEqual(self.wait()["answered_30d"],1)
+        self.assertFalse(self.route.work())
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE kind='handoff' AND unread=1")[0],1)
+
+    def test_failed_handoff_does_not_expose_an_ambiguous_decision(self):
+        self.question(messages=[turns.mail("protocol"),turns.mail("protocol")])
+        self.assertTrue(self.f.rows("SELECT id FROM org_events WHERE kind='returned' AND title='Already sent'"))
+        self.assertFalse(self.route.work())
+        self.assertFalse(self.wait()["open"])
+
+    def test_rejected_task_does_not_start_a_direct_wait(self):
+        self._enable_task()
+        self.question(task=dict(TASK,cents=101))
+        self.assertFalse(self.f.rows("SELECT id FROM org_sessions"))
+        self.assertFalse(self.route.work())
+        self.assertFalse(self.wait()["open"])
 
     def test_explicit_direct_request_shared_once_across_inbox_work_stopped_and_retry(self):
         f=self.f

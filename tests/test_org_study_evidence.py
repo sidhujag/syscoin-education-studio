@@ -180,9 +180,9 @@ class Succession(TestCase):
         return studies.act(db,self.f.now,"coordinator",dict(decision,action="decide",
                                                              id=ident,revision=row["revision"]))
 
-    def repeat(self,earlier,user):
+    def repeat(self,earlier,user,*,baseline=None):
         f=self.f
-        project=f.invite(user,baseline=self.control)
+        project=f.invite(user,baseline=baseline or self.control)
         with store.database(f.path,write=True) as db:
             who=store.member(db,self.successor)
             ctx=agents.packet(db,f.now,self.successor)[0]
@@ -259,9 +259,9 @@ class Succession(TestCase):
             self.assertNotIn(self.original["id"],[item["id"] for item in methods])
             self.assertIn(self.other["id"],[item["id"] for item in methods])
 
-    def failed_repeat(self):
+    def failed_repeat(self,*,baseline=None):
         f=self.f
-        row=self.repeat(self.original,f.b)
+        row=self.repeat(self.original,f.b,baseline=baseline)
         for n,person in enumerate(f.viewers[:6]):
             if n:
                 f.invite(person,row["subject"])
@@ -288,9 +288,39 @@ class Succession(TestCase):
             self.assertEqual(packet["lessons"][0]["decision"],"reject")
             self.assertNotIn("onboarding_completion",[m["metric"] for m in packet["methods"]])
 
-    def test_private_negative_retires_offer_until_withdrawn_without_publishing_the_review(self):
+    def test_repeat_against_the_winner_also_retires_it_for_its_original_control(self):
         f=self.f
-        row=self.failed_repeat()
+        row=self.failed_repeat(baseline=self.original["subject"])
+        with store.database(f.path,write=True) as db:
+            failed=self.keep(db,row["id"],dict(decision="reject",reason="No completed setups.",
+                             lesson="Check the changed baseline before retrying.",share=True))
+            self.assertEqual(failed["reused_from"],self.original["id"])
+        original=f.invite(f.b,baseline=self.control)
+        f.now+=1  # invite() returns the newest cohort by start time.
+        changed=f.invite(f.b,baseline=self.original["subject"])
+        self.assertNotEqual(original,changed)
+        store.init(f.path,f.now)
+        with store.database(f.path) as db:
+            for subject in (original,changed):
+                with self.subTest(subject=subject):
+                    messages=[dict(body=f"Which study of onboarding_completion applies to {subject}?")]
+                    info=agents.packet(db,f.now,"marketing",messages=messages)[0]["experiments"]
+                    offered=[item["id"] for item in info["methods"]]
+                    lessons=[item["id"] for item in info.get("lessons",())]
+                    self.assertNotIn(self.original["id"],offered)
+                    self.assertNotIn(self.original["id"],lessons)
+                    self.assertIn(self.other["id"],offered)
+                    self.assertEqual(failed["id"] in lessons,subject==changed)
+
+    def test_private_negative_retires_offer_until_withdrawn_without_publishing_the_review(self):
+        self.check_private_negative(self.control)
+
+    def test_private_chained_negative_retires_original_offer_and_holds_inflight_repeat(self):
+        self.check_private_negative(self.original["subject"])
+
+    def check_private_negative(self,baseline):
+        f=self.f
+        row=self.failed_repeat(baseline=baseline)
         project=f.invite(f.b,baseline=self.control)
         actor="marketing"
         def ask(db,subject):

@@ -368,7 +368,7 @@ def tick(service,clock=time.time):
     return True
 
 
-def read(db,job):
+def read(db,job,*,now=None):
     if not installed(db):
         return
     row=db.execute("SELECT * FROM org_drafts WHERE job=? AND head=?",(job["id"],job["head"])).fetchone()
@@ -380,7 +380,7 @@ def read(db,job):
     if row["number"]:
         report["url"]=f"https://github.com/{job['repo']}/pull/{row['number']}"
     from . import org_ci_followup
-    if followup:=org_ci_followup.receipt(db,job["id"]):
+    if followup:=org_ci_followup.receipt(db,job["id"],int(time.time()) if now is None else now):
         report["followup"]=followup
     return report
 

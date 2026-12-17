@@ -25,6 +25,7 @@ def _sessions(db, now):
     columns={row[1] for row in db.execute("PRAGMA table_info(org_sessions)")}
     scored="trim(verify)!=''" if "verify" in columns else "0"
     highest="peak_cents" if "peak_cents" in columns else "0"
+    latest="max(updated,peak_at)" if "peak_at" in columns else "updated"
     # Completion alone earns no outcome. Require the assessment, independent
     # review, unique milestone and still-current sources.
     verified=set()
@@ -32,7 +33,7 @@ def _sessions(db, now):
         verified={int(r[0]) for r in db.execute(f"""SELECT reference FROM org_milestones
                   WHERE kind='verified' AND {org_growth.current(db)}""")}
     inputs=org_lineage.Inputs()
-    for row in db.execute(f"""SELECT id,actor,event_id,state,spent,cents,updated,
+    for row in db.execute(f"""SELECT id,actor,event_id,state,spent,cents,{latest} AS hold_at,
             {highest} AS peak,{scored} AS scored FROM org_sessions WHERE started>0"""):
         checked=row["id"] in verified and org_sessions.sources_current(db,row,now,inputs)
         negative=checked and bool(db.execute("""SELECT 1 FROM org_task_tests t,json_each(t.evidence)
@@ -41,9 +42,9 @@ def _sessions(db, now):
         # counts. A missing or lower terminal receipt leaves the cost unresolved.
         peak=max(row["spent"] or 0,row["peak"])
         pending=row["state"] not in ("completed","cancelled","failed","limit","rejected")
-        # Match org_sessions._window for started tasks, including the
-        # remaining allowance held for a day after the final update.
-        reserved=pending or row["updated"]>now-store.DAY
+        # Match org_sessions._window. A higher late receipt extends the hold
+        # without moving the time of the original result.
+        reserved=pending or row["hold_at"]>now-store.DAY
         yield "tasks" if row["scored"] else "unscored",row["actor"],dict(
             reported_micros=peak*10_000,unknown=pending or row["spent"]!=peak,
             held_micros=max(row["cents"]-peak,0)*10_000 if reserved else 0,

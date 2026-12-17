@@ -118,7 +118,18 @@ def previous(db,job):
         return dict(id=row["id"],head=row["head"],patch=row["patch"],ci_failed=facts["failed"],pull=facts["pull"])
 
 
-def receipt(db,job):
+def review_hold(db,row,now):
+    """Check both grants and the tested draft, even before the next poll."""
+    if not row["checked"]:
+        return "CI evidence changed"
+    if not 0<=now-row["checked"]<=600:
+        return "CI refresh required"
+    if not _fresh(db,row,now):
+        return "draft or permission no longer current"
+    return ""
+
+
+def receipt(db,job,now):
     if not installed(db):
         return
     row=db.execute("""SELECT f.*,p.decision,p.case_id,j.status FROM org_ci_followups f
@@ -130,8 +141,8 @@ def receipt(db,job):
             return f"Private follow-up · case #{row['case_id']} · {row['status']}"
         if row["decision"]=="decline":
             return f"Private proposal #{row['proposal']} · declined"
-        if not row["checked"]:
-            return "Private follow-up stopped. The CI evidence changed."
+        if reason:=review_hold(db,row,now):
+            return f"Private follow-up stopped. {reason[0].upper()+reason[1:]}."
         if row["proposal"]:
             return f"Private proposal #{row['proposal']} · submitted for independent review"
         return "CI failure recorded for private review."

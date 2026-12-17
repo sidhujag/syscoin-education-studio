@@ -737,6 +737,67 @@ class Correspondence(TestCase):
         self.assertFalse(self.adapter.posts)
         self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
 
+    def _handover(self,*,start=False):
+        from studio import organization
+        swarm=SimpleNamespace(**{**vars(self.swarm),"org_deployment":"workspace-b","org_shutdown":Event()})
+        now=NOW if start else NOW+5
+        for action in (("stop","start") if start else ("stop",)):
+            with store.database(self.path) as db:
+                version=store.settings(db)["version"]
+            organization.act(swarm,dict(action=action,request_id="switch-"+action,version=version,budget=36),now=now)
+        store.init(self.path,now)
+        return SimpleNamespace(swarm=swarm)
+
+    def test_replacement_worker_releases_stopped_queue_without_a_new_start(self):
+        with self.write() as db:
+            self.issue(db,max_micros=60,limit_micros=60,included=False)
+            self.stage(db)
+            self.assertEqual(grants.view(db,NOW)[0]["held_micros"],60)
+        self.swarm.org_shutdown.set()
+        replacement=self._handover()
+        self.assertTrue(worker.tick(replacement,clock=lambda:NOW+15))
+        self.assertFalse(worker.tick(replacement,clock=lambda:NOW+3600))
+        self.assertEqual(self.rows("SELECT status,subject,body FROM org_mail_outbox"),[("cancelled","","")])
+        self.assertEqual(self.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("failed",0)])
+        with store.database(self.path) as db:
+            self.assertEqual(grants.view(db,NOW+15)[0]["held_micros"],0)
+        self.key.assert_not_called()
+        self.assertFalse(self.adapter.posts)
+
+    def test_old_worker_cannot_cancel_or_send_after_another_build_starts(self):
+        replacement=self._handover(start=True)
+        with self.write() as db:
+            self.issue(db)
+            self.stage(db)
+        self.assertFalse(self.tick(NOW+15))
+        self.key.assert_not_called()
+        self.assertEqual(self.rows("SELECT status,deployment FROM org_mail_outbox"),[("queued","workspace-b")])
+        self.assertTrue(worker.tick(replacement,clock=lambda:NOW+16))
+        self.assertFalse(worker.tick(replacement,clock=lambda:NOW+17))
+        self.assertEqual(len(self.adapter.posts),1)
+        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("accepted",)])
+
+    def test_replacement_keeps_possible_charge_after_stop_during_submission(self):
+        with self.write() as db:
+            self.issue(db,max_micros=60,limit_micros=60,included=False)
+            self.stage(db)
+        def crash():
+            raise SystemExit
+        self.adapter.after=crash
+        with self.assertRaises(SystemExit):
+            self.tick()
+        self.swarm.org_shutdown.set()
+        self.key.reset_mock()
+        replacement=self._handover()
+        self.assertFalse(worker.tick(replacement,clock=lambda:NOW+15))
+        self.assertTrue(worker.tick(replacement,clock=lambda:NOW+92))
+        self.assertFalse(worker.tick(replacement,clock=lambda:NOW+3600))
+        self.assertEqual(self.rows("SELECT status,subject,body FROM org_mail_outbox"),[("unknown","","")])
+        with store.database(self.path) as db:
+            self.assertEqual(grants.view(db,NOW+92)[0]["held_micros"],60)
+        self.key.assert_not_called()
+        self.assertEqual(len(self.adapter.posts),1)
+
     def test_stop_settles_queue_even_during_active_poll(self):
         with self.write() as db:
             self.polling(db)

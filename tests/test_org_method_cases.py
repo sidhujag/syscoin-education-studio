@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_agents, cloud_sessions, cloud_turn, organization
-from studio import org_lineage, org_method_cases, org_sessions, org_store as store
+from studio import org_lineage, org_method_cases, org_quality, org_sessions, org_store as store
 from tests import test_org_guide_methods as guides, test_org_quality as q
 
 
@@ -168,6 +168,53 @@ class Methods(TestCase):
         for changes in (dict(cents=16),dict(followup=0),dict(verify="An easier test")):
             with self.assertRaises(store.Conflict):
                 self.send("guide:1/v:3",**dict(dict(cents=15,followup=previous),**changes))
+
+    def test_same_second_replay_uses_guide_revision_at_review_commit(self):
+        job=self.send()
+        self.f.finish(self.db,job,answer=q.REPORT)
+        context=self.offer(self.f.boss)[0]
+        self.g.t.now=q.NOW+3
+        self.g.card("trial_revision",1)
+        self.db.commit()
+        vote=q.vote(job,outcome="revise",route="helpers",cents=15,complete=False)
+        self.assertEqual(org_quality.review(self.db,store.member(self.db,self.f.boss),
+                                           self.g.t.now,context,vote),"revise")
+        self.db.commit()
+        q.NOW+=5
+        with store.database(self.g.t.path) as cold:
+            offer=self.f.offer(cold,q.AUTHOR)[0]
+            self.assertEqual([item["method"] for item in offer["method_choices"]],[BASE])
+        task=self.task(TRIAL,followup=job,cents=15)
+        held=cloud_turn.stage(self.db,store.member(self.db,q.AUTHOR),99,q.NOW,offer,dict(task=task))
+        self.assertIn("No task started",held.detail)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM org_sessions").fetchone()[0],1)
+        # Version 3 was published after the vote, still in that same second.
+        self.g.card("trial_revision",2)
+        self.db.commit()
+        replay=self.send("guide:1/v:3",followup=job,cents=15)
+        self.assertEqual(org_method_cases._case(self.db,replay)["phase"],"replay")
+
+    def test_existing_unscored_case_records_revision_when_scored(self):
+        job=self.send()
+        self.db.execute("ALTER TABLE org_method_cases DROP COLUMN review_revision")
+        self.answer(job,"negative",revise=True)
+        self.db.commit()
+        self.g.t.now=self.db.execute("SELECT reviewed FROM org_quality WHERE job=?",(job,)).fetchone()[0]
+        self.g.card("trial_revision",1)
+        self.db.commit()
+        self.assertEqual(self.choices()[TRIAL]["followup"],job)
+
+    def test_legacy_miss_requires_unambiguous_order(self):
+        job=self.send()
+        self.answer(job,"negative",revise=True)
+        self.db.execute("ALTER TABLE org_method_cases DROP COLUMN review_revision")
+        self.g.t.now=self.db.execute("SELECT reviewed FROM org_quality WHERE job=?",(job,)).fetchone()[0]
+        self.g.card("trial_revision",1)
+        self.db.commit()
+        self.assertNotIn(TRIAL,self.choices())
+        self.g.t.now+=1
+        self.g.card("trial_revision",2)
+        self.assertEqual(self.choices()["guide:1/v:3"]["followup"],job)
 
     def test_withdrawal_after_offer_and_before_send_hold_without_retargeting(self):
         previous=self.revise()

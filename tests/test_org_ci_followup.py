@@ -77,7 +77,7 @@ class Followup(TestCase):
 
     def status(self):
         with store.database(self.f.path) as db:
-            return cloud_pull.read(db,self.original)
+            return cloud_pull.read(db,self.original,now=self.f.now)
 
     def propose(self):
         self.assign()
@@ -235,6 +235,53 @@ class Followup(TestCase):
         with store.database(self.f.path) as db:
             self.assertFalse(org_ci_followup.current(db,1,self.f.now))
         self.assertFalse(self.f.one("SELECT decision FROM org_patch_proposals")[0])
+
+    def assert_held(self):
+        self.reopen()
+        with store.database(self.f.path) as db:
+            self.assertFalse(any("review" in o for o in org_initiative._available(db,"engineering",self.f.now)))
+        private,=[g["initiative"] for g in self.setup.board()["grants"] if g.get("initiative")]
+        self.assertIn("draft or permission no longer current",private["latest"])
+        self.assertIn("stopped",self.status()["followup"])
+        self.assertEqual(self.setup.job()["id"],1)
+
+    def test_owner_requests_revision_during_review_holds_both_receipts(self):
+        self.propose()
+        self.assertTrue(self.f.tick(after=10,repo_change=REVIEW,
+                                    during=lambda:self.setup.owner_review("revise",self.head)))
+        self.assert_held()
+        self.poll()
+        self.assert_held()
+
+    def test_revoke_original_grant_holds_both_receipts(self):
+        self.propose()
+        self.setup.decide(dict(action="revoke",id=2,revision=1,request_id="withdraw-original"))
+        self.assert_held()
+        self.poll()
+        self.assert_held()
+
+    def test_fresh_ci_review_returns_after_a_newer_team_proposal_is_declined(self):
+        self.propose()
+        self.f.now+=601
+        self.reopen()
+        self.assertIn("CI refresh required",self.status()["followup"])
+        self.setup.wake("rpc")
+        self.assertTrue(self.f.tick(after=5,repo_change=fixture.PROPOSE))
+        self.assertTrue(self.poll(1))
+        self.reopen()
+        self.assertTrue(self.f.tick(after=5,repo_change=dict(fixture.DECLINE,proposal=2)))
+        self.assertEqual(self.f.sent[-1]["private_engineering"][0]["review"]["id"],2)
+        self.reopen()
+        private,=[g["initiative"] for g in self.setup.board()["grants"] if g.get("initiative")]
+        self.assertIn("Proposal #1",private["latest"])
+        self.assertIn("awaiting review",private["latest"])
+        self.assertEqual(private["used"],2)
+        self.setup.wake(self.original["lead"])
+        self.assertTrue(self.f.tick(after=5,repo_change=REVIEW))
+        self.assertEqual(self.f.sent[-1]["private_engineering"][0]["review"]["id"],1)
+        self.assertEqual(self.setup.job()["status"],"queued")
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_drafts")[0],1)
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_grant_claims")[0],3)
 
     def test_no_review_from_an_expired_check_observation(self):
         self.propose()

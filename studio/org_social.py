@@ -402,11 +402,14 @@ def discussion(account,credential,remote,since):
         raise SocialError("Could not confirm this public self-post.")
     results=[]
     for item in _comments(page,_LIMIT):
+        at=_reddit_time(item)
         if (item.get("parent_id")!=remote or item.get("link_id")!=remote or item["subreddit"].casefold()!=sub.casefold()
-                or item["author"].casefold()==account["handle"].casefold() or _reddit_time(item)<=since):
+                or item["author"].casefold()==account["handle"].casefold() or not at):
             continue
+        # An edit keeps its creation time and may not carry an edit timestamp.
+        # Older sampled comments can invalidate a known request, never open one.
         text=_excerpt(item.get("body"),credential)
-        if text:
-            results.append(dict(id=item["name"],text=text,at=_reddit_time(item),
+        if text or at<=since:
+            results.append(dict(id=item["name"],text=text,at=at,recheck=at<=since,
                 url=f"https://www.reddit.com/r/{sub}/comments/{remote[3:]}/_/{item['id']}/"))
     return results

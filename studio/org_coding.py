@@ -259,6 +259,13 @@ def _start(db, now, ctl, data, case, prior, *, assigned_by="owner", reviewer="")
           and description!=prior["description"]):
         description = store.clean(prior["description"]+"\nAdditional instructions: "+description,
                                   12000,"combined instructions")
+    # Retrying a cancelled case must compare the effective ticket, including
+    # its original title, against assignments created since cancellation.
+    if assigned_by=="owner":
+        from . import org_initiative
+        active = org_initiative.pending_private_case(db,repo,description,case["id"])
+        if active is not None:
+            raise Conflict(f"Engineering is already working on this issue. Open case #{active} to review it.")
     receipt = eng._latest(db,case["id"])
     engineer = _engineer(db,case["lead_id"],reviewer)
     branch = f"codex/studio-{case['id']}-{uuid.uuid4().hex[:16]}"

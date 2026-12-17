@@ -130,7 +130,9 @@ def pending(db, now):
 def direct(db,now,ident,context,result):
     """Mark only explicit, new questions. Never recover decisions by scanning old chat text."""
     from . import org_inboxes
-    if (result.get("signal")!="owner" or result.get("messages")
+    # The caller has already checked outbound delivery. An independent
+    # handoff or an empty contact slot does not turn this question into a reply.
+    if (result.get("signal")!="owner"
             or any(context.get(k) for k in ("simulation","decision_request","owner_followups",
                                            "voice_request","voice_followup","group_request","team_result"))
             or any(m.get("kind") in ("decision","message","handoff","service") for m in context["messages"])

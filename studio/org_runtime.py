@@ -930,9 +930,10 @@ def _decision_status(result,correction,outcomes):
 
 def _mail_delivery(context,delivery,result):
     """Keep private account receipts on their own questions, before advancing unread cursors."""
+    pause=result.get("pause_grant") and not (result.get("signup") or result.get("correspondence"))
     # Both account offers may be declined. A separate execution and its
     # explicit answer still belong to just that owner's question.
-    if not (result.get("signup") or result.get("correspondence") or
+    if not (pause or result.get("signup") or result.get("correspondence") or
             (result.get("other_answer_for") and _staged_receipt(result) and _independent_answer(result))):
         return delivery,{},set()
     from . import org_signup_returns
@@ -990,6 +991,14 @@ def _mail_delivery(context,delivery,result):
     primary={source} if result.get("signup") else email
     if result.get("signup_question")==0 and result.get("email_question") in email:
         primary=email
+    if pause:
+        # A copied report is not a second answer. Keep that DM unread.
+        # Older two-message replies may identify only the independent DM.
+        primary=ids
+        if "pause_question" in result:
+            primary=ids & {result["pause_question"]}
+        elif len(ids)==2 and result.get("other_answer_for") in ids:
+            primary=ids-{result["other_answer_for"]}
     covered=primary | answered | email | unsent
     if not result.get("signup") and "email_question" not in result and not target:
         primary=covered
@@ -1320,7 +1329,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if any(external) or correspondence or registration:
         # These actions have their own delivery/review path. Do not circulate
         # the model's pre-execution claim as an independent status receipt.
-        result=dict(result,messages=[],other_answer="" if pause else _independent_answer(result))
+        answer=_independent_answer(result)
+        if pause and not org_replies.questions(delivery):
+            answer=""
+        result=dict(result,messages=[],other_answer=answer)
     rejected=any(isinstance(item,Held) for item in (*external,correspondence,registration,*tools))
     if rejected:
         # An uncommitted action cannot be announced or passed on as knowledge.
@@ -1356,7 +1368,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if signal=="delegate" and not org_decisions.enabled(db):
         signal = "owner"
     separate=[]
-    if (registration or correspondence or correction) and mail_answers:
+    if (registration or correspondence or correction or pause) and mail_answers:
         answer=task_answer if correction else _independent_answer(result)
         email_receipt="No email was queued." if correction else correspondence
         for parts,questions in mail_answers.items():
@@ -1392,8 +1404,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         delegation=None
     action_receipt=""
     receipts=(*external,correspondence,registration,*tools,withheld)
-    actions=(attendance,mailbox,*receipts)
-    if any(actions) or (staged and signal=="owner") or (team_receipt and (delegation or staged or held)):
+    other_receipts=(attendance,mailbox,*receipts)
+    if any(other_receipts) or (staged and signal=="owner") or (team_receipt and (delegation or staged or held)):
         if not reader and not held:
             task_answer=_independent_answer(result)
         if held and departure:
@@ -1406,7 +1418,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             result=dict(result,other_answer=held or task_answer)
             if context.get("group_request"):
                 team="Team action recorded."
-        action_receipt=" ".join(filter(None,(staged,team,*actions)))
+        action_receipt=" ".join(filter(None,(staged,team,*other_receipts)))
         title=("Permission pause" if pause else "Meet attendance" if attendance else "Inbox request" if mailbox else
                "Study decision" if experiment else "Project account" if post else "RPC rollout" if rollout else
                "Service request" if request else "Email" if correspondence else
@@ -1615,7 +1627,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     if signal in ("owner","delegate") and not held and not failures:
         org_inboxes.record_notice(db,report_id,event_body)
-        if signal=="owner" and not (action_receipt or staged or staffing or pending_answer or retry):
+        # A queued task has its own receipt and deadline. The original
+        # owner question can still be answered independently of that task.
+        if signal=="owner" and not (any(other_receipts) or staffing or pending_answer or retry):
             org_decisions.direct(db,now,report_id,context,result)
     # A repeated reflection or lesson can reuse a pre-existing notebook row.
     # Bind only notes first created by this turn, under the same write lock.
@@ -1823,16 +1837,19 @@ def process_one(swarm, *, clock=time.time):
             if getattr(swarm,"org_cloud_engineering",False):
                 from . import org_initiative
                 instructions+=org_initiative.offer(db,who,context,schema,now)
-            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study","correspondence","signup","repo_change")):
+            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study","correspondence","signup","repo_change","pause_grant")):
                 schema["properties"].setdefault("other_answer",{"type":"string"})
                 instructions+="\nUse other_answer for independent answers separate from the proposed action."
-            if {"signup","correspondence"} & schema["properties"].keys() and len(ids:=org_replies.questions(context))>1:
+            if {"signup","correspondence","pause_grant"} & schema["properties"].keys() and len(ids:=org_replies.questions(context))>1:
                 schema["properties"]["other_answer_for"]={"type":"integer","enum":[0,*ids]}
                 instructions+=("\nSet other_answer_for to the exact owner DM ID answered by other_answer, "
                                "even if it also requests an action. Use 0 for no answer.")
                 if "correspondence" in schema["properties"]:
                     schema["properties"]["email_question"]={"type":"integer","enum":[0,*ids]}
                     instructions+=" Set email_question to the owner DM ID requesting correspondence, or 0 for none."
+                if "pause_grant" in schema["properties"]:
+                    schema["properties"]["pause_question"]={"type":"integer","enum":[0,*ids]}
+                    instructions+=" Set pause_question to the owner DM ID requesting this permission pause, or 0 for none."
             if study_wake and not (support or any(context.get(k) for k in ("messages","voice_request",
                     "group_request","review_cycle","decision_request","meet","owner_followups"))):
                 if not context.get("experiments",{}).get("task"):

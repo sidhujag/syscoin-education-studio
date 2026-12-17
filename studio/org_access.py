@@ -42,12 +42,10 @@ def _state(db,now,g,target,remaining,running):
     if not running:
         return "work stopped"
     if g.get("initiative"):
-        from . import org_initiative, org_coding
+        if g["initiative"].get("pending"):
+            return "proposal pending"
         if g["initiative"]["used"]>=g["initiative"]["proposals"]:
             return "proposal limit reached"
-        latest=org_initiative._latest(db,g["id"])
-        if latest and (not latest["decision"] or latest["status"] in (*org_coding.ACTIVE,"ready","uncertain","revision_requested")):
-            return "proposal pending"
     if g["action"] in grants.EMAIL_ACTIONS:
         from . import org_correspondence
         account=org_correspondence._account(db,target["operator"],now)
@@ -103,6 +101,8 @@ def _projection(db,actor,start,now,coordinator):
             continue
         remaining=max(0,g["day_limit"]-grants._usage(db,now,g["id"])[2])
         state=_state(db,now,g,target,remaining,running)
+        if scope:=g.get("initiative"):
+            remaining=min(remaining,max(0,scope["proposals"]-scope["used"]))
         current=grants.find(db,now,actor,action,g["target"]) if mine else None
         if mine and target:
             if state!="ready":

@@ -267,6 +267,13 @@ export function resourcePanel({api,visible,expires,members}){
     }
     try{
       const payload=action?{action,slot,revision:prev.revision}:null;
+      function stillSelected(){
+        if(epoch!==resourceEpoch||!resourceVisible())return false;
+        if(fresh()&&!formerMember()&&current()===slot&&file===$("inbox-file").files[0]&&
+           (!token||token===tokenFile()))return true;
+        text("resource-status","Reconnect canceled. Nothing was sent.");
+        return false;
+      }
       if(file){
         try{
           if(file.size>16384)throw Error();
@@ -275,7 +282,7 @@ export function resourcePanel({api,visible,expires,members}){
           if(!Array.isArray(rows)||!rows.length||rows.length>64||rows.some(row=>
              !row||Object.keys(row).length!==fields.length||fields.some(k=>typeof row[k]!=="string"||!row[k])||
              !row.address.endsWith("@botsinbox.com")))throw Error();
-          if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||formerMember()||current()!==slot)return;
+          if(!stillSelected())return;
           const member=$("mail-member").value;
           if(member&&(rows.length!==1||rows[0].member_id!==member)){
             text("resource-status","Choose a reconnect file for this member only. Nothing was sent.");
@@ -286,7 +293,6 @@ export function resourcePanel({api,visible,expires,members}){
           if(epoch===resourceEpoch)text("resource-status","Choose a Studio reconnect file with member names, IDs and BotsInbox addresses.");
           return;
         }
-        if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||current()!==slot||file!==$("inbox-file").files[0])return;
       }
       if(token){
         // This selection is valid for just this verified reconnect. Never
@@ -300,8 +306,7 @@ export function resourcePanel({api,visible,expires,members}){
           if(epoch===resourceEpoch)text("resource-status","Choose a BotsInbox .token file containing one provider key.");
           return;
         }
-        if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||formerMember()||current()!==slot||
-            token!==tokenFile()||file!==$("inbox-file").files[0])return;
+        if(!stillSelected())return;
         $("inbox-token").value="";
       }else if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
       const result=await api(action?"resource":"resources",payload);

@@ -43,6 +43,21 @@ def _destination(context):
     return bool(voice or questions),next(iter(questions)) if len(questions)==1 and not voice else None
 
 
+def _receipts(db,*,create=False):
+    """Keep outstanding chat requests usable when voice support is added."""
+    fields={row[1] for row in db.execute("PRAGMA table_info(org_inbox_receipts)")}
+    if not fields:
+        if not create:
+            return False
+        db.execute("""CREATE TABLE org_inbox_receipts(
+            member_id TEXT NOT NULL, requester TEXT NOT NULL, question INTEGER, waiting INTEGER DEFAULT 0,
+            voice_notes TEXT NOT NULL DEFAULT '[]',
+            PRIMARY KEY(member_id,requester))""")
+    elif "voice_notes" not in fields:
+        db.execute("ALTER TABLE org_inbox_receipts ADD COLUMN voice_notes TEXT NOT NULL DEFAULT '[]'")
+    return True
+
+
 def request(db,actor,now,context,result):
     """Resolve the current reporting chain at commit. Reuse the normal worker and its stable request."""
     label=result.get("inbox_for","").strip()
@@ -79,10 +94,7 @@ def request(db,actor,now,context,result):
                      ON CONFLICT(member_id) DO UPDATE SET plan=excluded.plan,decided_at=excluded.decided_at""",
                    (ident,now,slot,now))
     if private:
-        db.execute("""CREATE TABLE IF NOT EXISTS org_inbox_receipts(
-            member_id TEXT NOT NULL, requester TEXT NOT NULL, question INTEGER, waiting INTEGER DEFAULT 0,
-            voice_notes TEXT NOT NULL DEFAULT '[]',
-            PRIMARY KEY(member_id,requester))""")
+        _receipts(db,create=True)
         db.execute("""INSERT INTO org_inbox_receipts(member_id,requester,question) VALUES(?,?,?)
             ON CONFLICT(member_id,requester) DO UPDATE SET question=coalesce(excluded.question,question)""",
             (ident,actor,question))
@@ -96,14 +108,14 @@ def request(db,actor,now,context,result):
 
 
 def retired(db,ident,now):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_inbox_receipts'").fetchone():
+    if _receipts(db):
         db.execute("DELETE FROM org_inbox_receipts WHERE requester=?",(ident,))
         receipt(db,ident,now)
 
 
 def receipt(db,ident,now,*,address=None,problem=None,waiting=False):
     """Only an explicit private request gets a follow-up. Commit it with the provider result."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_inbox_receipts'").fetchone():
+    if not _receipts(db):
         return
     for row in list(db.execute("SELECT * FROM org_inbox_receipts WHERE member_id=?",(ident,))):
         actor=row["requester"]

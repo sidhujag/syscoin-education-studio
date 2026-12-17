@@ -2089,6 +2089,31 @@ test("A local token file can only reconnect a selected set of existing inboxes",
   for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
   assert.equal((await p.textContent("body")).includes(key),false);
 });
+test("A retirement while opening a reconnect file cancels cleanly",async t=>{
+  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
+  await p.selectOption("#provider","botsinbox");
+  await p.selectOption("#mail-member","dev-1");
+  const row={member_id:"dev-1",name:"Alex Reed",account_id:"one",address:"alex@botsinbox.com"};
+  await p.setInputFiles("#inbox-file",{name:"links.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify([row]))});
+  await p.setInputFiles("#inbox-token",{name:"demo.token",mimeType:"text/plain",buffer:Buffer.from(code)});
+  await p.evaluate(()=>{
+    const read=File.prototype.text;
+    File.prototype.text=async function(){
+      if(this.name==="demo.token")await new Promise(resolve=>window.completeRead=resolve);
+      return read.call(this);
+    };
+  });
+  await p.click("#compute-save");
+  await p.waitForFunction(()=>!!window.completeRead);
+  const before=handlers.snapshot();
+  handlers.snapshot=()=>({...before,version:8,members:before.members.filter(m=>m.id!=="dev-1")});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#provider-help:has-text('left')");
+  await p.evaluate(()=>window.completeRead());
+  await p.waitForSelector("#resource-status:has-text('Nothing was sent')");
+  assert.equal(posts.length,0);
+  assert.equal(await p.inputValue("#inbox-token"),"");
+});
 test("A member's invite address appears in their private chat only",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
   handlers.messages=member=>({member,email:member+"@example.invalid",items:[]});

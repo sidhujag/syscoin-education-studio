@@ -61,6 +61,22 @@ class Requests(TestCase):
             self.assertIn("member@example.invalid",messages[-1]["body"])
             self.assertEqual(messages[-1]["reply_to"],question)
 
+    def test_outstanding_text_receipt_survives_the_voice_update(self):
+        f=self.f
+        question=f.ask("engineering","Please confirm setup.")
+        with store.database(f.path,write=True) as db:
+            db.execute("""CREATE TABLE org_inbox_receipts(member_id TEXT,requester TEXT,question INTEGER,
+                       waiting INTEGER DEFAULT 0,PRIMARY KEY(member_id,requester))""")
+            db.execute("INSERT INTO org_inbox_receipts VALUES('auxpow','engineering',?,1)",(question,))
+        f.restart()
+        with store.database(f.path,write=True) as db:
+            for _ in range(2):
+                org_mailbox.receipt(db,"auxpow",f.now,address="member@example.invalid")
+            history=org_chat.history(db,f.now,"dm:engineering")["items"]
+            self.assertEqual(len(history),2)
+            self.assertEqual(history[-1]["reply_to"],question)
+            self.assertIn("member@example.invalid",history[-1]["body"])
+
     def test_delegated_private_request_keeps_the_original_question_after_restart(self):
         f=self.f
         cloud_mail.configure(f.path,"botsinbox",1,True,f.now)

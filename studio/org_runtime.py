@@ -852,13 +852,16 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                               AND kind='blocked' AND title='Project change held'""",(actor,retry)).fetchone()[0]
         if repeats == 1:
             report += " Check the current assignment and send a correction or return the brief."
-    from . import org_attendance
+    from . import org_attendance, org_mailbox
     attendance=None if held else org_attendance.apply(db,actor,now,context,result)
-    if attendance:
-        title,report,memory="Meet attendance",attendance,""
+    mailbox=None if held else org_mailbox.request(db,actor,now,context,result)
+    if attendance or mailbox:
+        title="Meet attendance" if attendance else "Inbox request"
+        report=" ".join(filter(None,(attendance,mailbox)))
+        memory=""
         result=dict(result,follow_up="",team_lesson="")
         if context.get("group_request"):
-            result["group_reply"]=attendance
+            result["group_reply"]=report
     report_id = event(db,now,actor,signal,title,report,
                       attention=signal in ("owner","delegate") or repeats == 1,
                       sources=links,work_id=work_id,reply_to=retry)
@@ -1110,6 +1113,8 @@ def process_one(swarm, *, clock=time.time):
             inputs.prepare(db,now,context,trace)
             instructions+=org_replies.offer(db,who,now,context,schema,inputs)
             instructions+=org_attendance.offer(db,actor,now,context,schema)
+            from . import org_mailbox
+            instructions+=org_mailbox.offer(db,who,context,schema)
             if (context.get("group_request",{}).get("owner") if context.get("group_request") else
                     context.get("owner_followups") or any(m.get("sender")=="owner" and m.get("body")
                     and m.get("kind")=="message" for m in context["messages"])):

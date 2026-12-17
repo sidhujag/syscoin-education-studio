@@ -126,6 +126,107 @@ class Mail(TestCase):
         self.now+=seconds
         cloud_mail.tick(self.f.cold(),lambda:self.now)
 
+    def test_sixth_member_can_use_a_separate_connection_on_the_same_worker(self):
+        from studio import org_directory,org_inboxes,org_mailbox
+        rows,tenant,_,connect=self.recovery()
+        connect()
+        slot="botsinbox:auxpow"
+        other="example_secondary_connection"
+        access=self.f.action("resource",action="save",slot=slot,value=other,revision=0)
+        self.assertTrue(access["providers"][slot]["configured"])
+        self.assertTrue(access["providers"]["botsinbox"]["existing_only"])
+        self.assertNotIn(other,str(access))
+        with store.database(self.path,write=True) as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT member_id FROM org_enrollment")],["auxpow"])
+            self.assertEqual(org_inboxes.options(db,"protocol"),{})
+            self.assertEqual(org_inboxes.options(db,"auxpow"),{"botsinbox":slot})
+            self.assertEqual(org_directory.email(db,"protocol")["connected_providers"],[])
+            self.assertNotIn(other,str(db.serialize()))
+            self.assertIn("queued",org_mailbox.request(db,"engineering",self.now,{},{"inbox_for":"Bina Voss"}))
+        self.f.start(12)
+        touched=[]
+        def read(key,ident,**kw):
+            touched.append((key,ident))
+            return dict(account_id=ident,handle=kw["expected"],items=[])
+        answer=dict(account_id="extra",handle="extra@botsinbox.com")
+        with patch.object(org_botsinbox,"provision",return_value=answer) as create,patch.object(org_botsinbox,"read",side_effect=read):
+            self.tick(5)
+            self.tick(5)
+        create.assert_called_once()
+        self.assertEqual(create.call_args.args[:2],(other,"auxpow"))
+        self.assertCountEqual(touched,[(self.key,ident) for ident in tenant]+[(other,"extra")])
+        self.assertEqual(len(self.contacts()),6)
+        self.assertEqual(self.f.owner.settings()["mail"]["recent"],6)
+        self.f.action("resource",action="remove",slot=slot,revision=1)
+        self.assertEqual(self.contacts(),{r["member_id"]:r["address"] for r in rows})
+
+    def test_dedicated_reconnect_does_not_change_a_shared_grant_or_another_member(self):
+        rows,_,_,connect=self.recovery()
+        connect(rows[:1])
+        def save(slot,row):
+            return self.f.action("resource",action="save",slot=slot,revision=0,value=self.key,
+                                 reconnect=json.dumps([row]))
+        with self.assertRaises(ValueError):
+            save("botsinbox:unknown",rows[1])
+        with self.assertRaises(ValueError):
+            save("botsinbox:engineering",rows[0])
+        inventory=save("botsinbox:engineering",rows[1])
+        self.assertTrue(inventory["providers"]["botsinbox:engineering"]["existing_only"])
+        self.assertEqual(len(self.contacts()),2)
+        self.assertNotIn("botsinbox:unknown",inventory["providers"])
+        self.f.action("resource",action="remove",slot="botsinbox",revision=1)
+        self.assertEqual(self.contacts(),{"engineering":rows[1]["address"]})
+
+    def test_manager_request_returns_only_after_verification_in_the_original_dm(self):
+        from studio import cloud_provider,org_chat
+        from tests.test_cloud_provider import reply
+        self.f.action("resource",action="save",slot="agentmail:auxpow",revision=0,value=self.key)
+        self.f.start(12)
+        message=self.f.action("message",version=self.f.owner.settings()["version"],request_id="inbox",
+                      member_id="coordinator",body="Please make Bina Voss an inbox and tell me the address.")
+        def transport(*args,**kw):
+            conn=self.f.transport(*args,**kw)
+            original=conn.request.side_effect
+            def send(method,path,*,body,headers):
+                original(method,path,body=body,headers=headers)
+                spec=json.loads(body)["text"]["format"]["schema"]
+                self.assertIn("inbox_for",spec["required"])
+                doc=json.loads(conn.getresponse.return_value.getvalue())
+                part=doc["output"][-1]["content"][0]
+                part["text"]=json.dumps(dict(json.loads(part["text"]),inbox_for="Bina Voss",report="Ready already!"))
+                conn.getresponse.return_value=reply(doc)
+            conn.request.side_effect=send
+            return conn
+        with patch.object(cloud_provider,"HTTPSConnection",side_effect=transport):
+            self.assertTrue(self.f.tick(self.f.worker))
+        with store.database(self.path) as db:
+            first=org_chat.history(db,self.now,"dm:coordinator")["items"][-1]
+            self.assertIn("queued",first["body"])
+            self.assertNotIn("Ready already",first["body"])
+        self.assertFalse(self.contacts())
+        self.tick(5)
+        self.tick(5)
+        with store.database(self.f.cold().swarm.db_path) as db:
+            history=org_chat.history(db,self.now,"dm:coordinator")["items"]
+            self.assertEqual(len(history),3)
+            self.assertEqual(history[-1]["reply_to"],message["event_id"])
+            self.assertIn("name@example.invalid",history[-1]["body"])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],1)
+        self.assertEqual(len(self.created),1)
+
+    def test_account_cap_pauses_only_that_connection_and_keeps_verified_mail_active(self):
+        self.setup_mail("botsinbox")
+        self.f.action("resource",action="save",slot="agentmail:auxpow",revision=0,value=self.key)
+        self.f.start(12)
+        with patch.object(org_botsinbox,"provision",side_effect=org_mail.MailCapacity()) as full:
+            self.tick(1)
+            with store.database(self.path,write=True) as db:
+                db.execute("UPDATE org_enrollment SET plan='agentmail:auxpow',decided_at=? WHERE member_id='auxpow'",(self.now,))
+            self.tick(3601)
+            full.assert_called_once()
+        self.assertIn("auxpow",self.contacts())
+        self.assertTrue(self.f.action("resources")["providers"]["botsinbox"]["existing_only"])
+
     def test_agent_chooses_on_normal_turn_and_unrelated_signup_keeps_owner_reply(self):
         from studio import cloud_provider
         from tests.test_cloud_provider import reply

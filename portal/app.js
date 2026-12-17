@@ -73,7 +73,7 @@ const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,
     }
   }
 });
-const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
+const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
   retired:()=>retired,busy:()=>busy,reload:()=>{version++;refresh();}

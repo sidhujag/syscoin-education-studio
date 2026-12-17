@@ -1966,6 +1966,38 @@ test("A provider key enables member inbox requests without showing rental contro
     await p.waitForSelector("#resource-status:has-text('3 inboxes')");
   }
 });
+test("A dedicated mail connection stays scoped across service switches and refresh",async t=>{
+  const {p,inventory,posts,handlers,code}=await resourcesPage(t,{width:320});
+  assert.equal(await p.isVisible("#mail-member"),false);
+  await p.selectOption("#provider","botsinbox");
+  assert.equal(await p.inputValue("#mail-member"),"");
+  await p.selectOption("#mail-member","dev-1");
+  const slot="botsinbox:dev-1";
+  const original=handlers.resource;
+  handlers.resource=data=>{
+    assert.equal(data.slot,slot);
+    inventory.providers[slot]??={revision:0,configured:false};
+    return original(data);
+  };
+  await p.fill("#compute-key",code);
+  assert.equal(await p.isDisabled("#mail-member"),true);
+  await p.click("#compute-save");
+  await p.waitForSelector("#compute-check");
+  assert.equal(await p.inputValue("#mail-member"),"dev-1");
+  assert.equal(posts[0].body.slot,slot);
+  assert.equal(posts[0].body.revision,0);
+  await p.selectOption("#mail-member","eng");
+  assert.equal(await p.isVisible("#compute-show"),false);
+  await p.selectOption("#provider","agentmail");
+  assert.equal(await p.inputValue("#mail-member"),"");
+  await p.selectOption("#provider","botsinbox");
+  assert.equal(await p.isVisible("#compute-show"),false);
+  await p.selectOption("#mail-member","dev-1");
+  await p.click("#compute-check");
+  await p.waitForSelector("#resource-status:has-text('3 inboxes')");
+  assert.equal(posts[1].body.revision,1);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
 test("Reconnect uses only selected BotsInbox metadata and never uploads an unrelated file",async t=>{
   const {p,code,posts,handlers}=await resourcesPage(t,{width:390});
   const original=handlers.resource;

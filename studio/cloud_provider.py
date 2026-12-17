@@ -225,10 +225,12 @@ class Provider:
             raise StepError(_CONFIG, unspent=True)
         try:
             spec = deepcopy(schema)
-            # Strict output requires all keys on the wire. A missing optional
-            # composer hint must never invalidate a finished paid answer.
-            if name=="organization_turn" and "follow_up" in spec.get("properties",{}) and "follow_up" not in spec["required"]:
-                spec["required"].append("follow_up")
+            # Strict output requires all keys on the wire. An absent optional
+            # choice in a saved reply must not invalidate the completed work.
+            if name=="organization_turn":
+                for field in ("follow_up","inbox_for"):
+                    if field in spec.get("properties",{}) and field not in spec["required"]:
+                        spec["required"].append(field)
             if name=="organization_turn" and "group_reply" in spec.get("properties",{}):
                 messages=spec["properties"]["messages"]["items"]
                 for item in messages.get("anyOf",[messages]):

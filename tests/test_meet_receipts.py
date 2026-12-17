@@ -515,6 +515,49 @@ class ReturnWatch(IsolatedAsyncioTestCase):
             self.assertEqual(cloud_usage.summary(db,self.now)["voice_seconds"],7)
         self.assertEqual(self.leaves,["/bot_1/leave"])
 
+    async def test_slow_poll_and_health_write_do_not_use_up_the_exit_grace(self):
+        clock=[self.now]
+        observed=[]
+        def deleted(_):
+            clock[0]+=6
+            return {}
+        def observe(ok):
+            if self.leaves and self.calendar.poll==deleted:
+                with org_store.database(self.path) as db:
+                    observed.append(tuple(db.execute("SELECT live_seconds,usage_final,status FROM org_calls").fetchone()))
+                clock[0]+=2
+                self.calendar.poll=lambda _:{}
+        self.service.calendar_checked=observe
+        with patch("time.time",side_effect=lambda:clock[0]):
+            async with self.worker():
+                await self.started.get()
+                self.calendar.poll=deleted
+                while not observed:
+                    await asyncio.sleep(.015)
+        self.assertEqual(observed,[(7,1,"ended")])
+        self.assertEqual(len(self.leaves),1)
+
+    async def test_pending_status_does_not_block_next_calendar_withdrawal(self):
+        busy=threading.Event()
+        done=threading.Event()
+        def observe(ok):
+            busy.set()
+            done.wait(4)
+        async with self.worker():
+            await self.started.get()
+            self.service.calendar_checked=observe
+            try:
+                self.assertTrue(await asyncio.to_thread(busy.wait,1))
+                self.calendar.poll=lambda _:{}
+                async with asyncio.timeout(2):
+                    while not self.leaves:
+                        await asyncio.sleep(.01)
+                self.assertEqual(len(self.leaves),1)
+                with org_store.database(self.path) as db:
+                    self.assertEqual(db.execute("SELECT state FROM org_attendance").fetchone()[0],"held")
+            finally:
+                done.set()
+
     async def test_poll_during_member_departure_does_not_cancel_final_usage(self):
         self.close_delay=.15
         async with self.worker():

@@ -98,13 +98,19 @@ Engineering receives an alert if a monitored service stays unhealthy, the machin
 
 ## Inboxes
 
-To reconnect existing BotsInbox addresses, select **BotsInbox** and choose the Studio JSON file under **Existing inboxes** before entering the provider key. Use **Verify and reconnect**. Studio checks each member and mailbox against that account. A mismatch stops the import. This option checks only the selected inboxes and skips old mail. Saving a key without a file permits new inbox creation.
+In **Settings → Resources → Service**, choose AgentMail or BotsInbox. Use **Whole team** for a shared provider account or select a single member for a dedicated connection. Only the Studio owner can add or change the connection. Each member can have one primary verified invite address. A new hire does not inherit a former member’s connection.
+
+To reconnect existing BotsInbox addresses, select the Studio JSON file under **Existing inboxes** before entering the provider key. You can select the matching local `.token` file instead of pasting that key. Use **Verify and reconnect**. Studio checks each selected member and mailbox against that account. A mismatch stops the import. This option checks only the selected inboxes and skips old mail. For a dedicated connection the file must contain only that member.
+
+Saving a key without a reconnect file permits inbox creation on that connection. Check the provider’s limits and charges first. Additional keys on one account share its quota. Studio does not register provider accounts. An explicit BotsInbox capacity rejection pauses new requests on that connection while verified mail stays available.
 
 Studio offers account choices individually. No manager needs to poll a team for email status. To clean up old polls, stop team work, open **Work → Inbox → Clean up conversations**, and review the suggested items from the last run. **Move to Trash** hides the selected history and cancels its pending replies. Selecting everything also retires the associated reminders and reflections. You can restore a batch while stopped. Restoration never replays the messages. Usage receipts stay intact.
 
-In **Settings → Resources → Service**, select AgentMail or BotsInbox. Saving a provider key authorizes the worker to create and check individual inboxes on that account. Check the provider’s limits and charges first. Each member can choose a connected provider, defer, or ask for help. Existing and future members use the same setup. Closing the browser has no effect on the worker.
+Members can request their own inbox, defer, or ask for help. Managers can request one for a member anywhere in their reporting line. Aster can request one for any member. Try “Make yourself an inbox and tell me your address” in a private chat or call. Studio can send the verified result back in that chat without an extra model call. One hosted worker handles multiple accounts and checks up to four due inboxes per pass. A successful check schedules the next one two minutes later. Closing the browser has no effect on the worker.
 
 The member’s private chat shows their verified invite address. The worker checks ownership before linking an inbox. During team work, members receive notification counts and types. A notification alone cannot authorize sending mail, spending or entering a meeting. Removing a provider key stops new requests with that key. It leaves the provider’s inboxes in place.
+
+Settings shows how many linked inboxes the worker checked in the last five minutes. The separate Calendar status reflects recent invitation checks by the Meet host. A successful Calendar check does not establish participant admission or two-way audio.
 
 ## Google Meet
 

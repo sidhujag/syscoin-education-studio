@@ -11,7 +11,7 @@ from cryptography.exceptions import InvalidTag
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import cloud_servers as hosts
+from . import cloud_servers as hosts, org_inboxes
 from .cloud_vault import Conflict, VaultError, _cipher, _metadata
 
 
@@ -48,7 +48,7 @@ def _seal(cipher, slot, revision, updated, value):
 
 def _open(cipher, row):
     slot, revision, updated, nonce, sealed = row[:5]
-    if (not (hosts.server(slot) or slot in PROVIDERS) or revision < 0 or updated < 0
+    if (not (hosts.server(slot) or slot in PROVIDERS or org_inboxes.provider_name(slot)) or revision < 0 or updated < 0
             or len(nonce) != 12 or not 16 <= len(sealed) <= (24576 if hosts.server(slot) else 1018)):
         raise VaultError(_INVALID)
     value = cipher.decrypt(nonce, sealed, _aad(slot, revision, updated))
@@ -105,7 +105,7 @@ def _inventory(db, cipher):
                                  metrics=_metrics(metrics) if value and online else {})
         else:
             providers[slot] = _metadata(value.decode("ascii") or None, revision, updated)
-    if not set(SERVERS) <= servers.keys() or providers.keys() != set(PROVIDERS):
+    if not set(SERVERS) <= servers.keys() or not set(PROVIDERS) <= providers.keys():
         raise VaultError(_INVALID)
     return {"servers": servers, "providers": providers}
 
@@ -120,10 +120,11 @@ def _report(service, db, cipher):
     from . import org_compute, org_store
     result = _inventory(db,cipher)
     with org_store.database(service.swarm.db_path) as org:
-        from . import org_fleet, org_inboxes
-        if org.execute("SELECT 1 FROM org_mail_pool WHERE provider='botsinbox' AND enabled=?",
-                       (org_inboxes.EXISTING_ONLY,)).fetchone():
-            result["providers"]["botsinbox"]["existing_only"]=True
+        from . import org_fleet
+        for slot, in org.execute("SELECT provider FROM org_mail_pool WHERE enabled=?",
+                               (org_inboxes.EXISTING_ONLY,)):
+            if slot in result["providers"]:
+                result["providers"][slot]["existing_only"]=True
         now=int(time.time())
         result["compute"] = org_compute.overview(org,now)
         for item in org_fleet.inventory(org,now):
@@ -211,17 +212,18 @@ def _probe(slot, key):
 def edit(service, data):
     """Called only after the portal verifies a fresh owner session."""
     slot, action, revision = (data.get(k) for k in ("slot", "action", "revision"))
+    mail=org_inboxes.provider_name(slot)
     if action in ("identify","connect","update"):
         return hosts.edit(service,data)
     actions = ("pair", "revoke") if hosts.server(slot) else ("save", "remove", "reveal", "check")
     fields = {"slot", "action", "revision"}
     if action == "save":
         fields.add("value")
-        if slot=="botsinbox" and "reconnect" in data:
+        if mail=="botsinbox" and "reconnect" in data:
             fields.add("reconnect")
     if action=="pair" and "label" in data:
         fields.add("label")
-    if (not (hosts.server(slot) or slot in PROVIDERS) or action not in actions or type(revision) is not int
+    if (not (hosts.server(slot) or slot in PROVIDERS or mail) or action not in actions or type(revision) is not int
             or revision < 0 or set(data) != fields):
         raise ValueError("Choose a resource, action and current revision.")
     extra, value, links = {}, b"", None
@@ -240,8 +242,12 @@ def edit(service, data):
             row = _locked(db,slot)
             if revision != row[1] or not (key := _open(cipher,row)):
                 raise Conflict("Refresh and choose a saved key.")
-        extra["check"] = _probe(slot,key.decode("ascii"))
+        extra["check"] = _probe(mail or slot,key.decode("ascii"))
     with _database(service) as (db, cipher):
+        if mail and ":" in slot and action=="save" and revision==0:
+            db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
+                          VALUES(%s,0,0,%s,%s) ON CONFLICT DO NOTHING""",
+                       (slot,*_seal(cipher,slot,0,0,b"")))
         row = _locked(db, slot)
         current = _open(cipher, row)
         if revision != row[1]:
@@ -263,7 +269,7 @@ def edit(service, data):
         sealed = _seal(cipher, slot, revision+1, updated, value)
         db.execute("""UPDATE studio_resources SET revision=revision+1, updated_at=%s, nonce=%s,
                       sealed=%s, last_seen=NULL, hostname='', metrics='{}' WHERE slot=%s""", (updated, *sealed, slot))
-        if slot in MAIL:
+        if mail:
             from . import cloud_mail
             cloud_mail.configure(service.swarm.db_path,slot,revision+1,bool(value),updated,links=links)
         if slot in ("clore","runpod"):

@@ -61,13 +61,31 @@ EMAIL_POLICY = ("Choose an individual inbox from the connected providers when of
 _MANAGER_HELP = "Manager help requested."
 
 
+def provider_name(slot):
+    """A bare service is shared. A qualified slot belongs to exactly one stable member ID."""
+    if isinstance(slot,str):
+        name,sep,actor=slot.partition(":")
+        if name in _PROVIDERS and (not sep or re.fullmatch(r"[a-z0-9_.-]{1,128}",actor)):
+            return name
+
+
+def options(db,actor):
+    """Return a provider choice, never a key, preferring the member's own connection."""
+    rows=db.execute("""SELECT provider FROM org_mail_pool WHERE enabled=1
+        AND (instr(provider,':')=0 OR substr(provider,instr(provider,':')+1)=?)
+        ORDER BY provider""",(actor,))
+    return {name:slot for slot, in rows if (name:=provider_name(slot))}
+
+
 def _read(credentials, row, *, check=None):
     provider = row["provider"]
+    if row["channel"]=="email" and ":" in provider and provider.partition(":")[2]!=row["member_id"]:
+        raise Conflict("This inbox belongs to a different member.")
     token = credentials(provider)
     if row["channel"] == "email":
         if check:
             check()
-        data = _PROVIDERS[provider].read(token,row["account_id"],since=row["cursor"],
+        data = _PROVIDERS[provider_name(provider)].read(token,row["account_id"],since=row["cursor"],
                                          check=check,expected=row["handle"])
     else:
         data = org_social.read(provider,token,since=max(0,row["cursor"]-1))
@@ -146,7 +164,7 @@ def enroll(db, now, actor):
     person = member(db,actor)
     # A historical choice is not an active offer. In particular, checking
     # reconnected inboxes does not grant permission to provision others.
-    if not provisioning(db):
+    if not options(db,actor):
         return False
     if _email_state(db,actor)["state"] != "unassigned":
         return False
@@ -383,10 +401,9 @@ def provisioning(db):
 
 def followup(db, manager):
     """Hand off actual exceptions only. An absent address is never an assignment."""
-    offered=provisioning(db)
     return {r["id"]:"attention" if r["attention"] else r["state"]
             for r in _email_states(db,manager=manager) if r["attention"] or
-            (offered and r["state"]=="needs_manager")}
+            (r["state"]=="needs_manager" and options(db,r["id"]))}
 
 
 def report_states(db, manager):
@@ -707,7 +724,7 @@ def view(db, actor, now):
                 if not row:
                     state = "waiting"
                 if progress == "proposed":
-                    choice = "Requested personal provider · " + task["plan"]
+                    choice = "Requested personal provider · " + task["plan"].partition(":")[0]
                 elif progress == "choosing":
                     choice = "Choosing a personal provider on their next turn."
                 else:
@@ -735,10 +752,10 @@ def _choices(db,actor,now):
         WHERE r.member_id=e.member_id)""",(actor,)).fetchone()
     if not row:
         return []
-    available=[r[0] for r in db.execute("SELECT provider FROM org_mail_pool WHERE enabled=1 ORDER BY provider")]
-    if row["decided_at"] is not None and (row["plan"].casefold() in available or row["decided_at"]>now-DAY):
+    available=options(db,actor)
+    if row["decided_at"] is not None and (row["plan"].casefold() in available.values() or row["decided_at"]>now-DAY):
         return []
-    return available
+    return list(available)
 
 
 def prepare(db, actor, context, schema, now, *, allow_setup=True):
@@ -786,4 +803,6 @@ def acknowledge(db, actor, now, context, result):
         choice = choice.strip().casefold() if isinstance(choice,str) else ""
         if choice not in (*available,"defer"):
             choice = _MANAGER_HELP
+        elif choice in available:
+            choice=options(db,actor)[choice]
         db.execute("UPDATE org_enrollment SET plan=?,decided_at=? WHERE member_id=?", (choice,now,actor))

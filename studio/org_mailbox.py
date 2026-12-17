@@ -1,0 +1,113 @@
+"""One verified invite address per agent, with requests delegated down the reporting tree."""
+from . import org_chat, org_inboxes as inbox, org_replies, org_roster, org_store as store
+
+
+def offer(db,who,context,schema):
+    if context.get("reading_project") or "huddle" in context:
+        return ""
+    if not inbox.provisioning(db):
+        return "\nNew inbox creation is off. Use your verified address if linked. Do not promise a new one."
+    manager=who["rank"]!="staff"
+    if not manager and not inbox.options(db,who["id"]):
+        return "\nNo inbox connection is available for you to create an address."
+    schema["properties"]["inbox_for"]={"type":"string"}
+    return ("\nUse inbox_for to request one verified inbox when needed, including when asked to make one "
+            "and report back. Use 'self'"+(" or the exact name or ID of someone reporting to you at any level" if manager else "")+
+            ". Otherwise use ''. Check existing addresses first. Studio handles setup on a connected account, "
+            "confirms the result in private and never registers a new provider account. Don't poll colleagues or claim success in advance.")
+
+
+def _target(db,actor,label):
+    if label=="self":
+        return store.member(db,actor)
+    key=org_roster._name_key(label)
+    matches=[r for r in db.execute("SELECT id,name FROM org_members WHERE active")
+             if r["id"]==label or org_roster._name_key(r["name"])==key]
+    if len(matches)!=1:
+        return None
+    try:
+        path=org_roster._lineage(db,matches[0]["id"])
+    except ValueError:
+        return None
+    if any(person["id"]==actor for person in path):
+        return matches[0]
+
+
+def _private(context):
+    voice=context.get("voice_request")
+    return not context.get("group_request") and (bool(org_replies.questions(context)) or
+           bool(voice and voice["source"]!="Meet"))
+
+
+def request(db,actor,now,context,result):
+    """Resolve the current reporting chain at commit. Reuse the normal worker and its stable request."""
+    label=result.get("inbox_for","").strip()
+    if not label:
+        return
+    target=_target(db,actor,label)
+    if not target:
+        return "I couldn’t identify one current member on my team. No inbox was requested."
+    ident=target["id"]
+    mine=ident==actor
+    subject="My" if mine else target["name"]+"’s"
+    linked=db.execute("SELECT 1 FROM org_accounts WHERE member_id=? AND channel='email'",(ident,)).fetchone()
+    if linked:
+        from . import cloud_calendar
+        address=cloud_calendar.contacts(db).get(ident)
+        if not address:
+            return subject+" existing inbox needs verification. I didn’t request a duplicate."
+        if _private(context):
+            return subject+" verified address is "+address+"."
+        return subject+" inbox is already linked."
+    available=inbox.options(db,ident)
+    if not available:
+        return "I need an inbox connection enabled for "+("me" if mine else target["name"])+". No new inbox was requested."
+    previous=db.execute("""SELECT provider FROM org_mail_requests WHERE member_id=?
+              UNION ALL SELECT lower(plan) FROM org_enrollment WHERE member_id=? LIMIT 1""",(ident,ident)).fetchone()
+    if previous and previous[0] in available.values():
+        slot=previous[0]
+    elif db.execute("SELECT 1 FROM org_mail_requests WHERE member_id=?",(ident,)).fetchone():
+        return subject+" earlier inbox request needs verification on its original connection. I didn’t start another."
+    else:
+        slot=min(available.values(),key=lambda s:(":" not in s,s))
+        db.execute("""INSERT INTO org_enrollment(member_id,issued_at,plan,decided_at) VALUES(?,?,?,?)
+                     ON CONFLICT(member_id) DO UPDATE SET plan=excluded.plan,decided_at=excluded.decided_at""",
+                   (ident,now,slot,now))
+    if _private(context):
+        questions=org_replies.questions(context)
+        # Never assign an unrelated question when several arrive together.
+        question=questions[0] if len(questions)==1 else None
+        db.execute("""CREATE TABLE IF NOT EXISTS org_inbox_receipts(
+            member_id TEXT NOT NULL, requester TEXT NOT NULL, question INTEGER, waiting INTEGER DEFAULT 0,
+            PRIMARY KEY(member_id,requester))""")
+        db.execute("""INSERT INTO org_inbox_receipts(member_id,requester,question) VALUES(?,?,?)
+            ON CONFLICT(member_id,requester) DO UPDATE SET question=excluded.question""",(ident,actor,question))
+    paused=db.execute("SELECT retry_at>? FROM org_mail_pool WHERE provider=?",(now,slot)).fetchone()[0]
+    return subject+(" inbox request is waiting for the provider." if paused else
+                    " inbox request is queued for verification.")+(" I’ll follow up here." if _private(context) else "")
+
+
+def receipt(db,ident,now,*,address=None,problem=None,waiting=False):
+    """Only an explicit private request gets a follow-up. Commit it with the provider result."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_inbox_receipts'").fetchone():
+        return
+    for row in list(db.execute("SELECT * FROM org_inbox_receipts WHERE member_id=?",(ident,))):
+        actor=row["requester"]
+        if (waiting and row["waiting"]) or not db.execute(
+                "SELECT 1 FROM org_members WHERE id=? AND active",(actor,)).fetchone():
+            continue
+        target=_target(db,actor,ident)
+        if not target:
+            text="The reporting line changed. Check with the current manager about that inbox."
+        elif problem:
+            text=problem
+        else:
+            subject="My" if actor==ident else target["name"]+"’s"
+            text=subject+" verified email address is "+address+"."
+        report=store.event(db,now,actor,"owner","Inbox update",text,reply_to=row["question"])
+        if row["question"]:
+            org_chat.answer(db,actor,report,[{"id":row["question"],"body":text}])
+    if waiting:
+        db.execute("UPDATE org_inbox_receipts SET waiting=1 WHERE member_id=?",(ident,))
+    else:
+        db.execute("DELETE FROM org_inbox_receipts WHERE member_id=?",(ident,))

@@ -564,6 +564,9 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                     remote=None
                     try:
                         async with asyncio.timeout(10):
+                            # Cancellation after this send can race the acknowledgement.
+                            # A confirmed exit from an empty lobby is no longer sufficient.
+                            opened=True
                             await live.send(dict(type="session.start",session=profile))
                             first=await live.recv()
                         if first.type!="session.started":
@@ -573,7 +576,6 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                     except (Exception,asyncio.CancelledError):
                         await _finish(_close_start(live,service,invite.ticket,remote))
                         raise
-                    opened=True
                     revisions=0
                     def record(batch):
                         nonlocal revisions
@@ -684,17 +686,19 @@ def _poll(service,calendar,api,now,running):
     workspace=service.swarm.db_path
     try:
         events=calendar.poll(now)
+        if time.time()-now>=org_attendance.FRESH:
+            raise store.Conflict("The calendar check took too long.")
     except Exception:
-        _observed(service,False)
         if running or tracking:
             with store.database(workspace,write=True) as db:
-                org_attendance.sync(db,{},now)
+                org_attendance.sync(db,{},int(time.time()))
         raise
-    _observed(service,True)
     if not events and not tracking:
         return {}
     with store.database(workspace,write=True) as db:
-        choices=org_attendance.sync(db,events,now)
+        # A slow Calendar response must not backdate a departure into the
+        # receipt grace period. Explicit owner holds still have their own cutoff.
+        choices=org_attendance.sync(db,events,int(time.time()))
         # Never schedule an active ticket belonging to a different watcher.
         return {a:i for a,i in choices.items() if i.ticket in running or not db.execute(
             "SELECT 1 FROM org_calls WHERE ticket=?",(i.ticket,)).fetchone()}
@@ -712,6 +716,7 @@ def _observed(service,ok):
 
 async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
     running={}
+    observation=None
     floors={}
     finished={}
     shortened={}
@@ -768,6 +773,12 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                     running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
             finished={k:v for k,v in finished.items() if v>now}
             floors={e.room:floors[e.room] for e,_ in running.values()}
+            # A health write is optional and can block. Depart and save final
+            # usage before attempting it, including on Calendar failure.
+            if hasattr(service,"calendar_checked") and (not observation or observation.done()):
+                # Keep at most one health write outstanding. The next Calendar
+                # poll must still be able to withdraw a guest while it waits.
+                observation=asyncio.create_task(asyncio.to_thread(_observed,service,verified))
             halted=asyncio.create_task(stop.wait())
             try:
                 # A finished connection can have a pending transfer. Refresh
@@ -778,6 +789,8 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                 halted.cancel()
                 await asyncio.gather(halted,return_exceptions=True)
     finally:
+        if observation and not observation.done():
+            observation.cancel()
         for timer in shortened.values():
             timer.cancel()
         for _,task in running.values():

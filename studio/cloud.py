@@ -102,10 +102,11 @@ class Service:
         return row or (None,False)
 
     def calendar_checked(self,ok):
+        observed=time.time()
         with self.pool.connection() as pg:
-            pg.execute("""INSERT INTO studio_calendar_check VALUES(1,clock_timestamp(),%s,%s)
-                ON CONFLICT(id) DO UPDATE SET seen=excluded.seen,deployment=excluded.deployment,ok=excluded.ok""",
-                (self.config.deployment,ok))
+            pg.execute("""INSERT INTO studio_calendar_check VALUES(1,to_timestamp(%s),%s,%s)
+                ON CONFLICT(id) DO UPDATE SET seen=excluded.seen,deployment=excluded.deployment,ok=excluded.ok
+                WHERE studio_calendar_check.seen<=excluded.seen""",(observed,self.config.deployment,ok))
 
     def settings(self):
         from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes

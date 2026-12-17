@@ -42,6 +42,10 @@ class MailError(ValueError):
     """Safe to display. Upstream bodies, headers and exceptions are private."""
 
 
+class MailCapacity(MailError):
+    """The provider explicitly refused a creation because the account is full."""
+
+
 def _request(host, credential, path, *, params=None, body=None):
     """One direct HTTPS call. The only write is creating a member inbox."""
     if host not in (HOST, "api.botsinbox.com") or not path.startswith("/v0/"):
@@ -64,6 +68,10 @@ def _request(host, credential, path, *, params=None, body=None):
             client.set_debuglevel(0)
             client.request("POST" if payload else "GET", target, body=payload, headers=headers)
             with client.getresponse() as reply:
+                if host=="api.botsinbox.com" and payload and reply.status==403:
+                    error=json.loads(reply.read(8192))
+                    if isinstance(error,dict) and error.get("error")=="inbox_cap_reached":
+                        raise MailCapacity("The provider account is full.")
                 if reply.status not in (200, 201):
                     raise MailError(f"The inbox provider returned HTTP {reply.status}.")
                 raw = reply.read(_MAX_SIZE + 1)

@@ -276,6 +276,22 @@ class Handoffs(TestCase):
         self.assertIn(ASSIGN,str(packet["messages"]))
         self.assertTrue(self.t.active(CLAIM))
 
+    def test_private_updates_count_only_current_evidence_in_work_and_inbox(self):
+        self.t.turn(self.boss,quality=q.vote(self.job),messages=[mail("owner",ASSIGN)])
+        self.t.turn(self.boss,messages=[mail("owner",AGENDA)])
+        thread="dm:"+self.boss
+        for expected in (2,1):
+            self.f.restart()
+            with store.database(self.f.path) as db:
+                inbox=org_chat.inbox(db,self.f.now)
+                activity=org_chat.index(db,self.f.now,kind="dm")
+                self.assertEqual(next(i for i in inbox["latest"] if i["thread"]==thread)["count"],expected)
+                item=next(i for i in activity["items"] if i["thread"]==thread)
+                self.assertEqual(item["unread"],expected)
+                self.assertEqual(item["preview"],AGENDA)
+            if expected==2:
+                self.correct()
+
     def test_delivered_answer_and_memory_leave_voice_and_worker_recall_after_correction(self):
         self.assign(ASSIGN,AGENDA)
         self.t.turn(PEER,OWNER,report="The lead said that "+CLAIM,memory=CLAIM)

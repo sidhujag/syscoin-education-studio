@@ -13,6 +13,8 @@ def _channel(row, actor):
     if row["group_id"] is not None:
         return "group chat" if kind=="group" and peer is None else None
     if row["thread"]=="dm:"+actor:
+        if sender==actor and peer=="owner" and kind=="owner_update":
+            return "owner DM"
         if sender=="owner" and peer==actor and kind in ("message","decision"):
             return "owner DM"
         if sender==actor and peer is None and (kind=="owner" or (kind in ("progress","blocked","waiting") and row["answered"])):

@@ -71,7 +71,7 @@ def pair(a, b):
 def record(db, key, sender, kind, peer):
     if sender == "owner" and peer and kind in ("message", "decision"):
         thread = "dm:" + peer
-    elif kind == "owner" and sender not in ("owner", "studio"):
+    elif (kind == "owner" or (kind == "owner_update" and peer == "owner")) and sender not in ("owner", "studio"):
         thread = "dm:" + sender
     elif peer and sender not in ("owner", "studio") and kind in ("handoff", "recognize", "coach"):
         thread = pair(sender, peer)
@@ -86,7 +86,7 @@ def upgrade(db):
         return
     db.execute("INSERT INTO org_chat_origin SELECT coalesce(max(id),0)+1 FROM org_events")
     for row in db.execute("""SELECT id,member_id,kind,peer_id FROM org_events
-                WHERE kind IN ('message','decision','handoff','owner','recognize','coach')"""):
+                WHERE kind IN ('message','decision','handoff','owner','owner_update','recognize','coach')"""):
         record(db, *row)
     # Only include a report if the pre-chat question had been read, and the
     # first completed, non-Standup turn began after it. Old data has no reply IDs.
@@ -111,6 +111,39 @@ def answer(db, actor, report, messages):
             db.execute("INSERT OR IGNORE INTO org_chat_log(event_id,thread) VALUES(?,?)",
                        (report,"dm:"+actor))
             db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)", (report,msg["id"]))
+
+
+def owner_update(db,now,who,context,mail,work_id):
+    """One optional private note. Reading it never resolves a decision or schedules a turn."""
+    from . import org_inboxes, org_review_links, org_work
+    if (who["rank"]=="staff" or context.get("simulation") or mail.get("to")!="owner"
+            or any(mail.get(k) for k in ("action","answering","attendance_for","needs_reply","for_owner","check_in"))):
+        return
+    actor=who["id"]
+    subject=store.clean(mail["subject"],125,"subject",optional=True) or "Update"
+    body=store.clean(mail["body"],1200,"message")
+    if org_inboxes._access_request(subject+" "+body):
+        return
+    attachment=org_work.attachment(db,context,mail.get("attach_work",0),work_id)
+    def key(text):
+        return " ".join(text.casefold().split())
+    # The owner read cursor is independent of worker mail. Keep the same two
+    # pending slots as ordinary private messages. Replies never use these slots.
+    recent=list(db.execute("""SELECT e.id,e.kind,e.body,e.work_id,e.id>coalesce(s.through,0) AS pending
+        FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+        LEFT JOIN org_chat_seen s ON s.thread=l.thread
+        WHERE l.thread=? AND e.member_id=? AND (e.created_at=? OR (e.created_at>? AND e.body=?) OR
+            (e.kind='owner_update' AND (e.created_at>? OR e.id>coalesce(s.through,0))))""",
+        ("dm:"+actor,actor,now,now-store.DAY,body,now-store.DAY)))
+    hidden=_held(db,now,[row["id"] for row in recent]) if recent else set()
+    visible=[row for row in recent if row["id"] not in hidden]
+    if (sum(row["kind"]=="owner_update" and row["pending"] for row in visible)>=2
+            or any(key(row["body"])==key(body) and row["work_id"]==attachment for row in visible)):
+        return
+    jobs=org_review_links.dependencies(db,context,mail,prior=True,attachment=attachment)
+    sent=store.event(db,now,actor,"owner_update",subject,body,peer="owner",work_id=attachment)
+    org_review_links.bind(db,sent,jobs)
+    return sent
 
 
 def owner_tag(body):
@@ -185,12 +218,8 @@ def index(db, now, *, kind="", page=1):
         raise ValueError("Unknown conversation type.")
     per_page=128
     items = [dict(row) for row in db.execute("""WITH threads AS (
-          SELECT l.thread,max(l.event_id) AS last,
-            sum(l.event_id>coalesce(s.through,0) AND e.member_id!='owner'
-                AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action IN ('escalate','direct'))) AS unread
-          FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-          LEFT JOIN org_chat_seen s ON s.thread=l.thread WHERE l.thread NOT LIKE 'trash:%' GROUP BY l.thread)
-        SELECT t.*,e.created_at,e.member_id,substr(e.body,1,140) AS preview
+          SELECT thread,max(event_id) AS last FROM org_chat_log WHERE thread NOT LIKE 'trash:%' GROUP BY thread)
+        SELECT t.*,0 AS unread,e.created_at,e.member_id,substr(e.body,1,140) AS preview
         FROM threads t JOIN org_events e ON e.id=t.last ORDER BY t.last DESC""")]
     from . import org_groups
     groups = {}
@@ -214,7 +243,19 @@ def index(db, now, *, kind="", page=1):
     start=(page-1)*per_page
     more=len(items)>start+per_page
     items=items[start:start+per_page]
-    hidden=_held(db,now,[i["last"] for i in items if i["last"]])
+    # Count after paging. A correction can hide an older unread message even
+    # when the latest preview in the same thread is still current.
+    page_items={row["thread"]:row for row in items}
+    pending=dict(db.execute("""SELECT l.event_id,l.thread FROM org_chat_log l
+        LEFT JOIN org_chat_seen s ON s.thread=l.thread JOIN org_events e ON e.id=l.event_id
+        WHERE l.thread IN (SELECT value FROM json_each(?))
+          AND l.event_id>coalesce(s.through,0) AND e.member_id!='owner'
+          AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id
+              AND d.action IN ('escalate','direct'))""",(store.compact(list(page_items)),)))
+    hidden=_held(db,now,{i["last"] for i in items if i["last"]}.union(pending))
+    for event_id,thread in pending.items():
+        if event_id not in hidden:
+            page_items[thread]["unread"]+=1
     for item in items:
         if item["last"] in hidden:
             item["preview"]="Source on hold"

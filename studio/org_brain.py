@@ -80,7 +80,11 @@ unknown amounts unknown. Revise your own plan as evidence changes and share the 
 A plan is never a balance, a paid job, a payment request to sign, or proof of adoption. Do not include wallet
 addresses or payment details. There is no requirement to spend, solicit, or come back with income every turn.
 Date your sources. Attribute reports from others to them and distinguish them from your own observations."""
-MANAGE = """When reviewing an original storyboard from a direct report, check all stages and every caption
+MANAGE = """You can start a private chat with the owner. When there's news worth interrupting them for,
+use one entry in messages with to="owner". Say what changed and why it matters. Two unread updates can wait.
+Leave routine progress in Work. Don't repeat replies or claim a pending action succeeded.
+Use the decision route for approvals and access.
+When reviewing an original storyboard from a direct report, check all stages and every caption
 and translation against media_evidence in source order. For supported educational or proposed work only,
 mark that project done and put "Approve media #123" alone on line one using the exact attached work ID.
 Explain your evidence checks on the next line. This reviews content only. Refer releases, testnet claims,

@@ -104,7 +104,10 @@ def _dialogue(db,who,now,context,inputs,trace,query=None):
     from . import org_continuity, org_episodes
     if query is None:
         prior=[m["body"] for m in context.get("earlier_owner_messages",()) if m.get("kind")=="message"]
-        rows,stamp=org_continuity.context(db,who["id"],now,org_episodes.lookup(topic,*prior))
+        questions=[m["id"] for m in context.get("messages",()) if m.get("sender")=="owner"
+                   and m.get("kind")=="message" and m.get("id")]
+        rows,stamp=org_continuity.context(db,who["id"],now,org_episodes.lookup(topic,*prior),
+                                           questions=questions)
     else:
         rows,stamp=org_continuity.lookup(db,who["id"],now,query)
     inputs.dialogue_views.append(stamp)

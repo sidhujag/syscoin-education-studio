@@ -121,6 +121,24 @@ def acknowledge_dm(db,call,through):
     return dict(call,dm_cursor=through)
 
 
+def _amendment(db,actor,now,item):
+    """A live reply may quote an old value that predates this call's history."""
+    from . import org_continuity
+    if not item["reply_to"] or item["member_id"]!="owner":
+        return
+    rows,_=org_continuity.lookup(db,actor,now,f"@dialogue:dm:{item['reply_to']}",
+                                  before=item["id"],direct=True)
+    if len(rows)==2 and rows[1]["kind"]=="historical":
+        latest=rows[0]
+        head=(f"History for quoted {rows[1]['ref']}. Later {latest['speaker']} update "
+              f"[{latest['at']}] {latest['ref']}. ")
+        # A clipped value or negation is worse than an exact reference.
+        words=latest["text"]
+        if len((head+words).encode())>490:
+            words="Read @dialogue:"+latest["ref"]+" for the full change."
+        return head+words
+
+
 def incoming(db, call, now, acknowledged=None):
     """Offer the next private batch. A replay leaves the cursor unchanged."""
     if call["room"]:
@@ -144,6 +162,8 @@ def incoming(db, call, now, acknowledged=None):
             continue
         if item["id"] in held or not item["body"].strip() or not org_readers.visible(who,item["title"],item["body"]):
             continue
+        if text!=item["body"] and (change:=_amendment(db,call["actor"],now,item)):
+            updates.append(dict(type="session.thinking.append",delegation_id=None,content=change))
         speaker="Owner" if item["member_id"]=="owner" else "You"
         # The Live append limit is in bytes. Split only at character
         # boundaries. The browser confirms the cursor after the entire batch.

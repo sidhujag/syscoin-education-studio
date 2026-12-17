@@ -174,6 +174,11 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
             if not history._safe(text) or owner.confidential(text):
                 continue
             item={k:v for k,v in original.items() if k not in ("id","revision","group_id","room_id","post_id","reply_to","after_event")}
+            # The caller already resolved a newer value. Do not reintroduce
+            # a superseded quote through an otherwise current question.
+            if (key=="chat" and original.get("reply_to") in replaced_events
+                    and not _correction(text)):
+                item.pop("reply",None)
             if item["via"]=="owner DM":
                 item["via"]="Studio"
             if source=="standup":

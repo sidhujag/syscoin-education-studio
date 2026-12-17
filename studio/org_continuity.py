@@ -18,8 +18,9 @@ _REF = re.compile(r"(dm|voice):([1-9][0-9]{0,18})")
 _IMPORTANT = re.compile(r"\b(?:remember|prefer\w*|favo[u]?rite|always|i like|call me|"
                         r"agreed|decided|deadline|scheduled|budget|limit|cap|recuerda|prefier\w*|"
                         r"favorit[ao]|acordamos|fecha|presupuesto|limite)\b")
-_SHORT = re.compile(r"^(?:actually |no |please |sorry |correction |correccion |mejor )*(?:use |make (?:that|it) |"
-                    r"(?:move|change) (?:it|that) to |go with |let s do |que sea |usa )")
+_SHORT = re.compile(r"^(?:(?:actually|no|please|sorry|correction|correcci[oó]n|mejor)[,.!:\s]+)*"
+                    r"(?:use|make (?:that|it)|(?:move|change) (?:it|that) to|go with|let['’ ]s do|que sea|usa)\s+",re.I)
+_BARE = re.compile(r"^(?:correction|correcci[oó]n)\s*[:.,!]\s*(?=[+−-]?\d)",re.I)
 _CHANGE = re.compile(r"\b(?:correction|actually|instead|i meant|scratch that|changed|make that|"
                      r"no longer|corrijo|correccion|en su lugar|mejor|quise decir)\b")
 _TENTATIVE = re.compile(r"\b(?:if|unless|assuming|suppose|imagine|hypothetical\w*|for example|"
@@ -230,14 +231,34 @@ def _subject(text):
     return _topic(label) if label!=text and len(label.split())>=2 else set()
 
 
+def _details(text):
+    return set(re.findall(r"\b(?:date|day|time)\b",text.casefold()))
+
+
+def _conflicts(heading,wanted):
+    known=_details(heading)
+    return bool(known and wanted and known.isdisjoint(wanted))
+
+
+def _field(text):
+    # Keep indexed subjects broad for retrieval. A replacement must also
+    # agree on the field, even when search ignores words like date and time.
+    subject=_subject(text)
+    if subject:
+        subject.update(_details(_label(text)))
+    return subject
+
+
 def _slot(text):
     """Comparable single values only. Keep qualifiers and predicates independent."""
     pair=re.split(r"\s+(?:is|es)\s+",text,maxsplit=1,flags=re.I)
-    if len(pair)!=2:
-        return
-    title,value=pair
+    if len(pair)==2:
+        return _value_slot(*pair)
+
+
+def _value_slot(title,value):
     value=re.sub(r"^(?:now|ahora)\s+","",value.rstrip(".!"),flags=re.I)
-    amount=re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?\s*([a-zA-Z]{1,8}|%)?",value)
+    amount=re.fullmatch(r"[+−-]?\d+(?:[.,]\d+)?\s*([a-zA-Z]{1,8}|%)?",value)
     if amount:
         return "amount",(amount[1] or "").casefold()
     if _DAY.fullmatch(conversation._words(value)):
@@ -248,19 +269,33 @@ def _slot(text):
         return "preference"
 
 
-def _restates(previous,text):
-    slot=_slot(text)
-    if slot is None or slot!=_slot(previous):
+class _Claim(NamedTuple):
+    terms: set
+    subject: set
+    heading: str
+    slot: tuple | str | None
+
+
+def _restates(previous,subject,slot,text):
+    if not subject or subject!=previous.subject or slot is None or slot!=previous.slot:
         return False
-    # A topic drops words like "my", "our", "date" and "time". Preserve them
-    # when deciding whether two otherwise similar assertions replace each other.
-    return (conversation._words(_label(previous))==conversation._words(_label(text))
+    # A prior correction marker is not part of the owner's subject.
+    name=re.sub(r"^(?:correction|correccion|actually) ","",conversation._words(previous.heading))
+    return (name==conversation._words(_label(text))
             or bool(re.search(r"\b(?:is now|es ahora)\b",text,re.I)))
 
 
-def _short(words):
-    return (len(words.partition(" not ")[0].split())<=8 and _SHORT.match(words)
-            and not _QUALIFIER.search(_SHORT.sub("",words,count=1)))
+def _short_value(text):
+    """Only peel a clear amendment prefix. Keep the original value and units."""
+    start=_SHORT.match(text) or _BARE.match(text)
+    if not start:
+        return ""
+    value=re.sub(r"\s+(?:instead|en su lugar)$","",text[start.end():].rstrip(".!"),flags=re.I)
+    # Classify only the selected quantity. Display still uses the entire source.
+    chosen=re.split(r",\s*(?:not|no)\s+(?=[+−-]?\d)",value,maxsplit=1,flags=re.I)[0]
+    if len(chosen.split())<=6 and not _QUALIFIER.search(conversation._words(value)):
+        return chosen
+    return ""
 
 
 def _relations(rows):
@@ -277,43 +312,59 @@ def _relations(rows):
             question=row[:3]
             continue
         topics=_anchors(text)
-        subject=_subject(text)
+        subject=_field(text)
+        heading=_label(text) if subject else ""
+        slot=_slot(text)
         words=conversation._words(text)
         changed=bool(_CHANGE.search(words))
         prior=None
         if row.parent:
             target=("dm",row.parent)
-            if target in rows and (row.kind=="decision" or changed or org_episodes._correction(text)):
-                prior=latest.get(target,target)
-                while prior in links:
-                    prior=links[prior]
-                latest[target]=prior
+            if target in rows:
+                candidate=latest.get(target,target)
+                while candidate in links:
+                    candidate=links[candidate]
+                latest[target]=candidate
+                # Quoting a message narrows the target. A full new value
+                # still counts when it restates that same field and unit.
+                claim=heads.get(candidate)
+                mismatch=claim and _conflicts(claim.heading,_details(_label(text)))
+                if row.kind=="decision" or (not mismatch and (changed or org_episodes._correction(text)
+                        or (claim and _restates(claim,subject,slot,text)))):
+                    prior=candidate
         else:
             # Match a named subject first. Recency must not send "Cedar release
             # budget" to the more recent, unrelated "Alder release budget".
             matches=[]
-            for other,(terms,title) in heads.items():
-                overlap=len(terms & topics)
-                if subject and subject==title and (changed or _restates(_statement(rows[other].text),text)):
+            for other,claim in heads.items():
+                overlap=len(claim.terms & topics)
+                if subject and subject==claim.subject and (changed or _restates(claim,subject,slot,text)):
                     matches.append((2,overlap,other))
-                elif changed and overlap>=2 and not (subject and title):
+                elif (changed and overlap>=2 and not (subject and claim.subject)
+                      and not _conflicts(claim.heading,_details(_label(text)))):
                     matches.append((1,overlap,other))
             matches.sort(reverse=True)
             if matches and (len(matches)==1 or matches[0][:2]!=matches[1][:2]):
                 prior=matches[0][2]
-            elif not matches and changed and not subject and _short(words):
+            elif not matches and changed and not subject and (short:=_short_value(text)):
                 # "Actually, make that Tuesday" is only useful with one clear
                 # nearby antecedent. A new owner question starts a new exchange.
                 recent=[k for k in heads if row.at-rows[k].at<=300
                         and (question is None or rows[k][:3]>question)]
                 if len(recent)==1:
-                    prior=recent[0]
+                    claim=heads[recent[0]]
+                    if not _BARE.match(text) or (claim.slot and _value_slot(claim.heading,short)==claim.slot):
+                        prior=recent[0]
         if prior and prior!=key and rows[prior][:3]<=row[:3]:
             links[prior]=key
-            previous,title=heads.pop(prior,(set(),set()))
-            topics|=previous
-            subject=subject or title
-        heads[key]=(topics,subject)
+            if previous:=heads.pop(prior,None):
+                topics|=previous.terms
+                if not subject:
+                    # A terse reply can change the unit. Carry the heading, but
+                    # compare later statements with this value, not the old one.
+                    subject,heading=previous.subject,previous.heading
+                    slot=_value_slot(heading,_short_value(text))
+        heads[key]=_Claim(topics,subject,heading,slot)
     return links
 
 
@@ -340,12 +391,15 @@ def _requested_history(rows,links,parents,query,search):
     if not (search or "?" in query or conversation._ASK.search(words)):
         return
     terms=_anchors(query)-_HISTORY_WORDS
+    wanted=_details(query)
     pair=None
     for previous,key in links.items():
         if key in links or rows[key].hidden or rows[previous].hidden:
             continue
         first=_origin(rows,parents,key)
         if not rows[first].owner or not rows[previous].owner:
+            continue
+        if wanted and _conflicts(_label(rows[first].text),wanted):
             continue
         if terms<=(_anchors(rows[first].text)|_anchors(rows[key].text)):
             if pair:
@@ -354,22 +408,46 @@ def _requested_history(rows,links,parents,query,search):
     return pair
 
 
+_JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof|sr|sra|dra|e\.g|i\.e)\.)$",re.I)
+_DATE_UNIT = re.compile(r"\b(?:jan|ene|feb|mar|apr|abr|may|jun|jul|aug|ago|sep|sept|oct|nov|dec|dic|"
+                        r"approx|aprox|no|n[uú]m)\.$",re.I)
+_MERIDIEM = re.compile(r"\b[ap]\.\s*m\.$",re.I)
+
+
+def _sentences(text):
+    """Yield original spans, keeping abbreviations with their values or zones."""
+    start=0
+    for split in re.finditer(r"(?<=[.!?])\s+",text):
+        span=text[start:split.start()]
+        tail=text[split.end():]
+        if (_JOIN.search(span)
+                or (_DATE_UNIT.search(span) and re.match(r"(?:de\b|[+−-]?\d)",tail,re.I))
+                or (re.search(r"\b[ap]\.$",span,re.I) and re.match(r"m\.",tail,re.I))
+                or (_MERIDIEM.search(span) and re.match(r"(?:[A-Z]{2,5}\b|[a-z])",tail))):
+            continue
+        yield span
+        start=split.end()
+    yield text[start:]
+
+
 def _excerpt(text,terms):
     """Rank intact sentences. A short amendment can inherit one clear subject."""
     best=(-1,False)
     chosen=topic=""
     subjects={}
-    for span in re.split(r"(?<=[.!?])(?<!\bCorrection[.!])(?<!\bCorrecci[oó]n[.!])\s+",text,flags=re.I):
+    for span in _sentences(text):
         words=conversation._words(span)
-        score=len(_topic(span)&terms)
+        score=len((_topic(span)|_details(span))&terms)
         changed=bool(_CHANGE.search(words)) and not _tentative(span)
         title=""
-        if subject:=_subject(span):
+        if subject:=_field(span):
             if not _tentative(span):
-                subjects[frozenset(subject)]=(score,_label(span))
-        elif changed and _short(words) and len(subjects)==1:
-            inherited,title=next(iter(subjects.values()))
-            score=max(score,inherited)
+                subjects[frozenset(subject)]=(score,_label(span),_slot(span))
+        elif changed and len(subjects)==1 and (short:=_short_value(span)):
+            inherited,name,slot=next(iter(subjects.values()))
+            if not _BARE.match(span) or (slot and _value_slot(name,short)==slot):
+                score=max(score,inherited)
+                title=name
         rank=score,changed
         if rank>best or (changed and rank==best):
             best=rank
@@ -412,7 +490,7 @@ def _display(rows,links,parents,key,terms,*,full):
     return item
 
 
-def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None):
+def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,questions=()):
     who=_member(db,actor)
     if not who:
         return [],Stamp(actor)
@@ -431,6 +509,20 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None):
     refs=_pool(db,actor,who[0])
     index=org_dialogue_index.Index(db,actor)
     terms=_topic(query)
+    # "Is this still current?" can rely entirely on the quoted source.
+    # Resolve each reply from the stored owner question, never from a guess
+    # at the quoted words. The normal read gate still applies to each end.
+    quoted=[]
+    if not search and (questions or before):
+        ids=list(questions) if questions else [before]
+        quoted=[("dm",r[0]) for r in db.execute("""SELECT e.reply_to FROM json_each(?) ids
+                    CROSS JOIN org_events e ON e.id=ids.value
+                    JOIN org_chat_log l ON l.event_id=e.id
+                    WHERE e.member_id='owner' AND e.peer_id=? AND e.reply_to IS NOT NULL
+                    AND e.created_at<=? AND l.thread=? AND l.inferred=0
+                    ORDER BY e.id DESC LIMIT 6""",(store.compact(ids),actor,now,"dm:"+actor))]
+        refs.update(quoted)
+    wanted=_details(query)
     if exact:
         refs.add(exact)
     elif terms:
@@ -438,6 +530,21 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None):
     if prior:
         refs.update(k for k,_ in prior.visible)
     rows=_read(db,actor,now,refs,before,own_notes,direct)
+    if direct and not exact and before is None:
+        # On redial a recent owner question may still depend on the quoted
+        # value. Follow only visible messages from the private tail. A
+        # search about another topic must not inherit that question.
+        recent=sorted((k for k in rows if k[0]=="dm"),reverse=True)[:10]
+        for k in recent:
+            row=rows[k]
+            if not row.owner or row.hidden or not row.parent:
+                continue
+            if search and conversation._words(row.text)!=conversation._words(query):
+                continue
+            quoted.append(("dm",row.parent))
+        if extra:=set(quoted)-refs:
+            refs.update(extra)
+            rows.update(_read(db,actor,now,extra,before,own_notes,direct))
     frontier=rows
     # A direct reply may amend a prior amendment. Stop at a fixed point,
     # never on an intermediate value. Each reference is loaded at most once.
@@ -474,6 +581,8 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None):
             if (original:=_origin(rows,parents,k))!=k:
                 topics|=_topic(rows[original].text)
             score=len(terms & topics)
+            if score and wanted:
+                score+=len(wanted & _details(_label(rows[original].text)))
             if search and query and not score:
                 continue
             if not score and weight<2:
@@ -481,6 +590,16 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None):
             historical=current_topic and bool(_PAST.search(conversation._words(r.text)))
             candidates.append((score,not historical,weight,r[:3],k))
         keys=[c[-1] for c in sorted(candidates,reverse=True)]
+        relevant=[]
+        for target in quoted:
+            if target not in links or rows[target].hidden:
+                continue
+            while target in links:
+                target=links[target]
+            if not rows[target].hidden and target not in relevant:
+                relevant.append(target)
+        if relevant:
+            keys=[*relevant,*(k for k in keys if k not in relevant)]
         if pair:=_requested_history(rows,links,parents,query,search):
             keys=[*pair,*(k for k in keys if k not in pair)]
     out=[]
@@ -489,11 +608,11 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None):
     notes=[]
     for key in keys:
         full=exact or (search and query and len(rows[key].text.encode())<=1200)
-        item=_display(rows,links,parents,key,terms,full=full)
+        item=_display(rows,links,parents,key,terms|wanted,full=full)
         if not exact and len(store.compact([*out,item]).encode())>_BUDGET:
             if not full:
                 continue
-            item=_display(rows,links,parents,key,terms,full=False)
+            item=_display(rows,links,parents,key,terms|wanted,full=False)
             if len(store.compact([*out,item]).encode())>_BUDGET:
                 continue
         shown.append((key,item.copy()))
@@ -511,13 +630,13 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None):
             break
     stamp=Stamp(actor,tuple(events),tuple(notes),
                 tuple(k[1] for k in links if k[0]=="dm"),tuple(k[1] for k in links if k[0]=="voice"),
-                (query,before,own_notes,direct,search,exact),tuple(shown))
+                (query,before,own_notes,direct,search,exact,tuple(questions)),tuple(shown))
     return out,stamp
 
 
-def context(db,actor,now,query="",*,before=None,own_notes=None,direct=False):
+def context(db,actor,now,query="",*,before=None,own_notes=None,direct=False,questions=()):
     """Compact private continuity for an owner conversation. Never used in shared work."""
-    return _resolve(db,actor,now,query,before,own_notes,direct,False)
+    return _resolve(db,actor,now,query,before,own_notes,direct,False,questions=questions)
 
 
 def lookup(db,actor,now,query,*,before=None,own_notes=None,direct=False):
@@ -529,8 +648,8 @@ def current(db,stamp,now):
     """Reject a change to shown evidence, without interrupting on unrelated new dialogue."""
     if not stamp.window:
         return True
-    query,before,own_notes,direct,search,exact=stamp.window
+    query,before,own_notes,direct,search,exact,questions=stamp.window
     if exact:
         query="@dialogue:"+_ref(exact)
-    _,new=_resolve(db,stamp.actor,now,query,before,own_notes,direct,search,prior=stamp)
+    _,new=_resolve(db,stamp.actor,now,query,before,own_notes,direct,search,prior=stamp,questions=questions)
     return new.visible==stamp.visible

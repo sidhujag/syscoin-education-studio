@@ -342,3 +342,93 @@ class PrivateContinuity(TestCase):
         row,=self.read("What is the current Willow cap?")[0]
         self.assertEqual((row["ref"],row["text"],row["excerpt"]),(f"dm:{ref}","",True))
         self.assertEqual(self.find(f"dm:{ref}")[0][0]["text"],body)
+
+    def test_later_restatement_after_short_or_full_quoted_value(self):
+        for label,update in (("Maple","Use 105 SYS instead."),
+                             ("Juniper","The Juniper budget is 105 SYS.")):
+            with self.subTest(label=label):
+                current=f"The {label} budget"
+                first=self.dm(f"{current} is 150 SYS.")
+                self.now+=1
+                middle=self.dm(update,reply=first)
+                question=f"What is the current {label} budget?"
+                rows,stamp=self.find(question)
+                self.assertEqual(rows[0]["ref"],f"dm:{middle}")
+                self.now+=1
+                final=self.say(f"{current} is now 95 SYS.")
+                self.assertFalse(dialogue.current(self.db,stamp,self.now))
+                latest,original=self.find(f"dm:{first}")[0]
+                self.assertEqual((latest["ref"],latest["replaces"]),(f"voice:{final}",f"dm:{middle}"))
+                self.assertEqual(original["kind"],"historical")
+                self.assertNotIn(update,str(self.find(question)[0]))
+
+    def test_quoted_value_carries_its_own_unit_and_does_not_move_other_fields(self):
+        first=self.dm("The Cypress budget is 100 SYS.")
+        moved=self.dm("Use 95 CAD instead.",reply=first)
+        ref=f"dm:{first}"
+        _,stamp=self.find(ref)
+        self.dm("The Cypress budget is 75 SYS.")
+        self.dm("The Willow budget is 80 CAD.",reply=moved)
+        self.dm("The Cypress budget is 70 USD.",reply=moved)
+        self.assertTrue(dialogue.current(self.db,stamp,self.now))
+        self.assertEqual(self.find(ref)[0][0]["ref"],f"dm:{moved}")
+        self.now+=1
+        current=self.say("The Cypress budget is 65 CAD.")
+        self.assertFalse(dialogue.current(self.db,stamp,self.now))
+        self.assertEqual(self.find(ref)[0][0]["ref"],f"voice:{current}")
+
+    def test_date_and_time_remain_separate_through_named_corrections(self):
+        day=self.dm("The Laurel launch date is Tuesday.")
+        hour=self.dm("The Laurel launch time is 15:45 UTC.")
+        _,stamp=self.find(f"dm:{day}")
+        self.now+=1
+        later=self.say("Correction. The Laurel launch time is 16:45 UTC.")
+        self.assertTrue(dialogue.current(self.db,stamp,self.now))
+        self.now+=1
+        friday=self.say("Correction. The Laurel launch date is Friday.")
+        self.assertFalse(dialogue.current(self.db,stamp,self.now))
+        for field,first,latest in (("time",hour,later),("date",day,friday)):
+            with self.subTest(field=field):
+                items,_=self.find(f"What was the original Laurel launch {field}?")
+                self.assertEqual([r["ref"] for r in items[:2]],[f"voice:{latest}",f"dm:{first}"])
+                self.assertEqual(items[1]["kind"],"historical")
+                self.assertEqual(self.read(f"What is the current Laurel launch {field}?")[0][0],items[0])
+
+    def test_abbreviated_dates_and_times_keep_the_full_sentence(self):
+        cases=[
+            ("Hawthorn","The Hawthorn launch is Dec. 17, 2027 at 18:00 UTC."),
+            ("Banyan","La entrega de Banyan es el 19 de ene. de 2027 a las 09:35 UTC."),
+            ("Willow","The Willow workshop is 10 a.m. PST, not 10 a.m. UTC."),
+            ("Birch","The Birch fee is approx. 0.00004500 SYS."),
+            ("Ivy","The Ivy workshop is at 11 p.m."),
+            ("Fir","The Fir budget is 0.020 SYS."),
+        ]
+        for topic,focus in cases:
+            with self.subTest(topic=topic):
+                tail="17 unrelated entries are still open." if topic=="Fir" else "Next comes the appendix."
+                body="Separate captions need proofreading. "*12+focus+" "+tail
+                key=self.dm(body)
+                rows,stamp=self.read(topic)
+                self.assertEqual(rows[0]["text"],focus)
+                self.assertTrue(dialogue.current(self.db,stamp,self.now))
+                self.assertEqual(self.find(f"dm:{key}")[0][0]["text"],body)
+
+    def test_citing_the_date_while_amending_the_time_preserves_the_date(self):
+        day=self.dm("The Hazel launch date is Saturday.")
+        _,stamp=self.find(f"dm:{day}")
+        self.dm("Correction. The Hazel launch time is 11:35 UTC.",reply=day)
+        self.assertTrue(dialogue.current(self.db,stamp,self.now))
+        self.assertEqual([r["ref"] for r in self.find(f"dm:{day}")[0]],[f"dm:{day}"])
+
+    def test_inline_numeric_corrections_need_one_compatible_subject(self):
+        for topic,first,change,eligible in (
+            ("Alder","The Alder fee is 0.200 SYS.","Correction: 0.020 SYS, not 0.200 SYS.",True),
+            ("Olmo","El límite de Olmo es −0,200 SYS.","Corrección: −0,020 SYS, no −0,200 SYS.",True),
+            ("Larch","The Larch fee is 47 CAD.","Correction: 44 USD.",False),
+            ("Elm","The Elm fee is 44 SYS.","The Ash fee is 50 SYS. Correction: 42 SYS.",False),
+        ):
+            with self.subTest(topic=topic):
+                body="Check capitalization. "*20+first+" "+change
+                self.dm(body)
+                row=self.read(topic)[0][0]
+                self.assertEqual(row["text"],change if eligible else first)

@@ -53,6 +53,50 @@ class PrivateHistory(TestCase):
         events=cloud_voice.process(self.f.s,self.ticket,dict(tools=[tool]))["events"]
         return json.loads(next(e["item"]["output"] for e in events if e["type"]=="response.item.create"))
 
+    def test_quote_alone_selects_its_latest_correction_after_other_updates(self):
+        f=self.f
+        first=f.post("My Avalon launch color is lavender.")["event_id"]
+        second=f.post("Actually use turquoise instead.",reply_to=first)["event_id"]
+        for i in range(12):
+            f.now+=30
+            f.post(f"Correction. The flight {i} fare is {200+i} EUR.")
+        store.init(f.path,now=f.now)
+        request=f.post("Does this still apply?",reply_to=first)
+        self.assertEqual(f.ask(request)["state"],"answered")
+        packet=json.loads(f.sent[0]["input"])
+        self.assertIn("lavender",packet["messages"][0]["body"])
+        self.assertEqual(packet["person"]["private_dialogue"][0]["ref"],f"dm:{second}")
+        self.assertIn("turquoise",packet["person"]["private_dialogue"][0]["text"])
+
+    def test_live_quoted_question_carries_the_update_before_the_new_message(self):
+        f=self.f
+        original=f.post("My Avalon color is violet.")["event_id"]
+        update=f.post("Actually use turquoise instead.",reply_to=original)["event_id"]
+        self.bury()
+        self.open()
+        question=f.post("Is this still current?",reply_to=original)["event_id"]
+        delivery=cloud_voice.process(f.s,self.ticket,dict(lines=[]))
+        self.assertEqual(delivery["through"],question)
+        first,last=delivery["events"]
+        self.assertIn("turquoise",first["content"])
+        self.assertIn("dm:"+str(update),first["content"])
+        self.assertIn("UTC",first["content"])
+        self.assertIn("violet",last["content"])
+        self.assertIn("Is this still current?",last["content"])
+        self.assertEqual(cloud_voice.process(f.s,self.ticket,dict(through=question))["events"],[])
+        cloud_voice.end(f.s,self.ticket)
+        f.now+=2
+        for i in range(2):
+            profile=self.open()
+            self.assertIn("turquoise",str(profile))
+            self.assertNotIn("violet",str(profile))
+            result=self.lookup("Is this still current?")
+            self.assertNotIn("violet",str(result))
+            self.assertEqual(result["dialogue"][0]["ref"],"dm:"+str(update))
+            self.assertNotIn("turquoise",str(self.lookup("the regional engineering line")))
+            cloud_voice.end(f.s,self.ticket)
+            f.now+=2
+
     def test_stopped_and_redial_keep_corrected_preference_beyond_recent_history(self):
         f=self.f
         self.bury(14)

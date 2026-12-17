@@ -37,23 +37,35 @@ _STOP = re.compile(
     r"(?:do not|don['’]?t|never|no need to) (?:contact|answer|reply|respond|message|"
     r"send (?:me )?(?:an? |any )?(?:reply|response|answer|message))|"
     r"no (?:more |further )?(?:repl(?:y|ies)|responses?|answers?|messages?)|"
-    r"no (?:me |nos )?(?:respond(?:a[ns]?|[aá]is)|(?:contest|contact)[eé](?:[ns]|is)?|"
-    r"escrib(?:a[ns]?|[aá]is))|sin respuestas?)\b",re.I)
+    r"no (?:(?:quiero|queremos|deseo|deseamos) que )?(?:me |nos )?"
+    r"(?:respond(?:a[ns]?|[aá]is)|(?:contest|contact)[eé](?:[ns]|is)?|escrib(?:a[ns]?|[aá]is))|"
+    r"sin respuestas?|no (?:m[aá]s|(?:quiero|queremos|deseo|deseamos)"
+    r"(?: recibir| seguir recibiendo)?(?: m[aá]s)?) "
+    r"(?:(?:una|ninguna|sus|tus) )?(?:respuestas?|contestaci[oó]n(?:es)?|mensajes?))\b"
+    # An infinitive can also describe a node failing to respond. Match a request.
+    r"|(?:^|[.!?:;,¡¿(\[{«“\"‘'…—–]\s*|\b(?:por )?favor(?: de)? )no (?:volver a )?"
+    r"(?:responder|contestar|contactar|escribir)(?:me|nos)?\b",re.I)
 _PERSONAL = re.compile(r"@|://|\b(?:www\.|[ur]/|[\w.-]+\.[a-z]{2,}\b|0x[0-9a-f]{6,}|[a-z0-9]{24,}|"
                        r"seed|private|recovery|passphrase|password|address|refund|lost|missing|stolen|"
                        r"dm|contact|email|phone|funds|saldo|clave|dirección|dinero|semilla|contraseña|"
                        r"recuper\w*|mnem[oó]nic\w*)\b",re.I)
 _PHONE = re.compile(r"(?:\d[\s().+-]*){7}")
-# A dash next to a word can be part of its name (Keccak-256). At the
-# start of a quantity, keep its sign, including common typeset variants.
-_VALUE = re.compile(r"(?:(?<!\w)[+±∓−‐‑‒–—―-]\s*)?\d+(?:[.,]\d+)*")
+# A name can include a hyphen (Keccak-256). Keep a quantity's sign,
+# leading decimal separator and exponent together with its digits.
+_VALUE = re.compile(r"(?:(?:[+±∓−]|(?<!\w)[‐‑‒–—―-])\s*)?[.,]?\d+(?:[.,]\d+)*(?:[eE][+−-]?\d+)?")
 _GROUPED = re.compile(r"[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?")
 
 
-def _numbers(value):
-    """Consume each complete numeral. Only English digit groups lose their commas."""
-    return {n.replace(",","") if _GROUPED.fullmatch(n) else n
-            for n in _VALUE.findall(unicodedata.normalize("NFKC",value))}
+def _numbers(value,language="en"):
+    """Compare exact digits. A single comma in a Spanish answer can be decimal."""
+    result=set()
+    for n in _VALUE.findall(unicodedata.normalize("NFKC",value)):
+        if _GROUPED.fullmatch(n) and (language=="en" or n.count(",")>1 or "." in n):
+            n=n.replace(",","")
+        elif n.count(",")==1 and "." not in n:
+            n=n.replace(",",".")
+        result.add(n)
+    return result
 
 
 def _sensitive(text,allowed=()):
@@ -140,9 +152,9 @@ def library():
 def classify(body,handle,readings=None):
     """None means opted out. An empty language marks private or incomplete text."""
     body=unicodedata.normalize("NFKC",body).casefold().replace("’","'")
-    if _STOP.search(body):
-        return None
     body=re.sub("^@"+re.escape(handle.lower())+r"\b","",body).strip()
+    if _STOP.search(" ".join(body.split())):
+        return None
     if _sensitive(body) or body.endswith(("…","...")):
         return "", ""
     language="es" if re.search(r"¿|\b(?:qué|cómo|cuál|dónde|puedo|cadena|minería|redes?)\b",body) else "en"
@@ -256,7 +268,7 @@ def apply(db,who,context,choice,now,*,other_answer=None):
     if (len(text)<20 or _sensitive(text,allowed) or _STOP.search(text)
             or re.search(r"\b(?:my|mis?|míos?|mías?|I (?:own|use|bought)|yo (?:uso|compré))\b",text,re.I)):
         raise ValueError("Give a useful public explanation without personal information.")
-    used=_numbers(text)
+    used=_numbers(text,brief["language"])
     if used-allowed:
         raise ValueError("Use only the numbers in the supporting facts.")
     if _copies_private(context,other_answer,text,reference):

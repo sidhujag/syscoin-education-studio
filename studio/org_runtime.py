@@ -1045,7 +1045,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         return _complete_turn(db,settings(db),key,now,usage,"Support request changed")
     # The original DM is still unread here. Check audience before accepting
     # its edit, under the same write lock as the answer and delivery cursor.
-    private_note=bool(inputs and inputs.private_views) or result.get("private_note") is not None
+    private_note=bool(inputs and (inputs.private_views or inputs.private_lookup)) or result.get("private_note") is not None
     directory=private_note or bool(inputs and inputs.personal_views) or result.get("personal_account") is not None
     account=None
     if directory:
@@ -1104,7 +1104,13 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         returning = returning or (context.get("experiments",{}).get("task") and who["next_at"]>now)
         next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
                                    observed=context.get("agenda",[]),keep_routine=declined or check_only or returning)
-    org_inboxes.acknowledge(db,actor,now,context,result)
+    if not directory:
+        org_inboxes.acknowledge(db,actor,now,context,result)
+    elif result.get("email_plan") in ("manager","defer"):
+        # Acknowledge only the explicit local choice, never unrelated inbox
+        # notifications. Recheck the offer before confirming it to the owner.
+        if not org_inboxes.acknowledge(db,actor,now,{"email_setup":context["email_setup"]},result):
+            raise Interrupted()
     # Prose is written before the new reading is fetched. Only a calculation
     # actually supplied with that observation may cite it as its input.
     computed = spec and spec["kind"] in ("program","chart")
@@ -1984,7 +1990,7 @@ def process_one(swarm, *, clock=time.time):
         # Owner Stop, lease expiry and changed inputs still fence the commit.
         if not contract._matches(result,schema):
             raise ValueError("The turn did not match the member's role.")
-        if (inputs.personal_views or inputs.private_views or result.get("personal_account") is not None
+        if (inputs.personal_views or inputs.private_views or inputs.private_lookup or result.get("personal_account") is not None
                 or result.get("private_note") is not None):
             result=org_personal.private_reply(who,result,inputs=inputs)
         with database(path) as db:

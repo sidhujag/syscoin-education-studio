@@ -168,8 +168,11 @@ class Inputs:
         self.dialogue_views = []
         self.personal_scope = None
         self.personal_views = []
+        self.verified_aliases = set()
         self.private_records = None
         self.private_views = []
+        self.private_lookup = False
+        self.private_misses = []
 
     def focus(self, db, now, who):
         """Use only this member's current step and its explicitly credited source."""
@@ -236,7 +239,8 @@ class Inputs:
             from . import org_private_notes
             if (not self.personal_scope or not org_private_notes.summary_current(
                     db,*self.personal_scope,now,records=self.private_records)
-                    or not org_private_notes.current(db,now,self.private_views,records=self.private_records)):
+                    or not org_private_notes.current(db,now,self.private_views+self.private_misses,
+                                                     records=self.private_records)):
                 return False
         if self.skills or self.skill_choices or self.skill_offer:
             from . import org_skills

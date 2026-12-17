@@ -153,6 +153,9 @@ def lookup(db,who,query,inputs,now,context,*,records=None,private_call=None):
         if inputs is None or not org_personal.worker_private(db,who,context,now):
             return empty
         scope=_scope(context)
+        # A miss still concerns the selected private question. Never turn it
+        # into a view that can authorize editing or forgetting another slot.
+        inputs.private_lookup=True
     target=None
     label_digest=""
     try:
@@ -170,6 +173,10 @@ def lookup(db,who,query,inputs,now,context,*,records=None,private_call=None):
         return empty
     if query!="@private":
         if not rows:
+            # A rename can resolve a miss while a reply is being prepared.
+            # Check the result again without granting access to any record.
+            if inputs is not None and hasattr(inputs,"private_misses"):
+                inputs.private_misses.append(_View(actor,scope,target,label_digest,org_requests._key(actor,rows)))
             return empty
         target=rows[0]["slot"],rows[0]["revision"]
     if inputs is not None:

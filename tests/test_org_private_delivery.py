@@ -69,6 +69,122 @@ class PrivateDelivery(TestCase):
             self.assertEqual(self.records.count(db,"coordinator"),1)
         self.independent(source,question,"Saved")
 
+    def test_missing_label_cannot_answer_a_separate_dm(self):
+        question=self.ask("When is the demo?")
+        source=self.ask("Do you have that private map?")
+        self.reply("@private:label:Winter map",private_question=source,report=TEXT,memory=TEXT)
+        self.independent(source,question,"couldn't find")
+
+    def test_rename_during_lookup_invalidates_only_the_missing_receipt(self):
+        with self.db() as db:
+            self.records.put_note(db,"coordinator","map",0,LABEL,TEXT)
+        self.ask("Is Winter map saved?")
+        def rename(step):
+            if step==2:
+                with self.db() as db:
+                    self.records.put_note(db,"coordinator","map",1,"Winter map",TEXT)
+        self.w.after=rename
+        self.w.replies=[search("@private:label:Winter map"),http.response(dict(worker.END,report=TEXT))]
+        self.assertEqual(self.w.send(budget=12,urgent=False)[-1]["status"],"interrupted")
+        with self.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers").fetchone())
+
+    def test_superseded_revision_cannot_answer_a_separate_dm(self):
+        with self.db() as db:
+            self.records.put_note(db,"coordinator","map",0,LABEL,"First plan.")
+            self.records.put_note(db,"coordinator","map",1,LABEL,TEXT)
+        question=self.ask("When is the demo?")
+        source=self.ask("Check the previous note.")
+        self.reply("@private:map:1",private_question=source,report=TEXT,memory=TEXT)
+        self.independent(source,question,"couldn't find")
+
+    def test_checked_generated_inbox_can_be_quoted_but_does_not_disable_other_screening(self):
+        from studio import cloud_mail
+        address="astervenn-3c88e2249715f4b4c0ba@botsinbox.com"
+        cloud_mail.configure(self.w.path,"botsinbox",1,True,self.w.f.now,links=[
+            dict(member_id="coordinator",name="Aster Venn",address=address,account_id="example-id")])
+        self.ask("What's your email?")
+        self.reply("@accounts",report="Use "+address+".")
+        self.w.f.now+=5
+        self.ask("Please repeat it.")
+        self.reply("@accounts",report="Use "+address+" or 12345678.")
+        with self.db() as db:
+            replies=[r[0] for r in db.execute("""SELECT e.body FROM org_chat_answers a
+                JOIN org_events e ON e.id=a.report ORDER BY a.report""")]
+        self.assertEqual(replies[0],"Use "+address+".")
+        self.assertNotIn("12345678",replies[1])
+
+    def test_private_account_edit_does_not_trigger_mailbox_escalation(self):
+        from studio import cloud_mail
+        cloud_mail.configure(self.w.path,"botsinbox:coordinator",1,True,self.w.f.now)
+        self.ask("Remember my design label. Defer setup.")
+        self.reply(email_plan="defer",personal_account=MEMO)
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT plan FROM org_enrollment WHERE member_id='coordinator'").fetchone()[0],"")
+
+    def check_local_plan(self,lookup,plan,instruction,expected):
+        from studio import cloud_mail, org_inboxes
+        cloud_mail.configure(self.w.path,"botsinbox:coordinator",1,True,self.w.f.now)
+        q=self.ask("Check the account information. "+instruction)
+        self.reply(lookup,email_plan=plan,report="I checked. "+instruction)
+        store.init(self.w.path,self.w.f.now+5)
+        with self.db() as db:
+            status=org_inboxes._email_state(db,"coordinator")
+            self.assertEqual((status["state"],status["asked"]),expected)
+            self.assertFalse(db.execute("SELECT 1 FROM org_mail_requests").fetchone())
+            body,=db.execute("""SELECT e.body FROM org_chat_answers a JOIN org_events e
+                ON a.report=e.id WHERE a.message=?""",(q,)).fetchone()
+            return body
+
+    def test_private_lookup_records_manager_help_but_cannot_provision(self):
+        self.check_local_plan("@accounts","manager","Ask for setup help.",("needs_manager",1))
+
+    def test_missing_note_and_local_setup_choice_both_reach_owner(self):
+        body=self.check_local_plan("@private:label:Missing","defer","Wait to set up email.",("deferred",0))
+        self.assertIn("couldn't find",body)
+        self.assertIn("deferred",body)
+
+    def test_private_lookup_does_not_report_an_unsubmitted_provider_request(self):
+        body=self.check_local_plan("@accounts","botsinbox","I ordered a new inbox.",("choosing",0))
+        self.assertIn("No new inbox",body)
+        self.assertNotIn("I ordered",body)
+
+    def test_a_separate_setup_instruction_waits_for_its_own_turn(self):
+        from studio import cloud_mail, org_inboxes
+        cloud_mail.configure(self.w.path,"botsinbox:coordinator",1,True,self.w.f.now)
+        q=self.ask("List your personal accounts.")
+        second=self.ask("Ask for help setting up email.")
+        self.reply("@accounts",email_plan="manager",private_question=q,report="I requested help.")
+        with self.db() as db:
+            self.assertEqual(org_inboxes._email_state(db,"coordinator")["state"],"choosing")
+            body=db.execute("""SELECT e.body FROM org_chat_answers a JOIN org_events e
+                ON e.id=a.report WHERE a.message=?""",(q,)).fetchone()[0]
+            self.assertNotIn("I requested help",body)
+            self.assertIn("unchanged",body)
+            self.assertTrue(db.execute("SELECT unread FROM org_events WHERE id=?",(second,)).fetchone()[0])
+        self.w.f.now+=5
+        self.reply(email_plan="manager",report="I requested help.")
+        with self.db() as db:
+            self.assertEqual(org_inboxes._email_state(db,"coordinator")["asked"],1)
+
+    def test_held_setup_retains_requested_account_without_uncommitted_prose(self):
+        from studio import cloud_mail
+        self.ask("Remember my design email.")
+        self.reply(personal_account=MEMO)
+        self.w.f.now+=5
+        cloud_mail.configure(self.w.path,"botsinbox:coordinator",1,True,self.w.f.now)
+        q=self.ask("What is the design address? Can you also set up your inbox?")
+        self.ask("When is the workshop?")
+        self.reply("@accounts",email_plan="botsinbox",private_question=q,
+                   report="I ordered a mailbox. Design is "+MEMO["identifier"]+".")
+        with self.db() as db:
+            body=db.execute("""SELECT e.body FROM org_chat_answers a JOIN org_events e
+                ON e.id=a.report WHERE a.message=?""",(q,)).fetchone()[0]
+            self.assertIn(MEMO["identifier"],body)
+            self.assertIn("remembered",body)
+            self.assertNotIn("I ordered",body)
+            self.assertFalse(db.execute("SELECT 1 FROM org_mail_requests").fetchone())
+
     def test_lookup_without_edit(self):
         with self.db() as db:
             self.records.put_note(db,"coordinator","note",0,LABEL,TEXT)

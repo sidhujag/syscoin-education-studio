@@ -597,13 +597,16 @@ def questions(db,*,provider="",page=1,focus=None):
     """The overview keeps actionable receipts. Older pages include exact drafts for review."""
     briefs="org_public_briefs" if support.installed(db) else (
         "(SELECT NULL AS case_id,NULL AS held,NULL AS draft_revision,NULL AS reply_key)")
+    # Cases append and revisions increase on edit or reopen. Confirmation alone
+    # also changes the ordering, without changing the case revision.
     rows=db.execute(f"""WITH recent AS (
-        SELECT q.case_id,row_number() OVER activity AS position,count(*) OVER (PARTITION BY q.provider) AS total,
+        SELECT q.case_id,row_number() OVER activity AS position,count(*) OVER feed AS total,
+            sum(c.revision) OVER feed AS revisions,count(q.confirmed) OVER feed AS confirmations,
             count(*) FILTER (WHERE c.draft!='' AND c.status!='answered') OVER activity AS draft_number
         FROM org_public_questions q JOIN org_cases c ON c.id=q.case_id WHERE :provider='' OR q.provider=:provider
-        WINDOW activity AS (PARTITION BY q.provider ORDER BY
+        WINDOW feed AS (PARTITION BY q.provider),activity AS (feed ORDER BY
             max(c.updated_at,coalesce(q.confirmed,0)) DESC,c.revision DESC,q.at DESC,q.case_id DESC))
-        SELECT q.case_id,q.provider,q.account_id,recent.total,
+        SELECT q.case_id,q.provider,q.account_id,recent.total,recent.revisions,recent.confirmations,
         c.revision,c.status,CASE WHEN :page>1 OR recent.position<=16 OR t.status!='answered' OR q.case_id=:focus
             THEN c.draft ELSE '' END AS draft,
         c.citation,t.url,t.reply_url,q.confirmed,q.evidence,COALESCE(b.held,0) AS held,
@@ -624,12 +627,14 @@ def questions(db,*,provider="",page=1,focus=None):
                            AND s.url=t.reply_url AND s.created_at=t.answered_at))))
         ORDER BY (t.status!='answered' AND coalesce(b.held,0)=0 AND original_reply IS NOT NULL) DESC,recent.position""",
         dict(page=page,provider=provider,focus=focus))
-    items,pages=[],{}
+    items,pages,versions=[],{},{}
     for row in rows:
         item=dict(row)
-        pages[item["provider"]]=(item.pop("total")+15)//16
+        total=item.pop("total")
+        pages[item["provider"]]=(total+15)//16
+        versions[item["provider"]]=f"{total}:{item.pop('revisions')}:{item.pop('confirmations')}"
         items.append(item)
-    return dict(questions=items,question_pages=pages)
+    return dict(questions=items,question_pages=pages,question_versions=versions)
 
 
 def human(db,now,data):

@@ -5928,3 +5928,35 @@ for(const width of [320,1180])test("Older public questions retain the original r
   assert.deepEqual(posts.map(r=>r.body.action),["questions","questions","questions","draft_answer"]);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
+
+for(const width of [320,1180])test("Question paging restarts visibly when a new arrival shifts a confirmed answer at "+width,async t=>{
+  const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
+  const question=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
+  const rows=Array.from({length:32},(_,i)=>question(i+2));
+  rows.splice(15,0,{...question(1),status:"answered",revision:3,draft:"The first answer.",citation:"https://syscoin.org/learn",
+    reply_url:"https://x.com/i/web/status/71",confirmed:now,evidence:"https://x.com/i/web/status/72"});
+  const page=n=>({questions:rows.slice((n-1)*16,n*16),question_pages:{x:3},question_versions:{x:String(rows.length)}});
+  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],...page(1)};
+  handlers.public=data=>page(data.page);
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  const receipts=p.locator("#project-receipts"),notice=p.locator("#project-result");
+  const go=async(direction,n)=>{
+    await receipts.getByText(direction+" questions").click();
+    await receipts.getByText("Questions · "+n+" of 3").waitFor();
+  };
+  await go("Older",2);await go("Older",3);await go("Newer",2);
+  assert.equal(await notice.textContent(),"");
+  rows.unshift(question(34));
+  await go("Newer",1);
+  assert.match(await notice.textContent(),/Questions changed.*page 1/);
+  await go("Older",2);
+  assert.equal(await notice.textContent(),"");
+  await receipts.getByText("Question #1 · requester confirmed").click();
+  assert.equal(await receipts.getByText("Observed reply").getAttribute("href"),rows[16].reply_url);
+  rows.unshift(question(35));
+  await go("Older",1);
+  assert.match(await notice.textContent(),/Questions changed.*page 1/);
+  await receipts.getByText("Question #35 · unanswered").waitFor();
+  assert.deepEqual(posts.map(r=>r.body),[2,3,2,1,2,3,1].map(page=>({action:"questions",provider:"x",page})));
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});

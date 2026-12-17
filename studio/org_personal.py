@@ -141,6 +141,11 @@ def _identifier(channel,value):
     return name
 
 
+# Provisioning appends a random 20-hex suffix. Digit runs there are normal
+# for this exact verified format. User-entered handles keep stricter checks.
+_ALIAS=re.compile(r"(?<![\w.+-])[a-z0-9]{1,11}-[a-f0-9]{20}@botsinbox\.com(?![\w-]|\.\w)")
+
+
 def _linked(db,actor,now):
     """Read metadata only. Keep connection versions out of the model's view."""
     for row in db.execute("""SELECT a.channel,a.provider,a.handle,a.account_id,p.revision
@@ -155,7 +160,8 @@ def _linked(db,actor,now):
         elif channel not in ("x","reddit") or slot!=channel:
             continue
         try:
-            name=_identifier(channel,value)
+            generated=channel=="email" and provider=="botsinbox" and _ALIAS.fullmatch(value)
+            name=org_mail._address(value) if generated else _identifier(channel,value)
         except ValueError:
             continue
         yield (dict(source="verified",channel=channel,label=_PROVIDERS[provider],identifier=name),
@@ -243,6 +249,9 @@ def lookup(db,who,query,inputs,now,context):
     actor=who["id"]
     rows,pin=_directory(db,actor,now)
     inputs.personal_views.append((actor,pin))
+    inputs.verified_aliases={org_requests._key(actor,r["identifier"]) for r in rows
+                             if r["source"]=="verified" and r["channel"]=="email"
+                             and _ALIAS.fullmatch(r["identifier"])}
     return {"accounts":rows}
 
 
@@ -294,14 +303,19 @@ def private_reply(who,result,*,inputs=None):
     """Project only a private answer and directory action before any work is staged."""
     change=result.get("personal_account")
     note=result.get("private_note")
-    notes=note is not None or bool(getattr(inputs,"private_views",()))
+    notes=note is not None or bool(getattr(inputs,"private_views",())) or getattr(inputs,"private_lookup",False)
     accounts=change is not None or bool(getattr(inputs,"personal_views",()))
     report=result["report"]
     other=result.get("other_answer","").strip()
-    if change is not None or _PRIVATE.search(unicodedata.normalize("NFKC",report)):
+    def sensitive(text):
+        allowed=getattr(inputs,"verified_aliases",())
+        if allowed:
+            text=_ALIAS.sub(lambda m:" " if org_requests._key(who["id"],m[0]) in allowed else m[0],text)
+        return _PRIVATE.search(unicodedata.normalize("NFKC",text))
+    if change is not None or sensitive(report):
         # Never repeat the proposed edit. The commit supplies the actual receipt.
         report="Check the private account list. I can't confirm that information."
-    if other==result["report"].strip() or _PRIVATE.search(unicodedata.normalize("NFKC",other)):
+    if other==result["report"].strip() or sensitive(other):
         other=""
     # The directory is not a source for other tools, work, alerts, reminders,
     # messages, or persistent memory. An owner can still request a Meet exit.
@@ -318,14 +332,35 @@ def private_reply(who,result,*,inputs=None):
     if notes:
         # The note handler supplies its own receipt. A lookup must never echo
         # note contents in the report. Preserve both choices for mutual refusal.
+        receipt=("I couldn't find a matching private note." if note is None and not inputs.private_views
+                 else "I kept the private note contents out of chat.")
         reply.update(private_note=note,title="Private notes",other_answer="",
-                     report=_SEPARATE if accounts else "I kept the private note contents out of chat.")
+                     report=_SEPARATE if accounts else receipt)
     scope=getattr(inputs,"personal_scope",None)
-    if scope and len(ids:=org_replies.questions(scope[1]))>1:
+    ids=org_replies.questions(scope[1]) if scope else []
+    if len(ids)>1:
         # A private lookup cannot supply an answer to an unrelated DM.
         source=result.get("private_question")
         reply["private_question"]=source if type(source) is int and source in ids else 0
         if not source or reply.get("meet_request")!=source or change is not None or notes:
+            reply["other_answer"]=""
+    if scope and "email_setup" in scope[1] and change is None and note is None:
+        # A lookup can accompany a local choice about this member's own
+        # setup. No provider request, message or private text goes with it.
+        plan=result.get("email_plan")
+        if len(ids)==1 and plan in ("manager","defer"):
+            reply["email_plan"]=plan
+            if notes:
+                reply["report"]+=(" I requested help with email setup." if plan=="manager"
+                                  else " I deferred email setup.")
+        elif plan:
+            # A provider request cannot run during a private lookup. With
+            # more than one DM we also cannot assign the local choice to
+            # this one. Use a receipt instead of the uncommitted claim.
+            if notes:
+                reply["report"]+=" No new inbox was requested. Email setup is unchanged."
+            else:
+                reply["setup_held"]=True
             reply["other_answer"]=""
     return reply
 
@@ -334,6 +369,17 @@ def apply(db,who,context,result,now,*,inputs=None):
     """Called inside the existing turn commit. A remembered name never changes a connection."""
     change=result.get("personal_account")
     if change is None:
+        if result.get("setup_held") and getattr(inputs,"personal_views",()):
+            # Keep requested identifiers from the verified view, without
+            # copying any prose about an action we did not take.
+            receipt="No new inbox was requested. Email setup is unchanged."
+            for entry in _directory(db,who["id"],now)[0]:
+                identifier=entry["identifier"]
+                if re.search(r"(?<![\w@.+-])"+re.escape(identifier)+r"(?![\w@+-]|\.\w)",result["report"],re.I):
+                    line=f'\n{entry["label"]} ({entry["source"]}) · {identifier}'
+                    if len(receipt)+len(line)<=1700:
+                        receipt+=line
+            return receipt
         return
     if result.get("private_note") is not None or getattr(inputs,"private_views",()):
         return _SEPARATE

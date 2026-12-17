@@ -375,8 +375,11 @@ def apply(db,who,context,result,now,*,inputs=None):
             receipt="No new inbox was requested. Email setup is unchanged."
             for entry in _directory(db,who["id"],now)[0]:
                 identifier=entry["identifier"]
-                if re.search(r"(?<![\w@.+-])"+re.escape(identifier)+r"(?![\w@+-]|\.\w)",result["report"],re.I):
-                    line=f'\n{entry["label"]} ({entry["source"]}) · {identifier}'
+                mention="" if entry["channel"]=="email" else "@?"
+                pattern=r"(?<![\w@.+-])"+mention+re.escape(identifier)+r"(?![\w@+-]|\.\w)"
+                if found:=re.search(pattern,result["report"],re.I):
+                    shown=("@"+identifier if found[0].startswith("@") else identifier)
+                    line=f'\n{entry["label"]} ({entry["source"]}) · {shown}'
                     if len(receipt)+len(line)<=1700:
                         receipt+=line
             return receipt

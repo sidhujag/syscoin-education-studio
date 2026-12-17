@@ -185,6 +185,24 @@ class PrivateDelivery(TestCase):
             self.assertNotIn("I ordered",body)
             self.assertFalse(db.execute("SELECT 1 FROM org_mail_requests").fetchone())
 
+    def test_held_setup_retains_a_tag_but_does_not_expand_partial_matches(self):
+        from studio import cloud_mail
+        for name in ("@rose_fi","@rose","@design"):
+            self.ask("Remember the design profile.")
+            self.reply(personal_account=dict(MEMO,channel="x",identifier=name))
+            self.w.f.now+=5
+        cloud_mail.configure(self.w.path,"botsinbox:coordinator",1,True,self.w.f.now)
+        q=self.ask("Which X handle should I use? Can you also set up email?")
+        self.ask("When is the demo?")
+        self.reply("@accounts",email_plan="manager",private_question=q,
+                   report="I asked for help. Try @rose_fi. Contact design@example.invalid.")
+        with self.db() as db:
+            body=db.execute("""SELECT e.body FROM org_chat_answers a JOIN org_events e
+                ON e.id=a.report WHERE a.message=?""",(q,)).fetchone()[0]
+            self.assertIn("@rose_fi",body)
+            self.assertEqual(body.count("remembered"),1)
+            self.assertNotIn("I asked for help",body)
+
     def test_lookup_without_edit(self):
         with self.db() as db:
             self.records.put_note(db,"coordinator","note",0,LABEL,TEXT)

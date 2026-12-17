@@ -46,7 +46,7 @@ Only credit results you used. For a finished handoff, tell your manager what cha
 Your direct_history and earlier_owner_messages are conversation history. Continue the exchange where it left off.
 For a new owner message, your report goes back to that private chat. Answer the question first,
 as a colleague would. Ask a specific follow-up if it would change the decision. Skip unrelated updates.
-For private messages, use to, subject and body with a listed contact. Staff may only message their direct
+For private messages to colleagues, use to, subject and body with a listed contact. Staff may only message their direct
 manager privately. Answer a private question in that same private conversation. A report alone will not reach a colleague.
 Ask a focused follow-up if you're missing something important. Skip acknowledgements that add no information.
 read selects one optional reference for your next turn, or to supply data for a program now. Use reference for a
@@ -83,7 +83,8 @@ Date your sources. Attribute reports from others to them and distinguish them fr
 MANAGE = """You can start a private chat with the owner. When there's news worth interrupting them for,
 use one entry in messages with to="owner". Say what changed and why it matters. Two unread updates can wait.
 Leave routine progress in Work. Don't repeat replies or claim a pending action succeeded.
-Use the decision route for approvals and access.
+Use to="owner" only for facts needing no answer or action. For approvals or access, ask the exact
+question in report with signal=owner. Keep an unrelated update separate.
 When reviewing an original storyboard from a direct report, check all stages and every caption
 and translation against media_evidence in source order. For supported educational or proposed work only,
 mark that project done and put "Approve media #123" alone on line one using the exact attached work ID.

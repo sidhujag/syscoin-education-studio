@@ -74,6 +74,20 @@ class PrivateUpdates(TestCase):
         self.assertEqual(self.f.one("""SELECT e.body FROM org_chat_answers a JOIN org_events e
             ON e.id=a.report WHERE a.message=?""",question)[0],"The translation lead checked it.")
 
+    def test_read_reply_cannot_return_as_a_reformatted_update(self):
+        f=self.f
+        f.ask("engineering","What did the team reproduce?")
+        self.turn("engineering",[],report=NEWS)
+        with org_store.database(f.path,write=True) as db:
+            thread="dm:engineering"
+            report=org_chat.history(db,f.now,thread)["items"][-1]["id"]
+            org_chat.seen(db,dict(thread=thread,through=report))
+        f.restart()
+        self.turn("engineering",[update(NEWS.swapcase().replace(" ","  "))])
+        self.assertEqual(self.notes(),[])
+        with org_store.database(f.path) as db:
+            self.assertEqual(org_chat.inbox(db,f.now)["unread"],0)
+
     def test_approval_stays_open_even_after_reading_the_update(self):
         f=self.f
         question="May I publish the approved glossary?"

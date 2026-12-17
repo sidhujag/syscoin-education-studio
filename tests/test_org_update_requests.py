@@ -1,0 +1,109 @@
+"""Optional owner news and decision requests are distinct on the same worker turn."""
+from unittest import TestCase
+
+from studio import org_chat, org_decisions, org_store as store
+from tests import test_org_owner_updates as updates
+
+
+class UpdateRequests(TestCase):
+    def test_facts_do_not_turn_into_access_requests(self):
+        for text in (
+            "The inbox provider failed to connect. Two replies are delayed.",
+            "We set up AgentMail yesterday. All six addresses now receive messages.",
+            "The AgentMail dashboard link is broken.",
+            "Link to the inbox provider dashboard is broken.",
+            "Access was restored. The team can connect again.",
+            "We granted access yesterday. Approval is on file.",
+            "No pudimos conectar el proveedor de correo.",
+            "Podemos recibir mensajes de nuevo.",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(org_chat._asks_for_permission(text))
+
+    def test_requests_are_recognized_by_wording_independently_of_service(self):
+        for text in (
+            "Can I get access to AgentMail?",
+            "Could you give us access to the inbox provider?",
+            "I have a draft ready, could you authorize it?",
+            "Please connect an inbox provider for our team.",
+            "The build is ready. Could you please grant us read access?",
+            "May I publish the revised guide?",
+            "Can you approve the draft?",
+            "¿Me das acceso al panel?",
+            "¿Puedes darnos permiso para publicar?",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(org_chat._asks_for_permission(text))
+
+    def test_existing_grants_negations_and_work_on_permission_errors_are_news(self):
+        for text in (
+            "We have access to the dashboard.",
+            "Have access to the dashboard now. The schedule is ready.",
+            "Permission to publish was granted this afternoon.",
+            "We requested access yesterday.",
+            "I’m not requesting permission to publish.",
+            "We need no additional access. Existing permissions are sufficient.",
+            "We need to fix the permissions check.",
+            "We need to fix access errors on the dashboard.",
+            "The team needs a new access log.",
+            "Ya tenemos acceso al panel.",
+            "No necesitamos permiso para publicar.",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(org_chat._asks_for_permission(text))
+
+    def test_direct_and_polite_requests_belong_on_the_decision_route(self):
+        for text in (
+            "I'm requesting access to the dashboard for the team.",
+            "I’m requesting your permission to publish the corrected guide.",
+            "We are asking for permission to publish.",
+            "The brief is ready, please approve it.",
+            "Can I have permission to use the studio?",
+            "We need you to grant access for the team.",
+            "Please give the team access now.",
+            "Requesting approval to publish the revised release notes.",
+            "Permission to publish the corrected guide, please?",
+            "I'd like your approval to publish the revised notes.",
+            "The team needs your approval to send the corrected announcement.",
+            "Solicito permiso para publicar la guía corregida.",
+            "¿Me das permiso para publicar la guía corregida?",
+            "El borrador está listo, por favor autoriza la revisión.",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(org_chat._asks_for_permission(text))
+
+    def turn(self,subject,body,**fields):
+        t=updates.PrivateUpdates()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        t.turn("engineering",[dict(updates.update(body),subject=subject)],
+               deliverable=updates.runtime.BRIEF,**fields)
+        t.f.restart()
+        self.assertEqual(t.f.one("SELECT count(*) FROM org_work")[0],1)
+        with store.database(t.f.path) as db:
+            return ([r[1] for r in t.notes()],
+                    [r["question"] for r in org_decisions.owner_requests(db,t.f.now)],
+                    org_chat.inbox(db,t.f.now)["unread"])
+
+    def test_factual_update_can_accompany_a_separate_approval(self):
+        news="The provider failed to connect. Two replies are delayed."
+        question="Should we publish the revised draft?"
+        self.assertEqual(self.turn("Inbox provider",news,signal="owner",report=question),([news],[question],2))
+
+    def test_permission_question_in_subject_does_not_create_a_decision(self):
+        self.assertEqual(self.turn("Please grant me access","The build is ready."),([],[],0))
+
+    def test_request_echo_does_not_displace_the_real_decision(self):
+        question="May we publish the guide?"
+        self.assertEqual(self.turn("Release","Could you approve publication?",signal="owner",report=question),
+                         ([],[question],1))
+
+    def test_approval_and_unrelated_status_survive_restart_independently(self):
+        question="Should we publish the release notes?"
+        news="We need to fix access errors on the dashboard. Three users are blocked."
+        self.assertEqual(self.turn("Status",news,signal="owner",report=question),([news],[question],2))
+
+    def test_polite_request_cannot_duplicate_a_decision(self):
+        question="Should we publish the release notes?"
+        self.assertEqual(self.turn("Release","I'd like your approval to publish the revised notes.",
+                                   signal="owner",report=question),([],[question],1))

@@ -1640,7 +1640,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             org_decisions.direct(db,now,report_id,context,result)
     if update and not (held or failures or rejected or correction or pending_answer):
         try:
-            org_chat.owner_update(db,now,who,context,update,work_id)
+            org_chat.owner_update(db,now,who,context,update,work_id,reports=(chat_report,report_id))
         except ValueError as error:
             # The optional message must never replace an independent answer.
             event(db,now,actor,"returned","Private update held",str(error))

@@ -113,36 +113,108 @@ def answer(db, actor, report, messages):
             db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)", (report,msg["id"]))
 
 
-def owner_update(db,now,who,context,mail,work_id):
+def _asks_for_permission(text):
+    """Keep requests on the decision route. Reporting a failure or a past grant is news."""
+    from . import org_inboxes
+    permission=r"(?:access|permissions?|approval|authori[sz]ation|acceso|permisos?|aprobaci[oó]n|autorizaci[oó]n)"
+    text=text.casefold().replace("’","'")
+    # Keep a trailing "please" on the question, but split before "please approve".
+    text=re.sub(r",\s*(please|por favor)(?=[.!?]|$)",r" \1",text)
+    for part in re.split(r"[.!¿¡,;:—–\n]|(?<=\?)",text):
+        clause=" ".join(part.split())
+        if not clause:
+            continue
+        # A polite fragment can be the whole question. A statement that
+        # permission to do something was granted is a different act.
+        if clause.endswith(("?"," please"," por favor")) and re.match(rf"{permission} (?:to|for|para) ",clause):
+            return True
+        clause=clause.rstrip("?")
+        if re.match(rf"may (?:i|we)\b|{permission} (?:needed|required|requested)$",clause):
+            return True
+        action=re.sub(r"^(?:(?:(?:can|could|will|would) (?:you|i|we)|(?:i|we) need you to|puedes?|podr[ií]as?|"
+                      r"puedo|podemos|podr[ií]amos|me|nos|please|kindly|por favor) )+","",clause)
+        if action==clause and action.startswith(("have ","tener ")):
+            continue
+        if re.match(r"(?:approve|authori[sz]e|allow|enable|activate|reconnect|connect|configure|set up|"
+                    r"aprueba|aprobar|autorizar?|habilitar?|activar?|conectar?|configurar?|vincular?)\b",action):
+            return True
+        if re.match(r"(?:link|add|agregar?)\b(?! (?:to|is|was|failed|expired)\b)",action) and org_inboxes._access_request(action):
+            return True
+        # Require a direct object. "We need to fix access" and "we need no
+        # additional access" must not match "we need access".
+        request=re.match(r"(?:(?:(?:i|we)(?:'m|'re| am| are)? )?(?:request(?:ing)?|asking for|need)|"
+                         r"(?:i|we)(?:'d| would) like|(?!(?:no|nobody|nadie)\b)(?:(?:the|el|la) )?\w+ (?:needs|necesita)|"
+                         r"give|grant|provide|restore|renew|get|have|obtain|da(?:s|me|nos)?|dar(?:me|nos)?|"
+                         r"concede(?:r|me|nos)?|necesit(?:o|amos)|solicit(?:o|amos)|tener|obtener) ",action)
+        if request and re.match(rf"(?:(?!(?:no|not|to|sin)\b)[\w-]+ ){{0,4}}{permission}"
+                                r"(?=$| (?:to|for|on|from|as|so|now|today|please|a|al|para|de|en|ahora|hoy|por favor)\b)",
+                                action[request.end():]):
+            return True
+    return False
+
+
+def _link_update(db,message,work):
+    # A report can own an unrelated deliverable. Display a chat attachment
+    # only when the author explicitly chose that revision for the owner.
+    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_update_work(
+        message INTEGER PRIMARY KEY REFERENCES org_events(id),
+        work_id INTEGER NOT NULL REFERENCES org_work(id))""")
+    db.execute("INSERT INTO org_chat_update_work VALUES(?,?)",(message,work))
+
+
+def update_work(db,events):
+    if not events or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_update_work'").fetchone():
+        return {}
+    return dict(db.execute("""SELECT message,work_id FROM org_chat_update_work
+        WHERE message IN (SELECT value FROM json_each(?))""",(store.compact(events),)))
+
+
+def owner_update(db,now,who,context,mail,work_id,*,reports=()):
     """One optional private note. Reading it never resolves a decision or schedules a turn."""
-    from . import org_inboxes, org_review_links, org_work
+    from . import org_review_links, org_work
     if (who["rank"]=="staff" or context.get("simulation") or mail.get("to")!="owner"
             or any(mail.get(k) for k in ("action","answering","attendance_for","needs_reply","for_owner","check_in"))):
         return
     actor=who["id"]
     subject=store.clean(mail["subject"],125,"subject",optional=True) or "Update"
     body=store.clean(mail["body"],1200,"message")
-    if org_inboxes._access_request(subject+" "+body):
+    if _asks_for_permission(subject) or _asks_for_permission(body):
         return
     attachment=org_work.attachment(db,context,mail.get("attach_work",0),work_id)
     def key(text):
         return " ".join(text.casefold().split())
     # The owner read cursor is independent of worker mail. Keep the same two
     # pending slots as ordinary private messages. Replies never use these slots.
-    recent=list(db.execute("""SELECT e.id,e.kind,e.body,e.work_id,e.id>coalesce(s.through,0) AS pending
+    target=key(body)
+    # Normalize all recent replies, decisions and updates consistently. Check
+    # source validity only for a matching message or a pending update.
+    recent=[row for row in db.execute("""SELECT e.id,e.kind,e.body,e.id>coalesce(s.through,0) AS pending
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         LEFT JOIN org_chat_seen s ON s.thread=l.thread
-        WHERE l.thread=? AND e.member_id=? AND (e.created_at=? OR (e.created_at>? AND e.body=?) OR
-            (e.kind='owner_update' AND (e.created_at>? OR e.id>coalesce(s.through,0))))""",
-        ("dm:"+actor,actor,now,now-store.DAY,body,now-store.DAY)))
+        WHERE l.thread=? AND e.member_id=? AND (e.created_at>? OR
+            (e.kind='owner_update' AND e.id>coalesce(s.through,0)))""",("dm:"+actor,actor,now-store.DAY))
+        if (row["kind"]=="owner_update" and row["pending"])
+        or key(row["body"])==target]
     hidden=_held(db,now,[row["id"] for row in recent]) if recent else set()
     visible=[row for row in recent if row["id"] not in hidden]
-    if (sum(row["kind"]=="owner_update" and row["pending"] for row in visible)>=2
-            or any(key(row["body"])==key(body) and row["work_id"]==attachment for row in visible)):
+    identical=[row["id"] for row in visible if key(row["body"])==target]
+    if identical:
+        shown=update_work(db,identical)
+        if not attachment or attachment in shown.values():
+            return
+        # Put an explicitly requested attachment on this turn's actual DM.
+        # Never edit an older message that may already have been read.
+        for report in reports:
+            if report in identical and report not in shown:
+                _link_update(db,report,attachment)
+                return
+    if sum(row["kind"]=="owner_update" and row["pending"] for row in visible)>=2:
         return
     jobs=org_review_links.dependencies(db,context,mail,prior=True,attachment=attachment)
     sent=store.event(db,now,actor,"owner_update",subject,body,peer="owner",work_id=attachment)
     org_review_links.bind(db,sent,jobs)
+    if attachment:
+        _link_update(db,sent,attachment)
     return sent
 
 

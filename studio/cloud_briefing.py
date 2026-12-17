@@ -97,14 +97,53 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                     stale_groups=inbox["stale_groups"],archived_groups=inbox["archived_groups"])
 
 
+def _update_work(db,now,links,*,detail=False):
+    """Only the exact current revision explicitly attached to a private owner update."""
+    if not links:
+        return {}
+    rows=db.execute("""SELECT e.id AS message,w.id,w.version,w.title,w.kind,
+            CASE WHEN ? THEN w.body END AS body
+        FROM org_events e JOIN org_chat_log l ON l.event_id=e.id AND l.thread='dm:'||e.member_id
+        JOIN org_chat_update_work u ON u.message=e.id
+        JOIN org_work w ON w.id=u.work_id AND w.member_id=e.member_id
+        WHERE e.id IN (SELECT value FROM json_each(?))
+          AND NOT EXISTS (SELECT 1 FROM org_simulated_events s WHERE s.id=e.id)
+          AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)
+          AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)""",
+        (detail,org_store.compact(list(links)))).fetchall()
+    held=org_lineage.Inputs().filter(db,now,"work",(r["id"] for r in rows))
+    fields=("id","version","title","body") if detail else ("id","version","title")
+    return {r["message"]:{key:r[key] for key in fields} for r in rows if r["id"] not in held
+            and (r["kind"]!="storyboard" or org_storyboard.review_flags(db,r["id"]).get("media_review")!="held")}
+
+
+def update_attachments(db,now,items):
+    """Chat history already masks held messages. Keep full briefs out of polling responses."""
+    pending=org_chat.update_work(db,[m["id"] for m in items if not m.get("held") and not m.get("simulated")])
+    available=_update_work(db,now,pending)
+    for item in items:
+        if item["id"] not in pending:
+            continue
+        if item["id"] in available:
+            item["work"]=available[item["id"]]
+        else:
+            item["work_unavailable"]=True
+
+
 def details(swarm,item,now=None):
     """Resolve the current owner-visible brief on demand. Never return raw work inputs."""
-    match = re.fullmatch(r"(project|case|decision):([1-9][0-9]{0,17})",item)
+    match = re.fullmatch(r"(project|case|decision|update):([1-9][0-9]{0,17})",item)
     if not match:
         raise ValueError("Choose a project or case.")
     kind,key = match[1],int(match[2])
     now = int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
+        if kind=="update":
+            if not org_chat._held(db,now,[key]):
+                work=_update_work(db,now,org_chat.update_work(db,[key]),detail=True).get(key)
+                if work:
+                    return dict(message_id=key,work=work)
+            raise org_store.Conflict("This attachment is no longer available. Refresh the conversation.")
         if kind=="decision":
             decision=next(org_decisions.owner_requests(db,now,key),None)
             if decision:
@@ -157,12 +196,15 @@ def details(swarm,item,now=None):
 def conversation(swarm,thread,before):
     from . import org_steering
     with org_store.database(swarm.db_path) as db:
-        page=org_chat.history(db,int(time.time()),thread,before,owner=True)
+        now=int(time.time())
+        page=org_chat.history(db,now,thread,before,owner=True)
+        update_attachments(db,now,page["items"])
         steering=org_steering.receipts(db,[m["id"] for m in page["items"] if not m.get("held")])
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
             cloud_media.describe(pool,page["items"],db=db)
-        keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject")
+        keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
+              "work","work_unavailable")
         return dict(thread=thread,before=page["before"],group=page["group"],**page["owner"],
                     items=[{**{k:item[k] for k in keys if k in item},
                             **({"direction":steering[item["id"]]} if item["id"] in steering else {})}

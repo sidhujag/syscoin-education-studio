@@ -221,7 +221,8 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before, owner=True)
-                from . import cloud_direct, org_attendance
+                from . import cloud_briefing, cloud_direct, org_attendance
+                cloud_briefing.update_attachments(db,now,history["items"])
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar
@@ -240,7 +241,8 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,history["items"],db=db)
-            keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated")
+            keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
+                    "work","work_unavailable")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],

@@ -1043,6 +1043,22 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # Another worker supplied the answer during inference. Keep the usage
         # receipt, with no stale handoff, learning, or change to the calendar.
         return _complete_turn(db,settings(db),key,now,usage,"Support request changed")
+    # The original DM is still unread here. Check audience before accepting
+    # its edit, under the same write lock as the answer and delivery cursor.
+    private_note=bool(inputs and inputs.private_views) or result.get("private_note") is not None
+    directory=private_note or bool(inputs and inputs.personal_views) or result.get("personal_account") is not None
+    account=None
+    if directory:
+        from . import org_personal
+        if not inputs or not inputs.personal_scope or not org_personal.worker_private(db,who,context,now):
+            raise Interrupted()
+        if result.get("private_question")==0:
+            account=Held("No changes made. I couldn't match the private request to one message.")
+        elif private_note:
+            from . import org_private_notes
+            account=org_private_notes.apply(db,who,context,result,now,inputs=inputs,records=inputs.private_records)
+        else:
+            account=org_personal.apply(db,who,context,result,now,inputs=inputs)
     from . import org_inboxes
     result=org_inboxes.coordinate(db,context,result,now)
     manager = who["rank"] != "staff"
@@ -1114,8 +1130,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     shown = org_projects.offered(db,actor,context["projects"]) if not reader and context.get("projects") else None
     retry = None
     delivery = context
-    if staffing in ("retire","replace") and (source:=_staffing_target(context,result)) is not None:
-        # The authoritative succession receipt replaces the whole report.
+    source=result.get("private_question") if directory else None
+    if staffing in ("retire","replace"):
+        source=_staffing_target(context,result)
+    if source is not None:
+        # A private or succession receipt replaces the whole report.
         # Keep other questions and their attachment cursors intact. Use the
         # full original context for staffing checks and all other actions.
         pending = set(org_replies.questions(context)) - {source}
@@ -1294,7 +1313,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         result.get("other_answer_for") and result["other_answer_for"] in org_replies.questions(delivery))
     if reserved:
         attendance_result=dict(attendance_result,other_answer="")
-    if _separate_attendance(db,actor,now,context,attendance_result,attendance,delivery["messages"],unsent=unsent):
+    # A private receipt doesn't identify a sibling DM as an attendance question.
+    attendance_context=delivery if directory and not result.get("meet_request") else context
+    if _separate_attendance(db,actor,now,attendance_context,attendance_result,attendance,delivery["messages"],unsent=unsent):
         attendance=None
         if not reserved:
             task_answer=""
@@ -1324,7 +1345,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
               ("signup",registration,"Registration"),("correspondence",correspondence,"Email"),
               ("pause_grant",pause,"Permission pause"),("repo_change",proposal,"Engineering proposal"),
               ("guide",guide,"Guide"),("skill",skill,"Skill"),("economy",contribution,"Credit"))
-    external=(pause,experiment,post,rollout,request,proposal)
+    external=(pause,experiment,post,rollout,request,proposal,account)
     tools=(guide,skill,contribution)
     if any(external) or correspondence or registration:
         # These actions have their own delivery/review path. Do not circulate
@@ -1419,7 +1440,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             if context.get("group_request"):
                 team="Team action recorded."
         action_receipt=" ".join(filter(None,(staged,team,*other_receipts)))
-        title=("Permission pause" if pause else "Meet attendance" if attendance else "Inbox request" if mailbox else
+        title=("Private notes" if private_note else "Private accounts" if account else "Permission pause" if pause else "Meet attendance" if attendance else "Inbox request" if mailbox else
                "Study decision" if experiment else "Project account" if post else "RPC rollout" if rollout else
                "Service request" if request else "Email" if correspondence else
                "Account registration" if registration else
@@ -1464,9 +1485,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             memory = ""
             result = dict(result,follow_up="",team_lesson="")
     event_title,event_body=delegation or (title,report)
-    report_id = event(db,now,actor,signal,event_title,event_body,
+    report_id = event(db,now,actor,"private_note" if private_note else "personal_account" if directory else signal,event_title,event_body,
                       attention=signal in ("owner","delegate") or repeats == 1,
                       sources=links,work_id=report_work,reply_to=retry or pending_answer)
+    if directory:
+        org_personal.isolate(db,report_id,delivery)
     if review_job is not None and signal in ("owner","delegate"):
         org_decisions.bind_review(db,report_id,review_job)
     if signal=="delegate":
@@ -1688,7 +1711,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # A retained packet cannot keep waking the same actor every five seconds.
     # New mail can still interrupt the wait, including an owner correction.
     ordinary = next_at
-    cutoff = invited_through if retry else 0
+    cutoff = invited_through if retry or (directory and result.get("private_question")==0) else 0
     if retry:
         next_at = max(now+3600,ordinary) if repeats else min(now+900,ordinary)
     # Group cursors cover only posts actually supplied. Preserve directed
@@ -1901,6 +1924,15 @@ def process_one(swarm, *, clock=time.time):
             if images and not recording:
                 instructions += ("\nUse attached previews with their matching messages. Video frames are samples "
                                  "without sound. Say when you need more detail.")
+            if not exchange:
+                # Wait for group routing, staff checks and the final tool allowance.
+                from . import org_personal
+                instructions+=org_personal.offer(db,who,context,schema,now,worker=inputs,browse=offer_lookup)
+                if inputs.personal_scope and (records:=getattr(swarm,"org_private_records",None)) is not None:
+                    from . import org_private_notes
+                    inputs.private_records=records
+                    instructions+=org_private_notes.offer(db,who,context,schema,now,records=records,
+                                                          worker=inputs,browse=offer_lookup)
         phase = "checking the reply format"
         program_continuation = False
         def before_send():
@@ -1952,6 +1984,9 @@ def process_one(swarm, *, clock=time.time):
         # Owner Stop, lease expiry and changed inputs still fence the commit.
         if not contract._matches(result,schema):
             raise ValueError("The turn did not match the member's role.")
+        if (inputs.personal_views or inputs.private_views or result.get("personal_account") is not None
+                or result.get("private_note") is not None):
+            result=org_personal.private_reply(who,result,inputs=inputs)
         with database(path) as db:
             _live(db,key,int(clock()))
         phase = "checking a reading"

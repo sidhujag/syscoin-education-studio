@@ -59,6 +59,12 @@ def edit(service,data):
             raise ValueError("Choose X or Reddit.")
         revision=store.integer(data["revision"],0,2**53-1,"connection revision")
         _vault(service,data["provider"],revision,data if op=="save" else None)
+    elif op=="questions" and keys=={"action","provider","page"}:
+        with store.database(path) as db:
+            if not ledger.installed(db) or data["provider"] not in ledger.PROVIDERS:
+                raise ValueError("Select a project account.")
+            return ledger.questions(db,provider=data["provider"],
+                                    page=store.integer(data["page"],1,2**40,"question page"))
     elif op in ("media_export","media_file","media_confirm","media_withdraw"):
         with store.database(path,write=True) as db:
             now=int(time.time())
@@ -91,7 +97,9 @@ def edit(service,data):
         with store.database(path,write=True) as db:
             if not ledger.installed(db):
                 raise ValueError("No linked public cases.")
-            ledger.human(db,int(time.time()),data)
+            now=int(time.time())
+            ledger.human(db,now,data)
+            return ledger.view(db,now,focus=data["case_id"])
     else:
         raise ValueError("Check the project account action.")
     with store.database(path) as db:

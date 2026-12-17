@@ -396,9 +396,14 @@ def replay_filter(db):
     A result may only return to a model through the checked service receipt path.
     Match the recorded event, never a message's wording or title.
     """
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_service_requests'").fetchone():
-        return " AND e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)"
-    return ""
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE name IN "
+                                     "('org_service_requests','org_private_exchanges')")}
+    extra=""
+    if "org_service_requests" in tables:
+        extra+=" AND e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)"
+    if "org_private_exchanges" in tables:
+        extra+=" AND e.id NOT IN (SELECT event FROM org_private_exchanges)"
+    return extra
 
 
 def _quotes(db, now, thread, targets):

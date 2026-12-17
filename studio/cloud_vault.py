@@ -12,6 +12,8 @@ import psycopg
 
 import base64
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 
 class Conflict(ValueError):
@@ -29,14 +31,30 @@ _TEAMS = ("engineering", "marketing", "developers", "community")
 SLOTS = (_SLOT, *_TEAMS)
 
 
-def _cipher(master_key):
+def _material(master_key):
     if not isinstance(master_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}=?", master_key):
         raise ValueError(_KEY_ERROR)
     padded = master_key.rstrip("=") + "="
     key = base64.urlsafe_b64decode(padded)
     if base64.urlsafe_b64encode(key).decode("ascii") != padded:
         raise ValueError(_KEY_ERROR)
-    return AESGCM(key)
+    return key
+
+
+def _cipher(master_key):
+    return AESGCM(_material(master_key))
+
+
+def record_keys(master_key, namespace):
+    """Derive separate keys for the hosted inventory and each immutable member ID."""
+    root=_material(master_key)
+    salt=namespace.encode("utf-8")
+
+    def derive(purpose):
+        return AESGCM(HKDF(algorithm=hashes.SHA256(),length=32,salt=salt,
+                           info=b"studio/private-records/v1/"+purpose).derive(root))
+
+    return derive(b"inventory"),lambda actor:derive(b"member/"+actor.encode("utf-8"))
 
 
 def _aad(revision, updated_at):

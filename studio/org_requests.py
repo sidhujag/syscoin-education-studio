@@ -51,7 +51,7 @@ def discover(db,actor,now,target=None):
     if not who["active"] or org_readers.reading(who):
         return []
     choices=[]
-    for row in cloud_services.catalogue().values():
+    for row in cloud_services.catalogue(db,actor).values():
         if row["action"] not in org_grants.SERVICE_ACTIONS or target is not None and target!=row["target"]:
             continue
         grant=org_grants.find(db,now,actor,row["action"],row["target"])

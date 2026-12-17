@@ -127,7 +127,8 @@ def configure(db,now,provider,revision,data):
             (provider,data["account_id"],data["subreddit"].lower()))
 
 
-def grant(db,now,a,action,*,check_daily=True):
+def _permission(db,now,a,action):
+    """An already received sample needs current authority, not a second paid slot."""
     from . import org_grants
     if a["state"] not in ("pending","ready") or not _actor(db,a["member_id"]):
         return None
@@ -135,6 +136,12 @@ def grant(db,now,a,action,*,check_daily=True):
         return None
     g=org_grants.find(db,now,a["member_id"],action,target(a))
     if g and g["max_micros"]>=a["fee"]:
+        return g
+
+
+def grant(db,now,a,action,*,check_daily=True):
+    from . import org_grants
+    if g:=_permission(db,now,a,action):
         if "limit_micros" in g:
             spent,held,used=org_grants._usage(db,now,g["id"])
             if spent+held+a["fee"]>g["limit_micros"] or (check_daily and used>=g["day_limit"]):
@@ -449,9 +456,10 @@ def apply(db,who,context,result,now):
     if answer is not None:
         try:
             if (not _eligible(db,who,context) or not isinstance(answer,dict)
-                    or set(answer)!={"case_id","revision","answer"} or d and (not isinstance(d,dict) or d.get("action"))):
+                    or set(answer) not in ({"case_id","revision","answer"},{"case_id","revision","answer","reference_id"})
+                    or d and (not isinstance(d,dict) or d.get("action"))):
                 raise ValueError("Choose just one current support question for a local draft.")
-            return support.apply(db,who,context,answer,now)
+            return support.apply(db,who,context,answer,now,other_answer=result.get("other_answer"))
         except (ValueError,KeyError,TypeError) as error:
             return store.Held("Support draft held. "+(str(error) if isinstance(error,ValueError) else "Refresh the case."))
     if not isinstance(d,dict) or not d.get("action"):
@@ -471,7 +479,8 @@ def collect(db,a,items,now):
     if not items:
         return 0
     support.install(db)
-    permission=grant(db,now,a,"social_read")
+    permission=_permission(db,now,a,"social_read")
+    readings=support.library() if permission else None
     count=0
     for item in items:
         recheck=item.get("recheck",False)
@@ -484,15 +493,19 @@ def collect(db,a,items,now):
         _,source,url=cases._public(raw)
         if publication(db,source):
             continue
-        hint=support.classify(item["text"],a["handle"])
+        hint=support.classify(item["text"],a["handle"],None if recheck else readings)
         topic=digest(re.findall(r"\w+",re.sub(r"@\w+","",item["text"].casefold())))
         if recheck or db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
-            # A changed or withdrawn request cannot silently invite another response.
+            # The wording digest ignores mentions. An edit that adds a contact or
+            # makes the sample incomplete must also invalidate a manual draft.
             db.execute("""INSERT INTO org_public_briefs(case_id,connection,permission,revision,subject,language,held)
-                SELECT case_id,0,0,0,'','',1 FROM org_public_questions
-                WHERE provider=? AND account_id=? AND source=? AND (topic!=? OR ?)
+                SELECT q.case_id,0,0,0,'','',1 FROM org_public_questions q
+                LEFT JOIN org_public_briefs b ON b.case_id=q.case_id
+                WHERE q.provider=? AND q.account_id=? AND q.source=?
+                    AND (q.topic!=? OR ? OR (? AND coalesce(b.language,'unknown')!=''))
                 ON CONFLICT(case_id) DO UPDATE SET held=1""",
-                (a["provider"],a["account_id"],source,topic,hint is None or not re.search(r"[?¿？]",item["text"])))
+                (a["provider"],a["account_id"],source,topic,hint is None or not re.search(r"[?¿？]",item["text"]),
+                 hint==("","")))
             continue
         if not lead or hint is None or not re.search(r"[?¿？]",item["text"]):
             continue
@@ -556,7 +569,7 @@ def outcomes(db,now,a):
     return counts
 
 
-def view(db,now):
+def view(db,now,*,focus=None):
     result=dict(accounts=[],posts=[],questions=[])
     result["operators"]=[r[0] for r in db.execute(
         "SELECT id FROM org_members WHERE id!='coordinator' AND "+cases.LEADS+" ORDER BY id")]
@@ -576,16 +589,23 @@ def view(db,now):
             p=db.execute("SELECT * FROM org_public_posts WHERE id=?",(row["id"],)).fetchone()
             item["media"]=media.describe(db,now,p,m)
         result["posts"].append(item)
+    result.update(questions(db,focus=focus))
+    return result
+
+
+def questions(db,*,provider="",page=1,focus=None):
+    """The overview keeps actionable receipts. Older pages include exact drafts for review."""
     briefs="org_public_briefs" if support.installed(db) else (
         "(SELECT NULL AS case_id,NULL AS held,NULL AS draft_revision,NULL AS reply_key)")
-    # Keep unresolved native edits above recent activity. Older verified replies
-    # need their links for delayed acknowledgement, not another copy of the draft.
-    result["questions"]=[dict(r) for r in db.execute(f"""WITH recent AS (
-        SELECT q.case_id,row_number() OVER (PARTITION BY q.provider ORDER BY
-            max(c.updated_at,coalesce(q.confirmed,0)) DESC,c.revision DESC,q.at DESC,q.case_id DESC) AS position
-        FROM org_public_questions q JOIN org_cases c ON c.id=q.case_id)
-        SELECT q.case_id,q.provider,q.account_id,
-        c.revision,c.status,CASE WHEN recent.position<=16 OR t.status!='answered' THEN c.draft ELSE '' END AS draft,
+    rows=db.execute(f"""WITH recent AS (
+        SELECT q.case_id,row_number() OVER activity AS position,count(*) OVER (PARTITION BY q.provider) AS total,
+            count(*) FILTER (WHERE c.draft!='' AND c.status!='answered') OVER activity AS draft_number
+        FROM org_public_questions q JOIN org_cases c ON c.id=q.case_id WHERE :provider='' OR q.provider=:provider
+        WINDOW activity AS (PARTITION BY q.provider ORDER BY
+            max(c.updated_at,coalesce(q.confirmed,0)) DESC,c.revision DESC,q.at DESC,q.case_id DESC))
+        SELECT q.case_id,q.provider,q.account_id,recent.total,
+        c.revision,c.status,CASE WHEN :page>1 OR recent.position<=16 OR t.status!='answered' OR q.case_id=:focus
+            THEN c.draft ELSE '' END AS draft,
         c.citation,t.url,t.reply_url,q.confirmed,q.evidence,COALESCE(b.held,0) AS held,
         (SELECT CASE WHEN h.revision=b.draft_revision THEN h.lead_id END
          FROM org_case_history h WHERE h.case_id=q.case_id AND h.operation='draft'
@@ -594,14 +614,22 @@ def view(db,now):
          AND (b.reply_key IS NULL OR source=b.reply_key) ORDER BY rowid LIMIT 1) AS original_reply
         FROM org_public_questions q LEFT JOIN {briefs} b USING(case_id) JOIN org_cases c ON q.case_id=c.id
         JOIN org_case_threads t ON t.thread=q.source JOIN recent ON recent.case_id=q.case_id
-        WHERE recent.position<=16 OR (coalesce(b.held,0)=0 AND (
+        WHERE recent.position BETWEEN :page*16-15 AND :page*16 OR q.case_id=:focus OR
+            (:page=1 AND coalesce(b.held,0)=0 AND (
             (t.status!='answered' AND original_reply IS NOT NULL)
+            OR (t.status!='answered' AND c.draft!='' AND recent.draft_number<=16)
             OR (c.status='answered' AND t.status='answered' AND q.confirmed IS NULL
                 AND EXISTS(SELECT 1 FROM org_public_accounts a WHERE a.provider=q.provider AND a.account_id=q.account_id)
                 AND EXISTS(SELECT 1 FROM org_case_sources s WHERE s.thread=t.thread AND s.kind='reply'
                            AND s.url=t.reply_url AND s.created_at=t.answered_at))))
-        ORDER BY (t.status!='answered' AND coalesce(b.held,0)=0 AND original_reply IS NOT NULL) DESC,recent.position""")]
-    return result
+        ORDER BY (t.status!='answered' AND coalesce(b.held,0)=0 AND original_reply IS NOT NULL) DESC,recent.position""",
+        dict(page=page,provider=provider,focus=focus))
+    items,pages=[],{}
+    for row in rows:
+        item=dict(row)
+        pages[item["provider"]]=(item.pop("total")+15)//16
+        items.append(item)
+    return dict(questions=items,question_pages=pages)
 
 
 def human(db,now,data):

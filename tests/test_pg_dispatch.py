@@ -54,6 +54,26 @@ class SharedDispatch(TestCase):
         self.addCleanup(pool.close)
         return cloud.Service(config or self.config, pool)
 
+    def test_member_drawer_reopens_for_the_same_workspace_and_person_only(self):
+        from studio import cloud_vault, org_private_records
+        service=self.owner
+        with org_store.database(service.swarm.db_path,write=True) as db:
+            service.private_records.put_note(db,"coordinator","a",0,"A lesson","Mauve lilacs")
+            service.private_records.put_note(db,"engineering","a",0,"A lesson","White lilies")
+        fresh=self.cold()
+        ns=fresh.swarm.db_path.record_namespace
+        self.assertEqual(ns,service.swarm.db_path.record_namespace)
+        inventory,member=cloud_vault.record_keys(self.config.encryption,ns)
+        with org_store.database(fresh.swarm.db_path) as db:
+            self.assertEqual(fresh.private_records.read_note(db,"coordinator","a",1),"Mauve lilacs")
+            self.assertEqual(fresh.private_records.read_note(db,"engineering","a",1),"White lilies")
+            for other in (member("engineering"),inventory,cloud_vault._cipher(self.config.encryption),
+                          cloud_vault.record_keys(self.config.encryption,ns+"-other")[1]("coordinator")):
+                records=org_private_records.Records(inventory,namespace=ns,member_cipher=lambda _:other)
+                with self.assertRaises(org_private_records.Unavailable):
+                    records.list(db,"coordinator")
+        self.assertFalse(self.calls)
+
     def action(self, op, *, status=200, **data):
         result = self.owner.owner_action(op, data, "")
         self.assertEqual(result.status_code, status)

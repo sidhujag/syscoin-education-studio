@@ -36,3 +36,16 @@ For the fixed fixture use `action="cpu"`, `program="lookup-v1"`, an explicit see
 `org_compute.evidence(db, job_id)` reads a single receipt. The request ID and `execution_id` are distinct for cache hits. `replication_of` names the original execution for an explicit rerun. `same_worker` compares worker registrations, which may change independently of hardware. `ready_at` records result time. `cents=null` means no per-job charge has been established. Arbitrary numeric results have no scored criterion and therefore `successes=null`.
 
 `org_compute.distinct_evidence(db, job_ids)` resolves aliases and returns completed observations once each. Withdrawn and superseded notes invalidate the associated receipt and its aliases. The SHA-256 values cover the dispatched source, the explicitly bound inputs (or the source for embedded inputs), and the canonical numeric output string. For the built-in fixture, `code_commit` records the deployment-reported Git revision when available. A missing image or revision stays unknown. Worker observations and environment reports remain unverified. A matching digest alone does not establish correctness.
+
+## Independent review
+
+If a scored assignment relies on Studio results, attach the supporting request IDs as `task.evidence_jobs` and set `minimum_executions` before it starts. Each must resolve to a different completed observation. Select `trial_check` according to the question.
+
+| Check | Required evidence |
+| --- | --- |
+| `observe` | Report the observations. An independently verified negative finding can be useful. |
+| `equal_output` | At least two separate executions with the same recorded output. |
+| `meet_target` | Every linked execution reached its own recorded benchmark target. |
+| `miss_target` | Every linked execution missed its target. |
+
+The reviewer assesses the full question and quotes the supporting results. The worker checks the declared conditions against the saved observations. These checks cannot establish the truth of arbitrary claims in prose. Rewording an answer or citing a cache entry for the same execution set earns the author no additional milestone. Correcting or withdrawing a source invalidates dependent credit.

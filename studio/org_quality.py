@@ -1,5 +1,6 @@
 """Manager review of hard assignments. Execution and meeting a criterion are separate facts."""
 import json
+import re
 
 from . import org_brain as brain, org_evidence, org_growth, org_lineage, org_sessions as tasks, org_store as store
 
@@ -277,6 +278,15 @@ def _coverage(item,decision):
     return coverage
 
 
+def attempted(context,decision,report):
+    """A defer has no selected task or evidence and cannot certify a pending task."""
+    if any(decision.values()):
+        return True
+    pending={str(item["task_id"]) for item in context.get("quality_inbox",())}
+    return bool(pending.intersection(re.findall(r"\b(?:task|tarea)\s*#(\d+)\b",report,re.I)) and
+                re.search(r"\b(approved|verified|passed|certified|aprobé|aprobada|verificada)\b",report,re.I))
+
+
 def review(db,who,now,context,decision):
     item=next((v for v in context.get("quality_inbox",()) if v["task_id"]==decision.get("task_id")),None)
     if who["id"]!=context["you"]["id"] or not current(db,context,now):
@@ -347,6 +357,9 @@ def check_followup(db,who,now,context,choice,targets):
             or not current(db,dict(you=context["you"],quality_followup=[mandate]),now)
             or mandate.get("superseded") or choice["kind"]!=mandate["kind"]
             or sorted(choice.get("evidence_jobs",[]))!=sorted(r["request_id"] for r in mandate.get("compute_trials",()))
+            or (mandate.get("trial_check") and
+                org_evidence._rule(choice,True)!=
+                {k:mandate[k] for k in ("minimum_executions","trial_check")})
             or choice["cents"]>mandate["max_cents"] or
             (mandate["route"]=="helpers" and (choice["helpers"]<1 or choice.get("effort"))) or
             (mandate["route"]!="helpers" and (choice["helpers"] or choice.get("effort")!=mandate["route"])) or

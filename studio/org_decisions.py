@@ -55,20 +55,23 @@ def bind_review(db,event,job):
         raise store.Conflict("The task result changed. Review the latest evidence first.")
 
 
-def _review_current(db,now,event):
+def _review_current(db,now,event,answer=None):
+    """The question and Aster's answer can rely on different reviewed results."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_decision_reviews'").fetchone():
         return True
-    bound=db.execute("SELECT job,source FROM org_decision_reviews WHERE event=?",(event,)).fetchone()
-    if not bound:
-        return True
     from . import org_sessions
-    job=db.execute("SELECT * FROM org_sessions WHERE id=? AND note=?",tuple(bound)).fetchone()
-    return bool(job and org_sessions.current(db,[(job["id"],"completed")]) and
-                org_sessions.sources_current(db,job,now,org_lineage.Inputs()))
+    for bound in db.execute("SELECT job,source FROM org_decision_reviews WHERE event IN (?,?)",(event,answer)):
+        job=db.execute("SELECT * FROM org_sessions WHERE id=? AND note=? AND cancel=0",tuple(bound)).fetchone()
+        inputs=org_lineage.Inputs()
+        if (not job or not org_sessions.current(db,[(job["id"],"completed")])
+                or not org_sessions.sources_current(db,job,now,inputs)
+                or inputs.filter(db,now,"note",[job["note"]])):
+            return False
+    return True
 
 
 def _available(db,now,row):
-    if not _review_current(db,now,row["id"]):
+    if not _review_current(db,now,row["id"],row["answer_id"]):
         return False
     work = row["work_id"]
     if work and not db.execute("""SELECT 1 FROM org_work w WHERE id=? AND member_id=?
@@ -252,7 +255,7 @@ def current(db, context, now):
                 and _request(db,row,revision)==pending)
 
 
-def answer(db, now, context, result):
+def answer(db, now, context, result, *, review_job=None):
     request = context.get("decision_request")
     if not request:
         return
@@ -272,5 +275,7 @@ def answer(db, now, context, result):
                         f"{prefix} · {request['title']}"[:125],body,
                         peer="owner" if action=="escalate" else peer,notify=bool(peer),reply_to=ident,
                         work_id=request["work_id"] if action=="escalate" else None)
+    if review_job is not None:
+        bind_review(db,reply,review_job)
     db.execute("UPDATE org_decision_queue SET action=?,answer_id=? WHERE event_id=?",(action,reply,ident))
     return action

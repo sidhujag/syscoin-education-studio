@@ -153,6 +153,7 @@ class Inputs:
         self.alerts = None
         self.note_ids = ()
         self.sessions = []
+        self.verified = ()
         self.people = {}
 
     def current(self, db, now):
@@ -172,6 +173,12 @@ class Inputs:
         if self.sessions:
             from . import org_sessions
             if not org_sessions.current(db,self.sessions):
+                return False
+        if self.verified:
+            from . import org_growth
+            sql=f"""SELECT 1 FROM org_milestones WHERE id=? AND member_id=? AND reference=?
+                    AND kind='verified' AND {org_growth.current(db)}"""
+            if not all(db.execute(sql,key).fetchone() for key in self.verified):
                 return False
         for ident in self.note_ids:
             if not db.execute("""SELECT 1 FROM org_notes WHERE id=? AND withdrawn_at IS NULL
@@ -227,6 +234,15 @@ class Inputs:
             visible.append(item)
         return visible
 
+    def _practice(self, db, context):
+        # The four recent milestones can outlive the one-time task delivery.
+        # Bind only the verified receipts actually shown, after project filtering.
+        if items:=context.get("practice"):
+            ids=store.compact([item["id"] for item in items])
+            self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference
+                FROM json_each(?) shown CROSS JOIN org_milestones m ON m.id=shown.value
+                WHERE m.member_id=? AND m.kind='verified'""",(ids,context["you"]["id"])))
+
     def prepare(self, db, now, context, trace):
         from . import org_coordination, org_spoken
         ids=sorted({row["note"] for row in context.get("recent_dialogue",())
@@ -235,6 +251,7 @@ class Inputs:
             self.speakers=ids,org_spoken.attribution(db,ids)
         self.episodes = context.pop("_episode_rows",None)
         if not org_coordination.integrated(db):
+            self._practice(db,context)
             return
         messages = context["messages"]
         alerts = [m["id"] for m in messages if m.get("kind") == "infrastructure"]
@@ -314,6 +331,7 @@ class Inputs:
             if key in container:
                 hidden = self.filter(db,now,family,(item["id"] for item in container[key]))
                 container[key] = [item for item in container[key] if item["id"] not in hidden]
+        self._practice(db,context)
         if "focus" in context["you"] and self.filter(db,now,"focus:"+actor,[1]):
             context["you"]["focus"] = ""
         if context["you"].get("outlook"):

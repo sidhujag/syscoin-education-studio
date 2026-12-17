@@ -319,13 +319,25 @@ class WorkerJourney(TestCase):
         return f,boss,job,idle,start
 
     def test_unrecorded_approval_never_reaches_private_chat_or_decision_queue(self):
+        self.reject_report()
+
+    def test_partial_vote_without_outcome_is_not_a_deferral(self):
+        self.reject_report(outcome="")
+
+    def test_deferral_cannot_claim_approval_of_the_same_pending_task(self):
+        self.reject_report(task_id=0,outcome="",reason="",complete=False,evidence=[])
+        self.assertFalse(org_quality.attempted(dict(quality_inbox=[dict(task_id=1)]),{},
+                                              "Which reviewer is free for task #1?"))
+
+    def reject_report(self,**changes):
         from studio import org_chat, org_decisions
         f,boss,job,idle,_=self.prepare(partial=True)
         with store.database(f.path,write=True) as db:
             org_decisions.configure(db,f.now,dict(enabled=True))
         f.ask(boss,"Were all four clients verified?")
-        claim="All four clients passed. I approved the review."
-        self.assertTrue(f.tick(after=10,quality=vote(job["id"],evidence=EVIDENCE[:1]),task=idle,
+        claim=f"All four clients passed. I approved task #{job['id']}."
+        decision=vote(job["id"],evidence=EVIDENCE[:1])
+        self.assertTrue(f.tick(after=10,quality=dict(decision,**changes),task=idle,
                                report=claim,signal="delegate",memory=claim,team_lesson=claim))
         f.restart()
         with store.database(f.path) as db:

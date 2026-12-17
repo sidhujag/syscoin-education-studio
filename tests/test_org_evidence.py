@@ -189,6 +189,51 @@ class Evidence(TestCase):
             self.assertEqual(self.fixture.review(db,claim),"pending")
             self.assertFalse(org_reviews._proof(db,f.AUTHOR))
 
+    def test_mandate_survives_phrasing_and_public_research_needs_no_compute(self):
+        with self.write() as db:
+            context=self.runs(db)
+            for text in ("Require two distinct successful runs with equal output values.",
+                         "Verify that both executions returned 0.375.",
+                         "Comprueba dos ejecuciones independientes con el mismo resultado."):
+                for refs in ([],[2]):
+                    with self.subTest(criterion=text,ids=refs),self.assertRaises(store.Conflict):
+                        self.trial_task(db,context,refs,**dict(TRIAL,verify=text),minimum_executions=0)
+            public=dict(kind="research",verify="Compare the results of two trials in the public report.")
+            self.assertEqual(org_evidence.prepare(db,{},public),(True,[]))
+
+    def test_rephrasing_the_same_executions_never_adds_a_second_milestone(self):
+        with self.write() as db:
+            context=self.runs(db)
+            for refs,text in (([2,3],TRIAL_RESULT),([1,3],TRIAL_RESULT.rstrip(".")),
+                              ([3,1],TRIAL_RESULT.replace("Both returned","Each returned"))):
+                job=self.trial_task(db,context,refs,minimum_executions=2,trial_check="equal_output")
+                self.fixture.finish(db,job,"[1 yes] "+text,helpers=0)
+                vote=trial_vote(job)
+                vote["evidence"][0]["quote"]=text
+                self.assertEqual(self.fixture.review(db,vote),"met")
+                self.assertEqual(dict(org_growth._at_work(db,f.AUTHOR)),{"verified":1})
+
+    def test_measured_requirements_are_checked_separately_from_the_vote(self):
+        with self.write() as db:
+            ctx=self.runs(db)
+            job=self.trial_task(db,ctx,[2,3],minimum_executions=2,trial_check="equal_output")
+            self.fixture.finish(db,job,"[1 yes] "+TRIAL_RESULT,helpers=0)
+            review,=self.fixture.offer(db,self.boss)[0]["quality_inbox"]
+            self.assertEqual((review["minimum_executions"],review["trial_check"]),(2,"equal_output"))
+            self.assertTrue(org_evidence.satisfied(review))
+            self.assertFalse(org_evidence.satisfied(dict(review,result="Replication had executions #1 and #4.")))
+            other=deepcopy(review)
+            other["compute_trials"][1]["output"]="0.25"
+            self.assertFalse(org_evidence.satisfied(other))
+            for r in other["compute_trials"]:
+                r.update(outcome="negative",value=1.999999,target=2)
+            self.assertFalse(org_evidence.satisfied(dict(other,trial_check="meet_target")))
+            self.assertTrue(org_evidence.satisfied(dict(other,trial_check="miss_target")))
+            self.assertTrue(org_evidence.satisfied(dict(other,trial_check="observe")))
+            other["compute_trials"][1].update(outcome="positive",value=2)
+            self.assertFalse(org_evidence.satisfied(dict(other,trial_check="miss_target")))
+            self.assertFalse(org_evidence.satisfied(dict(other,trial_check="meet_target")))
+
     def test_distinct_trials_can_earn_credit_then_withdrawal_revokes_after_restart(self):
         with self.write() as db:
             context=self.runs(db)

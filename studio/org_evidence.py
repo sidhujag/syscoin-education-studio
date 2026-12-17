@@ -12,7 +12,10 @@ from . import org_compute, org_knowledge, org_store as store
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_task_provenance(
         job INTEGER PRIMARY KEY REFERENCES org_task_tests(job), declared INTEGER NOT NULL,
-        observed TEXT NOT NULL DEFAULT '{}', credit TEXT NOT NULL DEFAULT '')""")
+        observed TEXT NOT NULL DEFAULT '{}', credit TEXT NOT NULL DEFAULT '',
+        trial_rule TEXT NOT NULL DEFAULT '{}')""")
+    if "trial_rule" not in {col[1] for col in db.execute("PRAGMA table_info(org_task_provenance)")}:
+        db.execute("ALTER TABLE org_task_provenance ADD COLUMN trial_rule TEXT NOT NULL DEFAULT '{}'")
     db.execute("""CREATE TABLE IF NOT EXISTS org_task_runs(
         job INTEGER NOT NULL REFERENCES org_task_tests(job), request INTEGER NOT NULL,
         execution INTEGER NOT NULL, source_note INTEGER NOT NULL, digest TEXT NOT NULL,
@@ -86,22 +89,41 @@ def _resolve(db,requests,offered=None):
     return pins
 
 
-_NUMBERS={word:i for i,word in enumerate("one two three four five six seven eight nine ten".split(),1)}
+_NUMBERS={word:i for sequence in ("one two three four five six seven eight nine ten",
+                                  "una dos tres cuatro cinco seis siete ocho nueve diez")
+          for i,word in enumerate(sequence.split(),1)}
+_NUMBERS.update(both=2,ambos=2,ambas=2)
 _REQUIRES=re.compile(r"\b(\d{1,3}|"+'|'.join(_NUMBERS)+r")\s+"
     r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|compute|cpu|gpu)\s+){0,5}"
-    r"(?:executions?|trials?|benchmark runs?|compute runs?)\b")
-_EXECUTIONS=re.compile(r"\bexecution\s+ids?\s*[:=]?\s*(#?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|&)#?\d+)*)")
+    r"(?:executions?|trials?|(?:benchmark )?runs?|ejecuci[oó]n(?:es)?|pruebas?)\b")
+_EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\s+(?:ids?\s*)?[:=]?\s*"
+    r"(#?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&)#?\d+)*)\b(?![.]\d)")
+_LOCAL=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?|compute pool|lookup-v1|execution ids?|linked trials?)\b")
+TRIAL_RULES=("","observe","equal_output","meet_target","miss_target")
 
 
-def _minimum(choice):
-    # A structured requirement is authoritative. Older task descriptions may
-    # also specify a higher floor. Never allow a shorter evidence list to
-    # silently change that floor, including when every listed ID is a cache hit.
-    requested=store.integer(choice.get("minimum_executions",0),0,8,"trial count")
-    criteria=[choice.get("verify",""),*(t["test"] for t in choice.get("targets",()))]
-    for count in _REQUIRES.findall(key(" ".join(criteria))):
-        requested=max(requested,_NUMBERS[count] if count in _NUMBERS else int(count))
-    return requested
+def _rule(choice,linked):
+    """Freeze the measured requirement before dispatch, independently of the vote."""
+    minimum=store.integer(choice.get("minimum_executions",0),0,8,"trial count")
+    rule=choice.get("trial_check","")
+    if rule not in TRIAL_RULES:
+        raise store.Conflict("Choose a supported measurement test.")
+    criterion=key(choice.get("verify",choice.get("criterion","")))
+    text=key(" ".join([choice.get("title",""),choice.get("brief",""),criterion,
+                       *(t["test"] for t in choice.get("targets",()))]))
+    # A count in a paper or a test suite is not a local compute request.
+    # Preserve older local mandates, including a higher minimum in the brief.
+    if not (minimum or rule or linked or
+            (choice.get("kind")=="review" and _LOCAL.search(text))):
+        return {}
+    for count in _REQUIRES.findall(text):
+        minimum=max(minimum,_NUMBERS[count] if count in _NUMBERS else int(count))
+    if re.search(r"\bmust (?:meet|reach|exceed) (?:the |their )?(?:declared )?targets?\b",criterion):
+        rule="meet_target"
+    if not rule and "equal output" in criterion:
+        rule="equal_output"
+    return dict(minimum_executions=max(minimum,2 if rule=="equal_output" else 1),
+                trial_check=rule or "observe")
 
 
 def prepare(db,context,choice):
@@ -116,17 +138,20 @@ def prepare(db,context,choice):
     if (not isinstance(requests,list) or len(requests)>8 or any(type(i) is not int or i not in offered for i in requests)
             or (pins:=_resolve(db,requests,offered)) is None):
         raise store.Conflict("Choose distinct, completed compute trials that are still available.")
-    if len(pins)<_minimum(choice):
+    rule=_rule(choice,bool(pins))
+    if len(pins)<rule.get("minimum_executions",0):
         raise store.Conflict("Link enough distinct, completed executions to satisfy the test.")
     # Older callers cannot distinguish unbound compute claims from unrelated
     # work. Return their result for inspection without granting experience.
-    return not offered or "evidence_jobs" in choice,pins
+    binding=(not offered or "evidence_jobs" in choice,pins)
+    return (*binding,rule) if rule else binding
 
 
 def plan(db,job,binding):
     install(db)
-    declared,pins=binding
-    db.execute("INSERT INTO org_task_provenance(job,declared) VALUES(?,?)",(job,declared))
+    declared,pins,*rule=binding
+    db.execute("INSERT INTO org_task_provenance(job,declared,trial_rule) VALUES(?,?,?)",
+               (job,declared,store.compact(rule[0] if rule else {})))
     db.executemany("INSERT INTO org_task_runs VALUES(?,?,?,?,?)",((job,*pin) for pin in pins))
     if pins:
         # Level and assignment queries read many members at once. Invalidate
@@ -283,7 +308,7 @@ def save(db,job,receipt):
 
 def review_packet(db,row):
     job=row["id"]
-    record=(db.execute("SELECT declared,observed FROM org_task_provenance WHERE job=?",(job,)).fetchone()
+    record=(db.execute("SELECT * FROM org_task_provenance WHERE job=?",(job,)).fetchone()
             if installed(db) else None)
     facts=json.loads(record["observed"]) if record else {}
     if facts.get("binding")!=_digest([row["answer"],json.loads(row["targets"])]):
@@ -293,6 +318,8 @@ def review_packet(db,row):
         packet["unbound_evidence"]=True
     if runs:=trials(db,job):
         packet["compute_trials"]=runs
+        if record and "trial_rule" in record.keys():
+            packet.update(json.loads(record["trial_rule"]))
     if row["hosted"]:
         if row["kind"]=="research":
             packet["opened_sources"]=facts.get("opened",[])
@@ -318,9 +345,18 @@ def satisfied(item):
         return False
     # Revalidate legacy jobs, and reject explicit IDs invented by a mistaken
     # reviewer or executor. A request alias is never a second execution.
-    actual={r["execution_id"] for r in item.get("compute_trials",())}
-    if len(actual)<_minimum(dict(verify=item["criterion"],targets=item["targets"])):
+    runs=item.get("compute_trials",())
+    actual={r["execution_id"] for r in runs}
+    rule=_rule(item,bool(runs))
+    if len(actual)<rule.get("minimum_executions",0):
         return False
+    check=rule.get("trial_check")
+    if check=="equal_output" and len({r["output"] for r in runs})!=1:
+        return False
+    if check in ("meet_target","miss_target"):
+        required="positive" if check=="meet_target" else "negative"
+        if any(r.get("outcome")!=required for r in runs):
+            return False
     for references in _EXECUTIONS.findall(key(item["result"])):
         if any(len(number)>19 or int(number) not in actual for number in re.findall(r"\d+",references)):
             return False
@@ -333,8 +369,21 @@ def satisfied(item):
 
 def credit(db,item):
     """A repeated answer to identical tests cannot become a second experience."""
-    fingerprint=_digest([item["targets"],key(item["result"]),
-                         sorted(r["execution_id"] for r in item.get("compute_trials",[]))])
+    executions=sorted(r["execution_id"] for r in item.get("compute_trials",[]))
+    if executions:
+        # The underlying work earns credit once per author, including older
+        # credits computed from prose. A renamed task or cache alias adds no sample.
+        if db.execute("""SELECT 1 FROM org_task_runs r
+                JOIN org_task_provenance p ON p.job=r.job AND p.credit!=''
+                JOIN org_sessions s ON s.id=p.job JOIN org_notes n ON n.id=s.note
+                WHERE s.actor=? AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
+                GROUP BY r.job HAVING count(*)=? AND
+                sum(r.execution IN (SELECT value FROM json_each(?)))=? LIMIT 1""",
+                (item["author"],len(executions),store.compact(executions),len(executions))).fetchone():
+            return False
+        fingerprint=_digest(["executions",executions])
+    else:
+        fingerprint=_digest([item["targets"],key(item["result"]),[]])
     if db.execute("""SELECT 1 FROM org_task_provenance p JOIN org_sessions s ON s.id=p.job
         JOIN org_notes n ON s.note=n.id WHERE p.credit=? AND s.actor=? AND n.withdrawn_at IS NULL
         AND n.superseded_by IS NULL""",(fingerprint,item["author"])).fetchone():

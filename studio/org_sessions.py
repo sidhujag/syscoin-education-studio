@@ -224,13 +224,16 @@ def attach(db, who, now, context, schema):
                      targets={"type":"array","items":target},**options)
     schema["required"].append("task")
     trial_guide=""
-    if org_evidence.recent(context):
+    if org_evidence.recent(context) or any(i.get("compute_trials") for i in context.get("quality_followup",())):
         schema["properties"]["task"]["properties"]["evidence_jobs"]={"type":"array","items":{"type":"integer"}}
         schema["properties"]["task"]["properties"]["minimum_executions"]={"type":"integer","minimum":0,"maximum":8}
+        schema["properties"]["task"]["properties"]["trial_check"]=brain._choice(*org_evidence.TRIAL_RULES)
         trial_guide=("For scored work using compute_pool.recent, declare every supporting request ID in "
                      "task.evidence_jobs (up to 8). Use one request per distinct completed execution. "
                      "Set task.minimum_executions to the number of distinct executions the criterion requires. "
-                     "Aliases do not count twice. Otherwise set evidence_jobs=[] and minimum_executions=0. ")
+                     "Choose trial_check equal_output to compare results, meet_target or miss_target to require "
+                     "every benchmark to pass or miss, observe for an open investigation. Copy these requirements "
+                     "on a retry. Without local trials leave IDs and trial_check empty and minimum_executions=0. ")
     return (
         "\nOwn your agenda. Work directly by default. Request a task only for additional work worth "
         "the expense. Otherwise return task with empty strings, zeros and targets=[]. Use a named teammate for "

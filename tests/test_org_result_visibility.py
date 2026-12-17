@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_briefing, cloud_memory, cloud_voice
-from studio import org_evidence, org_knowledge, org_lineage, org_quality, org_reviews
+from studio import org_evidence, org_growth, org_knowledge, org_lineage, org_quality, org_reviews
 from studio import org_sessions, org_store as store
 from tests import test_org_evidence as trials, test_org_quality as checks
 
@@ -121,3 +121,90 @@ class Results(TestCase):
             self.assertEqual(org_reviews.level(db,checks.AUTHOR),0)
             self.assertTrue(org_reviews._evidence(db,checks.AUTHOR)["reassessment"])
         self.assert_visible(job,False)
+
+    def _practice_turn(self,change,*,before=False,expected=False):
+        from tests.test_org_runtime import OrganizationRuntime
+        with self.lab.write() as db:
+            job,_=self.accepted(db,self.lab.runs(db))
+            author=store.member(db,checks.AUTHOR)
+            proof=org_reviews._proof(db,checks.AUTHOR)
+            self.assertTrue(org_reviews._advance(db,author,self.f.boss,self.now,proof,"Reviewed."))
+        worker=OrganizationRuntime()
+        self.addCleanup(worker.doCleanups)
+        worker.setUp()
+        worker.path=self.f.path
+        worker.now=self.now
+        worker.restart()
+        worker.update("UPDATE org_events SET unread=0")
+        worker.ask(checks.AUTHOR,"Check this private draft for me.")
+        self.assertTrue(worker.tick())
+        self.assertEqual(worker.sent[-1]["my_tasks"][0]["id"],job)
+        item,=worker.sent[-1]["practice"]
+        self.assertEqual(item["id"],proof)
+        claim="Indigo. "+item["detail"]
+
+        def mutate():
+            with self.lab.write() as db:
+                change(db)
+
+        worker.now+=301
+        worker.ask(checks.AUTHOR,"Check this private draft for me.")
+        hook={"before" if before else "during":mutate}
+        self.assertTrue(worker.tick(**hook,report=claim,memory=claim))
+        self.assertEqual(len(worker.sent),1 if before else 2)
+        if not before:
+            self.assertEqual(worker.sent[-1]["practice"],[item])
+            self.assertNotIn("my_tasks",worker.sent[-1])
+            self.assertFalse(worker.sent[-1]["memory"])
+        worker.restart()
+        row=worker.one("SELECT status,charged FROM org_turns ORDER BY id DESC LIMIT 1")
+        self.assertEqual(tuple(row),("completed" if expected else "interrupted",int(not before)))
+        self.assertEqual(bool(worker.rows("SELECT 1 FROM org_events WHERE body=?",claim)),expected)
+        self.assertEqual(bool(worker.rows("SELECT 1 FROM org_notes WHERE body=?",claim)),expected)
+
+    def test_practice_correction_before_authorization_stays_unspent(self):
+        self._practice_turn(lambda db: db.execute("UPDATE org_compute SET output='1.5' WHERE id=3"),before=True)
+
+    def test_practice_correction_during_reply_discards_progress_and_memory(self):
+        self._practice_turn(lambda db: db.execute("UPDATE org_compute SET output='1.5' WHERE id=3"))
+
+    def test_practice_source_withdrawal_during_reply_discards_progress_and_memory(self):
+        def withdraw(db):
+            source=db.execute("SELECT note FROM org_compute WHERE id=1").fetchone()[0]
+            org_knowledge.withdraw(db,source,now=self.now+301)
+        self._practice_turn(withdraw)
+
+    def test_practice_keeps_answer_on_feedback_and_unrelated_progress(self):
+        def annotate(db):
+            db.execute("UPDATE org_compute SET feedback='useful' WHERE id=3")
+            for i in range(4):
+                org_growth._record(db,self.now+301,checks.AUTHOR,"review",i,"New example","Separate proof.")
+        self._practice_turn(annotate,expected=True)
+
+    def test_practice_rechecks_grade_even_if_completed_session_still_visible(self):
+        with self.lab.write() as db:
+            job,_=self.accepted(db,self.lab.runs(db))
+            context,_=self.f.offer(db,checks.AUTHOR)
+            inputs=org_lineage.Inputs()
+            inputs.prepare(db,self.now,context,[])
+            with patch.object(org_evidence,"_resolve",side_effect=AssertionError("No replay on read")):
+                self.assertTrue(inputs.current(db,self.now))
+                db.execute("UPDATE org_quality SET status='uncertain' WHERE job=?",(job,))
+                self.assertTrue(org_sessions.current(db,[(job,"completed")]))
+                self.assertFalse(inputs.current(db,self.now))
+
+    def test_hidden_milestone_is_not_a_dependency_of_unrelated_work(self):
+        from studio import org_coordination
+        with self.lab.write() as db:
+            self.accepted(db,self.lab.runs(db))
+            context,_=self.f.offer(db,checks.AUTHOR)
+            item,=context["practice"]
+            project=org_coordination.create(db,self.now,dict(title="Separate assignment",
+                body="Review the diagram.",track="joint"))["project_id"]
+            db.execute("INSERT INTO org_brief_links VALUES('milestone',?,?)",(item["id"],project))
+            inputs=org_lineage.Inputs()
+            inputs.scope=set()
+            inputs.prepare(db,self.now,context,[])
+            self.assertFalse(context["practice"])
+            db.execute("UPDATE org_compute SET output='1.5' WHERE id=3")
+            self.assertTrue(inputs.current(db,self.now))

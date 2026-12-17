@@ -883,13 +883,14 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             db.execute("RELEASE managed_turn")
     correction = None
     review_held = False
-    recorded = None
+    review_job = None
     if not held:
         if context.get("quality_inbox") or context.get("quality_followup"):
             from . import org_quality
             decision=result.get("quality") or {}
-            recorded=org_quality.review(db,who,now,context,decision)
-            if decision.get("outcome") and not recorded:
+            if org_quality.review(db,who,now,context,decision):
+                review_job=decision["task_id"]
+            elif org_quality.attempted(context,decision,report):
                 # Do not publish an approval, delegation or lesson when the
                 # review ledger refused the vote. A blank vote simply defers.
                 review_held=True
@@ -915,7 +916,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         if correction and correction.state!="held":
             title,signal="Compute status","progress"
     if not held and actor=="coordinator":
-        outcome = org_decisions.answer(db,now,context,result)
+        outcome = org_decisions.answer(db,now,context,result,review_job=review_job)
         if signal=="owner" and outcome=="escalate":
             signal = "blocked"  # The original question already carries Aster's escalation.
     elif held and context.get("decision_request"):
@@ -958,8 +959,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     report_id = event(db,now,actor,signal,title,report,
                       attention=signal in ("owner","delegate") or repeats == 1,
                       sources=links,work_id=report_work,reply_to=retry)
-    if recorded and signal in ("owner","delegate"):
-        org_decisions.bind_review(db,report_id,decision["task_id"])
+    if review_job is not None and signal in ("owner","delegate"):
+        org_decisions.bind_review(db,report_id,review_job)
     if signal=="delegate":
         org_decisions.queue(db,now,report_id)
     group_answer,group_hint=org_replies.finish(db,now,who,context,result,report_id,held=bool(held),

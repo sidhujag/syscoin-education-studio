@@ -917,6 +917,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             continue
         try:
             text=org_attendance.private_answer(db,actor,now,context,result,mail,attendance)
+            reply=mail.get("attendance_for") or org_replies.reply_target(context,mail)
+            answering=org_replies.answering_check(db,actor,recipient,mail,reply)
         except ValueError as error:
             failed_message("Message held",str(error))
             continue
@@ -929,7 +931,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 AND kind='handoff' AND reply_to=? LIMIT 1""",(actor,recipient,check)).fetchone():
             failed_message("Already answered","This attendance check already has an answer.")
             continue
-        prior=None if work_id or check is not None else db.execute("""SELECT id FROM org_events WHERE
+        prior=None if work_id or check is not None or answering else db.execute("""SELECT id FROM org_events WHERE
                  member_id=? AND peer_id=? AND kind='handoff' AND body=? AND created_at>?
                  ORDER BY id DESC LIMIT 1""",(actor,recipient,text,now-3600)).fetchone()
         if prior and not org_replies.repeated_check(db,recipient,context,mail,prior[0]):
@@ -941,18 +943,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         if count>=2:
             failed_message("Waiting on a reply","Two messages are already waiting with this person.")
             continue
-        incoming = [m for m in context["messages"] if m.get("sender")==recipient
-                    and m.get("body") and not m.get("held_event") and m.get("kind") in ("handoff","coach")]
-        received = [m["id"] for m in incoming if m["kind"]=="coach"] or [m["id"] for m in incoming]
         # Supply a neutral heading without copying a private report into another conversation.
         subject = clean(mail["subject"],125,"subject",optional=True) or "Team message"
-        reply=received[0] if len(received)==1 else None
-        if "answering" in mail:
-            matches=[c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient
-                     and c["id"] in mail["answering"]]
-            reply=matches[-1] if matches else None
-        if check is not None:
-            reply=check
         sent=event(db,now,actor,"handoff",subject,text,
                    peer=recipient,notify=True,work_id=work_id,reply_to=reply)
         org_inboxes.record_support(db,context,recipient,sent)

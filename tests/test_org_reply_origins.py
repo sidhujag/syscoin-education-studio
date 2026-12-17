@@ -38,6 +38,29 @@ class ReplyOrigins(TestCase):
                   messages=[dict(note,needs_reply=needs_reply)])
         return source
 
+    def test_fresh_group_checks_can_return_the_same_build(self):
+        f=self.f
+        room=f.owner_action("create_group",title="Build",members=["coordinator","marketing"])["group_id"]
+        for prompt in ("Check the build with Mika.", "Check with Mika again."):
+            source=f.owner_action("group_message",group_id=room,revision=1,body="@Aster "+prompt)["event_id"]
+            self.tick("coordinator",group_reply="Checking.",messages=[
+                dict(scripted.mail("engineering","Which build are we testing?"),needs_reply=True)])
+            check=f.one("SELECT event FROM org_chat_routes WHERE question=? AND member='engineering'",source)[0]
+            self.tick("engineering",messages=[scripted.mail("coordinator","Build 735.")])
+            self.assertIsNotNone(f.one("SELECT answer FROM org_chat_routes WHERE event=?",check)[0])
+            packet=self.tick("coordinator",group_reply="Build 735.")
+            self.assertEqual(packet["group_request"]["posts"],[source])
+            self.assertIn("Build 735.",packet["team_result"]["result"])
+            self.assertEqual(self.history(f"group:{room}")[-1]["answers"],[source])
+
+    def test_one_check_cannot_be_answered_twice_with_changed_wording(self):
+        question,check=self.check()
+        self.tick("engineering",messages=[scripted.mail("coordinator","I manage Dario."),
+                                          scripted.mail("coordinator","He reports to Engineering.")])
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE reply_to=? AND kind='handoff'",check)[0],1)
+        packet=self.tick("coordinator",report="Mika manages Dario.")
+        self.assertEqual(packet["owner_followups"][0]["id"],question)
+
     def test_independent_private_note_does_not_hold_up_group_answer(self):
         question=self.answer_with_note(False)
         packet=self.tick("coordinator",report="The build is Juniper.")

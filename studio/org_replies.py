@@ -186,6 +186,36 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     return assigned
 
 
+def reply_target(context,mail):
+    recipient=mail["to"]
+    if "answering" in mail:
+        matches=[c["id"] for c in context.get("open_checks",()) if c["sender"]==recipient
+                 and c["id"] in mail["answering"]]
+        if len(set(mail["answering"]))!=len(matches):
+            raise ValueError("Answer only this recipient’s open checks.")
+        return matches[-1] if matches else None
+    incoming=[m for m in context["messages"] if m.get("sender")==recipient and m.get("body")
+              and not m.get("held_event") and m.get("kind") in ("handoff","coach")]
+    received=[m["id"] for m in incoming if m["kind"]=="coach"] or [m["id"] for m in incoming]
+    return received[0] if len(received)==1 else None
+
+
+def answering_check(db,actor,recipient,mail,reply):
+    """Repeated wording is fine for a different open question, once per answer."""
+    if not reply or not _installed(db):
+        return False
+    ids=set(mail.get("answering") or [reply])
+    rows=list(db.execute("""SELECT r.answer FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+        WHERE r.event IN (SELECT value FROM json_each(?)) AND r.member=? AND r.room IS NULL
+        AND e.kind='handoff' AND e.member_id=? AND e.peer_id=?""",
+        (store.compact(sorted(ids)),actor,recipient,actor)))
+    if not rows and not mail.get("answering"):
+        return False
+    if len(rows)!=len(ids) or any(row["answer"] is not None for row in rows):
+        raise ValueError("This check is no longer waiting for an answer.")
+    return True
+
+
 def repeated_check(db,recipient,context,mail,prior):
     """Allow the same check again only after a result and a fresh owner question."""
     if not _installed(db):

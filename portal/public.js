@@ -112,12 +112,15 @@ export function projectAccounts({api,members,fresh,visible,saved}){
         block.append(node("p","",new Date(s.at*1000).toLocaleString()+" · "+(measures||"Content verified, counters unavailable")));
       }
       const base={post_id:p.id,digest:p.digest,approved:true};
+      const sameCommunity=p.provider!=="reddit"||Boolean(p.subreddit&&
+        p.subreddit.toLowerCase()===account?.subreddit?.toLowerCase());
+      const current=account?.account_id===p.account_id&&account?.state==="ready"&&sameCommunity;
       if(p.state==="unknown"){
-        const current=account?.account_id===p.account_id&&account?.state==="ready";
-        block.append(node("p","",p.candidate?"Waiting to verify the ID with read access. Do not post again.":
+        block.append(node("p","",!sameCommunity&&p.subreddit?"Reconnect this account to r/"+p.subreddit+" to verify the original post. Do not repost.":
+          p.candidate?"Waiting to verify the ID with read access. Do not post again.":
           current?"Check the platform before trying anything else. Do not repost.":"Reconnect this account to check the original post."));
       }
-      if(p.state==="unknown"&&!p.candidate&&account?.state==="ready"&&account.account_id===p.account_id)block.append(button("Check native post ID",()=>{
+      if(p.state==="unknown"&&!p.candidate&&current)block.append(button("Check native post ID",()=>{
         const remote=prompt("Enter the exact platform ID of the original post. Reddit IDs start with t3_. This verifies the public copy without reposting.");
         if(remote)send({...base,action:"reconcile",remote:remote.trim()});
       }));
@@ -155,10 +158,11 @@ export function projectAccounts({api,members,fresh,visible,saved}){
       list.append(block);
     }
   }
-  function draw(data){
+  function draw(data,refreshed=false){
     if(!data){reset();return;}
     const before=selected();
-    if(state!==data){uncertain=false;text("project-result","");}
+    // An automatic server sample may still see the revision from before a timeout.
+    if(state!==data&&(!uncertain||refreshed)){uncertain=false;text("project-result","");}
     state=data;section.hidden=false;
     const a=selected(), reddit=provider()==="reddit";
     if(before?.revision!==a?.revision||before?.provider!==a?.provider){

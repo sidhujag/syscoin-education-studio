@@ -33,6 +33,12 @@ def installed(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_drafts'").fetchone())
 
 
+def claimed(db,case_id):
+    """Include earlier revisions whose remote delivery could be unresolved."""
+    return installed(db) and bool(db.execute("""SELECT 1 FROM org_drafts d JOIN org_coding j ON d.job=j.id
+        WHERE j.case_id=? AND d.claim IS NOT NULL LIMIT 1""",(case_id,)).fetchone())
+
+
 def _binding(job):
     # Revisions can advance on local acceptance. These fields must never move.
     fields=("id","case_id","epoch","lead","engineer_id","repo","registration","base","branch")

@@ -5,15 +5,17 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 
 import studio
-from studio import cloud_learning, cloud_provider, cloud_tools, org_grants, org_knowledge, org_public
+from studio import cloud_learning, cloud_provider, cloud_tools, org_chat, org_grants, org_knowledge, org_public
 from studio import org_social, org_store as store
 from tests import test_org_public as social, test_org_review_memory as review
 from tests.test_org_grants import payload
+from tests.test_org_runtime import mail
 
 
 NOTE="The previous comparison recorded that "+review.FACT
 QUOTE="In this check, "+review.FACT+" "+social.COPY
 OTHER=review.q.EVIDENCE[2]["quote"]
+NO_POST=dict(action="",provider="",post_id=0,stage="",source="",copy="",digest="")
 
 
 class PublicEvidence(TestCase):
@@ -38,17 +40,20 @@ class PublicEvidence(TestCase):
         self.f.restart()
         self.public.s.swarm=self.f.swarm
 
+    def grant(self,platform,actor,action):
+        with store.database(self.f.path,write=True) as db:
+            board=cloud_learning.view(db,self.f.now)
+            route=next(t for t in board["targets"] if t["action"]==action and t["target"].startswith(platform+":"))
+            cloud_learning.decide(db,self.f.now,payload(actor=actor,team=False,operation=action,
+                target=route["target"],scope=board["scope"],request_id=action+"-"+platform,
+                limit_micros=2000000,max_micros=400000,expires_at=self.f.now+store.DAY))
+
     def prepare(self,platform,copy=QUOTE,*,extra=None):
         self.f.now+=4*store.DAY
         self.identity=[social.X_ME] if platform=="x" else [social.ME,social.ABOUT]
         self.public.connect(platform)
         for action in ("social_read","publish"):
-            with store.database(self.f.path,write=True) as db:
-                board=cloud_learning.view(db,self.f.now)
-                route=next(t for t in board["targets"] if t["action"]==action)
-                cloud_learning.decide(db,self.f.now,payload(actor="marketing",team=False,operation=action,
-                    target=route["target"],scope=board["scope"],request_id=action,
-                    limit_micros=2000000,max_micros=400000,expires_at=self.f.now+store.DAY))
+            self.grant(platform,"marketing",action)
             if action=="social_read":
                 self.assertTrue(self.public.tick(*self.identity))
 
@@ -125,6 +130,104 @@ class PublicEvidence(TestCase):
         self.assertEqual(self.f.one("SELECT state FROM org_public_posts")[0],"held")
         self.assertFalse(self.public.calls())
         self.assertNotIn(review.FACT,str(self.public.view()["posts"]))
+
+    def forum_draft(self,excerpt,*,during=None):
+        self.prepare("x")
+        self.public.connect("reddit",member_id="engineering")
+        self.grant("reddit","engineering","social_read")
+        self.public.tick(social.X_ME,{"meta":{"result_count":0}})
+        self.assertTrue(self.public.tick(social.ME,social.ABOUT))
+        self.grant("reddit","engineering","publish")
+        packet=self.review.turn("coordinator","Ask Engineering to adapt the guide.",public_post=NO_POST,
+            messages=[mail("engineering","Adapt this check for the forum. "+review.FACT)])
+        self.assertEqual([key for key,value in packet.items() if review.FACT in str(value)],["post_reviews"])
+        self.assertNotIn("_reference_sources",packet)
+        self.assertNotIn(NOTE,str(packet))
+        self.reopen()
+        draft=dict(NO_POST,action="draft",provider="reddit",stage="guide",source=social.SOURCE,
+                   copy="First try a local example. "+excerpt)
+        packet=self.review.turn("engineering",public_post=draft,during=during)
+        self.assertEqual([key for key,value in packet.items() if review.FACT in str(value)],["messages"])
+        self.reopen()
+
+    def test_review_handoff_retires_approved_forum_copy_after_restart(self):
+        self.forum_draft(review.FACT)
+        post=self.public.view()["posts"][0]
+        self.assertEqual(post["provider"],"reddit")
+        self.public.approve(post)
+        self.assertEqual(self.public.view()["posts"][0]["state"],"queued")
+        self.correct()
+        self.reopen()
+        self.assertEqual([p["state"] for p in self.public.view()["posts"]],["held","held"])
+        self.public.tick(social.ME,social.ABOUT,{"json":{"errors":[],"data":{"name":"t3_example"}}})
+        self.assertFalse(self.public.calls())
+
+    def test_review_handoff_does_not_pin_independent_forum_copy(self):
+        self.forum_draft("Check the network guide.")
+        self.public.approve(self.public.view()["posts"][0])
+        self.correct()
+        self.reopen()
+        self.assertTrue(self.public.tick(social.ME,social.ABOUT,{"json":{"errors":[],"data":{"name":"t3_example"}}}))
+        self.assertEqual([p["state"] for p in self.public.view()["posts"]],["sent","held"])
+        self.assertEqual(len(self.public.calls()),1)
+
+    def test_correction_during_recipient_turn_prevents_forum_draft(self):
+        self.forum_draft(review.FACT,during=self.correct)
+        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
+        self.assertFalse(self.f.rows("SELECT id FROM org_public_posts WHERE provider='reddit'"))
+
+    def test_review_reply_and_memory_follow_only_one_of_two_visible_citations(self):
+        other,source=self.review.result("editorial")
+        text="Another observation was that "+OTHER
+        self.review.turn("marketing",quality=review.q.vote(other),memory=text)
+        note=self.f.one("SELECT id FROM org_notes WHERE body=?",text)[0]
+        self.prepare("x",review.FACT+" "+OTHER,extra=(note,text))
+        answer="The guide says "+review.FACT
+        self.f.owner_action("message",member_id="coordinator",body="Which check appears first?")
+        self.review.turn("coordinator",public_post=NO_POST,report=answer,memory=answer)
+        def visible():
+            self.reopen()
+            with store.database(self.f.path) as db:
+                history=org_chat.history(db,self.f.now+2,"dm:coordinator")
+            return answer in str(history),self.review.active(answer)
+        self.assertEqual(visible(),(True,True))
+        self.review.withdraw(source)
+        self.assertEqual(visible(),(True,True))
+        self.correct()
+        self.assertEqual(visible(),(False,False))
+
+    def test_uncited_neighboring_sentence_in_review_remains_independent(self):
+        self.prepare("x")
+        answer="The guide says "+social.COPY
+        self.f.owner_action("message",member_id="coordinator",body="What is the last instruction?")
+        self.review.turn("coordinator",public_post=NO_POST,report=answer,memory=answer)
+        self.correct()
+        self.reopen()
+        self.assertTrue(self.review.active(answer))
+        with store.database(self.f.path) as db:
+            self.assertIn(answer,str(org_chat.history(db,self.f.now+2,"dm:coordinator")))
+
+    def test_correction_during_review_stops_handoff_reply_and_memory(self):
+        self.prepare("x")
+        answer="The guide says "+review.FACT
+        self.review.turn("coordinator","Check and forward the example.",public_post=NO_POST,
+                         messages=[mail("engineering",answer)],report=answer,memory=answer,during=self.correct)
+        self.reopen()
+        self.assertEqual(tuple(self.f.one("SELECT status,charged FROM org_turns ORDER BY id DESC LIMIT 1")),
+                         ("interrupted",1))
+        self.assertFalse(self.f.rows("SELECT id FROM org_events WHERE body=?",answer))
+        self.assertFalse(self.review.active(answer))
+
+    def test_correction_before_reviewer_send_avoids_charge(self):
+        self.prepare("x")
+        count=len(self.f.sent)
+        self.f.ask("coordinator","Please forward the example.")
+        self.assertTrue(self.f.tick(after=10,before=self.correct,public_post=NO_POST,
+                                    messages=[mail("engineering",review.FACT)]))
+        self.assertEqual(len(self.f.sent),count)
+        self.assertEqual(tuple(self.f.one("SELECT status,charged FROM org_turns ORDER BY id DESC LIMIT 1")),
+                         ("interrupted",0))
+        self.assertEqual(self.f.one("SELECT state FROM org_public_posts")[0],"held")
 
     def test_superseded_after_x_approval_blocks_dispatch_on_reopen(self):
         self.prepare("x")

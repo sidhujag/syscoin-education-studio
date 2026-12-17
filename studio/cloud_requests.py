@@ -83,14 +83,16 @@ def tick(service,clock=time.time):
         if not _current(db,swarm,row,plan,now):
             requests.report(db,row,now,"held",spent=0)
             return True
+        deadline=now+_LEASE
         db.execute("UPDATE org_service_requests SET state='dispatch',deadline=?,updated=? WHERE id=?",
-                   (now+_LEASE,now,row["id"]))
+                   (deadline,now,row["id"]))
 
     def authorized():
         with store.database(swarm.db_path) as db:
             now=int(clock())
             pending=db.execute("""SELECT 1 FROM org_service_requests WHERE id=? AND claim=?
-                AND state='dispatch' AND deadline>? AND digest=?""",(row["id"],row["claim"],now,row["digest"]))
+                AND state='dispatch' AND deadline=? AND deadline>? AND digest=?""",
+                (row["id"],row["claim"],deadline,now,row["digest"]))
             return bool(pending.fetchone() and _current(db,swarm,row,plan,now))
 
     # No connection or transaction is held across the transport. A process
@@ -102,11 +104,18 @@ def tick(service,clock=time.time):
         state,spent,receipt,response="unknown",None,"",None
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
-        active=db.execute("SELECT state,deadline FROM org_service_requests WHERE id=?",(row["id"],)).fetchone()
-        if active["state"] not in ("dispatch","unknown") or active["state"]==state=="unknown":
+        # Expiry leaves an unsigned unknown. A verified pending response can
+        # still carry a charge. Never replace a later receipt or another lease.
+        active=db.execute("""SELECT r.* FROM org_service_requests r JOIN org_grant_claims c ON c.id=r.claim
+            WHERE r.id=? AND r.claim=? AND r.digest=? AND r.deadline=?
+            AND coalesce(r.receipt,'')='' AND c.receipt=''
+            AND ((r.state='dispatch' AND c.outcome='pending')
+              OR (r.state='unknown' AND c.outcome='unknown'))""",
+            (row["id"],row["claim"],row["digest"],deadline)).fetchone()
+        if not active or (active["state"]==state=="unknown" and not receipt):
             return True
         if state=="succeeded" and (active["state"]!="dispatch" or active["deadline"]<=now
                 or not _current(db,swarm,row,plan,now)):
             state,response="withheld",None
-        requests.report(db,row,now,state,spent=spent,receipt=receipt,response=response)
+        requests.report(db,active,now,state,spent=spent,receipt=receipt,response=response)
     return True

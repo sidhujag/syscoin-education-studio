@@ -259,7 +259,7 @@ class Succession(TestCase):
             self.assertNotIn(self.original["id"],[item["id"] for item in methods])
             self.assertIn(self.other["id"],[item["id"] for item in methods])
 
-    def test_verified_negative_repetition_retires_suggestion_without_erasing_prior_results(self):
+    def failed_repeat(self):
         f=self.f
         row=self.repeat(self.original,f.b)
         for n,person in enumerate(f.viewers[:6]):
@@ -269,6 +269,11 @@ class Succession(TestCase):
             f.submit(person,"attempt")
             f.submit(person,"outcome",step="network")
         f.now+=14*store.DAY
+        return row
+
+    def test_verified_negative_repetition_retires_suggestion_without_erasing_prior_results(self):
+        f=self.f
+        row=self.failed_repeat()
         with store.database(f.path,write=True) as db:
             decision=dict(decision="reject",reason="No one completed setup in this trial.",
                           lesson="Reproduce the new network issue before retrying.",share=True)
@@ -282,3 +287,35 @@ class Succession(TestCase):
             packet=agents.packet(db,f.now,self.successor)[0]["experiments"]
             self.assertEqual(packet["lessons"][0]["decision"],"reject")
             self.assertNotIn("onboarding_completion",[m["metric"] for m in packet["methods"]])
+
+    def test_private_negative_retires_offer_until_withdrawn_without_publishing_the_review(self):
+        f=self.f
+        row=self.failed_repeat()
+        project=f.invite(f.b,baseline=self.control)
+        actor="marketing"
+        with store.database(f.path,write=True) as db:
+            earlier=agents.packet(db,f.now,actor)[0]
+            self.assertIn(self.original["id"],[m["id"] for m in earlier["experiments"]["methods"]])
+            decision=dict(decision="reject",reason="Private review of setup failures.",
+                          lesson="Private follow-up on the label.",share=False)
+            failed=self.keep(db,row["id"],decision)
+            self.assertTrue(failed["verified"])
+            self.assertFalse(failed["shared"] or failed["meets_threshold"])
+        store.init(f.path,f.now)
+        with store.database(f.path,write=True) as db:
+            self.assertFalse(experiments.current(db,f.now,earlier))
+            reuse=dict(action="reuse",prior_id=self.original["id"],subject=project,budget_micros=None)
+            result=experiments.apply(db,store.member(db,actor),f.now,earlier,dict(study=reuse))
+            self.assertIsInstance(result,store.Held)
+            packet=agents.packet(db,f.now,actor)[0]["experiments"]
+            offered=[m["id"] for m in packet["methods"]]
+            self.assertNotIn(self.original["id"],offered)
+            self.assertIn(self.other["id"],offered)
+            self.assertNotIn(decision["lesson"],str(packet))
+            self.assertNotIn(decision["reason"],str(packet))
+            self.assertNotIn(row["id"],[m["id"] for m in studies.lessons(db,f.now)])
+            self.assertTrue(studies.get(db,f.now,self.original["id"])["shared"])
+            studies.act(db,f.now,"owner",dict(action="stop_study",id=row["id"],
+                        revision=failed["revision"],reason="Withdraw the repeat."))
+            restored=agents.packet(db,f.now,actor)[0]["experiments"]["methods"]
+            self.assertIn(self.original["id"],[m["id"] for m in restored])

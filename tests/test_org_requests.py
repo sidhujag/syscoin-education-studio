@@ -384,17 +384,117 @@ class Requests(TestCase):
     def test_late_delivery_only_reconciles_billing(self):
         self.permit()
         self.assertIn("queued",self.submit())
-        def expired():
-            self.now+=121
-            self.assertTrue(self.tick())
-            self.assertEqual(self.status()[0]["state"],"unknown")
-        self.callback=expired
+        self.callback=self.expire_dispatch
         self.assertTrue(self.tick())
         self.assertFalse(self.tick())
         self.assertEqual(self.calls,1)
         row,=self.status()
         self.assertEqual((row["state"],row["spent_micros"],row["response"]),("withheld",25,None))
         self.assertFalse(self.rows("SELECT id FROM org_work"))
+
+    def expire_dispatch(self):
+        self.now+=121
+        self.assertTrue(self.tick())
+        item,=self.status()
+        self.assertEqual((item["state"],item["spent_micros"]),("unknown",None))
+        self.assertIsNotNone(item["notice"])
+        return item["notice"]
+
+    def test_late_pending_cost_holds_remainder_and_fences_queued_overrun(self):
+        for price in (25,95):
+            with self.subTest(price=price):
+                self.reset()
+                self.permit("service_compute",actor="engineering",team=True,limit_micros=160)
+                self.assertIn("queued",self.submit())
+                self.assertIn("queued",self.submit(actor="rpc",arguments='{"id":"other"}'))
+                notices=[]
+                def exchange(*_):
+                    if notices:
+                        return 200,b'{"state":"done","cost":80}'
+                    notices.append(self.expire_dispatch())
+                    return 202,json.dumps(dict(cost=price,state="pending")).encode()
+                with patch.object(cloud_services,"_exchange",side_effect=exchange) as send:
+                    self.assertTrue(self.tick())
+                    self.assertEqual(self.rows("SELECT id FROM org_events WHERE kind='service'"),[(notices[0],)])
+                    self.assertEqual(self.rows("""SELECT r.state,c.outcome,c.spent_micros,length(r.receipt),
+                        length(c.receipt),r.notice,r.response FROM org_service_requests r
+                        JOIN org_grant_claims c ON c.id=r.claim WHERE r.id=1"""),
+                        [("unknown","unknown",price,64,64,notices[0],None)])
+                    with store.database(self.path) as db:
+                        grant,=org_grants.view(db,self.now)
+                        self.assertEqual((grant["spent_micros"],grant["held_micros"]),(price,80+max(0,80-price)))
+                    store.init(self.path,self.now+1)
+                    self.now+=1
+                    self.assertTrue(self.tick())
+                    self.assertFalse(self.tick())
+                    self.assertEqual(send.call_count,1 if price>80 else 2)
+                    self.assertEqual(self.status("rpc")[0]["state"],"held" if price>80 else "succeeded")
+
+    def test_pending_charge_needs_a_valid_receipt_and_keeps_the_daily_slot(self):
+        for price,valid in ((17,True),(0,True),(None,True),(25,False)):
+            with self.subTest(price=price,valid=valid):
+                self.reset()
+                self.permit("service_write",day_limit=1,limit_micros=160,expires_at=NOW+2*store.DAY)
+                self.assertIn("queued",self.submit())
+                def pending(*_):
+                    self.expire_dispatch()
+                    return 202,json.dumps(dict(cost=price)).encode()
+                verify=cloud_services.verify if valid else lambda *_:False
+                with patch.object(cloud_services,"_exchange",side_effect=pending) as send, \
+                        patch.object(cloud_services,"verify",verify):
+                    self.assertTrue(self.tick())
+                    self.now+=store.DAY
+                    store.init(self.path,self.now)
+                    self.assertFalse(self.tick())
+                    send.assert_called_once()
+                expected=price if valid else None
+                self.assertEqual(self.rows("SELECT outcome,spent_micros,length(receipt) FROM org_grant_claims"),
+                                 [("unknown",expected,64 if valid else 0)])
+                with store.database(self.path) as db:
+                    spent=expected or 0
+                    self.assertEqual(tuple(org_grants._usage(db,self.now,self.grant["id"])),(spent,80-spent,1))
+                self.assertEqual(self.offer()["services"][0]["remaining"],0)
+
+    def test_late_receipts_after_stop_do_not_wake_twice_or_deliver_data(self):
+        for code,state in ((200,"withheld"),(202,"unknown"),(403,"failed")):
+            with self.subTest(code=code):
+                self.reset()
+                self.permit("service_write")
+                question=self.ask()
+                self.assertIn("queued",self.submit(self.offer(messages=[question]),question=question["id"]))
+                def stopped(*_):
+                    self.update("UPDATE org_control SET enabled=0,epoch=epoch+1")
+                    self.expire_dispatch()
+                    self.update("UPDATE org_events SET unread=0 WHERE kind='service'")
+                    return code,b'{"state":"private","cost":25}'
+                with patch.object(cloud_services,"_exchange",side_effect=stopped) as send:
+                    self.assertTrue(self.tick())
+                    self.assertFalse(self.tick())
+                    send.assert_called_once()
+                item,=self.status()
+                self.assertEqual((item["state"],item["spent_micros"],item["response"]),(state,25,None))
+                self.assertEqual(self.rows("SELECT id,unread FROM org_events WHERE kind='service'"),[(item["notice"],0)])
+                self.assertFalse(self.rows("SELECT 1 FROM org_chat_answers"))
+                self.assertFalse(self.rows("SELECT 1 FROM org_work"))
+
+    def test_expired_worker_cannot_replace_newer_receipt_or_settlement(self):
+        for state in ("unknown","failed"):
+            with self.subTest(state=state):
+                self.reset()
+                self.permit("service_write")
+                self.assertIn("queued",self.submit())
+                def reconciled(*_):
+                    self.expire_dispatch()
+                    with store.database(self.path,write=True) as db:
+                        row=db.execute("SELECT * FROM org_service_requests").fetchone()
+                        org_requests.report(db,row,self.now,state,spent=70,receipt="a"*64)
+                    return 202,b'{"cost":25}'
+                with patch.object(cloud_services,"_exchange",side_effect=reconciled):
+                    self.assertTrue(self.tick())
+                self.assertEqual(self.rows("SELECT state,receipt FROM org_service_requests"),[(state,"a"*64)])
+                self.assertEqual(self.rows("SELECT outcome,spent_micros,receipt FROM org_grant_claims"),
+                                 [(state,70,org_grants._digest("a"*64))])
+                self.assertEqual(self.rows("SELECT count(*) FROM org_events WHERE kind='service'"),[(1,)])
 
     def test_private_service_menu_preserves_complete_operations(self):
         self.permit()

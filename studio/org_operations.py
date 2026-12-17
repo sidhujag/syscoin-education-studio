@@ -15,10 +15,26 @@ from . import org_fleet, org_grants, org_rpc_runbook as rpc, org_store as store
 
 _ACTION = "rpc_rollout"
 _MAX = 2**53-1
+_DETAIL = {"verified": "Candidate serving verified.", "rolled_back": "Previous version serving verified.",
+           "held": "No change confirmed.", "attention": "Operator review required. Do not repeat.",
+           "unknown": "Outcome unconfirmed. Check the operator journal. Do not repeat."}
 
 
 def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_operations'").fetchone() is not None
+
+
+def owner_notices(db):
+    """Retirement can precede or follow the receipt. Keep the original operator and grant intact."""
+    if not installed(db):
+        return
+    for key, actor, state, updated in db.execute("""
+            SELECT o.id,o.actor,o.state,max(o.updated,m.retired_at)
+              FROM org_operations o JOIN org_members m ON m.id=o.actor
+             WHERE m.active=0 AND o.state IN ('attention','unknown') ORDER BY o.id DESC"""):
+        # Show only the rollout number and fixed guidance, never the plan or private receipt.
+        title = f"Testnet RPC rollout #{key} · The assigned member left. {_DETAIL[state]}"
+        yield dict(category="RPC rollout", id=key, lead_id=actor, title=title, status="blocked", updated_at=updated)
 
 
 def _install(db):
@@ -183,9 +199,7 @@ def report(db, now, row, receipt):
         return
     org_grants.finish(db, now, row["claim"], outcome, spent_micros=cost if cost or not receipt.cost_unconfirmed else None,
                       receipt=_digest(proof))
-    detail = {"verified": "Candidate serving verified.", "rolled_back": "Previous version serving verified.",
-              "held": "No change confirmed.", "attention": "Operator review required. Do not repeat.",
-              "unknown": "Outcome unconfirmed. Check the operator journal. Do not repeat."}[state]
+    detail = _DETAIL[state]
     if receipt.reason:
         detail += " " + receipt.reason.replace("_", " ").capitalize() + "."
     store.event(db, now, "infrastructure", "infrastructure", f"Testnet RPC rollout #{row['id']} · {state}",

@@ -165,3 +165,24 @@ class NativeProfiles(TestCase):
         os.environ["CLOUD_ENGINEERING_PROFILES"]=json.dumps({REPO:dict(config,snapshot="snap_changed")})
         updated,=cloud_source.configure(s)
         self.assertNotEqual(updated["registration"],repo["registration"])
+        return s,assignment,updated
+
+    def test_fresh_snapshot_allows_one_new_assignment_for_a_historical_private_patch(self):
+        with TemporaryDirectory() as folder:
+            s,assignment,updated=self.check(Path(folder).resolve(),"sysgeth-go",TARGETS["sysgeth-go"])
+            with org_store.database(s.db_path) as db:
+                version=org_store.settings(db)["version"]
+                old,=cloud_engineering._rows(db)
+                item=cloud_engineering._job(db,old,cloud_engineering._repositories(db),detail=True)
+                self.assertTrue(item["historical"] and not item["reviewable"] and not item["reassignable"])
+            with self.assertRaises(org_store.Conflict):
+                organization.act(s,dict(assignment,request_id="stale",version=version),now=NOW)
+            fresh=dict(assignment,registration=updated["registration"],request_id="fresh",version=version)
+            organization.act(s,fresh,now=NOW)
+            with org_store.database(s.db_path) as db:
+                version=org_store.settings(db)["version"]
+                rows=db.execute("SELECT status,registration FROM org_coding ORDER BY id")
+                self.assertEqual([tuple(row) for row in rows],
+                                 [("ready",assignment["registration"]),("queued",updated["registration"])])
+            with self.assertRaisesRegex(org_store.Conflict,"already assigned"):
+                organization.act(s,dict(fresh,request_id="duplicate",version=version),now=NOW)

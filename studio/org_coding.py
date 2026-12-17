@@ -77,21 +77,32 @@ def applicable(db, job):
         dict(job)).fetchone())
 
 
+def _failed_checks(db,job):
+    from . import cloud_pull
+    pull=cloud_pull.read(db,job)
+    if pull and not pull["unconfirmed"] and pull.get("head")==job["head"] and pull.get("ci")=="failed":
+        return pull["failed"]
+    return []
+
+
 def previous(db,job):
     # A retry of a failed revision still needs the last reviewed proposal.
     # Never carry source into a new checkout or a reassigned case.
-    prior = db.execute("""SELECT j.id,j.head,j.patch,j.drafts,r.note AS review_note
+    prior = db.execute("""SELECT j.id,j.head,j.patch,j.drafts,r.note AS review_note,e.evidence
            FROM org_coding j JOIN org_code_reviews r ON j.id=r.job_id AND r.head=j.head
+           JOIN org_engineering_receipts e ON e.id=j.receipt_id AND e.head=j.head
+             AND e.case_id=j.case_id AND e.case_revision=j.revision
            WHERE j.case_id=? AND j.id<? AND j.status='revision_requested'
              AND j.revision=? AND j.lead=? AND j.registration=? AND r.decision='revise'
            ORDER BY j.id DESC LIMIT 1""",
            (job["case_id"], job["id"], job["revision"], job["lead"], job["registration"])).fetchone()
     if prior:
-        from . import cloud_pull
         reviewed=dict(prior,drafts=json.loads(prior["drafts"]))
-        pull=cloud_pull.read(db,dict(prior,repo=job["repo"]))
-        if pull and not pull["unconfirmed"] and pull.get("ci")=="failed":
-            reviewed["ci_failed"]=pull["failed"]
+        failed=json.loads(reviewed.pop("evidence")).get("revision_ci_failed")
+        if failed is None:  # Older review receipts did not snapshot confirmed failures.
+            failed=_failed_checks(db,dict(reviewed,repo=job["repo"]))
+        if failed:
+            reviewed["ci_failed"]=failed
         return reviewed
 
 
@@ -202,16 +213,22 @@ def _start(db, now, ctl, data, case, prior, *, assigned_by="owner"):
     description = store.clean(data.get("description",""),4000,"issue",optional=case is not None)
     if case is None:
         # Two tabs may produce different request IDs for the same owner intent.
-        # A prior deployment’s patch is read-only history. An independently
-        # authorized deployment can handle a fresh incident on the same SHA.
+        # A separately approved registration can replace a historical private
+        # patch on the same SHA. An outstanding draft may already be public.
+        from . import cloud_pull
         deployment=assigned_by=="coordinator" and repo["path"]=="deployment"
-        existing = db.execute("""SELECT j.case_id FROM org_coding j JOIN org_cases c ON c.id=j.case_id
+        approved_cloud=(assigned_by=="owner" and repo["path"]=="cloud" and not data["submit_pr"]
+                        and data.get("registration")==repo["registration"])
+        for existing in db.execute("""SELECT j.case_id,j.registration,j.status,j.pr_url,j.submit_pr
+             FROM org_coding j JOIN org_cases c ON c.id=j.case_id
              WHERE j.repo=? AND j.base=? AND j.description=? AND (c.status!='answered' OR j.pr_url!='')
                AND j.status IN ('queued','working','testing','submitting','uncertain','ready','opened','accepted')
-               AND (NOT ? OR j.registration=? OR j.status!='ready' OR j.pr_url!='')
-               AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id) LIMIT 1""",
-             (name,repo["base"],description,deployment,repo["registration"])).fetchone()
-        if existing:
+               AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=c.id)""",
+             (name,repo["base"],description)):
+            if ((deployment or approved_cloud) and existing["registration"]!=repo["registration"]
+                    and existing["status"]=="ready" and not existing["pr_url"] and not existing["submit_pr"]
+                    and not cloud_pull.claimed(db,existing["case_id"])):
+                continue
             raise Conflict(f"This issue is already assigned. Open case #{existing[0]} to review it.")
         manager = db.execute("""SELECT id FROM org_members WHERE active AND sector='engineering'
             AND parent_id='coordinator' AND rank='manager'""").fetchone()
@@ -498,6 +515,10 @@ def _review(db,now,data,case,job):
                  VALUES(?,?,?,?,?,?,?,?,?,?)""",(case["id"],revision,status,note or detail,job["head"],now,
                        fresh["lead_id"],fresh["status"],data["request_id"],compact(dict(fresh))))
     proof["local_review"] = decision
+    if not accept:
+        # The next poll retires this job. Keep review-time feedback in its
+        # own tested receipt, separate from the draft's live status.
+        proof["revision_ci_failed"] = _failed_checks(db,job)
     rid = db.execute("""INSERT INTO org_engineering_receipts
           (case_id,case_revision,lead_id,at,repo_digest,base,head,patch_sha256,plan_sha256,phase,evidence)
           SELECT case_id,?,lead_id,?,repo_digest,base,head,patch_sha256,plan_sha256,phase,?

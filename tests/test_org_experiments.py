@@ -251,6 +251,84 @@ class AgentStudies(TestCase):
         self.assertEqual(studies.get(self.db,self.now,active["id"])["status"],"stopped")
         self.assertEqual(studies.get(self.db,self.now,2)["status"],"proposed")
 
+    def test_mixed_numbers_require_a_scoped_id_and_keep_the_pending_assignment(self):
+        studies.act(self.db,self.now,"rpc",dict(DESIGN,subject="CLI",consequential=True))
+        self.start("protocol",subject="SDK")
+        stop=dict(action="stop_study",reason="Wrong SDK fixture.")
+        messages=[dict(body="Check study #1. Stop study #2.")]
+        ctx,schema,_=self.offer("coordinator",messages=messages)
+        self.assertNotIn("task",ctx["experiments"])
+        self.assertTrue(model._matches({"study":"none"},schema))
+        for invalid in (stop,dict(stop,id=3),dict(stop,id=True),dict(action="start",reviewers=["marketing"])):
+            self.assertFalse(model._matches({"study":invalid},schema))
+            self.assertIn("held",self.send("coordinator",invalid,ctx=ctx))
+        self.assertIn("Study #2",self.send("coordinator",dict(stop,id=2),ctx=ctx))
+        self.assertEqual(studies.get(self.db,self.now,2)["status"],"stopped")
+        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
+        self.assertEqual(self.offer("coordinator")[0]["experiments"]["task"]["id"],1)
+
+    def test_mixed_actions_follow_each_members_permissions_and_current_revision(self):
+        first=self.start("rpc",subject="CLI")
+        self.start("protocol",subject="SDK")
+        ctx,schema,_=self.offer("rpc",messages=[dict(body="¿Cómo va el estudio #2?")],
+                               voice_request=dict(source="Studio call",request="Detén el experimento 1. ¿Y el estudio 999?"))
+        stop=dict(action="stop_study",reason="No more test devices.")
+        self.assertTrue(model._matches({"study":dict(stop,id=1)},schema))
+        for choice in (stop,dict(stop,id=2),dict(stop,id=999)):
+            self.assertIn("held",self.send("rpc",choice,ctx=ctx))
+        studies.act(self.db,self.now,"owner",dict(action="observe",id=1,revision=first["revision"],
+                    numerator=1,denominator=6,source_ref="Updated count"))
+        self.assertFalse(experiments.current(self.db,self.now,ctx))
+        self.assertIn("held",self.send("rpc",dict(stop,id=1),ctx=ctx))
+        self.assertEqual([r["status"] for r in studies.view(self.db,self.now)],["running","running"])
+
+    def test_mixed_stop_share_and_challenge_use_separate_id_lists_on_the_wire(self):
+        from studio import cloud_provider
+        row=self.close_window(self.paired())
+        self.send(row["assigned_reviewers"][0],GOOD)
+        self.send("rpc",dict(ADOPT,share=False))
+        other=self.start("protocol",subject="SDK")
+        messages=[dict(body=f"Compare study #{row['id']} and experiment #{other['id']}.")]
+        ctx,schema,_=self.offer("coordinator",messages=messages)
+        cloud_provider._strict(schema["properties"]["study"])
+        share=dict(action="share",id=row["id"])
+        self.assertFalse(model._matches({"study":dict(share,id=other["id"])},schema))
+        self.assertFalse(model._matches({"study":dict(action="stop_study",id=row["id"],reason="Old.")},schema))
+        self.assertIn("recorded",self.send("coordinator",share,ctx=ctx))
+        self.assertEqual(studies.lessons(self.db,self.now)[0]["id"],row["id"])
+        ctx=self.offer("coordinator",messages=messages)[0]
+        challenge=dict(action="challenge",id=other["id"],reason="Check the baseline.")
+        self.assertIn("recorded",self.send("coordinator",challenge,ctx=ctx))
+        self.assertTrue(studies.get(self.db,self.now,other["id"])["contested"])
+
+    def test_repeated_number_keeps_single_choice_and_oversized_request_never_truncates(self):
+        self.start()
+        stop=dict(action="stop_study",reason="No device.")
+        many=" ".join(f"Study #{n}." for n in range(1,experiments._MAX_REQUESTS+2))
+        ctx,schema,_=self.offer("coordinator",messages=[dict(body=many)])
+        self.assertNotIn("study",schema["properties"])
+        self.assertIn("held",self.send("coordinator",stop,ctx=ctx))
+        ctx=self.offer("coordinator",messages=[dict(body="Study #1?"),dict(body="Stop experiment 1.")])[0]
+        self.assertEqual(ctx["experiments"]["requested"]["id"],1)
+        self.assertIn("recorded",self.send("coordinator",stop,ctx=ctx))
+
+    def test_partial_references_do_not_default_to_the_first_study(self):
+        self.start("rpc",subject="CLI")
+        self.start("protocol",subject="SDK")
+        stop=dict(action="stop_study",reason="Wrong SDK fixture.")
+        for lines in (["Keep study #1 running. Stop #2."],["Keep study #1 running.","Stop #2."],
+                      ["Keep study #1 running. Stop the second study."],["Compare studies #1 and #2."]):
+            with self.subTest(lines=lines):
+                ctx,schema,guide=self.offer("coordinator",messages=[dict(body=s) for s in lines])
+                self.assertNotIn("study",schema["properties"])
+                self.assertIn("Ask",guide)
+                self.assertIn("held",self.send("coordinator",stop,ctx=ctx))
+        self.assertEqual([r["status"] for r in studies.view(self.db,self.now)],["running","running"])
+        text="Keep project #1, work #1 and task #1. Stop study #2 due to issue #36 in PR #8."
+        ctx=self.offer("coordinator",messages=[dict(body=text)])[0]
+        self.assertIn("Study #2",self.send("coordinator",stop,ctx=ctx))
+        self.assertEqual(studies.get(self.db,self.now,1)["status"],"running")
+
     def test_delayed_share_uses_real_authority_and_existing_review(self):
         row=self.close_window(self.paired())
         self.send(row["assigned_reviewers"][0],GOOD)
@@ -482,6 +560,28 @@ class HostedStudy(TestCase):
             self.assertFalse(studies.view(db,self.now))
             self.assertEqual(org_runtime.allowance(db,self.now)["calls"],0)
             self.assertFalse(experiments.due(db,self.now))
+
+    def test_two_owner_messages_stop_only_the_second_study_after_restart(self):
+        from studio import org_chat, organization
+        with store.database(self.path,write=True) as db:
+            for actor,subject in (("rpc","CLI"),("protocol","SDK")):
+                row=studies.act(db,self.now,actor,dict(DESIGN,subject=subject))
+                studies.act(db,self.now,actor,dict(action="start",id=row["id"],revision=row["revision"],
+                            reviewers=["operations"]))
+        for i,line in enumerate(("Keep study #1 running.","Stop study #2. Wrong SDK fixture.")):
+            with store.database(self.path) as db:
+                version=store.settings(db)["version"]
+            organization.act(self.swarm,dict(action="message",member_id="coordinator",body=line,
+                             version=version,request_id=f"study-{i}"),now=self.now)
+        self.pick=lambda *_:dict(action="stop_study",id=2,reason="Wrong SDK fixture.")
+        self.assertTrue(org_runtime.process_one(self.swarm,clock=lambda:self.now))
+        self.restart()
+        with store.database(self.path) as db:
+            self.assertEqual(studies.get(db,self.now,1)["status"],"running")
+            self.assertEqual(studies.get(db,self.now,2)["status"],"stopped")
+            replies=[m["body"] for m in org_chat.history(db,self.now,"dm:coordinator")["items"] if m.get("answers")]
+            self.assertEqual(len(replies),1)
+            self.assertIn("Study #2",replies[0])
 
     def test_pending_member_does_not_bypass_owner_reserve(self):
         with store.database(self.path,write=True) as db:

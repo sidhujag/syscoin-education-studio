@@ -13,7 +13,7 @@ class CohortTiming(TestCase):
         self.fixture.setUp()
         self.f=f=self.fixture.f
         self.control,self.people=f.viewers[:6],f.viewers[6:]
-        previous=f.invite(self.control[0])
+        self.baseline=previous=f.invite(self.control[0])
         self.fixture.period(self.control,previous,completions=2,resolved=3,returns=1)
         f.now+=7*store.DAY
         self.project=f.invite(self.people[0],baseline=previous)
@@ -25,6 +25,34 @@ class CohortTiming(TestCase):
         with store.database(self.f.path) as db:
             return {m for p in experiments._subjects(db,self.f.now)
                     if p["subject"]==self.project for m in p["metrics"]}
+
+    def test_discovery_limit_counts_eligible_cohorts_only(self):
+        f=self.f
+        actor="community-spanish"
+        with store.database(f.path) as db:
+            earlier=agents.packet(db,f.now,actor)[0]
+        for person in self.control:
+            f.now+=1
+            f.invite(person,baseline=self.baseline)
+            f.submit(person,"join",consent=True)
+            f.submit(person,"attempt")
+            f.submit(person,"question",body="Which network should I choose?")
+        store.init(f.path,f.now)
+        with store.database(f.path,write=True) as db:
+            for member in (actor,"coordinator"):
+                info=agents.packet(db,f.now,member)[0]["experiments"]
+                self.assertEqual([p["subject"] for p in info["cohorts"]],[self.project])
+            design=dict(agents.DESIGN,source="community",subject=self.project)
+            for key in ("baseline","baseline_ref","direction"):
+                del design[key]
+            result=experiments.apply(db,store.member(db,actor),f.now,earlier,dict(study=design))
+            self.assertIn("recorded",result)
+        newest=[]
+        for person in self.control:
+            f.now+=1
+            newest.append(f.invite(person,baseline=self.baseline))
+        with store.database(f.path) as db:
+            self.assertEqual([p["subject"] for p in experiments._subjects(db,f.now)],newest[::-1])
 
     def test_consent_is_not_an_attempt_but_a_pending_attempt_closes_registration(self):
         f=self.f

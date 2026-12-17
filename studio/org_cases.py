@@ -126,6 +126,9 @@ def _clear_draft(case):
 def _assign_source(db, now, data, case):
     _approved(data)
     thread,source,url = _public(data.get("url"))
+    from . import org_public
+    if org_public.publication(db,source):
+        raise store.Conflict("A project publication cannot be a new support question.")
     prior = db.execute("""SELECT case_id FROM org_case_threads WHERE thread=? OR thread=(
         SELECT thread FROM org_case_sources WHERE source=?)""",
                        (thread,source)).fetchone()
@@ -188,6 +191,9 @@ def _verify(db, now, data, case):
             raise ValueError("Choose a comment on the same public Reddit post.")
     elif not root.startswith("x:"):
         raise ValueError("Choose the public X reply.")
+    from . import org_public
+    if org_public.publication(db,source):
+        raise store.Conflict("A project publication cannot verify an answer to a support question.")
     if db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
         raise store.Conflict("This source was already recorded. Check the new public reply.")
     store.clean(data.get("observed"),1800,"observed answer")

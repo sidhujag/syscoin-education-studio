@@ -206,6 +206,18 @@ async function decisionFixture(t,width){
   return {...page,items,detail,receipt,dialog:p.getByRole("dialog",{name:"Owner decision"})};
 }
 
+test("Inbox labels each decision once and keeps its status",async t=>{
+  const {p,open,handlers}=await inboxFixture(t,390);
+  const titles=["Decision needed · Action unconfirmed","Decision needed","Release review"];
+  handlers.inbox=()=>({unread:titles.length,latest:titles.map((title,i)=>({
+    thread:"decision:"+(13-i),id:18-i,kind:"decision",sender:"eng",title,count:1
+  }))});
+  await open("/#activity");
+  await p.click("#open-inbox");
+  assert.deepEqual(await p.locator("#inbox-items .copy small").allTextContents(),
+    ["Decision needed · Action unconfirmed","Decision needed","Decision needed · Release review"]);
+});
+
 for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
   const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
   handlers.decision=()=>{if(posts.length===1)return "drop";items.pop();return receipt;};
@@ -4748,6 +4760,24 @@ for(const width of [320,1180]){
   });
 }
 
+for(const width of [320,1180])test("Owner surface · unconfirmed Reddit post keeps its reviewed destination "+width,async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width});
+  const account=projectAccount({provider:"reddit",account_id:"acct1",state:"ready",subreddit:"syscoinhelp"});
+  const post={id:10,provider:"reddit",account_id:"acct1",subreddit:"syscoin",state:"unknown",digest:"pending",
+    text:"Check the guide.",stage:"guide",candidate:"",author:"eng",reviewer:"coordinator",samples:[]};
+  inventory.public={accounts:[account],posts:[post],questions:[]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  await p.selectOption("#project-service","reddit");
+  await p.click("#project-receipts summary:has-text('Post #10')");
+  const receipts=p.locator("#project-receipts");
+  await receipts.getByText(/Reconnect this account to r\/syscoin to verify/).waitFor();
+  assert.equal(await receipts.getByText("Check native post ID").count(),0);
+  account.subreddit="SysCoin";account.revision++;
+  await p.click("#resource-refresh");
+  await receipts.getByText("Check native post ID").waitFor();
+  assert.equal(posts.length,0);
+});
+
 test("Owner surface · old account receipts and unconfirmed IDs stay distinct",async t=>{
   const {p,inventory,user,handlers,posts}=await resourcesPage(t,{width:390});
   const post={id:71,provider:"x",account_id:"42",state:"unknown",text:"Source checked.",stage:"guide",digest:"old",
@@ -4773,6 +4803,32 @@ test("Owner surface · old account receipts and unconfirmed IDs stay distinct",a
   await p.clock.fastForward(5100);await p.waitForSelector("#project-remove:disabled");
   await p.selectOption("#project-service","reddit");await p.selectOption("#project-service","x");
   assert.ok(await p.isDisabled("#project-remove"));
+  assert.equal(posts.length,1);
+});
+
+test("A background server poll cannot clear an unconfirmed reply warning",async t=>{
+  const {p,inventory,posts,reads,handlers}=await resourcesPage(t,{width:390});
+  inventory.servers.sequencer.configured=true;
+  const q={case_id:16,provider:"x",revision:2,account_id:"42",status:"drafted",draft:"A local answer.",
+    citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/550"};
+  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[q]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  await p.click("#project-receipts summary");
+  const responses=["https://x.com/i/web/status/551",q.draft];
+  p.on("dialog",d=>d.accept(responses.shift()));
+  handlers.public=()=>"drop";
+  const receipts=p.locator("#project-receipts"),warning=p.getByText(/No confirmation. Refresh Resources to check/);
+  await receipts.getByText("Check my published answer").click();await warning.waitFor();
+  const count=()=>reads.filter(op=>op==="resources").length,before=count();
+  await p.clock.fastForward(31000);
+  await p.waitForSelector("#resource-refresh:enabled");
+  assert.equal(count(),before+1);
+  assert.ok(await warning.isVisible());
+  assert.ok(await receipts.getByText("Save local answer").isDisabled());
+  Object.assign(q,{status:"answered",reply_url:"https://x.com/i/web/status/551",revision:3});
+  await p.click("#resource-refresh");
+  await receipts.getByText(/Question #16 · reply checked/).waitFor();
+  assert.ok(await warning.isHidden());
   assert.equal(posts.length,1);
 });
 

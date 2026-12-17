@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_operations as worker, cloud_rpc_runner, model, org_fleet
-from studio import org_grants, org_operations as operations, org_store as store
+from studio import cloud_briefing, cloud_operations as worker, cloud_rpc_runner, cloud_view, model, org_fleet
+from studio import org_grants, org_operations as operations, org_projects, org_store as store
 from tests.hosted_fixture import authorize
 from tests.test_rpc_runbook import Controller, NOW, PLAN
 
@@ -323,6 +323,98 @@ class Rollouts(TestCase):
         self.assertFalse(self.offer(successor))
         self.assertFalse(self.offer())
         self.bridge.assert_not_called()
+
+    def retire_actor(self, replace=True):
+        with self.write() as db:
+            return store.retire(db, self.runner.now, store.member(db, "visual"), "Role change", replace)
+
+    def notices(self):
+        items = cloud_briefing.read(self.service.swarm, self.runner.now)["items"]
+        return [item for item in items if item["category"] == "RPC rollout"]
+
+    def test_retirement_during_drain_surfaces_owner_notice_without_transferring_access(self):
+        self.queue()
+        def retire(step, reply):
+            if step == "drain":
+                self.successor = self.retire_actor()
+        self.runner.fault = retire
+        self.assertTrue(self.tick())
+        self.assertEqual(self.runner.log, ["preflight", "drain"])
+        self.assertFalse(self.runner.serving)
+        row, claim, spend = self.state()
+        self.assertEqual((row["actor"],claim["actor"],row["state"],spend), ("visual","visual","attention",(2,98)))
+        notice, = self.notices()
+        self.assertEqual((notice["id"],notice["lead_id"],notice["status"]), (row["id"],"visual","blocked"))
+        self.assertIn("Operator review required", notice["title"])
+        self.assertIn("Do not repeat", notice["title"])
+        for private in (PLAN.job_id, PLAN.target, PLAN.peer, PLAN.genesis, PLAN.candidate, row["reference"]):
+            self.assertNotIn(private, str(notice))
+        self.assertNotIn("Operator review required", str(cloud_view.snapshot(self.service.swarm, NOW)))
+        with store.database(self.path) as db:
+            self.assertIsNone(org_grants.find(db, NOW, self.successor, "rpc_rollout", row["scope"]))
+        self.assertFalse(self.offer(self.successor))
+        self.assertFalse(self.tick())
+
+    def test_retirement_after_rollback_refusal_keeps_single_notice_until_reconciliation(self):
+        self.queue()
+        self.runner.edits["served"] = dict(target=dict(p95_ms=600))
+        self.runner.declined.add("rollback")
+        self.assertTrue(self.tick())
+        self.assertFalse(self.notices())  # The original member still receives the alert.
+        row, _, _ = self.state()
+        self.assertEqual(row["reason"], "rollback_declined")
+        self.runner.now += 10
+        self.retire_actor(replace=False)
+        store.init(self.path, self.runner.now)
+        notice, = self.notices()
+        self.assertEqual(notice["updated_at"], self.runner.now)
+        self.assertEqual(self.notices(), [notice])
+        with self.write() as db:
+            operations.reconcile(db, self.runner.now, claim=row["claim"], reference=row["reference"],
+                                 serving="previous", spent_micros=12, journal_digest="e"*64)
+        self.assertFalse(self.notices())
+        self.assertEqual(self.state()[2], (12,0))
+
+    def test_expired_dispatch_after_replacement_reports_unconfirmed_outcome_to_owner(self):
+        self.queue()
+        self.runner.edits["served"] = dict(target=dict(p95_ms=600))
+        def interrupt(step, reply):
+            if step == "rollback":
+                raise PowerLoss
+        self.runner.fault = interrupt
+        with self.assertRaises(PowerLoss):
+            self.tick()
+        self.retire_actor()
+        self.runner.now += worker._LEASE
+        store.init(self.path, self.runner.now)
+        self.assertTrue(self.tick())
+        notice, = self.notices()
+        self.assertIn("Outcome unconfirmed", notice["title"])
+        self.assertEqual(self.state()[2], (9,91))
+        self.assertFalse(self.tick())
+        self.assertEqual(self.runner.log.count("rollback"), 1)
+
+    def test_retirement_after_verified_rollout_needs_no_owner_notice(self):
+        self.queue()
+        self.assertTrue(self.tick())
+        self.retire_actor()
+        self.assertFalse(self.notices())
+
+    def test_unresolved_notice_stays_visible_ahead_of_newer_projects_after_plan_removal(self):
+        self.queue()
+        self.runner.declined.update(("apply", "recover"))
+        self.assertTrue(self.tick())
+        self.assertEqual(self.state()[0]["reason"], "recovery_declined")
+        self.retire_actor()
+        os.environ.pop("STUDIO_RPC_ROLLOUTS")
+        self.runner.now += store.DAY
+        with self.write() as db:
+            manager = store.member(db, "engineering")
+            for n in range(7):
+                org_projects.apply(db, manager, self.runner.now, dict(action="create", id=0,
+                    title=f"Project {n}", body="Waiting for review", status="blocked", lead_id=""))
+        cards = cloud_briefing.read(self.service.swarm, self.runner.now)["items"]
+        self.assertEqual([card["category"] for card in cards], ["RPC rollout"] + ["Project"]*7)
 
     def test_unknown_delivery_is_not_retried_and_needs_operator_proof_to_release_pair(self):
         self.queue()

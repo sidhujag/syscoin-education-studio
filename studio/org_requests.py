@@ -265,7 +265,10 @@ def report(db,row,now,state,*,spent=None,receipt="",response=None):
     outcome={"held":"failed","withheld":"succeeded"}.get(state,state)
     if not org_grants.finish(db,now,row["claim"],outcome,spent_micros=spent,receipt=receipt):
         return
-    work=answer=notice=None
+    work=answer=None
+    # A lease expiry may already have notified the requester. Reconcile the
+    # receipt on that same notice without waking them a second time.
+    notice=row["notice"]
     title=f"Service request #{row['id']}"
     if state=="succeeded":
         # Work is visible in the sector gallery. Only the proof belongs there.
@@ -278,7 +281,7 @@ def report(db,row,now,state,*,spent=None,receipt="",response=None):
             body=proof+"\n"+response
             answer=store.event(db,now,row["actor"],"owner",title,body,reply_to=row["question"])
             org_chat.answer(db,row["actor"],answer,[dict(id=row["question"],body=body)])
-    if state in ("succeeded","failed","unknown","held") and db.execute(
+    if notice is None and state in ("succeeded","failed","unknown","held") and db.execute(
             "SELECT 1 FROM org_members WHERE id=? AND active",(row["actor"],)).fetchone():
         notice=store.event(db,now,"studio","service",title,
             {"succeeded":"Verified. See your private service receipt.","failed":"The request failed.",

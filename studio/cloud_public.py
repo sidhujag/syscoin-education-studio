@@ -71,9 +71,10 @@ def edit(service,data):
                 a=ledger.account(db,p["provider"])
                 if a["account_id"]!=p["account_id"] or a["state"]!="ready":
                     raise ValueError("Reconnect the same account before verifying a post.")
+                if a["subreddit"].lower()!=p["subreddit"]:
+                    raise ValueError("Reconnect the original subreddit before verifying this post.")
                 social.permalink(a,data["remote"])
-                if db.execute("SELECT 1 FROM org_public_posts WHERE provider=? AND remote=?",
-                              (a["provider"],data["remote"])).fetchone():
+                if ledger.reserved(db,a["provider"],data["remote"]):
                     raise ValueError("That public post already belongs to a receipt.")
                 db.execute("UPDATE org_public_posts SET candidate=?,next_at=? WHERE id=?",
                            (data["remote"],int(time.time()),p["id"]))
@@ -130,7 +131,7 @@ def _candidate(db,a,now):
             return "hold",queue
         if not db.execute("""SELECT 1 FROM org_public_attempts WHERE provider=? AND account_id=?
                 AND operation='write' AND started>? AND status IN ('succeeded','unknown')
-                AND (? IS NULL OR job IN (SELECT id FROM org_public_posts WHERE prior IS NOT NULL))""",
+                AND job IN (SELECT id FROM org_public_posts WHERE (prior IS NULL)=(? IS NULL))""",
                 (*uid,now-store.DAY,queue["prior"])).fetchone():
             return "write",queue
     return _read_candidate(db,a,now)
@@ -138,17 +139,17 @@ def _candidate(db,a,now):
 
 def _read_candidate(db,a,now):
     uid=(a["provider"],a["account_id"])
-    post=db.execute("""SELECT * FROM org_public_posts WHERE provider=? AND account_id=? AND next_at<=?
+    post=db.execute("""SELECT * FROM org_public_posts WHERE provider=? AND account_id=? AND subreddit=? AND next_at<=?
         AND (state='sent' OR (state='unknown' AND candidate!=''))
-        ORDER BY state='unknown' DESC,next_at LIMIT 1""",(*uid,now)).fetchone()
+        ORDER BY state='unknown' DESC,next_at LIMIT 1""",(*uid,a["subreddit"].lower(),now)).fetchone()
     if post:
         return ("reconcile" if post["state"]=="unknown" else "sample"),post
     if a["next_at"]>now:
         return None,None
     if a["provider"]=="reddit":
         post=db.execute("""SELECT * FROM org_public_posts WHERE provider=? AND account_id=?
-            AND state='sent' AND sent>? AND url LIKE ? ORDER BY last_poll,id DESC LIMIT 1""",
-            (*uid,now-30*store.DAY,"https://www.reddit.com/r/"+a["subreddit"]+"/comments/%")).fetchone()
+            AND state='sent' AND sent>? AND subreddit=? ORDER BY last_poll,id DESC LIMIT 1""",
+            (*uid,now-30*store.DAY,a["subreddit"].lower())).fetchone()
         return ("poll",post) if post else (None,None)
     return "poll",None
 
@@ -243,8 +244,7 @@ def _finish(db,swarm,now,job,outcome,value,spent,issue,retry_after):
     if not db.execute("SELECT 1 FROM org_public_attempts WHERE id=? AND ended IS NULL",(key,)).fetchone():
         return
     ident=value if op=="write" and outcome=="succeeded" else ""
-    if ident and db.execute("SELECT 1 FROM org_public_posts WHERE provider=? AND remote=?",
-                            (a["provider"],ident)).fetchone():
+    if ident and ledger.reserved(db,a["provider"],ident):
         ident,outcome,issue="","unknown","Post ID already recorded. Check the native account."
     current=op!="write" and _current(db,swarm,*job,now)
     if outcome=="succeeded" and not current and not ident:

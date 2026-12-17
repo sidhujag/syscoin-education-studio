@@ -20,7 +20,8 @@ SCHEMA = (
         cursor INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0, issue TEXT NOT NULL DEFAULT '')""",
     """CREATE TABLE IF NOT EXISTS org_public_posts(
         id INTEGER PRIMARY KEY, provider TEXT NOT NULL, account_id TEXT NOT NULL, revision INTEGER NOT NULL,
-        author TEXT NOT NULL REFERENCES org_members(id), reviewer TEXT NOT NULL REFERENCES org_members(id),
+        subreddit TEXT NOT NULL DEFAULT '', author TEXT NOT NULL REFERENCES org_members(id),
+        reviewer TEXT NOT NULL REFERENCES org_members(id),
         stage TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL,
         copy TEXT NOT NULL, prior INTEGER REFERENCES org_public_posts(id), digest TEXT NOT NULL UNIQUE,
         state TEXT NOT NULL, created INTEGER NOT NULL, reviewed INTEGER, grant_id INTEGER NOT NULL,
@@ -40,6 +41,11 @@ SCHEMA = (
         provider TEXT NOT NULL, account_id TEXT NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL,
         case_id INTEGER NOT NULL UNIQUE REFERENCES org_cases(id), topic TEXT NOT NULL,
         confirmed INTEGER, evidence TEXT NOT NULL DEFAULT '', PRIMARY KEY(provider,account_id,source))""",
+    """CREATE TRIGGER IF NOT EXISTS org_public_reopen
+        AFTER UPDATE OF status,reply_url ON org_case_threads WHEN OLD.status='answered' AND
+        (NEW.status!='answered' OR OLD.reply_url!=NEW.reply_url) BEGIN
+        UPDATE org_public_questions SET confirmed=NULL,evidence='' WHERE source=OLD.thread;
+        END""",
 )
 STAGES = {"guide":"Guide", "proposal":"Proposal", "testnet":"Testnet", "release":"Release"}
 ACTIONS = ("", "draft", "correct", "approve", "decline")
@@ -54,6 +60,21 @@ def digest(parts):
 
 def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_public_accounts'").fetchone() is not None
+
+
+def _native(db,provider,remote):
+    return bool(db.execute("""SELECT 1 FROM org_public_posts WHERE provider=?
+        AND (remote=? OR (state='unknown' AND candidate=?))""",(provider,remote,remote)).fetchone())
+
+
+def publication(db,source):
+    """X uses the same ID type for posts and replies. A Reddit comment is never a self-post."""
+    return source.startswith("x:") and installed(db) and _native(db,"x",source[2:])
+
+
+def reserved(db,provider,remote):
+    return _native(db,provider,remote) or (provider=="x" and bool(db.execute(
+        "SELECT 1 FROM org_case_sources WHERE source=?",("x:"+remote,)).fetchone()))
 
 
 def account(db,provider):
@@ -101,6 +122,11 @@ def configure(db,now,provider,revision,data):
              custodian,data["purpose"],data["writable"],fee,now,now,now))
     db.execute("""UPDATE org_public_posts SET state='held',issue='Connection changed. Review a new draft.'
         WHERE provider=? AND state IN ('review','queued','checking')""",(provider,))
+    # Keep the uncertain write. A queued lookup cannot follow a changed destination.
+    if data is not None:
+        db.execute("""UPDATE org_public_posts SET candidate='',next_at=NULL WHERE provider=?
+            AND state='unknown' AND (account_id!=? OR subreddit!=?)""",
+            (provider,data["account_id"],data["subreddit"].lower()))
 
 
 def grant(db,now,a,action,*,check_daily=True):
@@ -126,6 +152,15 @@ def _eligible(db,who,context):
 
 def stale(db,post):
     return bool(origins.hidden(db,"public",post))
+
+
+def hold_changed(db,post):
+    """Keep a stale review off the queue even if a change interrupted the reviewer's turn."""
+    if stale(db,post):
+        db.execute("UPDATE org_public_posts SET state='held',issue=? WHERE id=? AND state='review'",
+                   (CHANGED,post["id"]))
+        return True
+    return False
 
 
 def _status(db,row):
@@ -280,6 +315,7 @@ def bound(db,now,a,post,*,claimed=False):
     return bool(post["digest"]==expected and (claimed or g and g["id"]==post["grant_id"] and g["revision"]==post["grant_revision"])
                 and a["state"]=="ready" and a["writable"]
                 and a["revision"]==post["revision"] and a["account_id"]==post["account_id"]
+                and a["subreddit"].lower()==post["subreddit"]
                 and a["member_id"]==post["author"] and member and member["parent_id"]==post["reviewer"]
                 and _actor(db,post["reviewer"]) and now<post["created"]+DAY)
 
@@ -295,8 +331,7 @@ def _apply(db,who,context,d,now):
                     for r in context.get("post_reviews",()))):
             raise ValueError("Choose an exact current revision from your review queue.")
         if op=="approve" and not bound(db,now,account(db,post["provider"]),post):
-            if stale(db,post):
-                db.execute("UPDATE org_public_posts SET state='held',issue=? WHERE id=?",(CHANGED,post["id"]))
+            if hold_changed(db,post):
                 return store.Held("Public action held. "+CHANGED)
             raise ValueError("Check the project account, grant, reviewer, review window and release evidence.")
         status="queued" if op=="approve" else "declined"
@@ -314,7 +349,7 @@ def _apply(db,who,context,d,now):
     if not g or not _actor(db,who["parent_id"]):
         raise ValueError("A current grant and an independent reviewer are required.")
     if op=="correct" and (not post or post["state"]!="sent" or post["provider"]!=a["provider"]
-            or post["account_id"]!=a["account_id"] or db.execute(
+            or post["account_id"]!=a["account_id"] or post["subreddit"]!=a["subreddit"].lower() or db.execute(
                 "SELECT 1 FROM org_public_posts WHERE prior=? AND state='sent'",(post["id"],)).fetchone()):
         raise ValueError("Choose the latest acknowledged post on this account.")
     stage,source,body,title,text=_compose(a,d,post)
@@ -330,9 +365,9 @@ def _apply(db,who,context,d,now):
     citations=origins.quotations(db,context,post,copy=body,source=source)
     pin=digest([target(a),a["revision"],actor,who["parent_id"],stage,title,text,d["post_id"],g["id"],g["revision"],now]
                +publication)
-    ident=db.execute("""INSERT INTO org_public_posts(provider,account_id,revision,author,reviewer,
+    ident=db.execute("""INSERT INTO org_public_posts(provider,account_id,subreddit,revision,author,reviewer,
         stage,source,title,text,copy,prior,digest,state,created,grant_id,grant_revision)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'review',?,?,?)""",(a["provider"],a["account_id"],a["revision"],actor,
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'review',?,?,?)""",(a["provider"],a["account_id"],a["subreddit"].lower(),a["revision"],actor,
         who["parent_id"],stage,source,title,text,body,d["post_id"] or None,pin,now,g["id"],g["revision"])).lastrowid
     origins.bind_public(db,ident,a["revision"],citations)
     store.event(db,now,"studio","public","Review exact public copy",f"Check public draft #{ident} and its evidence.",
@@ -367,7 +402,7 @@ def collect(db,a,items,now):
             continue
         raw=item["url"] if a["provider"]=="reddit" else "https://x.com/i/web/status/"+item["id"]
         _,source,url=cases._public(raw)
-        if db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
+        if publication(db,source) or db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
             continue
         case=cases.act(db,now,dict(action="case_create",approved=True,lead_id=lead[0],url=url,
             request_id="public:"+source,title=f"Public {a['provider']} question · {item['id']}",
@@ -384,19 +419,29 @@ def collect(db,a,items,now):
 def confirm(db,now,data):
     """Human evidence of the requester's acknowledgement, separate from answer delivery."""
     key=store.integer(data["case_id"],1,cases.MAX_ID,"case")
-    row=db.execute("""SELECT q.*,c.status,c.revision FROM org_public_questions q JOIN org_cases c
-                     ON c.id=q.case_id WHERE case_id=?""",(key,)).fetchone()
+    row=db.execute("""SELECT q.*,c.status,c.revision,a.handle FROM org_public_questions q
+        JOIN org_cases c ON c.id=q.case_id JOIN org_case_threads t ON t.thread=q.source
+        JOIN org_public_accounts a ON a.provider=q.provider AND a.account_id=q.account_id
+        JOIN org_case_sources s ON s.thread=t.thread AND s.url=t.reply_url AND s.kind='reply'
+        WHERE q.case_id=? AND t.status='answered' AND t.answered_at=s.created_at""",(key,)).fetchone()
     if (not row or row["status"]!="answered" or type(data["revision"]) is not int or row["revision"]!=data["revision"]
             or data["approved"] is not True):
         raise store.Conflict("Review an answered public case at its current revision.")
     root,_,url=cases._public(data["evidence"])
+    if row["provider"]=="x" and root.startswith("x:"):
+        if "/i/web/status/" not in url and url.split("/")[3]==row["handle"].lower():
+            raise ValueError("Check the requester’s reply, not the project’s post.")
+        # A different spelling of the same post must not count twice or retain a handle.
+        url="https://x.com/i/web/status/"+root[2:]
     prefix=row["source"].rsplit(":",1)[0]+":"
-    if not root.startswith(prefix) or db.execute("""SELECT 1 FROM org_case_sources WHERE source=?
+    if not root.startswith(prefix) or publication(db,root) or db.execute("""SELECT 1 FROM org_case_sources WHERE source=?
             UNION SELECT 1 FROM org_public_questions WHERE evidence=?""",(root,url)).fetchone():
         raise ValueError("Supply a distinct public link to the requester's confirmation.")
     if not db.execute("""UPDATE org_public_questions SET confirmed=?,evidence=?
                          WHERE case_id=? AND confirmed IS NULL""",(now,url,key)).rowcount:
         raise store.Conflict("That acknowledgement was already recorded.")
+    # Keep a native reply ID reserved even if the case is reopened and corrected.
+    db.execute("INSERT INTO org_case_sources VALUES(?,?,?,'reply',?)",(root,row["source"],url,now))
 
 
 def outcomes(db,now,a):
@@ -427,7 +472,7 @@ def view(db,now):
         a=dict(row)
         a["outcomes"]=outcomes(db,now,a)
         result["accounts"].append(a)
-    for row in db.execute("""SELECT id,provider,account_id,revision,author,reviewer,stage,title,text,
+    for row in db.execute("""SELECT id,provider,account_id,subreddit,revision,author,reviewer,stage,title,text,
             prior,digest,state,created,reviewed,remote,url,sent,issue,candidate
             FROM org_public_posts ORDER BY state='unknown' DESC,id DESC LIMIT 16"""):
         samples=[dict(at=s[0],counters=json.loads(s[1])) for s in db.execute(

@@ -1,7 +1,7 @@
 """A short owner briefing. The shared dashboard remains metadata-only."""
 import re
 import time
-from . import org_chat, org_decisions, org_lineage, org_store, org_storyboard
+from . import org_chat, org_decisions, org_lineage, org_operations, org_store, org_storyboard
 
 
 def _writing_limits(db,now):
@@ -49,6 +49,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
     now=int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
         cards=list(_writing_limits(db,now))
+        cards.extend(org_operations.owner_notices(db))
         cards.extend(org_decisions.owner_requests(db,now))
         projects,more_projects = _projects(db,now,project_page or page)
         unavailable=org_lineage.Inputs().filter(db,now,"work",(row["work_id"] for row in projects))
@@ -86,7 +87,8 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
         threads=[{k:row[k] for k in ("thread","preview","created_at","title","revision","unread",
                                      "stale","archived","concluded") if k in row}
                  for row in inbox["items"]]
-        cards.sort(key=lambda r:(not r.get("browser"),r["category"]!="Decision",not r.get("review"),r["status"]!="blocked",
+        cards.sort(key=lambda r:(not r.get("browser"),r["category"]!="RPC rollout",r["category"]!="Decision",
+                                not r.get("review"),r["status"]!="blocked",
                                 r["status"] in ("done","paused","answered","accepted","historical","cancelled","completed"),
                                 -r["updated_at"]))
         return dict(items=cards,threads=threads,retired=inbox["retired"],more_threads=inbox["more"],

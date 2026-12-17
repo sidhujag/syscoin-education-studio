@@ -443,6 +443,109 @@ class Public(unittest.TestCase):
         self.assertEqual(self.view()["accounts"][0]["outcomes"]["requester_confirmed"],1)
         self.assertEqual(len(self.calls()),1)
 
+    def test_one_requester_confirmation_per_native_id_across_restarts(self):
+        self.ready()
+        self.tick(X_ME,mentions(post(501,at=self.f.now),post(502,at=self.f.now)))
+        a,b=[q["case_id"] for q in self.view()["questions"]]
+        answer="Check the settings in the testnet guide."
+        for case,reply in ((a,601),(b,602)):
+            worker.edit(self.s,dict(action="draft_answer",case_id=case,revision=1,draft=answer,evidence=SOURCE))
+            worker.edit(self.s,dict(action="verify_answer",case_id=case,revision=2,approved=True,
+                reply_url=f"https://x.com/StudioMember/status/{reply}",observed=answer))
+        confirm=dict(action="confirm",revision=3,approved=True)
+        worker.edit(self.s,dict(confirm,case_id=a,evidence="https://twitter.com/Reader/status/701"))
+        self.f.restart()
+        self.s.swarm=self.f.swarm
+        for link in ("i/web/status/701","Other/status/701","StudioMember/status/703","i/web/status/601"):
+            with self.subTest(link=link),self.assertRaises(ValueError):
+                worker.edit(self.s,dict(confirm,case_id=b,evidence="https://x.com/"+link))
+        self.assertEqual(self.view()["accounts"][0]["outcomes"]["requester_confirmed"],1)
+        self.assertNotIn("Reader",str(self.view()))
+        worker.edit(self.s,dict(confirm,case_id=b,evidence="https://x.com/i/web/status/702"))
+        self.assertEqual(self.view()["accounts"][0]["outcomes"]["requester_confirmed"],2)
+
+    def test_no_post_is_also_a_support_answer_or_feedback_in_either_order(self):
+        self.ready()
+        self.tick(X_ME,mentions(post(501,at=self.f.now)))
+        question,=self.view()["questions"]
+        p=self.draft()
+        self.approve(p)
+        self.tick(X_ME,Reply({"data":{"id":"701"}},201))
+        self.f.restart()
+        self.s.swarm=self.f.swarm
+        item=dict(case_id=question["case_id"],approved=True)
+        answer="Use the current guide to select the network."
+        worker.edit(self.s,dict(action="draft_answer",case_id=item["case_id"],revision=1,
+                                draft=answer,evidence=SOURCE))
+        verify=dict(item,action="verify_answer",revision=2,observed=answer)
+        for link in ("https://x.com/StudioMember/status/701","https://twitter.com/i/web/status/701"):
+            with self.assertRaises(store.Conflict):
+                worker.edit(self.s,dict(verify,reply_url=link))
+        worker.edit(self.s,dict(verify,reply_url="https://x.com/StudioMember/status/601"))
+        confirm=dict(item,action="confirm",revision=3)
+        with self.assertRaises(ValueError):
+            worker.edit(self.s,dict(confirm,evidence="https://x.com/i/web/status/701"))
+        corrected=self.draft(prior=p["id"],body="Read the updated section about testnet settings.")
+        self.approve(corrected)
+        self.tick(X_ME,TimeoutError())
+        cmd=dict(action="reconcile",post_id=corrected["id"],digest=corrected["digest"],approved=True)
+        for remote in ("501","601","701"):
+            with self.assertRaises(ValueError):
+                worker.edit(self.s,dict(cmd,remote=remote))
+        worker.edit(self.s,dict(cmd,remote="702"))
+        with self.assertRaises(ValueError):
+            worker.edit(self.s,dict(confirm,evidence="https://x.com/i/web/status/702"))
+        worker.edit(self.s,dict(confirm,evidence="https://x.com/i/web/status/703"))
+        self.assertEqual(self.view()["accounts"][0]["outcomes"]["requester_confirmed"],1)
+        self.assertEqual(len(self.calls()),2)
+
+    def test_reddit_lost_receipt_stays_bound_to_approved_subreddit(self):
+        self.connect("reddit",subreddit="Sys_coin")
+        first=dict(ABOUT,data=dict(ABOUT["data"],display_name="Sys_Coin"))
+        self.tick(ME,first)
+        p=self.draft("reddit")
+        self.approve(p)
+        self.tick(ME,first,TimeoutError())
+        candidate=dict(action="reconcile",post_id=p["id"],digest=p["digest"],approved=True,remote="t3_story")
+        self.assertEqual(self.view()["posts"][0]["state"],"unknown")
+        worker.edit(self.s,candidate)
+        self.f.restart()
+        self.s.swarm=self.f.swarm
+        self.connect("reddit",rev=2,subreddit="SysXcoin")
+        self.tick(ME,dict(ABOUT,data=dict(ABOUT["data"],display_name="SysXcoin")))
+        with self.assertRaisesRegex(ValueError,"original subreddit"):
+            worker.edit(self.s,candidate)
+        self.assertFalse(self.tick())
+        self.assertEqual(self.view()["posts"][0]["state"],"unknown")
+        self.assertFalse(self.view()["posts"][0]["candidate"])
+        self.connect("reddit",rev=3,subreddit="sys_coin")
+        self.tick(ME,dict(ABOUT,data=dict(ABOUT["data"],display_name="Sys_Coin")))
+        worker.edit(self.s,candidate)
+        row=dict(name="t3_story",author_fullname="t2_acct123",subreddit_type="public",is_self=True,
+                 subreddit="Sys_Coin",title=p["title"],selftext=p["text"],score=6)
+        self.tick(ME,listing(other=[dict(kind="t3",data=row)]))
+        self.assertEqual(self.view()["posts"][0]["state"],"sent")
+        self.assertEqual(len(self.calls()),1)
+
+    def test_daily_original_and_correction_each_have_one_slot_in_either_order(self):
+        self.ready()
+        p=self.draft()
+        self.approve(p)
+        self.tick(X_ME,Reply({"data":{"id":"721"}},201))
+        self.f.now+=store.DAY+20
+        self.approve(self.draft(prior=p["id"],body="Correct the network entry before trying the second example."))
+        self.tick(X_ME,Reply({"data":{"id":"722"}},201))
+        self.f.restart()
+        self.s.swarm=self.f.swarm
+        self.approve(self.draft(body="Check the current sync panel on your node."))
+        self.tick(X_ME,Reply({"data":{"id":"723"}},201))
+        self.assertEqual(len(self.calls()),3)
+        newest=self.view()["posts"][0]
+        self.assertEqual(newest["remote"],"723")
+        self.approve(self.draft(prior=newest["id"],body="Choose a public archive for complete historical results."))
+        with store.database(self.f.path) as db:
+            self.assertNotEqual(worker._candidate(db,ledger.account(db,"x"),self.f.now)[0],"write")
+
     def test_private_or_repeated_x_content_cannot_start_a_send(self):
         self.ready()
         items=mentions(post(501,at=self.f.now),post(502,at=self.f.now),post(503,at=self.f.now,possibly_sensitive=True),

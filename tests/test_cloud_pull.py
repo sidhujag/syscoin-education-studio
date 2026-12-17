@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_engineering, cloud_github, cloud_pull, org_store
+from studio import cloud_engineering, cloud_github, cloud_pull, cloud_source, org_store
 from tests.test_cloud_builder import BuilderFixture, REPO, NOW
 
 
@@ -194,6 +194,55 @@ class Draft(BuilderFixture,TestCase):
         self.assertEqual(self.read()["number"],26)
         self.assertIn("Revision of #25.",self.calls[-1][2]["body"])
         self.assertEqual(len(self.auth.claims),2)
+
+    def previous_after_poll(self,refresh=None):
+        self.run_job()
+        self.published()
+        self.success=False
+        self.assertTrue(self.tick(300))
+        self.assertEqual(self.read()["failed"],["build"])
+        if refresh:
+            self.success=True
+            if refresh=="timeout":
+                self.timeout="commits/"+self.head+"/check-runs?filter=latest&per_page=100"
+            self.assertTrue(self.tick(600))
+            self.assertEqual(self.read().get("ci"),"passed" if refresh=="passed" else None)
+        self.control("review_code",case_id=self.job["case_id"],revision=self.job["revision"],job_id=self.job["id"],
+                     approved=True,head=self.head,decision="revise",note="Check the example.")
+        self.tick(900)
+        self.assertTrue(self.read()["unconfirmed"])
+        self.assertNotIn("ci",self.read())
+        self.control("code_issue",case_id=self.job["case_id"],revision=self.job["revision"]+1,
+                     previous_job_id=self.job["id"],description="",request_id="try-again",**self.approval)
+        self.run_job()
+        previous=self.sent[-1]["issue"]["previous"]
+        self.assertNotIn("evidence",previous)
+        return previous
+
+    def test_revision_keeps_confirmed_check_names_after_draft_is_held(self):
+        self.assertEqual(self.previous_after_poll()["ci_failed"],["build"])
+
+    def test_revision_ignores_failures_when_latest_poll_timed_out_before_review(self):
+        self.assertNotIn("ci_failed",self.previous_after_poll("timeout"))
+
+    def test_revision_ignores_failures_that_passed_before_review(self):
+        self.assertNotIn("ci_failed",self.previous_after_poll("passed"))
+
+    def test_new_registration_cannot_duplicate_an_uncertain_draft(self):
+        self.run_job()
+        self.timeout="pulls"
+        self.assertTrue(self.tick())
+        self.assertEqual(self.read()["state"],"unknown")
+        os.environ["CLOUD_ENGINEERING_PROFILES"]=json.dumps({REPO:dict(profile="sysgeth-go",snapshot="snap_next")})
+        updated,=cloud_source.configure(self.swarm)
+        self.assertNotEqual(updated["registration"],self.job["registration"])
+        approval=dict(self.approval,registration=updated["registration"])
+        for state in ("unknown","unresolved"):
+            self.assertEqual(self.read()["state"],state)
+            with self.assertRaisesRegex(org_store.Conflict,"already assigned"):
+                self.control("code_issue",description=self.job["description"],request_id=state,**approval)
+            self.tick(60)
+        self.assertEqual(len(self.auth.claims),1)
 
     def test_lost_creation_receipt_reconciles_exact_branch_once_across_restart(self):
         self.run_job()

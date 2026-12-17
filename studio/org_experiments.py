@@ -21,6 +21,10 @@ _GOALS = {
     "community": ("Reduce a recurring source of confusion.", "Reopened questions out of requester-reviewed answers."),
 }
 _TOPIC = re.compile(r"\b(?:stud(?:y|ies)|experiments?|hypothes[ie]s|controlled trial|cohort|experimentos?|estudios?)\b",re.I)
+_STUDY = r"\b(?:stud(?:y|ies)|experiments?|estudios?|experimentos?)\b"
+_NUMBER = re.compile(_STUDY+r"\s*#?\s*(\d{1,16})\b",re.I)
+_OTHER_NUMBER = re.compile(r"\b(?:work|project|task|job|issue|pr|pull request|build|ticket|case|proyecto|tarea)\s*#\s*\d+\b",re.I)
+_MAX_REQUESTS = 6
 _GUIDE = """
 study is optional. Choose "none" for other work, status inquiries or to defer. Participation is voluntary.
 Use one listed action. Never enroll people, solicit responses, spend, publish or change permissions.
@@ -241,12 +245,12 @@ def _subjects(db, now):
     # An invitation or consent alone is eligible for preregistration.
     # Do not expose project labels, participant counts or invite contents.
     projects=db.execute("""SELECT id,kind,started,baseline FROM org_community_projects
-        WHERE started<=? AND started>? AND baseline IS NOT NULL ORDER BY started DESC,id LIMIT 6""",
-        (now,now-org_community.WEEK)).fetchall()
-    if not projects:
-        return []
-    evidence=studies._evidence(db,now,new_cohort=True)
+        WHERE started<=? AND started>? AND baseline IS NOT NULL ORDER BY started DESC,id""",
+        (now,now-org_community.WEEK))
+    evidence=None
     for p in projects:
+        if evidence is None:
+            evidence=studies._evidence(db,now,new_cohort=True)
         metrics=[]
         for metric in studies.METRICS:
             comparison=evidence.get((p["baseline"],metric),{})
@@ -261,6 +265,8 @@ def _subjects(db, now):
         if metrics:
             options.append(dict(subject=p["id"],kind=p["kind"],metrics=metrics,
                                 enroll_until=p["started"]+org_community.WEEK))
+            if len(options)==6:
+                break
     return options
 
 
@@ -273,21 +279,21 @@ def _methods(db, now, cohorts):
     found=[]
     retired=set()
     for row in db.execute("""SELECT *,json_extract(design,'$.cohort') AS kind
-            FROM org_studies WHERE source='community' AND shared=1
+            FROM org_studies WHERE source='community' AND (shared=1 OR decision IN ('reject','revise'))
             AND end<=? ORDER BY end DESC,updated DESC,id DESC""",(now,)):
         key=(row["kind"],row["metric"])
         if key not in wanted:
             continue
         item=studies._report(db,now,row,evidence,"coordinator")
-        if not item["shared"]:
+        if not item["verified"]:
             continue
-        # A newer verified negative for this method takes precedence over
-        # the earlier adoption. Preserve both findings for inspection.
+        # A verified rejection retires the earlier method even when the
+        # reviewer keeps the lesson private. Only shared adoptions are offered.
         signature=key,item["method_digest"]
         if item["decision"]!="adopt":
             retired.add(signature)
             continue
-        if signature in retired:
+        if not item["shared"] or signature in retired:
             continue
         subjects=[c["subject"] for c in cohorts if c["kind"]==row["kind"] and row["metric"] in c["metrics"]
                   and c["enroll_until"]-org_community.WEEK>=row["end"]]
@@ -317,6 +323,15 @@ def _schema(info):
     number={"type":"integer"}
     rate={"type":"number"}
     options=[_choice("none")]
+    if requests:=info.get("requests"):
+        # Even if only one study is actionable, a mixed request needs an
+        # explicit choice. Keep share ahead of challenge for strict output.
+        for action in ("stop_study","share","challenge"):
+            ids=[r["id"] for r in requests if action in r["actions"]]
+            if ids:
+                fields={} if action=="share" else {"reason":text}
+                options.append(_object(action=_choice(action),id=dict(number,enum=ids),**fields))
+        return {"anyOf":options}
     card=info.get("task",{})
     step=card.get("step")
     if step in ("start","resolve"):
@@ -388,6 +403,26 @@ def _focus(db,now,actor,ident,info):
         info["challenge"]=[ident]
 
 
+def _ambiguous(body,named):
+    # A bare number or a second, unnumbered study could refer to another
+    # target. Never translate a position in a list into a database ID.
+    rest=_OTHER_NUMBER.sub(" ",_NUMBER.sub(" ",body))
+    return bool(re.search(_STUDY,rest,re.I) or any(int(n) not in named for n in re.findall(r"#\s*(\d{1,16})\b",rest)))
+
+
+def _requests(db,now,actor,ids):
+    """Keep each named study's visibility, allowed actions and revision together."""
+    requests=[]
+    for ident in ids:
+        info={}
+        _focus(db,now,actor,ident,info)
+        actions=[action for key,action in (("can_stop","stop_study"),("can_share","share"),("challenge","challenge"))
+                 if info.get(key)]
+        card=info.get("requested",dict(id=ident,unavailable=True))
+        requests.append(dict(card,actions=actions))
+    return requests
+
+
 def offer(db, who, now, context, schema):
     if (not _active(db) or who["reading_project"] is not None or not who["active"] or context.get("simulation")):
         return ""
@@ -396,15 +431,22 @@ def offer(db, who, now, context, schema):
     body=" ".join(m.get("body") or "" for m in context.get("messages",()))
     body+=" "+((context.get("voice_request") or {}).get("request") or "")
     requested=_TOPIC.search(body)
-    target=re.search(r"\b(?:study|experiment|estudio|experimento)\s*#?\s*(\d{1,16})\b",body,re.I)
-    job=next(_queue(db,now,actor=actor,routine=True),None)
+    named=list(dict.fromkeys(map(int,_NUMBER.findall(body))))
+    if len(named)>_MAX_REQUESTS:
+        return "\nToo many studies to check together. Ask for a smaller set. No study change is available."
+    if named and _ambiguous(body,named):
+        return "\nAsk for each study number in the form study #123. No study change is available."
+    job=next(_queue(db,now,actor=actor,routine=True),None) if len(named)<2 else None
     if not requested and (body.strip() or any(context.get(k) for k in
             ("group_request","decision_request","owner_followups","review_cycle","meet"))
             or (not job and context.get("team_check"))):
         return ""
     guide=_GUIDE
-    if target and (not job or job[2]["id"]!=int(target[1])):
-        _focus(db,now,actor,int(target[1]),info)
+    if len(named)>1:
+        info["requests"]=_requests(db,now,actor,named)
+        guide+="\nChoose one explicit study id and its listed action. For status only or an unclear target choose none."
+    elif named and (not job or job[2]["id"]!=named[0]):
+        _focus(db,now,actor,named[0],info)
         guide+="\nAnswer status questions without making a change. For an unavailable study say so."
         job=None
     elif job:
@@ -455,7 +497,7 @@ Use a matching study:<id> from owner_controls for an owner-attested comparison. 
 are descriptive pilots only. For consequential adoption cite project:<id>/work:<id>/v:<version>
 for an accepted submission, work:<id>/v:<version> for your checked calculation, or activity
 for the aggregate study record itself. Activity cannot verify an external deliverable."""
-    if not target and (not job or requested):
+    if not named and (not job or requested):
         recent=db.execute("""SELECT id FROM org_studies WHERE (lead=? OR ?='coordinator') AND source!='simulation'
             AND status IN ('inconclusive','revised','stopped','withdrawn') ORDER BY updated DESC,id DESC LIMIT 1""",
             (actor,actor)).fetchone()
@@ -490,6 +532,8 @@ def current(db, now, context):
         return False
     actor=context["you"]["id"]
     try:
+        if requests:=info.get("requests"):
+            return requests==_requests(db,now,actor,(r["id"] for r in requests))
         for key in ("task","last_attempt","requested"):
             if item:=info.get(key):
                 row=studies.get(db,now,item["id"],actor)
@@ -503,9 +547,10 @@ def current(db, now, context):
             row=studies.get(db,now,item["id"],actor)
             if not row["shared"] or row["receipt"]!=item["receipt"] or row["lesson"]!=item["lesson"]:
                 return False
-        for item in info.get("methods",()):
-            row=studies.get(db,now,item["id"],actor)
-            if not row["shared"] or row["revision"]!=item["revision"] or row["receipt"]!=item["receipt"]:
+        if info.get("methods"):
+            # A repeat can retire a recommendation without changing its original receipt.
+            available=_methods(db,now,info["cohorts"])
+            if any(item not in available for item in info["methods"]):
                 return False
         if info.get("owner_controls") and info["owner_controls"]!=pins.controls(db,now,actor):
             return False
@@ -539,9 +584,8 @@ def _choose(db, actor, now, info, choice):
     op=choice["action"]
     if op=="reuse":
         parent=studies.get(db,now,choice["prior_id"],actor)
-        for offered in (info["methods"],_methods(db,now,info["cohorts"])):
-            if not any(m["id"]==parent["id"] and choice["subject"] in m["subjects"] for m in offered):
-                raise store.Conflict("Recheck this method and cohort.")
+        if not any(m["id"]==parent["id"] and choice["subject"] in m["subjects"] for m in info["methods"]):
+            raise store.Conflict("Recheck this method and cohort.")
         choice=dict(_field(parent,"title hypothesis method metric source minimum threshold stop_rule stop_loss "
                                   "artifact consequential tools cases"),action="propose",prior_id=parent["id"],
                     subject=choice["subject"],budget_micros=choice["budget_micros"])
@@ -556,6 +600,11 @@ def _choose(db, actor, now, info, choice):
         if db.execute("SELECT 1 FROM org_studies WHERE author=? AND status='proposed'",(actor,)).fetchone():
             raise store.Conflict("A proposal is already open.")
         return choice
+    if requests:=info.get("requests"):
+        for item in requests:
+            if item["id"]==choice["id"] and op in item["actions"]:
+                return dict(choice,revision=item["revision"])
+        raise PermissionError()
     if op=="challenge":
         row=studies.get(db,now,choice["id"],actor)
         return dict(choice,revision=row["revision"])

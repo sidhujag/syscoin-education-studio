@@ -1178,8 +1178,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if experiment or post or rollout or request:
         # These actions have their own delivery/review path. Do not circulate
         # the model's pre-execution claim as an independent status receipt.
-        result=dict(result,messages=[])
-        result["other_answer"]=result.get("other_answer") or ""
+        result=dict(result,messages=[],other_answer=_independent_answer(result))
     rejected=any(isinstance(item,Held) for item in receipts)
     if rejected:
         # An uncommitted action cannot be announced or passed on as knowledge.
@@ -1558,6 +1557,7 @@ def process_one(swarm, *, clock=time.time):
     usage = None
     looked_up = False
     recording = None
+    public_reviews = ()
     phase = "preparing the turn"
     try:
         with database(path) as db:
@@ -1630,6 +1630,7 @@ def process_one(swarm, *, clock=time.time):
                     raise Interrupted()
                 context["experiments"]["waking"]=True
             from . import org_reference_sources
+            public_reviews=org_reference_sources.observe_public(db,inputs,context.get("post_reviews",()))
             inputs.observe_skills(context)
             for source in ("skills","skill_review","my_skills","skill_measurements"):
                 org_reference_sources.observe(db,inputs,"skill",context.get(source,()))
@@ -1724,6 +1725,8 @@ def process_one(swarm, *, clock=time.time):
             _receipt(db,key,int(clock()),None,"superseded",str(exc) or "Support request changed",unspent=True)
     except Interrupted:
         with database(path,write=True) as db:
+            for post in public_reviews:
+                org_public.hold_changed(db,post)
             # A sibling's provider error can stop the team without advancing
             # the epoch. A paid lookup can also be interrupted before its
             # guard moves to the follow-up. Neither permits an implicit retry.

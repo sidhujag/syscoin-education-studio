@@ -230,8 +230,8 @@ export function resourcePanel({api,visible,expires,members}){
       return row;
     }));
   }
-  function drawResources(){
-    projects.draw(inventory?.public);
+  function drawResources(refreshed=false){
+    projects.draw(inventory?.public,refreshed);
     $("resource-body").hidden=!inventory;
     drawReceipts(inventory?.compute?.jobs||[]);
     if(!inventory){resourceControls();return;}
@@ -421,7 +421,7 @@ export function resourcePanel({api,visible,expires,members}){
       text("resource-status",e.status?e.message:"No confirmation. Refresh before trying again.");
     }finally{
       if(epoch===resourceEpoch){
-        requesting=false;drawResources();nextReport();
+        requesting=false;drawResources(!action&&!poll);nextReport();
         if(inline&&resourceVisible()&&$("resource-status").textContent)$("resource-status").scrollIntoView({block:"nearest"});
       }
     }

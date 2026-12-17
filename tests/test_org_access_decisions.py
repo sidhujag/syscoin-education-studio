@@ -1,4 +1,5 @@
 """Private decisions survive separate access holds, with the real scheduler and fake services."""
+from itertools import product
 from unittest import TestCase
 
 from studio import cloud_briefing, cloud_voice, org_chat, org_decisions, org_experiments, org_store as store
@@ -103,17 +104,20 @@ class AccessDecisions(TestCase):
         self.assertEqual(api.rows("SELECT state,question FROM org_service_requests"),[("succeeded",None)])
         self.assertEqual(api.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("succeeded",25)])
 
-    def paired(self,f,actor,signal,mixed,answer_id,**fields):
-        self.ask(f,actor,"Ask about adding French and remind me of the private meeting time.")
+    def paired(self,f,actor,signal,mixed,answer_id,*,duplicate=False,**fields):
+        self.ask(f,actor,"Ask about adding French." if duplicate else
+                 "Ask about adding French and remind me of the private meeting time.")
         f.update("UPDATE org_minds SET next_at=?,review_at=0 WHERE id!=?",f.now+store.DAY,actor)
-        self.assertTrue(f.tick(after=5,title=CLAIM,report=(CLAIM+" " if mixed else "")+QUESTION,
-                              signal=signal,other_answer=PRIVATE,**fields))
+        report=(CLAIM+" " if mixed else "")+QUESTION
+        self.assertTrue(f.tick(after=5,title=CLAIM,report=report,
+                              signal=signal,other_answer=report if duplicate else PRIVATE,**fields))
         f.restart()
         self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE title=? OR instr(body,?)",CLAIM,CLAIM))
         with store.database(f.path) as db:
             chat=org_chat.history(db,f.now,"dm:"+actor)["items"]
         answer,=[m["body"] for m in chat if answer_id in m["answers"]]
-        self.assertIn(PRIVATE,answer)
+        self.assertEqual(answer.count(PRIVATE),int(not duplicate))
+        self.assertNotIn(QUESTION,answer)
         self.assertEqual("held the decision request" in answer,mixed)
         decisions=f.rows("SELECT kind,title,body FROM org_events WHERE member_id=? AND attention=1",actor)
         self.assertEqual(len(decisions),int(not mixed))
@@ -127,8 +131,8 @@ class AccessDecisions(TestCase):
 
     def test_queued_writes_never_become_completed_decision_claims(self):
         for signal in ("owner","delegate"):
-            for mixed in (False,True):
-                with self.subTest(signal=signal,mixed=mixed):
+            for mixed,duplicate in product((False,True),repeat=2):
+                with self.subTest(signal=signal,mixed=mixed,duplicate=duplicate):
                     f=self.fixture(scripted.OrganizationRuntime)
                     with store.database(f.path,write=True) as db:
                         org_decisions.configure(db,f.now,dict(enabled=True))
@@ -138,19 +142,19 @@ class AccessDecisions(TestCase):
                     key=self.ask(f,"engineering","Request a private document check.")
                     request=dict(action="send",target=api.target,operation="check",arguments='{"id":"private-input"}',
                                  question=key,recipe="")
-                    self.paired(f,"engineering",signal,mixed,key,service_request=request)
+                    self.paired(f,"engineering",signal,mixed,key,duplicate=duplicate,service_request=request)
                     self.assertEqual(api.calls,0)
                     self.assertEqual(api.rows("SELECT state FROM org_service_requests"),[("queued",)])
 
     def test_draft_waiting_for_review_never_becomes_an_approved_decision_claim(self):
-        for mixed in (False,True):
-            with self.subTest(mixed=mixed):
+        for provider,mixed,duplicate in product(("x","reddit"),(False,True),(False,True)):
+            with self.subTest(provider=provider,mixed=mixed,duplicate=duplicate):
                 site=self.fixture(social.Public)
-                site.ready("x")
+                site.ready(provider)
                 key=self.ask(site.f,"marketing","Prepare a guide draft.")
-                draft=dict(action="draft",provider="x",post_id=0,stage="guide",source=social.SOURCE,
+                draft=dict(action="draft",provider=provider,post_id=0,stage="guide",source=social.SOURCE,
                            copy=social.COPY,digest="")
-                self.paired(site.f,"marketing","owner",mixed,key,public_post=draft)
+                self.paired(site.f,"marketing","owner",mixed,key,duplicate=duplicate,public_post=draft)
                 self.assertEqual(site.view()["posts"][0]["state"],"review")
                 self.assertFalse(site.calls())
 

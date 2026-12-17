@@ -143,6 +143,24 @@ class Attendance(TestCase):
         self.assertNotIn(old,f.sent[-1]["meet"]["current_requests"])
         self.assertIn(ACTOR,self.sync())
 
+    def test_new_owner_dm_supersedes_a_pending_return_but_removal_alone_cannot(self):
+        f=self.f
+        first=self.join()
+        room=f.owner_action("create_group",title="Pali",members=[ACTOR,PEER])["group_id"]
+        f.ask(ACTOR,"Reconnect now.")
+        f.owner_action("group_message",group_id=room,revision=1,body="@Kiko step out for privacy.")
+        self.assertTrue(f.tick(meet_action="rejoin"))
+        cloud_voice.end(self.service,first,departed=True)
+        f.owner_action("remove_group",group_id=room,revision=1,members=[ACTOR])
+        f.owner_action("add_group",group_id=room,revision=2,members=[ACTOR])
+        f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        self.assertEqual(self.view()["state"],"waiting")
+        self.assertIn("join",self.view()["actions"])
+        f.ask(ACTOR,"Privacy discussion is over. Rejoin now.")
+        self.assertTrue(f.tick(after=5,meet_action="join"))
+        self.assertIn(ACTOR,self.sync())
+
     def test_another_watcher_shortens_both_admission_and_transcript(self):
         from studio import cloud_meet
         ticket=self.join()

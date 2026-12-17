@@ -237,8 +237,11 @@ def _choices(row,owner):
     if state=="ready":
         choices.append("join")
     if row["attempt"]<MAX_RETURNS and row["bot"]!="?" and (owner or row["recoveries"]<MAX_RECOVERIES):
-        if state in ("out","decide") and (owner or state=="decide"):
-            choices.append("join" if state=="out" else "rejoin")
+        # A waiting return may depend on a group the member has since
+        # left. Never infer consent from losing access to the message.
+        # A newer explicit owner instruction can supersede it.
+        if state in ("out","decide","waiting") and (owner or state=="decide"):
+            choices.append("rejoin" if state=="decide" else "join")
         elif state=="active" and row["status"]=="live":
             choices.append("rejoin")
     return choices

@@ -410,7 +410,11 @@ class AgentStudies(TestCase):
                           "Did we charge the study 3 US dollars or 3 pounds per report?",
                           "¿Costó el experimento 3 libras esterlinas por informe?",
                           "Can we measure the experiment 3 release cycles later?",
-                          "¿Podemos repetir el experimento 3 ciclos más tarde?"))
+                          "¿Podemos repetir el experimento 3 ciclos más tarde?",
+                          "Did we charge the study 3 or 4 USD for compute?",
+                          "How much did we allocate to the study: 3 SYS or 4 SYS?",
+                          "¿Puedes revisar el experimento 3 o 4 horas después del lanzamiento?",
+                          "Did the experiment 3, 4 and 5 days later show a difference?"))
         for question in questions:
             with self.subTest(question=question):
                 ctx,schema,_=self.offer("coordinator",messages=[dict(body=question)])
@@ -419,6 +423,15 @@ class AgentStudies(TestCase):
                 self.assertIsNone(self.send("coordinator","none",ctx=ctx))
                 self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
         self.assertEqual(self.action("coordinator","start")["id"],3)
+
+    def test_bare_status_lookup_cannot_consume_a_matching_scheduled_offer(self):
+        studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
+        ctx=self.offer("coordinator",messages=[dict(body="How is study 1?")])[0]
+        self.assertEqual(ctx["experiments"]["requested"]["id"],1)
+        self.assertNotIn("task",ctx["experiments"])
+        self.assertIsNone(self.send("coordinator","none",ctx=ctx))
+        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
+        self.assertEqual(self.action("coordinator","start")["id"],1)
 
     def test_conflicting_reason_holds_scheduled_single_and_mixed_stops(self):
         self.start("rpc",subject="CLI")

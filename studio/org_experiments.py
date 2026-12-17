@@ -25,7 +25,8 @@ _STUDY = r"\b(?:stud(?:y|ies)|experiments?|estudios?|experimentos?)\b"
 # Each message is its own source. Never join a noun or label at the end of
 # one question to a number in another.
 _GAP = r"[^\S\r\n]*"
-_LABEL = r"(?:(?:(?:number|no|n[úu]m(?:ero)?|id)\.?|n\.?[º°])"+_GAP+r"[:#]?|[:#])"+_GAP
+_LABEL = r"(?:(?:(?:number|no|n[úu]m(?:ero)?|id)\.?|n\.?[º°])"+_GAP+r"[:#]?|#)"+_GAP
+_MARKED = re.compile(_STUDY+_GAP+_LABEL+r"(\d{1,16})\b(?![.,/]\d|%)",re.I)
 _DURATION = (r"ms|s|secs?|segs?|mins?|h|hrs?|seconds?|minutes?|hours?|(?:business\s+)?days?|weeks?|months?|years?|"
              r"segundos?|minutos?|horas?|d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?")
 _AMOUNT = (r"usd|cad|eur|gbp|sys|btc|eth|usdt|usdc|cents?|(?:us\s+)?dollars?|pounds?|"
@@ -35,11 +36,13 @@ _UNIT = (r"(?:[.,]\d+|\s*/\s*\d+|\s*[%‰$€£]|\s+(?:of|de)\s+\d+|"
 _MEASURE = re.compile(r"[$€£]\s*\d+(?:[.,]\d+)?|\b\d+"+_UNIT,re.I)
 # A label is explicit. For bare numbers require a boundary or a clear continuation
 # of the sentence. Unknown units and compound quantities must not select a task.
-_BOUNDARY = (r"[^\S\n]*(?:$|[.,;:?!…)\]\n]|(?:and|or|but|after|before|because|if|for|until|running|is|was|has|"
-             r"y|o|pero|despu[eé]s|antes|porque|si|para|hasta|activ[oa]|es|est[aá]|sigue)\b)")
-_NUMBER = re.compile(_STUDY+_GAP+r"(?:"+_LABEL+r"|(?=\d{1,16}\b"+_BOUNDARY+r"))(\d{1,16})\b(?![.,/]\d|%)",re.I)
+_BOUNDARY = (_GAP+r"(?:$|[.;?!…)\]\n]|[,:](?!"+_GAP+r"\d)|(?:and|or|y|o)\b"+_GAP+_STUDY+
+             r"|(?:but|after|before|because|if|for|until|running|is|was|has|"
+             r"pero|despu[eé]s|antes|porque|si|para|hasta|activ[oa]|es|est[aá]|sigue)\b)")
+_BARE = r"(?::"+_GAP+r")?(?=\d{1,16}\b"+_BOUNDARY+r")"
+_NUMBER = re.compile(_STUDY+_GAP+r"(?:"+_LABEL+r"|"+_BARE+r")(\d{1,16})\b(?![.,/]\d|%)",re.I)
 _OTHER_NUMBER = re.compile(r"\b(?:work|project|task|job|issue|pr|pull request|build|ticket|case|proyecto|tarea|"
-                           r"release|versi[oó]n|lanzamiento)\b\s*(?:"+_LABEL+r")?v?\d+(?:\.\d+)*\b",re.I)
+                           r"release|versi[oó]n|lanzamiento)\b"+_GAP+r"(?:"+_LABEL+r"|:"+_GAP+r")?v?\d+(?:\.\d+)*\b",re.I)
 _MAX_REQUESTS = 6
 _GUIDE = """
 study is optional. Choose "none" for other work, status inquiries or to defer. Participation is voluntary.
@@ -453,9 +456,11 @@ def offer(db, who, now, context, schema):
         return "\nToo many studies to check together. Ask for a smaller set. No study change is available."
     if named and _ambiguous(body,named):
         return "\nAsk for each study number in the form study #123. No study change is available."
-    # An unnumbered question may invite a design or a lookup. It must never
-    # select or consume the next scheduled assignment as its subject.
-    job=next(_queue(db,now,actor=actor,routine=True),None) if not body.strip() or len(named)==1 else None
+    # Bare references can look up a study and address it directly. Only a
+    # marked ID can borrow its scheduled assignment on a conversation turn.
+    # This keeps even an unfamiliar quantity from consuming a pending wake.
+    scheduled=not body.strip() or (len(named)==1 and named[0] in map(int,_MARKED.findall(body)))
+    job=next(_queue(db,now,actor=actor,routine=True),None) if scheduled else None
     if not requested and (body.strip() or any(context.get(k) for k in
             ("group_request","decision_request","owner_followups","review_cycle","meet"))
             or (not job and context.get("team_check"))):

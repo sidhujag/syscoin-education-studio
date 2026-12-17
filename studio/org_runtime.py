@@ -690,12 +690,15 @@ def _complete_held(db,actor,key,ctl,now,context,usage,title,report,invited_throu
         org_review_links.responses(db,context,report,group)
     org_chat.answer(db,actor,report,context.get("owner_followups",()))
     org_reviews.defer(db,actor,now,now+300)
-    # Defer this proposal only. An owner request that arrived after the
-    # worker read its inputs keeps its own wake, even on another channel.
+    # finish settled only the routes in this turn. Keep the next due time
+    # for every other room, including posts already queued at preparation.
+    if (wake:=org_replies.next_wake(db,actor,now)) is not None:
+        resume_at=min(resume_at if resume_at is not None else now+300,wake)
+    # A retained DM may be the proposal itself. Only later arrivals
+    # override the backoff for a rejected, unread proposal.
     if not waiting:
         waiting=bool(db.execute("""SELECT 1 FROM org_events WHERE member_id='owner'
-            AND peer_id=? AND unread=1 AND id>?""",(actor,invited_through)).fetchone()) or any(
-            r["event"]>invited_through for r in org_replies.pending(db,now,actor=actor,owner_only=True))
+            AND peer_id=? AND unread=1 AND id>?""",(actor,invited_through)).fetchone())
     db.execute("""UPDATE org_minds SET last_at=?,turns=turns+1,
                next_at=CASE WHEN ? THEN ? ELSE coalesce(?,next_at) END WHERE id=?""",
                (now,waiting,now,resume_at,actor))
@@ -763,8 +766,6 @@ def _staffing_held(db,who,key,ctl,now,context,usage,error,result,invited_through
                                    observed=context.get("agenda",[]))
         if db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1",(actor,)).fetchone():
             resume_at=now
-        elif (wake:=org_replies.next_wake(db,actor,now)) is not None:
-            resume_at=min(resume_at,wake)
     _complete_held(db,actor,key,ctl,now,context,usage,title,report,invited_through,
                    resume_at=resume_at,group_receipt=shared)
 

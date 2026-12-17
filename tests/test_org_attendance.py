@@ -123,7 +123,7 @@ class Attendance(TestCase):
     def test_group_leave_survives_a_separate_hold_without_private_staffing_details(self):
         self.mixed_leave(group=True,replace=True)
 
-    def late_request(self,group):
+    def late_request(self,group,*,queued=False):
         from tests.test_org_management import proposal
         f=self.f
         self.join(PEER)
@@ -136,7 +136,10 @@ class Attendance(TestCase):
         def arrive():
             text="Leave the meeting now for privacy and stay out."
             questions.append(tag(text) if group else f.ask(PEER,text))
-        self.assertTrue(f.tick(after=5,during=arrive,management=proposal("replace","engineering-team"),
+        if queued:
+            room=f.owner_action("create_group",title="Scheduling",members=["marketing",PEER])["group_id"]
+            arrive()
+        self.assertTrue(f.tick(after=5,during=None if queued else arrive,management=proposal("replace","engineering-team"),
             report="Team request",group_reply="Checking.",meet_action="none",meet_status=False))
         self.assertEqual(f.sent[-1]["you"]["id"],PEER)
         f.restart()
@@ -157,6 +160,9 @@ class Attendance(TestCase):
 
     def test_tag_during_a_rejected_group_proposal_wakes_immediately(self):
         self.late_request(True)
+
+    def test_a_second_room_already_waiting_keeps_its_wake_after_a_hold(self):
+        self.late_request(True,queued=True)
 
     def test_privacy_survives_admission_and_speaker_return_but_not_later_owner_reversal(self):
         f=self.f

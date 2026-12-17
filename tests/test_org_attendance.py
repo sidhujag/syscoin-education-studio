@@ -61,6 +61,68 @@ class Attendance(TestCase):
     def say(self,ticket,task,meeting=True):
         return cloud_voice.process(self.service,ticket,{"tools":[task]},meeting=meeting)
 
+    def mixed_leave(self,*,split=False,group=False,replace=False):
+        from tests.test_org_management import proposal
+        f=self.f
+        ticket=self.join(PEER)
+        f.update("UPDATE org_control SET staffing=1")
+        role,region=f.one("SELECT role,region FROM org_members WHERE parent_id=? AND active ORDER BY id LIMIT 1",PEER)
+        change=(proposal("replace","engineering-team") if replace else
+                proposal("hire",rank="staff",role=role,region=region))
+        meeting="Please leave the call for privacy. When's the workshop?"
+        staffing="Replace the lead." if replace else "Hire another "+role+"."
+        fields=dict(meet_action="leave",meet_status=False,management=change,report="Handled both.",
+                    other_answer="The workshop starts at 10.")
+        if group:
+            room=f.owner_action("create_group",title="Pali",members=[ACTOR,PEER])["group_id"]
+            leave=f.owner_action("group_message",group_id=room,revision=1,
+                                 body="@Mika "+meeting+" "+staffing)["event_id"]
+            thread="group:"+str(room)
+        else:
+            thread="dm:"+PEER
+            leave=f.ask(PEER,meeting if split else meeting+" "+staffing)
+            if split:
+                target=f.ask(PEER,staffing)
+                fields["meet_request"]=leave
+                change["for_owner"]=target
+        self.assertTrue(f.tick(after=5,**fields))
+        self.assertEqual(f.sent[-1]["you"]["id"],PEER)
+        self.assertIn("leave",f.sent[-1]["meet"]["actions"])
+        f.restart()
+        self.assertEqual(self.view(PEER)["state"],"leaving")
+        with self.db() as db:
+            items=org_chat.history(db,f.now,thread)["items"]
+            answers=[i["body"] for i in items if leave in i["answers"]]
+            self.assertEqual(len(answers),1)
+            self.assertIn("stay out",answers[0])
+            self.assertIn("workshop starts at 10",answers[0])
+            if split:
+                self.assertNotIn("team is unchanged",answers[0])
+                other,=[i["body"] for i in items if target in i["answers"]]
+                self.assertNotIn("workshop",other)
+                self.assertIn("team is unchanged",other)
+            else:
+                self.assertIn("team is unchanged",answers[0])
+            if group:
+                self.assertNotIn("check-in",answers[0])
+        cloud_voice.end(self.service,ticket,departed=True,disrupted=True)
+        f.restart()
+        self.assertNotIn(PEER,self.sync())
+        self.assertEqual(self.view(PEER)["state"],"staying out")
+        self.assertFalse(f.tick(after=5))
+
+    def test_duplicate_hire_cannot_roll_back_a_private_departure(self):
+        self.mixed_leave()
+
+    def test_held_replacement_cannot_roll_back_a_private_departure(self):
+        self.mixed_leave(replace=True)
+
+    def test_split_owner_requests_get_separate_receipts_in_one_turn(self):
+        self.mixed_leave(split=True)
+
+    def test_group_leave_survives_a_separate_hold_without_private_staffing_details(self):
+        self.mixed_leave(group=True,replace=True)
+
     def test_privacy_survives_admission_and_speaker_return_but_not_later_owner_reversal(self):
         f=self.f
         f.ask(ACTOR,"Stay out for privacy.")

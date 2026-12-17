@@ -77,6 +77,24 @@ class Decisions(TestCase):
         self.assertNotIn(private,str(packet))
         self.assertFalse(f.rows("SELECT 1 FROM org_chat_answers WHERE report=?",request["event_id"]))
 
+    def test_permission_question_reaches_the_owner_alongside_an_independent_receipt(self):
+        from studio import cloud_mail
+        f=self.f
+        cloud_mail.configure(f.path,"botsinbox:auxpow",1,True,f.now)
+        key=f.ask("engineering","Ask before publishing. Request a mailbox for Bina. Is the date set?")
+        self.assertTrue(f.tick(signal="owner",title="Approval to publish",report=QUESTION,
+                    inbox_for="auxpow",inbox_question=key,other_answer="Workshop is on Friday."))
+        f.restart()
+        with store.database(f.path) as db:
+            history=org_chat.history(db,f.now,"dm:engineering")["items"]
+            attention=db.execute("SELECT title,body FROM org_events WHERE attention=1 AND member_id='engineering'")
+            self.assertEqual([tuple(row) for row in attention],[("Approval to publish",QUESTION)])
+        self.assertEqual(sum(i["body"]==QUESTION for i in history),1)
+        reply,=[r["body"] for r in history if key in r["answers"]]
+        self.assertIn("queued",reply)
+        self.assertIn("Workshop is on Friday.",reply)
+        self.assertNotIn(QUESTION,reply)
+
     def test_inbox_receipt_does_not_replace_the_question_or_relay_the_private_answer(self):
         from studio import cloud_mail
         cloud_mail.configure(self.f.path,"botsinbox:auxpow",1,True,self.f.now)
@@ -502,6 +520,20 @@ class Decisions(TestCase):
 
     def test_independent_hold_cannot_claim_either_owner_input(self):
         self.check_mixed_hold("first",independent=True)
+
+    def test_successful_hire_receipt_survives_a_failed_handoff(self):
+        f=self.f
+        f.update("UPDATE org_control SET staffing=1")
+        key=f.ask("engineering","Hire a Glossary specialist. Send Marketing the example.")
+        missing=dict(scripted.mail("marketing"),attach_work=-1)
+        self.assertTrue(f.tick(after=5,management=scripted.HIRE,messages=[missing]))
+        f.restart()
+        with store.database(f.path) as db:
+            items=org_chat.history(db,f.now,"dm:engineering")["items"]
+            name=db.execute("SELECT name FROM org_members WHERE active AND role='Glossary specialist'").fetchone()[0]
+        receipt,=[i["body"] for i in items if key in i["answers"]]
+        self.assertIn(name+" joined",receipt)
+        self.assertIn("couldn't deliver",receipt)
 
     def test_delegated_question_survives_a_verified_succession(self):
         f=self.f

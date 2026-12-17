@@ -680,11 +680,14 @@ def _decision(db, now, who, proposal, context):
     return f"{target['name']} left the team."
 
 
-def _complete_held(db,actor,key,ctl,now,context,usage,title,report,*,resume_at=None):
+def _complete_held(db,actor,key,ctl,now,context,usage,title,report,*,resume_at=None,group_receipt=""):
     """A rejected proposal is a result for the request that caused this turn."""
     from . import org_reviews, org_spoken
     waiting=org_spoken.acknowledge(db,actor,now,context,key,report)
-    org_replies.finish(db,now,member(db,actor),context,{},report,held=True)
+    group,_=org_replies.finish(db,now,member(db,actor),context,{},report,held=True,correction=group_receipt)
+    if group_receipt:
+        from . import org_review_links
+        org_review_links.responses(db,context,report,group)
     org_chat.answer(db,actor,report,context.get("owner_followups",()))
     org_reviews.defer(db,actor,now,now+300)
     db.execute("""UPDATE org_minds SET last_at=?,turns=turns+1,
@@ -702,15 +705,42 @@ def _staffing_target(context,result):
     return source if type(source) is int and source in ids else 0
 
 
-def _staffing_held(db,who,key,ctl,now,context,usage,error,result):
+def _separate_attendance(db,actor,now,context,result,receipt,marked):
+    """A privacy request in a different DM has its own answer and acknowledgement."""
+    source=result.get("meet_request")
+    if not receipt or not source or context.get("group_request") or any(m["id"]==source for m in marked):
+        return False
+    selected=[m for m in context["messages"] if m["id"]==source and m.get("kind")=="message"
+              and m.get("sender")=="owner" and m.get("body") and not m.get("held_event")]
+    if not selected:
+        return False
+    from . import org_attendance, org_delivery, org_review_links
+    body=org_attendance.with_answer(receipt,{},dict(other_answer=_independent_answer(result)))
+    org_delivery.acknowledge(db,actor,{"messages":selected},body,now=now)
+    reply=event(db,now,actor,"progress","Meet attendance",body)
+    org_chat.answer(db,actor,reply,selected)
+    org_review_links.responses(db,context,reply,None)
+    return True
+
+
+def _staffing_held(db,who,key,ctl,now,context,usage,error,result,attendance=None):
     """Give the owner the actual outcome, without filing a proposed change as a fact."""
-    from . import org_delivery
+    from . import org_attendance, org_delivery
     actor=who["id"]
     title="Staffing request held"
     text=f"The team is unchanged. {error}"
     source=_staffing_target(context,result)
     owner=[m for m in context["messages"] if m.get("sender")=="owner"
            and m["kind"] in ("message","decision","review") and (source is None or source==m["id"])]
+    if not attendance and result.get("meet_status") and result.get("meet_action")=="none":
+        attendance=org_attendance.apply(db,actor,now,context,result)
+    shared=""
+    if attendance and not _separate_attendance(db,actor,now,context,result,attendance,owner):
+        # Only the verified action and a distinct answer may survive rollback.
+        # Don't forward the private staffing explanation to a group.
+        extra=dict(other_answer=_independent_answer(result))
+        text=org_attendance.with_answer(attendance+" "+text,{},extra)
+        shared=org_attendance.with_answer(attendance+" The team is unchanged.",{},extra,limit=1200)
     org_delivery.acknowledge(db,actor,{"messages":owner},text,now=now)
     report=event(db,now,actor,"waiting",title,text)
     org_chat.answer(db,actor,report,owner)
@@ -727,7 +757,7 @@ def _staffing_held(db,who,key,ctl,now,context,usage,error,result):
             resume_at=now
         elif (wake:=org_replies.next_wake(db,actor,now)) is not None:
             resume_at=min(resume_at,wake)
-    _complete_held(db,actor,key,ctl,now,context,usage,title,report,resume_at=resume_at)
+    _complete_held(db,actor,key,ctl,now,context,usage,title,report,resume_at=resume_at,group_receipt=shared)
 
 
 def _independent_answer(result):
@@ -779,6 +809,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         memory = clean(memory,1250,"personal lesson",optional=True)
     reader = bool(context.get("simulation"))
     passed = reader and not who["reading_project"] and result["reaction"]["outcome"]=="passed"
+    # Apply an offered departure once, outside the savepoints for unrelated
+    # changes. The same owner, occurrence and ordering checks still apply.
+    from . import org_attendance
+    departure=org_attendance.apply(db,actor,now,context,result) if result.get("meet_action")=="leave" else None
     staffing = manager and result["management"]["action"]
     if staffing:
         db.execute("SAVEPOINT managed_turn")
@@ -792,9 +826,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             # No part of the proposed handoff is evidence that it happened.
             # Leave the inbox intact and avoid repeating this paid turn immediately.
             title = "Studio assignment held"
-            report_id=event(db,now,actor,"blocked",title,
-                  "No job was created. Recheck the current permission, evidence and proposal before assigning.")
-            return _complete_held(db,actor,key,ctl,now,context,usage,title,report_id)
+            failure="No job was created. Recheck the current permission, evidence and proposal before assigning."
+            report_id=event(db,now,actor,"blocked",title,(departure+" " if departure else "")+failure)
+            return _complete_held(db,actor,key,ctl,now,context,usage,title,report_id,group_receipt=departure or "")
         report=f"Engineering received case #{receipt['case_id']} for a tested Studio patch.\n"+report
     declined = early_improvement and not (proposal and proposal.get("issue"))
     if who["reading_project"]:
@@ -899,9 +933,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                            ("calculation:"+str(scoped["revision"]),scratch,scoped["project_id"]))
             event(db,now,actor,"returned","Studio submission held" if scoped else "Project change held",held,work_id=scratch)
         db.execute("RELEASE brief_submission")
-    # Only the manager's explicit question belongs on Aster's decision queue.
-    # Save it before composing the verified outcomes for the requester.
-    delegation=(title,report) if signal=="delegate" else None
+    # Preserve the question for its actual decision maker before composing
+    # the verified outcomes for the requester.
+    delegation=(title,report) if signal in ("delegate","owner") else None
     team_receipt=""
     if staffing:
         try:
@@ -922,7 +956,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                     report=team_receipt+"\n"+report
         except ValueError as error:
             db.execute("ROLLBACK TO managed_turn")
-            return _staffing_held(db,who,key,ctl,now,context,usage,error,result)
+            return _staffing_held(db,who,key,ctl,now,context,usage,error,result,departure)
         finally:
             db.execute("RELEASE managed_turn")
     correction = None
@@ -986,18 +1020,24 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                               AND kind='blocked' AND title='Project change held'""",(actor,retry)).fetchone()[0]
         if repeats == 1:
             report += " Check the current assignment and send a correction or return the brief."
-    from . import org_attendance, org_mailbox
-    attendance=None if held and not correction else org_attendance.apply(db,actor,now,context,result)
+    from . import org_mailbox
+    attendance=departure or (None if held and not correction else org_attendance.apply(db,actor,now,context,result))
+    if _separate_attendance(db,actor,now,context,result,attendance,delivery["messages"]):
+        attendance=None
+        result=dict(result,other_answer="")
     settled=set()
     mailbox=None if held else org_mailbox.request(db,actor,now,context,result,settled=settled)
     task_answer=""
-    if signal!="delegate":
+    if signal not in ("delegate","owner"):
         delegation=None
     action_receipt=""
     actions=(attendance,mailbox)
     if any(actions) or (team_receipt and (delegation or held)):
         if not reader and not held:
             task_answer=_independent_answer(result)
+        if held and departure:
+            # An unrelated rejected action must not hide either outcome.
+            result=dict(result,other_answer=held)
         team=team_receipt
         if team:
             # A combined turn cannot revive a guessed roster outcome via
@@ -1053,7 +1093,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         chat_report=event(db,now,actor,"progress",title,report,sources=links,work_id=report_work)
         org_lineage.inherit(db,"event",report_id,chat_report)
     group_answer,group_hint=(None,None) if pending_answer else org_replies.finish(db,now,who,context,result,chat_report,held=bool(held),
-                                               correction=report if correction or review_held else "")
+                                               correction=report if correction or review_held or departure else "")
     if retry:
         org_chat.answer(db,actor,report_id,followups)
     elif not pending_answer:
@@ -1138,7 +1178,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # action as a fact in the owner's chat, a lesson or a reflection.
         title="Message delivery incomplete"
         report="I couldn't deliver every message. "+" ".join(dict.fromkeys(failures))
-        receipt=action_receipt
+        receipt=action_receipt or ("Team action recorded." if team_receipt and group_answer else team_receipt)
         if receipt:
             report=receipt+" "+report
         # An actionable question is the decision record itself. Keep its

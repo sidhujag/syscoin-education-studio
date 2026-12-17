@@ -431,12 +431,12 @@ def _team(text):
 
 
 _COUNT = re.compile(r"\b(?:how many|total|counts?|coverage|cu[aá]nt[oa]s)\b",re.I)
-_CLAUSES = re.compile(r"(?<=[?!.;])\s+|\n+|,\s+(?=(?:and|then|also|y|luego|además)\b)",re.I)
+_CLAUSES = re.compile(r"(?<=[?!.;])\s+|\n+|,?\s+(?:and|then|also|y|luego|además)\s+",re.I)
 
 
 def _inventory_query(query,*,count=False):
     """A separate product question must neither trigger nor hide a private count."""
-    for part in _CLAUSES.split(query):
+    for part in (query,*_CLAUSES.split(query)):
         if (_ACCOUNT.search(part) and (_COUNT if count else _TOTAL).search(part)
                 and not _PRODUCT.search(part)
                 and (_INVENTORY.search(part) or _COVERAGE.search(part) or _MEMBER_ACCOUNT.search(part))):
@@ -447,22 +447,26 @@ def _inventory_query(query,*,count=False):
 def _separate_work(query,mail,context):
     """A count and a request for action can share a single owner message."""
     from . import org_knowledge
-    other=" ".join(part for part in _CLAUSES.split(query) if not _inventory_query(part,count=True))
-    if not other.strip():
+    parts=[p for p in _CLAUSES.split(query) if p.strip() and not _inventory_query(p,count=True)]
+    if not parts:
         return False
+    other=" ".join(parts)
     body=mail.get("body","")
     if _PRODUCT.search(other) and _PRODUCT.search(body):
         return True
-    # The assignees may paraphrase or translate the task. A separately
-    # requested audience or shared subject is enough. Never treat the
-    # delivery tags or an automatic subject like "Quick check" as evidence.
+    if _ACCOUNT.search(body) and not _ACCOUNT.search(other):
+        return False
+    # A translation may share no words with the request. Respect the
+    # requested audience, without letting one overlapping tag widen it.
+    names={p["id"]:set(org_knowledge._terms(p["name"])) for p in context.get("contacts",()) if p.get("name")}
     terms=set(org_knowledge._terms(other))
-    if terms.intersection(org_knowledge._terms(re.sub(r"(?<!\w)@\w+","",body))):
-        return True
-    recipients=[mail["to"]] if mail.get("to") else mail.get("members",[])
-    named={p["id"] for p in context.get("contacts",()) if p.get("name")
-           and terms.intersection(org_knowledge._terms(p["name"]))}
-    return bool(recipients and not mail.get("teams") and set(recipients)<=named)
+    named={key for key,name in names.items() if name & terms}
+    recipients={mail["to"]} if mail.get("to") else set(mail.get("members",()))
+    if named and recipients:
+        return not mail.get("teams") and recipients<=named
+    # With no named audience, one common verb or a surname isn't a topic.
+    subject=set(org_knowledge._terms(body)).difference(*names.values())
+    return any(len(subject.intersection(org_knowledge._terms(p)))>=2 for p in parts)
 
 
 def summary(db, query):

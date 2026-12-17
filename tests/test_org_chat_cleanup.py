@@ -136,14 +136,28 @@ class InboxNoise(TestCase):
     def test_translated_assignment_can_name_the_requested_recipients_without_repeating_the_question(self):
         f=self.f
         f.update("UPDATE org_minds SET next_at=?",f.now+store.DAY)
-        f.ask("coordinator","Ask Mika and Suki to investigate the release. How many inboxes are linked?")
+        f.ask("coordinator","Ask Mika Soren and Suki Verne to investigate the release. How many inboxes are linked?")
         self.assertTrue(f.tick(messages=[
             dict(action="create_group",title="Release",members=["engineering","developers"],teams=[],
-                 body="@Mika @Suki Revisen la publicación pendiente."),
+                 body="@Mika Soren @Suki Verne Revisen la publicación pendiente."),
             dict(action="create_group",title="Quick check",members=["community","engineering"],teams=[],
-                 body="@Idris @Mika ¿Ya está listo? Confirmen, por favor.")]))
+                 body="@Idris Noll @Mika Soren ¿Ya está listo? Confirmen, por favor.")]))
         self.assertEqual(f.one("SELECT count(*) FROM org_chat_groups")[0],1)
         self.assertEqual(f.one("SELECT title FROM org_chat_groups")[0],"Release")
+
+    def test_simple_confirmation_is_not_a_second_task(self):
+        f=self.f
+        f.ask("coordinator","How many people have an inbox? Please check and confirm.")
+        self.assertTrue(f.tick(messages=[dict(action="create_group",title="Quick check",members=[
+            "engineering","developers"],teams=[],body="@Mika @Suki Please check and confirm if yours is ready.")]))
+        self.assertEqual(f.one("SELECT count(*) FROM org_chat_groups")[0],0)
+
+    def test_independent_assignment_without_sentence_punctuation(self):
+        f=self.f
+        source=f.ask("coordinator","How many inboxes are linked and can Mika investigate the failing Pali build?")
+        self.assertTrue(f.tick(messages=[scripted.mail("engineering","Check the wallet build.")]))
+        self.assertIn("team_inboxes",f.sent[-1])
+        self.assertEqual(f.one("SELECT question FROM org_chat_routes")[0],source)
 
     def test_local_count_uses_the_question_language_when_a_poll_is_refused(self):
         f=self.f

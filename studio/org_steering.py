@@ -1,5 +1,6 @@
 """Steering affects one in-flight task. Ordinary chat follows its usual path."""
 
+import json
 import secrets
 
 from . import org_brain, org_lineage, org_sessions, org_store as store
@@ -26,7 +27,8 @@ def _open(db, now, *, sender=None, actor=None):
         AND (? IS NULL OR s.actor=? OR m.parent_id=?) ORDER BY s.id""",
         (ctl["epoch"],plan["revision"],actor,actor,sender,sender,sender)))
     hidden=org_lineage.Inputs().filter(db,now,"event",[r["event_id"] for r in rows])
-    return [r for r in rows if r["event_id"] not in hidden and now<org_sessions.deadline(r)]
+    return [r for r in rows if r["event_id"] not in hidden and now<org_sessions.deadline(r)
+            and org_sessions.can_continue(db,now,r)]
 
 
 def active(db, now, actor):
@@ -64,7 +66,7 @@ def offer(db, who, now, context, schema):
             "Select one of steer, a new task or a compute request. Queued input has not yet been applied.")
 
 
-def queue(db, now, sender, task_id, body, *, actor=None):
+def queue(db, now, sender, task_id, body, *, actor=None, inputs=None):
     task_id=store.integer(task_id,1,2**63-1,"task")
     body=store.clean(body,1200,"direction")
     eligible=_open(db,now,sender=None if sender=="owner" else sender,actor=actor)
@@ -76,14 +78,34 @@ def queue(db, now, sender, task_id, body, *, actor=None):
     event=store.event(db,now,sender,kind,f"Steer task #{task_id}",body,peer=peer)
     db.execute("INSERT INTO org_steers(event,job,nonce,state) VALUES(?,?,?,'queued')",
                (event,task_id,secrets.token_hex(16)))
+    if inputs and (inputs.guides or inputs.skills):
+        # A manager can steer a direct report. Resolve approved references for
+        # the sender, without exposing the manager's inputs to that report.
+        db.execute("""CREATE TABLE IF NOT EXISTS org_steer_sources(
+            event INTEGER PRIMARY KEY, guides TEXT NOT NULL, skills TEXT NOT NULL)""")
+        db.execute("INSERT INTO org_steer_sources VALUES(?,?,?)",
+            (event,store.compact(sorted(inputs.guides)),store.compact(inputs.skills)))
     db.execute("UPDATE org_sessions SET due=min(due,?) WHERE id=? AND token=''",(now,task_id))
     return {"event_id":event,"task_id":task_id,"delivery":"queued"}
+
+
+def _valid(db, now, events):
+    if not events or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='org_steer_sources'").fetchone():
+        return True
+    from . import org_guides, org_skills
+    for guides,skills in db.execute("""SELECT guides,skills FROM org_steer_sources
+            WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(events),)):
+        if not org_guides.current(db,json.loads(guides),now) or not all(
+                org_skills.current(db,actor,out) for actor,out in json.loads(skills)):
+            return False
+    return True
 
 
 def sources(db, now, job, inputs):
     events=[r[0] for r in db.execute("""SELECT event FROM org_steers WHERE job=?
         AND state IN ('sending','accepted','unconfirmed')""",(job["id"],))]
-    return not inputs.filter(db,now,"event",events)
+    return not inputs.filter(db,now,"event",events) and _valid(db,now,events)
 
 
 def claim(db, job, now):
@@ -95,7 +117,8 @@ def claim(db, job, now):
     actor=store.member(db,job["actor"])
     sender=row["member_id"]
     if (row["attempts"]>=3 or sender not in ("owner",actor["id"],actor["parent_id"]) or
-            org_lineage.Inputs().filter(db,now,"event",[row["event"]])):
+            org_lineage.Inputs().filter(db,now,"event",[row["event"]]) or
+            not _valid(db,now,[row["event"]])):
         db.execute("""UPDATE org_steers SET state=CASE WHEN state='sending' THEN 'unconfirmed'
                    ELSE 'cancelled' END WHERE event=?""",(row["event"],))
         return

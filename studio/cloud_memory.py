@@ -30,7 +30,7 @@ def refresh(db):
         db.execute("RELEASE refresh_notes")
 
 
-def identity(db, who, now, *, private=False, query=""):
+def identity(db, who, now, *, private=False, query="", managed=False):
     """One current perspective for the member, regardless of channel."""
     from . import org_directory
     fields = ("name","role","region","personality","interests")
@@ -39,6 +39,9 @@ def identity(db, who, now, *, private=False, query=""):
     if org_readers.reading(who):
         person["simulation"]="Simulated reader. Give independent reactions. Don't claim real-world use."
     org_directory.orient(db,who,person,private=private)
+    if managed:
+        from . import cloud_context
+        cloud_context.managed(person)
     if private:
         person.update(org_directory.private(db,who,now,query))
     org_affect.attach(db,who["id"],now,person)
@@ -58,7 +61,9 @@ def identity(db, who, now, *, private=False, query=""):
         if row["id"] not in held]
     if front:
         person["priorities"] = front
-    if known(db,who["id"]):
+    # Managed assignments already have their own history and memory tools.
+    # A member can request the latest Studio preferences using search_studio.
+    if not managed and known(db,who["id"]):
         rows = db.execute("""SELECT n.id,n.body FROM org_agent_notes a JOIN org_notes n ON a.note=n.id
             WHERE a.actor=? AND n.member_id=a.actor AND a.path LIKE 'preferences/%'
             AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL ORDER BY n.id DESC LIMIT 4""",

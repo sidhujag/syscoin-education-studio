@@ -428,6 +428,13 @@ def admit(db, who, key, now, context, choice):
     return Receipt("queued",job=ident)
 
 
+def retired(db,actor,now):
+    """Drop unclaimed work. A host already computing may still return a receipt."""
+    if installed(db):
+        for job in db.execute("SELECT * FROM org_compute WHERE actor=? AND state='queued'",(actor,)).fetchall():
+            _finish(db,job,now,"cancelled","Withdrawn before execution.")
+
+
 def expire(db,now):
     if not installed(db):
         return

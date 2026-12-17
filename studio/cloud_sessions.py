@@ -5,7 +5,7 @@ import time
 from hashlib import sha256
 import logging
 
-from . import (cloud_agents, cloud_memory, cloud_provider, cloud_tools, org_capacity, org_lineage, org_runtime,
+from . import (cloud_agents, cloud_events, cloud_memory, cloud_provider, cloud_session_api, cloud_tools, org_capacity, org_lineage, org_runtime,
                org_sessions as tasks, org_steering, org_store as store)
 
 LOG = logging.getLogger(__name__)
@@ -19,7 +19,12 @@ def configure(service, data):
         return tasks.configure(db,int(time.time()),data,model=service.config.model,key_revision=key["revision"])
 
 
-def _select(db, now):
+def _select(db, now, hint=None):
+    if hint is not None:
+        if cloud_events.ready(db,now).get(cloud_events.SESSION)!=hint:
+            return
+        return db.execute("""SELECT * FROM org_sessions WHERE id=? AND due<=? AND state='running'
+                            AND session!='' AND token='' AND cancel=0""",(hint,now)).fetchone()
     return db.execute(f"""SELECT * FROM org_sessions WHERE state IN {tasks.OPEN} AND due<=?
         ORDER BY cancel DESC, due, id LIMIT 1""",(now,)).fetchone()
 
@@ -35,18 +40,29 @@ def _fits(db,swarm,job,now):
     return free>=job["helpers"]+1+len(waiting)
 
 
-def _claim(swarm, clock):
+def _allowance(db, job, now):
+    if tasks.within_budget(db,now,job):
+        return True
+    db.execute("UPDATE org_sessions SET state='limit',updated=?,token='' WHERE id=?",(now,job["id"]))
+    tasks.finish(db,job,now,"allowance","")
+    return False
+
+
+def _claim(swarm, clock, hint=None):
     with store.database(swarm.db_path) as db:
-        if not tasks.policy(db) or not _select(db,int(clock())):
+        if not tasks.policy(db) or not _select(db,int(clock()),hint):
             return
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
-        row=_select(db,now)
+        row=_select(db,now,hint)
         if not row:
             return
         job=dict(row)
         from . import org_quality
         job.update(org_quality.assignment(db,row))
+        from . import org_skills
+        job["skills"]=org_skills.session_tools(db,job)
+        cloud_events.claim(db,cloud_events.SESSION,row["id"])
         job["expected"]=org_steering.expected(db,job)
         job["directions"]=len(job["expected"])
         job["cancel"]=bool(job["cancel"] or not tasks.valid(db,job,now,swarm))
@@ -61,9 +77,14 @@ def _claim(swarm, clock):
             if job["cancel"]:
                 db.execute("UPDATE org_sessions SET state='cancelled',updated=? WHERE id=?",(now,job["id"]))
                 return
+            if not _allowance(db,job,now):
+                return
             if not _fits(db,swarm,job,now):
                 db.execute("UPDATE org_sessions SET due=? WHERE id=?",(now+10,job["id"]))
                 return
+        else:
+            # A GET can still reconcile costs or a final result after exhaustion.
+            job["exhausted"]=not tasks.can_continue(db,now,job)
         stores=db.execute("SELECT memory,history FROM org_member_stores WHERE actor=?",(job["actor"],)).fetchone()
         job.update(memory=stores[0] if stores else "", history=stores[1] if stores else "",
                    token=secrets.token_hex(16), key_revision=tasks.policy(db)["key_revision"])
@@ -83,9 +104,7 @@ def _begin(service, job, clock):
         if row and not tasks.valid(db,row,now,swarm):
             db.execute("UPDATE org_sessions SET state='cancelled',updated=? WHERE id=?",(now,job["id"]))
             return False
-        if row and tasks.reserved(db,now,through=job["id"])>tasks.policy(db)["daily"]:
-            db.execute("UPDATE org_sessions SET state='limit',updated=? WHERE id=?",(now,job["id"]))
-            tasks.finish(db,job,now,"limit","")
+        if row and not _allowance(db,row,now):
             return False
         if not row or swarm.org_shutdown.is_set():
             return False
@@ -96,7 +115,9 @@ def _begin(service, job, clock):
         cloud_memory.check_stores(db,job["actor"],now)
         if not db.execute("SELECT 1 FROM org_member_stores WHERE actor=?",(job["actor"],)).fetchone():
             job.update(memory="",history="",known={})
-        job["identity"] = cloud_memory.identity(db,actor,now)
+        job["identity"] = cloud_memory.identity(db,actor,now,managed=True)
+        from . import org_skills
+        job["skills"]=org_skills.session_tools(db,job,start=now)
         files = cloud_memory.workspace(db,actor,now) if job["kind"]=="check" else []
         if files:
             job["files"] = [item for _,item in files]
@@ -108,11 +129,28 @@ def _begin(service, job, clock):
         return True
 
 
+def _meter(swarm,job,session,usage,clock):
+    """Save the authenticated session totals before retrieving outcomes, history or helpers."""
+    if job["session"]==session and all(job[k]==v for k,v in usage.items()):
+        return
+    with store.database(swarm.db_path,write=True) as db:
+        if db.execute("""UPDATE org_sessions SET session=?,spent=?,inputs=?,outputs=?,cached=?,
+                peak_cents=max(peak_cents,coalesce(spent,0),coalesce(?,0))
+                WHERE id=? AND nonce=? AND token=? AND session IN ('',?) AND started>0""",
+                (session,usage["spent"],usage["inputs"],usage["outputs"],usage["cached"],usage["spent"],
+                 job["id"],job["nonce"],job["token"],session)).rowcount:
+            return
+        tasks.record_peak(db,int(clock()),job,session,usage["spent"])
+    raise ValueError("Session lease changed.")
+
+
 def _record(swarm, job, report, clock):
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
         row=db.execute("SELECT * FROM org_sessions WHERE id=? AND token=?",(job["id"],job["token"])).fetchone()
         if not row or row["state"] not in ("queued","starting","running","unknown","stopping"):
+            if report:
+                tasks.record_peak(db,now,job,report.session,report.spent)
             return
         if job.get("pause"):
             org_capacity.signal(db,now,job["observed_at"],job["pause"])
@@ -160,12 +198,26 @@ def _record(swarm, job, report, clock):
                 answer=""
                 store.event(db,now,"studio","session","Task result withheld",
                             f"Task #{job['id']} used a workflow that is no longer current.")
+        if report.assessment:
+            from . import org_quality
+            receipt=report.assessment
+            if cancel and receipt["status"]!="invalid":
+                receipt=dict(receipt,status="cancelled")
+            elif report.state=="completed" and not answer:
+                receipt=dict(receipt,status="invalid")
+            org_quality.save_assessment(db,job,receipt)
         delay=60 if state=="unknown" else 5
         if state=="running" and row["effort"]=="persistent" and now-row["started"]>300:
             delay=min(30,max(1,tasks.deadline(row)-now))
         if state=="running" and db.execute("""SELECT 1 FROM org_steers WHERE job=?
                 AND state IN ('queued','sending')""",(row["id"],)).fetchone():
             delay=5
+        elif state=="running" and not cancel and not job.get("pause") and report.session:
+            # Notifications that race a slow create cannot match a saved ID.
+            # Probe promptly once that ID is durably bound.
+            delay=cloud_events.poll(db,cloud_events.SESSION,row["id"],now,delay,
+                                    row["started"] if row["session"] else now,
+                                    tasks.deadline(row),job.get("provider_events"))-now
         if cancel and state=="running":
             # A local stop can race a creation. Only the provider cancel
             # acknowledgment can move this row to 'stopping'.
@@ -189,6 +241,7 @@ def _record(swarm, job, report, clock):
         if pending:
             return True
         if state in ("completed","cancelled","failed","limit","rejected"):
+            cloud_events.claim(db,cloud_events.SESSION,job["id"])
             org_steering.confirm(db,job,report.messages)
             org_steering.finish(db,job["id"],cancel or state=="cancelled")
             tasks.finish(db,job,now,"cancelled" if cancel else state,answer)
@@ -204,6 +257,7 @@ def _record(swarm, job, report, clock):
 
 def _unresolved(db,row,now):
     """Free the worker, keep the unknown spend held and never recreate the task."""
+    cloud_events.claim(db,cloud_events.SESSION,row["id"])
     db.execute("""UPDATE org_sessions SET state='unresolved',cancel=1,updated=?,token='',due=0
                   WHERE id=?""",(now,row["id"]))
     cloud_memory.detach(db,row["actor"])
@@ -212,34 +266,103 @@ def _unresolved(db,row,now):
                 "No final receipt after a day. The allowance stays reserved. Studio will not resend this job.")
 
 
-def _lookup(swarm,job,clock,calls):
-    """Resolve a tool request as its owner. Keep only reference IDs and an idempotency digest."""
+def _lookup_owner(db,swarm,job,now,remote):
+    row=db.execute("SELECT * FROM org_sessions WHERE id=? AND token=? AND due>?",
+                   (job["id"],job["token"],now)).fetchone()
+    if (not row or swarm.org_shutdown.is_set() or not tasks.valid(db,row,now,swarm)
+            or row["actor"]!=job["actor"] or not tasks.can_continue(db,now,row)):
+        return None
+    if remote:
+        if (row["state"]!="running" or not row["session"] or not row["helpers"]
+                or any(row[k]!=job[k] for k in ("session","nonce","helpers","epoch","revision","cents"))
+                or not db.execute("SELECT 1 FROM org_member_stores WHERE actor=? AND memory=? AND history=?",
+                                  (row["actor"],job["memory"],job["history"])).fetchone()):
+            return None
+        if job.get("pause") or org_capacity.status(db,now,swarm.org_parallelism)["retry_at"]:
+            raise ValueError("Wait for the shared provider allowance.")
+    return row
+
+
+def _can_send(swarm,row,clock):
+    # The local lease may outlive the task. Search or a workspace commit can cross either cutoff.
+    return not swarm.org_shutdown.is_set() and int(clock())<min(row["due"],tasks.deadline(row))
+
+
+def _lookup(swarm,job,clock,calls,*,api=None,authorized=None):
+    """Read as the task owner. No SDK call or key access while the workspace is locked."""
+    remote=any(isinstance(q,cloud_session_api.Request) for _,_,q in calls)
+    if remote:
+        if not api or not authorized:
+            return None
+        with store.database(swarm.db_path,write=True) as db:
+            row=_lookup_owner(db,swarm,job,int(clock()),True)
+            if not row or (results:=cloud_session_api.reserve(db,row,calls)) is None:
+                return None
+
+        def current():
+            if not authorized():
+                return False
+            with store.database(swarm.db_path) as db:
+                return bool(_lookup_owner(db,swarm,job,int(clock()),True))
+
+        try:
+            results=cloud_session_api.fetch(api,calls,results,current)
+        except PermissionError:
+            return None
+        if results is None or not authorized():
+            return None
     with store.database(swarm.db_path,write=True) as db:
         now = int(clock())
-        row = db.execute("SELECT * FROM org_sessions WHERE id=? AND token=? AND due>?",
-                         (job["id"],job["token"],now)).fetchone()
-        if (not row or swarm.org_shutdown.is_set() or not tasks.valid(db,row,now,swarm)
-                or row["actor"]!=job["actor"]):
+        row=_lookup_owner(db,swarm,job,now,remote)
+        if not row or (not remote and cloud_session_api.conflicts(db,row,calls)):
             return None
         member = store.member(db,row["actor"])
         index = getattr(swarm,"org_index",None)
         inputs = org_lineage.Inputs()
         from .cloud_toolkit import lookup
-        output, refs = [], []
+        output, refs, receipts = [], [], []
         for turn, call, query in calls:
-            result = lookup(call, query, lambda q: cloud_tools.search(db,member,q,index,inputs,[],now))
+            note_ids = []
+            if isinstance(query,cloud_session_api.Request):
+                result=results[call]
+            elif isinstance(query,dict):
+                from . import cloud_skill_tools, org_skills
+                pinned=org_skills.session_tools(db,row)
+                tool=next((t for t in pinned if (t["id"],t["revision"])==
+                           (query["id"],query["revision"])),None)
+                if not tool:
+                    return None
+                result=cloud_skill_tools.execute(db,row["actor"],now,query,-row["id"],call)
+                if result["artifact_sha256"]:
+                    receipts.append((row["id"],call,store.compact(result)))
+                    if tool["field"].startswith("lookup_"):
+                        note_ids=[r[0] for r in db.execute("""SELECT note FROM org_compute
+                            WHERE note>0 AND id IN (SELECT value FROM json_each(?))""",
+                            (store.compact(query["refs"]),))]
+            else:
+                result = lookup(call, query, lambda q: cloud_tools.search(db,member,q,index,inputs,[],now))
+                note_ids = inputs.note_ids
             payload = store.compact(result)
             digest = sha256(store.compact([turn,query,payload]).encode()).hexdigest()
             old = db.execute("SELECT digest FROM org_session_lookups WHERE job=? AND call_id=?",
                              (row["id"],call)).fetchone()
             if old and old[0]!=digest:
                 return None
-            refs.append((row["id"],call,digest,store.compact(inputs.note_ids)))
+            refs.append((row["id"],call,digest,store.compact(note_ids)))
             output.append(payload)
-        if swarm.org_shutdown.is_set() or int(clock())>=row["due"]:
+        if not _can_send(swarm,row,clock):
             return None
+        from . import org_guides
+        org_guides.remember(db,row["id"],inputs.guides)
         db.executemany("INSERT OR IGNORE INTO org_session_lookups VALUES(?,?,?,?)",refs)
-        return output
+        if remote:
+            db.executemany("UPDATE org_session_reads SET output=? WHERE job=? AND call_id=?",
+                           [(store.compact(result),row["id"],call) for call,result in results.items()])
+        if receipts:
+            db.executemany("INSERT OR IGNORE INTO org_skill_outputs VALUES(?,?,?)",receipts)
+    if remote and not current():
+        return None
+    return output if _can_send(swarm,row,clock) else None
 
 
 def _steer(swarm, job, api, session, clock):
@@ -249,31 +372,34 @@ def _steer(swarm, job, api, session, clock):
         row=db.execute("""SELECT * FROM org_sessions WHERE id=? AND session=? AND token=?
             AND state='running' AND due>?""",(job["id"],session,job["token"],now)).fetchone()
         if (not row or swarm.org_shutdown.is_set() or not tasks.valid(db,row,now,swarm)
-                or org_runtime.provider_hold(store.settings(db),now)):
+                or not tasks.can_continue(db,now,row) or org_runtime.provider_hold(store.settings(db),now)):
             return
         update=org_steering.claim(db,row,now)
     if not update:
         return
-    try:
-        api.events.create(session,idempotency_key=update["key"],events=[
-            dict(type="agent.session.input.message",input=[
-                dict(role="user",content=[dict(type="input_text",text=update["text"])])])])
-        state="accepted"
-    except Exception as exc:
-        if getattr(exc,"status_code",None) not in (400,401,403,404,422):
-            # Only retry this exact key, while the original job remains live.
-            raise
-        state="unconfirmed" if update["retry"] else "declined"
+    if not _can_send(swarm,row,clock):
+        state="unconfirmed" if update["retry"] else "cancelled"
+    else:
+        try:
+            api.events.create(session,idempotency_key=update["key"],events=[
+                dict(type="agent.session.input.message",input=[
+                    dict(role="user",content=[dict(type="input_text",text=update["text"])])])])
+            state="accepted"
+        except Exception as exc:
+            if getattr(exc,"status_code",None) not in (400,401,403,404,422):
+                # Only retry this exact key, while the original job remains live.
+                raise
+            state="unconfirmed" if update["retry"] else "declined"
     with store.database(swarm.db_path,write=True) as db:
         db.execute("""UPDATE org_steers SET state=? WHERE event=? AND state='sending'
             AND job IN (SELECT id FROM org_sessions WHERE id=? AND token=?)""",
             (state,update["event"],job["id"],job["token"]))
 
 
-def tick(service, clock=time.time):
+def tick(service, clock=time.time, *, hint=None):
     """Poll only known sessions or recover a lost response by the saved request nonce."""
     swarm=service.swarm
-    job=_claim(swarm,clock)
+    job=_claim(swarm,clock,hint)
     if not job:
         return False
     report=None
@@ -283,24 +409,39 @@ def tick(service, clock=time.time):
         delay=cloud_provider._delay(response.headers)
         if delay:
             job["pause"]=max(delay,job.get("pause",0))
+    def authorized_key():
+        metadata=service.vault.metadata()
+        return metadata["revision"]==job["key_revision"] and metadata.get("configured",True)
     try:
-        revision=service.vault.metadata()["revision"]
-        if job["state"]=="queued" and revision!=job["key_revision"]:
-            report=cloud_agents.Observation("cancelled")
+        revision,job["provider_events"]=cloud_events.route(service.vault,job["sector"])
+        current_key=revision==job["key_revision"]
+        if not current_key:
+            # A wake does not authorize looking up the old session with a new key.
+            if job["state"]=="queued":
+                report=cloud_agents.Observation("cancelled")
         else:
             key=service.vault.for_sector(job["sector"])
             with cloud_agents.connection(key,observe_headers=headers) as client:
                 api = client.sessions
                 if job["state"]=="queued":
-                    if _begin(service,job,clock):
+                    if job.get("outcome") and not hasattr(api,"outcome_evaluations"):
+                        report=cloud_agents.Observation("rejected")
+                        LOG.warning("Scored managed sessions need OpenAI SDK outcome support.")
+                    elif not authorized_key():
+                        report=cloud_agents.Observation("cancelled")
+                    elif _begin(service,job,clock):
                         phase="create"
                         report=cloud_agents.create(api,job)
                         phase="created"
                 else:
                     phase="observe"
+                    if not authorized_key():
+                        raise ValueError("Session authorization changed.")
                     report=cloud_agents.observe(api,job,cancel=job["cancel"],
-                        steer=lambda session: _steer(swarm,job,api,session,clock),
-                        lookup=lambda calls: _lookup(swarm,job,clock,calls))
+                        meter=lambda session,usage: _meter(swarm,job,session,usage,clock),
+                        steer=lambda session: _steer(swarm,job,api,session,clock) if authorized_key() else None,
+                        lookup=lambda calls: _lookup(swarm,job,clock,calls,api=api,authorized=authorized_key)
+                            if authorized_key() else None)
                     if report.state=="completed" and report.memory and not job["cancel"]:
                         try:
                             job["sync"]=cloud_memory.fetch(client.memory_stores.notes,

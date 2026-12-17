@@ -434,7 +434,7 @@ def visible(db, keys, *, sector, member_id, group_ids):
 
 
 def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=False,
-           only_scope="", kind=None, limit=12, vector=None):
+           only_scope="", kind=None, limit=12, vector=None, ids=None):
     """Search only the supplied audience. An entirely unscoped search is owner-only.
 
     Empty searches return newest first. Otherwise sum title/body/source/related
@@ -452,6 +452,12 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         raise ValueError("Use a text query and a nonnegative result limit.")
     limit = min(limit, MAX_RESULTS)
     active = f"n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {scope}"
+    if ids is not None:
+        if (not isinstance(ids,(tuple,list)) or len(ids)>MAX_RESULTS
+                or any(type(v) is not int or not 1<=v<2**63 for v in ids)):
+            raise ValueError("Choose a bounded set of memory IDs.")
+        active += " AND n.id IN (SELECT value FROM json_each(?))"
+        args = (*args,json.dumps(ids))
     # A grouped Meet fragment can be half a number or a negation. Members
     # recall it only through the complete, visibility-checked spoken view.
     if member_id and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_parts'").fetchone():

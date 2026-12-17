@@ -189,7 +189,7 @@ class Results(TestCase):
             inputs.prepare(db,self.now,context,[])
             with patch.object(org_evidence,"_resolve",side_effect=AssertionError("No replay on read")):
                 self.assertTrue(inputs.current(db,self.now))
-                db.execute("UPDATE org_quality SET status='uncertain' WHERE job=?",(job,))
+                db.execute("UPDATE org_task_outcomes SET receipt='{}' WHERE job=?",(job,))
                 self.assertTrue(org_sessions.current(db,[(job,"completed")]))
                 self.assertFalse(inputs.current(db,self.now))
 

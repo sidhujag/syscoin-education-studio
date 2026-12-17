@@ -66,8 +66,18 @@ nav button[aria-current],.segments button[aria-pressed=true]{background:#21382f;
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
 .trace .answer{white-space:pre-wrap}
 .trace small,.trace code{display:block;margin-top:10px}
-#managed{margin:18px 0}
+#managed-card{margin:18px 0}
+#managed-card .row{flex-wrap:wrap}
+#managed-state{display:inline-block;white-space:normal}
+#managed-reserve{color:var(--fg)}
+#managed>summary{color:var(--mint)}
 #managed summary{cursor:pointer}
+#managed-hint{display:block;margin:6px 0}
+#managed-caps,#managed-breakdown{margin:16px 0}
+#model-options{margin:16px 0}
+#model-options summary,#model-options label{cursor:pointer}
+#model-options small{display:block;margin-top:3px}
+#model-options strong{color:var(--fg)}
 #managed-budget{max-width:15rem}
 #managed h3{margin-top:24px;font-size:15px}
 #briefing h2{margin-bottom:22px}
@@ -287,7 +297,8 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #send.steering #post{width:auto;padding:0 12px;font-size:13px;border-radius:20px}
 #send.steering #post::before{display:none}
 #receipt{font-size:12px;margin:0 10px}
-#receipt:empty{display:none}
+#reply-hold{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+#receipt:empty,#reply-hold:empty{display:none}
 #emoji-tray{position:absolute;bottom:calc(100% + 8px);right:0;background:#1a3129;box-shadow:0 4px 22px #0813109c;
  width:min(100%,345px);padding:7px;border:1px solid #436556;display:grid;grid-template-columns:repeat(8,1fr);border-radius:18px;z-index:2}
 #emoji-tray button{padding:7px 0;border:0;background:none;font-size:20px}
@@ -357,3 +368,10 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .storyboard .buttons select{width:auto;max-width:100%;font-size:14px;padding:7px 10px;min-height:36px}
 .storyboard .citation{font-size:14px}
 .storyboard>div:empty,.storyboard>small:empty{display:none}
+#attachments .analyze{display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}
+.audio-file{display:grid;place-content:center;min-height:44px;font-size:13px;padding:6px 14px}
+.preview.audio-file span{position:static}
+.frames audio{width:100%;max-width:290px}
+.chat-file .analysis{margin-top:6px;max-width:310px;overflow-wrap:anywhere;font-size:13px}
+.chat-file .analysis summary{cursor:pointer;color:var(--mint)}
+.chat-file .analysis p{white-space:pre-wrap;margin-top:.4rem}

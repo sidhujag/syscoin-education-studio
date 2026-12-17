@@ -54,7 +54,8 @@ def _resources(db,who,now):
     from . import org_direction, org_fleet
     plan=org_sessions.policy(db)
     info={"work_enabled":bool(store.settings(db)["enabled"]),
-          "browser_and_sandbox_enabled":bool(plan and plan["daily"]),
+          "browser_and_sandbox_enabled":bool(plan and plan["daily"] and org_sessions.member_current(db,who,plan)
+                                            and org_sessions.remaining(db,now,plan,who["sector"])>0),
           "team_servers":[{k:v for k,v in host.items() if k in
                            ("label","recent","service","issue","available")}
                           for host in org_fleet.inventory(db,now)]}

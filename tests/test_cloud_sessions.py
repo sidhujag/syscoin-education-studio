@@ -76,6 +76,11 @@ class Sessions(TestCase):
                         item.setdefault("store_id",item["type"]+"-member-"+str(i))
                 record=dict(body,id="sess_"+str(i),object="agent.session",status="in_progress",
                      required_actions=[],vault_ids=[],created_at=self.now,last_active_at=self.now)
+                if body.get("events"):
+                    event,=body["events"]
+                    self.assertEqual(event["type"],"agent.session.input.set_outcome")
+                    record["outcome"]=dict(event["outcome"],id="outcome_"+str(i),
+                                           remaining_iterations=event["outcome"]["max_iterations"])
                 record["spend_control"]["consumed"]=getattr(self,"provisional_cost",None)
                 self.sessions.append(record)
                 if self.started:
@@ -89,7 +94,12 @@ class Sessions(TestCase):
                 return httpx2.Response(200,json=dict(data=rows,has_more=False,object="list"))
             ident=path.split("/")[1]
             record=next(s for s in self.sessions if s["id"]==ident)
-            if path.endswith("/subagents"):
+            if path.endswith("/evaluations"):
+                outcome=record["outcome"]
+                self.assertEqual(path,f"/{ident}/outcomes/{outcome['id']}/evaluations")
+                rows=[dict(id="eval_1",session_id=ident,outcome_id=outcome["id"],turn_id="root",
+                           iteration=1,status="completed",verdict="pass")]
+            elif path.endswith("/subagents"):
                 rows=[]
             elif path.endswith("/turns"):
                 rows=[dict(id="root",session_id=ident,status="completed",subagent_id=None),
@@ -118,7 +128,10 @@ class Sessions(TestCase):
                             content=[dict(type="input_text",text=text)]))
             elif path.endswith("/events"):
                 events=json.loads(request.content)["events"]
-                if events[0]["type"]=="agent.session.input.tool_result":
+                if events[0]["type"]=="agent.session.input.clear_outcome":
+                    record.pop("outcome",None)
+                    return httpx2.Response(202,json={})
+                elif events[0]["type"]=="agent.session.input.tool_result":
                     self.tool_results.extend(events)
                 elif events[0]["type"]=="agent.session.input.computer_use_approval_request_result":
                     self.browser_events.extend(events)
@@ -193,8 +206,8 @@ class Sessions(TestCase):
         with org_store.database(self.f.cold().swarm.db_path) as db:
             return [dict(row) for row in db.execute("SELECT * FROM org_sessions ORDER BY id")]
 
-    def tick(self,service=None):
-        self.now+=8
+    def tick(self,service=None,*,after=8):
+        self.now+=after
         return cloud_sessions.tick(service or self.f.cold(),clock=lambda:self.now)
 
     def test_missing_final_cost_is_unknown_even_if_creation_reported_zero(self):
@@ -607,17 +620,30 @@ class Sessions(TestCase):
         self.tick()
         self.assertEqual(self.rows()[0]["state"],"cancelled")
         self.assertEqual(len(self.plans),1)
-        self.assertEqual(sum(p.endswith("/events") for m,p in self.wire),1)
+        self.assertEqual(sum(p.endswith("/events") for m,p in self.wire),2)  # Clear evaluation and cancel.
 
     def test_short_max_task_does_not_extend_30_min_window(self):
         self.astra("max")
         self.assign()
         self.tick()
         self.assertEqual(self.plans[0]["agent"]["reasoning"],{"effort":"max"})
-        self.now+=1800
+        self.remote_status="in_progress"
+        self.tick(after=1799)
+        row,=self.rows()
+        self.assertEqual((row["state"],row["due"]),("running",row["started"]+1800))
+        # The writer is idle but its evaluator can still request another turn.
+        self.remote_status="idle"
+        self.tick(after=1)
+        row,=self.rows()
+        self.assertEqual((row["state"],row["cancel"],row["answer"],row["note"]),("stopping",1,"",None))
+        self.assertEqual(self.f.cold().settings()["active"],2)
+        # Both cancellation events returned 202. Confirm idle and outcome removal by GET.
         self.tick()
-        self.assertEqual(self.rows()[0]["state"],"cancelled")
-        self.assertEqual(self.rows()[0]["answer"],"")
+        row,=self.rows()
+        self.assertEqual((row["state"],row["answer"],row["note"]),("cancelled","",None))
+        self.assertEqual(self.f.cold().settings()["active"],0)
+        self.assertEqual(self.wire,[("POST",""),("GET","/sess_1"),("GET","/sess_1"),
+                                   ("POST","/sess_1/events"),("POST","/sess_1/events"),("GET","/sess_1")])
 
     def test_persistent_work_honors_stop_mid_session(self):
         self.astra()
@@ -935,6 +961,7 @@ class Sessions(TestCase):
     def test_requested_helper_without_finished_answer_is_not_independent_evidence(self):
         with patch.object(self,"client",wraps=self.client):
             self.astra()
+            self.answer="[1 yes] Precision. Use eight decimals for the example."
             self.assign()
             self.tick()
             from studio import cloud_agents

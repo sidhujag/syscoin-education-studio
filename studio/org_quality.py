@@ -29,6 +29,9 @@ def _install_tests(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_task_tests(
         job INTEGER PRIMARY KEY REFERENCES org_sessions(id), targets TEXT NOT NULL,
         evidence TEXT NOT NULL DEFAULT '[]')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_task_outcomes(
+        job INTEGER PRIMARY KEY REFERENCES org_task_tests(job),
+        plan TEXT NOT NULL,receipt TEXT NOT NULL DEFAULT '{}')""")
 
 
 _key=org_evidence.key
@@ -56,6 +59,7 @@ def targets(items,criterion):
 
 
 def plan(db,job,items,followup):
+    from . import cloud_session_outcomes
     _install_tests(db)  # A running workspace can predate the scoring contract.
     db.execute("INSERT INTO org_task_tests(job,targets) VALUES(?,?)",(job,store.compact(items)))
     if followup:
@@ -64,13 +68,21 @@ def plan(db,job,items,followup):
         # also stop queued retries and remove any dependent answer from circulation.
         db.execute("""INSERT INTO org_session_lookups(job,call_id,digest,note_ids)
             SELECT ?,'@followup','',json_array(note) FROM org_sessions WHERE id=?""",(job,followup))
+    # Freeze public criteria, model and cap before any spend. A manager-authorized
+    # second attempt has already consumed the single revision.
+    row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
+    brief=assignment(db,row)["brief"]
+    outcome=dict(input=cloud_session_outcomes.criteria(brief,row["verify"],items),
+                 model=row["model"],max_iterations=1 if followup else 2)
+    db.execute("INSERT INTO org_task_outcomes(job,plan) VALUES(?,?)",(job,store.compact(outcome)))
 
 
 def assignment(db,job):
     """Only public task inputs travel to the executor. Never forward review mail."""
     if not installed(db):
         return {}
-    row=db.execute("""SELECT t.targets,s.brief FROM org_task_tests t
+    row=db.execute("""SELECT t.targets,s.brief,o.plan,o.receipt FROM org_task_tests t
+        LEFT JOIN org_task_outcomes o ON o.job=t.job
         LEFT JOIN org_quality q ON q.followup=t.job LEFT JOIN org_sessions s ON s.id=q.job
         WHERE t.job=?""",(job["id"],)).fetchone()
     if not row:
@@ -78,10 +90,33 @@ def assignment(db,job):
     brief=job["brief"]
     if row["brief"] and row["brief"]!=brief:
         brief=row["brief"]+"\nAdditional instructions for the retry\n"+brief
-    task=dict(targets=json.loads(row["targets"]),brief=brief)
+    data=dict(targets=json.loads(row["targets"]),brief=brief)
     if trials:=org_evidence.trials(db,job["id"]):
-        task["compute_trials"]=trials
-    return task
+        data["compute_trials"]=trials
+    if row["plan"]:
+        data.update(outcome=json.loads(row["plan"]),assessment=json.loads(row["receipt"]))
+    return data
+
+
+def save_assessment(db,job,receipt):
+    if receipt and job.get("outcome"):
+        db.execute("UPDATE org_task_outcomes SET receipt=? WHERE job=?",
+                   (store.compact(receipt),job["id"]))
+
+
+def _assessment(raw,session):
+    # Neither provider IDs nor free-form evaluator feedback travel in a member packet.
+    saved=json.loads(raw)
+    records=saved.get("evaluations",[])
+    status=saved.get("status","pending")
+    if status=="pass" and not (
+            session and session==saved.get("session_id") and saved.get("outcome_id")
+            and records and records[-1].get("id") and saved.get("turn_id")
+            and saved["turn_id"]==records[-1].get("turn_id")
+            and records[-1].get("status")=="completed" and records[-1].get("verdict")=="pass"):
+        status="invalid"
+    return dict(status=status,evaluations=len(records),
+                revised=any(r.get("verdict")=="needs_revision" for r in records[:-1]))
 
 
 def checks(db,job,exits):
@@ -91,7 +126,7 @@ def checks(db,job,exits):
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_task_tests'").fetchone()
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_task_outcomes'").fetchone()
 
 
 def returned(db, actor, job, now):
@@ -100,7 +135,7 @@ def returned(db, actor, job, now):
         return
     reviewer = actor["parent_id"] or actor["id"]
     if db.execute("""INSERT OR IGNORE INTO org_quality(job,reviewer,status,created)
-                     SELECT job,?,'pending',? FROM org_task_tests WHERE job=?""",
+                     SELECT job,?,'pending',? FROM org_task_outcomes WHERE job=?""",
                   (reviewer,now,job["id"])).rowcount:
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,reviewer))
 
@@ -124,9 +159,10 @@ def _open(db, actor, inputs, now, ids=None):
     sql=f"""SELECT s.id,s.actor,s.title,s.kind,s.note,s.brief,s.answer,s.effort,s.verify,s.helpers,s.helper_count,
         s.commands,s.searches,s.spent,s.cents,s.event_id,q.reviewer,q.status,q.reason,q.route,q.checks,q.depth,
         q.cents AS limit_cents,coalesce(m.parent_id,m.id) AS lead,t.targets,t.evidence,prior.brief AS original_brief,
-        parent.job AS original,(s.started>0 OR s.session!='') AS hosted
+        parent.job AS original,o.receipt,s.session,(s.started>0 OR s.session!='') AS hosted
         FROM org_sessions AS s JOIN org_quality AS q ON q.job=s.id
         JOIN org_task_tests t ON t.job=s.id
+        JOIN org_task_outcomes o ON o.job=s.id
         JOIN org_members m ON s.actor=m.id AND m.active AND s.sector=m.sector
         LEFT JOIN org_quality parent ON parent.followup=s.id
         LEFT JOIN org_sessions prior ON prior.id=parent.job
@@ -157,7 +193,8 @@ def _items(db,actor,inputs,now,ids=None):
     for row in _open(db,actor,inputs,now,ids):
         data=dict(task_id=row["id"],author=row["actor"],title=row["title"],criterion=row["verify"],
                   result=row["answer"],supervisor=row["supervisor"],depth=row["depth"],kind=row["kind"],
-                  brief=row["original_brief"] or row["brief"],targets=json.loads(row["targets"]))
+                  brief=row["original_brief"] or row["brief"],targets=json.loads(row["targets"]),
+                  assessment=_assessment(row["receipt"],row["session"]))
         data.update(org_evidence.review_packet(db,row))
         if row["original"] and row["brief"]!=data["brief"]:
             data["additional_instructions"]=row["brief"]
@@ -207,7 +244,7 @@ from 1 report your disposition and a distinct decisive exact quote (8–240 char
 target's [number yes] or [number no] line, excluding the label. Use unknown and an empty quote if
 missing or inconclusive. A negative can satisfy an investigation when accept is either. Never mark
 partial, contradictory or unknown evidence met. Cost, elapsed time and helper count alone prove
-nothing. If superseded, review the latest directions. Close the old test as uncertain and request a
+nothing. Require assessment.status=pass as well as supporting evidence. If superseded, review the latest directions. Close the old test as uncertain and request a
 fresh scored assignment covering the updated criteria. Do not approve or retry the obsolete test.
 Never verify unbound_evidence. Require every requested helper's own distinct numbered contribution
 in helper_tests. For web research verify each subject against its own opened_sources offsets.
@@ -218,7 +255,8 @@ when all commands have a recorded zero exit. If a reproduction intentionally fai
 fix, request a clean verification of the final result. A self-assessment earns no credit.
 Use uncertain if evidence is missing. Escalate persistent gaps to your manager or request a specialist.
 For revise name one materially different test, a route (max, persistent or helpers) and a positive cents
-ceiling no higher than the original. Only one such retry. The author still checks the shared allowance
+ceiling no higher than the original. No more retries after an automatic revision (assessment.revised)
+or a previous assignment. The author still checks the shared allowance
 and chooses whether to run it. Otherwise leave route empty and cents zero. To defer use task_id=0,
 complete=false, evidence=[] and blanks. Cite Task #ID in each handoff that relies on that result.
 Keep private review material out of shared reports and notes."""
@@ -318,7 +356,7 @@ def review(db,who,now,context,decision):
         reason=store.clean(decision["reason"],350,"review")
         if outcome=="revise":
             store.integer(cents,1,item["budget_cents"],"cost")
-            if item.get("superseded") or item["previous"] or route not in ("max","persistent","helpers"):
+            if item.get("superseded") or item["previous"] or item["assessment"]["revised"] or route not in ("max","persistent","helpers"):
                 return
             if route!="helpers" and route not in tasks._efforts(tasks.policy(db)["model"]):
                 return
@@ -328,7 +366,7 @@ def review(db,who,now,context,decision):
         if not coverage:
             return
         if outcome=="met":
-            if not org_evidence.satisfied(item) or item["requested_helpers"]>item["answers_from_helpers"]:
+            if not org_evidence.satisfied(item) or item["assessment"]["status"]!="pass" or item["requested_helpers"]>item["answers_from_helpers"]:
                 return
             if item["kind"]=="check":
                 results=item["check_results"]
@@ -388,6 +426,9 @@ def details(db, jobs):
         return
     visible={job["id"] for job in jobs}
     for job in jobs:
+        receipt=db.execute("SELECT receipt FROM org_task_outcomes WHERE job=?",(job["id"],)).fetchone()
+        if receipt and job["status"] in ("running","completed"):
+            job["assessment"]=_assessment(receipt["receipt"],job.get("session"))
         row=db.execute("""SELECT q.status,q.reviewer,q.reviewed,q.route,q.cents,q.followup,q.depth,t.evidence,
                 coalesce(m.parent_id,m.id) AS lead,m.active AND m.sector=s.sector AS active
                 FROM org_quality q JOIN org_sessions s ON s.id=q.job

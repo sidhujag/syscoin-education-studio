@@ -100,6 +100,7 @@ def _relayed(db,context):
     """Return only text already shown to the member, paired with its task origin."""
     from . import org_group_sources, org_project_sources
     yield from org_group_sources.relayed(db,context)
+    yield from context.get("_reference_sources",())
     yield from org_project_sources.relayed(db,context)
     messages={}
     for key,row in _visible(context):
@@ -120,17 +121,27 @@ def _relayed(db,context):
     for key,job,_ in links(db,origins):
         for part in drafts[origins[key]]:
             yield job,part
-    notes={n["id"]:n["body"] for n in context.get("memory",()) if n.get("id") and n.get("body")}
+    for job,_,part in note_sources(db,context.get("memory",())):
+        yield job,part
+
+
+def note_sources(db,items):
+    """Resolve task ancestry by ID, keeping only the excerpts the member actually saw."""
+    notes={}
+    for item in items:
+        if item.get("id"):
+            notes.setdefault(item["id"],set()).update(_spans(item))
     if not notes or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
         return
     ancestry=""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
         ancestry="UNION SELECT o.shown,i.source FROM org_note_inputs i JOIN origins o ON i.result=o.id"
-    for key,job in db.execute(f"""WITH RECURSIVE origins(shown,id) AS (
+    for key,job,source in db.execute(f"""WITH RECURSIVE origins(shown,id) AS (
             SELECT value,value FROM json_each(?) {ancestry})
-            SELECT o.shown,s.id FROM origins o JOIN org_sessions s ON s.note=o.id
+            SELECT o.shown,s.id,s.note FROM origins o JOIN org_sessions s ON s.note=o.id
             WHERE s.state='completed'""",(store.compact(sorted(notes)),)):
-        yield job,notes[key]
+        for part in notes[key]:
+            yield job,source,part
 
 
 def copied(db,context,text):

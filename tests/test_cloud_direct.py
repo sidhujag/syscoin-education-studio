@@ -74,6 +74,48 @@ class Direct(TestCase):
     def ask(self, data):
         return cloud_direct.reply(self.s,data,clock=lambda:self.now)
 
+    def test_lost_reply_survives_restart_but_not_removal_and_rejoin(self):
+        from tests import test_org_runtime as scripted
+
+        class WorkerLost(BaseException):
+            pass
+
+        f=scripted.OrganizationRuntime()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.enterContext(patch("time.time",side_effect=lambda:f.now))
+        self.s.identity=Mock()
+        self.s.identity.validate.return_value=cloud_identity.Principal("owner@example.invalid","owner",f.now+900,f.now+300)
+        def read(member,status=200):
+            op="conversation" if ":" in member else "messages"
+            response=self.s.handle(op,{},"","",member)
+            self.assertEqual(response.status_code,status)
+            return json.loads(response.body).get("reply_holds")
+
+        room=f.owner_action("create_group",title="Review",members=["coordinator","engineering"])["group_id"]
+        thread=f"group:{room}"
+        f.owner_action("group_message",group_id=room,revision=1,body="@Aster Please check the diagram.")
+        def lose_reply():
+            raise WorkerLost()
+        with self.assertRaises(WorkerLost):
+            f.tick(during=lose_reply)
+        f.restart()
+        self.s.swarm=f.swarm
+        f.now+=org_runtime.LEASE-1
+        self.assertIsNone(read(thread))
+        f.now+=1
+        self.assertEqual(read(thread),["coordinator"])
+        self.assertEqual(read("coordinator"),["coordinator"])
+        self.assertIsNone(read("engineering"))
+        f.owner_action("remove_group",group_id=room,revision=1,members=["coordinator"])
+        f.owner_action("add_group",group_id=room,revision=2,members=["coordinator"])
+        self.assertIsNone(read(thread))
+        self.assertEqual(read("dm:coordinator"),["coordinator"])
+        self.s.identity.validate.return_value=cloud_identity.Principal("reader@example.invalid","viewer",f.now+900,0)
+        for member in ("coordinator",thread):
+            self.assertIsNone(read(member,403))
+        self.assertEqual(f.request.call_count,1)
+
     def test_private_reply_changes_only_own_meet_intent_once_while_stopped(self):
         from studio import cloud_calendar, org_attendance
         actor="spanish-examples"

@@ -170,6 +170,12 @@ def act(swarm, data, *, now=None):
         else:
             result = _modify(db,ctl,data,swarm.model_provider,now,hosted_model=hosted_model,
                              cloud_engineering=cloud_engineering)
+            if hosted_model and data.get("action")=="start":
+                from . import org_routes
+                org_routes.approve(db,swarm,data.get("inference_routes"))
+        if data.get("action") in ("message","group_message") and "analyze" in data:
+            from . import cloud_understand
+            cloud_understand.install_grant(db,now,swarm,data,result["event_id"])
         response = {**result, "ok":True,"version":settings(db)["version"]}
         db.execute("INSERT INTO org_receipts VALUES(?,?,?,?)",(request,digest,compact(response),now))
         return response

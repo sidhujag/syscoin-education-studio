@@ -571,6 +571,24 @@ test("A failed settings refresh clears the last heartbeat and approval until a f
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Held checks show the affected model and usage before Resume at "+width,async t=>{
+  const {p,open,config,posts}=await portal(t,{width});
+  config.enabled=config.authorized=true;
+  config.held_turns=[
+    {turn_id:2,member_id:"coordinator",name:"Aster",
+     detail:"Private check was rate limited. anthropic:claude-sonnet-5-5 · Token usage unknown."},
+    {turn_id:7,member_id:"eng",name:"Sam",
+     detail:"Final reply · openai:test-model · Interrupted. Reported 27 input and 13 output tokens."}];
+  await open("/#settings");
+  const held=p.locator("#held-turns");
+  await held.locator("small").first().waitFor();
+  assert.deepEqual(await held.locator("small").allTextContents(),config.held_turns.map(item=>item.detail));
+  assert.equal(await held.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  p.once("dialog",d=>d.dismiss());
+  await held.getByRole("button",{name:"Resume member"}).first().click();
+  assert.deepEqual(posts,[]);
+});
+
 test("A held turn waits for explicit confirmation and resumes only that attempt",async t=>{
   const {p,open,config,handlers,posts}=await portal(t,{width:320});
   config.enabled=config.authorized=true;
@@ -590,6 +608,27 @@ test("A held turn waits for explicit confirmation and resumes only that attempt"
   assert.deepEqual(posts[0],{op:"control",body:{action:"resume_turn",turn_id:17,
     confirm_spend:true,version:7,request_id:posts[0].body.request_id}});
   assert.match(posts[0].body.request_id,/^[a-f0-9-]{36}$/);
+});
+
+test("A lost Resume only clears the warning once that specific hold is gone",async t=>{
+  const {p,open,config,handlers,posts}=await portal(t,{width:320});
+  config.enabled=config.authorized=true;
+  config.held_turns=[{turn_id:17,member_id:"coordinator",name:"Aster"}];
+  handlers.control=()=>"drop";
+  await open("/#settings");
+  handlers.settings=()=>"drop";
+  p.on("dialog",d=>d.accept());
+  await p.getByRole("button",{name:"Resume member"}).click();
+  await p.waitForSelector("#alert:has-text('Connection interrupted')");
+  handlers.settings=()=>config;
+  await p.clock.fastForward(5500);
+  await p.waitForSelector("#held-turns button:enabled");
+  assert.match(await p.textContent("#alert"),/No confirmation/);
+  config.held_turns=[{turn_id:18,member_id:"coordinator",name:"Aster"}];
+  await p.clock.fastForward(5500);
+  await p.waitForSelector("#held-turns:has-text('#18')");
+  assert.match(await p.textContent("#alert"),/Turn #17 is no longer on hold/);
+  assert.equal(posts.length,1);
 });
 
 test("An offline worker can be stopped even after owner freshness expires",async t=>{
@@ -1583,6 +1622,42 @@ test("Work gives an initiative and a private follow-up without sending on click"
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
 
+for(const width of [320,1180])test("Paused chat replies show who needs review without another send at "+width,async t=>{
+  const {p,user,open,handlers,posts,config}=await portal(t,{width});
+  config.enabled=config.authorized=user.briefing=true;
+  let pauses=["coordinator"];
+  handlers.messages=member=>({member,items:[],reply_holds:pauses.filter(id=>id===member)});
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"],
+    status:{waiting:["coordinator","eng"],reason:"",can_archive:false}},
+    items:[],reply_holds:pauses});
+  handlers["group-message"]=()=>({event_id:5,responders:["eng","coordinator"]});
+  await open();await p.click("#ask-aster");
+  await p.waitForSelector("#reply-hold:has-text('Aster')");
+  assert.match(await p.innerText("#reply-hold"),/paused.*Settings.*Remote work/);
+  await p.fill("#draft","Keep this question");
+  pauses=[];await p.clock.fastForward(4000);
+  await p.waitForSelector("#reply-hold",{state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Keep this question");
+  assert.equal(posts.length,0);
+  await p.fill("#draft","");await p.click("#close");await p.click("#team-threads");
+  await p.click("#conversations button");
+  await p.fill("#draft","@Sam @Aster What is ready?");
+  pauses=["coordinator"];await p.click("#post");
+  await p.waitForSelector("#reply-hold:has-text('Aster')");
+  await p.waitForFunction(()=>document.querySelector("#receipt").textContent==="Waiting for Sam.");
+  assert.equal(await p.textContent("#group-status"),"Waiting for Sam.");
+  assert.equal(await p.evaluate(()=>document.querySelector("#chat").scrollWidth<=document.querySelector("#chat").clientWidth),true);
+  pauses=["coordinator","eng"];await p.clock.fastForward(4000);
+  await p.waitForSelector("#reply-hold:has-text('Sam')");
+  assert.equal(await p.innerText("#receipt"),"");
+  assert.equal(await p.textContent("#group-status"),"");
+  await p.click("#close");await p.click('[data-view="team"]');
+  await p.click('[data-member="dev-1"]');await p.waitForSelector("#detail[open]");
+  assert.equal(await p.isVisible("#reply-hold"),false);
+  assert.deepEqual(posts.map(r=>r.op),["group-message"]);
+});
+
 test("Changed group members cannot receive an older draft without a new confirmation",async t=>{
   const {p,user,open,handlers,posts}=await portal(t);
   user.briefing=true;
@@ -1618,7 +1693,7 @@ test("Clore rental delegation is separate from saving keys and can be revoked",a
 });
 
 
-test("Managed work is opt-in and versioned. A new provider key clears consent",async t=>{
+test("Managed work needs one explicit allowance decision with the current provider key",async t=>{
   const {p,config,handlers,posts,open}=await portal(t,{width:360});
   config.sessions={revision:0,daily:0,active:0,reserved:0};
   config.usage={inputs:1000,outputs:300,measured:960,cached:480,unknown:0};
@@ -1628,16 +1703,20 @@ test("Managed work is opt-in and versioned. A new provider key clears consent",a
   };
   await open("/#settings");await p.click("#managed summary");
   assert.match(await p.textContent("#measured-usage"),/480 cached.*50%/);
+  assert.match(await p.textContent("#managed-status"),/Chat and voice memory work without/);
+  assert.equal(await p.locator("#managed-form [type=checkbox]").count(),0);
   await p.fill("#managed-budget","5.75");
-  await p.check("#managed-agree");
   await p.keyboard.press("Enter");
+  p.once("dialog",dialog=>dialog.dismiss());
+  await p.click("#managed-enable");
   assert.equal(posts.length,0);
   config.key.revision=4;
   await p.clock.fastForward(6000);
-  await p.waitForFunction(()=>!document.querySelector("#managed-agree").checked);
-  assert.equal(await p.isDisabled("#managed-enable"),true);
-  await p.check("#managed-agree");
+  await p.waitForFunction(()=>document.querySelector("#managed-enable").textContent.includes("$5.75"));
+  let prompt;
+  p.once("dialog",dialog=>{prompt=dialog.message();return dialog.accept();});
   await p.click("#managed-enable");await p.waitForSelector("#managed-disable");
+  assert.match(prompt,/\$5\.75 per rolling 24 hours/);
   assert.deepEqual(posts[0],{op:"sessions",body:{model:config.model,key_revision:4,revision:0,
     daily:575,confirm_spend:true}});
   await p.click("#managed-disable");
@@ -1645,6 +1724,19 @@ test("Managed work is opt-in and versioned. A new provider key clears consent",a
   assert.deepEqual(posts[1],{op:"sessions",body:{daily:0,revision:1}});
   assert.equal(posts.length,2);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+test("Completed task headlines distinguish review outcomes from execution",async t=>{
+  const {p,user,handlers,open}=await portal(t,{width:390});
+  user.briefing=true;
+  handlers.briefing=()=>({threads:[],retired:[],items:["pending","pending","met","uncertain","unscored"].map((status,i)=>({
+    id:i+1,title:"Review task "+i,category:"Task",lead_id:"dev-1",status:"completed",updated_at:now,
+    quality:{status},assessment:{status:i===1?"needs_revision":"pass"}
+  }))});
+  await open("/#activity");
+  await p.waitForSelector("#initiatives summary");
+  assert.deepEqual(await p.locator("#initiatives .initiative > small:first-child").allTextContents(),
+    ["Review pending","Check found gaps","Verified","Inconclusive","Unscored"]);
 });
 
 test("Member outcomes remain open on refresh, private details never enter a prefilled chat",async t=>{
@@ -3322,6 +3414,370 @@ for(const width of [320,1180])test("Storyboard captions, review, revising and st
   assert.equal(await p.locator(".storyboard .citation").count(),0);
 });
 
+function silence(){
+  // 0.2 s at 8 kHz. No audio device, sample assets or real speech.
+  const raw=Buffer.alloc(44+3200);
+  raw.write("RIFF");raw.writeUInt32LE(raw.length-8,4);raw.write("WAVEfmt ",8);
+  raw.writeUInt32LE(16,16);raw.writeUInt16LE(1,20);raw.writeUInt16LE(1,22);
+  raw.writeUInt32LE(8000,24);raw.writeUInt32LE(16000,28);raw.writeUInt16LE(2,32);
+  raw.writeUInt16LE(16,34);raw.write("data",36);raw.writeUInt32LE(3200,40);
+  return {name:"quiet.wav",mimeType:"audio/wav",buffer:raw};
+}
+
+for(const [width,video] of [[320,false],[390,true],[1180,false]])test("Native recording opt-in, timeline and reset at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width});
+  user.direct_model="gpt-6.3-astra";
+  const files=new Map(),rows=[];
+  handlers.messages=member=>({member,items:rows});
+  handlers.upload=entry=>{files.set(entry.id,entry);return {ok:true};};
+  handlers.media=entry=>({data:files.get(entry.id)[entry.part===-1?"preview":"data"]});
+  handlers.message=entry=>{
+    const {id,mime,size}=files.get(entry.media[0]);
+    const info=video?{state:"sampled",duration:0.5,has_audio:true,samples:[{frames:[.05,.3],count:2,audio_start:null}],
+      gaps:1,cleanup:"expiry_requested"}:{state:"audio_sent"};
+    rows.push({id:8,body:entry.body,member_id:"owner",created_at:now,
+      media:[{id,mime,size,analysis:[{...info,actor:"eng"}]}]});
+    return {event_id:8};
+  };
+  await open();await p.click("#branches button");
+  if(await p.isVisible("#direct-mode"))await p.uncheck("#direct-now");
+  if(video)await pasteMedia(p,true);
+  else await p.setInputFiles("#files",silence());
+  const toggle=p.locator(".analyze input");
+  await toggle.waitFor();assert.equal(await toggle.isChecked(),false);
+  p.once("dialog",d=>d.dismiss());await toggle.click();
+  assert.equal(await toggle.isChecked(),false);
+  let warning;
+  p.once("dialog",d=>{warning=d.message();return d.accept();});
+  await toggle.click();assert.equal(await toggle.isChecked(),true);
+  assert.match(warning,/token costs/);
+  if(video)assert.match(warning,/1-hour file expiry/);
+  await p.fill("#draft","Where is the marker?");
+  await p.click("#post");
+  await p.locator(".analysis summary").click();
+  assert.equal(posts.filter(x=>x.op==="message").length,1);
+  const request=posts.find(x=>x.op==="message").body;
+  assert.equal(request.analyze,user.direct_model);
+  assert.ok(!request.direct);
+  assert.equal(request.media.length,1);
+  if(video){
+    assert.match(await p.textContent(".analysis summary"),/check deletion/);
+    await p.getByText(/0.5s · audio track/).waitFor();
+    await p.getByText(/Frames at 0.05s, 0.3s/).waitFor();
+    await p.getByText(/No audio confirmed/).waitFor();
+    await p.getByText(/Deletion unconfirmed/).waitFor();
+  }else{
+    assert.equal(files.get(request.media[0]).preview,"");
+    assert.equal(posts.filter(x=>x.op==="media").length,0);
+    await p.getByText(/Audio sent inline/).waitFor();
+    await p.click(".preview.audio-file");
+    await p.waitForSelector(".chat-file audio");
+    await p.waitForFunction(()=>document.querySelector(".chat-file audio")?.readyState>0);
+    assert.equal(posts.filter(x=>x.op==="media").length,1);
+  }
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.setInputFiles("#files",silence());
+  assert.equal(await toggle.isChecked(),false);
+});
+
+test("Recording stays private unless the owner chooses the original on this exact message",async t=>{
+  const {p,open,handlers,posts,user}=await portal(t);
+  user.direct_model="gpt-6.3-astra";
+  handlers.message=()=>({event_id:6});handlers.upload=()=>({ok:true});
+  await open();await p.click("#branches button");
+  if(await p.isVisible("#direct-mode"))await p.uncheck("#direct-now");
+  await p.setInputFiles("#files",silence());
+  p.once("dialog",d=>d.accept());await p.click(".analyze input");
+  await p.setInputFiles("#files",silence());
+  assert.equal(await p.locator(".analyze").count(),0);
+  await p.locator(".thumb .remove").last().click();
+  assert.equal(await p.isChecked(".analyze input"),false);
+  await p.click("#post");
+  await p.waitForSelector("#attachments",{state:"hidden"});
+  assert.ok(!Object.hasOwn(posts.find(x=>x.op==="message").body,"analyze"));
+});
+
+test("Native recording consent expires when the group audience changes",async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width:390});
+  user.briefing=true;
+  user.direct_model="gpt-6.3-astra";
+  let revision=2;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
+  handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({id:6});
+  await open("/#activity");await p.click("#conversations button");await p.fill("#draft","Listen here.");
+  await p.setInputFiles("#files",silence());
+  p.once("dialog",d=>d.accept());await p.click(".analyze input");
+  assert.equal(await p.isChecked(".analyze input"),true);
+  revision=3;await p.clock.fastForward(4000);await p.waitForSelector("#audience");
+  assert.equal(await p.isDisabled("#post"),true);
+  p.once("dialog",d=>d.accept());await p.click("#audience");
+  assert.equal(await p.isChecked(".analyze input"),false);
+  assert.match(await p.textContent("#receipt"),/analysis reset/);
+  await p.click("#post");await p.waitForSelector("#receipt:has-text('Saved')");
+  const request=posts.find(x=>x.op==="group-message");
+  assert.equal(request.body.revision,3);
+  assert.equal(request.body.analyze,undefined);
+});
+
+for(const width of [320,1180])test("Team session caps keep zero and shared balances distinct at "+width,async t=>{
+  const {p,config,handlers,posts,open}=await portal(t,{width});
+  config.sessions={revision:4,daily:0,reserved:0,active:0,team_caps:{},teams:{}};
+  handlers.sessions=body=>{
+    config.sessions={revision:body.revision+1,daily:body.daily,active:0,reserved:175,
+      team_caps:body.team_caps||{},teams:{
+        engineering:{reserved:175,remaining:body.daily?75:0,models:{
+          "test-model":{reported:0,unknown:1,inputs:135,outputs:0,usage_unknown:1}}},
+        marketing:{reserved:0,remaining:0,models:{}},
+        studio:{reserved:0,remaining:body.daily?400:0,models:{}}}};
+    return config.sessions;
+  };
+  await open("/#settings");await p.click("#managed > summary");
+  await p.fill("#managed-budget","5.75");await p.click("#managed-cap-summary");
+  assert.equal(await p.locator("#managed-fields input").count(),5);
+  for(const value of ["5.76","-1","2.345","1e2"," "]){
+    await p.fill("#managed-cap-engineering",value);
+    assert.ok(await p.isDisabled("#managed-enable"));
+    assert.ok(await p.isVisible("#managed-cap-error"));
+  }
+  await p.fill("#managed-cap-engineering","2.5");
+  await p.fill("#managed-cap-marketing","0");
+  assert.equal(posts.length,0);
+  await p.click("#managed-cap-summary");
+  assert.match(await p.textContent("#managed-cap-summary"),/2/);
+  let prompt;
+  p.once("dialog",dialog=>{prompt=dialog.message();return dialog.accept();});
+  await p.click("#managed-enable");
+  await p.waitForSelector("#managed-disable");
+  assert.match(prompt,/Engineering · \$2\.50\nMarketing · \$0\.00/);
+  assert.deepEqual(posts[0],{op:"sessions",body:{model:config.model,key_revision:3,revision:4,
+    daily:575,team_caps:{engineering:250,marketing:0},confirm_spend:true}});
+  await p.click("#managed-breakdown summary");
+  const lines=await p.textContent("#managed-totals");
+  assert.match(lines,/Engineering.*\$2.50 limit.*\$1.75 reserved.*\$0.75 available/);
+  assert.match(lines,/test-model.*\$0.00 reported.*1 unconfirmed.*135 input tokens.*0 output tokens/);
+  assert.match(lines,/Marketing.*\$0.00 limit/);
+  assert.match(lines,/Studio.*Shared.*\$4.00 available/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.click("#managed-disable");await p.waitForSelector("#managed-enable");
+  assert.deepEqual(posts[1],{op:"sessions",body:{revision:5,daily:0}});
+  assert.equal(await p.inputValue("#managed-budget"),"");
+  assert.equal(await p.inputValue("#managed-cap-marketing"),"0.00");
+  assert.match(await p.textContent("#managed-totals"),/\$1.75 reserved/);
+  assert.equal(posts.length,2);
+});
+
+function extraModels(){
+  return {revision:"a".repeat(64),active:[],choices:[
+    {id:"openai:test-plus",provider:"openai",model:"test-plus",sectors:["engineering"],
+     actors:[],efforts:["low","medium","high","xhigh"],member:true},
+    {id:"lab:private-check",provider:"lab",model:"private-check",sectors:[],
+     actors:["dev-1"],efforts:["low","medium"],member:false}
+  ]};
+}
+
+test("Extra model options separate proposals from current grants",async()=>{
+  const {modelOptions}=await import("../portal/access.js");
+  const spec=extraModels(), config={enabled:true,authorized:true,inference_routes:spec};
+  assert.deepEqual(modelOptions({}),[]);
+  assert.deepEqual(modelOptions(config),[]);
+  spec.active=["removed:archive",spec.choices[1].id];
+  assert.deepEqual(modelOptions(config),[spec.choices[1]]);
+  assert.deepEqual(modelOptions({...config,authorized:false}),[]);
+  assert.deepEqual(modelOptions({...config,enabled:false}),spec.choices);
+  assert.deepEqual(modelOptions({...config,inference_routes:{...spec,revision:""}}),[]);
+  assert.deepEqual(modelOptions({...config,inference_routes:{...spec,choices:[]}}),[]);
+});
+
+for(const width of [320,390,1180])test("Extra models require opt-in and stop clears the grant at "+width,async t=>{
+  const {p,open,config,posts,handlers}=await routed(t,{width});
+  const spec=config.inference_routes=extraModels();
+  config.staffing=false;
+  handlers.control=body=>{
+    config.enabled=config.authorized=body.action==="start";
+    config.version++;
+    spec.active=body.inference_routes?.routes||[];
+    return {ok:true};
+  };
+  await open("/#settings");
+  assert.equal(await p.isVisible("#model-choices"),false);
+  await p.click("#model-options summary");
+  const panel=p.locator("#model-options");
+  const check=panel.getByRole("checkbox",{name:/lab.*private-check.*Alex Reed.*Private checks only/});
+  const plus=panel.getByRole("checkbox",{name:/OpenAI.*test-plus.*Engineering.*reviewed upgrades/});
+  assert.equal(await panel.locator(":checked").count(),0);
+  assert.equal(await plus.isVisible(),true);
+  assert.equal(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth),true);
+  await p.fill("#goal","Review notes");
+  await p.fill("#limit","25");
+  await p.check("#confirm");
+  await check.check();
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.equal(await p.textContent("#model-state"),"1 selected");
+  await p.check("#confirm");
+  await plus.check();
+  await plus.uncheck();
+  assert.equal(await p.isChecked("#confirm"),false);
+  await p.click("#go");
+  assert.deepEqual(posts,[]);
+  await p.check("#confirm");
+  const poll=p.waitForResponse(r=>r.url().includes("op=settings"));
+  await p.clock.fastForward(5100);await (await poll).finished();
+  assert.equal(await check.isChecked(),true);
+  assert.equal(await p.isChecked("#confirm"),true);
+  await p.click("#go");
+  await p.waitForSelector("#stop:enabled");
+  assert.equal(await p.textContent("#model-state"),"1 active");
+  assert.equal(await panel.locator("input").count(),0);
+  assert.match(await panel.textContent(),/private-check/);
+  assert.doesNotMatch(await panel.textContent(),/test-plus/);
+  assert.deepEqual(posts,[{op:"control",body:{action:"start",request_id:posts[0].body.request_id,
+    version:7,model:"test-model",key_revision:3,confirm_spend:true,goal:"Review notes",budget:25,
+    staffing:false,concurrency:2,inference_routes:{revision:spec.revision,routes:["lab:private-check"]}}}]);
+  await p.click("#stop");
+  await p.waitForSelector("#go:enabled");
+  assert.equal(await panel.locator("input").count(),2);
+  assert.equal(await panel.locator(":checked").count(),0);
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.deepEqual(posts[1],{op:"control",body:{action:"stop",request_id:posts[1].body.request_id,version:8}});
+  await p.fill("#goal","Review notes");
+  await p.fill("#limit","25");
+  await p.check("#confirm");
+  await p.click("#go");
+  await p.waitForSelector("#stop:enabled");
+  assert.equal(await panel.isVisible(),false);
+  assert.equal(posts.length,3);
+  assert.equal("inference_routes" in posts[2].body,false);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+test("Extra models are absent by default and a changed catalog clears both draft choices and consent",async t=>{
+  const {p,open,config,posts,handlers}=await routed(t,{width:390});
+  await open("/#settings");
+  assert.equal(await p.isVisible("#model-options"),false);
+  await p.fill("#goal","Keep this direction");
+  await p.fill("#limit","9");
+  await p.check("#confirm");
+  const spec=config.inference_routes=extraModels();
+  await p.clock.fastForward(5100);
+  await p.click("#model-options summary");
+  assert.equal(await p.isChecked("#confirm"),false);
+  const choices=p.locator("#model-choices input");
+  await choices.first().check();
+  await choices.last().check();
+  await p.check("#confirm");
+  handlers.control=()=>{
+    spec.revision="b".repeat(64);
+    return {status:409,error:"Review the updated model choices."};
+  };
+  await p.click("#go");
+  await p.waitForSelector("#go:enabled");
+  assert.equal(posts.length,1);
+  assert.deepEqual(posts[0].body.inference_routes,{revision:"a".repeat(64),routes:spec.choices.map(r=>r.id)});
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.equal(await p.locator("#model-choices :checked").count(),0);
+  assert.equal(await p.inputValue("#limit"),"9");
+  assert.equal(await p.inputValue("#goal"),"Keep this direction");
+  await choices.last().check();
+  await p.check("#confirm");
+  handlers["save-key"]({slot:"engineering",value:key+"1111"});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#model:has-text('2 keys saved')");
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.equal(await p.locator("#model-choices :checked").count(),0);
+  await choices.first().check();
+  await p.check("#confirm");
+  delete config.inference_routes;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#model-options",{state:"hidden"});
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.equal(await choices.count(),0);
+  assert.equal(posts.length,1);
+});
+
+test("Extra models survive a lost Start acknowledgement but cannot repeat a request by polling",async t=>{
+  const {p,open,config,posts,handlers}=await portal(t);
+  const spec=config.inference_routes=extraModels();
+  handlers.control=()=>"drop";
+  await open("/#settings");
+  await p.click("#model-options summary");
+  await p.fill("#goal","Check pricing");
+  await p.fill("#limit","20");
+  await p.check("#model-choices input:first-child[value='openai:test-plus']");
+  await p.check("#confirm");
+  await p.click("#go");
+  await p.waitForSelector("#alert");
+  await p.waitForSelector("#go:enabled");
+  await p.clock.fastForward(5100);
+  assert.equal(posts.length,1);
+  assert.equal(await p.textContent("#model-state"),"1 selected");
+  handlers.control=body=>{
+    config.enabled=config.authorized=true;
+    config.version++;
+    spec.active=body.inference_routes.routes;
+    return {ok:true};
+  };
+  await p.click("#go");
+  await p.waitForSelector("#stop:enabled");
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+  assert.equal(await p.textContent("#model-state"),"1 active");
+});
+
+for(const matches of [true,false])test("Lost Start checks the actual grant, matching = "+matches,async t=>{
+  const {p,open,config,posts,handlers}=await portal(t);
+  const spec=config.inference_routes=extraModels();
+  handlers.control=body=>{
+    Object.assign(config,{enabled:true,authorized:true,version:body.version+1,goal:body.goal,budget:body.budget});
+    spec.active=[spec.choices[matches?0:1].id];
+    return "drop";
+  };
+  await open("/#settings");
+  await p.click("#model-options summary");
+  await p.fill("#goal","Check pricing");
+  await p.fill("#limit","20");
+  await p.check("#model-choices input[value='openai:test-plus']");
+  await p.check("#confirm");
+  await p.click("#go");
+  await p.waitForSelector("#stop:enabled");
+  assert.match(await p.textContent("#alert"),matches?/enabled with the settings you selected/:/different settings/);
+  await p.clock.fastForward(11000);
+  assert.equal(posts.length,1);
+  assert.equal(await p.inputValue("#goal"),"Check pricing");
+});
+
+test("Extra model drafts expire on stale settings or authentication and never appear for viewers",async t=>{
+  const {p,open,config,user,posts,handlers}=await portal(t);
+  config.inference_routes=extraModels();
+  await open("/#settings");
+  await p.click("#model-options summary");
+  const choices=p.locator("#model-choices input");
+  await choices.first().check();
+  await p.check("#confirm");
+  handlers.settings=()=>"drop";
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#model-options",{state:"hidden"});
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.equal(await p.isDisabled("#go"),true);
+  handlers.settings=()=>config;
+  await p.clock.fastForward(5100);
+  await p.click("#model-options summary");
+  assert.equal(await p.locator("#model-choices :checked").count(),0);
+  await choices.last().check();
+  await p.check("#confirm");
+  user.fresh_until=now;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#reauth");
+  assert.equal(await choices.last().isDisabled(),true);
+  assert.equal(await choices.last().isChecked(),false);
+  assert.equal(await p.isChecked("#confirm"),false);
+  assert.deepEqual(posts,[]);
+  const viewer=await portal(t,{role:"viewer"});
+  viewer.config.inference_routes=extraModels();
+  await viewer.open("/#settings");
+  assert.equal(await viewer.p.isVisible("#model-options"),false);
+  assert.equal(viewer.reads.includes("settings"),false);
+});
+
 for(const width of [320,1180])test("Storyboard hold clearance and reassigned correction at "+width,async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width});
   user.briefing=true;
@@ -3359,4 +3815,133 @@ for(const width of [320,1180])test("Storyboard hold clearance and reassigned cor
   assert.equal(await p.textContent("#person"),"Alex Reed");
   assert.match(await p.inputValue("#draft"),/your own.*Work #9.*Project #5.*citations/);
   assert.deepEqual(posts.map(row=>row.body.action),["hold","release"]);
+});
+
+for(const width of [320,1180])test("Saved allowance survives team Stop and exposes uncertain cost at "+width,async t=>{
+  const {p,config,handlers,user,open,posts}=await portal(t,{width});
+  config.sessions={revision:8,daily:500,reserved:210,active:0,teams:{
+    studio:{reserved:210,remaining:290,reported:null,unknown:1,models:{"example":{unknown:1}}}
+  }};
+  handlers.sessions=body=>{
+    config.sessions={...config.sessions,revision:9,daily:body.daily};
+    return config.sessions;
+  };
+  await open("/#settings");
+  const panel=p.locator("#managed");
+  assert.equal(await panel.getAttribute("open"),null);
+  assert.equal(await p.textContent("#managed-state"),"Allowance saved");
+  assert.match(await p.innerText("#managed-status"),/\$5\.00 per rolling 24 hours.*Team stopped/);
+  assert.match(await p.innerText("#managed-reserve"),/\$2\.10 reserved · 1 unconfirmed cost/);
+  assert.ok(await p.isVisible("#managed-disable"));
+  assert.ok(await p.isHidden("#managed-form"));
+  config.enabled=true;config.authorized=true;config.version++;
+  await p.clock.fastForward(6000);
+  await p.getByText(/Members decide when to request/).waitFor();
+  config.sessions.model="old-model";config.version++;
+  await p.clock.fastForward(6000);
+  await p.getByText(/Model changed.*Stop managed sessions.*new model/).waitFor();
+  assert.ok(await p.isEnabled("#managed-disable"));
+  config.sessions.model=config.model;config.version++;
+  assert.equal(posts.length,0);
+  config.sessions.reserved=575;
+  config.sessions.teams.studio.reserved=575;
+  await p.clock.fastForward(6000);
+  await p.getByText(/Above allowance/).waitFor();
+  assert.match(await p.innerText("#managed-status"),/fully reserved/);
+  config.enabled=false;config.authorized=false;config.version++;
+  config.worker_online=false;user.fresh_until=now-1;
+  await p.clock.fastForward(6000);
+  await p.getByText(/Team stopped. Applies on the next start/).waitFor();
+  assert.equal(posts.length,0);
+  assert.ok(await p.isEnabled("#managed-disable"));
+  await p.click("#managed-disable");
+  await p.locator("#managed-state").getByText("Off",{exact:true}).waitFor();
+  assert.deepEqual(posts,[{op:"sessions",body:{daily:0,revision:8}}]);
+  assert.match(await p.innerText("#managed-reserve"),/\$5\.75 reserved · 1 unconfirmed cost/);
+  assert.equal(await panel.getAttribute("open"),null);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+test("A different team cap does not confirm a lost allowance update",async t=>{
+  const {p,config,open,handlers,posts}=await portal(t,{width:320});
+  config.sessions={revision:3,daily:0,reserved:0,active:0,teams:{}};
+  handlers.sessions=body=>{
+    Object.assign(config.sessions,{revision:4,daily:body.daily,team_caps:{marketing:1}});
+    return "drop";
+  };
+  await open("/#settings");await p.click("#managed-details");
+  await p.fill("#managed-budget","3");await p.click("#managed-cap-summary");
+  await p.fill("#managed-cap-marketing","0");
+  p.once("dialog",d=>d.accept());await p.click("#managed-enable");
+  await p.waitForSelector("#managed-disable");
+  assert.equal(posts[0].body.team_caps.marketing,0);
+  assert.match(await p.innerText("#alert"),/session allowance changed/);
+});
+
+test("Managed allowance keeps fresh owner, key and heartbeat gates without per-task prompts",async t=>{
+  const {p,config,user,open,handlers,posts}=await portal(t,{width:390});
+  config.sessions={revision:0,daily:0,reserved:0,active:0,teams:{}};
+  user.fresh_until=now-1;
+  await open("/#settings");await p.click("#managed-details");
+  await p.fill("#managed-budget","25");
+  assert.ok(await p.isDisabled("#managed-enable"));
+  assert.match(await p.innerText("#managed-status"),/Confirm with Google/);
+  user.fresh_until=now+300;config.worker_online=false;
+  await p.clock.fastForward(6000);
+  await p.getByText(/Connect the worker to enable sessions/).waitFor();
+  assert.ok(await p.isDisabled("#managed-enable"));
+  config.worker_online=true;config.key.configured=false;
+  await p.clock.fastForward(6000);
+  await p.getByText(/Save a default key to enable sessions/).waitFor();
+  assert.ok(await p.isDisabled("#managed-enable"));
+  config.key.configured=true;
+  await p.clock.fastForward(6000);
+  await p.waitForFunction(()=>!document.querySelector("#managed-enable").disabled);
+  for(const value of ["0","0.00","0.001","-5","1e3","100000.01",""]){
+    await p.fill("#managed-budget",value);
+    assert.ok(await p.isDisabled("#managed-enable"));
+  }
+  assert.match(await p.innerText("#managed"),/Browser access and sign-ins need separate approval in Work/);
+  assert.equal(posts.length,0);
+  handlers.sessions=data=>{
+    config.sessions={...config.sessions,daily:data.daily,revision:1};
+    return "drop";
+  };
+  await p.fill("#managed-budget","0.01");
+  let prompts=0;
+  p.on("dialog",dialog=>{prompts++;return dialog.accept();});
+  await p.click("#managed-enable");
+  await p.locator("#managed-disable").waitFor();
+  await p.clock.fastForward(12000);
+  assert.equal(prompts,1);
+  assert.deepEqual(posts,[{op:"sessions",body:{daily:1,confirm_spend:true,key_revision:3,revision:0,model:config.model}}]);
+  assert.equal(await p.textContent("#managed-state"),"Allowance saved");
+  assert.match(await p.textContent("#alert"),/saved session allowance matches/);
+  assert.ok(await p.isHidden("#managed-form"));
+});
+
+test("Managed allowance keeps failed approvals off and respects exhausted team limits",async t=>{
+  const {p,config,handlers,posts,open}=await portal(t,{width:320});
+  config.sessions={revision:1,daily:0,reserved:0,teams:{}};
+  handlers.sessions=()=>{
+    config.sessions.revision=2;
+    return {status:409,error:"Review the current provider settings."};
+  };
+  await open("/#settings");await p.click("#managed-details");
+  await p.fill("#managed-budget","12.00");
+  p.once("dialog",dialog=>dialog.accept());
+  await p.click("#managed-enable");
+  await p.getByText("Review the current provider settings.").waitFor();
+  await p.clock.fastForward(6000);
+  assert.equal(await p.textContent("#managed-state"),"Off");
+  assert.ok(await p.isHidden("#managed-disable"));
+  assert.equal(posts.length,1);
+  config.enabled=true;config.authorized=true;config.version++;
+  const teams=Object.fromEntries(["studio","engineering","community","marketing","developers"]
+    .map(team=>[team,{remaining:0,reserved:0,models:{}}]));
+  config.sessions={revision:3,daily:1200,reserved:0,teams};
+  await p.clock.fastForward(6000);
+  await p.getByText(/No team has spending room/).waitFor();
+  assert.equal(posts.length,1);
+  assert.ok(await p.isVisible("#managed-disable"));
 });

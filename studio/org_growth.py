@@ -100,17 +100,24 @@ def current(db):
     return f"""(kind!='verified' OR EXISTS (
         SELECT 1 FROM org_sessions JOIN org_quality q ON q.job=org_sessions.id
         JOIN org_task_tests t ON t.job=q.job
+        JOIN org_task_outcomes o ON o.job=q.job
         JOIN org_task_provenance p ON p.job=q.job AND p.credit!=''
-        WHERE NOT EXISTS(SELECT 1 FROM org_task_runs r WHERE r.job=q.job AND r.digest='')
-        AND org_sessions.id=org_milestones.reference AND actor=org_milestones.member_id
+        WHERE org_sessions.id=org_milestones.reference AND actor=org_milestones.member_id
         AND org_sessions.note IS NOT NULL AND state='completed' AND cancel=0
+        AND json_extract(o.receipt,'$.status')='pass'
+        AND json_extract(o.receipt,'$.session_id')=org_sessions.session
+        AND json_extract(o.receipt,'$.outcome_id')!='' AND org_sessions.session!=''
+        AND json_extract(o.receipt,'$.evaluations[#-1].id')!=''
+        AND json_extract(o.receipt,'$.turn_id')=json_extract(o.receipt,'$.evaluations[#-1].turn_id')
+        AND json_extract(o.receipt,'$.evaluations[#-1].status')='completed'
+        AND json_extract(o.receipt,'$.evaluations[#-1].verdict')='pass'
         AND trim(verify)!='' AND q.reviewed IS NOT NULL AND json_array_length(t.targets)>0
         AND json_array_length(t.targets)=json_array_length(t.evidence)
         AND json_array_length(t.targets)=(SELECT count(DISTINCT json_extract(value,'$.target'))
                                         FROM json_each(t.evidence))
         AND NOT EXISTS(SELECT 1 FROM json_each(t.evidence)
                        WHERE coalesce(json_extract(value,'$.disposition'),'') NOT IN ('yes','no'))
-        AND q.status='met' AND q.reviewer!=actor AND {org_sessions._VISIBLE}))"""
+        AND q.status='met' AND q.reviewer!=actor AND {org_sessions.visible_sql(db)}))"""
 
 
 def _at_work(db, key):

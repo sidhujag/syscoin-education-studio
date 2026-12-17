@@ -51,7 +51,7 @@ def _schedule(service, interval, heartbeat):
     active = set()
     due = 0
     maintenance = 0
-    from . import cloud_background, cloud_rental, cloud_sessions, cloud_mail, cloud_servers
+    from . import cloud_background, cloud_rental, cloud_sessions, cloud_mail, cloud_servers, cloud_events
     dispatchers = {}
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
           ThreadPoolExecutor(max_workers=service.config.workers+5,thread_name_prefix="organization") as workers):
@@ -95,14 +95,21 @@ def _schedule(service, interval, heartbeat):
                         ready = enabled and org_runtime._ready(db,ctl,now)
                         if ready:
                             free = min(free,org_capacity.available(db,now,service.config.workers))
+                        hints=cloud_events.ready(db,now) if enabled and getattr(swarm,"org_server_capacity",None) else {}
                     # Keep heartbeating while another deployment owns the workspace.
                     # A fresh Start synchronizes before this worker dispatches a turn.
                     if first or (enabled and registered != ctl["epoch"]):
                         first = False
                         if cloud_source.configure(swarm, epoch=ctl["epoch"]) is None:
                             ready = False
+                            hints = {}
                         elif enabled:
                             registered = ctl["epoch"]
+                    for kind,key in hints.items():
+                        task=cloud_sessions.tick if kind==cloud_events.SESSION else cloud_background.tick
+                        prior=dispatchers.get(task)
+                        if not stop.is_set() and (not prior or prior.done() and not prior.exception()):
+                            dispatchers[task]=workers.submit(task,service,hint=key)
                     if ready:
                         for _ in range(free):
                             if not stop.is_set():

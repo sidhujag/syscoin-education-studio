@@ -154,13 +154,13 @@ def details(swarm,item,now=None):
 def conversation(swarm,thread,before):
     from . import org_steering
     with org_store.database(swarm.db_path) as db:
-        page=org_chat.history(db,int(time.time()),thread,before)
+        page=org_chat.history(db,int(time.time()),thread,before,owner=True)
         steering=org_steering.receipts(db,[m["id"] for m in page["items"] if not m.get("held")])
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
-            cloud_media.describe(pool,page["items"])
+            cloud_media.describe(pool,page["items"],db=db)
         keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject")
-        return dict(thread=thread,before=page["before"],group=page["group"],**org_chat.suggestion(db,page,before),
+        return dict(thread=thread,before=page["before"],group=page["group"],**page["owner"],
                     items=[{**{k:item[k] for k in keys if k in item},
                             **({"direction":steering[item["id"]]} if item["id"] in steering else {})}
                            for item in page["items"]])

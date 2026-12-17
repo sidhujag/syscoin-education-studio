@@ -4,7 +4,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: -r requirements.txt vercel-sandbox==1.4.1 'openai[realtime]==3.70.0' \
+    && python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: -r requirements.txt vercel-sandbox==1.4.1 'openai[realtime]==3.72.0' \
     && python -m pip check
 
 RUN groupadd --gid 10001 studio \

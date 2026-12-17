@@ -76,7 +76,12 @@ def lookup(db, query):
     return [dict(_person(row),**position(db,row["id"])) for _,row in found[:6]]
 
 
-def chart(db, query=""):
+def search(db, query):
+    """Explicit browsing is separate from group address resolution."""
+    return chart(db) if query=="@roster" else lookup(db,query)
+
+
+def chart(db, query="", *, mentions=False):
     """Small teams fit in one compact chart. For larger teams include the requested branch."""
     rows=db.execute("""SELECT m.name,m.role,p.name AS manager FROM org_members m
         LEFT JOIN org_members p ON p.id=m.parent_id AND p.active WHERE m.active
@@ -84,10 +89,12 @@ def chart(db, query=""):
     if len(rows)>64:
         return {**overview(db),"partial":True,"matches":lookup(db,query)}
     teams={}
+    names=_words(query) if mentions else None
     for row in rows:
-        if row["manager"]:
+        if row["manager"] and (names is None or _words(row["name"]) & names or _words(row["manager"]) & names):
             teams.setdefault(row["manager"],[]).append(row["name"]+" · "+row["role"])
-    return {"head":rows[0]["name"],"direct_reports_by_manager":teams}
+    return {"head":rows[0]["name"],"direct_reports_by_manager":teams,
+            **({"partial":True,"mentions":True} if mentions else {})}
 
 
 def email(db, actor):
@@ -114,7 +121,7 @@ def current(db,context):
     if "organization" in who and who["organization"]!=overview(db):
         return False
     if chart_used:=context.get("org_chart"):
-        return chart_used==chart(db,topic(context))
+        return chart_used==chart(db,topic(context),mentions=chart_used.get("mentions",False))
     return True
 
 

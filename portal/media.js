@@ -1,7 +1,9 @@
 import { $, node } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
-const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime"]);
+const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
+  "audio/wav","audio/mpeg","audio/mp4","audio/webm","audio/ogg"]);
+const normalize=type=>({"audio/x-wav":"audio/wav","audio/x-m4a":"audio/mp4"}[type]||type.split(";")[0]);
 
 function encode(blob){
   return new Promise((resolve,reject)=>{
@@ -20,7 +22,7 @@ function wait(el,event) {
   });
 }
 
-// Sample locally. Only the preview, never the original video or audio, goes to the model.
+// Sample locally. Defaults never include original video or audio in a model request.
 async function sample(entry){
   const video=entry.file.type.startsWith("video/");
   const source=video?node("video"):new Image();
@@ -58,7 +60,7 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,locked,changed}) {
+export function mediaDraft({api,hint,locked,changed,model}) {
   let entries=[];
   const input=$("files"),strip=$("attachments");
   function draw(){
@@ -72,11 +74,37 @@ export function mediaDraft({api,hint,locked,changed}) {
       const remove=node("button","remove","×");
       remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
       remove.onclick=()=>discard([entry]);
-      frame.append(image,remove);
+      frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
       if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
       strip.append(frame);
     }
-    if(entries.length)strip.append(node("small","","Members get previews and silent video stills."));
+    if(!entries.length)return;
+    const entry=entries[0],recording=entries.some(e=>!e.mime.startsWith("image/"));
+    if(!recording){strip.append(node("small","","Members get image previews."));return;}
+    if(entries.length!==1||entry.file.size>8*1024*1024||!/^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(model?.()||"")){
+      strip.append(node("small","","Members get previews and silent video stills. Audio stays in Studio. "+
+        "For analysis, attach one recording up to 8 MiB on GPT-6.3 Astra."));
+      return;
+    }
+    const label=node("label","analyze"),toggle=node("input");
+    toggle.type="checkbox";toggle.checked=!!entry.analyze;
+    toggle.onchange=()=>{
+      if(locked()){toggle.checked=!!entry.analyze;return;}
+      if(toggle.checked&&!confirm("Share this original with OpenAI once per current recipient within 24 hours? "+
+        "This can increase token costs for each reply. "+
+        (entry.mime.startsWith("video/")?
+          "Video and sound use unrestricted hosted processing. Studio requests file deletion after the reply and a 1-hour file expiry. ":
+          "Audio goes inline with the model request. ")+
+        "Normal provider retention may apply. Share only with permission.")){
+        toggle.checked=false;
+      }
+      entry.analyze=toggle.checked?model():"";
+    };
+    label.append(toggle,document.createTextNode(entry.mime.startsWith("video/")?
+      "Analyze original video and audio · paid":"Analyze original audio · paid"));
+    strip.append(label,node("small","",entry.mime.startsWith("audio/")?
+      "Unchecked, audio stays in Studio. Up to 20 minutes for analysis.":
+      "Unchecked, members get silent video stills only."));
   }
   function discard(files){
     for(const f of files){
@@ -88,13 +116,15 @@ export function mediaDraft({api,hint,locked,changed}) {
   function add(list){
     if(locked())return;
     const files=Array.from(list);
-    if(files.some(f=>!formats.has(f.type)||!f.size))return hint("Choose a JPG, PNG, GIF, WebP, MP4, MOV or WebM.");
+    if(files.some(f=>!formats.has(normalize(f.type))||!f.size))return hint("Choose a photo, MP4, MOV, WebM, WAV, MP3, M4A or Ogg.");
     if(entries.length+files.length>4||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
       return hint("Use up to four attachments, 24 MiB total.");
     hint("");
+    for(const entry of entries)entry.analyze="";
     for(const file of files){
-      const f={id:crypto.randomUUID(),file,url:URL.createObjectURL(file),next:0};
+      const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
+      if(f.mime.startsWith("audio/")){f.prepared=Promise.resolve("");continue;}
       f.prepared=sample(f).then(async blob=>{
         if(!entries.includes(f))return;
         f.poster=URL.createObjectURL(blob);
@@ -121,21 +151,54 @@ export function mediaDraft({api,hint,locked,changed}) {
     let done=0;
     for(const f of files){
       const preview=await f.prepared;
-      if(!preview)throw Error("Choose a supported photo or video.");
+      if(preview==null)throw Error("Choose a supported photo or recording.");
       for(;f.next*chunk<f.file.size;f.next++){
         const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
         if(!valid()||!entries.includes(f))return false;
         hint("Uploading · "+Math.floor(100*(done+offset)/total)+"%");
-        await api("upload",{id:f.id,part:f.next,data,...(f.next?{}:{preview,mime:f.file.type,size:f.file.size})});
+        await api("upload",{id:f.id,part:f.next,data,...(f.next?{}:{preview,mime:f.mime,size:f.file.size})});
       }
       done+=f.file.size;
     }
     return valid()&&files.every(f=>entries.includes(f));
   }
-  return {list:()=>entries.slice(),reset:()=>discard(entries),upload,discard};
+  function resetAnalysis(){
+    if(!entries.some(f=>f.analyze))return false;
+    for(const entry of entries)entry.analyze="";
+    draw();
+    return true;
+  }
+  return {list:()=>entries.slice(),reset:()=>discard(entries),upload,discard,resetAnalysis};
 }
 
-export function mediaViewer(api,hint,refresh){
+function evidence(rows,name){
+  const detail=node("details","analysis");
+  const warning=rows.some(r=>r.cleanup==="expiry_requested")?" · check deletion":
+    rows.some(r=>r.gaps||["unconfirmed","unknown"].includes(r.state))?" · incomplete":"";
+  detail.append(node("summary","","Analysis · "+rows.length+(rows.length===1?" recipient":" recipients")+warning));
+  const descriptions={pending:"Waiting for a reply",expired:"Permission expired",processing:"Reading",
+    audio_sent:"Audio sent inline · no timeline receipt",unconfirmed:"Analysis unconfirmed",
+    unknown:"Coverage unknown",sampled:"Samples returned"};
+  const stamp=n=>Number(n.toFixed(3))+"s";
+  for(const row of rows){
+    const lines=[name(row.actor)+" · "+(descriptions[row.state]||"Unknown")];
+    if(row.duration!=null)lines.push(stamp(row.duration)+(row.has_audio?" · audio track":" · no audio track"));
+    for(const sample of row.samples||[]){
+      const pics=sample.frames.map(stamp);
+      if(pics.length<sample.count)pics.push("+"+(sample.count-pics.length));
+      lines.push(pics.length?"Frames at "+pics.join(", "):"No observed frames");
+      if(row.has_audio!==false||sample.audio_start!=null)
+        lines.push(sample.audio_start==null?"No audio confirmed":"Audio starts at "+stamp(sample.audio_start));
+    }
+    if(row.gaps)lines.push("Some requested coverage could not be verified.");
+    if(row.cleanup)lines.push(row.cleanup==="removed"?"Temporary file deleted":
+      "Deletion unconfirmed · 1-hour file expiry requested");
+    detail.append(node("p","",lines.join("\n")));
+  }
+  return detail;
+}
+
+export function mediaViewer(api,hint,refresh,name){
   const urls=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
@@ -153,14 +216,15 @@ export function mediaViewer(api,hint,refresh){
     urls.clear();
   }
   function render(item,file){
-    const gen=generation,video=file.mime.startsWith("video/");
+    const gen=generation,video=file.mime.startsWith("video/"),audio=file.mime.startsWith("audio/");
     const frame=node("div","chat-file"),button=node("button","preview");
-    const image=node("img"),label=node("span","",video?"▶ Play":"Open");
+    const image=node("img"),label=node("span","",audio?"▶ Audio":video?"▶ Play":"Open");
     image.alt=video?"Video preview":"Image preview";
-    button.type="button";button.append(image,label);
+    button.type="button";if(audio)button.classList.add("audio-file");else button.append(image);button.append(label);
     const remove=node("button","delete-file","×");
     remove.type="button";remove.title=remove.ariaLabel="Remove attachment";
     frame.append(button,remove);
+    if(file.analysis?.length)frame.append(evidence(file.analysis,name));
     const valid=()=>gen===generation&&frame.isConnected;
     const local=new Set();
     frame.release=()=>{
@@ -168,7 +232,7 @@ export function mediaViewer(api,hint,refresh){
       if(local.has($("photo-full").src))close();
       for(const url of local){URL.revokeObjectURL(url);urls.delete(url);}
       local.clear();
-      const player=frame.querySelector("video");
+      const player=frame.querySelector("video,audio");
       if(player){player.pause();player.removeAttribute("src");player.load();}
     };
     remove.onclick=async()=>{
@@ -197,15 +261,15 @@ export function mediaViewer(api,hint,refresh){
       try{const url=await load(true);if(url)image.src=url;}
       catch{if(valid())image.alt="Preview unavailable";}
     };
-    observer.observe(button);
+    if(!audio)observer.observe(button);
     let original;
     button.onclick=async()=>{
       button.disabled=true;label.textContent="Opening…";
       try{
         original=original||await load(false);
         if(!valid())return;
-        if(video){
-          const player=node("video");
+        if(video||audio){
+          const player=node(audio?"audio":"video");
           player.controls=true;player.playsInline=true;player.src=original;
           button.replaceWith(player);
           player.play().catch(()=>{});

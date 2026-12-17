@@ -6,7 +6,7 @@ asyncssh==2.24.2
 bcrypt==5.1.0
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
-openai==3.70.0
+openai==3.72.0
 openai-agents==0.27.0
 numpy==2.5.5
 onnxruntime==1.32.0

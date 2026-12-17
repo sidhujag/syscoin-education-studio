@@ -470,8 +470,8 @@ def _references(db,who,now,context,schema,inputs):
     return guidance
 
 
-def offer(db,who,now,context,schema,inputs):
-    guide=_references(db,who,now,context,schema,inputs)+_target(db,who,now,context,schema,inputs)
+def offer(db,who,now,context,schema,inputs,*,browse=False):
+    guide=_references(db,who,now,context,schema,inputs)+_target(db,who,now,context,schema,inputs,browse=browse)
     if context.get("group_request"):
         messages=schema["properties"]["messages"]["items"]
         for spec in messages.get("anyOf",[messages]):
@@ -481,7 +481,7 @@ def offer(db,who,now,context,schema,inputs):
     return guide
 
 
-def _target(db,who,now,context,schema,inputs):
+def _target(db,who,now,context,schema,inputs,*,browse=False):
     """Select only requests that survived the normal audience and source checks."""
     # Give a fresh DM its own answer. Never append a private answer to a group,
     # or mark unrelated mail read because the worker was returning an earlier result.
@@ -525,7 +525,7 @@ Treat the earlier request and result as context only. Do not restart the origina
         if rows:
             context["group_request"]=dict(group_id=group["id"],posts=sorted(r["event"] for r in rows),
                                            owner=any(r["priority"] for r in rows))
-            context["org_chart"]=org_directory.chart(db,org_directory.topic(context))
+            context["org_chart"]=org_directory.chart(db,org_directory.topic(context),mentions=browse)
             schema["properties"]["group_reply"]={"type":"string"}
             schema["required"].append("group_reply")
             return """

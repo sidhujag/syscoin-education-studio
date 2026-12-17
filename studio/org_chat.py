@@ -252,9 +252,10 @@ def _quotes(db, now, thread, targets):
            (thread,store.compact(sorted(targets)))) if r["id"] not in hidden}
 
 
-def history(db, now, thread, before=None):
+def history(db, now, thread, before=None, *, owner=False):
     parts = thread.split(":")
     meta = {}
+    paused = None
     if len(parts)==2 and parts[0]=="group" and re.fullmatch("[1-9][0-9]{0,17}",parts[1]):
         meta = _group(db,int(parts[1]))
         meta["members"] = [r[0] for r in db.execute("""SELECT c.member_id FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
@@ -279,9 +280,10 @@ def history(db, now, thread, before=None):
     if meta:
         from . import org_groups
         first=items[-1]["id"] if more else 0
-        room=org_groups.groups(db,now,[meta["id"]])[meta["id"]]
+        group=org_groups.groups(db,now,[meta["id"]],owner_chat=owner)[meta["id"]]
         original=meta["title"]
-        meta.update(title=room["title"],status=room["status"])
+        meta.update(title=group["title"],status=group["status"])
+        paused=group.get("reply_holds")
         changes=_changes(db,meta["id"],first,before)+org_groups.markers(db,meta["id"],first,before)
         meta["changes"]=sorted(changes,key=lambda c:(c["after_event"],c["revision"],c["created_at"]))
     held = _held(db,now,[i["id"] for i in items])
@@ -294,12 +296,34 @@ def history(db, now, thread, before=None):
                 item["title"]=meta["title"]
             else:
                 item["subject"]=item["title"]
+    if parts[0]=="dm":
+        # A decision may itself be the DM answer. Keep the actionable question
+        # intact and display any linked delivery failure on that same bubble.
+        decisions={i["id"]:i for i in items if i["kind"] in ("owner","delegate")
+                   and i["answers"] and not i.get("held")}
+        if decisions:
+            failures={}
+            for key,reason in db.execute("""SELECT reply_to,body FROM org_events
+                    WHERE member_id=? AND id>? AND kind='returned'
+                    AND reply_to IN (SELECT value FROM json_each(?)) ORDER BY id""",
+                    (parts[1],min(decisions),store.compact(list(decisions)))):
+                failures.setdefault(key,[]).append(reason)
+            for key,reasons in failures.items():
+                decisions[key]["body"]+="\n\nI couldn't deliver every message. "+" ".join(dict.fromkeys(reasons))
     targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in items if not i.get("held")}
     quotes = _quotes(db,now,thread,{v for v in targets.values() if v})
     for item in items:
         if quote := quotes.get(targets.get(item["id"])):
             item["reply"] = quote
-    return {"thread":thread,"group":meta,"items":items[::-1],"before":items[-1]["id"] if more else None}
+    page={"thread":thread,"group":meta,"items":items[::-1],"before":items[-1]["id"] if more else None}
+    if owner:
+        from . import org_dispatch
+        if parts[0]=="dm" and store.settings(db)["enabled"]:
+            paused=[r["member_id"] for r in org_dispatch.held(db,now) if r["member_id"]==parts[1]]
+        page["owner"]=suggestion(db,page,before)
+        if paused:
+            page["owner"]["reply_holds"]=sorted(paused)
+    return page
 
 
 def membership(db,now,group,actor,action,people):

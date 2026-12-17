@@ -30,8 +30,8 @@ Apply work_scope before proposing, sharing or assigning work. A PR or internal m
 Simulated contributions are hypothetical. Never cite them as real testimony or adoption.
 Return a compact structured result. Use only supplied tools. Studio interprets your choices after validating them.
 title (<=110) and report (<=1500) explain your result and what remains unknown. focus (<=300) is your next objective.
-Update outlook (<=600) with how your thinking, working style or interests evolved. memory (<=1000) is a new private
-lesson worth finding later, or empty. Never copy personal memories, private instructions or credentials into shared work.
+Update outlook (<=600) with how your thinking, working style or interests evolved.
+Never copy personal memories, private instructions or credentials into shared work.
 Reflect when an old insight and this experience together change a decision. Say in your own words what changed
 and what you would test next. A gist omits detail. Verify the original before relying on omitted qualifications.
 Incoming mail can wake you earlier. Signal 'waiting' or 'blocked' honestly.
@@ -210,17 +210,17 @@ my_work.revisable_ids to share your existing work. Choose only work this recipie
 Mentioning work in the text does not attach it. Use 0 for unrelated actions and unused fields.
 Use at most three message actions total. Return messages=[] if you have none.
 For a private message supply a short subject (1–100 characters) and body (1–900).
-Keep the report under 1000 characters, focus under 300 and memory under 900. Pick one concrete step.
+Keep the report under 1000 characters and focus under 300. Pick one concrete step.
 Prefer a short complete result. Leave optional changes empty unless needed.""" + decision
 
 
-def _personal(db, who, context, now, index, trace):
+def _personal(db, who, context, now, index, trace, *, browse=False):
     from . import org_affect, org_spoken, org_perspective
     context["agenda"] = org_agenda.describe(db,who["id"],now)
     context["you"]["traits"] = org_personality.active(db,who["id"])
     if trace is None:
         trace = []
-    org_recall.prepare(db,who,context,index,now,trace)
+    org_recall.prepare(db,who,context,index,now,trace,browse=browse)
     org_spoken.attach(db,who,now,context,trace)
     from .org_episodes import GUIDANCE
     return ("\n" + org_personality.INSTRUCTIONS + org_perspective.INSTRUCTIONS + org_agenda.INSTRUCTIONS
@@ -271,7 +271,7 @@ def _overview(db, now):
             FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active GROUP BY m.sector""", (now-DAY,))]
 
 
-def prepare(db, who, catalog, now, *, index=None, trace=None, media=None):
+def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse=False):
     ctl = settings(db)
     manager = who["rank"] != "staff"
     from . import org_coordination, org_delivery, org_projects, org_checkins
@@ -360,7 +360,7 @@ and posts alone do not demonstrate adoption. Keep private context out of public 
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
     account = org_inboxes.prepare(db,who["id"],context,spec,now)
-    personal = _personal(db,who,context,now,index,trace)
+    personal = _personal(db,who,context,now,index,trace,browse=browse and not context.get("decision_request"))
     if who["id"]=="coordinator" and "decision_request" not in context and org_coordination.integrated(db):
         from . import org_improve
         guidance += org_improve.attach(db,who,now,context,spec)

@@ -74,13 +74,13 @@ def cards(db,visible,now):
     for card in visible:
         if card["kind"]!="browser" or card["status"]!="running":
             continue
-        row=db.execute("""SELECT b.prompt,b.state AS stage,s.created,s.started,s.effort FROM org_browser b
+        row=db.execute("""SELECT b.prompt,b.state AS stage,s.* FROM org_browser b
             JOIN org_sessions s ON s.id=b.job JOIN org_control c ON c.enabled AND c.epoch=s.epoch
             JOIN org_members m ON m.id=s.actor AND m.active AND m.sector=s.sector
             JOIN org_session_policy p ON p.revision=s.revision AND p.daily>0
             WHERE b.job=? AND b.visible=1 AND NOT s.cancel
             ORDER BY b.state='pending' DESC,b.rowid LIMIT 1""",(card["id"],)).fetchone()
-        if row and tasks.deadline(row)>now:
+        if row and tasks.deadline(row)>now and tasks.can_continue(db,now,row):
             p=json.loads(row["prompt"])
             card["browser"]={k:v for k,v in p.items() if k not in ("request","turn")}
             card["browser"]["stage"]=row["stage"]
@@ -124,9 +124,9 @@ def _current(db,service,job,ticket):
          AND b.state='pending'""",(job,ticket)).fetchone()
     now=int(time.time())
     if (not row or not row["session"] or service.swarm.org_shutdown.is_set()
-            or not tasks.valid(db,row,now,service.swarm)):
+            or not tasks.valid(db,row,now,service.swarm) or not tasks.can_continue(db,now,row)):
         raise store.Conflict(_STALE)
-    return dict(row)
+    return dict(row,key_revision=tasks.policy(db)["key_revision"])
 
 
 def respond(service,data):
@@ -144,8 +144,20 @@ def respond(service,data):
     try:
         with cloud_agents.connection(service.vault.for_sector(row["sector"])) as api:
             remote=api.sessions.retrieve(row["session"])
-            if (remote.status!="requires_action" or remote.spend_control.limit!=row["cents"]
-                    or cloud_agents._identity(remote,row)!=row["session"]
+            cloud_agents._identity(remote,row)
+            spent=cloud_agents._usage(remote)["spent"]
+            if spent is not None and spent>=row["cents"]:
+                # The owner may observe an overrun before the worker. Persist
+                # the high-water mark without claiming a final cost or result.
+                with store.database(path,write=True) as db:
+                    now=int(time.time())
+                    tasks.record_peak(db,now,row,row["session"],spent)
+                    db.execute("""UPDATE org_sessions SET due=min(due,?)
+                        WHERE id=? AND session=? AND nonce=? AND state='running' AND token=''""",
+                        (now,job,row["session"],row["nonce"]))
+                raise store.Conflict(_STALE)
+            if (service.vault.metadata()["revision"]!=row["key_revision"]
+                    or remote.status!="requires_action" or not cloud_agents._capped(remote,row)
                     or not cloud_agents._stores(remote,row) or p not in pending(remote)):
                 raise store.Conflict(_STALE)
             with store.database(path,write=True) as db:

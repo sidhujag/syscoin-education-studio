@@ -235,12 +235,15 @@ class Handoffs(TestCase):
         fact="Red v12 returned 0x01."
         with store.database(self.f.path,write=True) as db:
             job=self.t.tasks.launch(db,PEER)
-            note=self.t.tasks.finish(db,job,q.RESULT.replace(fixture.FACT,fact))
+            note=self.t.tasks.finish(db,job,q.REPORT.replace(fixture.FACT,fact))
         evidence=[dict(e) for e in q.EVIDENCE]
         evidence[0]["quote"]=fact
         text="Review the Red v12 name."
         self.t.turn(self.boss,quality=q.vote(job,evidence=evidence),
                     messages=[mail(q.AUTHOR,"Please verify. "+fact),mail(q.AUTHOR,text)])
+        self.assertEqual(self.f.one("SELECT status FROM org_quality WHERE job=?",job)[0],"met")
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE kind='handoff' AND peer_id=?",
+                                    q.AUTHOR)[0],2)
         self.t.withdraw(note)
         packet=self.t.turn(q.AUTHOR,OWNER)
         self.assertIn(text,str(packet["messages"]))

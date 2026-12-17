@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS org_receipts(
 """
 
 
+class Held(str):
+    """An action receipt that must replace any advance claim of success."""
+
+
 class Conflict(ValueError):
     """A second tab or a manager has already changed the record."""
 
@@ -306,8 +310,11 @@ def retire(db, now, target, reason, replace, *, owner=False):
     for room, in db.execute("SELECT group_id FROM org_chat_members WHERE member_id=?",(key,)):
         org_chat.membership(db,now,room,key,"left",[key])
     interrupt(db, now, key)
-    from . import org_dispatch
+    from . import org_coding, org_compute, org_dispatch, org_sessions
     org_dispatch.retire(db, key)
+    org_sessions.retired(db,key,now)
+    org_compute.retired(db,key,now)
+    org_coding.expire(db,now,retired=key)
     if replacement:
         # A team keeps its due date even if its manager changes during
         # a review. The new manager must examine each report personally.

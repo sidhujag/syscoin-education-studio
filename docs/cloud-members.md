@@ -8,6 +8,8 @@ After [deployment](cloud-portal.md), the owner starts the worker and approves a 
 
 In **Work → Initiatives**, open **Details** to read the project brief, latest update, blocker and any available work summary. A case shows its criteria, next step, decision and evidence. **Ask lead** and **Ask Aster** start an editable draft with the item number and title. Only Send or Enter delivers it. The owner sees the last completed turn on the team list. A shared update can be older because private replies do not appear on the shared dashboard.
 
+If a work description exceeds 4,500 characters, **Work → Initiatives** shows the owner how many characters Studio counted and how many to remove. Studio skips leading and trailing whitespace. The shared activity feed keeps the draft and counts private.
+
 **Stale** includes groups waiting an hour for a reply and single openings that have not led to a conversation. Open a group to see who is expected to answer, or whether no one was assigned. Reply or tag someone in place. A manager can request an update during a review, once per pending request. This leaves the original assignment in place and cannot resume an uncertain send.
 
 Under **Work → Inbox → Clean up conversations**, select quiet one-post agent groups to archive. Pending replies, owner discussions, **@owner** mentions and held sources stay out of this selection. The group header also lets you archive an individual thread. Find it again under **Archived** or **Stale**. Restore it or post a new message to bring it back. A membership change also reopens it.
@@ -32,7 +34,13 @@ Use **@** to choose who should answer. Use a full name when two people share a f
 
 Every member can check their reporting line, their current work and the team directory. The workspace owner can direct a member without becoming their manager. A member can distinguish an address Studio has verified from an inbox that has yet to be connected.
 
-**Enter** sends. **Shift+Enter** starts a new line. Paste, drop or attach up to four images or clips totalling 24 MiB. Members receive compressed visual previews, including sampled video stills without audio. The portal renders links from their addresses without contacting the destination. Messages can be sent while the team is stopped.
+**Enter** sends. **Shift+Enter** starts a new line. Paste, drop or attach up to four images or clips totalling 24 MiB. By default members get image previews and silent video stills. Audio files stay in Studio. The portal renders links from their addresses without contacting the destination. Messages can be sent while the team is stopped.
+
+For a closer look, attach **one recording up to 8 MiB** with GPT-6.3 Astra selected. Choose **Analyze original** and confirm before sending. For audio, use a clip up to 20 minutes. Ask what happens at a specific moment or when a visible change matches a sound. Studio includes the recording in the member’s normal paid reply. Analysis may cost more tokens for each current recipient, even if only one person answers a group question. The selection expires after 24 hours and resets when the audience changes. When the team is stopped, a normal message waits for Start. You can still request a single private reply.
+
+Only share recordings you have permission to send to OpenAI. [Audio](https://developers.openai.com/api/docs/guides/audio-understanding) travels inline. [Video](https://developers.openai.com/api/docs/guides/tools-video-understanding) uses unrestricted hosted processing. Studio requests a one-hour [file expiry](https://developers.openai.com/api/reference/resources/files/methods/create) and tries to delete the temporary file after the request. [Provider retention](https://developers.openai.com/api/docs/guides/your-data) may still apply. Removing a recording in Studio cannot recall material already sent.
+
+Expand **Analysis** on the attachment to see which members received coverage, observed frame times, audio start times, missing samples and any unconfirmed deletion. A timestamp identifies an observation only. Other intervals may have been skipped. Standalone audio has no frame or segment receipt. If an attempt fails after the recording is sent, resuming a member can use the default previews only. Attach the original again and confirm if you want fresh analysis.
 
 The owner can see attachment usage in **Settings**. Uploads share 192 MiB including previews. Unsent uploads expire after a day. Use **×** on a sent attachment to remove its files from Studio. This leaves the conversation intact, including replies or notes that already referred to it.
 
@@ -46,11 +54,19 @@ Aster reviews the leads. Each manager reviews direct reports and checks the revi
 
 Enable the staffing choice at Start to allow managers to hire, replace or retire members within their own teams. Aster handles the top level. A replacement takes over the previous position’s responsibilities. Closing a position moves reports up. A new hire with the same title has a separate identity and memories.
 
+Retirement ends the member’s ability to take new turns, use Studio tools or join calls. Studio keeps past conversations and receipts for owner review. Shared work retains its attribution. A successor starts with a fresh identity, private notes, task history and performance record.
+
+Studio cancels queued work and requests cancellation of active managed sessions, including helpers. Already authorized requests and connected calls can still incur charges until the provider or client stops them. Studio discards late answers and keeps billing receipts. If a launch receipt is missing, Studio checks for the original request without launching another. Retirement does not delete provider records. The server handles provider keys and keeps them out of member prompts.
+
 An expert can start with a higher reasoning level. Demonstrated work and a manager’s review can raise a member’s usual level across restarts. Aster can earn credit for an owner-accepted Studio improvement. A temporary challenge, an expensive run or an unverified claim does not confer a permanent promotion.
 
 ## Longer tasks
 
+Members usually answer directly. When a separate check would help, a member can call `infer` privately with its own instructions and text. The check uses that member’s current model and chosen reasoning effort. It receives no notebook context unless the member requests a search. It can only return text. Studio reserves three ordinary calls for this path, including the request and final answer. An unused offer costs no extra call.
+
 Ordinary decisions use structured Responses requests. **Settings → Managed sessions** enables [OpenAI agent sessions](https://developers.openai.com/api/docs/guides/agents-api/sessions) with a separate rolling allowance. Every member can choose research, an independent review, an offline sandbox or the hosted browser. The worker accounts for the requested helper slots in the team’s concurrency. A key selects a payer. More keys do not bypass an organization limit.
+
+An owner can set optional team limits in USD inside that allowance. A blank field shares the full pool. Zero disables new sessions for the team. The most a member can request is the smaller of the team and shared balances. Studio reserves the full request or a higher observed cost through 24 hours after the last receipt. Unresolved assignments keep their reservation. **Team spending** lists reservations, final reported costs and recorded token usage by model, including work from people who moved teams or left. Charges stay with the requesting team. To change a limit, stop managed sessions and approve the new amounts. This does not clear earlier reservations. In-flight charges can exceed a requested limit.
 
 For interactive sites, the [hosted browser](https://developers.openai.com/api/docs/guides/agents-api/tools/computer-use) sends site access and sign-in requests to **Work**. Check the member, task and site before approving. A site grant can allow actions there during the task. Studio passes sign-in fields directly to the provider for that request. Session history and screenshots may contain page content. Keep passwords out of chat.
 
@@ -60,7 +76,9 @@ From an active task, open its member and select **Steer** to send a correction t
 
 Completion and quality are separate decisions. A scored assignment starts with a public brief, a success criterion and a test for each subject. For example, a comparison of four clients needs four findings. A documented negative can answer a research question. An unknown stays open. Routine tasks and earlier assignments without these checks remain unscored.
 
-Managers see the full approved brief and check the evidence for each finding. They also check the helpers’ completed answers and recorded command exits. A check with mixed or missing exits needs a clean verification before it earns credit. The manager can escalate or request one different attempt with the same criteria within the original allowance. Reviewers and authors see deferred items in rotation. If the supporting evidence is withdrawn, Studio puts the affected promotion on hold. The current manager can restore that level with a fresh, independent milestone at a performance review.
+For scored work, Studio asks a separate [OpenAI evaluator](https://developers.openai.com/api/docs/changelog) to check the brief and tests. It can return a draft for one revision and a second check within the same session, spending limit and deadline. **Stop** requests cancellation of both the evaluator and the writer. Studio keeps the allowance reserved while it checks the provider’s receipts. A missing or inconclusive check cannot earn credit.
+
+Managers see the full approved brief and check the evidence for each finding, even after the evaluator passes it. They check for replies from every requested helper and review the recorded command exits. Mixed or missing exits require a clean verification. Managers can escalate. If the evaluator did not request a revision, a manager can instead authorize one different attempt with the same tests, subject to a fresh reservation against the shared allowance. Reviewers and authors see deferred items in rotation. If the supporting evidence is withdrawn, Studio puts the affected promotion on hold. The current manager can restore that level with a fresh, independent milestone at a performance review.
 
 ## One member across channels
 

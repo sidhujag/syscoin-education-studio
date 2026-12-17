@@ -267,6 +267,64 @@ class PostgresWorkspaceTest(TestCase):
         service.swarm.org_api_request.assert_not_called()
         self.assertEqual(self.snapshot(), before)
 
+    def test_concurrent_cold_and_stale_readers_share_only_the_immutable_image(self):
+        shared, other = self.workspace(), self.workspace(separate=True)
+        count = self.snapshot()[0][1]
+
+        def concurrent(expected, blocks):
+            ready, reading = Barrier(4), Barrier(4)
+
+            def read(_):
+                ready.wait(10)
+                with org_store.database(shared) as db:
+                    reading.wait(10)  # No cache lock during the caller's work.
+                    return db, db.execute("PRAGMA user_version").fetchone()[0]
+
+            with queries() as calls, ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(read, range(4)))
+            self.assertEqual([version for _, version in results], [expected]*4)
+            self.assertEqual(len({db for db, _ in results}), 4)
+            self.assertEqual([n for sql, n in calls if "FROM studio_workspace" in sql], [1]*4)
+            self.assertEqual([n for sql, n in calls if "FROM studio_block" in sql], blocks)
+            revision, digest, image = shared._cache
+            self.assertIsInstance(image, bytes)
+            self.assertEqual(digest, sha256(image).digest())
+            self.assertEqual(revision, other.revision())
+
+        concurrent(0, [count])
+        with org_store.database(other, write=True) as db:
+            db.execute("PRAGMA user_version=19")
+        concurrent(19, [1])
+        concurrent(19, [])
+
+    def test_failed_incremental_load_can_retry_from_the_last_good_image(self):
+        shared, other = self.workspace(), self.workspace(separate=True)
+        self.assertEqual(state(shared), (0, 0))
+        old = shared._cache
+        with org_store.database(other, write=True) as db:
+            db.execute("UPDATE org_control SET budget=19")
+        with patch.object(pg_workspace.zlib, "decompress", side_effect=zlib.error):
+            with self.assertRaises(zlib.error):
+                state(shared)
+        self.assertIs(shared._cache, old)
+        self.assertEqual(state(shared), (19, 0))
+
+    def test_partial_last_block_keeps_its_exact_length_on_growth_and_shrink(self):
+        # Exercise the block store in a disposable schema. These byte
+        # fixtures never go through SQLite.
+        workspace = self.workspace()
+        size = pg_workspace.BLOCK
+        data = b"A" * (size*4)
+        with self.pool.connection() as pg:
+            version, _, previous = workspace._load(pg, True, False)
+            for length in (3*size+7, 3*size+3, size*2, size+1, size+7, size*4, 2):
+                current = data[:length]
+                pg_workspace._persist(pg, previous, current, version+1)
+                actual, digest, saved = workspace._load(pg, True, False)
+                self.assertEqual((actual, digest), (version+1, sha256(current).digest()))
+                self.assertEqual(saved, current)
+                version, previous = actual, current
+
     def test_idle_worker_poll_reads_one_header_without_blocks_or_provider_calls(self):
         workspace = self.workspace()
         before = self.snapshot()

@@ -1,8 +1,10 @@
 """One Live configuration and member notebook for browser WebRTC and the Meet worker."""
 from contextlib import contextmanager
+from functools import lru_cache
 from hashlib import sha256
 import json
 import re
+from threading import Lock
 import time
 
 from . import (cloud_memory, cloud_sponsor, cloud_tools, org_attendance, org_continuity, org_recall, org_episodes, org_lineage,
@@ -614,15 +616,21 @@ def _reserve_refresh(db,call,who,now,request):
     return None
 
 
-# The API also serves sign-in and the roster. Load the encoder only on
-# the first direct search, outside the database transaction.
-from functools import lru_cache
+# The API also serves sign-in and the roster. Load on first direct search,
+# outside the database transaction. Concurrent cache misses can otherwise
+# construct several encoders before the first one finishes loading.
+_voice_loading = Lock()
 
 
 @lru_cache(maxsize=1)
-def _voice_index():
+def _load_voice_index():
     from .org_semantic import hosted_index
     return hosted_index()
+
+
+def _voice_index():
+    with _voice_loading:
+        return _load_voice_index()
 
 
 def process(service,ticket,payload,*,meeting=False,terminal=False):

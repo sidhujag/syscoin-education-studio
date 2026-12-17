@@ -330,14 +330,15 @@ class Service:
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if user.role != "owner":
             return error(403, "Owner permission required.")
-        if (op in ("save-key","reveal-key","resource","browser","reply") or (op=="compute" and data.get("action")!="disable")
-                or (op=="voice" and data.get("action")=="start")
+        # A private reply or call is confirmed individually in the owner session.
+        # Keep the shorter confirmation window for administration and standing grants.
+        if (op in ("save-key","reveal-key","resource","browser") or (op=="compute" and data.get("action")!="disable")
                 or (op=="sessions" and data.get("daily")!=0)
                 or (op=="maintenance" and data.get("enabled") is not False)
                 or (op=="control" and data.get("action") in ("start","resume_turn"))
                 or (op=="assignment" and data.get("action")!="cancel_coding")):
             if not auth.validate(session, fresh=True):
-                return error(428, "Sign in again to confirm this change.")
+                return error(428, "You’re signed in. Confirm with Google for this change.")
         return self.owner_action(op, data, member)
 
 

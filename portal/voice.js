@@ -262,7 +262,7 @@ export function voicePanel(api,speaker=()=>{}) {
       },12000);
     }catch(e){
       if(active===c)close(!c.mic?"Microphone unavailable. Check site permissions.":
-        e.status===428?"Sign in again to confirm a paid call.":
+        e.status===401?"Session expired. Sign in to call again.":
         e.status===409?"That member is already on a call or the settings changed.":
         "Couldn’t connect. Check your API key and Live model access.");
     }

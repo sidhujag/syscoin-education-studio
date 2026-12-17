@@ -46,7 +46,7 @@ Deploy to production and sign in as the owner. **Worker offline** is expected wi
 
 Engineering coordinates requests for Daybreak Blue review through private messages. If a decision blocks a team, staff ask their manager and managers can ask the current Engineering lead. Engineering can request owner review and send back the cleared outcome or what remains pending. Studio has no dedicated Daybreak API integration. A saved key or [individual Codex approval](https://developers.openai.com/api/docs/guides/daybreak) does not establish API approval.
 
-To edit keys later, select **Stop work** and wait for all active turns to finish. All five keys share one revision. If another tab changes any key, refresh and review the selected team before saving. Starting paid work and revealing or changing keys require a Google sign-in within the last five minutes.
+To edit keys later, select **Stop work** and wait for all active turns to finish. All five keys share one revision. If another tab changes any key, refresh and review the selected team before saving. Your signed-in session lasts eight hours, including private calls and direct replies. Managing keys, changing servers and granting ongoing spending require Google confirmation within the last five minutes.
 
 ## Try one paid call
 

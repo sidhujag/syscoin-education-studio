@@ -1347,6 +1347,24 @@ async function liveCall(t,width=390,pending=false){
   return fixture;
 }
 
+for(const width of [390,1240])test("Private calls can cross the five-minute settings check and redial at "+width,async t=>{
+  const {p,posts}=await liveCall(t,width);
+  await p.waitForSelector("#mute");
+  await p.clock.fastForward(305000);
+  await p.click("#hangup");
+  await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:305}}));
+  await p.waitForSelector("#call");
+  await p.click("#call");
+  await p.waitForSelector("#mute");
+  const starts=posts.filter(x=>x.op==="voice"&&x.body.action==="start");
+  assert.equal(starts.length,2);
+  assert.notEqual(starts[0].body.ticket,starts[1].body.ticket);
+  assert.ok(starts.every(x=>x.body.confirm===true));
+  assert.equal(posts.some(x=>["login","logout"].includes(x.op)),false);
+  await p.click("#hangup");
+  await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:1}}));
+});
+
 for(const width of [390,1240])test("Voice keeps both speakers across interruption and sends one result at "+width,async t=>{
   const {p,posts}=await liveCall(t,width);
   await p.waitForSelector("#mute");
@@ -1720,7 +1738,7 @@ test("A member's invite address appears in their private chat only",async t=>{
 
 for(const width of [320,1170])test("Stopped DMs get one reply without a worker and preserve the next draft at "+width,async t=>{
   const {p,open,user,handlers,config,posts}=await portal(t,{width});
-  user.direct_model=config.model;config.worker_online=false;
+  user.direct_model=config.model;config.worker_online=false;user.fresh_until=now-1;
   let finish,items=[],direct;
   handlers.messages=member=>({member,items,direct});
   handlers.message=body=>{
@@ -1760,36 +1778,25 @@ for(const width of [320,1170])test("Stopped DMs get one reply without a worker a
   assert.equal(posts.length,2);
 });
 
-test("Expired approval saves a private DM, fresh reload offers a reply and a lost receipt never replays",async t=>{
+test("A saved private DM offers a reply after five minutes and a lost receipt never replays",async t=>{
   const {p,open,user,config,handlers,posts}=await portal(t);
   user.direct_model=config.model;user.fresh_until=now-1;
-  let direct,items=[];
+  const direct={id:3,state:"saved"},items=[{id:3,member_id:"owner",body:"Any updates?",created_at:now}];
   handlers.messages=member=>({member,items,direct});
-  handlers.message=body=>{
-    items=[{id:3,member_id:"owner",body:body.body,created_at:now}];
-    direct={id:3,state:"saved"};
-    return {event_id:3};
-  };
   handlers.reply=()=>{
     direct.state="unconfirmed";
     return "drop";
   };
   await open();await p.click("#ask-aster");
-  await p.fill("#draft","Any updates?");await p.click("#post");
-  await p.waitForSelector("#messages article");
-  assert.equal(await p.isVisible("#direct-confirm"),true);
-  assert.deepEqual(posts.map(i=>i.op),["message"]);
-  user.fresh_until=now+300;
-  await open();await p.click("#ask-aster");
   await p.waitForSelector("#direct-ask");
-  assert.equal(posts.length,1);
+  assert.equal(posts.length,0);
   await p.click("#direct-ask");
   await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("No automatic retry"));
   await p.clock.fastForward(4200);
   assert.equal(await p.isVisible("#direct-ask"),false);
   await open();await p.click("#ask-aster");
   await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("may have been billed"));
-  assert.deepEqual(posts.map(i=>i.op),["message","reply"]);
+  assert.deepEqual(posts.map(i=>i.op),["reply"]);
 });
 
 test("Explicit queue, an existing draft on Stop, and running DMs stay ordinary messages",async t=>{

@@ -10,7 +10,7 @@ Use **Team → All chats** or **Work → Conversations** to open a private chat,
 
 When work is stopped, **Reply now** asks the selected member for one private answer. It uses one billable API request with the member’s usual team key or the default key. It uses recent chat, voice history and relevant memories without starting the worker or assigning work. Set a default key first. Studio checks capacity and any rolling call limit already set.
 
-If your five-minute Google confirmation has expired, the message stays saved. Confirm with Google, reopen that conversation and choose **Get reply** on the latest message. Studio never automatically retries a request with an uncertain outcome. The provider might have billed it even if the reply was lost.
+Private calls and one-off replies use the eight-hour owner session. Each call still asks for confirmation. If you leave before a saved message gets sent for a reply, choose **Get reply** on the latest message. Studio never automatically retries a request with an uncertain outcome. The provider might have billed it even if the reply was lost.
 
 To leave work for the next Start, uncheck **Reply now**. Earlier queued messages and group posts still wait for the worker.
 

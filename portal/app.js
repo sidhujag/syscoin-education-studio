@@ -75,7 +75,7 @@ async function api(op, body, query=""){
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
     hideKey();managed.lock();pool.reset();$("reauth").hidden=false;
-    notice("Confirm your Google account to reveal or change the key or start paid work.");
+    notice("You’re signed in. Confirm with Google for this change.");
   }
   const item=await res.json();
   if(!res.ok) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code});
@@ -516,26 +516,17 @@ function drawDirect(){
   bar.hidden=!show;
   if(!show)return;
   const pending=replying.has(selected)||direct?.state==="pending";
-  const fresh=expires()>Date.now();
   $("direct-now").disabled=busy||pending;
-  $("direct-confirm").hidden=fresh||!($("direct-now").checked||direct?.state==="saved");
-  $("direct-ask").hidden=!fresh||pending||direct?.state!=="saved"||!!messageCursor;
+  $("direct-ask").hidden=pending||direct?.state!=="saved"||!!messageCursor;
   $("direct-ask").disabled=busy;
   $("post").disabled=busy||pending;
-  $("post").title=$("direct-now").checked?(fresh?"Send and request a reply · 1 API call":"Save privately"):"Queue for team start";
+  $("post").title=$("direct-now").checked?"Send and request a reply · 1 API call":"Queue for team start";
 }
 $("direct-now").onchange=drawDirect;
 $("steer").addEventListener("click",()=>queueMicrotask(drawDirect));
-$("direct-confirm").onclick=e=>{
-  if(chat.hasDraft()&&!confirm("Leave this unsent draft to confirm your account?"))e.preventDefault();
-};
 async function requestReply(member,id,revision,model){
   if(retired||!owner()||replying.has(member)||!id)return;
   const here=()=>!retired&&selected===member&&!thread;
-  if(!(expires()>Date.now())){
-    if(here())text("receipt","Saved privately. Confirm your account, then choose Get reply.");
-    return;
-  }
   replying.set(member,id);
   if(here()){
     text("receipt","Waiting for "+memberName(member)+"…");

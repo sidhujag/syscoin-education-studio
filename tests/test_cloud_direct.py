@@ -364,11 +364,20 @@ class Direct(TestCase):
         self.assertNotIn("Separate conversation",str(parts))
         self.assertEqual(len(previews.call_args.args[1]["messages"]),1)
 
-    def test_paid_endpoint_requires_a_fresh_owner_before_any_work(self):
+    def test_calls_and_confirmed_replies_use_the_owner_session_after_five_minutes(self):
+        from studio import cloud_voice
         self.s.identity=Mock()
         data=self.post()
-        for role,code in [("viewer",403),("owner",428)]:
-            user=cloud_identity.Principal("member@example.invalid",role,self.now+20,self.now-1)
+        start={"action":"start","confirm":True}
+        voice=self.enterContext(patch.object(cloud_voice,"route",return_value={"sdp":"test"}))
+        for role,code in [(None,401),("viewer",403),("owner",200)]:
+            user=cloud_identity.Principal("member@example.invalid",role,self.now+3000,self.now-1) if role else None
             self.s.identity.validate.side_effect=lambda _,fresh=False:None if fresh else user
-            self.assertEqual(self.s.handle("reply",data,"","","").status_code,code)
-        self.assertFalse(self.sent)
+            for op,body in (("reply",data),("voice",start)):
+                with self.subTest(role=role,op=op):
+                    self.assertEqual(self.s.handle(op,body,"","","").status_code,code)
+        self.assertEqual(len(self.sent),1)
+        voice.assert_called_once_with(self.s,start)
+        for op in ("save-key","reveal-key","resource","browser","control","maintenance","assignment","sessions"):
+            with self.subTest(op=op):
+                self.assertEqual(self.s.handle(op,{"action":"start"},"","","").status_code,428)

@@ -366,7 +366,7 @@ class Attendance(TestCase):
         self.join(PEER)
         for text in ("Are you there?", "Can you confirm again?"):
             f.ask("coordinator","Please ask Engineering. "+text)
-            self.assertTrue(f.tick(after=5,messages=[dict(to=PEER,subject="Meet",body=text)]))
+            self.assertTrue(f.tick(after=5,messages=[dict(to=PEER,subject="Meet",body="Are you there?")]))
             check=f.one("SELECT max(id) FROM org_events WHERE kind='handoff' AND peer_id=?",PEER)[0]
             self.assertTrue(f.tick(after=5,meet_action="none",meet_status=False,
                 messages=[dict(to="coordinator",subject="Status",attendance_for=check,body="")]))
@@ -374,6 +374,20 @@ class Attendance(TestCase):
             self.assertTrue(f.tick(after=5,report="Engineering is connected."))
             self.assertIn("is connected",f.sent[-1]["owner_followups"][0]["result"])
             self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE reply_to=? AND kind='handoff'",check)[0],1)
+
+    def test_one_status_check_cannot_generate_two_replies_by_changing_the_text(self):
+        f=self.f
+        self.join(PEER)
+        f.ask("coordinator","Please ask Engineering if they are connected.")
+        self.assertTrue(f.tick(messages=[dict(to=PEER,subject="Meet",body="Are you there?")]))
+        check=f.one("SELECT max(id) FROM org_events WHERE kind='handoff' AND peer_id=?",PEER)[0]
+        self.assertTrue(f.tick(after=5,meet_action="none",meet_status=False,messages=[
+            dict(to="coordinator",subject="Status",attendance_for=check,body=extra)
+            for extra in ("","Still here.")]))
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE reply_to=? AND kind='handoff'",check)[0],1)
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="Connected."))
+        self.assertIn("is connected",f.sent[-1]["owner_followups"][0]["result"])
 
     def test_shortened_authorization_does_not_confirm_departure(self):
         from studio import cloud_meet

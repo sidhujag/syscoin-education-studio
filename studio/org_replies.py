@@ -36,7 +36,7 @@ def questions(context):
 
 def origin(db, context, mail):
     """A handoff returns to exactly one source. Never infer the most recent DM."""
-    if mail.get("answering"):
+    if mail.get("answering") or mail.get("attendance_for"):
         return None
     ids=questions(context)
     if len(ids)==1:
@@ -184,6 +184,19 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         org_lineage.remember_wake(db,member,now)
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,member))
     return assigned
+
+
+def repeated_check(db,recipient,context,mail,prior):
+    """Allow the same check again only after a result and a fresh owner question."""
+    if not _installed(db):
+        return False
+    source=origin(db,context,mail) or {}
+    question=source.get("event")
+    if question not in questions(context):
+        return False
+    return bool(db.execute("""SELECT 1 FROM org_chat_routes WHERE event=? AND member=?
+            AND room IS NULL AND answer IS NOT NULL AND report<? AND question!=?""",
+            (prior,recipient,question,question)).fetchone())
 
 
 def handoff(db, now, event, sender, recipient, reply, context, mail):

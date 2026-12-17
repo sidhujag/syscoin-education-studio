@@ -925,9 +925,14 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # Independent checks can have identical automatically generated
         # answers. The attendance ID was validated against the recipient above.
         check=mail.get("attendance_for")
-        if not work_id and db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=?
-                 AND kind='handoff' AND body=? AND (? IS NULL OR reply_to=?) AND created_at>? LIMIT 1""",
-                 (actor,recipient,text,check,check,now-3600)).fetchone():
+        if check is not None and db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=?
+                AND kind='handoff' AND reply_to=? LIMIT 1""",(actor,recipient,check)).fetchone():
+            failed_message("Already answered","This attendance check already has an answer.")
+            continue
+        prior=None if work_id or check is not None else db.execute("""SELECT id FROM org_events WHERE
+                 member_id=? AND peer_id=? AND kind='handoff' AND body=? AND created_at>?
+                 ORDER BY id DESC LIMIT 1""",(actor,recipient,text,now-3600)).fetchone()
+        if prior and not org_replies.repeated_check(db,recipient,context,mail,prior[0]):
             failed_message("Already sent","This colleague already received that message. Add new information before following up.")
             continue
         # A ping-pong loop cannot take over another member's mailbox.

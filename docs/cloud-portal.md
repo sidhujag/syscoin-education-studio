@@ -19,12 +19,14 @@ One Vercel project serves the portal, the Python API at `/api/studio` and a [bac
 | `STUDIO_PORTAL_ALIAS` | Optional second exact HTTPS origin for this same portal. Register it on the same Google client before use. Each address has its own sign-in session. |
 | `CLOUD_GOOGLE_CLIENT_ID` | The web client ID |
 | `CLOUD_OWNER_EMAIL` | One verified Gmail or Google Workspace account |
-| `CLOUD_VIEWERS` | Optional comma-separated list of other Gmail or Google Workspace accounts for read-only access |
+| `CLOUD_VIEWERS` | Optional comma-separated list of other Gmail or Google Workspace accounts for the read-only team view. Viewers can opt in to [community projects](community.md) by individual invitation. |
 | `DATABASE_URL` | TLS connection string. For [Neon](https://neon.com/docs/connect/connection-pooling), use the pooled URL with `sslmode=require&channel_binding=require`. Other providers must specify `sslmode` as `require`, `verify-ca` or `verify-full`. |
 | `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |
 | `CLOUD_API_MODEL` | An available Responses model with structured output and reasoning support. Use `gpt-6.3-astra` for the optional max and persistent task choices. |
 | `CLOUD_WORKERS` | Optional ceiling for simultaneous turns, 1 to 8. Defaults to 8. |
-| `CLOUD_REPOSITORIES` | Optional comma-separated list of public Python repositories in the form `owner/repository@<full lower-case commit SHA>`. No GitHub write permission is needed. |
+| `CLOUD_REPOSITORIES` | Optional comma-separated public repositories in the form `owner/repository@<full lower-case commit SHA>`. Python runs by default. Private patch review requires no GitHub write permission. |
+| `CLOUD_ENGINEERING_PROFILES` | Optional [native test profiles](engineering-profiles.md) with an operator-prepared Sandbox snapshot for each selected repository. |
+| `CLOUD_DRAFT_REPOSITORIES`, `CLOUD_DRAFT_TOKEN_FILE` | Optional [GitHub draft delivery](engineering-profiles.md#draft-pull-requests) for a named repository and branch, subject to a separate owner grant. Leave both unset to keep all patches private. |
 
 Use the Vercel Git integration for automatic Studio improvements. Both Preview and Production verify the Git owner, repository and commit against the checkout. Check the build log for “Verified Studio Git snapshot.” Preview discards the pack after verification. The deployment filter keeps HEAD, refs and objects available to the build and excludes the Git configuration. The function excludes the raw Git directory. Where the exact Git objects are available, the function bundle contains a compressed snapshot of that commit, including the tracked files the build omits from the website. The static site never serves this pack. If Git objects are missing, Studio leaves this option unavailable.
 

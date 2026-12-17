@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS org_experiments (
  CHECK((decided_at IS NULL)=(decision IS NULL)),
  CHECK(decision IS NOT 'review' OR decided_at>=end)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS org_one_experiment ON org_experiments((1)) WHERE decision IS NULL;
+DROP INDEX IF EXISTS org_one_experiment;
+CREATE UNIQUE INDEX IF NOT EXISTS org_open_experiment ON org_experiments(case_id,goal) WHERE decision IS NULL;
 CREATE INDEX IF NOT EXISTS org_experiment_history ON org_experiments(case_id,id DESC);
 CREATE TABLE IF NOT EXISTS org_experiment_readers (
  experiment_id INTEGER NOT NULL REFERENCES org_experiments(id),
@@ -183,8 +184,13 @@ def assign(db, now, data):
     if goal not in GOALS:
         raise ValueError("Choose a weekly measure.")
     target = store.integer(data.get("target"), 0, MAX_COUNT, "target")
-    if db.execute("SELECT 1 FROM org_experiments WHERE decision IS NULL").fetchone():
-        raise store.Conflict("Review or cancel the current experiment first.")
+    # Existing hosted images may be opened without rerunning the bootstrap script.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_one_experiment'").fetchone():
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS org_open_experiment ON org_experiments(case_id,goal) WHERE decision IS NULL")
+        db.execute("DROP INDEX org_one_experiment")
+    if db.execute("SELECT 1 FROM org_experiments WHERE case_id=? AND goal=? AND decision IS NULL",
+                  (key,goal)).fetchone():
+        raise store.Conflict("Review or cancel this case's current experiment for that measure first.")
     ident = db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,end)
         VALUES(?,?,?,?,?)""", (key, goal, target, now, now + WEEK)).lastrowid
     return {"case_id": key, "experiment_id": ident, "status": "running"}

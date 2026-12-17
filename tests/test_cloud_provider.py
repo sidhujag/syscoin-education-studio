@@ -168,6 +168,25 @@ class HostedProvider(TestCase):
         self.http.getresponse.return_value = reply(response(item))
         self.assertEqual(self.error(schema=schema).usage, (125, 34))
 
+    def test_study_choice_is_required_on_wire_but_old_receipts_still_decode(self):
+        from studio import org_experiments
+        for info in (dict(task=dict(step="review"), challenge=[1]),
+                     dict(task=dict(step="decide", verified=False), challenge=[2]),
+                     dict(task=dict(step="resolve", candidates=["a","b"], required_reviews=1)),
+                     dict(can_propose=True,cohorts=[dict(metrics=["returns"],subject="quickstart")],
+                          methods=[dict(id=1,subjects=["quickstart"])],challenge=[3])):
+            with self.subTest(info=info):
+                schema=deepcopy(self.settings["schema"])
+                schema["properties"]["study"]=org_experiments._schema(info)
+                self.http.getresponse.return_value=reply(response({"title":"Good"}))
+                self.assertEqual(self.call(schema=schema),({"title":"Good"},(125,34)))
+                wire=json.loads(self.http.request.call_args.kwargs["body"])["text"]["format"]["schema"]
+                self.assertIn("study",wire["required"])
+                self.assertNotIn("study",schema["required"])
+                options=wire["properties"]["study"]["anyOf"]
+                keys=[next(iter(o["properties"])) for o in options if "properties" in o]
+                self.assertEqual(len(set(keys)),len(keys))
+
     def test_group_dependency_is_explicit_on_the_wire_without_breaking_old_receipts(self):
         schema=deepcopy(self.settings["schema"])
         schema["properties"].update(group_reply={"type":"string"},

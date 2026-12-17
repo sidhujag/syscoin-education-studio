@@ -29,7 +29,7 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
     # A new join starts a new visibility interval. An author's own posts are
     # known immediately, even while other incoming mail waits for a turn.
     from . import org_review_links
-    restrictions = " AND NOT "+org_review_links.unavailable(db)
+    restrictions = " AND NOT "+org_review_links.unavailable(db)+org_chat.replay_filter(db)
     if org_coordination.integrated(db):
         # A checked project stays within its original lineage and review flow,
         # even if currently available. Recall never imports its dependencies.

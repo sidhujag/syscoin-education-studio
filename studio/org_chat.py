@@ -241,6 +241,17 @@ def reply_target(db, now, thread, data):
     return target
 
 
+def replay_filter(db):
+    """SQL for model-facing events e. Owner DM history keeps the original service answer.
+
+    A result may only return to a model through the checked service receipt path.
+    Match the recorded event, never a message's wording or title.
+    """
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_service_requests'").fetchone():
+        return " AND e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)"
+    return ""
+
+
 def _quotes(db, now, thread, targets):
     """Resolve quotes from their source so a hold also removes any quoted text."""
     if not targets:
@@ -516,9 +527,9 @@ def prepare(db, who, context, *, now, reader=False, media=None):
         history = []
         if any(m.get("sender")=="owner" and m.get("kind") in ("message","decision")
                for m in context["messages"]):
-            rows = db.execute("""SELECT e.id,e.member_id AS sender,'owner' AS recipient,e.created_at,e.body
+            rows = db.execute(f"""SELECT e.id,e.member_id AS sender,'owner' AS recipient,e.created_at,e.body
                    FROM org_chat_log l JOIN org_events e ON e.id=l.event_id WHERE l.thread=?
-                   AND e.member_id=? ORDER BY l.event_id DESC LIMIT 3""",("dm:"+actor,actor))
+                   AND e.member_id=? {replay_filter(db)} ORDER BY l.event_id DESC LIMIT 3""",("dm:"+actor,actor))
             history.extend(dict(r) for r in rows)
         for peer in dict.fromkeys(relevant):
             rows = db.execute("""SELECT e.id,e.member_id AS sender,e.peer_id AS recipient,e.created_at,

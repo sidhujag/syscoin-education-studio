@@ -1,4 +1,5 @@
 import { $, text, node } from "./ui.js";
+import { projectAccounts } from "./public.js";
 
 export function resourcePanel({api,visible,expires,members}){
   const fresh=()=>expires()>Date.now();
@@ -7,6 +8,8 @@ export function resourcePanel({api,visible,expires,members}){
   const tokenFile=()=>$("provider").value==="botsinbox"&&$("inbox-file").files.length&&$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
+  const projects=projectAccounts({api,members,fresh,visible:resourceVisible,
+    saved:result=>{if(inventory)inventory.public=result;}});
   const mailService=()=>["agentmail","botsinbox"].includes($("provider").value);
   const serviceSlot=()=>$("provider").value+(mailService()&&$("mail-member").value?":"+$("mail-member").value:"");
   const formerMember=()=>mailService()&&!!$("mail-member").value&&!members().has($("mail-member").value);
@@ -153,6 +156,7 @@ export function resourcePanel({api,visible,expires,members}){
     text("enrollment","");text("compute-secret","");
   }
   function resetResources(){
+    projects.reset();
     resourceEpoch++;requesting=false;inventory=null;mailRoster=null;unconfirmedLink=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
@@ -166,6 +170,7 @@ export function resourcePanel({api,visible,expires,members}){
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
   function resourceControls(){
+    projects.lock(requesting || !inventory);
     if(!fresh()&&!$("ssh").hidden)closeLogin();
     const editing=!$("ssh").hidden;
     const wait=requesting||!fresh()||!inventory||editing;
@@ -226,6 +231,7 @@ export function resourcePanel({api,visible,expires,members}){
     }));
   }
   function drawResources(){
+    projects.draw(inventory?.public);
     $("resource-body").hidden=!inventory;
     drawReceipts(inventory?.compute?.jobs||[]);
     if(!inventory){resourceControls();return;}
@@ -291,7 +297,7 @@ export function resourcePanel({api,visible,expires,members}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||projects.editing()||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
@@ -367,7 +373,7 @@ export function resourcePanel({api,visible,expires,members}){
       if(inventory?.providers.clore.revision!==result.providers.clore.revision||
          inventory?.providers.runpod.revision!==result.providers.runpod.revision||
          inventory?.compute?.revision!==result.compute?.revision)$("rent-ok").checked=false;
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute};
+      inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();syncMail();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
@@ -422,7 +428,7 @@ export function resourcePanel({api,visible,expires,members}){
   }
   // The toggle event is deferred. Clear the file selection on the closing click.
   $("resources").querySelector("summary").addEventListener("click",()=>{
-    if($("resources").open){closeLogin();hideResources();$("inbox-file").value=$("inbox-token").value="";}
+    if($("resources").open){projects.reset();closeLogin();hideResources();$("inbox-file").value=$("inbox-token").value="";}
   });
   $("resources").ontoggle=()=>{
     if(resourceVisible())resourcesRequest();

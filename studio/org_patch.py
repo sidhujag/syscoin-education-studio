@@ -22,6 +22,8 @@ _AUTHOR = ("-c", "user.name=Studio Engineering", "-c", "user.email=studio@exampl
 def _git(work, *args, data=None, source=None, output=None, objects=None, index=None):
     env = engineering._environment()
     env.update(GIT_ATTR_NOSYSTEM="1", GIT_LITERAL_PATHSPECS="1")
+    if args and args[0]=="commit-tree":
+        env["TZ"]="UTC"
     if objects:
         env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects
     if index:

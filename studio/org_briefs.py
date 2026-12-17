@@ -1,5 +1,5 @@
 """Optional, read-only evidence for agents. These tools never queue or approve work."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -46,11 +46,13 @@ class _Change:
     at: int
     source: dict
     topic: str
+    checked: int
 
-    def line(self):
+    def line(self, now):
         date = datetime.fromtimestamp(self.at, timezone.utc).date().isoformat()
         topic = f" · {self.topic} (title only)" if self.topic else ""
-        return f"{self.source['title']} · {_KINDS[self.kind]} {date} UTC{topic}"
+        sample = datetime.fromtimestamp(self.checked, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return f"{self.source['title']} · {_KINDS[self.kind]} {date} UTC{topic} · sampled {sample} ({now-self.checked}s ago)"
 
 
 def _change(repo, route, checked, entry, now):
@@ -71,21 +73,24 @@ def _change(repo, route, checked, entry, now):
         if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
             return None
         ref, path = "#" + number, "pull/" + number
-        topic = next((label for label, pattern in _TOPICS.items()
+        topic = title if title in _TOPICS else next((label for label, pattern in _TOPICS.items()
                       if re.search(r"\b(?:" + pattern + r")\b", title, re.I)), "")
     else:
         return None
     if url != base + path:
         return None
     source = {"title": f"{research_feed.PROJECTS[repo]} {ref}", "url": base + path}
-    return _Change(repo, kind, at, source, topic)
+    return _Change(repo, kind, at, source, topic, checked)
 
 
 def _activity(db_path, now):
     # research_feed.state initializes tables. This reader cannot create schema.
-    repos = tuple(research_feed.PROJECTS)
+    from . import cloud_readings
+    repos = cloud_readings.REPOS if cloud_readings.enabled() else tuple(research_feed.PROJECTS)
     try:
-        if hasattr(db_path, "org_database"):
+        if isinstance(db_path, sqlite3.Connection):
+            reader = nullcontext(db_path)
+        elif hasattr(db_path, "org_database"):
             reader = db_path.org_database()
         else:
             uri = Path(db_path).resolve().as_uri() + "?mode=ro"
@@ -175,7 +180,7 @@ def engineering(db_path, now):
         if len(chosen) == 3:
             break
     scope = "Upstream" if upstream else "Syscoin"
-    body = [item.line() for item in chosen.values()]
+    body = [item.line(now) for item in chosen.values()]
     body.append("Cached GitHub sample only. Downstream inclusion and network activation are unverified.")
     return _brief(f"{scope} activity · {lead.source['title']}", "\n".join(body),
                   *(item.source for item in chosen.values()))
@@ -188,7 +193,7 @@ def developers(db_path, now):
         return _reading(now, limitation + " The pinned example has no accompanying test result.", offset=2)
     item = min(changes, key=lambda c: (c.kind == "release", c.repo in _COUNTERPART, not c.topic))
     sources = [item.source]
-    body = [item.line(), "Metadata only. Implementation behavior and test results are unverified."]
+    body = [item.line(now), "Metadata only. Implementation behavior and test results are unverified."]
     if item.topic in _GUIDES and (guide := _guide(now, topic=item.topic)) and guide[0] == item.topic:
         body.append(f"Separate Syscoin documentation reference — “{guide[1]}”")
         sources.append(guide[3])

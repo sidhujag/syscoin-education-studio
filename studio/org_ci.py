@@ -140,9 +140,13 @@ def _outcome(job, code, output, marker, truncated):
     valid = marker == b"SB" if job == "build" else len(marker) == 34 and marker.startswith(expected)
     return code, output, marker[2:] if valid and not truncated else None
 
-def _run(work, base, head, tests, commands, artifacts, guard, launch):
+def _run(work, base, head, tests, commands, artifacts, guard, launch, *, native=None):
     """Verify pinned Git inputs and compare the same test IDs on every runner."""
-    if (not isinstance(tests, list) or not 1 <= len(tests) <= 16
+    if native:
+        from . import org_native
+        if tests != [org_native.regression(native)] or commands:
+            raise Refused("Use the single approved native regression and no custom commands.")
+    elif (not isinstance(tests, list) or not 1 <= len(tests) <= 16
             or any(not isinstance(name, str) or len(name) > 400
                    or not re.fullmatch(r"(?:[A-Za-z0-9_][-A-Za-z0-9_.]*/)*test[A-Za-z0-9_]*\.py", name)
                    for name in tests) or len(set(map(str.casefold, tests))) != len(tests)):

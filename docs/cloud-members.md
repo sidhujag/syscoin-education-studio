@@ -98,7 +98,7 @@ Ask for a message in the current private chat to get a written copy during a cal
 
 ## Engineering
 
-For a public Python repository, configure a full GitHub commit in `CLOUD_REPOSITORIES`. Open **Review**, choose the repository and describe a reproducible issue. For Studio itself, **Settings → Studio improvements** authorizes Aster to commission changes against the exact deployment. This requires a verified production Git snapshot, the configured model and key, and an available worker with Vercel Sandbox access. Renew permission after a new release or a key change.
+For a public repository, configure a full GitHub commit in `CLOUD_REPOSITORIES`. Python runs by default. [Native test profiles](engineering-profiles.md) cover C++, Go, Rust and TypeScript. Open **Review**, choose the repository and describe a reproducible issue. For Studio itself, **Settings → Studio improvements** authorizes Aster to commission changes against the exact deployment. This requires a verified production Git snapshot, the configured model and key, and an available worker with Vercel Sandbox access. Renew permission after a new release or a key change.
 
 A recurring problem or a specific owner request can wake Aster. She can ask for an investigation first. If she commissions a fix, Engineering gets the problem and acceptance criteria. Isolated jobs can read the pinned checkout, propose code, tests and documentation, reproduce a regression on the base and check the changed tree. [Background Responses](https://developers.openai.com/api/docs/guides/background) allow the worker to save a request ID and poll after a restart. Even with `store=false`, background processing uses temporary provider storage.
 

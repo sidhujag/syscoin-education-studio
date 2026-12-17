@@ -1,0 +1,417 @@
+"""Signed-in human roles, synthetic clock, disposable workspace. No service connections."""
+import asyncio
+from importlib.util import find_spec
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+from uuid import uuid4
+
+from studio import cloud_briefing, cloud_identity, cloud_view, org_cases, org_community as human, org_store as store
+
+
+class Community(TestCase):
+    def setUp(self):
+        for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
+            self.enterContext(patch(target,side_effect=AssertionError("Offline only.")))
+        self.path=Path(self.enterContext(TemporaryDirectory()))/"workspace"
+        self.now=self.start=1800000000
+        self.a=cloud_identity.Principal("owner@example.invalid","owner",self.now+3600,self.now+300)
+        self.viewers=[cloud_identity.Principal(f"v{i}@example.invalid","viewer",self.now+3600,self.now+300)
+                      for i in range(8)]
+        self.b,self.c=self.viewers[:2]
+        self.s=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),
+                 config=SimpleNamespace(owner=self.a.email,viewers=tuple(p.email for p in self.viewers)))
+        store.init(self.path,self.now)
+
+    def read(self,user):
+        return human.route(self.s,user,now=self.now)["projects"]
+
+    def metrics(self):
+        with store.database(self.path) as db:
+            return {k["metric"]:k for k in human.evidence(db,self.now)}
+
+    def act(self,user,op,member=None,**data):
+        if member is not None:
+            data.update(member=member["id"],revision=member["revision"])
+        data.setdefault("request_id",uuid4().hex)
+        payload=dict(data,action=op)
+        result=human.route(self.s,user,payload,now=self.now)
+        # A lost response followed by the very same request cannot repeat the effect.
+        self.assertEqual(result,human.route(self.s,user,payload,now=self.now))
+        return result["projects"]
+
+    def invite(self,user,project=None,**extra):
+        if not project:
+            extra.update(label="Prueba voluntaria",brief="Usa solo datos públicos.")
+            extra.setdefault("kind","es-zksys")
+        return self.act(self.a,"invite",email=user.email,approved=True,project=project,**extra)[0]["id"]
+
+    def member(self,user):
+        return self.read(user)[0]["members"][0]
+
+    def submit(self,user,op,**data):
+        return self.act(user,op,self.member(user),**data)
+
+    def test_disabled_roles_decline_and_individual_authority(self):
+        self.assertEqual(self.read(self.b),[])
+        self.assertEqual(self.metrics(),{})
+        with self.assertRaises(PermissionError):
+            self.act(self.a,"invite",approved=True,email="unknown@example.invalid")
+        with self.assertRaises(PermissionError):
+            self.act(self.b,"invite",approved=True,email=self.c.email)
+        with store.database(self.path) as db:
+            self.assertFalse(human.installed(db))
+        project=self.invite(self.b)
+        self.assertEqual(self.read(self.c),[])
+        entry=self.member(self.b)
+        with self.assertRaises(PermissionError):
+            self.act(self.c,"join",entry,consent=True)
+        with self.assertRaises(ValueError):
+            self.act(self.b,"join",entry,consent=False)
+        with self.assertRaises(PermissionError):
+            self.act(self.b,"question",entry,body="Did not consent")
+        self.assertEqual(self.submit(self.b,"decline"),[])
+        self.assertEqual(self.metrics(),{})
+        with self.assertRaises(store.Conflict):
+            self.invite(self.b,project)
+        with self.assertRaises(store.Conflict):
+            self.act(self.b,"join",entry,consent=True)
+        self.assertEqual(self.read(self.a)[0]["members"][0]["state"],"declined")
+
+    def test_signed_in_public_question_is_real_and_confirmation_is_requester_only(self):
+        project=self.invite(self.b)
+        self.invite(self.c,project)
+        self.submit(self.b,"join",consent=True,credit="Blue Lantern")
+        self.submit(self.c,"join",consent=True)
+        self.submit(self.b,"attempt")
+        self.submit(self.b,"outcome",step="explorer")
+        self.submit(self.b,"proposal",body="A short example")
+        self.submit(self.b,"question",body="Where is the violet screen?",
+                    source="https://github.com/syscoin/syscoin/issues/407")
+        q=self.member(self.b)["posts"][0]
+        store.init(self.path,self.now)
+        self.assertIsNotNone(q["ticket"])
+        self.assertNotIn("violet",str(self.read(self.c)))
+        self.assertNotIn("Lantern",str(self.read(self.c)))
+        self.assertNotIn("violet",str(cloud_view.snapshot(self.s.swarm,now=self.now)))
+        self.assertNotIn(self.b.email,str(self.read(self.a)))
+        briefing=cloud_briefing.read(self.s.swarm,now=self.now)
+        self.assertIn(q["ticket"],[r["id"] for r in briefing["items"] if r["category"]=="Case"])
+        details=cloud_briefing.details(self.s.swarm,f"case:{q['ticket']}",now=self.now)
+        self.assertEqual(details["lead_id"],"community-spanish")
+        self.assertNotIn("violet",str((briefing,details)))
+        with store.database(self.path) as db:
+            context={}
+            who=store.member(db,"community-spanish")
+            org_cases.attach(db,who,self.now,context)
+            case=context["daily_cases"][0]
+            self.assertEqual(case["id"],q["ticket"])
+            self.assertIn("explorer",case["title"])
+            self.assertNotIn("violet",str(context))
+            self.assertEqual(case["status"],"unanswered")
+            self.assertEqual(db.execute("SELECT count(*) FROM org_case_threads").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+        member=self.member(self.b)
+        with self.assertRaises(PermissionError):
+            self.act(self.b,"answer",member,post=q["id"],body="Forged",approved=True)
+        self.act(self.a,"answer",member,post=q["id"],body="Review the first step.",approved=True)
+        self.assertEqual(self.metrics()["question_resolution"]["missing"],1)
+        with self.assertRaises(store.Conflict):
+            self.act(self.b,"resolve",member,post=q["id"])
+        with self.assertRaises(PermissionError):
+            self.submit(self.c,"resolve",post=q["id"])
+        with self.assertRaises(PermissionError):
+            self.act(self.a,"resolve",self.member(self.b),post=q["id"])
+        self.submit(self.b,"reopen",post=q["id"])
+        self.assertEqual(self.metrics()["repeat_questions"]["numerator"],1)
+        self.act(self.a,"answer",self.member(self.b),post=q["id"],body="A clearer example.",approved=True)
+        self.submit(self.b,"resolve",post=q["id"])
+        self.assertEqual(self.metrics()["question_resolution"]["numerator"],1)
+        with store.database(self.path) as db:
+            self.assertFalse(org_cases.current(db,context))
+            self.assertEqual(db.execute("SELECT status FROM org_cases").fetchone()[0],"answered")
+            self.assertEqual(db.execute("SELECT count(*) FROM org_case_history").fetchone()[0],5)
+        self.assertEqual(self.submit(self.b,"withdraw"),[])
+        self.assertEqual(self.metrics()["question_resolution"]["numerator"],0)
+        self.assertEqual(self.metrics()["question_resolution"]["withdrawn"],1)
+        self.assertNotIn("violet",str(self.read(self.a)))
+        self.assertNotIn("Lantern",str(self.read(self.a)))
+        self.assertNotIn("Lantern",str(self.metrics()))
+
+    def test_earlier_window_and_actual_return_withdrawal_and_missing(self):
+        project=None
+        for i,p in enumerate(self.viewers[:6]):
+            project=self.invite(p,project)
+            self.submit(p,"join",consent=True,credit=f"Hidden {i}")
+            self.submit(p,"attempt")
+            if i<5:
+                self.submit(p,"outcome",step="completed" if i<4 else "network")
+        self.assertEqual(self.metrics()["onboarding_completion"]["missing"],1)
+        self.assertIsNone(self.metrics()["onboarding_completion"]["value"])
+        self.submit(self.viewers[5],"outcome",step="other")
+        self.now+=human.WEEK-1
+        with self.assertRaises(store.Conflict):
+            self.submit(self.b,"return",confirmed=True)
+        self.now+=1
+        complete=self.metrics()["onboarding_completion"]
+        self.assertEqual(complete["value"],4/6)
+        self.assertEqual(complete["first_stops"]["network"],1)
+        self.assertEqual(complete["ended_at"],complete["followup_start"])
+        with self.assertRaises(store.Conflict):
+            self.submit(self.viewers[5],"outcome",step="completed")
+        for p in self.viewers[:3]:
+            self.submit(p,"return",confirmed=True)
+        self.assertEqual(complete,self.metrics()["onboarding_completion"])
+        self.assertEqual(self.metrics()["return_7d"]["missing"],6)
+        self.assertIsNone(self.metrics()["return_7d"]["value"])
+        self.now+=human.WEEK
+        a=self.metrics()["return_7d"]
+        self.assertEqual((a["numerator"],a["denominator"],a["value"]),(3,6,0.5))
+        self.assertEqual(a["source"],"community")
+        self.assertEqual(a["subject"],project)
+        self.assertFalse(a["simulated"])
+        self.assertNotIn("Hidden",str(self.metrics()))
+        self.assertNotIn("example.invalid",str(self.metrics()))
+        self.now+=86400
+        store.init(self.path,self.now)
+        self.assertEqual(a,self.metrics()["return_7d"])
+        self.submit(self.b,"withdraw")
+        revised=self.metrics()["return_7d"]
+        self.assertNotEqual(a["id"],revised["id"])
+        self.assertEqual((revised["value"],revised["withdrawn"]),(2/5,1))
+        self.act(self.a,"revoke",self.member(self.c))
+        self.assertEqual(self.read(self.c),[])
+        self.assertEqual(self.metrics()["return_7d"]["status"],"inconclusive")
+        self.assertIsNone(self.metrics()["return_7d"]["value"])
+        self.invite(self.b,baseline=project)
+        self.assertEqual(self.read(self.a)[0]["baseline"],project)
+
+    def test_no_credit_for_an_invite_a_login_a_reading_or_an_early_return(self):
+        self.invite(self.b)
+        self.submit(self.b,"join",consent=True)
+        with store.database(self.path,write=True) as db:
+            db.execute("INSERT INTO org_reactions(member_id,created_at,outcome,previous,result) VALUES(?,?,'would_try','','')",
+                       ("spanish-examples",self.now))
+        with self.assertRaises(ValueError):
+            self.submit(self.b,"attempt",simulated=True)
+        self.assertEqual(self.metrics()["onboarding_completion"]["attempts"],0)
+        self.now+=human.WEEK-1
+        self.submit(self.b,"attempt")
+        self.now+=1
+        with self.assertRaises(store.Conflict):
+            self.submit(self.b,"return",confirmed=True)
+        self.now+=human.WEEK
+        with self.assertRaises(store.Conflict):
+            self.submit(self.b,"return",confirmed=True)
+        self.assertEqual(self.metrics()["return_7d"]["numerator"],0)
+        self.assertEqual(self.metrics()["return_7d"]["denominator"],1)
+        self.assertIsNone(self.metrics()["return_7d"]["value"])
+        self.assertEqual(self.metrics()["onboarding_completion"]["missing"],1)
+
+    def test_proposals_owner_feedback_removed_access_and_retry(self):
+        self.invite(self.b,kind="general")
+        self.submit(self.b,"join",consent=True,credit="Monitor")
+        with self.assertRaises(ValueError):
+            self.submit(self.b,"attempt")
+        with self.assertRaises(ValueError):
+            self.submit(self.b,"question",body="Bad source",source="https://example.invalid/private")
+        m=self.member(self.b)
+        self.act(self.b,"proposal",m,body="Try numbered buttons",request_id="saved_request_01")
+        with self.assertRaises(store.Conflict):
+            self.act(self.b,"proposal",m,body="Different text",request_id="saved_request_01")
+        p=self.member(self.b)["posts"][0]
+        self.act(self.a,"answer",self.member(self.b),post=p["id"],body="Thanks for sharing.",approved=True)
+        self.assertEqual(self.member(self.b)["posts"][0]["state"],"reviewed")
+        self.assertNotIn("onboarding_completion",self.metrics())
+        self.s.config.viewers=(self.c.email,)
+        with self.assertRaises(PermissionError):
+            self.read(self.b)
+
+    def test_withdraw_during_prepared_reply_does_not_match_next_case(self):
+        project=self.invite(self.b)
+        self.invite(self.c,project)
+        for whom in (self.b,self.c):
+            self.submit(whom,"join",consent=True)
+        self.submit(self.b,"question",body="Old question")
+        prepared={}
+        with store.database(self.path) as db:
+            org_cases.attach(db,store.member(db,"community-spanish"),self.now,prepared)
+            self.assertTrue(org_cases.current(db,prepared))
+        self.submit(self.b,"withdraw")
+        self.submit(self.c,"question",body="Different question")
+        with store.database(self.path) as db:
+            self.assertFalse(org_cases.current(db,prepared))
+            fresh={}
+            org_cases.attach(db,store.member(db,"community-spanish"),self.now,fresh)
+            self.assertTrue(org_cases.current(db,fresh))
+            self.assertNotEqual(prepared["daily_cases"][0]["title"],fresh["daily_cases"][0]["title"])
+
+    def test_same_person_cannot_fill_sample_and_late_confirmations_do_not_change_results(self):
+        project=self.invite(self.b)
+        self.submit(self.b,"join",consent=True)
+        for j in range(6):
+            self.submit(self.b,"question",body=f"Question {j}")
+            row=self.member(self.b)
+            post=row["posts"][0]["id"]
+            self.act(self.a,"answer",row,post=post,body=f"Answer {j}",approved=True)
+            if j<5:
+                self.submit(self.b,"resolve",post=post)
+        self.now+=human.WEEK*2
+        before=self.metrics()
+        questions=before["question_resolution"]
+        self.assertEqual((questions["people"],questions["denominator"],questions["missing"]),(1,5,1))
+        self.assertIsNone(questions["value"])
+        returns=before["return_7d"]
+        self.assertEqual(returns["initial_end"],returns["started_at"])
+        self.assertEqual(returns["started_at"]+human.WEEK,returns["ended_at"])
+        self.assertEqual(returns["initial_start"],self.start)
+        self.now+=store.DAY
+        self.submit(self.b,"resolve",post=post)
+        self.assertEqual(self.member(self.b)["posts"][0]["state"],"resolved")
+        self.assertEqual(before,self.metrics())
+        with self.assertRaises(store.Conflict):
+            self.invite(self.c,project)
+
+    def test_return_is_voluntary_and_aggregate_is_replaceable_after_full_withdrawal(self):
+        project=None
+        for person in self.viewers[:5]:
+            project=self.invite(person,project,kind="general") if project is None else self.invite(person,project)
+            self.submit(person,"join",consent=True)
+            self.submit(person,"proposal",body="Add captions")
+        self.now+=human.WEEK
+        with self.assertRaises(store.Conflict):
+            self.submit(self.b,"return",confirmed=False)
+        self.submit(self.b,"return",confirmed=True)
+        with self.assertRaises(store.Conflict):
+            self.submit(self.b,"return",confirmed=True)
+        for p in self.viewers[:5]:
+            self.read(p)
+        self.now+=human.WEEK
+        previous=self.metrics()["return_7d"]
+        self.assertEqual(previous["value"],1/5)
+        self.assertEqual(previous["status"],"observed")
+        self.assertEqual(previous["cohort"],"general")
+        for p in self.viewers[:5]:
+            self.submit(p,"withdraw")
+        latest=self.metrics()["return_7d"]
+        self.assertEqual((latest["withdrawn"],latest["denominator"],latest["missing"]),(5,0,0))
+        self.assertEqual(previous["subject"],latest["subject"])
+        self.assertNotEqual(previous["id"],latest["id"])
+        self.assertIsNone(latest["value"])
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_community_posts").fetchone()[0],0)
+
+    def test_scope_is_fixed_and_only_human_confirmations_count(self):
+        project=self.invite(self.b)
+        with self.assertRaises(ValueError):
+            self.act(self.a,"invite",email=self.c.email,project=project,approved=True,brief="New scope")
+        with self.assertRaises(ValueError):
+            self.invite(self.c,baseline=project)
+        for i,person in enumerate(self.viewers[:5]):
+            if i:
+                self.invite(person,project)
+            self.submit(person,"join",consent=True)
+            self.submit(person,"question",body=f"Private issue {i}")
+            member=self.member(person)
+            question=member["posts"][0]["id"]
+            self.act(self.a,"answer",member,body="Try this step.",approved=True,post=question)
+            self.submit(person,"resolve" if i<3 else "reopen",post=question)
+        self.now+=2*human.WEEK
+        results=self.metrics()
+        self.assertEqual(results["question_resolution"]["value"],3/5)
+        self.assertEqual(results["repeat_questions"]["value"],2/5)
+        self.assertEqual(len({r["id"] for r in results.values()}),4)
+        self.assertNotIn("Private issue",str(results))
+        self.assertNotIn("Try this step.",str(results))
+        with self.assertRaises(ValueError):
+            self.invite(self.c,kind="general",baseline=project)
+
+    def test_private_confirmation_cannot_resolve_or_erase_public_support(self):
+        self.invite(self.b)
+        self.submit(self.b,"join",consent=True)
+        self.submit(self.b,"question",body="Private issue")
+        member=self.member(self.b)
+        question=member["posts"][0]
+        with store.database(self.path,write=True) as db:
+            org_cases.act(db,self.now,dict(action="case_update",operation="link",revision=1,approved=True,
+                          case_id=question["ticket"],url="https://github.com/syscoin/syscoin/issues/407"))
+        self.act(self.a,"answer",member,body="Try this step.",approved=True,post=question["id"])
+        self.submit(self.b,"resolve",post=question["id"])
+        self.assertEqual(self.member(self.b)["posts"][0]["state"],"resolved")
+        self.submit(self.b,"withdraw")
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT status FROM org_cases").fetchone()[0],"unanswered")
+            self.assertEqual(db.execute("SELECT status FROM org_case_threads").fetchone()[0],"unanswered")
+            self.assertEqual(db.execute("SELECT count(*) FROM org_community_posts").fetchone()[0],0)
+
+    @skipUnless(all(find_spec(n) for n in ("fastapi","cryptography","psycopg","psycopg_pool")),
+                "Needs hosted API dependencies")
+    def test_signed_in_api_scope_with_no_network_or_pg(self):
+        from studio import cloud
+        self.enterContext(patch("time.time",return_value=self.now))
+        service=cloud.Service.__new__(cloud.Service)
+        service.config=self.s.config
+        service.config.origin="https://studio.example.invalid"
+        service.config.alias=""
+        service.config.model="offline"
+        service.swarm=self.s.swarm
+        actors={"allowed":self.b,"second":self.c,"owner":self.a,"old":self.a}
+        service.identity=SimpleNamespace(validate=lambda token,fresh=False:
+            actors.get(token) if not fresh or token!="old" else None)
+        app=cloud.routes(service)
+
+        async def request(session,op,data=None,origin=service.config.origin):
+            body=json.dumps(data).encode() if data is not None else b""
+            headers={"host":"studio.example.invalid","x-studio-request":"1",
+                     "cookie":cloud.SESSION+"="+session,"content-type":"application/json","origin":origin}
+            scope=dict(type="http",scheme="https",server=("studio.example.invalid",443),path="/api/studio",
+                       method="POST" if data is not None else "GET",query_string=("op="+op).encode(),
+                       headers=[(k.encode(),v.encode()) for k,v in headers.items()])
+            events=[]
+            async def send(event):
+                events.append(event)
+            async def receive():
+                return {"type":"http.request","body":body,"more_body":False}
+            await app(scope,receive,send)
+            self.assertIn((b"cache-control",b"private, no-store"),events[0]["headers"])
+            return events[0]["status"],json.loads(events[-1]["body"])
+
+        def call(session,op="community",data=None,code=200,**kw):
+            status,out=asyncio.run(request(session,op,data,**kw))
+            self.assertEqual(status,code,out)
+            return out
+
+        invite=dict(action="invite",email=self.b.email,approved=True,kind="general",
+                    label="First look",brief="Optional guide review",request_id=uuid4().hex)
+        call("anonymous",code=401)
+        self.assertEqual(call("allowed")["projects"],[])
+        call("allowed","settings",code=403)
+        call("allowed","messages",code=403)
+        call("allowed","contribute",invite,403)
+        call("old","contribute",invite,428)
+        call("owner","contribute",invite,403,origin="https://other.example.invalid")
+        with store.database(self.path) as db:
+            self.assertFalse(human.installed(db))
+        call("owner","contribute",invite)
+        member=call("allowed")["projects"][0]["members"][0]
+        self.assertEqual(call("second")["projects"],[])
+        reply=dict(member=member["id"],revision=member["revision"],action="join",
+                   consent=True,request_id=uuid4().hex)
+        call("second","contribute",reply,403)
+        a=call("allowed","contribute",reply)
+        self.assertEqual(a,call("allowed","contribute",reply))
+        call("allowed","contribute",dict(reply,credit="Edited"),409)
+        call("allowed","contribute",dict(reply,request_id=uuid4().hex),409)
+        call("allowed","contribute",dict(reply,role="owner",request_id=uuid4().hex),400)
+        service.config.viewers=()
+        call("allowed",code=403)
+        owner=call("owner")
+        self.assertFalse(owner["can_invite"])
+        m=owner["projects"][0]["members"][0]
+        revoke=dict(member=m["id"],revision=m["revision"],action="revoke",request_id=uuid4().hex)
+        call("owner","contribute",revoke)
+        service.config.viewers=(self.b.email,)
+        self.assertEqual(call("allowed")["projects"],[])

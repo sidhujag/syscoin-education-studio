@@ -15,6 +15,9 @@ from .org_semantic import hosted_index as _memory_index
 
 def run(service, *, interval=5, heartbeat=30):
     swarm = service.swarm
+    if not hasattr(service,"org_pull"):
+        from . import cloud_github
+        service.org_pull = cloud_github.factory()
     index = _memory_index()
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="recall") as recall:
         if index:
@@ -44,6 +47,23 @@ def _wait(stop, interval, workspace, revision):
             return
 
 
+def _external(db,swarm,now):
+    """Reuse the scheduler snapshot. Idle installations need no extra connections."""
+    from . import cloud_operations, cloud_requests, cloud_public, org_operations, org_requests
+    # Process interrupted reservations even after Stop. The worker rechecks
+    # authorizations under its own write lock and again at dispatch.
+    for ledger,worker in ((org_operations,cloud_operations),(org_requests,cloud_requests),(None,cloud_public)):
+        try:
+            if ledger is None:
+                due=worker.due(db,swarm,now)
+            else:
+                due=ledger.installed(db) and db.execute(worker._NEXT,(now,)).fetchone()
+            if due:
+                yield worker.tick
+        except Exception:
+            LOG.error("%s check unavailable. Rechecking saved state.",worker.__name__)
+
+
 def _schedule(service, interval, heartbeat):
     swarm = service.swarm
     first, registered = True, None
@@ -51,10 +71,15 @@ def _schedule(service, interval, heartbeat):
     active = set()
     due = 0
     maintenance = 0
-    from . import cloud_background, cloud_rental, cloud_sessions, cloud_mail, cloud_servers, cloud_events
+    from . import cloud_background, cloud_pull, cloud_rental, cloud_sessions, cloud_mail, cloud_servers, cloud_events, cloud_readings
+    tasks = (cloud_sessions.tick, cloud_rental.tick, cloud_background.tick, cloud_mail.tick, cloud_servers.tick)
+    if getattr(service,"org_pull",None) is not None:
+        tasks += (cloud_pull.tick,)
     dispatchers = {}
+    # Leave space for public readings and all three external ledgers, even
+    # while regular model turns occupy every authorized organization slot.
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
-          ThreadPoolExecutor(max_workers=service.config.workers+5,thread_name_prefix="organization") as workers):
+          ThreadPoolExecutor(max_workers=service.config.workers+len(tasks)+4,thread_name_prefix="organization") as workers):
         while not stop.is_set():
             revision=None
             try:
@@ -66,24 +91,17 @@ def _schedule(service, interval, heartbeat):
                 if pulse:
                     service.heartbeat()
                     due = time.monotonic()+heartbeat
+                scheduled = ()
                 if getattr(swarm,"org_server_capacity",None) and (pulse or time.monotonic()>=maintenance):
                     maintenance=time.monotonic()+interval
-                    for task in (cloud_sessions.tick, cloud_rental.tick, cloud_background.tick, cloud_mail.tick, cloud_servers.tick):
-                        if task in (cloud_rental.tick,cloud_servers.tick) and not pulse:
-                            continue
-                        prior=dispatchers.get(task)
-                        if stop.is_set() or prior and not prior.done():
-                            continue
-                        if prior and prior.exception():
-                            LOG.error("Dispatch unavailable. Existing reservations are preserved.")
-                        dispatchers[task]=workers.submit(task,service,batches) if task is cloud_servers.tick else workers.submit(task,service)
+                    scheduled = tasks + ((cloud_readings.tick,) if pulse and cloud_readings.enabled() else ())
                 free = service.config.workers-len(active)
                 # Don't start a second scheduler in the API. The transaction in
                 # process_one checks the latest plan again at claim and send.
-                if free:
+                if free or scheduled:
                     # Read this *before* planning so a concurrent owner post can't fall between
                     # the scheduling decision and the start of the watch.
-                    if interval>1 and hasattr(swarm.db_path,"revision"):
+                    if free and interval>1 and hasattr(swarm.db_path,"revision"):
                         try:
                             revision=swarm.db_path.revision()
                         except Exception:
@@ -92,10 +110,12 @@ def _schedule(service, interval, heartbeat):
                         now = int(time.time())
                         ctl = org_store.settings(db)
                         enabled = org_runtime.api_authorized(db,swarm)
-                        ready = enabled and org_runtime._ready(db,ctl,now)
+                        ready = free and enabled and org_runtime._ready(db,ctl,now)
                         if ready:
                             free = min(free,org_capacity.available(db,now,service.config.workers))
-                        hints=cloud_events.ready(db,now) if enabled and getattr(swarm,"org_server_capacity",None) else {}
+                        hints=cloud_events.ready(db,now) if free and enabled and getattr(swarm,"org_server_capacity",None) else {}
+                        if scheduled:
+                            scheduled += tuple(_external(db,swarm,now))
                     # Keep heartbeating while another deployment owns the workspace.
                     # A fresh Start synchronizes before this worker dispatches a turn.
                     if first or (enabled and registered != ctl["epoch"]):
@@ -105,6 +125,15 @@ def _schedule(service, interval, heartbeat):
                             hints = {}
                         elif enabled:
                             registered = ctl["epoch"]
+                    for task in scheduled:
+                        if task in (cloud_rental.tick,cloud_servers.tick) and not pulse:
+                            continue
+                        prior=dispatchers.get(task)
+                        if stop.is_set() or prior and not prior.done():
+                            continue
+                        if prior and prior.exception():
+                            LOG.error("Dispatch unavailable. Existing reservations are preserved.")
+                        dispatchers[task]=workers.submit(task,service,batches) if task is cloud_servers.tick else workers.submit(task,service)
                     for kind,key in hints.items():
                         task=cloud_sessions.tick if kind==cloud_events.SESSION else cloud_background.tick
                         prior=dispatchers.get(task)

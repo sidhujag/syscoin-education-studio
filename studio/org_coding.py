@@ -87,7 +87,12 @@ def previous(db,job):
            ORDER BY j.id DESC LIMIT 1""",
            (job["case_id"], job["id"], job["revision"], job["lead"], job["registration"])).fetchone()
     if prior:
-        return dict(prior,drafts=json.loads(prior["drafts"]))
+        from . import cloud_pull
+        reviewed=dict(prior,drafts=json.loads(prior["drafts"]))
+        pull=cloud_pull.read(db,dict(prior,repo=job["repo"]))
+        if pull and not pull["unconfirmed"] and pull.get("ci")=="failed":
+            reviewed["ci_failed"]=pull["failed"]
+        return reviewed
 
 
 def view(db, case_id, *, private=False):
@@ -259,12 +264,15 @@ def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None)
             raise Conflict("No matching Studio maintenance permission.")
     if provider!="api" or assigned_by not in ("owner","coordinator") or action not in ("code_issue","review_code","cancel_coding"):
         raise Conflict("Choose an owner-approved cloud assignment.")
+    if action=="code_issue":
+        from . import cloud_source
+        selected = db.execute("""SELECT * FROM org_repositories WHERE name=? AND registration=?
+            AND path IN ('cloud','deployment') AND can_submit=0""",
+            (data.get("repo"),data.get("registration"))).fetchone()
     if action=="code_issue" and (
             not ctl["enabled"] or data.get("model")!=hosted_model or data.get("confirm_source") is not True
             or data.get("confirm_sandbox") is not True or data.get("submit_pr") is not False
-            or not db.execute("""SELECT 1 FROM org_repositories WHERE name=? AND registration=?
-                AND path IN ('cloud','deployment') AND can_submit=0 AND runner=''""",
-                (data.get("repo"),data.get("registration"))).fetchone()):
+            or not selected or not cloud_source.allowed(selected)):
         raise Conflict("Review the cloud repository, source access and test costs before assigning.")
     case = prior = None
     if action!="code_issue" or "case_id" in data:
@@ -281,6 +289,8 @@ def act(db, ctl, data, provider, now, *, assigned_by="owner", hosted_model=None)
         db.execute("""INSERT INTO org_cloud_jobs(job_id,registration,repo,base,prior_turn)
                    VALUES(?,?,?,?,(SELECT coalesce(max(id),0) FROM org_turns))""",
                    (result["job_id"],data["registration"],data["repo"],data["base"]))
+        from . import cloud_pull
+        cloud_pull.bind(db,now,_latest(db,result["case_id"]))
         if data.get("background") is True:
             from . import cloud_background
             cloud_background.enable(db,result["job_id"])

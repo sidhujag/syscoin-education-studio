@@ -1,4 +1,4 @@
-"""One ephemeral Vercel Sandbox per pinned Python verification phase."""
+"""One network-disabled Vercel Sandbox per pinned verification phase."""
 import asyncio
 from base64 import b64decode
 from datetime import timedelta
@@ -72,6 +72,8 @@ def _supervise():
 
     if hashlib.sha256(Path("inputs.tgz").read_bytes()).hexdigest() != sys.argv[1]:
         raise SystemExit(2)
+    if any(Path(p).exists() or Path(p).is_symlink() for p in ("src","runner.py","tmp")):
+        raise SystemExit(2)
     with tarfile.open("inputs.tgz", "r:gz") as archive:
         archive.extractall(filter="data")
     scratch = Path.cwd() / "tmp"
@@ -79,11 +81,12 @@ def _supervise():
     env = {"HOME": str(scratch), "TMPDIR": str(scratch), "PATH": ""}
     with TemporaryFile() as log, TemporaryFile() as receipt:
         fd = receipt.fileno()
-        args = json.dumps([fd, sys.argv[2], json.loads(sys.argv[3])])
+        native = [json.loads(sys.argv[4])] if len(sys.argv)==5 else []
+        args = json.dumps([fd, sys.argv[2], json.loads(sys.argv[3]), *native])
         try:
             code = subprocess.run([sys.executable, "-I", "-B", "-S", "-u", "runner.py", args],
                                   pass_fds=(fd,), env=env, stdin=subprocess.DEVNULL, stdout=log,
-                                  stderr=subprocess.STDOUT, timeout=30).returncode
+                                  stderr=subprocess.STDOUT, timeout=300 if native else 30).returncode
         except subprocess.TimeoutExpired:
             code = None
         receipt.seek(0)
@@ -103,12 +106,16 @@ class _Upload(BytesIO):
         return len(data) if self.measure or self.size > _MAX_UPLOAD else super().write(data)
 
 
-def _bundle(folder, *, measure=False,studio=False):
+def _bundle(folder, *, measure=False, studio=False, native=False):
     # Only the literal Git export and the explicit test overlay are in src.
     # Never upload the working checkout, Git config, logs or daemon environment.
-    runner = ("import os, sys, json, unittest\nfrom pathlib import Path\nfrom hashlib import sha256\n"
-              + inspect.getsource(org_ci._top) + inspect.getsource(org_ci._checks)
-              + inspect.getsource(_child) + f"\n_child(_checks,{STUDIO_SCOPE if studio else ()!r})\n").encode()
+    if native:
+        from . import org_native
+        runner=inspect.getsource(org_native).encode()
+    else:
+        runner = ("import os, sys, json, unittest\nfrom pathlib import Path\nfrom hashlib import sha256\n"
+                  + inspect.getsource(org_ci._top) + inspect.getsource(org_ci._checks)
+                  + inspect.getsource(_child) + f"\n_child(_checks,{STUDIO_SCOPE if studio else ()!r})\n").encode()
     stream = _Upload(measure)
     root = folder if measure else folder / "src"
     with tarfile.open(fileobj=stream, mode="w:gz", compresslevel=1) as archive:
@@ -138,12 +145,12 @@ def _bundle(folder, *, measure=False,studio=False):
     return stream.getvalue()
 
 
-def preflight(work: Path, *, studio=False):
+def preflight(work: Path, *, studio=False, native=False):
     """Measure the unmodified checkout before inference. Recheck each actual overlay in _launch."""
-    _bundle(work, measure=True,studio=studio)
+    _bundle(work, measure=True,studio=studio,native=native)
 
 
-async def _execute(payload, job, tests, guard):
+async def _execute(payload, job, tests, guard, native=None):
     sdk = _sdk()
     options = sdk.SandboxServiceOptions(request_timeout=timedelta(seconds=12),
                                         file_transfer_timeout=timedelta(seconds=25))
@@ -151,9 +158,11 @@ async def _execute(payload, job, tests, guard):
     try:
         # A retried create must target the same unique name, never a second VM.
         name, policy = "ci-" + uuid4().hex, sdk.NetworkPolicy.deny_all()
+        source = {"source":sdk.SnapshotSource(snapshot_id=native["snapshot"])} if native else {}
         guard(starting=True)
         async with client.create_sandbox(name=name, network_policy=policy,
-                                         persistent=False, execution_time_limit=90, destroy=True) as box:
+                                         persistent=False, execution_time_limit=420 if native else 90,
+                                         destroy=True, **source) as box:
             # Use an exact session. Never resume a stopped sandbox on a new VM.
             session = box.current_session
             if session is None or getattr(session.network_policy, "mode", None) != "deny-all":
@@ -162,8 +171,10 @@ async def _execute(payload, job, tests, guard):
             await session.fs.write_bytes("inputs.tgz", payload)
             args = ["-I", "-B", "-S", "-u", "-c", inspect.getsource(_supervise) + "\n_supervise()",
                     sha256(payload).hexdigest(), job, json.dumps(tests)]
+            if native:
+                args.append(json.dumps({k:v for k,v in native.items() if k!="snapshot"}))
             guard()
-            result = await session.run_command("python3", args, capture_output=True, kill_after=45)
+            result = await session.run_command("python3", args, capture_output=True, kill_after=315 if native else 45)
             if result.returncode != 0 or result.session_id != session.id:
                 raise Refused(_UNAVAILABLE)
             return result.stdout
@@ -171,12 +182,12 @@ async def _execute(payload, job, tests, guard):
         await client.aclose()
 
 
-async def _phase(payload, job, tests, guard):
+async def _phase(payload, job, tests, guard, native=None):
     # The SDK's output stream has no default read timeout. Poll for owner Stop
     # and reserve an independent deadline for stopping and destroying the VM.
-    task = asyncio.create_task(_execute(payload, job, tests, guard))
+    task = asyncio.create_task(_execute(payload, job, tests, guard, native))
     try:
-        async with asyncio.timeout(_PHASE_SECONDS):
+        async with asyncio.timeout(390 if native else _PHASE_SECONDS):
             while not task.done():
                 await asyncio.wait([task], timeout=1)
                 if not task.done():
@@ -191,7 +202,7 @@ async def _phase(payload, job, tests, guard):
                 await asyncio.gather(task, return_exceptions=True)
 
 
-def _launch(folder, job, tests, extra, guard, *, on_start=None, studio=False):
+def _launch(folder, job, tests, extra, guard, *, on_start=None, studio=False, native=None):
     stopped = None
 
     def live(*, starting=False):
@@ -204,9 +215,9 @@ def _launch(folder, job, tests, extra, guard, *, on_start=None, studio=False):
             stopped = exc
             raise
 
-    payload = _bundle(folder,studio=studio)
+    payload = _bundle(folder,studio=studio,native=native)
     try:
-        raw = asyncio.run(_phase(payload, job, tests, live))
+        raw = asyncio.run(_phase(payload, job, tests, live, native))
         if not raw or len(raw) > org_ci._MAX_LOG * 2:
             raise Refused(_UNAVAILABLE)
         code, receipt, encoded = json.loads(raw)
@@ -223,9 +234,14 @@ def _launch(folder, job, tests, extra, guard, *, on_start=None, studio=False):
         raise Refused(_UNAVAILABLE) from None
 
 
-def run(work: Path, base, head, tests, commands, artifacts, guard, *, on_start=None,studio=False):
+def run(work: Path, base, head, tests, commands, artifacts, guard, *, on_start=None,studio=False,native=None):
     """Exactly five isolated phases. No custom extra commands or local fallback."""
-    if commands != []:
-        raise Refused("Cloud checks require the standard five unittest phases.")
-    return org_ci._run(work,base,head,tests,commands,artifacts,guard,
-                       partial(_launch,on_start=on_start,studio=studio))
+    if commands != [] or (native is not None and studio):
+        raise Refused("Cloud checks require the five fixed phases for the registered profile.")
+    if native is not None:
+        from . import cloud_profiles
+        cloud_profiles.parse(native)
+    launch=partial(_launch,on_start=on_start,studio=studio)
+    if native:
+        launch=partial(launch,native=native)
+    return org_ci._run(work,base,head,tests,commands,artifacts,guard,launch,native=native)

@@ -189,7 +189,7 @@ class PrivateDelivery(TestCase):
             self.assertTrue(db.execute("SELECT unread FROM org_events WHERE id=?",(second,)).fetchone()[0])
             self.assertFalse(db.execute("SELECT 1 FROM org_mail_requests").fetchone())
 
-    def test_account_reply_uses_only_the_requested_service_for_matching_handles(self):
+    def check_matching_handles(self,question):
         from studio import cloud_mail
         with self.db() as db:
             for channel,identifier,label in (("x","help","Support"),("x","Demo","Social"),
@@ -197,7 +197,7 @@ class PrivateDelivery(TestCase):
                 self.assertIn("Saved",save(db,"coordinator",self.w.f.now,
                     dict(MEMO,channel=channel,identifier=identifier,label=label)))
         cloud_mail.configure(self.w.path,"botsinbox:coordinator",1,True,self.w.f.now)
-        q=self.ask("Which Reddit handle did you save?")
+        q=self.ask(question)
         self.ask("What's the X handle?")
         self.reply("@accounts",email_plan="manager",private_question=q,
                    report="I remember @Demo. I asked for help.")
@@ -208,6 +208,15 @@ class PrivateDelivery(TestCase):
             self.assertNotIn("Support",body)
             self.assertNotIn("Social",body)
             self.assertNotIn("asked for help",body)
+
+    def test_account_reply_uses_only_the_requested_service_for_matching_handles(self):
+        self.check_matching_handles("Which Reddit handle did you save?")
+
+    def test_service_can_come_before_the_request(self):
+        self.check_matching_handles("For Reddit, which handle did you save?")
+
+    def test_specific_service_takes_precedence_over_the_word_accounts(self):
+        self.check_matching_handles("Which of your accounts is the Reddit account?")
 
     def test_held_setup_retains_requested_account_without_uncommitted_prose(self):
         from studio import cloud_mail

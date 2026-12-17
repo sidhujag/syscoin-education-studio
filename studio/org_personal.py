@@ -269,13 +269,16 @@ def _named(site):
     return rf"(?:{site} {_ACCOUNT}|{_ACCOUNT} (?:for|on|de|en) {site})"
 
 
-_CHANNEL_NAME=(
+_IDENTIFIER=re.compile(
     r"(?:(?P<email>e-?mails?(?: address(?:es)?)?|(?:direcci[oó]n de )?correos?(?: electr[oó]nicos?)?)"
     r"|(?P<reddit>"+_named("reddit")+r")|(?P<x>"+_named("(?:x|twitter)")+r")"
-    r"|(?P<social>social(?: media)? "+_ACCOUNT+r"|redes sociales)|(?P<all>accounts|cuentas))")
-_TOPIC=re.compile(r"\b"+_CHANNEL_NAME+r"\b")
-_IDENTIFIER=re.compile(_CHANNEL_NAME+
+    r"|(?P<social>social(?: media)? "+_ACCOUNT+r"|redes sociales)|(?P<all>accounts|cuentas))"
     r"(?=$|[?.!,;]| (?:please|por favor|again|now|ahora|and|or|y|o|for|para)\b)")
+
+# Only narrow an already authorized lookup. A service can be named anywhere
+# in the question. Generic words such as "accounts" do not grant wider scope.
+_SERVICE=re.compile(r"(?<![\w@])(?:(?P<x>x|twitter)|(?P<reddit>reddit)|"
+                    r"(?P<email>e-?mails?|correos?|botsinbox|agentmail))\b")
 
 
 def handles(db,who,now,query):
@@ -384,8 +387,7 @@ def apply(db,who,context,result,now,*,inputs=None):
             source=result.get("private_question",ids[0] if len(ids)==1 else None)
             question=next((m["body"] for m in context.get("messages",())
                            if source and m.get("id")==source and m.get("sender")=="owner"),"")
-            requested={m.lastgroup for m in _TOPIC.finditer(question.casefold())}
-            selected=requested if requested.isdisjoint({"all","social"}) else set()
+            selected={m.lastgroup for m in _SERVICE.finditer(question.casefold())}
             present={row["channel"] for row in rows}
             missing=[_PROVIDERS.get(c,c) for c in _CHANNELS if c in selected-present]
             receipt=("I have no saved account for "+", ".join(missing)+". " if missing else "")+held

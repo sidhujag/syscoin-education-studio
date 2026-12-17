@@ -88,6 +88,19 @@ class GroupSources(TestCase):
         self.assertTrue(self.history(org_chat.pair(self.boss,h.PEER))["items"][-1]["held"])
         self.assertNotIn(memory.FACT,str(self.t.turn(h.PEER,"Check the agenda.")))
 
+    def test_later_independent_post_keeps_its_body_without_replaying_the_opening_title(self):
+        self.launch(room())
+        update="The agenda now includes a spelling check. No reply needed."
+        self.t.turn(self.boss,"Post the independent agenda.",
+                    messages=[dict(action="group_message",group_id=1,body=update)])
+        self.correct()
+        self.f.restart()
+        packet=self.t.turn(self.boss,"Is the agenda still available?")
+        post,=[m for m in packet["last_moves"] if m["body"]==update]
+        self.assertEqual(post["title"],"group:1")
+        self.assertNotIn(memory.FACT,str(packet))
+        self.assertIn(update,str(self.history()))
+
     def test_independent_group_reply_mention_and_owner_history_keep_their_own_text(self):
         self.launch(room())
         self.f.owner_action("group_message",group_id=1,revision=1,body="@Bina Voss When is the review?")

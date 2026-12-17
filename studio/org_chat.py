@@ -113,7 +113,7 @@ def answer(db, actor, report, messages):
             db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)", (report,msg["id"]))
 
 
-def _asks_for_permission(text):
+def _asks_for_permission(text,*,subject=False):
     """Keep requests on the decision route. Reporting a failure or a past grant is news."""
     from . import org_inboxes
     permission=r"(?:access|permissions?|approval|authori[sz]ation|acceso|permisos?|aprobaci[oó]n|autorizaci[oó]n)"
@@ -123,6 +123,7 @@ def _asks_for_permission(text):
                 lambda m:" … . " if m[0][-2] in ".!?" else " … ",text)
     # Keep a trailing "please" on the question, but split before "please approve".
     text=re.sub(r",\s*(please|por favor)(?=[.!?]|$)",r" \1",text)
+    text=re.sub(r"\b(please|por favor),\s+",r"\1 ",text)
     for part in re.split(r"[.!¿¡,;:—–\n]|(?<=\?)|\s+(?:and|but|y|pero)\s+(?=(?:i|we|please|necesit\w+|solicit\w+|por favor)\b)",text):
         clause=" ".join(part.split())
         if not clause:
@@ -143,22 +144,27 @@ def _asks_for_permission(text):
                       r"puedo|podemos|podr[ií]amos|me|nos|please|kindly|por favor) )+","",clause)
         if action==clause and action.startswith(("have ","tener ")):
             continue
-        if action==clause:
-            # Bare "reconnect" can be the subject of a status report. Only
-            # check that subject's predicate. A failed import, for instance,
-            # can still be the object of a genuine permission request.
-            if re.match(r"(?:reconnect|connect|link|set up|request|grant) "
-                        r"(?:(?:to|for|with|on) (?:(?!to |for |the failed )[\w-]+ ){1,6})?"
-                        r"(?:failed|fails|succeeded|worked|completed|timed out|is|was|has|unavailable|expired)\b",action):
+        if action==clause and not clause.endswith((" please"," por favor")):
+            # A two-word heading such as "Reconnect issue" can just
+            # label the news. Keep direct commands and questions separate.
+            if (subject and re.fullmatch(r"(?:reconnect|connect)\s+[\w-]+",text.strip())
+                    and not clause.endswith((" now"," again"))):
                 continue
-            if (re.match(r"(?:re)?conectar\b",action) and
-                    re.search(r"\b(?:falló|volvió a fallar|funcionó|resultó|fue|tardó)\b",action)):
-                continue
-            # English "set up" and Spanish "solicitamos" share past and
-            # present forms. Past-time modifiers distinguish the short reports.
+            # A bare action can name the subject of an update. Ignore a
+            # purpose or relative clause describing the requested object.
+            main=re.split(r" (?:that|which|para|que) ",action,maxsplit=1)[0]
+            statement=re.match(r"(?:reconnect|connect|link|set up|request|grant|(?:re)?conectar) (.+)",main)
+            if statement:
+                head=re.split(r" (?:to|for) ",statement[1],maxsplit=1)[0]
+                status=re.search(r"^status\b|\b(?:successful|failed|fails|failing|succeeded|worked|completed|timed out|"
+                                 r"is|was|has|unavailable|expired|\w+ó|fue|sigue|está)\b",head)
+                # "Reconnect the failed service" asks for an action.
+                if status and not re.search(r"\b(?:the|an?|my|our|your) $",head[:status.start()]):
+                    continue
+            # A past-time adjunct dates the action, unlike "informe de ayer".
             if (action.startswith(("set up ","solicitamos ")) and
-                    re.search(r"\b(?:yesterday|last (?:night|week)|this morning|ago|ayer|anoche|"
-                              r"esta mañana|la semana pasada|el mes pasado|hace \d+ \w+)\b",action)):
+                    re.search(r"(?<!de )\b(?:yesterday|last (?:night|week)|this morning|ago|ayer|anoche|"
+                              r"esta mañana|la semana pasada|el mes pasado|hace \w+ \w+)$",main)):
                 continue
         if re.match(r"(?:approve|authori[sz]e|allow|let|enable|activate|reconnect|connect|configure|set up|turn on|"
                     r"aprueba|aprobar|autorizas?|autorizar|habilitar?|activar?|(?:re)?conectar?|configurar?|vincular?)\b",action):
@@ -203,7 +209,7 @@ def owner_update(db,now,who,context,mail,work_id,*,reports=()):
     actor=who["id"]
     subject=store.clean(mail["subject"],125,"subject",optional=True) or "Update"
     body=store.clean(mail["body"],1200,"message")
-    if _asks_for_permission(subject) or _asks_for_permission(body):
+    if _asks_for_permission(subject,subject=True) or _asks_for_permission(body):
         return
     attachment=org_work.attachment(db,context,mail.get("attach_work",0),work_id)
     def key(text):

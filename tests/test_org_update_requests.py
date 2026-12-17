@@ -102,6 +102,33 @@ class UpdateRequests(TestCase):
             with self.subTest(text=text):
                 self.assertTrue(org_chat._asks_for_permission(text))
 
+    def test_bare_headings_are_not_commands_in_the_body(self):
+        for noun in ("issue","problems","update","failure","status"):
+            with self.subTest(noun=noun):
+                self.assertFalse(org_chat._asks_for_permission("Reconnect "+noun,subject=True))
+        self.assertTrue(org_chat._asks_for_permission("Reconnect accounts"))
+        for request in ("Reconnect now","Reconnect the failed service.","Can you reconnect the service?",
+                        "Grant the team access to the project that was approved."):
+            with self.subTest(request=request):
+                self.assertTrue(org_chat._asks_for_permission(request,subject=True))
+
+    def test_reported_action_and_requested_action_have_different_subjects(self):
+        for report,request in (
+            ("Reconnect status", "Reconnect the inbox to retry the failed delivery."),
+            ("Reconnect successful", "Reconnect to the service that failed."),
+            ("Reconnect attempt failed. Two replies are waiting.", "Reconnect the failed service."),
+            ("Reconnect still failing.", "Reconnect the failing inbox."),
+            ("Reconnect to the service failed twice.", "Reconnect to the service to verify status."),
+            ("Set up the phone yesterday.", "Set up the phone that arrived yesterday."),
+            ("Conectar el buzón sigue fallando.", "Conectar el buzón que falló ayer."),
+            ("Solicitamos acceso al buzón hace una hora.", "Solicitamos acceso al informe de ayer, por favor."),
+            ("Solicitamos acceso al panel hace dos días.", "Solicitamos acceso al informe de ayer."),
+        ):
+            with self.subTest(report=report):
+                self.assertFalse(org_chat._asks_for_permission(report))
+            with self.subTest(request=request):
+                self.assertTrue(org_chat._asks_for_permission(request))
+
     def turn(self,subject,body,**fields):
         t=updates.PrivateUpdates()
         self.addCleanup(t.doCleanups)
@@ -137,3 +164,14 @@ class UpdateRequests(TestCase):
         question="Should we publish the release notes?"
         self.assertEqual(self.turn("Release","I'd like your approval to publish the revised notes.",
                                    signal="owner",report=question),([],[question],1))
+
+    def test_recovery_heading_keeps_news_and_a_separate_decision(self):
+        question="Should we publish the release notes?"
+        news="All five inboxes are receiving mail again."
+        self.assertEqual(self.turn("Reconnect successful",news,signal="owner",report=question),
+                         ([news],[question],2))
+
+    def test_past_date_in_requested_item_does_not_turn_an_ask_into_news(self):
+        question="¿Aprobamos la traducción?"
+        ask="Solicitamos acceso al informe de ayer, por favor."
+        self.assertEqual(self.turn("Soporte",ask,signal="owner",report=question),([],[question],1))

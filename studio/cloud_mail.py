@@ -35,7 +35,7 @@ def verify_links(key, raw):
     return rows
 
 
-def _link(db,provider,rows,now):
+def _link(db,provider,rows,now,continuous):
     # Do not renew permission for omitted inboxes on a subset reconnect.
     db.execute("""UPDATE org_accounts SET issue='Inbox not selected.', key_ref=''
         WHERE channel='email' AND provider=?""",(provider,))
@@ -51,8 +51,12 @@ def _link(db,provider,rows,now):
         if old:
             if [tuple(r) for r in old]!=[(actor,provider,ident,address)]:
                 raise store.Conflict("Inbox already assigned.")
-            db.execute("""UPDATE org_accounts SET issue='',checked_at=?,next_at=max(?,cursor),
-                          key_ref=provider WHERE member_id=? AND channel='email'""",(now,now,actor))
+            # The provider reads an inclusive cursor. Skip the entire second of
+            # reauthorization unless access to this exact inbox was uninterrupted.
+            cutoff=0 if actor in continuous else now+1
+            db.execute("""UPDATE org_accounts SET issue='',checked_at=?,next_at=max(?,cursor,?),
+                          cursor=max(cursor,?),key_ref=provider WHERE member_id=? AND channel='email'""",
+                       (now,now,cutoff,cutoff,actor))
         else:
             # No historical mail, creation request, or agent wake on reconnect.
             db.execute("""INSERT INTO org_accounts(
@@ -71,31 +75,44 @@ def configure(path,provider,revision,enabled,now,*,links=None):
             store.member(db,target)
             if links and [r["member_id"] for r in links]!=[target]:
                 raise ValueError("Select only this member's inbox.")
+        previous=db.execute("SELECT enabled FROM org_mail_pool WHERE provider=?",(provider,)).fetchone()
+        was=previous[0] if previous else 0
+        # Capture selected IDs before _link invalidates omitted ones. A key
+        # renewal on a continuous grant must not discard undelivered messages.
+        continuous={row[0] for row in db.execute("""SELECT member_id FROM org_accounts
+            WHERE channel='email' AND provider=? AND key_ref!=''""",(provider,))} if was and links else set()
         mode=inbox.EXISTING_ONLY if links else int(enabled)
         db.execute("INSERT OR REPLACE INTO org_mail_pool VALUES(?,?,?,0)",(provider,revision,mode))
         if mode==1:
-            db.execute("""UPDATE org_accounts SET key_ref=provider WHERE channel='email'
-                          AND provider=? AND key_ref=''""",(provider,))
+            db.execute("""UPDATE org_accounts SET key_ref=provider,cursor=max(cursor,?)
+                          WHERE channel='email' AND provider=? AND (?=0 OR key_ref='')""",
+                       (now+1,provider,was))
+            if was!=1:
+                # Reconcile unknown creation on its original client ID, without
+                # extending mail access across a lapse in consent.
+                db.execute("""UPDATE org_enrollment SET decided_at=? WHERE lower(plan)=?
+                            AND NOT EXISTS(SELECT 1 FROM org_accounts WHERE member_id=org_enrollment.member_id
+                             AND channel='email')""",(now+1,provider))
             db.execute("INSERT OR IGNORE INTO org_enrollment_policy VALUES(1)")
             # A new option reopens unresolved choices, but a possibly
             # submitted request must retain its original provider and ID.
             db.execute("""UPDATE org_enrollment SET decided_at=NULL,plan='' WHERE decided_at IS NOT NULL
-                AND (? IS NULL OR member_id=?)
+                AND ?!=1 AND (? IS NULL OR member_id=?)
                 AND lower(plan) NOT IN (SELECT provider FROM org_mail_pool WHERE enabled=1)
                 AND member_id NOT IN (SELECT member_id FROM org_mail_requests)
                 AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=org_enrollment.member_id
-                    AND a.channel='email')""",(target,target))
+                    AND a.channel='email')""",(was,target,target))
             for row in list(inbox._email_states(db,actor=target)):
                 if not row["linked"] and row["state"]=="unassigned":
                     inbox.enroll(db,now,row["id"])
         elif not db.execute("SELECT 1 FROM org_mail_pool WHERE enabled=1").fetchone():
             db.execute("DELETE FROM org_enrollment_policy")
-        db.execute("""UPDATE org_accounts SET next_at=?,lease=NULL,deadline=0,
+        db.execute("""UPDATE org_accounts SET next_at=max(?,cursor),lease=NULL,deadline=0,
                    issue=? WHERE channel='email' AND provider=?""",
                    (now,"Verify the new connection." if enabled else "Provider disconnected.",provider))
         db.execute("UPDATE org_mail_requests SET next_at=?,attempt='' WHERE provider=?",(now,provider))
         if links:
-            _link(db,provider,links,now)
+            _link(db,provider,links,now,continuous)
             for row in links:
                 org_mailbox.receipt(db,row["member_id"],now,address=row["address"])
         if mode!=1:
@@ -122,7 +139,7 @@ _NEXT="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS
            AND NOT EXISTS(SELECT 1 FROM org_mail_requests other WHERE other.provider=p.provider
                AND other.attempt!='' AND other.next_at>?)
            AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=m.id AND a.channel='email')
-           ORDER BY e.decided_at,m.id LIMIT 1"""
+           ORDER BY x.member_id IS NULL,e.decided_at,m.id LIMIT 1"""
 
 
 def _reserve(path,now):
@@ -185,11 +202,11 @@ def _provision(service,now,clock):
         at=int(clock())
         # Recovery may confirm the original creation hours later. Start
         # the first poll at consent time so invitations in that gap survive.
-        since=max(at-30*store.DAY,min(requested or now,at))
+        since=max(at-30*store.DAY,min(requested or now,at+1))
         if result and db.execute("""INSERT OR IGNORE INTO org_accounts(
                  member_id,channel,provider,account_id,handle,key_ref,checked_at,cursor,next_at)
                  VALUES(?,'email',?,?,?,?,?,?,?)""",
-                 (actor,provider,result["account_id"],result["handle"],provider,at,since,at)).rowcount:
+                 (actor,provider,result["account_id"],result["handle"],provider,at,since,max(at,since))).rowcount:
             db.execute("DELETE FROM org_mail_requests WHERE member_id=?",(actor,))
             store.event(db,at,"studio","account","Email ready",peer=actor)
             org_mailbox.receipt(db,actor,at,address=result["handle"])
@@ -213,7 +230,7 @@ def _pause(db,provider,now,reason,*,full=False):
         # Pausing the key does not lose a member's persisted choice. Keep
         # private follow-ups for requests which resume under a later grant.
         terminal=full and not db.execute("SELECT 1 FROM org_mail_requests WHERE member_id=?",(actor,)).fetchone()
-        org_mailbox.receipt(db,actor,now,problem=reason,waiting=not terminal)
+        org_mailbox.receipt(db,actor,now,problem=reason,waiting=0 if terminal else org_mailbox.PAUSED)
         if terminal:
             db.execute("UPDATE org_enrollment SET plan='',decided_at=? WHERE member_id=?",(now,actor))
 

@@ -404,6 +404,9 @@ function memberName(id){
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
 function resetThread(){
+  meetRequest=null;
+  $("meet-notice").hidden=true;
+  setFormer(false);
   drawMeet();
   $("group-status").hidden=true;$("group-status").replaceChildren();
   inboxTarget=null;inbox.release();
@@ -682,8 +685,18 @@ function openPage(cursor){
   $("messages").replaceChildren(node("p","empty","Loading messages…"));
   refresh();
 }
+function setFormer(value){
+  $("detail").classList.toggle("former",value);
+  $("former-note").hidden=!value;
+  $("draft").readOnly=value;
+  $("post").disabled=busy||value;
+  if(value){
+    $("direct-mode").hidden=true;
+    drawMeet();
+  }
+}
 function drawDirect(){
-  const show=owner()&&session.direct_model&&selected&&!thread&&!state.enabled&&!steering.selected();
+  const show=owner()&&session.direct_model&&roster.has(selected)&&!thread&&!state.enabled&&!steering.selected();
   const bar=$("direct-mode");
   // A Stop in another tab must never turn a queued draft into a paid request.
   if(show&&bar.hidden&&chat.hasDraft())$("direct-now").checked=false;
@@ -702,7 +715,7 @@ function drawDirect(){
 $("direct-now").onchange=drawDirect;
 $("steer").addEventListener("click",()=>queueMicrotask(drawDirect));
 async function requestReply(member,id,revision,model){
-  if(retired||!owner()||replying.has(member)||!id)return;
+  if(retired||!owner()||!roster.has(member)||replying.has(member)||!id)return;
   const here=()=>!retired&&selected===member&&!thread;
   $("receipt").dataset.reply=String(id);
   replying.set(member,id);
@@ -731,19 +744,34 @@ $("direct-ask").onclick=()=>{
     requestReply(selected,direct.id,state.version,session.direct_model);
   }
 };
-let meetRequest=null;
-function drawMeet(meet){
+let meetRequest=null,lastMeet=null,meetTimer,meetStale=false;
+$("meet-dismiss").onclick=()=>$("meet-notice").hidden=true;
+function drawMeet(meet,stale=false){
   // A fresh server observation supersedes the operation on the old visit.
   // A late response must neither redraw it nor unlock the next operation.
   const person=selected;
-  if(!meet||meetRequest?.person!==person)meetRequest=null;
+  clearTimeout(meetTimer);
+  if(meetRequest?.person!==person)meetRequest=null;
+  if(!roster.has(person))meet=null;
+  if(!meet&&meetRequest){
+    // Losing the invitation does not confirm the outcome of this request.
+    text("meet-warning","Earlier Meet "+(meetRequest.choice==="leave"?"Leave":"change")+" unconfirmed. Check Meet.");
+    $("meet-notice").hidden=false;
+    meetRequest=null;
+  }
+  lastMeet=meet||null;
+  const expired=()=>!!meet?.ends&&Date.now()>=meet.ends*1000;
+  meetStale=stale||expired();
+  if(meet?.ends&&!expired()){
+    meetTimer=setTimeout(()=>drawMeet(meet,true),meet.ends*1000-Date.now());
+  }
   if(meetRequest&&meetRequest.reference!==meet.reference){
     if(meetRequest.choice!=="leave"||!meet.actions.includes("leave"))meetRequest=null;
     else meetRequest={person,reference:meet.reference,choice:"leave",failed:true};
   }
   const transferring=meetRequest&&!meetRequest.failed&&meetRequest.choice!=="leave";
   if(transferring||["return","connected","connecting"].includes(meet?.state))voice.prepareTransfer();
-  voice.meeting(transferring?"return":meet?.state);
+  voice.meeting(meetStale?"loading":transferring?"return":meet?.state);
   const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
   if(!meet){
     bar.hidden=true;
@@ -756,14 +784,20 @@ function drawMeet(meet){
   const label=waiting?"waiting for your call to end":{ready:"waiting to join",active:"connecting",return:"rejoining",decide:"disconnected",
     dropped:"checking connection",out:"out of call"}[meet.state]||meet.state;
   const warning=meetRequest?.failed?" · "+(meetRequest.choice==="leave"?"Leave unconfirmed. Try again.":"Change unconfirmed. Try again."):"";
-  text("meet-status","Meet · "+label+warning);
+  text("meet-status",meetStale?"Meet · status unconfirmed. Checking again."+
+    (meetRequest?.failed?" "+(meetRequest.choice==="leave"?"Leave":"Change")+" unconfirmed.":""):
+    "Meet · "+label+warning);
   leave.hidden=!meet.actions.includes("leave");
   const intent=meet.actions.includes("rejoin")?"rejoin":"join";
   back.hidden=!meet.actions.includes(intent)||meet.state==="ready";
   text("meet-return",intent==="join"?"Join":"Rejoin");
-  leave.disabled=back.disabled=!!meetRequest&&!meetRequest.failed;
+  const pending=!!meetRequest&&!meetRequest.failed;
+  // A scoped Leave can protect privacy until this exact invitation expires.
+  leave.disabled=pending||expired()||(meetStale&&!meet.ends);
+  back.disabled=pending||meetStale;
   async function send(choice){
-    if(retired||!owner()||thread||person!==selected||meetRequest&&!meetRequest.failed)return;
+    if(retired||!owner()||thread||person!==selected||!roster.has(person)||meetRequest&&!meetRequest.failed||
+       expired()||meetStale&&(choice!=="leave"||!meet.ends))return;
     if(choice!=="leave")voice.prepareTransfer();
     const request=meetRequest={person,reference:meet.reference,choice};
     leave.disabled=back.disabled=true;
@@ -776,7 +810,7 @@ function drawMeet(meet){
     }catch{
       if(meetRequest!==request||retired||!owner()||person!==selected||thread)return;
       request.failed=true;
-      drawMeet(meet);
+      drawMeet(meet,meetStale);
     }
     version++;refresh();
   }
@@ -865,10 +899,16 @@ function stopWatching(){
 async function readChat(user){
   if(!owner()||!selected)return;
   const member=selected,v=version,seq=++chatSequence;
+  const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
   const [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
-    "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]);
-  if(retired||v!==version||seq<=shownSequence||member!==selected||!owner()||
-     currentUser!==auth.email||session.role!==auth.role)return;
+    "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]).catch(error=>{
+      if(current()&&!thread&&lastMeet){
+        shownSequence=seq;
+        drawMeet(lastMeet,true);
+      }
+      throw error;
+    });
+  if(!current()||currentUser!==auth.email||session.role!==auth.role)return;
   shownSequence=seq;
   drawMessages(list);
 }
@@ -904,11 +944,12 @@ async function refresh(){
     if(retired||v!==version||seq!==refreshNumber)return;
     if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
     session=user;currentUser=user.email;state=next;
+    roster=new Map(next.members.map(p=>[p.id,p]));
     if(member){
+      if(!thread&&owner()&&!roster.has(member))setFormer(true);
       drawDirect();
       if(state.enabled&&$("receipt").textContent==="Saved. The team is stopped.")text("receipt","");
     }
-    roster=new Map(next.members.map(p=>[p.id,p]));
     inbox.update(next.inbox);
     text("account",user.email+" · "+user.role);
     $("prefs").hidden=$("engineering-tab").hidden=!owner();$("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
@@ -1047,7 +1088,7 @@ for(const field of ["limit","goal","concurrency","staffing"])$(field).oninput=()
 $("stop").onclick=()=>{if(config&&!busy)control({action:"stop"});};
 $("send").onsubmit=e=>{
   e.preventDefault();
-  if(!selected||busy||!owner()||!steering.ready())return;
+  if(!selected||busy||!owner()||!steering.ready()||!thread&&!roster.has(selected))return;
   const member=selected,task=steering.selected(),draft=chat.capture();
   if(!draft||e.submitter!==$("post"))return;
   if(thread&&(waitingRoster||!audience||!$("audience").hidden||!audience.members.length))return;
@@ -1061,7 +1102,7 @@ $("send").onsubmit=e=>{
     pendingPost={signature,saved:draft.saved,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
   }
   const request=pendingPost;
-  const valid=()=>!retired&&selected===member&&request===pendingPost;
+  const valid=()=>!retired&&selected===member&&request===pendingPost&&(thread||roster.has(member));
   change(async()=>{
     let saved;
     try{

@@ -11,6 +11,21 @@ class Requests(TestCase):
         f.setUp()
         f.update("UPDATE org_minds SET next_at=?",f.now+86400)
 
+    def test_two_questions_retain_the_answer_and_a_private_receipt_route(self):
+        f=self.f
+        cloud_mail.configure(f.path,"botsinbox:auxpow",1,True,f.now)
+        request=f.ask("engineering","Please set up an inbox for Bina.")
+        other=f.ask("engineering","Who covers protocol?")
+        self.assertTrue(f.tick(inbox_for="auxpow",inbox_question=request,
+                               report="I created it.",other_answer="Flint Ochoa covers protocol."))
+        with store.database(f.path) as db:
+            msg=org_chat.history(db,f.now,"dm:engineering")["items"][-1]
+            self.assertIn("Flint Ochoa",msg["body"])
+            self.assertIn("queued",msg["body"])
+            self.assertNotIn("I created",msg["body"])
+            self.assertCountEqual(msg["answers"],[request,other])
+            self.assertEqual(db.execute("SELECT question FROM org_inbox_receipts").fetchone()[0],request)
+
     def test_every_active_member_can_request_a_private_inbox(self):
         f=self.f
         people=[r[0] for r in f.rows("SELECT id FROM org_members WHERE active")]
@@ -167,3 +182,129 @@ class Requests(TestCase):
                             {"owner_followups":[{"id":1}]}):
                 self.assertIn(address,org_mailbox.request(db,"engineering",f.now,context,{"inbox_for":"auxpow"}))
         self.assertIsNone(cloud_mail._reserve(f.path,f.now))
+
+    def test_expired_creation_reconciles_before_a_same_second_new_request(self):
+        f=self.f
+        cloud_mail.configure(f.path,"botsinbox",1,True,f.now)
+        def ask(actor):
+            with store.database(f.path,write=True) as db:
+                org_mailbox.request(db,"coordinator",f.now,{},dict(inbox_for=actor))
+        ask("protocol")
+        claim=cloud_mail._reserve(f.path,f.now)
+        ask("auxpow")
+        f.restart()
+        self.assertIsNone(cloud_mail._reserve(f.path,f.now+179))
+        recovered=cloud_mail._reserve(f.path,f.now+180)
+        self.assertEqual(recovered[:5],claim[:5])
+        self.assertNotEqual(recovered[5],claim[5])
+
+    def test_reconnect_renews_only_the_discontinuous_cursor(self):
+        f=self.f
+        with store.database(f.path) as db:
+            rows=[dict(member_id=key,name=store.member(db,key)["name"],account_id=key,
+                       address=key+"@botsinbox.com") for key in ("engineering","auxpow")]
+        def grant(revision,links):
+            cloud_mail.configure(f.path,"botsinbox",revision,bool(links),f.now+revision*10,links=links)
+        def cursors():
+            return dict(f.rows("SELECT member_id,cursor FROM org_accounts"))
+        grant(1,rows)
+        grant(2,rows[:1])
+        f.restart()
+        grant(3,rows)
+        self.assertEqual(cursors(),{"engineering":f.now+11,"auxpow":f.now+31})
+        grant(4,None)
+        f.restart()
+        grant(5,rows)
+        self.assertEqual(cursors(),dict.fromkeys(("engineering","auxpow"),f.now+51))
+        self.assertEqual(f.usage()["calls"],0)
+
+    def test_no_setup_offer_for_an_unrelated_manager_or_consumed_grant(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)
+        with store.database(f.path,write=True) as db:
+            for key in ("marketing","engineering","coordinator","auxpow"):
+                spec={"properties":{}}
+                org_mailbox.offer(db,store.member(db,key),{},spec)
+                self.assertEqual("inbox_for" in spec["properties"],key!="marketing")
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
+                       VALUES('auxpow','email','agentmail:auxpow','item','test@example.invalid','agentmail:auxpow')""")
+            self.assertFalse(org_inboxes.provisioning(db))
+        cloud_mail.configure(f.path,"botsinbox",1,True,f.now)
+        cloud_mail.configure(f.path,"botsinbox",2,False,f.now+1)
+        with store.database(f.path) as db:
+            self.assertEqual(org_inboxes.coverage(db)["email"]["choosing"],0)
+            self.assertNotIn("Choosing",str(org_inboxes.view(db,"rpc",f.now+2)))
+
+    def test_revocation_replaces_transient_notice_without_losing_original_question(self):
+        f=self.f
+        slot="botsinbox:auxpow"
+        cloud_mail.configure(f.path,slot,1,True,f.now)
+        question=f.ask("engineering","Set up an inbox for Bina.")
+        self.assertTrue(f.tick(inbox_for="auxpow"))
+        with store.database(f.path,write=True) as db:
+            org_mailbox.receipt(db,"auxpow",f.now,problem="Checking",waiting=True)
+        cloud_mail.configure(f.path,slot,2,False,f.now+1)
+        cloud_mail.configure(f.path,slot,3,False,f.now+2)
+        f.restart()
+        with store.database(f.path) as db:
+            items=org_chat.history(db,f.now+3,"dm:engineering")["items"]
+            self.assertIn("no longer permits",items[-1]["body"])
+            self.assertEqual(items[-1]["reply_to"],question)
+            self.assertEqual(len(items),4)
+            self.assertEqual(org_inboxes.summary(db,"How many inboxes are linked?")["team_inboxes"]["need_attention"],1)
+
+    def test_routed_inbox_observes_a_verified_result_without_resubmission(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)
+        source=f.ask("coordinator","Have Mika get Bina an inbox and confirm her address.")
+        self.assertTrue(f.tick(messages=[scripted.mail("engineering","Get Bina an inbox and let me know.")]))
+        self.assertTrue(f.tick(after=5,inbox_for="auxpow",messages=[scripted.mail("coordinator","Pending.")]))
+        f.restart()
+        self.assertTrue(f.tick(after=5,report="Checking with Mika."))
+        self.assertEqual(f.sent[-1]["owner_followups"][0]["id"],source)
+        with store.database(f.path,write=True) as db:
+            org_mailbox.receipt(db,"auxpow",f.now,address="verified@example.invalid")
+            items=org_chat.history(db,f.now,"dm:coordinator")["items"]
+            self.assertEqual(items[-1]["reply_to"],source)
+            self.assertIn("verified@example.invalid",items[-1]["body"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_inbox_receipts").fetchone())
+        self.assertEqual(f.usage()["calls"],3)
+
+    def test_private_plan_only_intent_and_repeated_grant(self):
+        f=self.f
+        slot="botsinbox:auxpow"
+        cloud_mail.configure(f.path,slot,1,True,f.now)
+        f.ask("auxpow","Ask for help choosing an inbox.")
+        self.assertTrue(f.tick(email_plan="manager"))
+        cloud_mail.configure(f.path,slot,2,True,f.now+1)
+        with store.database(f.path) as db:
+            self.assertEqual(org_inboxes.followup(db,"protocol"),{"auxpow":"needs_manager"})
+        cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now+2)
+        q=f.ask("auxpow","Please make an inbox and tell me when it's verified.")
+        self.assertTrue(f.tick(after=5,email_plan="agentmail"))
+        self.assertEqual(tuple(f.one("SELECT member_id,requester,question FROM org_inbox_receipts")),("auxpow","auxpow",q))
+
+    def test_current_count_replaces_inference_snapshot_and_scopes_duplicate_setup_notice(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:marketing",1,True,f.now)
+        ask="Could you connect an inbox provider for Bina so she can receive invitations?"
+        for _ in range(2):
+            f.update("UPDATE org_minds SET next_at=? WHERE id='coordinator'",f.now)
+            self.assertTrue(f.tick(after=5,signal="owner",report=ask))
+            f.restart()
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE body=?",ask)[0],1)
+        f.ask("coordinator","How many people have a linked inbox?")
+        def finish():
+            f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
+                        VALUES('auxpow','email','agentmail','item','test@example.invalid','agentmail')""")
+        self.assertTrue(f.tick(after=5,report="I saw none.",during=finish))
+        self.assertEqual(f.sent[-1]["team_inboxes"]["linked"],0)
+        self.assertIn("1 linked inbox",f.one("SELECT body FROM org_events WHERE title='Account setup'")[0])
+
+    def test_ordinary_email_plan_does_not_capture_an_owner_inventory_question(self):
+        f=self.f
+        cloud_mail.configure(f.path,"agentmail:auxpow",1,True,f.now)
+        f.ask("auxpow","How many people have an inbox?")
+        self.assertTrue(f.tick(email_plan="agentmail",report="The team has no linked inboxes."))
+        self.assertFalse(f.rows("SELECT 1 FROM sqlite_master WHERE name='org_inbox_receipts'"))
+        self.assertEqual(cloud_mail._reserve(f.path,f.now)[:2],("auxpow","agentmail:auxpow"))

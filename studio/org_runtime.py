@@ -858,7 +858,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     action_receipt=" ".join(filter(None,(attendance,mailbox)))
     if action_receipt:
         title="Meet attendance" if attendance else "Inbox request"
-        report=action_receipt
+        report=org_attendance.with_answer(action_receipt,context,result,
+                limit=1200 if context.get("group_request") else 2000)
         memory=""
         result=dict(result,follow_up="",team_lesson="")
         if context.get("group_request"):
@@ -1116,6 +1117,13 @@ def process_one(swarm, *, clock=time.time):
             instructions+=org_attendance.offer(db,actor,now,context,schema)
             from . import org_mailbox
             instructions+=org_mailbox.offer(db,who,context,schema)
+            if "inbox_for" in schema["properties"]:
+                schema["properties"]["other_answer"]={"type":"string"}
+                instructions+=("\nIf requesting an inbox, put any answer to other questions in other_answer. "
+                               "In a group it must be suitable for the group. Otherwise leave it empty.")
+                if not context.get("group_request") and len(ids:=org_replies.questions(context))>1:
+                    schema["properties"]["inbox_question"]={"type":"integer","enum":[0,*ids]}
+                    instructions+=" Set inbox_question to the owner message ID requesting that inbox, or 0 if none."
             if (context.get("group_request",{}).get("owner") if context.get("group_request") else
                     context.get("owner_followups") or any(m.get("sender")=="owner" and m.get("body")
                     and m.get("kind")=="message" for m in context["messages"])):

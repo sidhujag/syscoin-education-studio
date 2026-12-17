@@ -208,6 +208,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     """Forward audio immediately. Database and tool I/O run off the media path."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
+    # A caption can arrive after its audio, even after departure. Bind each
+    # new listener to the first frame actually sent during their admission.
+    audiences=[]
+    played_end=0
     lines=[]
     seen=set()
     draining=False
@@ -222,6 +226,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     async def input_audio():
         nonlocal quiet_ms
         async for raw in socket:
+            if draining:
+                return
             chunk=audio(json.loads(raw),bot)
             if floor.other(actor):
                 # Keep the input clock continuous while suppressing another tile's echo.
@@ -233,6 +239,17 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 else:
                     quiet_ms+=len(samples)/24
             await live.send({"type":"session.input_audio.append","audio":chunk})
+
+    def playback(batch):
+        # Freeze eligibility before storage can yield to a room change. An
+        # open untimed audio window alone cannot prove an unplayed tail.
+        if name:
+            for index,line in enumerate(batch):
+                if line["role"]=="assistant" and line["to"]<=played_end:
+                    for offset,stamp in reversed(audiences):
+                        if offset<=line["from"]:
+                            yield index,min(stamp,forwarded.started+line["from"]/1000)
+                            break
 
     def submit(tools=None,*,force=False,**usage):
         nonlocal announced
@@ -254,7 +271,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 usage["speaking"]=talking
                 announced=talking
         if batch or tools or usage:
-            queue.put_nowait(dict(lines=batch,tools=tools or [],**usage))
+            queue.put_nowait((dict(lines=batch,tools=tools or [],**usage),tuple(playback(batch))))
 
     async def heartbeat():
         pulse=time.monotonic()+12
@@ -272,7 +289,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 submit()
 
     async def output_audio():
-        nonlocal clean_close,last_output,announced,last_input
+        nonlocal clean_close,last_output,announced,last_input,played_end
         async for event in live:
             if event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
@@ -283,9 +300,18 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         data=dict(chunk=event.delta,sample_rate=24000)),separators=(",",":")))
                     last_output=time.monotonic()
                     if not announced and not queue.full():
-                        queue.put_nowait(dict(lines=[],tools=[],speaking=True))
+                        queue.put_nowait((dict(lines=[],tools=[],speaking=True),()))
                         announced=True
                 forwarded.record(event,len(frame),sent,arrived)
+                if sent:
+                    if not audiences or any(t>audiences[-1][1] for t in floor.admitted.values()):
+                        start=getattr(event,"start_ms",None)
+                        if start is None:
+                            start=int(forwarded.cursor-len(frame)/48)
+                        # Repeated offsets cannot admit a new listener to
+                        # earlier words still pending a storage receipt.
+                        audiences.append((max(start,played_end),arrived))
+                    played_end=max(played_end,forwarded.cursor)
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
                 if event.event_id in seen or not event.delta:
                     continue
@@ -295,7 +321,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     last_input=time.monotonic()
                     floor.opened=True
                     forwarded.heard(event)
-                elif not forwarded.includes(event):
+                elif not forwarded.includes(event) or (draining and event.end_ms>played_end):
                     continue
                 part=lines[-1] if lines else None
                 if (not part or part["role"]!=role or len(part["text"])+len(event.delta)>1800
@@ -344,21 +370,34 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     continue
                 raise RuntimeError("Live could not continue the conversation.")
 
+    def share_saved(lines,played,result):
+        if not played:
+            return
+        # A count cannot identify which lines survived a cutoff or a filter.
+        if "accepted" in result:
+            accepted={i for i in result["accepted"] if type(i) is int}
+        elif result.get("saved")==len(lines):
+            accepted=range(len(lines))
+        else:
+            return
+        for index,stamp in played:
+            if index in accepted:
+                floor.heard(actor,name,lines[index]["text"],stamp)
+
     async def persist():
+        nonlocal draining
         progress={}
         while True:
-            batch=await queue.get()
+            batch,played=await queue.get()
             try:
                 if draining:
                     batch["tools"]=[]
                 result=await asyncio.to_thread(record,batch)
+                share_saved(batch["lines"],played,result)
                 if result.get("leaving"):
+                    draining=True
                     leaving.set()
                     continue
-                if not draining and name and result.get("saved")==len(batch["lines"]):
-                    for line in batch["lines"]:
-                        if line["role"]=="assistant":
-                            floor.heard(actor,name,line["text"],forwarded.started+line["from"]/1000)
                 for event in result["events"]:
                     if draining:
                         break
@@ -640,10 +679,31 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
 def _name(service,invite):
     with store.database(service.swarm.db_path,write=True) as db:
         cloud_calendar.verify(db,invite.actor,invite.address)
-        org_attendance.check(db,invite.ticket,int(time.time()))
+        now=int(time.time())
+        cloud_voice.current(db,service,invite.ticket,now,status="opening")
+        org_attendance.check(db,invite.ticket,now)
         # A lost create receipt has an unknown outcome. Never POST again.
-        db.execute("UPDATE org_attendance SET bot='?' WHERE ticket=?",(invite.ticket,))
+        if not db.execute("""UPDATE org_attendance SET bot='?' WHERE ticket=?
+                         AND state='active' AND bot=''""",(invite.ticket,)).rowcount:
+            raise store.Conflict("This visit is already pending or has ended.")
         return store.member(db,invite.actor)["name"]
+
+
+def _abandoned(workspace,ticket,now):
+    """Recheck the creation marker under the same lock as _name before releasing a slot."""
+    with store.database(workspace,write=True) as db:
+        row=db.execute("""SELECT a.state,a.bot,a.attempt,c.expires FROM org_attendance a
+                    JOIN org_calls c USING(ticket) WHERE a.ticket=? AND c.status='opening'
+                    AND a.bot IN ('','?') AND (c.start<=? OR c.expires<=?)""",
+                    (ticket,now-325,now-cloud_voice.FINAL_RECEIPT_GRACE)).fetchone()
+        if not row:
+            return
+        db.execute("UPDATE org_calls SET status='interrupted',finished=? WHERE ticket=?",(now,ticket))
+        if row["state"]=="active":
+            # An empty marker proves no create could have left this process.
+            # An unknown receipt retains its marker and cannot authorize a return.
+            retry=(not row["bot"] and row["attempt"]<org_attendance.MAX_RETURNS and row["expires"]>now+15)
+            org_attendance.leaving(db,ticket,now,returning=retry)
 
 
 def _reconcile(service,api,now,running):
@@ -654,13 +714,17 @@ def _reconcile(service,api,now,running):
             return False
         waiting=db.execute("""SELECT a.ticket,a.bot,a.state,c.status,coalesce(c.last_ping,c.start),c.expires
                       FROM org_attendance a JOIN org_calls c ON c.ticket=a.ticket
-                      WHERE a.cleanup_until>? AND a.bot!=''""",(now,)).fetchall()
+                      WHERE a.cleanup_until>? AND (a.bot!='' OR c.status='opening')""",(now,)).fetchall()
     for ticket,bot,intent,status,seen,expires in waiting:
-        if ticket in running or bot=="?":
+        if ticket in running:
             continue
         active=status in ("opening","live")
         if active and now<expires+cloud_voice.FINAL_RECEIPT_GRACE and (
                 intent!="active" or now-seen<(325 if status=="opening" else 45)):
+            continue
+        if bot in ("","?"):
+            if status=="opening":
+                _abandoned(workspace,ticket,now)
             continue
         # A second watcher leaves healthy connections alone. A stopped one
         # may have left its participant in the room without an audio relay.
@@ -681,27 +745,50 @@ def _reconcile(service,api,now,running):
     return True
 
 
+class _Retained(dict):
+    """A superseded poll may keep current visits but cannot publish health."""
+
+
 def _poll(service,calendar,api,now,running):
-    tracking=_reconcile(service,api,now,running)
     workspace=service.swarm.db_path
+    # Allocate the ordering fence before external I/O. An empty Calendar is
+    # just as authoritative as a populated one, including on first startup.
+    with store.database(workspace,write=True) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS org_calendar_poll(
+                    id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL)""")
+        generation=db.execute("""INSERT INTO org_calendar_poll VALUES(1,1)
+                    ON CONFLICT(id) DO UPDATE SET generation=generation+1 RETURNING generation""").fetchone()[0]
+    _reconcile(service,api,now,running)
+    error=None
     try:
         events=calendar.poll(now)
         if time.time()-now>=org_attendance.FRESH:
             raise store.Conflict("The calendar check took too long.")
-    except Exception:
-        if running or tracking:
-            with store.database(workspace,write=True) as db:
-                org_attendance.sync(db,{},int(time.time()))
-        raise
-    if not events and not tracking:
-        return {}
+    except Exception as exc:
+        error=exc
+        events={}
     with store.database(workspace,write=True) as db:
+        stamp=int(time.time())
+        if db.execute("SELECT generation FROM org_calendar_poll").fetchone()[0]!=generation:
+            # A superseded read may neither authorize admission nor tear down
+            # another watcher's confirmed connection. Use only persisted limits.
+            retained=_Retained()
+            for ticket in running if isinstance(running,dict) else ():
+                if org_attendance.installed(db) and org_attendance.allowed(db,ticket,stamp):
+                    row=db.execute("SELECT expires FROM org_attendance WHERE ticket=?",(ticket,)).fetchone()
+                    if row:
+                        invite=running[ticket]
+                        retained[invite.actor]=replace(invite,end=min(invite.end,row[0]))
+            return retained
         # A slow Calendar response must not backdate a departure into the
         # receipt grace period. Explicit owner holds still have their own cutoff.
-        choices=org_attendance.sync(db,events,int(time.time()))
+        choices=org_attendance.sync(db,events,stamp)
         # Never schedule an active ticket belonging to a different watcher.
-        return {a:i for a,i in choices.items() if i.ticket in running or not db.execute(
+        selected={a:i for a,i in choices.items() if i.ticket in running or not db.execute(
             "SELECT 1 FROM org_calls WHERE ticket=?",(i.ticket,)).fetchone()}
+    if error is not None:
+        raise error
+    return selected
 
 
 def _observed(service,ok):
@@ -728,7 +815,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
             now=int(time.time())
             verified=True
             try:
-                attached={i.ticket for i,t in running.values() if not t.done()}
+                attached={i.ticket:i for i,t in running.values() if not t.done()}
                 events=await asyncio.to_thread(_poll,service,calendar,api,now,attached)
             except Exception:
                 LOG.warning("Could not verify current invitations. Suspending participation.")
@@ -775,7 +862,8 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
             floors={e.room:floors[e.room] for e,_ in running.values()}
             # A health write is optional and can block. Depart and save final
             # usage before attempting it, including on Calendar failure.
-            if hasattr(service,"calendar_checked") and (not observation or observation.done()):
+            if (not isinstance(events,_Retained) and hasattr(service,"calendar_checked")
+                    and (not observation or observation.done())):
                 # Keep at most one health write outstanding. The next Calendar
                 # poll must still be able to withdraw a guest while it waits.
                 observation=asyncio.create_task(asyncio.to_thread(_observed,service,verified))

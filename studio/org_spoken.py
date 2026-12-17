@@ -318,12 +318,12 @@ def attach(db, who, now, context, trace):
             trace.append(("note",item["note"],"gist",item["text"],"Recently discussed aloud."))
 
 
-def write(db, call, who, payload, now):
+def write(db, call, who, payload, now, *, accepted=None):
     """Ingest a batch of completed transcript fragments exactly once, even out of order."""
     if not isinstance(payload,list) or len(payload)>24:
         raise ValueError("Invalid spoken history.")
     count=0
-    for line in payload:
+    for position,line in enumerate(payload):
         if not isinstance(line,dict) or set(line)!={"id","role","from","to","text"}:
             raise ValueError("Invalid transcript segment.")
         event,role,start,end=(line[k] for k in ("id","role","from","to"))
@@ -351,5 +351,7 @@ def write(db, call, who, payload, now):
         # same-second text, independent of when transcription finishes.
         db.execute("INSERT INTO org_spoken VALUES(?,?,?,?,?,?,?,?)",
                    (call["id"],event,role,start,end,key,digest,call["dm_cursor"]))
+        if accepted is not None:
+            accepted.append(position)
         count+=1
     return count

@@ -15,11 +15,28 @@ export function resourcePanel({api,visible,expires,members}){
     else $("resource-refresh").before($("resource-status"));
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
+  let mailRoster;
+  function update(){
+    // A dashboard poll already has the current roster, even without a paired server.
+    // Keep the picker and any draft untouched when its labels and IDs have not changed.
+    if(inventory&&mailService()){
+      const current=members(), selected=$("mail-member").value;
+      if(current.size!==mailRoster?.size||[...current].some(([id,p])=>{
+        const old=mailRoster.get(id);
+        return !old||old.name!==p.name||old.role!==p.role;
+      })){
+        if(selected&&mailRoster?.has(selected)&&!current.has(selected)&&!requesting)text("resource-status","");
+        syncMail();
+      }
+    }
+    resourceControls();
+  }
   function syncMail(){
     $("mail-scope").hidden=!mailService();
     if(!mailService())return;
     const select=$("mail-member"), selected=select.value, prefix=$("provider").value+":";
-    const people=new Map(members());
+    mailRoster=members();
+    const people=new Map(mailRoster);
     // A refresh during editing must never broaden a personal connection.
     if(selected&&!people.has(selected))people.set(selected,{name:"Former member",role:selected});
     for(const slot of Object.keys(inventory.providers)){
@@ -136,7 +153,7 @@ export function resourcePanel({api,visible,expires,members}){
     text("enrollment","");text("compute-secret","");
   }
   function resetResources(){
-    resourceEpoch++;requesting=false;inventory=null;
+    resourceEpoch++;requesting=false;inventory=null;mailRoster=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
@@ -329,7 +346,7 @@ export function resourcePanel({api,visible,expires,members}){
         const c=result.check;
         const one=c.count===1&&!c.more;
         const unit=slot==="runpod"?(one?" pod":" pods"):slot==="clore"?(one?" order":" orders"):(one?" inbox":" inboxes");
-        message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+unit:
+        message=(formerMember()?"Former member’s saved key":name)+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+unit:
           c.status==="denied"?" denied access. Check the key and its permissions.":" could not be reached. Try again later.");
       }
       if(action==="pair"||action==="reveal"){
@@ -420,5 +437,5 @@ export function resourcePanel({api,visible,expires,members}){
   $("dismiss-code").onclick=$("compute-hide").onclick=hideResources;
   for(const [id,action] of Object.entries({pair:"pair",revoke:"revoke","compute-check":"check",
     "compute-show":"reveal","compute-remove":"remove"}))$(id).onclick=()=>resourcesRequest(action);
-  return {reset:resetResources,hide:hideResources,update:resourceControls};
+  return {reset:resetResources,hide:hideResources,update};
 }

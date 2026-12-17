@@ -2736,3 +2736,93 @@ for(const width of [320,1180])test("Quiet group selection is independent of Tras
   assert.equal(posts[0].body.selected.length,40);
   assert.equal(await p.evaluate(()=>document.querySelector("#chat-inbox").scrollWidth<=innerWidth),true);
 });
+
+for(const width of [320,1180]){
+  test("Meet outage locks admission and expires Leave until a current observation "+width,async t=>{
+    const {p,user,handlers,posts,open}=await portal(t,{width});
+    user.voice=true;
+    await p.clock.pauseAt(new Date((now+1)*1000));
+    let meet={reference:"old",state:"connected",actions:["leave","rejoin"],ends:now+18};
+    const read=handlers.messages=member=>({member,items:[],meet});
+    await open();await p.click('[data-member="coordinator"]');
+    await p.waitForSelector('#meet-status:has-text("connected")');
+    await p.fill("#draft","Keep this private.");
+    handlers.messages=()=>({status:503,error:"Unavailable"});
+    await p.clock.fastForward(6000);
+    await p.waitForSelector('#detail #meet-status:has-text("unconfirmed")');
+    assert.equal(await p.isEnabled("#meet-leave"),true);
+    assert.equal(await p.isDisabled("#meet-return"),true);
+    await p.clock.fastForward(76000);
+    await p.waitForSelector("#meet-leave:disabled");
+    assert.equal(await p.isDisabled("#call"),true);
+    assert.doesNotMatch(await p.innerText("#meet-status"),/connected|left|staying out/i);
+    await p.waitForSelector('#alert:has-text("interrupted")');
+    meet={...meet,reference:"new",ends:now+360};handlers.messages=read;
+    await p.clock.fastForward(5000);
+    await p.waitForSelector('#meet-return:enabled');
+    assert.equal(await p.innerText("#meet-status"),"Meet · connected");
+    meet=null;
+    await p.clock.fastForward(5000);
+    await p.waitForSelector("#call:enabled");
+    assert.ok(await p.isHidden("#meet-bar"));
+    assert.equal(await p.inputValue("#draft"),"Keep this private.");
+    assert.deepEqual(posts,[]);
+  });
+  test("Meet keeps a missing Leave receipt visible without carrying the command forward "+width,async t=>{
+    const {p,user,handlers,posts,open}=await portal(t,{width});
+    user.voice=true;
+    let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
+    handlers.messages=member=>({member,items:[],meet});
+    handlers.voice=()=>{meet=null;return "drop";};
+    await open();await p.click('[data-member="coordinator"]');await p.click("#meet-leave");
+    await p.waitForSelector('#detail #meet-warning:has-text("Leave unconfirmed")');
+    assert.ok(await p.isHidden("#meet-bar"));
+    meet={reference:"different",state:"staying out",actions:["join"],ends:now+600};
+    await p.clock.fastForward(5000);
+    await p.waitForSelector('#meet-return:text-is("Join")');
+    assert.ok(await p.isVisible("#meet-warning"));
+    await p.click("#meet-dismiss");
+    assert.ok(await p.isHidden("#meet-warning"));
+    assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);
+  });
+  test("A retired member loses Meet and composer actions without losing a private draft "+width,async t=>{
+    const {p,user,handlers,config,posts,open}=await portal(t,{width});
+    user.voice=true;user.direct_model=config.model;
+    handlers.messages=member=>({member,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
+    await open();await p.click('[data-member="dev-1"]');await p.waitForSelector("#meet-return:enabled");
+    await p.fill("#draft","For Alex alone.");
+    const snapshot=handlers.snapshot();
+    handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="dev-1"?{...m,id:"replacement"}:m)});
+    await p.clock.fastForward(5100);
+    await p.waitForSelector("#former-note");
+    await p.clock.fastForward(5100);
+    assert.ok(await p.isHidden("#meet-return")&&await p.isHidden("#call")&&await p.isHidden("#direct-mode"));
+    assert.ok(await p.isDisabled("#post")&&await p.isVisible("#draft")&&!await p.isEditable("#draft"));
+    await p.press("#draft","Enter");
+    assert.equal(await p.inputValue("#draft"),"For Alex alone.");
+    assert.deepEqual(posts,[]);
+    p.once("dialog",d=>d.accept());await p.click("#close");await p.click('[data-member="replacement"]');
+    await p.waitForSelector("#meet-return:enabled");
+    assert.ok(await p.isEditable("#draft"));assert.equal(await p.inputValue("#draft"),"");
+  });
+}
+
+test("Mail selector follows hires without server polling or disturbing a scoped draft",async t=>{
+  const {p,handlers,reads,posts,code}=await resourcesPage(t,{width:320});
+  await p.selectOption("#provider","botsinbox");await p.selectOption("#mail-member","eng");
+  const snapshot=handlers.snapshot();
+  const resources=reads.filter(x=>x==="resources").length;
+  await p.evaluate(()=>window.checkedOption=document.querySelector("#mail-member").selectedOptions[0]);
+  await p.clock.fastForward(5100);
+  await p.waitForTimeout(75);
+  assert.equal(await p.evaluate(()=>window.checkedOption===document.querySelector("#mail-member").selectedOptions[0]),true);
+  await p.fill("#compute-key",code);
+  handlers.snapshot=()=>({...snapshot,members:[...snapshot.members,{...snapshot.members[2],name:"Rita",id:"new-hire"}]});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#mail-member option[value="new-hire"]',{state:"attached"});
+  assert.equal(await p.inputValue("#mail-member"),"eng");
+  assert.equal(await p.inputValue("#compute-key"),code);assert.ok(await p.isDisabled("#mail-member"));
+  await p.fill("#compute-key","");await p.selectOption("#mail-member","new-hire");
+  assert.equal(await p.inputValue("#mail-member"),"new-hire");
+  assert.equal(reads.filter(x=>x==="resources").length,resources);assert.deepEqual(posts,[]);
+});

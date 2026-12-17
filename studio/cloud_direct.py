@@ -188,7 +188,10 @@ def reply(service, data, *, clock=time.time):
             if usage:
                 org_capacity.observe(db,key,at,0)
             attendance=org_attendance.apply(db,actor,at,context,result)
-            report=store.event(db,at,actor,"owner","Private reply",attendance or answer,reply_to=message)
+            body=org_attendance.with_answer(attendance,context,result,limit=1200) if attendance else answer
+            if not org_readers.visible(store.member(db,actor),body):
+                body=attendance
+            report=store.event(db,at,actor,"owner","Private reply",body,reply_to=message)
             org_chat.answer(db,actor,report,context["messages"])
             if not attendance:
                 org_chat.suggest(db,report,result.get("follow_up"))

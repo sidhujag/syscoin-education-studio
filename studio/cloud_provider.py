@@ -225,6 +225,9 @@ class Provider:
             raise StepError(_CONFIG, unspent=True)
         try:
             spec = deepcopy(schema)
+            for field in ("meet_status","other_answer","inbox_question"):
+                if field in spec["properties"] and field not in spec["required"]:
+                    spec["required"].append(field)
             # Strict output requires all keys on the wire. An absent optional
             # choice in a saved reply must not invalidate the completed work.
             if name=="organization_turn":

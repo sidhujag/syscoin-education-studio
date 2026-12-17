@@ -61,6 +61,99 @@ class Attendance(TestCase):
     def say(self,ticket,task,meeting=True):
         return cloud_voice.process(self.service,ticket,{"tools":[task]},meeting=meeting)
 
+    def test_privacy_survives_admission_and_speaker_return_but_not_later_owner_reversal(self):
+        f=self.f
+        f.ask(ACTOR,"Stay out for privacy.")
+        tickets=[]
+        self.assertTrue(f.tick(meet_action="leave",during=lambda:tickets.append(self.join())))
+        self.assertEqual(self.view()["state"],"leaving")
+        cloud_voice.end(self.service,tickets[0],departed=True)
+        self.action("join")
+        first=self.join()
+        def reconnect():
+            self.say(first,tool("rejoin"))
+            cloud_voice.end(self.service,first,departed=True)
+            tickets.append(self.join())
+        f.ask(ACTOR,"Please step out for privacy.")
+        self.assertTrue(f.tick(after=6,meet_action="leave",during=reconnect))
+        self.assertEqual(self.view()["state"],"leaving")
+        cloud_voice.end(self.service,tickets[-1],departed=True)
+        f.restart()
+        self.assertNotIn(ACTOR,self.sync())
+        self.action("join")
+        self.join()
+        f.ask(ACTOR,"Leave again.")
+        self.assertTrue(f.tick(after=6,meet_action="leave",during=lambda:(self.action("leave"),self.action("join"))))
+        self.assertEqual(self.view()["state"],"return")
+
+    def test_earlier_group_cannot_reverse_newer_owner_return(self):
+        f=self.f
+        first=self.join()
+        room=f.owner_action("create_group",title="Pali",members=[ACTOR,PEER])["group_id"]
+        f.owner_action("group_message",group_id=room,revision=1,body="@Kiko please step out.")
+        f.ask(ACTOR,"The private part is over. Reconnect.")
+        self.assertTrue(f.tick(meet_action="rejoin"))
+        self.assertTrue(f.tick(after=5))
+        self.assertNotIn("meet",f.sent[-1])
+        cloud_voice.end(self.service,first,departed=True)
+        self.assertIn(ACTOR,self.sync())
+
+    def test_current_status_and_unrelated_answer_survive_departure(self):
+        f=self.f
+        first=self.join()
+        f.ask(ACTOR,"Are you connected?")
+        f.ask(ACTOR,"Who do you report to?")
+        self.assertTrue(f.tick(meet_action="none",meet_status=True,report="I'm connected.",
+                            other_answer="My manager is Sol.",during=lambda:(
+                            self.action("leave"),cloud_voice.end(self.service,first,departed=True))))
+        with self.db() as db:
+            body=org_chat.history(db,f.now,"dm:"+ACTOR)["items"][-1]["body"]
+            self.assertNotIn("I'm connected",body)
+            self.assertIn("staying out",body)
+            self.assertIn("Sol",body)
+
+    def test_calendar_poll_order_including_empty_result_and_replacement(self):
+        from studio import cloud_meet
+        now=self.f.now
+        before=self.sync()
+        def poll(stamp):
+            cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:{}),None,stamp,set())
+            return before
+        self.assertFalse(cloud_meet._poll(self.service,SimpleNamespace(poll=poll),None,now,set()))
+        self.assertIsNone(self.view())
+        self.assertIsNone(self.view(PEER))
+
+    def test_unsent_creation_expires_but_an_uncertain_visit_blocks_new_event_id(self):
+        from studio import cloud_meet
+        pending=self.sync()
+        for i in pending.values():
+            cloud_voice.reserve(self.service,i.actor,i.ticket,room=i.room,expiry=i.end,invitation=i)
+        cloud_meet._name(self.service,pending[PEER])
+        self.f.restart()
+        self.f.now+=355
+        events=cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:self.events),None,self.f.now,set())
+        self.assertEqual(list(events),[ACTOR])
+        self.assertNotEqual(events[ACTOR].ticket,pending[ACTOR].ticket)
+        with self.assertRaises(store.Conflict):
+            cloud_meet._name(self.service,pending[ACTOR])
+        self.assertIn("unconfirmed",self.view(PEER)["state"])
+        i=self.events[PEER]=replace(self.events[PEER],room="republished")
+        self.assertNotIn(PEER,self.sync())
+        self.assertNotIn("join",self.view(PEER)["actions"])
+        with self.assertRaises(store.Conflict):
+            cloud_voice.reserve(self.service,PEER,i.ticket,room=i.room,expiry=i.end,invitation=i)
+
+    def test_mixed_cutoff_receipt_identifies_exact_new_spoken_positions(self):
+        ticket=self.join()
+        self.f.now+=6
+        self.action("leave")
+        lines=[dict(id="tail",role="assistant",text="Too late",**{"from":5900,"to":6001}),
+               dict(id="before",role="assistant",text="Goodbye",**{"from":5500,"to":6000})]
+        def save():
+            return cloud_voice.process(self.service,ticket,dict(lines=lines,seconds=6),meeting=True,terminal=True)
+        self.assertEqual(save()["accepted"],[1])
+        self.assertEqual(save()["accepted"],[])
+
     def test_all_active_roles_have_the_same_choices_and_no_calendar_link(self):
         self.events={a:event(a,self.f.now) for a, in self.f.rows("SELECT id FROM org_members WHERE active")}
         self.sync()

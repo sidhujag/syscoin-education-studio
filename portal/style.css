@@ -223,6 +223,10 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #person-more h3{font-size:15px;margin-top:8px}
 #recent:empty,#description:empty{display:none}
 #detail #call-bar,#detail #call-sources,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
+#detail #meet-notice{padding:9px 20px;border-bottom:1px solid var(--hair);flex:none;flex-wrap:nowrap}
+#meet-warning,#former-note{color:#eccb85}
+#detail.former :is(#task-option,#direct-mode,#send button,#emoji-tray,#mentions,.reply-action){display:none}
+#detail.former #draft{grid-column:1/-1}
 #meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
 #meet-status{min-width:0;overflow-wrap:anywhere;color:var(--mint)}
 #meet-bar button{font-size:13px;padding:7px 4px;grid-row:1}

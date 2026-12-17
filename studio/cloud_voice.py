@@ -593,21 +593,26 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         lines=payload.get("lines",[])
         if not isinstance(lines,list) or len(lines)>24:
             raise ValueError("Invalid spoken history.")
-        timely=[line for line in lines if not isinstance(line,dict)
-                or type(line.get("to")) is not int or line["to"]<=cutoff]
+        positions=[i for i,line in enumerate(lines) if not isinstance(line,dict)
+                   or type(line.get("to")) is not int or line["to"]<=cutoff]
+        timely=[lines[i] for i in positions]
         if lines and not timely and payload.get("seconds") is None and not payload.get("responses"):
             if draining and not withdrawn:
                 raise store.Conflict("The call has ended.")
         call=org_spoken.acknowledge_dm(db,call,payload.get("through"))
-        count=org_spoken.write(db,call,who,timely,now)
+        accepted=[] if meeting and lines else None
+        count=org_spoken.write(db,call,who,timely,now,accepted=accepted)
+        receipt={"saved":count,"events":[]}
+        if accepted is not None:
+            receipt["accepted"]=[positions[i] for i in accepted]
         if withdrawn:
-            return {"saved":count,"events":[],"leaving":True}
+            return dict(receipt,leaving=True)
         if draining:
-            return {"saved":count,"events":[]}
+            return receipt
         # A member can leave only this connection. Keep the terminal transcript
         # and duration path live, including after a lost browser acknowledgment.
         if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone():
-            return {"saved":count,"events":[],"leaving":True}
+            return dict(receipt,leaving=True)
         if "speaking" in payload:
             from . import cloud_presence
             cloud_presence.speaking(db,call,payload["speaking"],now)
@@ -638,7 +643,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         if outputs and not leaving:
             outputs.append(dict(type="response.create"))
         updates,through=org_spoken.incoming(db,call,now)
-        result={"saved":count,"events":updates+outputs}
+        result=dict(receipt,events=updates+outputs)
         if leaving:
             result.update(leaving=True,events=[])
         if progress:=_progress(db,call,who,now):

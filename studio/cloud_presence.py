@@ -62,6 +62,10 @@ def read(db, now):
             speaking_now = marker and marker[0] and marker[1].get("at",0)>now-6
             label = "Connecting" if call["status"]=="opening" else "In Meet" if call["channel"]=="Meet" else "On a call"
             add(call["actor"],"Speaking" if speaking_now else label)
+    for actor, in db.execute("""SELECT t.member_id FROM org_turns t
+              JOIN org_reasoning r ON r.turn_id=t.id JOIN org_control c ON c.epoch=t.epoch
+              WHERE NOT c.enabled AND t.status='working' AND t.deadline>? AND r.reason='Private reply'""",(now,)):
+        add(actor,"Replying",["dm:"+actor])
     if "org_coding" in tables:
         for actor, state, turn_id in db.execute("""SELECT engineer_id,status,turn_id FROM org_coding j
                   JOIN org_control c ON c.id=1 AND j.epoch=c.epoch

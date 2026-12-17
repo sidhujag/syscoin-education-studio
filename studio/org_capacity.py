@@ -16,6 +16,17 @@ def matches(db, swarm):
                 and row["ceiling"] == getattr(swarm,"org_parallelism",1))
 
 
+def ensure_limits(db, ceiling):
+    """Even before the first Start, private replies must respect shared backoff."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_api_capacity(
+        id INTEGER PRIMARY KEY CHECK(id=1), approved INTEGER NOT NULL,
+        effective INTEGER NOT NULL, retry_at INTEGER NOT NULL, healthy INTEGER NOT NULL,
+        deployment TEXT NOT NULL, ceiling INTEGER NOT NULL)""")
+    limit=min(_DEFAULT,ceiling)
+    db.execute("INSERT OR IGNORE INTO org_api_capacity VALUES(1,?,?,0,0,'',?)",
+               (limit,limit,ceiling))
+
+
 def start(db, limit, now, *, deployment, ceiling):
     if type(limit) is not int or not 1 <= limit <= len(SLOTS):
         raise ValueError("Choose a valid number of simultaneous turns.")
@@ -31,10 +42,7 @@ def start(db, limit, now, *, deployment, ceiling):
         db.execute(f"""CREATE UNIQUE INDEX org_active_slot ON org_turns(
             CASE WHEN result IN ({names}) THEN result ELSE '' END
             ) WHERE status IN ('preparing','working')""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_api_capacity(
-        id INTEGER PRIMARY KEY CHECK(id=1), approved INTEGER NOT NULL,
-        effective INTEGER NOT NULL, retry_at INTEGER NOT NULL, healthy INTEGER NOT NULL,
-        deployment TEXT NOT NULL, ceiling INTEGER NOT NULL)""")
+    ensure_limits(db,ceiling)
     prior = _row(db)
     # A new Start may change the ceiling, but cannot cancel an active backoff.
     recovering = prior and (prior["retry_at"] > now or prior["effective"] < prior["approved"])

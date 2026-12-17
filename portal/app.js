@@ -13,6 +13,8 @@ let session, state, config, view="team", filter="", selected=null, currentUser, 
 let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
 let roster=new Map();
 let messageCursor=null;
+let direct=null;
+const replying=new Map();
 const slotNames={openai:"Default",engineering:"Engineering",marketing:"Marketing",developers:"Developers",community:"Community"};
 let slot="openai",editingRevision=null;
 const edited=new Set();
@@ -60,6 +62,7 @@ function clean(){
   clearKeyEdit(); $("draft").value=$("goal").value="";
   $("workspace").hidden=$("profile").hidden=$("nav").hidden=true;
   $("detail").close(); $("messages").replaceChildren(); $("recent").replaceChildren();
+  replying.clear();
   pendingPost=pendingControl=state=config=session=null;
 }
 function signedOut(){
@@ -68,7 +71,7 @@ function signedOut(){
 async function api(op, body, query=""){
   const res=await fetch("/api/studio?op="+op+query, {method:body?"POST":"GET",
     headers:{"X-Studio-Request":"1",...(body?{"Content-Type":"application/json"}:{})},
-    body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(18000)});
+    body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(op==="reply"?50000:18000)});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
     hideKey();managed.lock();pool.reset();$("reauth").hidden=false;
@@ -324,6 +327,7 @@ function memberName(id){
 }
 function resetThread(){
   steering.reset();chat.reset();
+  direct=null;$("direct-mode").hidden=true;$("direct-now").checked=true;
   voice.select(null);
   thread=null;audience=null;
   $("audience").hidden=true;$("send").hidden=false;
@@ -467,6 +471,7 @@ function inspect(id){
   }
   $("draft").value="";$("chat").hidden=!owner();
   $("messages").replaceChildren(); $("recent").replaceChildren(); text("receipt","");
+  drawDirect();
   if(!$("detail").open)$("detail").showModal();
   if(owner()) refresh();
 }
@@ -483,10 +488,65 @@ function openPage(cursor){
   $("messages").replaceChildren(node("p","empty","Loading messages…"));
   refresh();
 }
+function drawDirect(){
+  const show=owner()&&session.direct_model&&selected&&!thread&&!state.enabled&&!steering.selected();
+  const bar=$("direct-mode");
+  // A Stop in another tab must never turn a queued draft into a paid request.
+  if(show&&bar.hidden&&chat.hasDraft())$("direct-now").checked=false;
+  bar.hidden=!show;
+  if(!show)return;
+  const pending=replying.has(selected)||direct?.state==="pending";
+  const fresh=expires()>Date.now();
+  $("direct-now").disabled=busy||pending;
+  $("direct-confirm").hidden=fresh||!($("direct-now").checked||direct?.state==="saved");
+  $("direct-ask").hidden=!fresh||pending||direct?.state!=="saved"||!!messageCursor;
+  $("direct-ask").disabled=busy;
+  $("post").disabled=busy||pending;
+  $("post").title=$("direct-now").checked?(fresh?"Send and request a reply · 1 API call":"Save privately"):"Queue for team start";
+}
+$("direct-now").onchange=drawDirect;
+$("steer").addEventListener("click",()=>queueMicrotask(drawDirect));
+$("direct-confirm").onclick=e=>{
+  if(chat.hasDraft()&&!confirm("Leave this unsent draft to confirm your account?"))e.preventDefault();
+};
+async function requestReply(member,id,revision,model){
+  if(retired||!owner()||replying.has(member)||!id)return;
+  const here=()=>!retired&&selected===member&&!thread;
+  if(!(expires()>Date.now())){
+    if(here())text("receipt","Saved privately. Confirm your account, then choose Get reply.");
+    return;
+  }
+  replying.set(member,id);
+  if(here()){
+    text("receipt","Waiting for "+memberName(member)+"…");
+    drawDirect();
+  }
+  refresh();
+  try{
+    const result=await api("reply",{member_id:member,event_id:id,version:revision,model,confirm_spend:true});
+    if(!here())return;
+    const fee=result.state==="unconfirmed"?" An API call may have been billed.":"";
+    text("receipt",result.state==="answered"?"":result.state==="pending"?"Reply in progress…":
+      (result.notice||"Reply unconfirmed.")+fee);
+  }catch(error){
+    if(here())text("receipt",error.status?"Message saved. "+error.message:
+      "Message saved. Checking for a reply. No automatic retry.");
+  }finally{
+    replying.delete(member);
+    if(!retired){version++;refresh();}
+  }
+}
+$("direct-ask").onclick=()=>{
+  if(!busy&&!$("direct-mode").hidden&&!$("direct-ask").hidden&&direct?.state==="saved"){
+    requestReply(selected,direct.id,state.version,session.direct_model);
+  }
+};
 function drawMessages(list){
   if((thread?list.thread:list.member)!==selected)return;
   if(thread)drawAudience(list);
   if(!thread)steering.draw(list.task);
+  direct=list.direct||null;
+  drawDirect();
   chat.presence(roster,selected,thread);
   $("pages").hidden=!list.before&&!messageCursor;
   $("older").hidden=!list.before;
@@ -518,6 +578,12 @@ function drawMessages(list){
     $("recent").append(detail);
   }
   chat.draw(list);
+  if(!thread&&!messageCursor&&!replying.has(selected)&&!busy){
+    if(direct?.state==="unconfirmed"&&!$("receipt").textContent)
+      text("receipt","Reply unconfirmed. An API call may have been billed.");
+    if(list.items.at(-1)?.member_id===selected&&/^(Reply in progress|Message saved\. Checking)/.test($("receipt").textContent))
+      text("receipt","");
+  }
 }
 
 async function refresh(){
@@ -585,7 +651,7 @@ async function change(fn){
   try{await fn();}
   catch(e){const msg=e.status?e.message:"No confirmation received. Refresh to check before retrying.";
     if(selected)text("receipt",msg);else notice(msg);}
-  finally{busy=false; steering.refresh(); if(!retired)refresh();}
+  finally{busy=false; steering.refresh(); if(!retired){drawDirect();refresh();}}
 }
 $("newkey").oninput=()=>{
   editingRevision=$("newkey").value?(editingRevision??config.key.revision):null;
@@ -670,15 +736,18 @@ $("send").onsubmit=e=>{
   if(!draft||e.submitter!==$("post"))return;
   if(thread&&(!audience||!$("audience").hidden||!audience.members.length))return;
   const op=thread?"group-message":task?"steer":"message";
+  if(op==="message"&&(replying.has(member)||direct?.state==="pending"))return;
+  const instant=op==="message"&&!$("direct-mode").hidden&&$("direct-now").checked;
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member}),
-                ...(task?{task_id:task}:{})};
+                ...(task?{task_id:task}:{}),...(instant?{direct:true}:{})};
   const signature=JSON.stringify(fields);
   if(pendingPost?.signature!==signature){
-    pendingPost={signature,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
+    pendingPost={signature,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
   }
   const request=pendingPost;
   const valid=()=>!retired&&selected===member&&request===pendingPost;
   change(async()=>{
+    let saved;
     try{
       for(let attempt=0;;attempt++){
         try{
@@ -687,7 +756,7 @@ $("send").onsubmit=e=>{
             return;
           }
           text("receipt","Sending…");
-          await api(op,request.payload);
+          saved=await api(op,request.payload);
           break;
         }catch(error){
           if(error.code!=="expired"||attempt||!valid()||!draft.fields.media)throw error;
@@ -706,6 +775,12 @@ $("send").onsubmit=e=>{
     if(!valid())return;
     pendingPost=null;draft.saved();
     if(messageCursor)openPage(null);
+    if(instant){
+      direct=null;
+      text("receipt","Saved privately.");
+      requestReply(member,saved.event_id,request.payload.version,request.model);
+      return;
+    }
     text("receipt",task?"Queued for task #"+task+".":state.enabled?"Message saved.":"Saved. The team is stopped.");
   });
 };

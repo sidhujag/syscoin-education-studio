@@ -26,7 +26,7 @@ def _members(db, now):
                 WHERE t.member_id=m.id AND t.status='working' AND t.deadline>?
                   AND (t.result='' OR t.result GLOB 'Org worker [1-8]')
                   AND NOT EXISTS (SELECT 1 FROM org_reasoning WHERE turn_id=t.id
-                      AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue'))
+                      AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue','Private reply'))
             ) AS working,
             (SELECT e.created_at FROM org_events e
                 WHERE e.member_id=m.id AND {_SHARED_EVENT}

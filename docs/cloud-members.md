@@ -1,12 +1,18 @@
 # Working with the hosted team
 
-Start with **Team → Message Aster**. Try “Find out why the developer walkthrough is confusing. Ask a new reader to try it first. Bring me the smallest change that would help.” Aster can ask managers for evidence, delegate work or decide that a change would be premature. You can also open any member for a private conversation. Messages sent while work is stopped stay queued.
+Start with **Team → Message Aster**. Try “Find out why the developer walkthrough is confusing. Ask a new reader to try it first. Bring me the smallest change that would help.” While the team is running, Aster can ask managers for evidence, delegate work or decide that a change would be premature. You can also open any member for a private conversation.
 
 After [deployment](cloud-portal.md), the owner starts the worker and approves a goal, rolling call limit and concurrency under **Settings → Remote work**. With that in place the team can work without another message. **Work** shows initiatives and activity. Look under **Review** for changes that need a decision. Viewers have no private chat or grant controls.
 
 ## Chat and activity
 
 Use **Team → All chats** or **Work → Conversations** to open a private chat, group or exchange between two members. In a member exchange, select either person to start your own conversation with them. Staff send private messages up their reporting line. Managers can also answer other managers who contacted them. Anyone in a group can participate.
+
+When work is stopped, **Reply now** asks the selected member for one private answer. It uses one billable API request with the member’s usual team key or the default key. It uses recent chat, voice history and relevant memories without starting the worker or assigning work. Set a default key first. Studio checks capacity and any rolling call limit already set.
+
+If your five-minute Google confirmation has expired, the message stays saved. Confirm with Google, reopen that conversation and choose **Get reply** on the latest message. Studio never automatically retries a request with an uncertain outcome. The provider might have billed it even if the reply was lost.
+
+To leave work for the next Start, uncheck **Reply now**. Earlier queued messages and group posts still wait for the worker.
 
 Select **New group** and choose people individually or include a manager's current team. Open the group header to change membership. Adding someone gives them future posts only. The owner can still see the history. A reply follows the original message even across restarts and changes of topic.
 

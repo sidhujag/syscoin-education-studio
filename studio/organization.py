@@ -104,9 +104,20 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         target=member(db,_id(data.get("member_id")))
         body = clean(data["body"],1200,"message")
         recipient=target["id"]
+        direct=data.get("direct",False)
+        if type(direct) is not bool:
+            raise ValueError("Choose a delivery mode.")
+        if direct and (not hosted_model or ctl["enabled"]):
+            raise Conflict("Check the team status before sending.")
         title = "Owner direction"
-        ident = event(db,now,"owner",action,title,body,peer=recipient,notify=True,
+        ident = event(db,now,"owner",action,title,body,peer=recipient,notify=not direct,
                       reply_to=org_chat.reply_target(db,now,"dm:"+recipient,data))
+        if direct:
+            # Never let Start automatically process a conversational message,
+            # even if the browser closes between saving and requesting a reply.
+            from . import cloud_direct
+            cloud_direct.register(db,ident)
+            return {"event_id":ident}
         if not org_runtime.provider_hold(ctl,now):
             db.execute("UPDATE org_control SET next_at=0")
         return {"event_id":ident}

@@ -24,7 +24,7 @@ SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation"}
-WRITES = {"nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "assignment",
+WRITES = {"nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "assignment",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser"}
 
 
@@ -124,6 +124,10 @@ class Service:
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member):
+        if op=="reply":
+            from . import cloud_direct
+            # The provider call must run outside the save transaction.
+            return response(cloud_direct.reply(self,data))
         if op=="voice":
             from . import cloud_voice
             return response(cloud_voice.route(self,data))
@@ -154,6 +158,8 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before)
+                from . import cloud_direct
+                direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar
                 address = cloud_calendar.contacts(db).get(member)
                 from . import org_perspective, org_steering
@@ -174,6 +180,7 @@ class Service:
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,
+                             **({"direct":direct} if direct else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
         with self.pool.connection() as pg:
@@ -227,6 +234,8 @@ class Service:
             fields = {"version","request_id"}
             if op in ("message","group-message"):
                 fields.update(k for k in ("reply_to","media") if k in data)
+            if op=="message" and "direct" in data:
+                fields.add("direct")
             if op in ("message","steer"):
                 fields |= {"member_id","body"}
                 if op=="steer":
@@ -310,12 +319,13 @@ class Service:
                 info["engineering_enabled"] = cloud_engineering.enabled()
                 info["briefing"] = True
                 info["voice"] = True
+                info["direct_model"] = self.config.model
             return response(info)
         if op == "snapshot":
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if user.role != "owner":
             return error(403, "Owner permission required.")
-        if (op in ("save-key","reveal-key","resource","browser") or (op=="compute" and data.get("action")!="disable")
+        if (op in ("save-key","reveal-key","resource","browser","reply") or (op=="compute" and data.get("action")!="disable")
                 or (op=="voice" and data.get("action")=="start")
                 or (op=="sessions" and data.get("daily")!=0)
                 or (op=="maintenance" and data.get("enabled") is not False)

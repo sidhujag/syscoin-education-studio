@@ -1697,6 +1697,116 @@ test("A member's invite address appears in their private chat only",async t=>{
   assert.equal(posts.length,0);
 });
 
+for(const width of [320,1170])test("Stopped DMs get one reply without a worker and preserve the next draft at "+width,async t=>{
+  const {p,open,user,handlers,config,posts}=await portal(t,{width});
+  user.direct_model=config.model;config.worker_online=false;
+  let finish,items=[],direct;
+  handlers.messages=member=>({member,items,direct});
+  handlers.message=body=>{
+    items.push({id:12,member_id:"owner",body:body.body,created_at:now});
+    direct={id:12,state:"saved"};
+    return {event_id:12,version:7};
+  };
+  handlers.reply=async()=>{
+    direct.state="pending";
+    await new Promise(resolve=>{finish=resolve;});
+    items.push({id:13,member_id:"eng",body:"Tuesday works.",created_at:now});
+    direct=null;
+    return {id:12,state:"answered",report:13};
+  };
+  await open();await p.click("#branches button");
+  await p.waitForSelector("#direct-mode");
+  assert.equal(await p.isChecked("#direct-now"),true);
+  assert.match(await p.textContent("#direct-mode label"),/1 API call/);
+  await p.fill("#draft","Which day?");
+  await p.press("#draft","Enter");
+  await p.waitForSelector("#messages article");
+  assert.equal(await p.isDisabled("#post"),true);
+  await p.fill("#draft","Next question");
+  await p.press("#draft","Enter");
+  await p.clock.fastForward(3600);
+  assert.equal(posts.length,2);
+  assert.equal(posts[0].op,"message");
+  assert.equal(posts[0].body.direct,true);
+  assert.deepEqual(posts[1],{op:"reply",body:{member_id:"eng",event_id:12,
+    version:7,model:config.model,confirm_spend:true}});
+  finish();
+  await p.waitForSelector("#messages article:has-text('Tuesday works.')");
+  assert.equal(await p.inputValue("#draft"),"Next question");
+  assert.equal(await p.isEnabled("#post"),true);
+  assert.equal(await p.isVisible("#direct-ask"),false);
+  assert.ok(await p.evaluate(()=>document.querySelector("#detail").scrollWidth<=innerWidth));
+  assert.equal(posts.length,2);
+});
+
+test("Expired approval saves a private DM, fresh reload offers a reply and a lost receipt never replays",async t=>{
+  const {p,open,user,config,handlers,posts}=await portal(t);
+  user.direct_model=config.model;user.fresh_until=now-1;
+  let direct,items=[];
+  handlers.messages=member=>({member,items,direct});
+  handlers.message=body=>{
+    items=[{id:3,member_id:"owner",body:body.body,created_at:now}];
+    direct={id:3,state:"saved"};
+    return {event_id:3};
+  };
+  handlers.reply=()=>{
+    direct.state="unconfirmed";
+    return "drop";
+  };
+  await open();await p.click("#ask-aster");
+  await p.fill("#draft","Any updates?");await p.click("#post");
+  await p.waitForSelector("#messages article");
+  assert.equal(await p.isVisible("#direct-confirm"),true);
+  assert.deepEqual(posts.map(i=>i.op),["message"]);
+  user.fresh_until=now+300;
+  await open();await p.click("#ask-aster");
+  await p.waitForSelector("#direct-ask");
+  assert.equal(posts.length,1);
+  await p.click("#direct-ask");
+  await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("No automatic retry"));
+  await p.clock.fastForward(4200);
+  assert.equal(await p.isVisible("#direct-ask"),false);
+  await open();await p.click("#ask-aster");
+  await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("may have been billed"));
+  assert.deepEqual(posts.map(i=>i.op),["message","reply"]);
+});
+
+test("Explicit queue, an existing draft on Stop, and running DMs stay ordinary messages",async t=>{
+  const {p,open,user,config,handlers,posts}=await portal(t);
+  user.direct_model=config.model;
+  handlers.message=()=>({event_id:4});
+  await open();await p.click("#ask-aster");
+  await p.uncheck("#direct-now");await p.fill("#draft","Save this");await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  config.enabled=true;config.version++;
+  await p.clock.fastForward(4000);await p.waitForSelector("#direct-mode",{state:"hidden"});
+  await p.fill("#draft","Normal work");await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  await p.fill("#draft","Keep this queued");
+  config.enabled=false;config.version++;
+  await p.clock.fastForward(4200);await p.waitForSelector("#direct-mode");
+  assert.equal(await p.isChecked("#direct-now"),false);
+  await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(r=>[r.op,r.body.direct]),Array(3).fill(["message",undefined]));
+});
+
+test("An in-flight answer stays in its own chat when the owner switches members",async t=>{
+  const {p,open,user,config,handlers,posts}=await portal(t);
+  user.direct_model=config.model;
+  let release;
+  handlers.message=()=>({event_id:5});
+  handlers.reply=()=>new Promise(resolve=>{release=()=>resolve({state:"unconfirmed",notice:"Prior chat"});});
+  await open();await p.click("#ask-aster");await p.fill("#draft","What happened?");
+  const sent=p.waitForRequest(r=>r.url().includes("op=reply"));
+  await p.click("#post");await sent;await p.click("#close");await p.click("#branches button");
+  await p.fill("#draft","Question for Sam");
+  release();
+  await p.clock.fastForward(4000);await p.waitForSelector("#messages article:has-text('note for eng')");
+  assert.equal(await p.inputValue("#draft"),"Question for Sam");
+  assert.equal(await p.textContent("#receipt"),"");
+  assert.deepEqual(posts.map(i=>i.op),["message","reply"]);
+});
+
 for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji and exact replies at "+width,async t=>{
   const {p,open,handlers,posts}=await portal(t,{width});
   const messages=[{id:3,member_id:"eng",body:"See https://syscoin.org/docs/quick-start. <test>",created_at:now-20}];

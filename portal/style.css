@@ -225,6 +225,11 @@ article p{white-space:pre-wrap;color:var(--fg)}
 }
 #task-option{margin:0}
 #task-option button{padding:6px 9px}
+#direct-mode{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 10px;margin:0 6px}
+#direct-mode label,#direct-mode a,#direct-ask{font-size:13px}
+#direct-mode label{display:flex;align-items:center;gap:7px;color:var(--muted);margin:0}
+#direct-mode input{margin:0;width:16px;height:16px}
+#direct-ask{padding:5px 8px}
 #send{position:relative;background:#1d312a;border:1px solid #355448;border-radius:25px;padding:5px;flex:none}
 #send:focus-within{border-color:#72a98e;box-shadow:0 0 0 2px #84d7aa12}
 .composer-bar{display:flex;align-items:flex-end;gap:3px}

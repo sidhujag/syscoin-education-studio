@@ -3,10 +3,28 @@ import time
 from . import org_chat, org_lineage, org_store
 
 
+def _writing_limits(db,now):
+    """One unresolved length rejection per member, with no model-written text."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_work_lengths'").fetchone():
+        return
+    for row in db.execute("""SELECT t.id,t.member_id,t.finished_at,w.field,w.measured,w.maximum
+          FROM org_work_lengths w JOIN org_turns t ON t.id=w.turn
+          JOIN org_members m ON m.id=t.member_id AND m.active
+          WHERE t.finished_at>? AND NOT EXISTS (SELECT 1 FROM org_turns r WHERE r.member_id=t.member_id
+          AND r.id>t.id AND (r.status='completed' OR (r.status='failed' AND r.charged)))
+          ORDER BY t.id DESC LIMIT 8""",(now-org_store.DAY,)):
+        excess=row["measured"]-row["maximum"]
+        unit="character" if excess==1 else "characters"
+        title=(f"The {row['field']} exceeds {row['maximum']} characters. "
+               f"Received {row['measured']} characters. Remove {excess} {unit}.")
+        yield dict(id=row["id"],title=title,lead_id=row["member_id"],status="blocked",
+                   category="Turn",updated_at=row["finished_at"])
+
+
 def read(swarm, now=None, *, kind="", page=1):
     now=int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
-        cards=[]
+        cards=list(_writing_limits(db,now))
         # Keep withdrawn source text and its derivatives out of the briefing.
         rows=[dict(r) for r in db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at
               FROM org_projects p WHERE NOT EXISTS
@@ -50,8 +68,8 @@ def conversation(swarm,thread,before):
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
             cloud_media.describe(pool,page["items"])
-        keys=("id","member_id","body","created_at","held","kind","reply","media")
-        return dict(thread=thread,before=page["before"],group=page["group"],
+        keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated")
+        return dict(thread=thread,before=page["before"],group=page["group"],**org_chat.suggestion(db,page,before),
                     items=[{**{k:item[k] for k in keys if k in item},
                             **({"direction":steering[item["id"]]} if item["id"] in steering else {})}
                            for item in page["items"]])

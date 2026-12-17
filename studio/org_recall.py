@@ -244,11 +244,15 @@ def _personality(db, who, context, query, vector, trace):
         similar = semantic._best(rows,vector,5)
     terms = set(knowledge._terms(query))
     # Exact lookup stays bounded without an encoder. The vectors reach the full history.
+    from . import org_chat_cleanup
+    muted=set(org_chat_cleanup.suppressed(db,"outlooks"))
     rows = db.execute("""SELECT id,body,created_at FROM org_outlooks WHERE member_id=? AND body!=? AND
           (id IN (SELECT id FROM org_outlooks WHERE member_id=? ORDER BY id DESC LIMIT 20)
           OR id IN (SELECT value FROM json_each(?)))""",(key,who["outlook"],key,compact(list(similar))))
     choices = []
     for row in rows:
+        if row["id"] in muted:
+            continue
         if context.get("simulation") and not org_readers._neutral(row["body"]):
             continue
         lexical = len(terms.intersection(knowledge._terms(row["body"])))

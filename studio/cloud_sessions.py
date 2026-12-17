@@ -21,7 +21,18 @@ def configure(service, data):
 
 def _select(db, now):
     return db.execute(f"""SELECT * FROM org_sessions WHERE state IN {tasks.OPEN} AND due<=?
-        ORDER BY state='queued', due, id LIMIT 1""",(now,)).fetchone()
+        ORDER BY cancel DESC, due, id LIMIT 1""",(now,)).fetchone()
+
+
+def _fits(db,swarm,job,now):
+    """A ready conversation gets the same priority at reservation and launch."""
+    free=org_capacity.available(db,now,swarm.org_parallelism)
+    ctl=store.settings(db)
+    if org_runtime.provider_hold(ctl,now) or free<job["helpers"]+1:
+        return False
+    waiting=set(org_runtime._priority_recipients(db,now,private_only=bool(ctl["reserve"])))
+    waiting.difference_update(org_runtime._active_slots(db).values())
+    return free>=job["helpers"]+1+len(waiting)
 
 
 def _claim(swarm, clock):
@@ -48,8 +59,7 @@ def _claim(swarm, clock):
             if job["cancel"]:
                 db.execute("UPDATE org_sessions SET state='cancelled',updated=? WHERE id=?",(now,job["id"]))
                 return
-            if (org_capacity.available(db,now,swarm.org_parallelism)<job["helpers"]+1
-                    or org_runtime.provider_hold(store.settings(db),now)):
+            if not _fits(db,swarm,job,now):
                 db.execute("UPDATE org_sessions SET due=? WHERE id=?",(now+10,job["id"]))
                 return
         stores=db.execute("SELECT memory,history FROM org_member_stores WHERE actor=?",(job["actor"],)).fetchone()
@@ -75,8 +85,10 @@ def _begin(service, job, clock):
             db.execute("UPDATE org_sessions SET state='limit',updated=? WHERE id=?",(now,job["id"]))
             tasks.finish(db,job,now,"limit","")
             return False
-        if (not row or swarm.org_shutdown.is_set() or org_runtime.provider_hold(store.settings(db),now)
-                or org_capacity.available(db,now,swarm.org_parallelism)<job["helpers"]+1):
+        if not row or swarm.org_shutdown.is_set():
+            return False
+        if not _fits(db,swarm,job,now):
+            db.execute("UPDATE org_sessions SET due=?,token='' WHERE id=?",(now+5,job["id"]))
             return False
         actor = store.member(db,row["actor"])
         cloud_memory.check_stores(db,job["actor"],now)

@@ -114,8 +114,14 @@ def incoming(db, call, now, acknowledged=None):
     if not items:
         return [],None
     held=org_chat._held(db,now,[row["id"] for row in items])
+    # The function receipt already tells this call about its own sent message.
+    # Keep it in chat and future history without feeding it back as new input.
+    sent={r[0] for r in db.execute("""SELECT json_extract(result,'$.message_id')
+        FROM org_voice_tools WHERE call=? AND json_extract(result,'$.sent')=1""",(call["id"],))}
     updates=[]
     for item,text in _with_quotes(db,call["actor"],now,items):
+        if item["id"] in sent:
+            continue
         if item["id"] in held or not item["body"].strip() or not org_readers.visible(who,item["title"],item["body"]):
             continue
         speaker="Owner" if item["member_id"]=="owner" else "You"
@@ -135,12 +141,54 @@ def _excerpt(text):
     return text if len(text)<=800 else text[:350]+" … "+text[-447:]
 
 
-def history(db, actor, now, *, include_text=True, limit=10):
+def display_names(db, notes):
+    if not notes or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_names'").fetchone():
+        return {}
+    return dict(db.execute("SELECT note,display FROM org_meet_names WHERE note IN (SELECT value FROM json_each(?))",
+                           (store.compact(notes),)))
+
+
+def _parts(db,notes):
+    """A view over immutable Meet notes. A caption revision can dissolve it."""
+    groups={}
+    if notes and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_parts'").fetchone():
+        for head,note,spacer in db.execute("""SELECT head,note,spacer FROM org_meet_parts WHERE head IN (
+            SELECT head FROM org_meet_parts WHERE note IN (SELECT value FROM json_each(?)))
+            ORDER BY head,position""",(store.compact(notes),)):
+            groups.setdefault(head,[]).append((note,spacer))
+    return groups
+
+
+def sources(db,notes):
+    return set(notes).union(n for parts in _parts(db,notes).values() for n,_ in parts)
+
+
+def compose(db,bodies):
+    """All contributing notes must still be visible, including for simulated readers."""
+    for head,parts in _parts(db,list(bodies)).items():
+        texts=[(bodies.pop(note,None),sep) for note,sep in parts]
+        if all(text for text,_ in texts):
+            bodies[head]="".join(sep+text for text,sep in texts)
+    return bodies
+
+
+def excerpts(db,bodies,names):
+    """Render only visible original words. A two-speaker note keeps a single source ID."""
+    rows={key:[(text,names.get(key),0)] for key,text in bodies.items()}
+    if rows and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_splits'").fetchone():
+        for key,offset,elapsed,first,second in db.execute("""SELECT note,offset,elapsed,first,second
+                FROM org_meet_splits WHERE note IN (SELECT value FROM json_each(?))""",
+                (store.compact(list(rows)),)):
+            rows[key]=[(bodies[key][:offset].strip(),first,0),(bodies[key][offset:].strip(),second,elapsed)]
+    return rows
+
+
+def history(db, actor, now, *, include_text=True, limit=10, before=None, own_notes=None):
     """The authenticated owner can resume an existing DM by voice and vice versa."""
     rows = []
     who=store.member(db,actor)
     if include_text:
-        for msg,text in _with_quotes(db,actor,now,org_chat.history(db,now,"dm:"+actor)["items"][-limit:]):
+        for msg,text in _with_quotes(db,actor,now,org_chat.history(db,now,"dm:"+actor,before=before)["items"][-limit:]):
             if (not msg.get("held") and msg["body"].strip() and msg["member_id"] in ("owner",actor)
                     and org_readers.visible(who,msg["title"],msg["body"])):
                 rows.append(dict(source="Studio",at=msg["created_at"],
@@ -150,12 +198,21 @@ def history(db, actor, now, *, include_text=True, limit=10):
         lines = list(db.execute("""SELECT c.channel,c.start,s.start_ms,s.end_ms,s.speaker,n.body,n.id,s.after_event
             FROM org_calls c JOIN org_spoken s ON c.id=s.call JOIN org_notes n ON s.note=n.id
             WHERE c.actor=? AND n.member_id=? AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
-            ORDER BY c.start DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",(actor,actor,limit*2)))
+              AND (s.speaker!='assistant' OR ? IS NULL OR n.id<=?)
+            ORDER BY c.start DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",(actor,actor,own_notes,own_notes,limit*2)))
         hidden=org_lineage.Inputs().filter(db,now,"note",[row["id"] for row in lines])
+        names=display_names(db,[r["id"] for r in lines if r["channel"]=="Meet" and r["speaker"]=="user"])
+        bodies=compose(db,{r["id"]:r["body"] for r in lines
+                           if r["id"] not in hidden and org_readers.visible(who,r["body"])})
+        views=excerpts(db,bodies,names)
         for line in reversed(lines):
-            if line["id"] not in hidden and org_readers.visible(who,line["body"]):
-                rows.append(dict(source=line["channel"],at=line["start"]+line["start_ms"]//1000,
-                                 role=line["speaker"],text=_excerpt(line["body"]),note=line["id"],order=2*line["after_event"]+1))
+            for body,name,elapsed in views.get(line["id"],()):
+                if not org_readers.visible(who,body):
+                    continue
+                rows.append(dict(source=line["channel"],at=line["start"]+line["start_ms"]//1000+elapsed,
+                                 role=line["speaker"],text=_excerpt(body),note=line["id"],order=2*line["after_event"]+1))
+                if name:
+                    rows[-1]["display_name"]=name
     rows.sort(key=lambda item:(item["at"],item["order"]))
     for row in rows:
         del row["order"]
@@ -164,7 +221,7 @@ def history(db, actor, now, *, include_text=True, limit=10):
 
 def _pending(db, actor, now):
     who=store.member(db,actor)
-    cursor = db.execute("""SELECT n.id,n.body,n.created_at,
+    cursor = db.execute("""SELECT n.id,n.body,n.created_at,c.channel,
         coalesce(json_extract(t.result,'$.work'),0) AS requested FROM org_voice_tools t
         JOIN org_calls c ON c.id=t.call JOIN org_notes n ON n.id=json_extract(t.result,'$.note')
         WHERE c.actor=? AND n.member_id=c.actor AND t.seen_turn IS NULL AND n.withdrawn_at IS NULL
@@ -176,33 +233,40 @@ def _pending(db, actor, now):
     return visible[:3]
 
 
-def requested(db,now):
+def requested(db,now,*,private_only=False,after_note=0):
     if not installed(db):
         return []
     rows=db.execute("""SELECT DISTINCT c.actor FROM org_voice_tools t JOIN org_calls c ON t.call=c.id
-        JOIN org_members m ON m.id=c.actor WHERE m.active AND t.seen_turn IS NULL AND c.room=''
+        JOIN org_members m ON m.id=c.actor WHERE m.active AND t.seen_turn IS NULL
         AND json_extract(t.result,'$.work')=1""")
-    return [actor for actor, in rows if any(r["requested"] for r in _pending(db,actor,now))]
+    return [actor for actor, in rows if any(r["requested"] and r["id"]>after_note
+                                           and (not private_only or r["channel"]!="Meet")
+                                           for r in _pending(db,actor,now))]
 
 
-def work_status(db,who,now):
+def work_status(db,who,now,*,call=None):
     """Read this member's own commitments and the same report saved by their worker."""
     rows=db.execute("""SELECT n.id,n.body,t.seen_turn,e.id AS event,e.title,e.kind,e.body AS report
         FROM org_voice_tools t JOIN org_calls c ON c.id=t.call
         JOIN org_notes n ON n.id=json_extract(t.result,'$.note') AND n.member_id=c.actor
         LEFT JOIN org_events e ON e.id=json_extract(t.result,'$.report') AND e.member_id=c.actor
-        WHERE c.actor=? AND c.room='' AND json_extract(t.result,'$.work')=1
+        WHERE c.actor=? AND (? IS NULL OR c.id=?) AND json_extract(t.result,'$.work')=1
         AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
-        ORDER BY (t.seen_turn IS NULL) DESC,n.id DESC LIMIT 8""",(who["id"],)).fetchall()
+        ORDER BY (t.seen_turn IS NULL) DESC,n.id DESC LIMIT 8""",(who["id"],call,call)).fetchall()
     hidden=org_lineage.Inputs().filter(db,now,"note",[r["id"] for r in rows])
     withheld=org_chat._held(db,now,[r["event"] for r in rows if r["event"]])
+    from . import org_sessions
+    turns=[r["seen_turn"] for r in rows if r["seen_turn"]]
+    tasks=org_sessions.for_call(db,who,now,turns=turns) if turns else {}
     items=[]
     for row in rows:
         if row["id"] in hidden or not org_readers.visible(who,row["body"]):
             continue
         item=dict(id=row["id"],request=row["body"],state="reviewed" if row["seen_turn"] else "queued")
         if row["event"] and row["event"] not in withheld and org_readers.visible(who,row["title"],row["report"]):
-            item.update(title=row["title"],signal=row["kind"],report=row["report"][:650])
+            item.update(title=row["title"],signal=row["kind"],report=row["report"][:650],receipt=row["event"])
+            if row["seen_turn"] in tasks:
+                item["task"]=tasks[row["seen_turn"]]
         items.append(item)
     return items
 
@@ -225,15 +289,19 @@ def acknowledge(db, actor, now, context, turn, report_id=None):
 def attach(db, who, now, context, trace):
     if not installed(db) or "huddle" in context:
         return
-    asked=any(m.get("sender")=="owner" and m.get("body") for m in context.get("messages",()))
+    asked=any(m.get("body") and db.execute("""SELECT 1 FROM org_events WHERE id=? AND member_id='owner'
+        AND peer_id=? AND kind IN ('message','decision')""",(m.get("id"),who["id"])).fetchone()
+        for m in context.get("messages",()))
     items=history(db,who["id"],now,include_text=False,limit=6) if asked else []
     # A spoken commitment should reach the next ordinary turn even when
     # nothing was typed. Reading it never turns it into an owner instruction.
     for row in _pending(db,who["id"],now):
         if row["requested"]:
-            if "voice_request" in context:
+            # One report has one destination. A simultaneous DM gets its own
+            # turn, even when the two requests were made to the same member.
+            if asked or "voice_request" in context:
                 continue
-            context["voice_request"]={"note":row["id"],"request":row["body"]}
+            context["voice_request"]={"note":row["id"],"request":row["body"],"source":row["channel"]}
         items.append(dict(source="Voice follow-up",at=row["created_at"],role="assistant",
                           text=row["body"],note=row["id"]))
     if not items:
@@ -241,8 +309,12 @@ def attach(db, who, now, context, trace):
     context["recent_dialogue"]=items
     # Respect the same source checks as personal notebooks at send and save.
     seen={ref for family,ref,*_ in trace if family=="note"}
+    notes=[item["note"] for item in items]
+    for extra in sorted(sources(db,notes)-seen-set(notes)):
+        trace.append(("note",extra,"gist","","Part of a recently heard utterance."))
     for item in items:
         if item["note"] not in seen:
+            seen.add(item["note"])
             trace.append(("note",item["note"],"gist",item["text"],"Recently discussed aloud."))
 
 

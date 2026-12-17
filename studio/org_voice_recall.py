@@ -13,7 +13,7 @@ def _read(db, member_id, now, ids=None):
     if not member:
         return []
     from . import org_lineage
-    selected=org_store.compact(ids) if ids is not None else None
+    selected=org_store.compact(sorted(org_spoken.sources(db,ids))) if ids is not None else None
     fragments=list(db.execute("""SELECT n.id,n.created_at,c.channel,s.speaker,n.body,c.id,s.after_event
         FROM org_spoken s JOIN org_calls c ON c.id=s.call JOIN org_notes n ON s.note=n.id
         WHERE c.actor=? AND n.member_id=? AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
@@ -21,10 +21,16 @@ def _read(db, member_id, now, ids=None):
         ORDER BY n.created_at DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",
         (member_id,member_id,now,selected,selected,_LIMIT)))
     hidden=org_lineage.Inputs().filter(db,now,"note",[row[0] for row in fragments])
-    return [dict(id=key,at=at,via=via,sender=("you" if role=="assistant" else
-                 "participant" if via=="Meet" else "owner"),text=body,room_id=call,note=key,after_event=after)
+    names=org_spoken.display_names(db,[r[0] for r in fragments if r[2]=="Meet" and r[3]=="user"])
+    bodies=org_spoken.compose(db,{r[0]:r[4] for r in fragments
+                                  if r[0] not in hidden and (not member[0] or org_readers._neutral(r[4]))})
+    views=org_spoken.excerpts(db,bodies,names)
+    return [dict(id=key,at=min(now,at+elapsed),via=via,sender=("you" if role=="assistant" else
+                 "participant" if via=="Meet" else "owner"),text=text,room_id=call,note=key,after_event=after,
+                 **({"sender_name":name} if name else {}))
             for key,at,via,role,body,call,after in fragments
-            if key not in hidden and (not member[0] or org_readers._neutral(body))]
+            for text,name,elapsed in reversed(views.get(key,()))
+            if not member[0] or org_readers._neutral(text)]
 
 
 def rows(db, member_id, now):

@@ -60,7 +60,7 @@ _VISIBLE_WORK = (*_WORK, "storyboard")
 # Remove organizational framing even when it is embedded in an otherwise
 # eligible handoff. The structural boundary below always starts with no fields.
 _DIRECTION = re.compile(
-    r"\b(?:charter|mission|objectives?|staffing|manager|coordinator|leadership|hiring|"
+    r"\b(?:charter|mission|objectives?|staffing|leadership|hiring|"
     r"(?:internal|hidden|private|confidential) (?:team|staff|organi[sz]ation)|"
     r"performance review|status report|direct report|promotion|marketing|campaign|audience reach|"
     r"sales pitch|press release|talking points|(?:post|publish|share) (?:this )?(?:on|to) (?:x|reddit|social media)|"

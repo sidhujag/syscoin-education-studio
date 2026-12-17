@@ -77,6 +77,8 @@ class OrganizationRuntime(TestCase):
         result["project"] = dict(action="", id=0, title="", body="", status="", lead_id="")
         if rank != "staff":
             result.update(team_lesson="", management=dict(action="", member_id="", rank="", role="", region="", reason=""))
+        if "group_reply" in schema["properties"]:
+            result["group_reply"]="Group response for "+str(context["group_request"]["posts"][-1])
         for key, value in self.answer.items():
             if key in ("management", "deliverable"):
                 result[key].update(value)
@@ -126,7 +128,9 @@ class OrganizationRuntime(TestCase):
                                   memory="Keep proof and finality separate.", read="activity"))
         self.assertEqual([c["you"]["id"] for c in self.sent], ["coordinator","engineering","protocol","auxpow"])
         staff = self.sent[-1]
-        for field in ("charter", "direction", "staffing", "project"):
+        self.assertEqual(staff["direction"],self.sent[0]["direction"])
+        self.assertEqual(staff["charter"],self.sent[0]["charter"])
+        for field in ("staffing", "project"):
             self.assertNotIn(field, staff)
         self.assertNotIn("management", self.request.call_args.args[3]["properties"])
         self.assertNotIn("zksys", staff["available_readings"])
@@ -380,7 +384,9 @@ class OrganizationRuntime(TestCase):
         self.restart()
         self.assertTrue(self.tick(after=5,revisit_minutes=10080))
         self.assertFalse(self.tick(after=5))
-        self.assertEqual([p["id"] for turn in self.sent for p in turn["group_chats"][0]["posts"]], ids)
+        self.assertEqual([p["id"] for turn in self.sent for p in turn["group_chats"][0]["posts"]
+                          if p.get("sender")=="owner"],ids)
+        self.assertEqual([turn["group_request"]["posts"] for turn in self.sent],[ids[:6],ids[6:7],ids[7:]])
         self.assertEqual([turn["you"]["id"] for turn in self.sent], ["engineering"]*3)
 
     def test_group_reply_stops_when_a_member_outside_reporting_line_retires(self):

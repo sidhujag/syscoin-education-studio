@@ -28,17 +28,35 @@ def run(service, *, interval=5, heartbeat=30):
                 swarm.org_index = None
 
 
+def _wait(stop, interval, workspace, revision):
+    """Let an enabled, idle worker notice a new message before the next maintenance cycle."""
+    deadline=time.monotonic()+interval
+    while not stop.wait(min(1,interval) if revision is not None else interval):
+        interval=deadline-time.monotonic()
+        if interval<=0 or revision is None:
+            return
+        try:
+            if workspace.revision()!=revision:
+                return
+        except Exception:
+            # Leave the normal scheduler responsible for reconnection and admission.
+            stop.wait(max(0,deadline-time.monotonic()))
+            return
+
+
 def _schedule(service, interval, heartbeat):
     swarm = service.swarm
     cloud_source.configure(swarm)
     stop = swarm.org_shutdown
     active = set()
     due = 0
+    maintenance = 0
     from . import cloud_background, cloud_rental, cloud_sessions, cloud_mail, cloud_servers
     dispatchers = {}
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
           ThreadPoolExecutor(max_workers=service.config.workers+5,thread_name_prefix="organization") as workers):
         while not stop.is_set():
+            revision=None
             try:
                 for job in tuple(active):
                     if job.done():
@@ -48,7 +66,8 @@ def _schedule(service, interval, heartbeat):
                 if pulse:
                     service.heartbeat()
                     due = time.monotonic()+heartbeat
-                if getattr(swarm,"org_server_capacity",None):
+                if getattr(swarm,"org_server_capacity",None) and (pulse or time.monotonic()>=maintenance):
+                    maintenance=time.monotonic()+interval
                     for task in (cloud_sessions.tick, cloud_rental.tick, cloud_background.tick, cloud_mail.tick, cloud_servers.tick):
                         if task in (cloud_rental.tick,cloud_servers.tick) and not pulse:
                             continue
@@ -62,9 +81,17 @@ def _schedule(service, interval, heartbeat):
                 # Don't start a second scheduler in the API. The transaction in
                 # process_one checks the latest plan again at claim and send.
                 if free:
+                    # Read this *before* planning so a concurrent owner post can't fall between
+                    # the scheduling decision and the start of the watch.
+                    if interval>1 and hasattr(swarm.db_path,"revision"):
+                        try:
+                            revision=swarm.db_path.revision()
+                        except Exception:
+                            pass  # A hint failure does not prevent a normal scheduling attempt.
                     with org_store.database(swarm.db_path) as db:
                         now = int(time.time())
-                        ready = (org_runtime.api_authorized(db,swarm)
+                        enabled = org_runtime.api_authorized(db,swarm)
+                        ready = (enabled
                                  and org_runtime._ready(db,org_store.settings(db),now))
                         if ready:
                             free = min(free,org_capacity.available(db,now,service.config.workers))
@@ -72,11 +99,18 @@ def _schedule(service, interval, heartbeat):
                         for _ in range(free):
                             if not stop.is_set():
                                 active.add(workers.submit(org_runtime.process_one,swarm))
+                    if not enabled:
+                        revision=None
             except Exception:
                 # No provider retries here. Persisted receipts and leases decide
                 # which turns remain eligible, including after a cold restart.
                 LOG.error("Studio could not advance pending work. Rechecking saved state.")
-            stop.wait(interval)
+            delay=min(interval,1 if active else interval)
+            now=time.monotonic()
+            for scheduled in (maintenance,due):
+                if scheduled>now:
+                    delay=min(delay,scheduled-now)
+            _wait(stop,delay,swarm.db_path,revision)
 
 
 def main():

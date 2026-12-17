@@ -1,0 +1,145 @@
+"""Survey prevention and reversible removal in isolated hosted workspaces."""
+from unittest import TestCase
+
+from studio import org_agenda, org_chat, org_chat_cleanup as cleanup, org_inboxes
+from studio import org_replies, org_store as store
+from tests import test_org_runtime as scripted
+
+
+class InboxNoise(TestCase):
+    def setUp(self):
+        self.f=f=scripted.OrganizationRuntime()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.update("UPDATE org_control SET started_at=?",f.now)
+        self.title="Studio inbox readiness and member choice"
+        self.body="Ask each report if they want an individual inbox."
+
+    def test_provider_state_is_not_a_request_for_a_new_survey(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+store.DAY)
+        f.update("UPDATE org_minds SET next_at=? WHERE id='coordinator'",f.now)
+        self.assertTrue(f.tick(title=self.title,report="I've asked the team.",
+            memory="Repeat personal inbox status checks.",focus=self.title,
+            revisit_minutes=dict(action="new",id=0,title=self.title,minutes=60,repeat_minutes=1440),
+            messages=[dict(action="create_group",title=self.title,members=["community","engineering"],
+                           teams=[],body=self.body),
+                      dict(to="engineering",subject="Personal email check",body=self.body)]))
+        f.restart()
+        self.assertFalse(f.tick(after=5))
+        for table in ("org_chat_groups","org_agenda","org_notes"):
+            self.assertEqual(f.one("SELECT count(*) FROM "+table)[0],0)
+        self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE kind='handoff'"))
+        self.assertEqual(f.one("SELECT charged FROM org_turns")[0],1)
+
+    def test_status_help_and_product_work_are_not_a_survey(self):
+        for body in ("Review customer support inbox coverage on Friday.",
+                "Support mailbox status. Check the shared mailbox for a delivery delay.",
+                "Add regression tests for the inbox status endpoint.",
+                "The inbox status badge won't clear after reading a notification.",
+                "Check the inbox availability API returning null.",
+                "Please proofread the invitation email for the workshop.",
+                "Review the inbox preferences screen.",
+                "I received your request for help. What error do you see in inbox status?",
+                "Document how users change their email notification preferences in the app settings."):
+            self.assertFalse(org_inboxes.survey(body),body)
+        for body in (self.body,"Ask everyone to choose a personal email.",
+                     "No provider API is connected. Ask each team member whether they want an inbox or want to wait.",
+                     "Check which members want a personal inbox and who would like help from customer support.",
+                     "Ask each report if they would like an email address and collect the answers.",
+                     "Pregunta a cada integrante del equipo si tiene el correo configurado.",
+                     "Do your reports need individual inboxes?", "India inbox choice",
+                     "¿Tienes un buzón?", "Collect inbox availability from each lead."):
+            self.assertTrue(org_inboxes.survey(body),body)
+
+    def test_direct_support_keeps_its_provenance_after_resolution(self):
+        f=self.f
+        with store.database(f.path,write=True) as db:
+            key=store.event(db,f.now+1,"coordinator","handoff","Your inbox status",
+                            "Please retry your personal inbox selection.",peer="engineering",notify=True)
+            org_inboxes.record_support(db,{"email_followup":{"engineering":"attention"}},"engineering",key)
+        f.stop()
+        with store.database(f.path) as db:
+            self.assertFalse(cleanup.preview(db,f.now+3)["items"])
+
+    def test_owner_setup_request_stays_quiet_until_access_changes_without_swallowing_real_work(self):
+        from studio import cloud_mail
+        f=self.f
+        def post(text):
+            f.update("UPDATE org_minds SET next_at=? WHERE id='coordinator'",f.now)
+            self.assertTrue(f.tick(after=10,signal="owner",title="A decision",report=text))
+            f.restart()
+        post("Could you connect an inbox provider for calendar invitations?")
+        post("Can you add AgentMail for the team?")
+        post("Please approve the invitation email draft for publication.")
+        post("Please approve the BotsInbox API retry fix after its tests pass.")
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='owner'")[0],3)
+        cloud_mail.configure(f.path,"agentmail",1,True,f.now)
+        cloud_mail.configure(f.path,"agentmail",2,False,f.now)
+        post("Could you connect an inbox provider again?")
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='owner'")[0],4)
+
+    def test_batch_removes_only_reviewed_messages_and_matching_agent_cues(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+store.DAY)
+        with store.database(f.path,write=True) as db:
+            who=store.member(db,"coordinator")
+            for delta,title in ((-15,"Friday inbox coverage"),(1,self.title)):
+                org_agenda.apply(db,who,f.now+delta,
+                    dict(action="new",id=0,title=title,minutes=90,repeat_minutes=1440))
+            def poll(actor):
+                g=org_chat.change(db,f.now+1,dict(action="create_group",title=self.title,
+                              members=["community","engineering"]),actor=actor)["group_id"]
+                org_chat.post(db,f.now+1,dict(group_id=g,revision=1,body=self.body),actor=actor,opening=True)
+                return "group:"+str(g)
+            room=poll("coordinator")
+            other=poll("owner")
+            parent=store.event(db,f.now+1,"coordinator","handoff",self.title,self.body,
+                               peer="community",notify=True)
+            child=store.event(db,f.now+2,"community","handoff","Answer","I will ask.",
+                              peer="coordinator",notify=True,reply_to=parent)
+            keep=store.event(db,f.now+2,"community","handoff","Work","Please check the figures.",
+                             peer="coordinator",notify=True)
+            p=cleanup.preview(db,f.now+3)
+            self.assertEqual({i["key"] for i in p["items"]},{room,"message:"+str(parent),"message:"+str(child)})
+            self.assertEqual(p["reminders"],[self.title])
+            selected=dict(digest=p["digest"],selected=[i["key"] for i in p["items"]])
+            with self.assertRaises(store.Conflict):
+                cleanup.move(db,f.now+3,selected)
+        f.stop()
+        with store.database(f.path,write=True) as db:
+            with self.assertRaises(store.Conflict):
+                cleanup.move(db,f.now+4,dict(selected,digest="stale"))
+            moved=cleanup.move(db,f.now+4,selected)
+            self.assertEqual(moved,cleanup.move(db,f.now+5,selected))
+        f.restart()
+        with store.database(f.path,write=True) as db:
+            self.assertFalse(cleanup.preview(db,f.now+6)["items"])
+            self.assertEqual(db.execute("SELECT title FROM org_agenda").fetchone()[0],"Friday inbox coverage")
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(keep,)).fetchone()[0],1)
+            self.assertEqual(len(org_chat.history(db,f.now+6,other)["items"]),1)
+            with self.assertRaises(ValueError):
+                org_chat.history(db,f.now+6,room)
+            cleanup.move(db,f.now+7,dict(restore=moved["deleted"]))
+            self.assertEqual(len(org_chat.history(db,f.now+7,room)["items"]),1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_agenda").fetchone()[0],2)
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_no_extra_worker_turn_after_removing_a_poll_in_stages(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+store.DAY)
+        with store.database(f.path,write=True) as db:
+            first=store.event(db,f.now+1,"coordinator","handoff",self.title,self.body,peer="community",notify=True)
+            answer=store.event(db,f.now+2,"community","handoff","Checking","I will check.",
+                               peer="coordinator",notify=True,reply_to=first)
+            store.event(db,f.now+3,"coordinator","handoff",self.title,self.body,peer="community",notify=True)
+        f.stop()
+        with store.database(f.path,write=True) as db:
+            p=cleanup.preview(db,f.now+4)
+            cleanup.move(db,f.now+4,dict(digest=p["digest"],selected=[p["items"][0]["key"]]))
+            p=cleanup.preview(db,f.now+5)
+            self.assertIn("message:"+str(answer),[i["key"] for i in p["items"]])
+            self.assertEqual(store.member(db,"community")["next_at"],f.now+1)
+            cleanup.move(db,f.now+5,dict(digest=p["digest"],selected=[i["key"] for i in p["items"]]))
+            self.assertEqual(store.member(db,"community")["next_at"],f.now+store.DAY)
+            self.assertFalse(org_replies.pending(db,f.now+2))

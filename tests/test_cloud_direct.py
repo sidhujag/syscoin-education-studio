@@ -74,6 +74,35 @@ class Direct(TestCase):
     def ask(self, data):
         return cloud_direct.reply(self.s,data,clock=lambda:self.now)
 
+    def test_one_paid_answer_includes_an_optional_cached_draft_never_a_new_message(self):
+        hint="Could you show me that example?"
+        self.transport.getresponse.side_effect=lambda:reply(response({"answer":"I have one example.","follow_up":hint}))
+        request=self.post()
+        self.assertEqual(self.ask(request)["state"],"answered")
+        schema=self.sent[0]["text"]["format"]["schema"]
+        self.assertEqual(set(schema["required"]),{"answer","follow_up"})
+        with store.database(self.path) as db:
+            page=org_chat.history(db,self.now,"dm:coordinator")
+            self.assertEqual(len(page["items"]),2)
+            self.assertEqual(org_chat.suggestion(db,page,None),{"follow_up":hint})
+            self.assertEqual(org_chat.suggestion(db,page,100),{})
+            self.assertNotIn(hint,str(page))
+        self.post("A different question.")
+        with store.database(self.path) as db:
+            self.assertFalse(org_chat.suggestion(db,org_chat.history(db,self.now,"dm:coordinator"),None))
+        self.assertEqual(len(self.sent),1)
+
+    def test_one_off_member_and_owner_can_resolve_direct_and_indirect_managers(self):
+        for actor,question,expected in (
+            ("engineering-team","Are you reporting to me?",["Mika Soren","Aster Venn"]),
+            ("coordinator","Who does Dario report to?",[]),
+            ("spanish-examples","Who is your lead?",["Sol Miret","Idris Noll","Aster Venn"])):
+            self.assertEqual(self.ask(self.post(question,actor))["state"],"answered")
+            person=json.loads(self.sent[-1]["input"])["person"]
+            self.assertEqual([m["name"] for m in person["management_chain"]],expected)
+            self.assertIn("Dario Moss",str(person["org_chart"]["direct_reports_by_manager"]["Mika Soren"]))
+            self.assertEqual(person["email"]["state"],"no linked inbox")
+
     def test_http_stopped_chat_and_acknowledgment_replay(self):
         if not (find_spec("httpx") or find_spec("httpx2")):
             self.skipTest("Requires the in-process test client.")
@@ -166,6 +195,26 @@ class Direct(TestCase):
         self.assertEqual(len(self.sent),1)
         with store.database(self.path) as db:
             self.assertFalse(cloud_presence.read(db,self.now))
+
+    def test_voice_output_does_not_replace_the_owners_open_question(self):
+        data=self.post()
+        def during():
+            with store.database(self.path,write=True) as db:
+                store.event(db,self.now,"coordinator","owner","Message from call","Here is the separate link.")
+                org_spoken.install(db)
+                call_id=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment)
+                    VALUES('talk','coordinator','Studio call','global',?,?,'live',7,'')""",
+                                    (self.now,self.now+100)).lastrowid
+                call=db.execute("SELECT * FROM org_calls WHERE id=?",(call_id,)).fetchone()
+                org_spoken.write(db,call,store.member(db,"coordinator"),
+                    [{"id":"hello","role":"assistant","text":"You're welcome.","from":10,"to":80}],self.now)
+            return reply(response({"answer":"The diagram."}))
+        self.transport.getresponse.side_effect=during
+        self.assertEqual(self.ask(data)["state"],"answered")
+        with store.database(self.path) as db:
+            self.assertIsNone(cloud_direct.latest(db,"coordinator",self.now))
+            self.assertEqual(org_chat.history(db,self.now,"dm:coordinator")["items"][-1]["reply"]["id"],data["event_id"])
+        self.assertEqual(len(self.sent),1)
 
     def test_timeout_expiry_and_restart_never_replay_an_authorized_send(self):
         data=self.post()

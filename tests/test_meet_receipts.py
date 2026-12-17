@@ -8,11 +8,11 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 from types import SimpleNamespace as Item
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
 from studio import cloud_calendar, cloud_meet as meet, cloud_usage, cloud_voice
-from studio import org_improve, org_spoken, org_store
+from studio import cloud_captions, org_improve, org_knowledge, org_spoken, org_store, org_voice_recall
 
 
 def words(text, start, end, who="output"):
@@ -50,6 +50,55 @@ class Output(IsolatedAsyncioTestCase):
         await meet.relay(peer,events(floor),"bot_one","a",floor,save)
         return len(peer.frames),[line["text"] for batch in batches for line in batch["lines"]]
 
+    async def test_short_replies_cannot_change_a_previous_number(self):
+        for gap,one,two in ((50,"Pali shows 0.5 SYS"," No."),(80,"My test was 2.","3, en realidad.")):
+            async def events(_):
+                yield words(one,100,710,"input")
+                yield words(two,710+gap,1500,"input")
+            with self.subTest(gap=gap):
+                self.assertEqual(await self.transcript(events),(0,[one,two]))
+
+    async def test_touching_turns_need_matching_caption_evidence_on_both_sides(self):
+        path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
+        org_store.init(path)
+        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
+                     swarm=Item(db_path=path),config=Item(deployment="local",model="fixture"))
+        ticket="meet_boundary_test_0001"
+        cloud_voice.reserve(service,"coordinator",ticket,room="offline")
+        cloud_voice.mark_live(service,ticket,"fixture")
+        track=cloud_captions.Captions(None,"test",0)
+        first,last="Does the preview show the fee","sí, antes de confirmar"
+        async def events():
+            yield words(first,100,900,"input")
+            yield words(last,900,2100,"input")
+        def save(batch):
+            return cloud_voice.process(service,ticket,batch,meeting=True)
+        await meet.relay(Peer(),events(),"bot_test","a",meet.Floor(),save,boundary=track.boundary)
+        def read():
+            with org_store.database(path) as db:
+                return [(r.get("display_name"),r["text"]) for r in
+                        org_spoken.history(db,"coordinator",int(time.time())+10)]
+        def caption(uid,name,at,length,text):
+            track.ingest([dict(speaker_uuid=uid,speaker_name=name,timestamp_ms=at,
+                              duration_ms=length,transcription=dict(transcript=text))],[],2200)
+            return track.reconcile(path,ticket)
+        original=[(None,first+last)]
+        self.assertEqual(read(),original)
+        self.assertFalse(caption("a","Ana",100,800,first))
+        self.assertFalse(caption("b","Luz",900,1200,"unrelated"))
+        self.assertEqual(read(),original)
+        self.assertEqual(caption("b","Luz",900,1200,last),
+                         [dict(display="Ana",heard=first),dict(display="Luz",heard=last)])
+        self.assertEqual(read(),[("Ana",first),("Luz",last)])
+        with org_store.database(path) as db:
+            before=org_voice_recall.rows(db,"coordinator",int(time.time())+10)
+            self.assertEqual(len(before),2)
+            self.assertEqual(len({r["note"] for r in before}),1)
+        caption("a","Ana",100,801,first)
+        self.assertEqual(read(),original)
+        with org_store.database(path) as db:
+            self.assertFalse(org_voice_recall.current(db,"coordinator",before,int(time.time())+10))
+
     async def test_muted_transcript_immediate_and_after_release(self):
         for late in (False,True):
             async def events(floor):
@@ -73,16 +122,57 @@ class Output(IsolatedAsyncioTestCase):
         self.assertEqual(await self.transcript(events),(20,["Delivered"]))
 
     async def test_delayed_loss_cannot_attach_to_next_reply(self):
+        clock=0
         async def events(floor):
+            nonlocal clock
             self.assertTrue(floor.claim("b",FRAME))
             for _ in range(20):
                 yield Item(type="session.output_audio.delta",delta=FRAME)
             floor.until=0
+            clock=1.0
             for _ in range(20):
                 yield Item(type="session.output_audio.delta",delta=FRAME)
             yield words("Suppressed",0,400)
-            yield words("Delivered",600,800)
-        self.assertEqual(await self.transcript(events),(20,["Delivered"]))
+            yield words("Delivered",1000,1300)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(20,["Delivered"]))
+
+    async def test_overlapping_negation_does_not_become_a_positive_tail(self):
+        clock=0
+        async def events(floor):
+            nonlocal clock
+            self.assertTrue(floor.claim("b",FRAME))
+            for index,token in enumerate(("I"," don't"," approve"," this"," release.")):
+                clock=index*.12
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words(token,index*120,index*120+15)
+            clock=1.4
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Fresh reply",1400,1415)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(1,["Fresh reply"]))
+
+    async def test_participant_can_end_without_waiting_for_host_or_another_turn(self):
+        closing=asyncio.Event()
+        class Voice:
+            async def __aiter__(self):
+                yield Item(type="response.event",event={"type":"response.output_item.done",
+                    "item":{"type":"function_call","call_id":"bye","name":"leave_call","arguments":"{}"}})
+                await closing.wait()
+                yield Item(type="session.closed",usage=Item(seconds=7))
+            async def send(self,data):
+                if data["type"]=="session.close":
+                    closing.set()
+        batches=[]
+        def record(batch):
+            batches.append(batch)
+            return {"events":[],"leaving":bool(batch.get("tools"))}
+        floor=meet.Floor()
+        other=floor.listeners["other"]=[]
+        await asyncio.wait_for(meet.relay(Peer(),Voice(),"bot_one","a",floor,record),3)
+        self.assertTrue(closing.is_set())
+        self.assertEqual(floor.listeners,{"other":other})
+        self.assertEqual(batches[-1]["seconds"],7)
 
     async def test_late_primary_audio_after_a_new_question_in_either_order(self):
         for arrival in (.55,.80,1.20):
@@ -318,3 +408,64 @@ class Departures(IsolatedAsyncioTestCase):
                              [None,None,None])
             usage=cloud_usage.summary(db,now)
             self.assertEqual((usage["voice_seconds"],usage["voice_unreported"]),(13,2))
+
+
+class CaptionParts(TestCase):
+    ticket="meet_pali_test_000000000"
+    first="The Pali amount is 0."
+    last="0025 SYS, not 25."
+
+    def setUp(self):
+        self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
+        org_store.init(self.path)
+        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
+                     swarm=Item(db_path=self.path),config=Item(deployment="local",model="fixture"))
+        cloud_voice.reserve(service,"coordinator",self.ticket,room="pali")
+        cloud_voice.mark_live(service,self.ticket,"fixture")
+        self.now=int(time.time())+10
+        self.track=cloud_captions.Captions(None,"test",0)
+        lines=[{"id":"one","role":"user","from":200,"to":710,"text":self.first},
+               {"id":"two","role":"user","from":955,"to":1550,"text":self.last}]
+        self.track.spacing(lines)
+        for part in lines:
+            cloud_voice.process(service,self.ticket,{"lines":[part]},meeting=True)
+
+    def evidence(self,text,*,end=1550):
+        self.track.ingest([dict(speaker_uuid="a",timestamp_ms=200,duration_ms=end-200,
+                          speaker_name="Mark",transcription=dict(transcript=text))],[],self.now)
+        return self.track.reconcile(self.path,self.ticket)
+
+    def history(self):
+        with org_store.database(self.path) as db:
+            return [(r.get("display_name"),r["text"]) for r in
+                    org_spoken.history(db,"coordinator",self.now,include_text=False)]
+
+    def test_one_caption_links_immutable_notes_until_correction(self):
+        separate=[(None,self.first),(None,self.last)]
+        whole=self.first+self.last
+        self.assertEqual(self.history(),separate)
+        self.assertFalse(self.evidence(whole,end=710))
+        self.assertFalse(self.evidence(whole.replace("0.0025","-0.0025")))
+        self.assertEqual(self.evidence(whole),[dict(display="Mark",heard=whole)])
+        self.assertEqual(self.history(),[("Mark",whole)])
+        with org_store.database(self.path) as db:
+            saved=org_voice_recall.rows(db,"coordinator",self.now)
+            self.assertTrue(org_voice_recall.current(db,"coordinator",saved,self.now))
+            self.assertEqual([r["text"] for r in saved],[whole])
+            self.assertFalse(org_knowledge.search(db,"Pali",sector="studio",member_id="coordinator"))
+            self.assertEqual([r[0] for r in db.execute("SELECT body FROM org_notes ORDER BY id")],
+                             [self.first,self.last])
+        self.assertEqual(self.evidence(""),[dict(display="unknown",heard=whole)])
+        self.assertEqual(self.history(),separate)
+        with org_store.database(self.path) as db:
+            self.assertFalse(org_voice_recall.current(db,"coordinator",saved,self.now))
+
+    def test_withdrawing_the_tail_hides_the_join_and_never_replays_it(self):
+        whole=self.first+self.last
+        self.evidence(whole)
+        with org_store.database(self.path,write=True) as db:
+            tail=db.execute("SELECT note FROM org_spoken WHERE event='two'").fetchone()[0]
+            org_knowledge.withdraw(db,tail,now=self.now)
+        self.assertEqual(self.history(),[])
+        self.assertFalse(self.evidence(whole))
+        self.assertEqual(self.history(),[(None,self.first)])

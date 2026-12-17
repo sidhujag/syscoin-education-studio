@@ -130,27 +130,33 @@ def eligible(who):
     return not org_readers.reading(who)
 
 
-def for_call(db, who, now, query=None):
+def for_call(db, who, now, query=None, *, turns=()):
     """Continue an assignment by voice. Carry one recent result or honor named task IDs."""
     if not eligible(who) or not policy(db):
         return []
     ids=_numbers(query or "")
-    if query is not None and not ids:
+    if query is not None and not ids and not turns:
         return []
     actor=who["id"]
-    if ids:
+    if turns:
+        criteria="actor=? AND turn IN (SELECT value FROM json_each(?))"
+        args=(actor,store.compact(turns))
+    elif ids:
         criteria="(actor=? OR ?='coordinator') AND id IN (SELECT value FROM json_each(?))"
         args=(actor,actor,store.compact(ids))
     else:
-        criteria="actor=? AND updated>?"
+        criteria=f"actor=? AND (state IN {OPEN} OR updated>?)"
         args=(actor,now-store.DAY)
-    rows=list(db.execute(f"""SELECT id,title,state,answer,actor,updated,event_id
+    rows=list(db.execute(f"""SELECT id,title,state,answer,actor,updated,event_id,turn
         FROM org_sessions WHERE {_VISIBLE} AND {criteria}
-        ORDER BY updated DESC,id DESC LIMIT 4""",args))
+        ORDER BY state IN {OPEN} DESC,updated DESC,id DESC LIMIT 8""",args))
     held=org_lineage.Inputs().filter(db,now,"event",[r["event_id"] for r in rows])
+    if turns:
+        return {r["turn"]:dict(id=r["id"],title=r["title"],status=r["state"],result=r["answer"][:650])
+                for r in rows if r["event_id"] not in held}
     return [dict(id=r["id"],title=r["title"],lead=r["actor"],status=r["state"],
                  as_of=r["updated"],result=r["answer"] if ids else r["answer"][:650])
-            for r in rows if r["event_id"] not in held][:(4 if ids else 1)]
+            for r in rows if r["event_id"] not in held][:(4 if ids else 3)]
 
 
 def recall(db, who, now, context, inputs):

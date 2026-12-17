@@ -6,6 +6,7 @@ Invited members each have a distinct participant, Live socket and notebook.
 import asyncio
 import contextlib
 from base64 import b64decode, b64encode
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
@@ -84,6 +85,23 @@ class Floor:
         self.until=0
         self.limits={}
         self.reserved=set()
+        self.listeners={}
+        self.admitted={}
+        self.opened=False
+
+    def heard(self,actor,name,words,started):
+        """Supply the caption of audio suppressed on other Studio tiles, without replaying audio."""
+        for listener,inbox in self.listeners.items():
+            if listener!=actor and self.admitted[listener]<=started:
+                inbox.append("Studio member in this Meet: "+store.compact({"name":name,"said":words[:220]}))
+
+    def opening(self,actor,quiet_ms):
+        if self.opened or self.speaker or quiet_ms<1800 or actor!=next(iter(self.listeners),None):
+            return None
+        self.opened=True
+        return dict(type="session.instructions.append",delegation_id=None,event_id=secrets.token_hex(12),
+            content="There is a quiet opening now. If appropriate, briefly greet the room in your own way. "
+            "Introduce yourself only if new to them. If someone starts, yield. This opportunity is just for now.")
 
     def other(self,actor):
         return self.speaker!=actor and time.monotonic()<self.until
@@ -111,6 +129,16 @@ class _ForwardedAudio:
         self.cursor=0
         self.windows=[]
         self.input_end=0
+        self.muted_until=float("-inf")
+
+    def play(self,floor,actor,frame,arrived):
+        """Drop the whole competing utterance. A trailing clause can reverse its meaning."""
+        if not frame or not any(frame):
+            return False
+        if arrived<self.muted_until+.4 or not floor.claim_frame(actor,frame):
+            self.muted_until=max(arrived,self.muted_until)+len(frame)/48000
+            return False
+        return True
 
     def heard(self,event):
         # Input and output transcripts share the Live session clock. An
@@ -164,7 +192,7 @@ async def _first(*actions):
         await asyncio.gather(*jobs,return_exceptions=True)
 
 
-async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
+async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None):
     """Forward audio immediately. Database and tool I/O run off the media path."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
@@ -172,20 +200,42 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
     seen=set()
     draining=False
     clean_close=False
+    leaving=asyncio.Event()
     last_output=None
+    last_input=None
     announced=False
+    inbox=floor.listeners[actor]=deque(maxlen=10)
+    floor.admitted[actor]=forwarded.started
+    quiet_ms=0
     async def input_audio():
+        nonlocal quiet_ms
         async for raw in socket:
             chunk=audio(json.loads(raw),bot)
             if floor.other(actor):
                 # Keep the input clock continuous while suppressing another tile's echo.
                 chunk=b64encode(bytes(len(b64decode(chunk)))).decode("ascii")
+            elif not floor.opened and not floor.speaker:
+                samples=memoryview(b64decode(chunk)).cast("h")
+                if any(abs(v)>400 for v in samples):
+                    floor.opened=True
+                else:
+                    quiet_ms+=len(samples)/24
             await live.send({"type":"session.input_audio.append","audio":chunk})
 
-    def submit(tools=None,**usage):
+    def submit(tools=None,*,force=False,**usage):
         nonlocal announced
+        # A heartbeat or a metering event isn't the end of a speaker's
+        # sentence. Keep just the unfinished tail until the next delta or
+        # a brief pause, including a decimal point split across packets.
+        tail=None
+        if (lines and lines[-1]["role"]=="user" and not draining and not force and not tools
+                and not usage.get("terminal") and time.monotonic()-last_input<2.25
+                and not re.search(r"(?<!\d)[.!?。？！]\s*$",lines[-1]["text"])):
+            tail=lines.pop()
         batch=[r for r in lines if r["text"].strip()]
         lines.clear()
+        if tail:
+            lines.append(tail)
         if last_output is not None and not draining:
             talking=time.monotonic()-last_output<1.5
             if talking or announced:
@@ -198,6 +248,11 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
         pulse=time.monotonic()+12
         while True:
             await asyncio.sleep(2)
+            if not draining:
+                if opener:=floor.opening(actor,quiet_ms):
+                    await live.send(opener)
+                while inbox and not draining:
+                    await live.send(dict(type="session.thinking.append",delegation_id=None,content=inbox.popleft()))
             if time.monotonic()>=pulse:
                 pulse=time.monotonic()+12
                 submit(responses=[])
@@ -205,12 +260,12 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
                 submit()
 
     async def output_audio():
-        nonlocal clean_close,last_output,announced
+        nonlocal clean_close,last_output,announced,last_input
         async for event in live:
             if event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
                 frame=b64decode(event.delta,validate=True)
-                sent=not draining and floor.claim_frame(actor,frame)
+                sent=not draining and forwarded.play(floor,actor,frame,arrived)
                 if sent:
                     await socket.send(json.dumps(dict(bot_id=bot,trigger="realtime_audio.bot_output",
                         data=dict(chunk=event.delta,sample_rate=24000)),separators=(",",":")))
@@ -225,16 +280,27 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
                 seen.add(event.event_id)
                 role="user" if event.type=="session.input_transcript.delta" else "assistant"
                 if role=="user":
+                    last_input=time.monotonic()
+                    floor.opened=True
                     forwarded.heard(event)
                 elif not forwarded.includes(event):
                     continue
                 part=lines[-1] if lines else None
                 if (not part or part["role"]!=role or len(part["text"])+len(event.delta)>1800
-                        or event.start_ms<part["from"] or event.start_ms-part["to"]>900):
+                        or event.start_ms<part["from"] or event.start_ms-part["to"]>900
+                        # Preserve every pause, including a short reply and a split
+                        # decimal. Only speaker evidence can bridge a pause later.
+                        or (role=="user" and (event.start_ms!=part["to"]
+                                or part["text"].rstrip().endswith((".","?","!","。","？","！"))
+                                or re.search(r"\d,$",part["text"]) and event.delta[0].isdigit()))):
                     if len(lines)>=12:
-                        submit()
+                        submit(force=True)
                     part={"id":event.event_id,"role":role,"text":"","from":event.start_ms,"to":event.end_ms}
                     lines.append(part)
+                elif role=="user" and boundary:
+                    # Two Live deltas can share a timestamp. Retain the real offset,
+                    # without treating a token boundary as a new speaker.
+                    boundary(part["id"],len(part["text"].lstrip()),event.start_ms)
                 part["text"]+=event.delta
                 part["to"]=max(part["to"],event.end_ms)
             elif event.type=="response.event" and event.event.get("type")=="response.output_item.done":
@@ -267,22 +333,44 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
                 raise RuntimeError("Live could not continue the conversation.")
 
     async def persist():
+        progress={}
         while True:
             batch=await queue.get()
             try:
                 if draining:
                     batch["tools"]=[]
                 result=await asyncio.to_thread(record,batch)
+                if result.get("leaving"):
+                    leaving.set()
+                    continue
+                if not draining and name and result.get("saved")==len(batch["lines"]):
+                    for line in batch["lines"]:
+                        if line["role"]=="assistant":
+                            floor.heard(actor,name,line["text"],forwarded.started+line["from"]/1000)
                 for event in result["events"]:
                     if draining:
                         break
                     await live.send(event)
+                for key,content in result.get("progress",{}).items():
+                    if not draining and progress.get(key)!=content:
+                        progress[key]=content
+                        await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
             finally:
                 queue.task_done()
 
+    async def identify():
+        while True:
+            await asyncio.sleep(2)
+            for update in await captions():
+                if not draining:
+                    await live.send(dict(type="session.thinking.append",delegation_id=None,
+                        content="Meet speaker update (display label only): "+store.compact(update)))
+
     recorder=asyncio.create_task(persist())
     reader=asyncio.create_task(output_audio())
-    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat)]
+    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
+    if captions:
+        sources.append(asyncio.create_task(identify()))
     try:
         done,_=await asyncio.wait([reader,recorder,*sources],return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -291,6 +379,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
         # Stop transmitting audio immediately, even on cancellation by the
         # invitation watcher. Keep the reader alive for the last receipt.
         draining=True
+        floor.listeners.pop(actor,None)
+        floor.admitted.pop(actor,None)
         for task in sources:
             task.cancel()
         try:
@@ -309,6 +399,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None):
                 recorder.result()
             if clean_close and confirmed is not None:
                 confirmed.set()
+            if captions:
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(1.6):
+                        await captions()
         finally:
             reader.cancel()
             recorder.cancel()
@@ -363,6 +457,9 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                       automatic_leave_settings={"max_uptime_seconds":remaining,
                           "waiting_room_timeout_seconds":min(300,remaining),
                           "only_participant_in_meeting_timeout_seconds":120})
+            track=getattr(api,"supports_roster",False) is True
+            if track:
+                plan["recording_settings"]["record_participant_speech_start_stop_events"]=True
             async def request_admission():
                 nonlocal path
                 bot=(await asyncio.to_thread(api,"",plan))["id"]
@@ -398,10 +495,42 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                         raise RuntimeError("Missing Live acknowledgement.")
                     await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,first.session.id)
                     opened=True
+                    revisions=0
                     def record(batch):
+                        nonlocal revisions
+                        if track:
+                            speakers.spacing(batch["lines"])
                         terminal=batch.pop("terminal",False)
-                        return cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal)
-                    await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed)
+                        result=cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal)
+                        if result.get("saved") and any(line["role"]=="user" for line in batch["lines"]):
+                            revisions+=1
+                        return result
+                    if time.time()-invite.start>45:
+                        floor.opened=True
+                    if track:
+                        from .cloud_captions import Captions
+                        speakers=Captions(api,bot,int(time.time()*1000))
+                    reconciled=0
+                    async def identify():
+                        nonlocal reconciled
+                        try:
+                            evidence=await asyncio.to_thread(speakers.fetch,int(time.time()*1000))
+                            speakers.ingest(*evidence)
+                            if speakers.speech:
+                                floor.opened=True
+                            version=revisions
+                            if speakers.captions and (speakers.changed or version!=reconciled):
+                                updates=await asyncio.to_thread(speakers.reconcile,service.swarm.db_path,invite.ticket)
+                                speakers.changed=False
+                                reconciled=version
+                                return updates
+                        except Exception:
+                            # Speaker data is optional. Keep audio, tools and receipts working.
+                            pass
+                        return []
+                    await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
+                                name=plan["bot_name"],captions=identify if track else None,
+                                boundary=speakers.boundary if track else None)
             deadline=asyncio.timeout(max(.01,invite.end-time.time()))
             try:
                 async with deadline:

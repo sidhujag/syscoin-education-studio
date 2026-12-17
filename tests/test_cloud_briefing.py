@@ -14,9 +14,35 @@ class Briefing(TestCase):
         for expected in (401,403):
             if expected==403:
                 self.login("reader")
-            for query in ("briefing","conversation&member=dm:coordinator"):
+            for query in ("briefing","conversation&member=dm:coordinator","inbox","cleanup"):
                 self.assertEqual(self.client.get(web.API+query).status_code,expected)
-            self.assertEqual(self.client.post(web.API+"group-message",json={}).status_code,expected)
+            for action in ("group-message","seen","cleanup"):
+                self.assertEqual(self.client.post(web.API+action,json={}).status_code,expected)
+
+    def test_only_real_owner_messages_replies_and_tags_notify(self):
+        self.login()
+        now=int(time.time())
+        with org_store.database(self.service.swarm.db_path,write=True) as db:
+            room=org_chat.change(db,now,dict(action="create_group",members=["engineering","developers"],title="Design"))["group_id"]
+            def send(body,actor="engineering",**kwargs):
+                return org_chat.post(db,now,dict(group_id=room,revision=1,body=body,**kwargs),actor=actor)["event_id"]
+            event=send("What shipped?",actor="owner")
+            send("For the team")
+            send("Do not count jane@owner.test")
+            self.assertFalse(org_chat.owner_tag("@ownership"))
+            send("¿@Owner, listo para revisar?")
+            latest=send("The design",actor="developers",reply_to=event)
+            org_store.event(db,now,"developers","owner","Private","Personal detail")
+            org_store.event(db,now,"developers","handoff","Internal","Another topic",peer="engineering")
+        page=self.client.get(web.API+"inbox")
+        self.assertEqual(page.status_code,200,page.text)
+        self.assertNotIn("Personal detail",page.text)
+        self.assertEqual(page.json()["unread"],3)
+        self.assertEqual([r["count"] for r in page.json()["latest"]],[1,2])
+        seen=dict(thread="group:"+str(room),through=latest)
+        for client in (self.client,self.cold(self.client)):
+            self.assertEqual(client.post(web.API+"seen",json=seen).status_code,200)
+            self.assertEqual(client.get(web.API+"inbox").json()["unread"],1)
 
     def test_owner_keeps_project_and_private_message_across_restarts(self):
         self.login()

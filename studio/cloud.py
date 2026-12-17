@@ -23,8 +23,9 @@ LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
-READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation"}
-WRITES = {"nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "assignment",
+READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
+         "inbox","cleanup"}
+WRITES = {"nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser"}
 
 
@@ -125,6 +126,18 @@ class Service:
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member, *, session_end=None):
+        if op in ("inbox","seen","cleanup"):
+            from . import org_chat_cleanup
+            writing=op=="seen" or (op=="cleanup" and bool(data))
+            with org_store.database(self.swarm.db_path,write=writing) as db:
+                now=int(time.time())
+                if op=="inbox":
+                    return response(org_chat.inbox(db,now))
+                if op=="seen":
+                    if set(data)!={"thread","through"}:
+                        raise ValueError("Choose a conversation and its latest visible message.")
+                    return response(org_chat.seen(db,data))
+                return response(org_chat_cleanup.move(db,now,data) if writing else org_chat_cleanup.preview(db,now))
         if op=="reply":
             from . import cloud_direct
             # The provider call must run outside the save transaction.
@@ -159,6 +172,7 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before)
+                suggestion=org_chat.suggestion(db,history,before)
                 from . import cloud_direct
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar
@@ -177,10 +191,10 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
             cloud_media.describe(self.pool,history["items"])
-            keys = ("id","member_id","body","created_at","unread","held","kind","reply","media")
+            keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
-                             "before":history["before"], "reports":reports,
+                             "before":history["before"], "reports":reports,**suggestion,
                              **({"direct":direct} if direct else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
@@ -432,15 +446,21 @@ def routes(service=None):
             if header.get("content-type","").split(";")[0].strip() != "application/json":
                 return error(415, "Use a JSON request.")
             raw = bytearray()
+            # Voice updates contain nested JSON. Account for escaped tool
+            # arguments and a bounded batch of transcript fragments together.
+            limit={"upload":462000,"resource":24576,"voice":65536}.get(op,12288)
             async for chunk in request.stream():
-                if len(raw)+len(chunk)>(462000 if op=="upload" else 24576 if op=="resource" else 12288):
+                if len(raw)+len(chunk)>limit:
                     return error(413, "Request too large.")
                 raw.extend(chunk)
             try:
                 data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique)
             except (RecursionError,ValueError):
                 return error(400, "Invalid request.")
-            lists = {"members","teams"} if op=="group" else {"media"} if op in ("message","group-message") else set()
+            lists = ({"members","teams"} if op=="group" else {"media"} if op in ("message","group-message")
+                     else {"selected"} if op=="cleanup" else set())
+            if op=="voice" and len(raw)>12288 and (not isinstance(data,dict) or data.get("action")!="update"):
+                return error(413, "Request too large.")
             if not isinstance(data,dict) or any(
                     type(v) not in (str,int,bool,type(None)) and not (
                         k in lists and isinstance(v,list) and all(isinstance(i,str) for i in v))

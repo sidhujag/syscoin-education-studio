@@ -30,10 +30,17 @@ def refresh(db):
         db.execute("RELEASE refresh_notes")
 
 
-def identity(db, who, now):
+def identity(db, who, now, *, private=False, query=""):
     """One current perspective for the member, regardless of channel."""
-    fields = ("name","role","personality","interests")
+    from . import org_directory
+    fields = ("name","role","region","personality","interests")
     person = {k:who[k] for k in fields if who[k]}
+    from . import org_readers
+    if org_readers.reading(who):
+        person["simulation"]="Simulated reader. Give independent reactions. Don't claim real-world use."
+    org_directory.orient(db,who,person,private=private)
+    if private:
+        person.update(org_directory.private(db,who,now,query))
     org_affect.attach(db,who["id"],now,person)
     person["traits"] = [row["text"] for row in org_personality.active(db,who["id"])]
     inputs = org_lineage.Inputs()

@@ -96,6 +96,11 @@ class Workspace:
             elif not row or row[0] != FORMAT:
                 raise RuntimeError("Unsupported or missing Studio workspace. Restore before starting.")
 
+    def revision(self):
+        """A wake hint only. Dispatch always reads and checks the committed workspace."""
+        with self.pool.connection() as pg:
+            return pg.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0]
+
     def _load(self, pg, write, publish):
         row = pg.execute("SELECT format,revision,nblocks,digest FROM studio_workspace WHERE id=1 " +
                          ("FOR UPDATE" if write else "FOR SHARE")).fetchone()

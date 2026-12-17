@@ -245,7 +245,7 @@ def identity(credential, inbox_id):
     return _inbox(_request(HOST, credential, path), inbox_id)
 
 
-def provision(credential, member_id, name, client_id):
+def provision(credential, member_id, name, client_id, *, check=None):
     """Owner opt-in only. Reuse the same per-workspace, per-member client_id on retry."""
     _member(member_id, name, client_id)
     body = {"display_name": f"{name.strip()} (Syscoin Studio digital member)", "client_id": client_id}
@@ -254,6 +254,8 @@ def provision(credential, member_id, name, client_id):
     if created.get("client_id") != client_id:
         raise MailError("Could not verify this member's AgentMail assignment.")
     path = "/v0/inboxes/" + quote(owner["account_id"], safe="")
+    if check:
+        check()
     confirmed = _request(HOST, credential, path)
     if _inbox(confirmed) != owner or confirmed.get("client_id") != client_id:
         raise MailError("Could not verify this member's AgentMail assignment.")
@@ -277,16 +279,20 @@ def _received(row, inbox_id):
     return isinstance(armor, dict) and armor.get("status") == "complete" and armor.get("verdict") == "clear"
 
 
-def read(credential, inbox_id, *, since=None):
+def read(credential, inbox_id, *, since=None, check=None, expected=None):
     """Fetch only explicitly received plain text from a verified AgentMail inbox."""
     since = _since(since)
     owner = identity(credential, inbox_id)
+    if expected and owner["handle"].casefold()!=expected.casefold():
+        raise MailError("The inbox address changed.")
     path = "/v0/inboxes/" + quote(inbox_id, safe="") + "/messages"
     params = {"labels": "received", "ascending": "true", "limit": 50}
     if since:
         params["after"] = _after(since)
     candidates = {}
     for _ in range(5):
+        if check:
+            check()
         data = _request(HOST, credential, path, params=params)
         if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
             raise MailError("Could not verify the AgentMail message list.")
@@ -306,6 +312,8 @@ def read(credential, inbox_id, *, since=None):
         if summary is None or _private(summary):
             items.append(_hidden(ident, at))
             continue
+        if check:
+            check()
         message = _request(HOST, credential, path + "/" + quote(ident, safe=""))
         if not _received(message, inbox_id):
             continue

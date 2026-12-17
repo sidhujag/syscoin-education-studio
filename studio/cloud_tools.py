@@ -83,7 +83,13 @@ def search(db, who, query, index, inputs, trace, now, *, vector=None):
                           body,"Requested during this turn."))
     # A correction or withdrawal invalidates the answer both before the follow-up and at commit.
     inputs.note_ids=tuple(t[1] for t in trace if t[0]=="note")
-    return {"matches":matches}
+    from . import org_directory
+    results={"matches":matches}
+    people=org_directory.lookup(db,query)
+    inputs.people[query]=people
+    if people:
+        results["people"]=people
+    return results
 
 
 def continuation(swarm, key, clock, result, usage, who, context, revisions, inputs, trace):

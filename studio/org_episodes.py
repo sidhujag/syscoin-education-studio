@@ -1,5 +1,6 @@
 """Each member's first-hand conversation history, read from its original Studio records."""
 import re
+import unicodedata
 
 from . import org_dialogue, org_voice_recall, org_store
 from . import org_conversation as owner, org_meet_history as history, org_semantic
@@ -126,7 +127,14 @@ def revises(question, text):
     return bool(topics) and topics <= _topics(text)
 
 
-def statements(db, query, now, index=None, vector=None, *, member, notes=(), evidence=None, exclude=(), direct=False):
+def _handles(text):
+    # Punctuation is part of a display handle. Decimal amounts are not handles.
+    words=re.findall(r"\w+(?:[.-]\w+)*",unicodedata.normalize("NFC",text.casefold()))
+    return {w for w in words if re.search(r"[_.-]",w) and any(c.isalpha() for c in w)}
+
+
+def statements(db, query, now, index=None, vector=None, *, member, notes=(), evidence=None, exclude=(), direct=False,
+               before=None, own_notes=None):
     """Find a member's own exchanges. A channel narrows recall only when requested."""
     if not query or not history._safe(query) or owner._private_request(owner._words(query)):
         return []
@@ -141,6 +149,10 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         elif _STANDUP.search(words):
             source = "standup"
     terms = _topics(_TEAM_ROOM.sub(" ",words))
+    literal=unicodedata.normalize("NFC",query.casefold())
+    handles=_handles(literal)
+    shapes={re.sub(r"[_.-]","",h) for h in handles}
+    exact=set()
     if source in ("Meet","standup"):
         terms -= {"at","discuss"}
     rows, originals = [], {}
@@ -151,6 +163,10 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         # stopped. Searching that DM must not consume the worker's unread flag.
         messages = reader.rows(db,member,now,direct=direct) if key=="chat" else reader.rows(db,member,now)
         for original in messages:
+            if key=="chat" and before is not None and original["id"]>=before:
+                continue
+            if key=="voice" and own_notes is not None and original["sender"]=="you" and original["id"]>own_notes:
+                continue
             text=original["text"]
             if not history._safe(text) or owner.confidential(text):
                 continue
@@ -162,6 +178,15 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
                     continue
             elif source and item["via"]!=source and not (source=="Studio" and item["via"]=="member DM"):
                 continue
+            if item["via"]=="Meet" and item.get("sender_name"):
+                name=unicodedata.normalize("NFC",item["sender_name"].casefold())
+                aliases=_handles(name)
+                if handles & aliases or (terms & _topics(name) and
+                        re.search(r"(?<![\w.-])"+re.escape(name)+r"(?!\w|[.-]\w)",literal)):
+                    exact.add(id(item))
+                elif shapes and any(re.sub(r"[\s_.-]","",a) in shapes for a in aliases | {name}):
+                    # Don't bring a punctuation lookalike back via semantic fallback.
+                    continue
             rows.append(item)
             originals[id(item)]=(key,original)
     def chronology(item):
@@ -188,6 +213,10 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         via, sender, text = item["via"],item["sender"],item["text"]
         channel = original.get("group_id"),original.get("room_id"),item.get("peer_id")
         score = len(terms & _topics(_subject(item)))
+        if via=="Meet" and item.get("sender_name"):
+            score+=len(terms & _topics(item["sender_name"]))
+            if key in exact:
+                score+=3
         if score:
             score += len(terms & _topics(" ".join(item.get(k,"") for k in ("sender_name","peer_name"))))
         if item.get("note") in notes or latest and sender=="owner":
@@ -198,7 +227,7 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
             if prior and 0 <= item["at"]-prior[0] <= 90 and prior[1]:
                 scores[key]=prior[1]
             continue
-        speaker = (channel,sender)
+        speaker = (channel,sender,item.get("sender_name"))
         if original.get("reply_to"):
             # This exchange has a specific subject, even if it is no longer visible.
             pass
@@ -209,7 +238,7 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         # A studio correction may refer to a saved meeting decision. Keep
         # both sources attributed, without assuming who spoke in the meeting.
         elif sender=="owner" and via in ("Studio","Studio call") and _correction(text):
-            previous = recent.get((channel,"participant"))
+            previous = recent.get((channel,"participant",None))
             if previous and 0<=item["at"]-previous[0]<=300:
                 score = max(score,previous[1])
         recent[speaker] = item["at"],score,"?" in text
@@ -228,7 +257,7 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         if score:
             scores[id(item)] = max(score,scores.get(id(item),0))
     candidates = [i for i in rows if id(i) in scores]
-    candidates.sort(key=lambda i:("?" not in i["text"],i["sender"]!="you",scores[id(i)]),reverse=True)
+    candidates.sort(key=lambda i:(id(i) in exact,"?" not in i["text"],i["sender"]!="you",scores[id(i)]),reverse=True)
     if terms and len(candidates)<3:
         candidates += _similar(index,vector,[r for r in rows if r["sender"]!="you" and "?" not in r["text"]][:24])
     chosen = {}
@@ -240,14 +269,17 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         label, verb, _ = owner._words(item["text"]).partition(" is ")
         original = originals.get(id(item),(None,{}))[1]
         subject = label if verb and len(label.split())>=2 else item["text"]
-        key = (item["via"],item["sender"],subject,item.get("peer_id"),original.get("reply_to"),
+        speaker=item.get("sender_name")
+        if item["via"]=="Meet" and item["sender"]=="participant" and not speaker:
+            speaker=original.get("id")
+        key = (item["via"],item["sender"],speaker,subject,item.get("peer_id"),original.get("reply_to"),
                original.get("group_id"),original.get("room_id"))
         if key not in chosen or chosen[key]["at"] < item["at"]:
             chosen[key] = item
         if len(chosen)==3:
             break
     selected = sorted(chosen.values(),key=chronology,reverse=True)
-    selected.sort(key=lambda r:r["sender"]=="you")
+    selected.sort(key=lambda r:(id(r) not in exact,r["sender"]=="you"))
     if evidence is not None and selected:
         if terms and any(i["via"] in ("Studio","Studio call") and i["sender"]=="owner" for i in selected):
             _watch_inbox(db,evidence,terms)

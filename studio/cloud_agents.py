@@ -152,7 +152,14 @@ def create(api, job):
     remote = api.create(**plan(job))
     # The creation receipt can already contain final costs or refusal.
     state={"budget_reached":"limit","failed":"failed"}.get(remote.status,"running")
-    return Observation(state, _identity(remote, job), **_stores(remote,job), **_usage(remote))
+    session=_identity(remote,job)
+    if state=="running" and _number(remote.spend_control.limit)!=job["cents"]:
+        # Some projects accept the request without applying a spending cap.
+        # The known session stays reserved through cancellation and reconciliation.
+        api.events.create(session, events=[{"type":"agent.session.input.cancel"}],
+                          idempotency_key="stop-"+job["nonce"])
+        state="stopping"
+    return Observation(state,session,**_stores(remote,job),**_usage(remote))
 
 
 def _usage(remote):

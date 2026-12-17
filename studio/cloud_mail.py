@@ -1,4 +1,5 @@
 """Member inbox provisioning and notification checks on the hosted worker."""
+import json
 import re
 import secrets
 import time
@@ -6,28 +7,87 @@ import time
 from . import cloud_resources as resources, org_inboxes as inbox, org_store as store
 
 
-def configure(path,provider,revision,enabled,now):
+def verify_links(key, raw):
+    """Validate a metadata-only owner export against one complete, read-only tenant listing."""
+    from . import org_botsinbox, org_mail
+    from .cloud import _unique
+    if not isinstance(raw,str) or len(raw)>16384:
+        raise ValueError("Choose a Studio reconnect file.")
+    try:
+        rows=json.loads(raw,object_pairs_hook=_unique)
+    except RecursionError:
+        raise ValueError("Invalid reconnect file.") from None
+    if not isinstance(rows,list) or not 1<=len(rows)<=64:
+        raise ValueError("Choose a list of inboxes.")
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={"member_id","name","account_id","address"}:
+            raise ValueError("Invalid inbox link.")
+        org_mail._member(row["member_id"],row["name"],"reconnect")
+        org_mail._id(row["account_id"])
+        if not org_mail._address(row["address"]).endswith("@botsinbox.com"):
+            raise ValueError("Choose a BotsInbox address.")
+    if any(len({row[field].casefold() for row in rows})!=len(rows)
+           for field in ("member_id","account_id","address")):
+        raise ValueError("Repeated member or inbox.")
+    accounts,_=org_botsinbox._inboxes(key)
+    if any(accounts.get(r["account_id"])!=r["address"] for r in rows):
+        raise ValueError("Could not verify every inbox.")
+    return rows
+
+
+def _link(db,rows,now):
+    # Do not renew permission for omitted inboxes on a subset reconnect.
+    db.execute("""UPDATE org_accounts SET issue='Inbox not selected.', key_ref=''
+        WHERE channel='email' AND provider='botsinbox'""")
+    for row in rows:
+        actor,ident,address=row["member_id"],row["account_id"],row["address"]
+        if (store.member(db,actor)["name"]!=row["name"]
+                or db.execute("SELECT 1 FROM org_mail_requests WHERE member_id=?",(actor,)).fetchone()
+                or inbox.reconnecting(db,actor,"email",now)):
+            raise store.Conflict("Member or pending inbox changed.")
+        old=db.execute("""SELECT member_id,provider,account_id,handle FROM org_accounts
+            WHERE channel='email' AND (member_id=? OR handle=? OR (provider='botsinbox' AND account_id=?))""",
+            (actor,address,ident)).fetchall()
+        if old:
+            if [tuple(r) for r in old]!=[(actor,"botsinbox",ident,address)]:
+                raise store.Conflict("Inbox already assigned.")
+            db.execute("""UPDATE org_accounts SET issue='',checked_at=?,next_at=max(?,cursor),
+                          key_ref='botsinbox' WHERE member_id=? AND channel='email'""",(now,now,actor))
+        else:
+            # No historical mail, creation request, or agent wake on reconnect.
+            db.execute("""INSERT INTO org_accounts(
+                    member_id,channel,provider,account_id,handle,key_ref,checked_at,cursor,next_at)
+                    VALUES(?,'email','botsinbox',?,?,'botsinbox',?,?,?)""",
+                    (actor,ident,address,now,now+1,now+1))
+
+
+def configure(path,provider,revision,enabled,now,*,links=None):
     """The owner grants access once per provider. Each member chooses an inbox."""
     with store.database(path,write=True) as db:
-        db.execute("INSERT OR REPLACE INTO org_mail_pool VALUES(?,?,?,0)",(provider,revision,enabled))
-        if enabled:
+        mode=inbox.EXISTING_ONLY if links else int(enabled)
+        db.execute("INSERT OR REPLACE INTO org_mail_pool VALUES(?,?,?,0)",(provider,revision,mode))
+        if mode==1:
+            db.execute("""UPDATE org_accounts SET key_ref=provider WHERE channel='email'
+                          AND provider=? AND key_ref=''""",(provider,))
             db.execute("INSERT OR IGNORE INTO org_enrollment_policy VALUES(1)")
             # A new option reopens unresolved choices, but a possibly
             # submitted request must retain its original provider and ID.
             db.execute("""UPDATE org_enrollment SET decided_at=NULL,plan='' WHERE decided_at IS NOT NULL
-                AND lower(plan) NOT IN (SELECT provider FROM org_mail_pool WHERE enabled)
+                AND lower(plan) NOT IN (SELECT provider FROM org_mail_pool WHERE enabled=1)
                 AND member_id NOT IN (SELECT member_id FROM org_mail_requests)
                 AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=org_enrollment.member_id
                     AND a.channel='email')""")
             for row in list(inbox._email_states(db)):
                 if not row["linked"] and row["state"]=="unassigned":
                     inbox.enroll(db,now,row["id"])
-        elif not db.execute("SELECT 1 FROM org_mail_pool WHERE enabled").fetchone():
+        elif not db.execute("SELECT 1 FROM org_mail_pool WHERE enabled=1").fetchone():
             db.execute("DELETE FROM org_enrollment_policy")
         db.execute("""UPDATE org_accounts SET next_at=?,lease=NULL,deadline=0,
                    issue=? WHERE channel='email' AND provider=?""",
                    (now,"Verify the new connection." if enabled else "Provider disconnected.",provider))
         db.execute("UPDATE org_mail_requests SET next_at=?,attempt='' WHERE provider=?",(now,provider))
+        if links:
+            _link(db,links,now)
 
 
 def _key(service,provider,revision):
@@ -42,7 +102,7 @@ def _key(service,provider,revision):
 
 _NEXT="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS old_name,e.decided_at
            FROM org_enrollment e JOIN org_members m ON m.id=e.member_id
-           JOIN org_mail_pool p ON lower(e.plan)=p.provider AND p.enabled
+           JOIN org_mail_pool p ON lower(e.plan)=p.provider AND p.enabled=1
            LEFT JOIN org_mail_requests x ON x.member_id=e.member_id
            WHERE m.active AND p.retry_at<=? AND coalesce(x.next_at,0)<=?
            AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=m.id AND a.channel='email')
@@ -77,17 +137,20 @@ def _provision(service,now,clock):
         return (ctl["enabled"] and ctl["epoch"]==epoch and not service.swarm.org_shutdown.is_set()
                 and db.execute("""SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
                     JOIN org_members m ON m.id=r.member_id JOIN org_enrollment e USING(member_id)
-                    WHERE r.member_id=? AND m.active AND r.attempt=? AND p.revision=? AND p.enabled
+                    WHERE r.member_id=? AND m.active AND r.attempt=? AND p.revision=? AND p.enabled=1
                       AND lower(e.plan)=r.provider AND r.next_at>?
                       AND NOT EXISTS(SELECT 1 FROM org_accounts WHERE member_id=m.id AND channel='email')""",
                     (actor,attempt,revision,int(clock()))).fetchone())
 
-    try:
-        key=_key(service,provider,revision)
+    def check():
         with store.database(path) as db:
             if not current(db):
-                return
-        options={}
+                raise ValueError("Inbox permission changed.")
+
+    try:
+        key=_key(service,provider,revision)
+        check()
+        options={"check":check}
         if provider=="botsinbox":
             stem=re.sub("[^a-z0-9]","",name.lower())[:11] or "mail"
             options["local_part"]=stem+"-"+client[:20]
@@ -128,5 +191,6 @@ def tick(service,clock=time.time):
         _provision(service,now,clock)
     for _ in range(4):
         if service.swarm.org_shutdown.is_set() or not inbox.refresh(
-                path,providers=providers,clock=clock,credentials=lambda p:_key(service,p,providers[p])):
+                path,providers=providers,clock=clock,credentials=lambda p:_key(service,p,providers[p]),
+                stopping=service.swarm.org_shutdown.is_set):
             break

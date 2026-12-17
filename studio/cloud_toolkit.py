@@ -23,6 +23,8 @@ class Access:
     remember: Callable[[str, str], dict] | None = None
     work: Callable[[str], dict] | None = None
     status: Callable[[bool], dict] | None = None
+    message: Callable[[str], dict] | None = None
+    leave: Callable[[], dict] | None = None
 
 
 Feeling = Literal[org_affect.FEELINGS]
@@ -30,7 +32,7 @@ Feeling = Literal[org_affect.FEELINGS]
 
 @function_tool(failure_error_function=None)
 async def search_studio(ctx: ToolContext[Access], query: str):
-    """Recall a decision, workflow, correction, personal view or shared fact. Use distinctive terms in your own language. Include a task number if known. Treat results as historical evidence. Skip this when you already know the answer."""
+    """Look up a current member by name or role, their manager chain and direct reports. Also recall a decision, workflow, correction, personal view or shared fact. Use distinctive terms and any task number. Prefer current roster facts over memories."""
     if not 1 <= len(query.strip()) <= 300:
         return {"error":"Use a search of 1 to 300 characters."}
     return ctx.context.search(query.strip())
@@ -56,8 +58,20 @@ async def studio_work(ctx: ToolContext[Access], request: str):
 
 @function_tool(failure_error_function=None)
 async def studio_status(ctx: ToolContext[Access], refresh_servers: bool):
-    """Check your voice requests, worker and current server capacity. Use refresh_servers only to get a fresh reading of paired servers."""
+    """Check your current profile, assignments, voice requests, worker and server capacity. Use refresh_servers only to get a fresh reading of paired servers."""
     return ctx.context.status(refresh_servers)
+
+
+@function_tool(failure_error_function=None)
+async def send_studio_message(ctx: ToolContext[Access], body: str):
+    """Send your message now to the owner in this call's private Studio chat. Use only when the owner asks. Send the actual text once, up to 1200 characters."""
+    return ctx.context.message(body)
+
+
+@function_tool(failure_error_function=None)
+async def leave_call(ctx: ToolContext[Access]):
+    """Leave your own current call now. Conclude any remarks before leaving. Nobody else is disconnected."""
+    return ctx.context.leave()
 
 
 def schema(tool=search_studio, *, managed=False):
@@ -81,10 +95,15 @@ def invoke(access, call_id, name, arguments):
         tools[studio_work.name] = studio_work
     if access.status is not None:
         tools[studio_status.name] = studio_status
+    if access.message is not None:
+        tools[send_studio_message.name] = send_studio_message
+    if access.leave is not None:
+        tools[leave_call.name] = leave_call
     tool = tools.get(name) if isinstance(name, str) else None
     if not tool or not isinstance(arguments, str):
         raise ValueError("Unknown tool or invalid input.")
-    if len(arguments)>MAX_ARGUMENTS:
+    limit=1200*12+256 if tool is send_studio_message else MAX_ARGUMENTS
+    if len(arguments)>limit:
         return {"error":"Shorten the tool arguments and try again."}
     fields = json.loads(arguments, object_pairs_hook=_unique)
     if not isinstance(fields, dict) or set(fields) != set(tool.params_json_schema["required"]):

@@ -1,5 +1,6 @@
 import { $, node, text } from "./ui.js";
 import { chatPanel } from "./chat.js";
+import { inboxPanel } from "./inbox.js";
 import { groups } from "./groups.js";
 import { drawWork, taskComposer, sitePrompt } from "./work.js";
 import { managedAccess } from "./access.js";
@@ -13,6 +14,7 @@ let session, state, config, view="team", filter="", selected=null, currentUser, 
 let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
 let roster=new Map();
 let messageCursor=null;
+let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
 let returnMember=null;
 let direct=null;
 const replying=new Map();
@@ -26,7 +28,9 @@ const site=sitePrompt(body=>change(async()=>{
   await api("browser",body);
   notice("Sent to the browser. Check the task for the outcome.");
 }));
-const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh});
+const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,
+  ready:()=>!waitingRoster,
+  names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,opened:showConversation});
 const voice=voicePanel(api,(id,ended)=>{
   if(ended&&roster.has(ended)){
@@ -36,7 +40,39 @@ const voice=voicePanel(api,(id,ended)=>{
   }
   chat.speaker(id);
   if(selected)chat.presence(roster,selected,thread);
-},()=>session?.expires_at);
+},()=>session?.expires_at,()=>{
+  if(messageCursor)text("latest","New message · Back to latest");
+  else refresh();
+});
+let inboxTarget=null;
+const conversation=()=>selected&&(thread||"dm:"+selected);
+const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,
+  reading(latest=true){
+    const box=$("messages");
+    if(!selected||!$("detail").open||document.hidden||!document.hasFocus()||
+       waitingRoster||!box.clientHeight)return null;
+    if(latest&&(messageCursor||box.scrollHeight-box.scrollTop-box.clientHeight>=40))return null;
+    return conversation();
+  },
+  canSwitch(key){
+    if(busy||retired||!owner())return false;
+    if(conversation()===key)return true;
+    if(voice.active()||chat.hasDraft()||pendingPost||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
+      if($("detail").open)text("receipt","New message in your inbox. Finish here to open it.");
+      return false;
+    }
+    return true;
+  },
+  open(row){
+    if(conversation()===row.thread){
+      inboxTarget=row;
+      if(messageCursor)openPage(null);else refresh();
+    }else{
+      showConversation({...row,title:row.title||(row.thread.startsWith("group:")?"Group":memberName(row.sender))});
+      inboxTarget=row;
+    }
+  }
+});
 const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
@@ -54,6 +90,7 @@ function clearKeyEdit(){
   editingRevision=null;
 }
 function clean(){
+  inbox.clear();
   voice.select(null);
   retired=true; version++; hideKey(); clearTimeout(tick);
   pool.reset();
@@ -69,8 +106,9 @@ function clean(){
 function signedOut(){
   clean(); location.replace("/signin.html");
 }
-async function api(op, body, query=""){
+async function api(op, body, query="", keepalive=false){
   const res=await fetch("/api/studio?op="+op+query, {method:body?"POST":"GET",
+    keepalive,
     headers:{"X-Studio-Request":"1",...(body?{"Content-Type":"application/json"}:{})},
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(op==="reply"?50000:18000)});
   if(res.status===401){signedOut();throw Error("Session expired.");}
@@ -344,9 +382,13 @@ $("team-threads").onclick=()=>{
   location.hash="activity";
 };
 function memberName(id){
-  return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||"Former member";
+  return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||
+    (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
 function resetThread(){
+  inboxTarget=null;inbox.release();
+  stopWatching();
+  waitingRoster=null;
   steering.reset();chat.reset();
   direct=null;$("direct-mode").hidden=true;$("direct-now").checked=true;
   voice.select(null);
@@ -390,6 +432,17 @@ function drawAudience(list){
     return;
   }
   const next=list.group;
+  if(next.title)text("person",next.title);
+  if(next.members.some(id=>!roster.has(id))){
+    $("post").disabled=true;
+    $("audience").hidden=true;
+    $("manage-group").hidden=true;
+    text("description","Refreshing group members…");
+    // Keep the last confirmed revision. Never silently rebase an unsent draft.
+    waitingRoster=list;
+    return;
+  }
+  waitingRoster=null;
   const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
   const review=changed&&!!(chat.hasDraft()||pendingPost);
   text("sector",next.members.length+(next.members.length===1?" member":" members"));
@@ -397,14 +450,44 @@ function drawAudience(list){
   $("manage-group").onclick=()=>picker.open(next);
   text("description",next.members.map(memberName).join(" · ")||"No current members");
   $("send").hidden=!next.members.length&&!chat.hasDraft();
-  $("audience").hidden=!review;
+  $("audience").hidden=!review||!next.members.length;
+  $("post").disabled=busy||!next.members.length||!!review;
+  if(!next.members.length){
+    text("receipt","No active members. Add someone before sending.");
+    $("person-more").hidden=false;
+    $("profile-toggle").setAttribute("aria-expanded","true");
+    return;
+  }
+  if($("receipt").textContent==="No active members. Add someone before sending.")text("receipt","");
   if(!review){audience=next;return;}
   $("person-more").hidden=false;
   $("profile-toggle").setAttribute("aria-expanded","true");
-  text("receipt","Membership changed. Review the recipients before sending.");
+  const uncertain=pendingPost?.uncertain;
+  text("receipt",uncertain?"Delivery unconfirmed. Check the original message before sending to the new members.":
+    "Membership changed. Review the recipients before sending.");
+  text("audience",uncertain?"Check delivery":"Review group members");
   $("audience").onclick=()=>{
-    if(selected!==list.thread||!confirm("Use this audience?\n"+next.members.map(memberName).join(", ")))return;
-    audience=next;pendingPost=null;$("audience").hidden=true;text("receipt","");
+    if(busy||selected!==list.thread)return;
+    const prior=pendingPost;
+    if(prior?.uncertain){
+      // An old revision can only retrieve its receipt or conflict. It cannot
+      // submit a new post to the changed group. Don't mint a second ID.
+      change(async()=>{
+        try{
+          await api("group-message",prior.payload);
+          if(prior!==pendingPost)return;
+          pendingPost=null;prior.saved();
+          text("receipt","Already delivered to the earlier group.");
+        }catch(error){
+          if(prior!==pendingPost)return;
+          if(error.status!==409)throw error;
+          pendingPost=null;text("receipt","Review the new members before sending.");
+        }
+      });
+      return;
+    }
+    if(!confirm("Use this audience?\n"+next.members.map(memberName).join(", ")))return;
+    audience=next;pendingPost=null;$("audience").hidden=true;$("post").disabled=false;text("receipt","");
   };
 }
 function drawBriefing(next){
@@ -512,6 +595,7 @@ $("call-renew").onclick=e=>{
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
 function openPage(cursor){
+  text("latest","Back to latest");
   chat.page();messageCursor=cursor;version++;$("pages").hidden=true;
   $("messages").replaceChildren(node("p","empty","Loading messages…"));
   refresh();
@@ -522,7 +606,10 @@ function drawDirect(){
   // A Stop in another tab must never turn a queued draft into a paid request.
   if(show&&bar.hidden&&chat.hasDraft())$("direct-now").checked=false;
   bar.hidden=!show;
-  if(!show)return;
+  if(!show){
+    $("post").title=steering.selected()?"Send to task":"Send";
+    return;
+  }
   const pending=replying.has(selected)||direct?.state==="pending";
   $("direct-now").disabled=busy||pending;
   $("direct-ask").hidden=pending||direct?.state!=="saved"||!!messageCursor;
@@ -541,7 +628,8 @@ async function requestReply(member,id,revision,model){
     text("receipt","Waiting for "+memberName(member)+"…");
     drawDirect();
   }
-  refresh();
+  // The enclosing message save already refreshes the chat and dashboard.
+  // A manual Get reply needs only the local waiting state until completion.
   try{
     const result=await api("reply",{member_id:member,event_id:id,version:revision,model,confirm_spend:true});
     if(!here())return;
@@ -597,7 +685,30 @@ function drawMessages(list){
     }
     $("recent").append(detail);
   }
-  chat.draw(list);
+  if(inboxTarget?.thread===conversation()&&!waitingRoster){
+    const id=inboxTarget.id;
+    // The requested mention can be older than the entire latest page.
+    if(!messageCursor&&list.before&&id<list.before){openPage(id+1);return;}
+    chat.draw(list);
+    const post=$("messages").querySelector('article[data-message="'+id+'"]');
+    if(post){
+      post.tabIndex=-1;
+      post.focus({preventScroll:true});
+      post.scrollIntoView({block:"nearest"});
+    }
+    inboxTarget=null;
+  }else chat.draw(list);
+  inbox.seen();
+  if(watching&&!messageCursor&&watching.member===selected){
+    const {id,remaining}=watching;
+    for(const item of list.items){
+      if(item.reply?.id===id||item.answers?.includes(id))remaining.delete(item.member_id);
+    }
+    if(list.group)for(const id of remaining)if(!list.group.members.includes(id))remaining.delete(id);
+    if($("receipt").textContent.startsWith("Waiting for ")&&thread)
+      text("receipt",!remaining.size?"":state.enabled?"Waiting for "+[...remaining].map(memberName).join(", ")+".":"Saved. The team is stopped.");
+    if(!remaining.size||!state.enabled)stopWatching();
+  }
   if(!thread&&!messageCursor&&!replying.has(selected)&&!busy){
     const receipt=$("receipt"),id=Number(receipt.dataset.reply);
     const waiting=/^(Reply in progress|Message saved\. Checking)/.test(receipt.textContent);
@@ -610,20 +721,57 @@ function drawMessages(list){
   }
 }
 
+function stopWatching(){
+  clearTimeout(watching?.timer);watching=null;
+}
+async function readChat(user){
+  if(!owner()||!selected)return;
+  const member=selected,v=version,seq=++chatSequence;
+  const [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
+    "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]);
+  if(retired||v!==version||seq<=shownSequence||member!==selected||!owner()||
+     currentUser!==auth.email||session.role!==auth.role)return;
+  shownSequence=seq;
+  drawMessages(list);
+}
+function watchReply(member,id,responders){
+  stopWatching();
+  if(!id||!responders.length)return;
+  const pending=watching={member,id,remaining:new Set(responders)};
+  // Keep the open chat moving even while a slower dashboard refresh is in flight.
+  const start=Date.now();
+  function schedule(){
+    const age=Date.now()-start;
+    if(age>240000||watching!==pending)return;
+    pending.timer=setTimeout(async()=>{
+      if(retired||member!==selected||watching!==pending)return;
+      if(document.hidden||messageCursor){schedule();return;}
+      try{await readChat(session);}catch{}finally{schedule();}
+    },age<500?700:age<30000?1400:4000);
+  }
+  schedule();
+}
+
 async function refresh(){
   if(retired||document.hidden)return;
   const seq=++refreshNumber, v=version, member=selected;
   clearTimeout(tick);
   try{
-    const [user,next,prefs,chat,engineering,brief]=await Promise.all([api("session"),api("snapshot"),
+    const auth=api("session");
+    const [user,next,prefs,,engineering,brief]=await Promise.all([auth,api("snapshot"),
       owner()&&view==="settings"?api("settings"):null,
-      owner()&&member?api(thread?"conversation":"messages",null,"&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:"")):null,
+      readChat(auth),
       owner()&&"engineering_enabled" in session&&view==="engineering"?api("engineering",null,issues.before()):null,
       owner()&&session.briefing&&view==="activity"?api("briefing",null,(filterRemote?"&kind="+chatKind:"")+(chatPage>1?"&page="+chatPage:"")):null]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
     session=user;currentUser=user.email;state=next;
+    if(member){
+      drawDirect();
+      if(state.enabled&&$("receipt").textContent==="Saved. The team is stopped.")text("receipt","");
+    }
     roster=new Map(next.members.map(p=>[p.id,p]));
+    inbox.update(next.inbox);
     text("account",user.email+" · "+user.role);
     $("prefs").hidden=$("engineering-tab").hidden=!owner();$("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
@@ -631,7 +779,8 @@ async function refresh(){
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
     if(brief)drawBriefing(brief);
-    if(chat)drawMessages(chat);
+    if(member&&waitingRoster)drawMessages(waitingRoster);
+    if(member)chat.presence(roster,member,thread);
     if(returnMember){
       const id=returnMember;returnMember=null;
       if(owner()&&session.voice&&view==="team"&&!selected&&roster.has(id))inspect(id);
@@ -763,7 +912,7 @@ $("send").onsubmit=e=>{
   if(!selected||busy||!owner()||!steering.ready())return;
   const member=selected,task=steering.selected(),draft=chat.capture();
   if(!draft||e.submitter!==$("post"))return;
-  if(thread&&(!audience||!$("audience").hidden||!audience.members.length))return;
+  if(thread&&(waitingRoster||!audience||!$("audience").hidden||!audience.members.length))return;
   const op=thread?"group-message":task?"steer":"message";
   if(op==="message"&&(replying.has(member)||direct?.state==="pending"))return;
   const instant=op==="message"&&!$("direct-mode").hidden&&$("direct-now").checked;
@@ -771,7 +920,7 @@ $("send").onsubmit=e=>{
                 ...(task?{task_id:task}:{}),...(instant?{direct:true}:{})};
   const signature=JSON.stringify(fields);
   if(pendingPost?.signature!==signature){
-    pendingPost={signature,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
+    pendingPost={signature,saved:draft.saved,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
   }
   const request=pendingPost;
   const valid=()=>!retired&&selected===member&&request===pendingPost;
@@ -798,11 +947,13 @@ $("send").onsubmit=e=>{
         return;
       }
       if(e.status===409)pendingPost=null;
+      else if(!e.status||e.status>=500)request.uncertain=true;
       if(!e.status&&draft.fields.media)text("receipt","Delivery unconfirmed. Retry to check.");
       throw e;
     }
     if(!valid())return;
     pendingPost=null;draft.saved();
+    if(!thread&&!task)voice.sent(member);
     if(messageCursor)openPage(null);
     if(instant){
       direct=null;
@@ -810,7 +961,10 @@ $("send").onsubmit=e=>{
       requestReply(member,saved.event_id,request.payload.version,request.model);
       return;
     }
-    text("receipt",task?"Queued for task #"+task+".":state.enabled?"Message saved.":"Saved. The team is stopped.");
+    const queued=saved.responders?.map(memberName).join(", ");
+    if(!task&&state.enabled)watchReply(member,saved.event_id,thread?saved.responders||[]:[member]);
+    text("receipt",task?"Queued for task #"+task+".":state.enabled?
+      (queued?"Waiting for "+queued+".":"Message saved."):"Saved. The team is stopped.");
   });
 };
 $("logout").onclick=async()=>{
@@ -819,6 +973,7 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
+  inbox.visibility();
   if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();clearTimeout(tick);}else refresh();
 });
 window.addEventListener("pagehide",clean);

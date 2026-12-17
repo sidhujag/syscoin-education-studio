@@ -80,6 +80,64 @@ class HostedRuntime(TestCase):
         self.assertTrue(contract._matches(result, schema))
         return result, (23, 11)
 
+    def test_last_call_yields_to_same_member_dm_before_authorization(self):
+        self.act("start",budget=1)
+        self.before=lambda:self.act("message",member_id="coordinator",body="Review both scales.")
+        self.assertTrue(self.tick())
+        self.assertEqual(len(self.sent),0)
+        self.assertEqual(self.row("SELECT status,charged,sent_at FROM org_turns"),("interrupted",0,None))
+        self.assertEqual(self.row("SELECT count(*) FROM org_pending_sends"),(0,))
+        self.restart()
+        self.before=None
+        self.assertTrue(self.tick())
+        self.assertIn("Review both scales.",[m["body"] for m in self.sent[0][0]["messages"]])
+        self.assertFalse(self.tick(5))
+        self.assertEqual(self.row("SELECT sum(charged) FROM org_turns"),(1,))
+
+    def test_last_call_yields_to_other_members_private_voice_work(self):
+        from studio import cloud_voice, org_spoken
+        def request():
+            with store.database(self.path,write=True) as db:
+                org_spoken.install(db)
+                db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment)
+                    VALUES('fixture','marketing','Studio call','marketing',?,?,'live',1,'')""",(self.now,self.now+60))
+                call=db.execute("SELECT * FROM org_calls").fetchone()
+                cloud_voice._remember(db,call,store.member(db,"marketing"),self.now,
+                                      "check","Check the layout.","neutral",work=True)
+        self.act("start",budget=2)
+        self.assertTrue(self.tick())
+        self.before=request
+        self.assertTrue(self.tick(5))
+        self.assertEqual(len(self.sent),1)
+        self.before=None
+        self.assertTrue(self.tick())
+        packet=self.sent[-1][0]
+        self.assertEqual(packet["you"]["id"],"marketing")
+        self.assertEqual(packet["voice_request"]["request"],"Check the layout.")
+        self.assertIsNotNone(self.row("SELECT seen_turn FROM org_voice_tools")[0])
+        self.assertEqual(self.row("SELECT sum(charged) FROM org_turns"),(2,))
+
+    def test_last_call_ignores_ineligible_private_message(self):
+        def unavailable():
+            self.act("message",member_id="marketing",body="Check the layout.")
+            with store.database(self.path,write=True) as db:
+                db.execute("UPDATE org_minds SET next_at=? WHERE id='marketing'",(self.now+300,))
+        self.act("start",budget=1)
+        self.before=unavailable
+        self.assertTrue(self.tick())
+        self.assertEqual(self.sent[0][0]["you"]["id"],"coordinator")
+        self.assertEqual(self.row("SELECT unread FROM org_events WHERE kind='message'"),(1,))
+
+    def test_last_call_never_replaces_an_authorized_send(self):
+        self.act("start",budget=1)
+        self.during=lambda:self.act("message",member_id="marketing",body="Check the layout.")
+        self.assertTrue(self.tick())
+        self.restart()
+        self.assertFalse(self.tick(5))
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(self.row("SELECT count(*),sum(charged) FROM org_turns"),(1,1))
+        self.assertEqual(self.row("SELECT unread FROM org_events WHERE kind='message'"),(1,))
+
     def test_bounded_start_and_durable_handoff_with_actual_model_and_effort(self):
         self.act("configure", budget=5)
         for value in (None, True, 1.0, -1, 0, 10001):

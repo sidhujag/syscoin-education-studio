@@ -12,6 +12,9 @@ import time
 from . import org_botsinbox, org_mail, org_social
 from .org_store import Conflict, DAY, database, event, member, settings
 
+# org_mail_pool.enabled: 0 disconnected, 1 may provision, 2 check existing inboxes only.
+EXISTING_ONLY = 2
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_enrollment(
  member_id TEXT PRIMARY KEY REFERENCES org_members(id), issued_at INTEGER NOT NULL,
@@ -20,7 +23,6 @@ CREATE TABLE IF NOT EXISTS org_enrollment(
 CREATE TABLE IF NOT EXISTS org_enrollment_policy(
  id INTEGER PRIMARY KEY CHECK(id=1)
 );
-INSERT OR IGNORE INTO org_enrollment_policy SELECT 1 WHERE EXISTS(SELECT 1 FROM org_enrollment);
 CREATE TABLE IF NOT EXISTS org_mail_pool(
  provider TEXT PRIMARY KEY, revision INTEGER NOT NULL, enabled INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0
 );
@@ -59,11 +61,14 @@ EMAIL_POLICY = ("Choose an individual inbox from the connected providers when of
 _MANAGER_HELP = "Manager help requested."
 
 
-def _read(credentials, row):
+def _read(credentials, row, *, check=None):
     provider = row["provider"]
     token = credentials(provider)
     if row["channel"] == "email":
-        data = _PROVIDERS[provider].read(token,row["account_id"],since=row["cursor"])
+        if check:
+            check()
+        data = _PROVIDERS[provider].read(token,row["account_id"],since=row["cursor"],
+                                         check=check,expected=row["handle"])
     else:
         data = org_social.read(provider,token,since=max(0,row["cursor"]-1))
     if data["account_id"] != row["account_id"] or data["handle"].casefold()!=row["handle"].casefold():
@@ -139,6 +144,10 @@ def _finish_connection(path,row,attempt,items,now,old):
 
 def enroll(db, now, actor):
     person = member(db,actor)
+    # A historical choice is not an active offer. In particular, checking
+    # reconnected inboxes does not grant permission to provision others.
+    if not provisioning(db):
+        return False
     if _email_state(db,actor)["state"] != "unassigned":
         return False
     created = db.execute("INSERT OR IGNORE INTO org_enrollment(member_id,issued_at) VALUES(?,?)",
@@ -229,9 +238,9 @@ def _save(db, row, items, now):
             db.execute("""UPDATE org_notifications SET sender='',title=?,body='',url=?,redacted=1,calendar=?
                          WHERE member_id=? AND channel=? AND source=?""",
                        (title,url if calendar else "",int(calendar),key,channel,source))
-    db.execute("""UPDATE org_accounts SET checked_at=?,cursor=max(min(cursor,?),?),next_at=?,issue='',
+    db.execute("""UPDATE org_accounts SET checked_at=?,cursor=max(cursor,?),next_at=?,issue='',
                   lease=NULL,deadline=0 WHERE member_id=? AND channel=?""",
-               (now,now,min(latest,now),now+(120 if email else 3600),key,channel))
+               (now,min(latest,now),now+(120 if email else 3600),key,channel))
     if new_invite:
         # Only a newly delivered invitation may advance an active member's normal turn.
         db.execute("""UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?
@@ -239,7 +248,7 @@ def _save(db, row, items, now):
                (now,key,key))
 
 
-def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None):
+def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None):
     """One provider read, outside the transaction. A stale receipt cannot change the member."""
     now = int(clock())
     from .org_store import compact
@@ -248,14 +257,14 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
     if not manual:
         with database(path) as db:
             if not settings(db)["enabled"] or not db.execute(
-                    "SELECT 1 FROM org_accounts WHERE deadline<=? AND next_at<=? LIMIT 1",(now,now)).fetchone():
+                    "SELECT 1 FROM org_accounts WHERE key_ref!='' AND deadline<=? AND next_at<=? LIMIT 1",(now,now)).fetchone():
                 return False
     lease = secrets.token_hex(12)
     with database(path,write=True) as db:
         ctl = settings(db)
         if manual:
             member(db,actor)
-            row = db.execute("SELECT * FROM org_accounts WHERE member_id=? AND channel='email'",
+            row = db.execute("SELECT * FROM org_accounts WHERE member_id=? AND channel='email' AND key_ref!=''",
                              (actor,)).fetchone()
             if not row:
                 raise ValueError("Connect an email address first.")
@@ -263,7 +272,7 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
                 raise Conflict("Inbox check already running.")
         elif ctl["enabled"]:
             row = db.execute("""SELECT a.* FROM org_accounts a JOIN org_members m ON m.id=a.member_id
-                         WHERE m.active AND a.deadline<=? AND a.next_at<=?
+                         WHERE m.active AND a.key_ref!='' AND a.deadline<=? AND a.next_at<=?
                          AND (? IS NULL OR a.provider IN (SELECT value FROM json_each(?)))
                          ORDER BY a.next_at,a.rowid LIMIT 1""",
                          (now,now,available,available)).fetchone()
@@ -279,9 +288,20 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
         actor, channel = row["member_id"], row["channel"]
         db.execute("UPDATE org_accounts SET lease=?,deadline=? WHERE member_id=? AND channel=?",
                    (lease,now+180,actor,channel))
+    def check():
+        # A lease covers several HTTP requests. Never carry permission from a
+        # completed list call across Stop, retirement or a reconnect.
+        with database(path) as db:
+            current=settings(db)
+            if ((stopping and stopping()) or current["epoch"]!=ctl["epoch"]
+                    or (not manual and not current["enabled"])
+                    or not db.execute("""SELECT 1 FROM org_accounts a JOIN org_members m ON m.id=a.member_id
+                        WHERE m.active AND a.member_id=? AND channel=? AND lease=? AND deadline>?
+                        AND key_ref!=''""",(actor,channel,lease,int(clock()))).fetchone()):
+                raise ValueError("Inbox check expired.")
     wait = 600
     try:
-        items = _read(credentials,row)
+        items = _read(credentials,row,check=check)
     except (ValueError, OSError, org_social.SocialError, KeyError, TypeError) as exc:
         items = None
         wait = max(wait, min(86400, getattr(exc,"retry_after",0) or 0))
@@ -290,7 +310,7 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
         current = settings(db)
         changed = db.execute("""UPDATE org_accounts SET lease=NULL,deadline=0
                       WHERE member_id=? AND channel=? AND lease=?""",(actor,channel,lease)).rowcount
-        stale = (not changed or end>=now+180 or current["epoch"]!=ctl["epoch"]
+        stale = (not changed or end>=now+180 or current["epoch"]!=ctl["epoch"] or (stopping and stopping())
                  or not member(db,actor,active=False)["active"] or (not manual and not current["enabled"]))
         if not stale:
             if items is not None:
@@ -328,7 +348,7 @@ def _email_states(db, *, manager=None, actor=None):
         CASE WHEN a.member_id IS NOT NULL AND lower(a.handle) NOT LIKE 'syscoin-%'
              AND lower(a.handle) NOT LIKE 'studio-%' THEN 'personal'
              WHEN EXISTS(SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
-                   WHERE r.member_id=m.id AND (NOT p.enabled OR p.retry_at>0 AND r.attempt='')) THEN 'needs_manager'
+                   WHERE r.member_id=m.id AND (p.enabled!=1 OR p.retry_at>0 AND r.attempt='')) THEN 'needs_manager'
              WHEN e.member_id IS NULL THEN 'unassigned'
              WHEN e.decided_at IS NULL THEN 'choosing'
              WHEN e.plan=? THEN 'needs_manager'
@@ -342,10 +362,146 @@ def _email_state(db, actor):
     return _email_states(db,actor=actor).fetchone()
 
 
+def provisioning(db):
+    return bool(db.execute("SELECT 1 FROM org_mail_pool WHERE enabled=1").fetchone())
+
+
 def followup(db, manager):
-    """On the manager's next ordinary turn, surface only their own unresolved reports."""
+    """Hand off actual exceptions only. An absent address is never an assignment."""
+    offered=provisioning(db)
     return {r["id"]:"attention" if r["attention"] else r["state"]
-            for r in _email_states(db,manager=manager) if r["attention"] or r["state"]!="personal"}
+            for r in _email_states(db,manager=manager) if r["attention"] or
+            (offered and r["state"]=="needs_manager")}
+
+
+def report_states(db, manager):
+    """Keep the freshness check local. No per-person enrollment roll call in prompts."""
+    return {r["id"]:(r["state"],r["linked"],r["attention"]) for r in _email_states(db,manager=manager)}
+
+
+# Current availability is local state, not a question for every member.
+# Retain this guard for old conversations, agenda items and reflections which
+# may still ask for a survey after a provider has been disconnected.
+_ACCOUNT = re.compile(r"\b(?:inbox(?:es)?|mailbox(?:es)?|(?:e[- ]?)?mail(?: account| provider| service)?s?|buz[oó]n(?:es)?|correo(?:s)?)\b",re.I)
+_INVENTORY = re.compile(
+    r"\b(?:(?:inbox(?:es)?|mailbox(?:es)?|e-?mail(?: accounts?)?) (?:availability|readiness|choices?|"
+    r"survey|coverage|preferences?|roll call|assignments?|options?|unassigned|status|check)|"
+    r"(?:working|unassigned|individual|personal) (?:inbox(?:es)?|mailbox(?:es)?|e-?mail)|"
+    r"(?:have|has|offered|needs?|want) (?:an? |their )?(?:inbox(?:es)?|mailbox(?:es)?|e-?mail accounts?)|"
+    r"(?:tienes?|ofrecido|quieres?|disponibilidad de|elecci[oó]n de) (?:un[oa]? )?(?:direcci[oó]n de |cuenta de )?"
+    r"(?:correo|buz[oó]n))\b",re.I)
+_HELP = re.compile(r"\b(?:request(?:ed)? (?:for )?help|setup error|error (?:message|you see)|troubleshoot\w*)\b",re.I)
+_TEAM = re.compile(r"\b(?:each|everyone|every (?:member|report|team)|(?:all|which|your) (?:members|reports)|your team|ask (?:the|your) team|cada|todos|equipo)\b",re.I)
+_POLL = re.compile(r"\b(?:ask|poll|survey|collect|which members|how many|who (?:has|needs?|wants?|would)|"
+                   r"whether|one (?:reply|answer) per|pregunt\w*|qui[eé]nes|cu[aá]ntos|recopil\w*)\b",re.I)
+_CHOICE = re.compile(r"\b(?:their|set up|setup|connected|receive|assigned|would like|"
+                     r"configurad[oa]s?|recibir|asignad[ao]s?|tiene[n]?)\b",re.I)
+_PRODUCT = re.compile(r"\b(?:prototype|interface|screen reader|layout|mockup|wireframe|UI|UX|"
+                      r"interfaz|pantalla|inbox preferences screen|customer support|support (?:inbox|mailbox|shift)|"
+                      r"app settings|notification preferences|inbox screen|badge|endpoint|API|"
+                      r"regression tests?|unit tests?|integration tests?|HTTP|implementation|código)\b",re.I)
+_PROVIDER = re.compile(r"\b(?:(?:inbox|mailbox|e-?mail|mail) (?:provider|service|integration|access)s?|"
+                       r"(?:proveedor|servicio) de correo|agentmail|botsinbox)\b",re.I)
+_ACCESS = re.compile(r"\b(?:connect|enable|set up|link|activar|conectar|configurar|vincular)\b",re.I)
+_GRANT = re.compile(r"\b(?:approve|grant|authorize|autorizar|aprobar)\b",re.I)
+_PERMISSION = re.compile(r"\b(?:access|permission|connection|provisioning|acceso|permiso|conexión)\b",re.I)
+
+
+def survey(text):
+    if not _ACCOUNT.search(text):
+        return False
+    team=_TEAM.search(text)
+    inventory=_INVENTORY.search(text)
+    # A team roll call can contain implementation details about the blocker.
+    # Check the action and its recipients before allowing technical discussion.
+    if team and _POLL.search(text) and (inventory or _CHOICE.search(text)):
+        return True
+    return not _PRODUCT.search(text) and bool(team and _CHOICE.search(text) or
+                                               inventory and (team or not _HELP.search(text)))
+
+
+def record_support(db, context, recipient, sent):
+    """Retain the provenance of a direct response even after the account is fixed."""
+    if recipient in context.get("email_followup",{}):
+        db.execute("""CREATE TABLE IF NOT EXISTS org_mail_support(
+                      event_id INTEGER PRIMARY KEY REFERENCES org_events(id))""")
+        db.execute("INSERT INTO org_mail_support VALUES(?)",(sent,))
+
+
+def _access_request(text):
+    # A request to review a provider's code, email or draft is not a new grant.
+    provider=_PROVIDER.search(text)
+    if not provider:
+        return False
+    return bool(_ACCESS.search(text) or _GRANT.search(text) and _PERMISSION.search(text)
+        or re.search(r"\b(?:add|agregar) (?:an? |the |un |una )?$",text[:provider.start()],re.I)
+        and not _PRODUCT.search(text))
+
+
+def _mail_revision(db):
+    # Only a change in available accounts should reopen the same setup decision.
+    return tuple(tuple(row) for row in db.execute(
+        "SELECT provider,revision,enabled FROM org_mail_pool ORDER BY provider"))
+
+
+def _asked(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_mail_notice'").fetchone():
+        return db.execute("SELECT 1 FROM org_mail_notice WHERE revision=?",
+                          (str(_mail_revision(db)),)).fetchone()
+    # Existing workspaces predate the explicit record. Adopt their prior request.
+    if not _mail_revision(db):
+        return any(_access_request(row[0]) for row in db.execute(
+            "SELECT body FROM org_events WHERE kind IN ('owner','delegate') ORDER BY id DESC"))
+
+
+def record_notice(db,event,body):
+    if _access_request(body) and not provisioning(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS org_mail_notice(
+                      revision TEXT PRIMARY KEY, event INTEGER REFERENCES org_events(id))""")
+        db.execute("INSERT OR IGNORE INTO org_mail_notice VALUES(?,?)",(str(_mail_revision(db)),event))
+
+
+def coordinate(db, context, result):
+    """Prevent administrative fan-out before committing actions, lessons or reminders."""
+    from .org_store import compact
+    informed=any(m.get("sender")=="owner" and m.get("body") and m.get("kind") in ("message","decision")
+                 for m in context.get("messages",())) or context.get("voice_request") or context.get("owner_followups")
+    def poll(mail):
+        body=" ".join(mail.get(k,"") for k in ("title","subject","body"))
+        if (not mail.get("action") and mail.get("to") in context.get("email_followup",{})
+                and not _TEAM.search(body)):
+            return False
+        return survey(body)
+    outgoing=[m for m in result["messages"] if not poll(m)]
+    actions=("project","management","group_reply","revisit_minutes")
+    held=len(outgoing)!=len(result["messages"]) or any(survey(compact(result.get(k))) for k in actions)
+    if held:
+        text=("Studio handles inbox offers privately. I didn’t send a team survey." if provisioning(db)
+              else "No provider is set up to offer new inboxes. I didn’t send a team survey.")
+        # Don't retry this as a failed delivery or retain a claim that it happened.
+        result=dict(result, messages=outgoing, signal="waiting", title="Account setup", report=text,
+                    focus="", memory="", team_lesson="", outlook="", follow_up="")
+        for key in ("project","management"):
+            if survey(compact(result.get(key))):
+                result[key]=dict(result[key], action="")
+        if survey(compact(result["revisit_minutes"])):
+            result["revisit_minutes"]=60
+        if "group_reply" in result:
+            result["group_reply"]="Setup is handled privately. No team check is needed."
+    # An ordinary reminder or a saved team habit must never become a new
+    # dependency. Keep independent substantive work from the same turn.
+    for key in ("team_lesson","memory","outlook","focus"):
+        if key in result and survey(compact(result[key])):
+            result[key]=""
+    if (result["signal"] in ("owner","delegate") and _access_request(result["report"])
+            and not provisioning(db) and _asked(db)):
+        if informed:
+            # Answer an explicit owner message without reopening a second decision.
+            result=dict(result,signal="progress")
+        else:
+            result=dict(result,signal="waiting",title="Waiting on existing access request",
+                        report="No change to the existing request.",memory="",team_lesson="")
+    return result
 
 
 def coverage(db):
@@ -421,7 +577,7 @@ def _choices(db,actor,now):
         WHERE r.member_id=e.member_id)""",(actor,)).fetchone()
     if not row:
         return []
-    available=[r[0] for r in db.execute("SELECT provider FROM org_mail_pool WHERE enabled ORDER BY provider")]
+    available=[r[0] for r in db.execute("SELECT provider FROM org_mail_pool WHERE enabled=1 ORDER BY provider")]
     if row["decided_at"] is not None and (row["plan"].casefold() in available or row["decided_at"]>now-DAY):
         return []
     return available

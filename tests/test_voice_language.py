@@ -20,7 +20,9 @@ class VoiceLanguage(TestCase):
         with store.database(path) as db:
             for actor, in db.execute("SELECT id FROM org_members WHERE active"):
                 profile=cloud_voice.setup(db,store.member(db,actor),now,"offline")
-                self.assertEqual(profile["input"],[])
+                opener,=profile["input"]
+                self.assertEqual(opener["role"],"developer")
+                self.assertIn("first known private exchange",opener["content"][0]["text"])
                 self.assertNotIn("Pick up from your latest conversation",profile["instructions"])
                 self.assertNotIn("Use recent dialogue to continue",profile["instructions"])
                 self.assertIn("No prior dialogue is attached",profile["instructions"])
@@ -42,7 +44,7 @@ class VoiceLanguage(TestCase):
             clock.time.return_value=now+i*100
             profile,_=cloud_voice.reserve(service,actor,ticket,room=room)
             if i==0:
-                self.assertEqual(profile["input"],[])
+                self.assertEqual([i["role"] for i in profile["input"]],["developer"])
             cloud_voice.mark_live(service,ticket,"offline")
             with store.database(path,write=True) as db:
                 call,who=cloud_voice.current(db,service,ticket,clock.time())
@@ -52,7 +54,8 @@ class VoiceLanguage(TestCase):
         clock.time.return_value=now+86400
         profile,_=cloud_voice.reserve(service,actor,"local-test-call-after-restart")
         lines=[item["content"][0]["text"] for item in profile["input"]]
-        self.assertEqual([x["role"] for x in profile["input"]],["assistant","user","user"])
+        self.assertEqual([x["role"] for x in profile["input"]],["assistant","user","user","developer"])
+        self.assertIn("casual hello",lines[-1])
         self.assertIn("Earlier Studio call · you",lines[0])
         self.assertIn("Earlier Meet · unidentified participant",lines[1])
         self.assertIn("Earlier Studio call · owner",lines[2])
@@ -63,7 +66,9 @@ class VoiceLanguage(TestCase):
         self.assertIn("your own words",profile["instructions"])
         with store.database(path) as db:
             self.assertEqual(cloud_voice.setup(db,store.member(db,actor),clock.time(),"offline",shared=True)["input"],[])
-            self.assertEqual(cloud_voice.setup(db,store.member(db,"marketing"),clock.time(),"offline")["input"],[])
+            other=cloud_voice.setup(db,store.member(db,"marketing"),clock.time(),"offline")["input"]
+            self.assertEqual([x["role"] for x in other],["developer"])
+            self.assertIn("first known private exchange",str(other))
 
     def test_live_speaker_controls_language_across_members_and_channels(self):
         path=Path(self.enterContext(TemporaryDirectory()))/"org.db"

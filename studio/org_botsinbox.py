@@ -45,7 +45,7 @@ def identity(credential, inbox_id):
     return {"account_id": inbox_id, "handle": accounts[inbox_id]}
 
 
-def provision(credential, member_id, name, client_id, *, local_part=None):
+def provision(credential, member_id, name, client_id, *, local_part=None, check=None):
     """Create only an explicitly chosen alias. A previous default is recoverable on retry.
 
     Studio accepts 3–32 lowercase ASCII letters, digits or single internal
@@ -72,9 +72,13 @@ def provision(credential, member_id, name, client_id, *, local_part=None):
         raise MailError("Choose an individual mailbox alias before creating an inbox.")
     if address in addresses:
         raise MailError("The selected BotsInbox address is unavailable.")
+    if check:
+        check()
     created = mail._request(HOST, credential, "/v0/inboxes", body={"local_part": local_part})
     if not isinstance(created, dict) or created.get("address") != address:
         raise MailError("BotsInbox did not confirm the requested address.")
+    if check:
+        check()
     owner = identity(credential, created.get("id"))
     if owner["handle"] != address:
         raise MailError("Could not confirm the requested address in this BotsInbox account.")
@@ -132,14 +136,18 @@ def _calendar_link(summary, message, text):
     return url
 
 
-def read(credential, inbox_id, *, since=None):
+def read(credential, inbox_id, *, since=None, check=None, expected=None):
     """Read an inclusive, oldest-first batch. Never advance past an unknown gap."""
     since = mail._since(since)
     owner = identity(credential, inbox_id)
+    if expected and owner["handle"].casefold()!=expected.casefold():
+        raise MailError("The inbox address changed.")
     path = "/v0/inboxes/" + quote(inbox_id, safe="") + "/messages"
     params = {"limit": _PAGE}
     if since:
         params["since"] = mail._after(since)
+    if check:
+        check()
     data = mail._request(HOST, credential, path, params=params)
     if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
         raise MailError("Could not verify the BotsInbox message list.")
@@ -159,6 +167,8 @@ def read(credential, inbox_id, *, since=None):
         if withheld and (summary is None or not _possible_invitation(summary)):
             items.append(mail._hidden(ident, at))
             continue
+        if check:
+            check()
         message = mail._request(HOST, credential, "/v0/messages/" + quote(ident, safe=""))
         if not _received(message, owner):
             continue

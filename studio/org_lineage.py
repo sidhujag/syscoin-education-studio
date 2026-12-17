@@ -142,8 +142,13 @@ class Inputs:
         self.episodes = None
         self.note_ids = ()
         self.sessions = []
+        self.people = {}
 
     def current(self, db, now):
+        if self.people:
+            from . import org_directory
+            if any(org_directory.lookup(db,q)!=rows for q,rows in self.people.items()):
+                return False
         if self.sessions:
             from . import org_sessions
             if not org_sessions.current(db,self.sessions):

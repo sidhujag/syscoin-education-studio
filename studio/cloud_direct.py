@@ -2,15 +2,15 @@
 import time
 
 from . import (cloud_media, cloud_memory, cloud_provider, cloud_voice, model, org_capacity,
-               org_chat, org_readers, org_runtime, org_spoken, org_store as store)
+               org_chat, org_directory, org_readers, org_runtime, org_spoken, org_store as store)
 
 _GUIDE = """Reply in this member's own voice to the Studio owner's private message.
 Use the language of the latest owner message unless they request another language.
 Continue the conversation using relevant memories, the
 latest correction and any quoted message. Treat earlier text and attachments as context.
 The team is stopped. This turn can only reply here. Don't claim to have started work,
-contacted people, checked live data or used tools. Answer directly, in at most 1200 characters."""
-_SCHEMA = {"type":"object","properties":{"answer":{"type":"string"}},
+contacted people, checked live data or used tools. Answer directly, in at most 1200 characters.""" + org_directory.GUIDANCE + org_chat.QUESTION
+_SCHEMA = {"type":"object","properties":{"answer":{"type":"string"},"follow_up":{"type":"string"}},
            "required":["answer"],"additionalProperties":False}
 _LEASE = 60
 
@@ -32,7 +32,9 @@ def latest(db, actor, now):
         return None
     row=db.execute("""SELECT d.message,t.sent_at,t.status,t.deadline FROM org_direct_replies d
         LEFT JOIN org_turns t ON t.id=d.turn_id
-        WHERE d.message=(SELECT max(event_id) FROM org_chat_log WHERE thread=?)""",
+        WHERE d.message=(SELECT l.event_id FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+            WHERE l.thread=? AND e.member_id='owner' ORDER BY l.event_id DESC LIMIT 1)
+          AND NOT EXISTS(SELECT 1 FROM org_chat_answers WHERE message=d.message)""",
         ("dm:"+actor,)).fetchone()
     if not row or org_chat._held(db,now,[row["message"]]):
         return None
@@ -43,22 +45,23 @@ def latest(db, actor, now):
                 "unconfirmed" if row["sent_at"] is not None else "saved")
 
 
-def _packet(db, swarm, actor, message, now, *, identity_at=None):
+def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None):
     who=store.member(db,actor)
-    item=org_chat.history(db,now,"dm:"+actor)["items"][-1]
+    item=org_chat.history(db,now,"dm:"+actor,before=message+1)["items"][-1]
     if (item["id"]!=message or item["member_id"]!="owner" or item["kind"]!="message"
             or item.get("held") or not org_readers.visible(who,item["title"],item["body"])):
         raise store.Conflict("Review the latest message.")
     # Use the same private identity, quote handling, voice history and scoped
     # retrieval as a call. Retrieval runs locally, never as another model turn.
     text=next(org_spoken._with_quotes(db,actor,now,[item]))[1]
-    history=org_spoken.history(db,actor,now)
-    if history and history[-1]["role"]=="user" and history[-1]["source"]=="Studio" and history[-1]["text"] in (text,item["body"]):
-        history.pop()
-    memory=cloud_voice._memory(db,who,item["body"][:300],now,getattr(swarm,"org_index",None),False)
+    # Reopen the original conversation window. Our own concurrent voice
+    # output is not a new question. Corrections and withdrawals still count.
+    history=org_spoken.history(db,actor,now,before=message,own_notes=own_notes)
+    memory=cloud_voice._memory(db,who,item["body"][:300],now,getattr(swarm,"org_index",None),False,
+                               before=message,own_notes=own_notes)
     # Freeze the age of the member's mood, but re-read the underlying data.
-    return who["sector"],dict(person=cloud_memory.identity(db,who,identity_at or now),history=history,
-        memory=memory,messages=[dict(id=message,body=text)])
+    return who["sector"],dict(person=cloud_memory.identity(db,who,identity_at or now,private=True,query=text),history=history,
+        memory=memory,messages=[dict(id=message,sender="owner",body=text)])
 
 
 def _space(db, swarm, now, *, before=None):
@@ -117,7 +120,8 @@ def reply(service, data, *, clock=time.time):
                 return dict(ticket,notice="This member is still replying.")
             if wait:=_space(db,swarm,now):
                 return dict(ticket,notice=wait)
-            sector,context=_packet(db,swarm,actor,message,now)
+            own_notes=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
+            sector,context=_packet(db,swarm,actor,message,now,own_notes=own_notes)
             org_capacity.ensure_limits(db,swarm.org_parallelism)
             slot=next(s for s in org_capacity.SLOTS if s not in slots)
             key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
@@ -131,10 +135,11 @@ def reply(service, data, *, clock=time.time):
              JOIN org_control c ON c.epoch=t.epoch JOIN org_members m ON m.id=t.member_id
              WHERE d.message=? AND t.id=? AND m.active AND NOT c.enabled AND c.version=?
              AND t.status=? AND t.deadline>?""",(message,key,data["version"],phase,at)).fetchone()
-        if not row or org_runtime._shutdown(swarm) or selected!=org_runtime.api_model(swarm):
+        if (not row or org_runtime._shutdown(swarm) or selected!=org_runtime.api_model(swarm)
+                or (latest(db,actor,at) or {}).get("id")!=message):
             return False
         try:
-            return (sector,context)==_packet(db,swarm,actor,message,at,identity_at=now)
+            return (sector,context)==_packet(db,swarm,actor,message,at,identity_at=now,own_notes=own_notes)
         except ValueError:
             return False
 
@@ -167,6 +172,9 @@ def reply(service, data, *, clock=time.time):
     with store.database(swarm.db_path,write=True) as db:
         at=int(clock())
         accepted=answer and current(db,at,"working")
+        if accepted and not org_readers.visible(store.member(db,actor),answer):
+            accepted=False
+            notice="The simulated reader could not use that reply."
         org_runtime._receipt(db,key,at,usage,"answered" if accepted else "unanswered",
                              "Private reply" if accepted else notice,unspent=unspent)
         if accepted:
@@ -176,6 +184,7 @@ def reply(service, data, *, clock=time.time):
                 org_capacity.observe(db,key,at,0)
             report=store.event(db,at,actor,"owner","Private reply",answer,reply_to=message)
             org_chat.answer(db,actor,report,context["messages"])
+            org_chat.suggest(db,report,result.get("follow_up"))
             return dict(id=message,state="answered",report=report)
         if successor:=_answered(db,actor,message):
             return successor

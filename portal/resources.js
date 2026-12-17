@@ -107,7 +107,7 @@ export function resourcePanel({api,visible,expires}){
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
     $("rent-ok").checked=false;$("compute-budget").value="";
-    $("compute-key").value="";
+    $("compute-key").value=$("inbox-file").value="";
     $("resource-body").hidden=true;
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
@@ -117,10 +117,10 @@ export function resourcePanel({api,visible,expires}){
     const wait=requesting||!fresh()||!inventory||editing;
     for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
     $("ssh-open").disabled=$("ssh-remove").disabled=wait||!!$("compute-key").value;
-    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","compute-key"]){
+    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","compute-key","inbox-file"]){
       $(id).disabled=wait;
     }
-    if(!fresh())$("compute-key").value="";
+    if(!fresh())$("compute-key").value=$("inbox-file").value="";
     for(const id of ["provider","server","resource-refresh"])$(id).disabled=requesting||editing;
     $("rent-off").disabled=requesting||editing;
     $("rent-start").disabled=wait||!$("rent-ok").checked||!!$("compute-key").value;
@@ -157,10 +157,14 @@ export function resourcePanel({api,visible,expires}){
     text("pair",s.configured?"Replace code":"Pair server");
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
-    text("provider-state",p.configured?"Saved "+p.hint:"No key saved");
+    text("provider-state",p.configured?"Saved "+p.hint+(p.existing_only?" · Existing inboxes only":""):"No key saved");
     const mail=provider==="agentmail"||provider==="botsinbox";
+    $("inbox-reconnect").hidden=provider!=="botsinbox";
+    const linking=provider==="botsinbox"&&$("inbox-file").files.length>0;
     const pod=provider==="runpod";
-    text("provider-help",mail?"Members can request their own inbox on this account. While work runs, Studio creates and checks inboxes within your provider plan. Provider limits and charges apply.":
+    text("provider-help",linking?"Studio will verify every address and check existing inboxes only. No new inboxes will be created.":
+      p.existing_only?"Studio checks linked inboxes. Saving a key without a file allows members to create inboxes on your plan.":
+      mail?"Members can request their own inbox on this account. While work runs, Studio creates and checks inboxes within your provider plan. Provider limits and charges apply.":
       pod?"Check access lists pods. Rentals need balance, catalog, pod creation and termination access.":
       "Check access lists orders. Rentals need wallet, marketplace and order creation access.");
     const compute=inventory.compute;
@@ -180,7 +184,8 @@ export function resourcePanel({api,visible,expires}){
           "One-hour GPU orders with estimated fees. No auto-renewal. ")+usage+
           (granted?" "+compute.issue:""));
     }
-    text("compute-save",mail?(p.configured?"Replace inbox key":"Save and enable inboxes"):(p.configured?"Replace key":"Save key"));
+    text("compute-save",linking?"Verify and reconnect":p.existing_only?"Save and allow new inboxes":
+      mail?(p.configured?"Replace inbox key":"Save and enable inboxes"):(p.configured?"Replace key":"Save key"));
     for(const id of ["compute-show","compute-remove","compute-check"])$(id).hidden=!p.configured;
     resourceControls();
   }
@@ -200,6 +205,7 @@ export function resourcePanel({api,visible,expires}){
     const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
     const target=$(server?"server":"provider"), slot=target.value;
     const prev=inventory?.[area][slot], name=target.selectedOptions[0].textContent;
+    const file=action==="save"&&slot==="botsinbox"&&$("inbox-file").files[0];
     if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
           remove:"Remove the saved key for "})[action]+name+"?"))return;
@@ -209,6 +215,21 @@ export function resourcePanel({api,visible,expires}){
     if(!poll)text("resource-status",action?"Checking…":"Refreshing…");
     try{
       const payload=action?{action,slot,revision:prev.revision}:null;
+      if(file){
+        try{
+          if(file.size>16384)throw Error();
+          const rows=JSON.parse(await file.text());
+          const fields=["account_id","address","member_id","name"];
+          if(!Array.isArray(rows)||!rows.length||rows.length>64||rows.some(row=>
+             !row||Object.keys(row).length!==fields.length||fields.some(k=>typeof row[k]!=="string"||!row[k])||
+             !row.address.endsWith("@botsinbox.com")))throw Error();
+          payload.reconnect=JSON.stringify(rows);
+        }catch{
+          if(epoch===resourceEpoch)text("resource-status","Choose a Studio reconnect file with member names, IDs and BotsInbox addresses.");
+          return;
+        }
+        if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||target.value!==slot)return;
+      }
       if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
@@ -220,6 +241,11 @@ export function resourcePanel({api,visible,expires}){
       syncServers();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
         remove:"Key removed.",reveal:"",check:""})[action]||"";
+      if(file){
+        if(!result.reconnected)throw Error();
+        $("inbox-file").value="";
+        message="Reconnected "+result.reconnected+(result.reconnected===1?" inbox.":" inboxes.");
+      }
       if(action==="check"){
         const c=result.check;
         message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+(slot==="runpod"?" pods":slot==="clore"?" orders":" inboxes"):
@@ -237,6 +263,10 @@ export function resourcePanel({api,visible,expires}){
       if(!poll)text("resource-status",message);
     }catch(e){
       if(epoch!==resourceEpoch||!resourceVisible())return;
+      if(file&&e.status===400){
+        text("resource-status","Couldn’t verify all the inboxes. Check the key, team and reconnect file. Nothing was saved.");
+        return;
+      }
       inventory=null;
       text("resource-status",e.status?e.message:"No confirmation. Refresh before trying again.");
     }finally{
@@ -247,7 +277,7 @@ export function resourcePanel({api,visible,expires}){
   }
   // The toggle event is deferred. Clear the file selection on the closing click.
   $("resources").querySelector("summary").addEventListener("click",()=>{
-    if($("resources").open){closeLogin();hideResources();}
+    if($("resources").open){closeLogin();hideResources();$("inbox-file").value="";}
   });
   $("resources").ontoggle=()=>{
     if(resourceVisible())resourcesRequest();
@@ -255,7 +285,7 @@ export function resourcePanel({api,visible,expires}){
   };
   for(const id of ["server","provider"])$(id).onchange=()=>{
     $("rent-ok").checked=false;
-    if(id==="provider")$("compute-budget").value="";
+    if(id==="provider")$("compute-budget").value=$("inbox-file").value="";
     closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
     if(id==="server"&&$("server").value==="new")showLogin();
   };
@@ -264,6 +294,7 @@ export function resourcePanel({api,visible,expires}){
     resourceControls();
   });
   $("rent-ok").onchange=resourceControls;
+  $("inbox-file").onchange=()=>{hideResources();text("resource-status","");drawResources();};
   async function rentalPermission(enable){
     const provider=$("provider").value, pod=provider==="runpod";
     if(!resourceVisible()||!inventory?.compute||requesting||!(pod||provider==="clore"))return;

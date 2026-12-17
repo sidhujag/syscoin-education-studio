@@ -10,11 +10,19 @@ Use **Team → All chats** or **Work → Conversations** to open a private chat,
 
 When work is stopped, **Reply now** asks the selected member for one private answer. It uses one billable API request with the member’s usual team key or the default key. It uses recent chat, voice history and relevant memories without starting the worker or assigning work. Set a default key first. Studio checks capacity and any rolling call limit already set.
 
-Private calls and one-off replies use the eight-hour owner session. Each call still asks for confirmation. If you leave before a saved message gets sent for a reply, choose **Get reply** on the latest message. Studio never automatically retries a request with an uncertain outcome. The provider might have billed it even if the reply was lost.
+Private calls and one-off replies use the eight-hour owner session. The phone button starts a paid private call in one tap. Your browser may ask for microphone access. If you leave before a saved message gets sent for a reply, choose **Get reply** on the latest message. Studio never automatically retries a request with an uncertain outcome. The provider might have billed it even if the reply was lost.
 
 To leave work for the next Start, uncheck **Reply now**. Earlier queued messages and group posts still wait for the worker.
 
+**Work → Inbox** lists direct messages, replies to your group messages and group mentions of **@owner**. Enable browser alerts here if you want them while Studio is open. They show the type of message and keep the text private. Opening one takes you to its conversation. Browser support and notification permissions vary. Reading a request leaves any decision open.
+
+A reply can include a suggested question in grey. Click it or press **Tab** in the empty composer to edit it. Delete your draft to bring back the same suggestion. **Enter** or **Send** sends it. The member suggests the question in the original answer, so viewing it or clearing the draft does not spend another call.
+
 Select **New group** and choose people individually or include a manager's current team. Open the group header to change membership. Adding someone gives them future posts only. The owner can still see the history. A reply follows the original message even across restarts and changes of topic.
+
+Use **@** to choose who should answer. Use a full name when two people share a first name. An unaddressed owner question normally goes to one member. The timeline shows membership changes. If a member checks with a colleague, Studio tracks the original question and sends the result back to that conversation. While the worker is stopped, the group keeps the question for the next Start.
+
+Every member can check their reporting line, their current work and the team directory. The workspace owner can direct a member without becoming their manager. A member can distinguish an address Studio has verified from an inbox that has yet to be connected.
 
 **Enter** sends. **Shift+Enter** starts a new line. Paste, drop or attach up to four images or clips totalling 24 MiB. Members receive compressed visual previews, including sampled video stills without audio. The portal renders links from their addresses without contacting the destination. Messages can be sent while the team is stopped.
 
@@ -48,13 +56,15 @@ PostgreSQL keeps the roster, relationships, work, conversations, evidence and pe
 
 The hosted worker uses multilingual MiniLM to index memories in PostgreSQL. The API and Meet connector use the same model for lookup. Current goals, preferences and traits come from the member’s own records. The lookup tool retrieves more detail as needed. A correction replaces the previous version. The [Agents API stores](https://developers.openai.com/api/docs/guides/agents-api/sessions/memory-and-history) carry a member’s managed history and reusable workflows across tasks. The Studio ledger links results to their sources. Withdrawing a source can invalidate derived notes and detach the old provider stores from future work. Detachment does not erase the provider’s copy.
 
-The private phone button opens one [Live conversation](https://developers.openai.com/api/docs/guides/live-conversations) with the selected member. The browser exchanges audio over WebRTC. A confirmed call can run independently of the team worker for up to 30 minutes. Live, transcription and delegated tools can incur separate charges. Studio saves transcript fragments, tool outcomes and available usage. It does not save call audio.
+The private phone button opens one [Live conversation](https://developers.openai.com/api/docs/guides/live-conversations) with the selected member. The browser exchanges audio over WebRTC. A call can run independently of the team worker for up to 30 minutes. Live, transcription and delegated tools can incur separate charges. Studio saves transcript fragments, tool outcomes and available usage. It does not save call audio.
 
 Direct calls start with recent context and have access to memory lookup. In Meet the same member draws on their own identity, preferences, current priorities and learned lessons. Private transcripts and raw task files stay outside the group call. The same member can use spoken history in later text turns. A private chat arriving during the call is sent as context. The browser waits for Live’s acknowledgment. That establishes delivery to the timeline, without guaranteeing the model uses the update in its very next sentence. A conversation is evidence of what was said. It cannot, by itself, award a verified result or change a spending permission.
 
 The call ends early if your eight-hour sign-in is about to expire. Studio shows the shorter duration before you connect. With less than 90 seconds left it offers a new sign-in first. After hanging up, wait for the phone button to become available while Studio saves the last words and usage.
 
 On a private call, ask any member to take action or check progress. A work request goes to that member’s regular queue under the current team permissions and budget. You can ask for their report on this call or a later one. A stopped team keeps the request until Start. If the worker is offline, queued work waits for it. Aster can consider a Studio change under the same improvement grant as a written request. Meeting participants have no access to these private controls.
+
+Ask for a message in the current private chat to get a written copy during a call. Studio confirms delivery when the message is saved. A queued work receipt only confirms that the member has received a request.
 
 ## Engineering
 
@@ -78,6 +88,10 @@ Engineering receives an alert if a monitored service stays unhealthy, the machin
 
 ## Inboxes
 
+To reconnect existing BotsInbox addresses, select **BotsInbox** and choose the Studio JSON file under **Existing inboxes** before entering the provider key. Use **Verify and reconnect**. Studio checks each member and mailbox against that account. A mismatch stops the import. This option checks only the selected inboxes and skips old mail. Saving a key without a file permits new inbox creation.
+
+Studio offers account choices individually. No manager needs to poll a team for email status. To clean up old polls, stop team work, open **Work → Inbox → Clean up conversations**, and review the suggested items from the last run. **Move to Trash** hides the selected history and cancels its pending replies. Selecting everything also retires the associated reminders and reflections. You can restore a batch while stopped. Restoration never replays the messages. Usage receipts stay intact.
+
 In **Settings → Resources → Service**, select AgentMail or BotsInbox. Saving a provider key authorizes the worker to create and check individual inboxes on that account. Check the provider’s limits and charges first. Each member can choose a connected provider, defer, or ask for help. Existing and future members use the same setup. Closing the browser has no effect on the worker.
 
 The member’s private chat shows their verified invite address. The worker checks ownership before linking an inbox. During team work, members receive notification counts and types. A notification alone cannot authorize sending mail, spending or entering a meeting. Removing a provider key stops new requests with that key. It leaves the provider’s inboxes in place.
@@ -93,6 +107,8 @@ A group call uses a separate service on a host with a working [Attendee audio co
 5. Create a confirmed event as the owner. Invite the member addresses. The watcher considers a single unambiguous current event per member with a Meet link and an accepted, tentative or pending invitation. It skips declined invitations. It does not send an RSVP. Each invited member requests a separate attendee connection, with their own voice and memory. Admission remains with the host. The call ends by the scheduled end or 30 minutes from the start, whichever comes first.
 
 Start with a dedicated test event. Check the names in the participant list, ask a different follow-up of each member and verify departure. A successful local audio test alone cannot verify real Meet admission or playback.
+
+When the connector has matching timed captions, members can use speaker labels to follow a discussion across languages. Unclear or overlapping speech can remain unattributed. The labels are display names and grant no control over the owner's account. A member may finish and leave their own call early.
 
 Studio matches each member’s transcript to audio forwarded to that participant. A transcript can arrive after another member starts speaking. Timestamped audio gives precise ranges. With untimed primary audio, Studio estimates transitions from the intervening question, frame lengths and arrival times. Very late or overlapping fragments can still be ambiguous. Forwarding audio does not confirm that someone heard it.
 

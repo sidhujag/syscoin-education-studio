@@ -400,6 +400,7 @@ def recent(db, actor, *, standup=False):
     Filter before LIMIT so a run of handoffs does not displace unrelated work.
     The owner still has the complete, original event history.
     """
+    from . import org_chat_cleanup
     fields = "kind,title,substr(body,1,520) AS detail,created_at" if standup else (
               "kind,title,substr(body,1,400) AS body,peer_id,created_at")
     kinds = "kind IN ('progress','blocked','reading','waiting','owner')" if standup else "kind!='standup'"
@@ -412,8 +413,11 @@ def recent(db, actor, *, standup=False):
             WHERE u.work_id=e.work_id AND b.source_id IS NOT NULL
         )"""
     return [dict(r) for r in db.execute(f"""SELECT {fields} FROM org_events e
-            WHERE e.member_id=? AND {kinds} {exclude} ORDER BY e.id DESC LIMIT ?""",
-            (actor,6 if standup else 5))]
+            WHERE e.member_id=? AND {kinds} {exclude}
+            AND NOT EXISTS (SELECT 1 FROM org_chat_log WHERE event_id=e.id AND thread LIKE 'trash:%')
+            AND e.id NOT IN (SELECT value FROM json_each(?))
+            ORDER BY e.id DESC LIMIT ?""",
+            (actor,store.compact(org_chat_cleanup.suppressed(db,"progress")),6 if standup else 5))]
 
 
 def withheld(db, now, keys):

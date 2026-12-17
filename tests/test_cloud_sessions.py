@@ -154,7 +154,7 @@ class Sessions(TestCase):
         def send(method,path,*,body,headers):
             original(method,path,body=body,headers=headers)
             packet=json.loads(body)
-            self.requests.append(packet)
+            self.requests.append(dict(packet,input=dispatch.turn_input(packet)))
             doc=json.loads(conn.getresponse.return_value.getvalue())
             part=doc["output"][-1]["content"][0]
             fields=packet["text"]["format"]["schema"]["properties"]

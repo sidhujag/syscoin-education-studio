@@ -2,9 +2,9 @@ import { $, text, citation } from "./ui.js";
 
 // WebRTC carries the sound. Only completed text fragments and local tool calls
 // cross the Studio API. A pending microphone permission may outlive this dialog.
-export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
+export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSaved=()=>{}) {
   let member, active;
-  const finishing=new Set();
+  const finishing=new Map();
   const caller=$("call"), status=value=>text("call-status",value);
   const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";
   function clearSources(){
@@ -86,7 +86,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
     c.audio.muted=true;
     c.audio.pause();c.audio.srcObject=null;
     $("hear").hidden=true;
-    if(c.started)finishing.add(c.member.id);
+    if(c.started)finishing.set(c.member.id,c);
     view(null);status(message);
     if(c.ready&&!confirmed&&!c.remoteClosed&&c.events?.readyState==="open"){
       // The mic and sound are off. Give final transcript and cumulative usage
@@ -134,9 +134,23 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
         if(error.status&&![502,503,504].includes(error.status))throw error;
         data=await api("voice",request);
       }
+      if(data.message_id&&member?.id===c.member.id)messageSaved();
       if(c!==active)return;
+      if(data.leaving){close(c.member.name+" ended the call.");return;}
       const inbound=data.events.filter(e=>e.type==="session.thinking.append");
-      if(data.through&&through===c.through&&!c.mail)c.mail={items:inbound,through:data.through};
+      if(!c.mail&&through===c.through){
+        if(data.through)c.mail={items:inbound,through:data.through};
+        else {
+          // Optional progress hints must never hold up a new DM. Unlike
+          // mail these are snapshots, with no delivery cursor or replay.
+          for(const [key,content] of Object.entries(data.progress||{})){
+            if(c.progress.get(key)===content)continue;
+            c.progress.set(key,content);
+            c.events.send(JSON.stringify({type:"session.thinking.append",delegation_id:null,
+              event_id:"work-"+crypto.randomUUID(),content}));
+          }
+        }
+      }
       nextMessage(c);
       for(const event of data.events)if(event.type!=="session.thinking.append")c.events.send(JSON.stringify(event));
     }).catch(()=>{
@@ -154,9 +168,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
       c.ready=true;clearTimeout(c.timeout);view(c);
       status("On the call · "+c.member.name);
     }else if(e.type==="session.usage.updated"||e.type==="session.closed"){
-      if(Number.isSafeInteger(e.usage?.seconds))c.seconds=Math.max(c.seconds??0,e.usage.seconds);
+      const seconds=e.usage?.seconds;
+      const confirmed=Number.isSafeInteger(seconds)&&seconds>=(c.seconds??0);
+      if(confirmed)c.seconds=seconds;
       if(e.type==="session.usage.updated")return;
-      const confirmed=Number.isSafeInteger(e.usage?.seconds);
       if(c.ending)finish(c,confirmed);
       else {c.remoteClosed=true;close("Call ended.",confirmed);}
     }else if(e.type==="session.thinking.appended"){
@@ -169,6 +184,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
       }
     }else if(e.type==="error"){
       const rejected=e.error?.client_event_id||e.client_event_id;
+      if(typeof rejected==="string"&&rejected.startsWith("work-"))return;
       if(rejected&&c.mail?.sending===rejected){
         // Only an explicit rejection allows one more attempt on the next
         // update. Never infer acceptance or resend after an ambiguous timeout.
@@ -217,18 +233,19 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
       }
     }
   }
-  async function open(){
+  async function open(remaining){
     if(active||!member)return;
     clearSources();
     const c=active={member,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
-                    seen:new Set(),queue:Promise.resolve()};
-    view(c);status("Waiting for microphone access…");
+                    seen:new Set(),progress:new Map(),queue:Promise.resolve()};
+    const limit=remaining<1830?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
+    view(c);status("Waiting for microphone access…"+limit);
     try{
       const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
       if(c!==active||!$("detail").open){mic.getTracks().forEach(t=>t.stop());return;}
       c.mic=mic;
       c.timeout=setTimeout(()=>{if(active===c)close("Voice took too long to connect.");},25000);
-      status("Connecting to "+c.member.name+"…");
+      status("Connecting to "+c.member.name+"…"+limit);
       const peer=c.peer=new RTCPeerConnection();
       const track=mic.getAudioTracks()[0];
       track.onended=()=>{if(c===active)close("Microphone disconnected.");};
@@ -281,8 +298,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
     const remaining=(sessionEnd()??Infinity)-Date.now()/1000;
     $("call-renew").hidden=remaining>=90;
     if(remaining<90){status("Your Studio session is ending.");return;}
-    const duration=remaining>=1830?"up to 30 minutes":"about "+Math.floor((remaining-30)/60)+" min before sign-in expires";
-    if(confirm("Call "+member.name+"? This uses paid OpenAI Live, transcription, tools and web search as needed for "+duration+". Studio saves the transcript in this member’s history. Audio is not saved by Studio."))open();
+    open(remaining);
   };
   $("hangup").onclick=()=>close();
   $("mute").onclick=()=>{
@@ -292,8 +308,19 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity) {
     view(active);
   };
   $("hear").onclick=()=>active?.audio.play().then(()=>{$("hear").hidden=true;}).catch(()=>status("Enable sound in this browser."));
-  window.addEventListener("pagehide",()=>close());
+  window.addEventListener("pagehide",()=>{
+    close();
+    // Timers and the data channel may disappear with the page. Release
+    // outstanding tickets without pretending we got final usage.
+    for(const call of finishing.values()){
+      api("voice",{action:"end",ticket:call.ticket,confirmed:false},"",true).catch(()=>{});
+    }
+  });
   return {
+    active:()=>!!active,
+    sent(id){
+      if(active?.ready&&active.member.id===id)flush(active,[],true);
+    },
     select(person){
       if(member?.id!==person?.id){close();clearSources();status("");$("call-renew").hidden=true;}
       member=person;

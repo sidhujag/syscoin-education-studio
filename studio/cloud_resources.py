@@ -17,6 +17,7 @@ from .cloud_vault import Conflict, VaultError, _cipher, _metadata
 
 SERVERS = ("sequencer", "faucet", "explorer")
 MAIL = ("agentmail", "botsinbox")
+PUBLIC = ("project:x","project:reddit")
 PROVIDERS = ("runpod", "clore", *MAIL)
 _INVALID = "Cannot authenticate the saved resource inventory."
 _DENIED = "Invalid resource enrollment."
@@ -48,8 +49,8 @@ def _seal(cipher, slot, revision, updated, value):
 
 def _open(cipher, row):
     slot, revision, updated, nonce, sealed = row[:5]
-    if (not (hosts.server(slot) or slot in PROVIDERS or org_inboxes.provider_name(slot)) or revision < 0 or updated < 0
-            or len(nonce) != 12 or not 16 <= len(sealed) <= (24576 if hosts.server(slot) else 1018)):
+    if (not (hosts.server(slot) or slot in PROVIDERS or slot in PUBLIC or org_inboxes.provider_name(slot)) or revision < 0 or updated < 0
+            or len(nonce) != 12 or not 16 <= len(sealed) <= (24576 if hosts.server(slot) else 4112 if slot in PUBLIC else 1018)):
         raise VaultError(_INVALID)
     value = cipher.decrypt(nonce, sealed, _aad(slot, revision, updated))
     if hosts.server(slot):
@@ -98,6 +99,8 @@ def _inventory(db, cipher):
             last_seen > statement_timestamp() - interval '90 seconds' AND last_seen <= statement_timestamp(), metrics
             FROM studio_resources"""):
         slot, revision, updated, _, _, seen, hostname, online, metrics = row
+        if slot in PUBLIC:  # Never reveal, inventory or mask a project OAuth token.
+            continue
         value = _open(cipher, row)
         if hosts.server(slot):
             servers[slot] = dict(**hosts.metadata(slot,value),configured=bool(value), revision=revision, updated_at=updated,
@@ -126,6 +129,8 @@ def _report(service, db, cipher):
             if slot in result["providers"]:
                 result["providers"][slot]["existing_only"]=True
         now=int(time.time())
+        from . import org_public
+        result["public"] = org_public.view(org,now)
         result["compute"] = org_compute.overview(org,now)
         for item in org_fleet.inventory(org,now):
             if item["slot"] in result["servers"]:

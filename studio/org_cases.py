@@ -74,7 +74,12 @@ def _public(raw):
     if u.hostname in ("x.com","twitter.com","www.twitter.com","www.x.com") and post and not u.fragment:
         key = "x:"+post[1]
         return key,key,"https://x.com"+path.rstrip("/")
-    raise ValueError("Use a Syscoin GitHub issue, pull request, comment or a public X post.")
+    comment = re.fullmatch(r"/r/([a-z0-9_]{1,21})/comments/([a-z0-9]{1,16})/_/([a-z0-9]{1,16})/?",path)
+    if u.hostname=="www.reddit.com" and comment and not u.query and not u.fragment:
+        sub, post, ident = comment.groups()
+        key = f"reddit:{sub}:{post}:{ident}"
+        return key,key,f"https://www.reddit.com/r/{sub}/comments/{post}/_/{ident}/"
+    raise ValueError("Use a Syscoin GitHub link, a public X post or a canonical Reddit comment link.")
 
 
 def _evidence(raw):
@@ -121,6 +126,9 @@ def _clear_draft(case):
 def _assign_source(db, now, data, case):
     _approved(data)
     thread,source,url = _public(data.get("url"))
+    from . import org_public
+    if org_public.publication(db,source):
+        raise store.Conflict("A project publication cannot be a new support question.")
     prior = db.execute("""SELECT case_id FROM org_case_threads WHERE thread=? OR thread=(
         SELECT thread FROM org_case_sources WHERE source=?)""",
                        (thread,source)).fetchone()
@@ -178,8 +186,14 @@ def _verify(db, now, data, case):
     if target["thread"].startswith("github:"):
         if root!=target["thread"] or root==source:
             raise ValueError("Choose a comment in the same GitHub discussion.")
+    elif target["thread"].startswith("reddit:"):
+        if root.rsplit(":",1)[0]!=target["thread"].rsplit(":",1)[0]:
+            raise ValueError("Choose a comment on the same public Reddit post.")
     elif not root.startswith("x:"):
         raise ValueError("Choose the public X reply.")
+    from . import org_public
+    if org_public.publication(db,source):
+        raise store.Conflict("A project publication cannot verify an answer to a support question.")
     if db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
         raise store.Conflict("This source was already recorded. Check the new public reply.")
     store.clean(data.get("observed"),1800,"observed answer")
@@ -249,7 +263,7 @@ def _change(db, now, data, case, op):
     return note,evidence
 
 
-def act(db, now, data):
+def act(db, now, data, *, assigned_by="owner"):
     """Run under organization.act's owner lock, version check and request receipt."""
     if not _installed(db):
         raise ValueError("Open the integrated Studio to manage cases.")
@@ -280,7 +294,7 @@ def act(db, now, data):
         if op in ("plan","evidence"):
             from . import org_coding
             org_coding.reschedule(db,previous,case)
-        store.event(db,now,"owner","case",f"Case #{case['id']} · {op}",peer=case["lead_id"])
+        store.event(db,now,assigned_by,"case",f"Case #{case['id']} · {op}",peer=case["lead_id"],notify=assigned_by=="studio")
     return {"case_id":case["id"],"revision":case["revision"]}
 
 
@@ -368,6 +382,9 @@ def coding_cases(db, actor, question):
             continue
         item.update(head=proof["head"], owner_review=proof["patch_review"],
                     checks={step:proof[step] for step in org_engineering._LOCAL})
+        if proof["observed_at"].get("draft_pr"):
+            item["delivery"]={key:proof[key] for key in ("draft_pr","ci","merge","release","deployment")}
+            item["delivery"]["observed_at"]=proof["observed_at"]["draft_pr"]
     return items
 
 
@@ -441,8 +458,11 @@ def current(db, context):
             return False
         if item["engineering"]!=org_engineering.summary(db,item["id"]):
             return False
+        # Withdrawing a private question can free its SQLite case ID. Even the
+        # same lead and revision cannot carry a prepared turn to a new ticket.
         if not db.execute("""SELECT 1 FROM org_cases c JOIN org_members m ON m.id=c.lead_id
-                WHERE c.id=? AND c.revision=? AND c.lead_id=? AND m.active=? AND c.status!='answered'""",
-                (item["id"],item["revision"],item["lead_id"],item["active_lead"])).fetchone():
+                WHERE c.id=? AND c.revision=? AND c.lead_id=? AND m.active=? AND c.title=?
+                AND c.status!='answered'""",
+                (item["id"],item["revision"],item["lead_id"],item["active_lead"],item["title"])).fetchone():
             return False
     return True

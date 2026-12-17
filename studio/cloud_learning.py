@@ -1,0 +1,191 @@
+"""Owner learning desk. All checks and receipts share the workspace transaction.
+
+This route reads local integration metadata only. It never opens credentials,
+starts Studio, calls a provider or reserves a worker operation.
+"""
+from hashlib import sha256
+import json
+import re
+
+from . import cloud_github, cloud_snapshot, cloud_source
+from . import org_engineering, org_grants, org_learning, org_operations
+from . import org_public, org_social, org_store as store
+
+
+def _digest(data):
+    return sha256(json.dumps(data,sort_keys=True,allow_nan=False).encode()).hexdigest()
+
+
+def _study(report):
+    # Leave sample references, project receipts and individual submissions in the ledger.
+    item={k:report[k] for k in ("id","revision","title","hypothesis","lead_id","metric","unit",
+        "subject","source","status","start","end","minimum","threshold","direction","stop_rule",
+        "decision","reason","lesson","conflicts","simulated","verified")}
+    item["reviewers"]=[{key:r[key] for key in ("name","decision","reason")}
+                       for r in report["reviewers"] if r["current"]]
+    for field in ("baseline","observed"):
+        item[field]=None if item["simulated"] else {
+            key:report[field][key] for key in ("numerator","denominator","missing")}
+    for field in ("spend_micros","cost_per_success_micros","budget_micros"):
+        item[field]=None if item["simulated"] else report[field]
+    for field in ("baseline_source","reused_from","method_use","method_version"):
+        if field in report:
+            item[field]=report[field]
+    if "artifact_verified" in report:
+        item["evidence_verified"]=report["artifact_verified"]
+    return item
+
+
+def _drafts(db):
+    if not cloud_github.factory():
+        return
+    for repo in db.execute("SELECT * FROM org_repositories WHERE path='cloud' ORDER BY name"):
+        name=repo["name"]
+        if name.lower()==cloud_snapshot.REPO.lower() or not cloud_source.allowed(repo):
+            continue
+        try:
+            policy=cloud_github.fingerprint(name)
+        except org_engineering.Refused:
+            continue
+        if policy:
+            yield (dict(action="draft_pr",target=name,label=f"{name} · {repo['base'][:12]}",
+                        minimum_micros=0),[repo["registration"],policy])
+
+
+def _accounts(db,now):
+    for provider in org_public.PROVIDERS:
+        a=org_public.account(db,provider)
+        if (not a or a["state"] not in ("pending","ready") or a["issue"] or a["retry_at"]>now
+                or not org_public._actor(db,a["member_id"])
+                or (a["state"]=="ready" and not (a["checked"] and a["checked"]<=now))):
+            continue
+        try:
+            org_social.channel(provider,a["account_id"],a["handle"],a["subreddit"])
+        except ValueError:
+            continue
+        target=org_public.target(a)
+        label=f"{target} · {a['member_id']}"
+        if a["state"]=="pending":
+            label+=" · identity check pending"
+        actions=["social_read"]
+        if a["state"]=="ready" and a["writable"]:
+            actions.extend(("publish","correct"))
+        for action in actions:
+            yield (dict(action=action,target=target,label=label,operator=a["member_id"],
+                        minimum_micros=a["fee"]),a["revision"])
+
+
+def _scope(db,now):
+    from . import cloud_services
+    roster=[dict(r,simulated=bool(r["simulated"])) for r in db.execute("""
+        SELECT id,name,role,rank,parent_id AS manager_id,
+               EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id) AS simulated
+        FROM org_members m WHERE active ORDER BY id""")]
+    offers=[*_drafts(db),*_accounts(db,now)]
+    for source in (org_operations,cloud_services):
+        offers.extend((t,t["target"]) for t in source.targets(db,now))
+    changes=(list(map(tuple,db.execute("SELECT id,revision FROM org_grants ORDER BY id")))
+             if org_grants.installed(db) else [])
+    # The display name alone does not identify a checkout, account revision or rollout plan.
+    scope="v1:"+_digest([roster,offers,changes])
+    return dict(scope=scope,roster=roster,targets=[item for item,_ in offers])
+
+
+def _permissions(db,now,targets):
+    grants=org_grants.view(db,now)
+    by_id={g["id"]:g for g in grants}
+    for g in grants:
+        g["members"]=[]
+    if grants:
+        for key,member in db.execute("SELECT grant_id,member FROM org_grant_members ORDER BY member"):
+            by_id[key]["members"].append(member)
+    for g in grants:
+        g["available"]=any(t["action"]==g["action"] and t["target"]==g["target"]
+            and t["minimum_micros"]<=g["max_micros"]
+            and ("operator" not in t or t["operator"] in g["members"]) for t in targets)
+    return grants
+
+
+def _count(number,label):
+    return f"{number} {label}{'' if number==1 else 's'}"
+
+
+def _outcomes(db,now):
+    from . import org_economy
+    studies=org_learning.summary(db,now)
+    if studies["verified"]:
+        costs=_count(studies["unknown_costs"],"unconfirmed cost")
+        yield dict(title="Independently verified studies",source="Studio",status="verified",
+                   detail=f"{studies['verified']} verified · {costs} across started studies")
+    if org_economy.installed(db):
+        score=org_economy.overview(db,now)
+        earned=sum(m["earned"] for m in score["members"])
+        if earned:
+            contributions=_count(earned,"verified contribution")
+            allocations=_count(len(score["allocations"]),"active priority allocation")
+            yield dict(title="Shared tools",source="Studio",status="verified",detail=f"{contributions} · {allocations}")
+    for provider in org_public.PROVIDERS:
+        a=org_public.account(db,provider)
+        if not a or a["state"]=="disconnected":
+            continue
+        counts=org_public.outcomes(db,now,a)
+        if counts["questions"] or counts["accepted"] or counts["uncertain"]:
+            yield dict(title=f"Project account · {org_public.target(a)}",source=provider,status="observed",
+                detail=f"Last 30 days · Questions {counts['questions']} · Requester confirmations "
+                       f"{counts['requester_confirmed']} · Accepted posts {counts['accepted']} · "
+                       f"Unconfirmed posts {counts['uncertain']}")
+
+
+def _grant(db,now,data):
+    board=_scope(db,now)
+    if data.pop("scope",None)!=board["scope"]:
+        raise store.Conflict("Review the current targets and team.")
+    target=next((t for t in board["targets"] if t["action"]==data.get("operation")
+                 and t["target"]==data.get("target")),None)
+    if not target:
+        raise ValueError("Choose a configured target.")
+    members=org_grants._scope(db,data.get("actor"),data.get("team"))
+    if (target.get("operator") and target["operator"] not in members or
+            any(p["simulated"] and p["id"] in members for p in board["roster"])):
+        raise ValueError("Choose an eligible member or team for this operation.")
+    store.integer(data.get("max_micros"),target["minimum_micros"],2**53-1,"per-operation limit")
+    return org_grants.manage(db,now,data,board["targets"])
+
+
+def _apply(db,now,data):
+    action=data.get("action")
+    if action=="grant":
+        return _grant(db,now,data)
+    if action in ("pause","revoke"):
+        # Loss of an integration must never prevent revocation of the old grant.
+        return org_grants.manage(db,now,data,[])
+    if action in ("stop_study","observe") and "missing" not in data:
+        report=org_learning.act(db,now,"owner",data)
+        return dict(id=report["id"],revision=report["revision"])
+    raise ValueError("Choose one owner decision.")
+
+
+def decide(db,now,data):
+    """Record one decision and its small retry receipt in a fresh owner's transaction."""
+    request=data.get("request_id")
+    if (store.clean(request,128,"request ID")!=request
+            or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}",request)):
+        raise ValueError("Use a stable request ID.")
+    digest=_digest(["learning_action",data])
+    old=db.execute("SELECT * FROM org_receipts WHERE request_id=?",(request,)).fetchone()
+    if old:
+        if old["digest"]!=digest:
+            raise store.Conflict("Use a new request ID for a different decision.")
+        result=json.loads(old["response"])
+    else:
+        result=_apply(db,now,{k:v for k,v in data.items() if k!="request_id"})
+        db.execute("INSERT INTO org_receipts VALUES(?,?,?,?)",(request,digest,store.compact(result),now))
+    return dict(request_id=request,result=result)
+
+
+def view(db,now):
+    """Always read current state, including after a retry of an older decision."""
+    board=_scope(db,now)
+    return dict(now=now,**board,actions=list(org_grants.ACTIONS),
+                studies=[_study(s) for s in org_learning.view(db,now)],
+                grants=_permissions(db,now,board["targets"]),outcomes=list(_outcomes(db,now)))

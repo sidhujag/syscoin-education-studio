@@ -60,7 +60,8 @@ def _configure(db, ctl, action, data, provider, now, *, hosted_model=None):
                staffing=?,testnet=?,next_at=0,started_at=CASE WHEN ? THEN ? ELSE started_at END,
                failures=0,issue=''""",(start,goal,limit,reserve,staffing,testnet,start,now))
     if start:
-        from . import org_capacity
+        from . import org_capacity,org_experiments
+        org_experiments.install(db)
         org_capacity.start(db, data["concurrency"], now,
                            deployment=data["_deployment"],ceiling=data["_ceiling"])
         # A fresh hosted team takes routine internal decisions up to Aster.

@@ -178,7 +178,9 @@ def continuation(swarm, key, clock, result, usage, who, context, revisions, inpu
                 org_routes.bind(db,swarm,current,inputs,step,key,result,results)
             db.execute("UPDATE org_reasoning SET effort=?,reason=? WHERE turn_id=?",
                        (results["effort"],"Private inference via "+(result.route or "the member's model")+".",step))
-        from . import org_checkins
+        from . import org_checkins, org_experiments
+        if context.get("experiments",{}).get("task"):
+            org_experiments.follow(db,key,step)
         if org_checkins.early(db,key):
             # The answer still belongs to the same operational check.
             db.execute("UPDATE org_checkins SET turn=? WHERE turn=?",(step,key))

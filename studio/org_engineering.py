@@ -111,7 +111,11 @@ def summary(db, case_id):
     if not row:
         return None
     try:
-        return _receipt(row, _case(db, case_id))
+        receipt=_receipt(row, _case(db, case_id))
+        if receipt and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_drafts'").fetchone():
+            from . import cloud_pull
+            cloud_pull.annotate(db,receipt)
+        return receipt
     except (TypeError, ValueError, AttributeError, RecursionError):
         return None
 

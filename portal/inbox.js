@@ -1,5 +1,10 @@
 import { $, node, text } from "./ui.js";
 
+function decisionLabel(title){
+  if(!title)return "Decision needed";
+  return title==="Decision needed"||title.startsWith("Decision needed · ")?title:"Decision needed · "+title;
+}
+
 // One inbox per owner, shared across browsers. Only a local opt-in and numeric
 // notification watermark live on this device. Never put chat text in OS alerts.
 export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,version}){
@@ -108,7 +113,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       button.dataset.thread=row.thread;
       const group=row.title||"group #"+row.thread.slice(6);
       copy.append(node("strong","",name(row.sender)),node("small","",
-        row.kind==="decision"?"Decision needed · "+row.title:
+        row.kind==="decision"?decisionLabel(row.title):
           row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
       button.append(copy,node("small","count",row.count));
       button.onclick=()=>jump(row);

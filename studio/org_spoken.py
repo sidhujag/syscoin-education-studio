@@ -81,6 +81,13 @@ def _with_quotes(db, actor, now, items):
     """Resolve explicit private replies in their actual thread, as in the chat UI."""
     who=store.member(db,actor)
     quoted=org_chat._quotes(db,now,"dm:"+actor,{i["reply_to"] for i in items if i["reply_to"]})
+    # Keep the original batch cursor even when a service answer or its quote is private.
+    if items and (exclude:=org_chat.replay_filter(db)):
+        ids=list(quoted)+[item["id"] for item in items]
+        allowed={r[0] for r in db.execute(f"""SELECT e.id FROM org_events e
+            WHERE e.id IN (SELECT value FROM json_each(?)) {exclude}""",(store.compact(ids),))}
+        items=[item for item in items if item["id"] in allowed]
+        quoted={key:value for key,value in quoted.items() if key in allowed}
     for item in items:
         text=item["body"]
         ref=quoted.get(item["reply_to"])

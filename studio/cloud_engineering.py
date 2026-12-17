@@ -1,4 +1,4 @@
-"""Owner-only hosted Python assignments. No browser-supplied checkout or runner."""
+"""Owner-only hosted assignments. No browser-supplied checkout or runner."""
 
 from hashlib import sha256
 import json
@@ -30,6 +30,17 @@ def _state(service, db):
     online = service.presence()[1]
     key = service.vault.metadata()
     repositories = _repositories(db)
+    from . import cloud_profiles, cloud_github
+    targets=[]
+    if cloud_github.factory():
+        for repo in repositories:
+            try:
+                if cloud_github.policy(repo["name"]):
+                    targets.append(repo["registration"])
+            except org_engineering.Refused:
+                pass
+    profiles={r["registration"]:cloud_profiles.scope(cloud_profiles.decode(r["runner"]))
+              for r in db.execute("SELECT * FROM org_repositories WHERE runner!=''") if cloud_source.allowed(r)}
     preparing = db.execute("""SELECT count(*) FROM org_turns
         WHERE epoch=? AND status='preparing' AND charged=0 AND deadline>?""",
         (ctl["epoch"], now)).fetchone()[0]
@@ -54,7 +65,9 @@ def _state(service, db):
         reason = "Wait for calls to become available in the rolling 24-hour budget."
     return dict(version=ctl["version"], model=service.config.model, key_revision=key["revision"],
                 enabled=bool(ctl["enabled"]), online=online, ready=not reason, reason=reason,
-                remaining=remaining, max_calls=org_coding.MAX_CALLS, repositories=repositories)
+                remaining=remaining, max_calls=org_coding.MAX_CALLS, repositories=repositories,
+                **(dict(draft_targets=targets) if targets else {}),
+                **(dict(profiles=profiles) if profiles else {}))
 
 
 def _rows(db, job=None, before=None):
@@ -155,10 +168,17 @@ def _job(db, row, repositories, *, detail=False):
     elif status == "ready" and not item["reviewable"]:
         item.update(current=False, detail="The tested patch or its receipt is no longer current.")
     if detail:
+        from . import cloud_pull
+        if tested and (pull:=cloud_pull.read(db,row)):
+            item["pull"]=pull
         if automatic or row["repo"]==cloud_snapshot.REPO and db.execute(
             "SELECT 1 FROM org_repositories WHERE registration=? AND path='deployment'",
             (row["registration"],)).fetchone():
             item["scope"]="Regression and six core Python suites. Browser, database and live checks are separate."
+        elif runner:=db.execute("SELECT runner FROM org_repositories WHERE registration=? AND runner!=''",
+                                (row["registration"],)).fetchone():
+            from . import cloud_profiles
+            item["native"]=cloud_profiles.scope(cloud_profiles.decode(runner[0]))
         note = db.execute("SELECT note FROM org_code_reviews WHERE job_id=?", (row["id"],)).fetchone()
         item.update(description=row["description"], summary=row["summary"],
                     patch=row["patch"] if tested else "", review_note=note[0] if note else "",

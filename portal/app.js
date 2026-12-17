@@ -1,10 +1,12 @@
 import { $, node, text } from "./ui.js";
+import { communityPanel } from "./community.js";
 import { chatPanel } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { groups } from "./groups.js";
 import { drawWork, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
 import { managedAccess, modelAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
+import { learningPanel } from "./learning.js";
 import { resourcePanel } from "./resources.js";
 import { engineeringPanel } from "./engineering.js";
 
@@ -27,6 +29,7 @@ const expires=()=>session?.fresh_until*1000;
 const steering=taskComposer(()=>busy);
 const decisions=decisionPrompt({api,refresh,notice:decisionNotice,memberName,version:()=>state.version,
   ready:()=>owner()&&!busy&&!retired});
+const community=communityPanel(api);
 const site=sitePrompt(body=>change(async()=>{
   await api("browser",body);
   notice("Sent to the browser. Check the task for the outcome.");
@@ -78,6 +81,14 @@ const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,
     }
   }
 });
+const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&!retired,
+  ask(actor,question){
+    if(!roster.has(actor)||busy||retired||!owner())return;
+    inspect(actor);
+    $("draft").value=question;
+    chat.resize();$("draft").focus();
+  }
+});
 const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
@@ -104,6 +115,8 @@ function clearKeyEdit(){
 }
 function clean(){
   decisions.close();
+  community.clear();
+  learning.clear();
   inbox.clear();
   voice.select(null);
   retired=true; version++; hideKey(); clearTimeout(tick);
@@ -128,7 +141,7 @@ async function api(op, body, query="", keepalive=false){
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(op==="reply"?50000:18000)});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
-    hideKey();managed.lock();models.reset();pool.reset();$("reauth").hidden=false;
+    hideKey();managed.lock();models.reset();pool.reset();learning.lock();$("reauth").hidden=false;
     notice("You’re signed in. Confirm with Google for this change.");
   }
   const item=await res.json();
@@ -308,7 +321,8 @@ function drawWorker(next){
   })[calendar.state]||"No calendar check reported. Set up the separate Meet connector.");
   $("heartbeat").hidden=typeof next.worker_online!=="boolean";
   text("heartbeat",(offline?"Worker offline":"Worker online")+" · "+
-    (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet"));
+    (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet")+
+    (next.readings?.summary?" · "+next.readings.summary:""));
   $("worker-warning").hidden=!offline;
   if(offline){
     text("worker-warning","In Vercel, open Daemons → studio-worker → Scale. Set iad1 to 1 when ready to run. Check the Vercel daemon and its connection to Neon. "+
@@ -766,10 +780,11 @@ function leaveChat(){
 }
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();leaveChat();};
-$("initiatives").addEventListener("click",event=>{
-  if(!event.target.closest("a.story-renew"))return;
+$("activity").addEventListener("click",event=>{
+  if(!event.target.closest('a[href="/signin.html?confirm=1#activity"]'))return;
   if(!owner()||retired||busy||view!=="activity"){event.preventDefault();return;}
-  if((edited.size||$("issue").value||chat.hasDraft()||pendingPost||pendingControl)&&
+  if((edited.size||$("issue").value||chat.hasDraft()||pendingPost||pendingControl||
+      learning.hasDraft()||community.hasDraft())&&
     !confirm("Discard unsaved edits and drafts to confirm your account?"))event.preventDefault();
 });
 $("call-renew").onclick=e=>{
@@ -1051,11 +1066,13 @@ async function refresh(){
     if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
     session=user;currentUser=user.email;state=next;
     roster=new Map(next.members.map(p=>[p.id,p]));
+    community.sync(view==="activity"&&user.community?user:null);
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
       drawDirect();
       if(state.enabled&&$("receipt").textContent==="Saved. The team is stopped.")text("receipt","");
     }
+    learning.update(view);
     inbox.update(next.inbox);
     decisions.check(next.inbox,brief?.items);
     text("account",user.email+" · "+user.role);
@@ -1078,6 +1095,7 @@ async function refresh(){
   }catch(e){
     if(seq!==refreshNumber||v!==version||retired)return;
     if(e.status===403&&currentUser){clean();location.reload();return;}
+    learning.lock();
     if(view==="settings")waitForSettings();
     if(view==="engineering"){issues.offline();}
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
@@ -1094,7 +1112,9 @@ function navigate(){
   if(view==="engineering"||target==="engineering"){
     issues.leave();
   }
+  if(target!==view)learning.leave();
   view=target;
+  if(view!=="activity")community.clear();
   if(view!=="engineering")focusJob=0;
   text("heading",{team:"The team",activity:"Work & conversations",engineering:"Review",settings:"Settings"}[view]);
   for(const b of $("nav").children){
@@ -1275,7 +1295,7 @@ $("logout").onclick=async()=>{
 };
 document.addEventListener("visibilitychange",()=>{
   inbox.visibility();
-  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();clearTimeout(tick);}else refresh();
+  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();learning.lock();clearTimeout(tick);}else refresh();
 });
 window.addEventListener("pagehide",clean);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});

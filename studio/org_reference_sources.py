@@ -32,6 +32,10 @@ def copied(db,context,kind,prior,**fields):
         context=dict(context,_reference_sources=(*context.get("_reference_sources",()),*inherited))
     matches=[(field,job) for field,text in fields.items() if text
              for job in set(org_review_links.copied(db,context,text))]
+    return _checked(db,matches,previous)
+
+
+def _checked(db,matches,previous):
     if not matches:
         return []
     ids=sorted({job for _,job in matches})
@@ -42,6 +46,64 @@ def copied(db,context,kind,prior,**fields):
     if len(notes)!=len(ids) or any(not valid and job in notes for _,job,_,valid in previous):
         raise ValueError("Reviewed text changed. Check the current evidence.")
     return [(field,job,notes[job]) for field,job in matches]
+
+
+def _public_excerpts(db,post):
+    from . import org_evidence
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_public_excerpts'").fetchone():
+        for part,job,start,end in db.execute("""SELECT part,job,start,end FROM org_public_excerpts
+                                              WHERE post=?""",(post["id"],)):
+            yield part,job,org_evidence.key(post[part])[start:end]
+
+
+def observe_public(db,inputs,reviews):
+    """Watch only cited spans visible in the review, never the surrounding draft or private note."""
+    from . import org_evidence
+    watched=[]
+    for card in reviews:
+        post=db.execute("""SELECT id,revision,copy,source FROM org_public_posts
+            WHERE id=? AND digest=? AND state='review'""",(card["id"],card["digest"])).fetchone()
+        sources={(part,job):source for part,job,source,current in _links(db,"public",post) if current}
+        if not sources:
+            continue
+        shown=[org_evidence.key(card[k]) for k in ("title","text","source") if card.get(k)]
+        visible={(job,sources[part,job],phrase) for part,job,phrase in _public_excerpts(db,post)
+                 if (part,job) in sources and phrase
+                 and any(org_review_links.match_excerpt(field,phrase) for field in shown)}
+        if visible:
+            inputs.reference_sources.update(visible)
+            watched.append(dict(id=post["id"],revision=post["revision"]))
+    return watched
+
+
+def quotations(db,context,prior,**fields):
+    """Carry only the cited words from an earlier public post into a correction."""
+    from . import org_evidence
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
+        return [],set()
+    previous=list(_links(db,"public",prior))
+    inherited={(job,phrase) for _,job,phrase in _public_excerpts(db,prior)} if previous else set()
+    spans=set()
+    for field,text in fields.items():
+        normalized=org_evidence.key(text)
+        for job,phrase in inherited.union(org_review_links.excerpts(db,context,text)):
+            if phrase and (match:=org_review_links.match_excerpt(normalized,phrase)):
+                spans.add((field,job,*match.span()))
+    matches={(field,job) for field,job,_,_ in spans}
+    return _checked(db,matches,previous),spans
+
+
+def bind_public(db,post,revision,citations):
+    links,spans=citations
+    if not links:
+        return
+    bind(db,"public",post,revision,links)
+    # Posts are immutable. Offsets into the normalized fields keep private
+    # evidence out of copy, exports and correction receipts.
+    db.execute("""CREATE TABLE IF NOT EXISTS org_public_excerpts(
+        post INTEGER REFERENCES org_public_posts(id),part TEXT,job INTEGER REFERENCES org_sessions(id),
+        start INTEGER,end INTEGER,PRIMARY KEY(post,part,job,start,end)) WITHOUT ROWID""")
+    db.executemany("INSERT INTO org_public_excerpts VALUES(?,?,?,?,?)",((post,*span) for span in spans))
 
 
 def bind(db,kind,key,revision,links):

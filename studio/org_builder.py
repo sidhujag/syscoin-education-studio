@@ -201,9 +201,13 @@ class Assignment:
                          engineer=engineer["name"]+" · "+engineer["role"]+" · "+engineer["personality"])
             issue["previous"] = jobs.previous(db,job)
             self.progress=background.assignment(db,job["id"])
-        if self.repo["runner"] or self.repo["can_submit"] or job["head"]:
-            raise eng.Refused("Hosted assignments require a new Python patch with submission disabled.")
-        from . import cloud_source
+        if self.repo["can_submit"] or job["head"]:
+            raise eng.Refused("Hosted checks require a fresh patch with submission disabled.")
+        from . import cloud_profiles, cloud_source
+        self.native=cloud_profiles.decode(self.repo["runner"]) if self.repo["runner"] else None
+        if self.native:
+            issue["native"]=cloud_profiles.guidance(self.native)
+            issue["checks"]=cloud_profiles.scope(self.native)
         # Both the source and all build artifacts are scoped to this job.
         # Only the screened patch, drafts and receipts outlive the worker.
         options={}
@@ -229,12 +233,13 @@ class Assignment:
             from . import cloud_ci
             org_patch.checkout(self.source,job["base"],work)
             if attempt==1:
-                cloud_ci.preflight(work,studio=self.repo["path"]=="deployment")
+                cloud_ci.preflight(work,studio=self.repo["path"]=="deployment",
+                                   **({"native":True} if self.native else {}))
             proposal = org_coder.solve(work,issue,ask=self.ask,feedback=feedback)
             self.guard()
             head = org_patch.commit(work,job["base"],proposal["changes"],subject=proposal["title"])
             patch = eng._diff(work,job["base"],head)
-            profile="studio-regression-v1" if self.repo["path"]=="deployment" else "isolated-unittest"
+            profile=self.native or ("studio-regression-v1" if self.repo["path"]=="deployment" else "isolated-unittest")
             plan = compact(dict(tests=proposal["tests"],runner=profile)).encode()
             eng._write(folder/"change.patch",patch)
             eng._write(folder/"plan.json",plan)
@@ -242,9 +247,10 @@ class Assignment:
                 self.live(db)
                 db.execute("""UPDATE org_coding SET status='testing',deadline=?,updated_at=?,
                     detail='Checking the regression on the original code and the proposed fix.' WHERE id=?""",
-                           (self.now()+600,self.now(),self.key))
+                           (self.now()+(2400 if self.native else 600),self.now(),self.key))
             evidence = cloud_ci.run(work,job["base"],head,proposal["tests"],[],folder,self.guard,
-                                    on_start=self.sandbox_start,studio=self.repo["path"]=="deployment")
+                                    on_start=self.sandbox_start,studio=self.repo["path"]=="deployment",
+                                    **({"native":self.native} if self.native else {}))
             self.verify_source()
             passed = self.record(work,head,patch,plan,proposal,evidence)
             if passed:
@@ -272,6 +278,8 @@ class Assignment:
             if _sha((work.parent/(step+".log")).read_bytes())!=item["log_sha256"]:
                 raise eng.Refused("The local test evidence changed.")
         evidence["automated"] = True
+        from . import cloud_pull
+        raw = cloud_pull.capture(work,head)
         with database(self.path,write=True) as db:
             job = self.live(db)
             now = self.now()
@@ -294,6 +302,7 @@ class Assignment:
             db.execute("""UPDATE org_coding SET receipt_id=?,head=?,patch=?,summary=?,drafts=?,updated_at=?
                       WHERE id=?""",(key,head,text,summary,compact(proposal["drafts"]),now,self.key))
             self.finish(db,"ready", "Hosted checks passed. Review the patch.")
+            cloud_pull.record(db,job,now,head,raw)
             return True
 
     def finish(self,db,status,detail,url=""):

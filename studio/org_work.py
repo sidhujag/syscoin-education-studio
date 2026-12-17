@@ -32,6 +32,33 @@ def can_read_capacity(swarm, who):
     return callable(getattr(swarm,"org_server_capacity",None))
 
 
+def available(testnet):
+    from . import cloud_readings
+    if cloud_readings.enabled():
+        return {**READS, "rpc":"Dated public zkSYS and Tanenbaum RPC samples with history.",
+                **{chain:f"Cached {chain} chain ID and height. No live request." for chain in TESTNET}}
+    return {k:v for k,v in READS.items() if testnet or k not in TESTNET}
+
+
+def cached(db, read, now):
+    from . import cloud_readings
+    if read=="rpc" or read in TESTNET:
+        return cloud_readings.network(db,now,read)
+    if read in ("upstream","developers"):
+        report = (org_briefs.engineering if read=="upstream" else org_briefs.developers)(db,now)
+        return dict(report,public_cache=read)
+    return {}
+
+
+def last_read(db, who, now):
+    # A previous turn may predate a failed check or the freshness deadline.
+    saved = json.loads(who["tool"] or "{}")
+    if key:=saved.get("public_cache"):
+        from . import cloud_readings
+        return cached(db,key,now) if cloud_readings.enabled() else {}
+    return saved
+
+
 def observe(swarm, who, read, reference, now):
     path = swarm.db_path
     if not read:
@@ -44,12 +71,17 @@ def observe(swarm, who, read, reference, now):
             return {"title":"Unknown reference", "body":"Choose a source ID from the reading list."}
         return {"title":page["title"], "body":page["excerpt"][:2600],
                 "sources":[{"title":page["title"], "url":page["url"]}]}
+    from . import cloud_readings
+    if (cloud_readings.enabled() and read in ("rpc","upstream","developers",*TESTNET)
+            or read in TESTNET and (getattr(swarm,"model_provider",None)=="api" or not operations._enabled())):
+        with database(path) as db:
+            return cached(db,read,now)
     if read == "rpc":
         if getattr(swarm, "organization_only", False):
             return {"title":"No network monitor in this workspace",
                     "body":"Use the main Studio for live service health. This workspace has no RPC samples.",
                     "items":[], "attention":False, "sources":[]}
-        # Hosted workspaces have no local DB file or automatic sampler. Read
+        # Legacy snapshots can also be present without the hosted sampler. Read
         # both the summary and its public samples from the same saved snapshot.
         with (database(path) if hasattr(path, "org_database") else nullcontext()) as db:
             snapshot = operations.state(path, now=now, include_operator=False, db=db)

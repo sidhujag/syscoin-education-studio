@@ -74,7 +74,7 @@ def _review_items(db, actor, refs, items, remaining):
 
 
 def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
-    from . import org_coordination, org_projects, org_review_links
+    from . import org_chat, org_coordination, org_projects, org_review_links
 
     rows = db.execute(f"""SELECT e.id,e.member_id AS sender,e.kind,e.title,e.body,e.created_at,e.work_id,
                 e.reply_to,e.id IN (SELECT id FROM org_simulated_events) AS simulated,
@@ -175,8 +175,9 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                     break
                 requested.append(current[0])
         if msg["reply_to"]:
-            original = db.execute("""SELECT id,title,body FROM org_events WHERE id=? AND
-                    (member_id=? OR (? AND member_id='owner' AND peer_id=? AND kind='message'))""",
+            original = db.execute(f"""SELECT id,title,body FROM org_events e WHERE id=? AND
+                    (member_id=? OR (? AND member_id='owner' AND peer_id=? AND kind='message'))
+                    {org_chat.replay_filter(db)}""",
                     (msg["reply_to"],actor,msg["sender"]=="owner" and msg["kind"]=="message",actor)).fetchone()
             if original:
                 msg["answers"] = dict(original)

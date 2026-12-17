@@ -21,7 +21,9 @@
 !/portal/index.html
 !/portal/app.js
 !/portal/chat.js
+!/portal/community.js
 !/portal/inbox.js
+!/portal/learning.js
 !/portal/media.js
 !/portal/groups.js
 !/portal/access.js
@@ -31,6 +33,7 @@
 !/portal/voice.js
 !/portal/engineering.js
 !/portal/resources.js
+!/portal/public.js
 !/portal/style.css
 !/portal/syscoin.svg
 !/portal/signin.html

@@ -48,8 +48,10 @@ def _url(name):
 
 
 def _registrations():
+    from . import cloud_profiles
     value = os.environ.get("CLOUD_REPOSITORIES", "")
     if not value:
+        cloud_profiles.configured(())
         return {}
     rows, seen = {}, set()
     for item in value.split(","):
@@ -63,6 +65,10 @@ def _registrations():
         # No remote branch or PR permission is implied by a commit pin.
         rows[name] = dict(name=name, path="cloud", identity=identity, base=base, target=base,
                           can_submit=0, registration=registration, runner="")
+    for name, runner in cloud_profiles.configured(rows).items():
+        row = rows[name]
+        row.update(runner=runner,registration=sha256(
+            f"cloud-native-v1:{row['identity']}:{row['base']}:{runner}".encode()).hexdigest()[:32])
     return rows
 
 
@@ -86,8 +92,9 @@ def allowed(repo):
 
 def _retire_assignments(db, changed):
     """Revoke the old leases without moving an approval onto a different commit."""
-    from . import cloud_background
+    from . import cloud_background, cloud_pull
     now = int(time.time())
+    cloud_pull.retire(db,changed,now)
     for job in db.execute("""SELECT * FROM org_coding
             WHERE status IN ('queued','working','testing','submitting')""").fetchall():
         if job["repo"] not in changed:

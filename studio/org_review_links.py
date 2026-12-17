@@ -1,4 +1,5 @@
 """Bind exported messages to the exact result their author saw. No notebook text crosses the link."""
+from hashlib import sha256
 import json
 import re
 
@@ -7,6 +8,13 @@ from . import org_store as store
 
 def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_events'").fetchone()
+
+
+class _Handoff(set):
+    """The event depends on all these jobs. Later quotations may have narrower origins."""
+    def __init__(self,jobs,quotes):
+        super().__init__(jobs)
+        self.quotes=quotes
 
 
 def bind(db,event,jobs):
@@ -18,6 +26,14 @@ def bind(db,event,jobs):
     db.execute("""INSERT OR IGNORE INTO org_review_events
         SELECT ?,id,note FROM org_sessions WHERE state='completed' AND note IS NOT NULL
         AND id IN (SELECT value FROM json_each(?))""",(event,store.compact(sorted(jobs))))
+    if isinstance(jobs,_Handoff) and jobs.quotes:
+        db.execute("""CREATE TABLE IF NOT EXISTS org_handoff_quotes(
+            event INTEGER,job INTEGER,size INTEGER,digest BLOB,
+            PRIMARY KEY(event,job,size,digest), FOREIGN KEY(event,job) REFERENCES org_review_events(event,job)
+            ) WITHOUT ROWID""")
+        db.executemany("""INSERT OR IGNORE INTO org_handoff_quotes
+            SELECT event,job,?,? FROM org_review_events WHERE event=? AND job=?""",
+            ((len(phrase),sha256(phrase.encode()).digest(),event,job) for job,phrase in jobs.quotes))
 
 
 def links(db,events):
@@ -96,6 +112,36 @@ def _visible(context):
         yield request["event_id"],request
 
 
+def _message_sources(db,messages):
+    """Find the original cited words even in clipped history, using only visible text."""
+    from . import org_evidence
+    linked=list(links(db,messages))
+    if not linked:
+        return
+    quotes={}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_handoff_quotes'").fetchone():
+        for event,job,size,digest in db.execute("""SELECT event,job,size,digest FROM org_handoff_quotes
+                WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(sorted(messages)),)):
+            quotes.setdefault((event,job),{}).setdefault(size,set()).add(digest)
+    for event,job,_ in linked:
+        precise=quotes.get((event,job))
+        for part in messages[event]:
+            if not precise:
+                # Explicit task directions and legacy messages keep their whole-sentence links.
+                yield job,part
+                continue
+            text=org_evidence.key(part)
+            for size,digests in precise.items():
+                if size>len(text):
+                    continue
+                # Use the same boundaries as match_excerpt. Overlapping
+                # candidates need a lookahead when the quote is nested.
+                for match in re.finditer(r"(?<!\w)(?=(.{%d})(?!\w))"%size,text):
+                    phrase=match[1]
+                    if sha256(phrase.encode()).digest() in digests:
+                        yield job,phrase
+
+
 def _relayed(db,context):
     """Return only text already shown to the member, paired with its task origin."""
     from . import org_group_sources, org_project_sources
@@ -106,9 +152,7 @@ def _relayed(db,context):
     for key,row in _visible(context):
         if key:
             messages.setdefault(key,set()).update(_spans(row))
-    for key,job,_ in links(db,messages):
-        for part in messages[key]:
-            yield job,part
+    yield from _message_sources(db,messages)
     work=context.get("my_work",{})
     drafts={}
     for item in (work.get("inspect"),*work.get("also_attached",()),*work.get("mine",())):
@@ -145,14 +189,20 @@ def note_sources(db,items):
 
 
 def copied(db,context,text):
+    for job,_ in excerpts(db,context,text):
+        yield job
+
+
+def match_excerpt(body,phrase):
+    return phrase in body and re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",body)
+
+
+def excerpts(db,context,text):
     """Compare literal approved excerpts against both sides of a handoff."""
     from . import org_evidence,org_perspective
     wording=org_evidence.key(text)
     if len(wording)<8:
         return
-    def contains(body,phrase):
-        return (phrase in body and
-                re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",body) is not None)
 
     shown={}
     for job,body in _relayed(db,context):
@@ -160,9 +210,8 @@ def copied(db,context,text):
         # reviewed work, even if they go beyond the original finding.
         for part in re.split(r"(?<=[.!?])\s+|\n",body):
             phrase=org_evidence.key(part).strip(".,!?")
-            if len(phrase)>=24 and contains(wording,phrase):
-                yield job
-                break
+            if len(phrase)>=24 and match_excerpt(wording,phrase):
+                yield job,phrase
         shown.setdefault(job,[]).append(org_evidence.key(body))
     returned,offered=org_perspective._task_ids(context)
     for name in ("quality_inbox","quality_followup","my_tasks","requested_tasks"):
@@ -185,9 +234,8 @@ def copied(db,context,text):
             if type(start)!=int or type(end)!=int or not 0<=start<end<=len(answer):
                 continue
             phrase=org_evidence.key(answer[start:end]).strip(".,!?")
-            if phrase and contains(wording,phrase) and any(contains(part,phrase) for part in shown[job]):
-                yield job
-                break
+            if phrase and match_excerpt(wording,phrase) and any(match_excerpt(part,phrase) for part in shown[job]):
+                yield job,phrase
 
 
 def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):
@@ -198,9 +246,11 @@ def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):
         parents.add(reply)
     if attachment:
         parents.update(work_events(db,[attachment]))
-    jobs={job for _,job,_ in links(db,parents)}
-    text=(mail.get("subject") or mail.get("title",""))+" "+mail.get("body","")
-    jobs.update(copied(db,context,text))
+    inherited={job for _,job,_ in links(db,parents)}
+    fields=(mail.get("subject") or mail.get("title",""),mail.get("body",""))
+    text=" ".join(fields)
+    quotes={pair for part in (fields if mail.get("to") else (text,)) for pair in excerpts(db,context,part)}
+    jobs=inherited|{job for job,_ in quotes}
     named=set(org_sessions._numbers(text))
     if named:
         returned,offered=org_perspective._task_ids(context)
@@ -218,6 +268,11 @@ def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):
                 if not current:
                     raise ValueError("That reviewed result changed. Request current evidence first.")
                 jobs.add(job)
+    if mail.get("to") and quotes:
+        # An explicit assignment, reply or attachment can rely on more than
+        # the copied words. Narrow only dependencies created by quotation.
+        whole=inherited|named
+        return _Handoff(jobs,{(job,phrase) for job,phrase in quotes if job not in whole})
     return jobs
 
 

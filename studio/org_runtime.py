@@ -3,8 +3,9 @@
 import logging
 import re
 import time
+import unicodedata
 
-from . import org_agenda, org_chat, org_coordination, org_decisions, org_direction, org_lineage, org_personality, org_recall, org_replies
+from . import org_experiments, org_agenda, org_chat, org_coordination, org_decisions, org_direction, org_lineage, org_personality, org_recall, org_replies
 from . import model as contract, org_capacity, org_dispatch, org_growth, org_brain as brain, org_roster as roster, org_work as work
 from .org_store import DAY, Held, clean, compact, database, event, hire, member, remember, retire, settings
 from .model import StepError
@@ -338,6 +339,10 @@ def _claim(db, now, *, swarm, hosted_model):
     from . import org_economy, org_skills
     recoveries = (org_attendance.due(db,now) | org_skills.due(db,now)) if not priority_only else set()
     due = set(org_spoken.requested(db,now)) | org_replies.due(db,now=now) | recoveries
+    studies_due=set()
+    if not priority_only:
+        org_experiments.tick(db,now)
+        studies_due=org_experiments.due(db,now)
     from . import cloud_maintenance
     coordinator_due = decision is not None or (not priority_only
             and cloud_maintenance.authorized(db,hosted_model) and org_improve.due(db,now))
@@ -368,7 +373,7 @@ def _claim(db, now, *, swarm, hosted_model):
                ELSE coalesce(b.last_at,m.created_at) END,
           CASE WHEN m.rank='coordinator' THEN 0 WHEN m.parent_id='coordinator' THEN 1
                WHEN m.rank='manager' THEN 2 ELSE 3 END,m.rowid LIMIT ?""",
-               (now-900,now,now,coordinator_due,compact(sorted(recoveries)),compact(unavailable),recipients,recipients,
+               (now-900,now,now,coordinator_due,compact(sorted(recoveries|studies_due)),compact(unavailable),recipients,recipients,
                 compact(sorted(due)),coordinator_due,now,64 if ordinary else 1))
     chosen = queue.fetchone()
     if not chosen and not priority_only and not active and not reserved:
@@ -433,9 +438,11 @@ def _project_revisions(db, context):
 
 
 def _check_context(db, now, context, revisions):
-    from . import org_cases, org_directory, org_quality
+    from . import org_cases, org_directory, org_quality, org_requests
     if (member(db,context["you"]["id"])["reading_project"]!=context.get("reading_project")
             or revisions != _project_revisions(db,context) or not org_cases.current(db,context)
+            or not org_experiments.current(db,now,context)
+            or not org_requests.current(db,now,context)
             or not org_quality.current(db,context,now) or not org_directory.current(db,context)
             or not org_coordination.current(db,now,context) or not org_chat.current(db,context)
             or not org_direction.current(db,context) or not org_decisions.current(db,context,now)):
@@ -544,6 +551,10 @@ def _sending(path, key, now, *, brief_context=None, inputs=None,
             from . import cloud_presence
             if not org_dispatch.bind(db,actor,key,lookup=offered):
                 raise Interrupted()
+            if not lookup and brief_context.get("experiments"):
+                if brief_context["experiments"].get("waking") and actor not in org_experiments.due(db,now):
+                    raise _SupportChanged("Study opportunity changed")
+                org_experiments.sent(db,member(db,actor),now,brief_context,turn=key)
             cloud_presence.turn(db,actor,key,brief_context,lookup=lookup)
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
         if offer_lookup and not offered:
@@ -846,15 +857,36 @@ def _independent_answer(result):
     return answer
 
 
+def _quotes_answer(question,answer):
+    """Match complete words, versions and times even when final punctuation changes."""
+    if not answer:
+        return False
+    private=" ".join(unicodedata.normalize("NFKC",answer).casefold().split())
+    if not private:
+        return False
+    private=private.lstrip(' ¿¡«“"').rstrip(' .!?؟。»”"') or private
+    # “No” is independent of “notes”. Neither “1” nor “2” is the value 1.2.
+    before=r"(?<!\w)" if re.match(r"\w",private[0]) else ""
+    after=r"(?!\w)" if re.match(r"\w",private[-1]) else ""
+    if private[0].isdecimal():
+        before+=r"(?<!\d[.,:‒–])"
+    if private[-1].isdecimal():
+        after+=r"(?![.,:‒–]\d)"
+    return bool(re.search(before+re.escape(private)+after," ".join(question.casefold().split())))
+
+
 def _separate_question(body,answer):
-    """On a failed action carry only a standalone decision, never a mixed status report."""
-    # Decimal points, version numbers and times do not start another clause.
-    text=re.sub(r"(?<=\d)[.,:](?=\d)","",body)
-    return (len(text)>1 and text[-1] in "?？؟" and not any(c in text[:-1] for c in "\n\r.?!;:,—。？！；：，؛؟")
-            and not (answer and answer.casefold() in body.casefold()))
+    """Keep an independent question separate from any draft of the action's status."""
+    # Compare equivalent punctuation without changing the actual question.
+    # Decimal points, versions, numeric ranges and times stay in one clause.
+    normalized=unicodedata.normalize("NFKC",body)
+    text=re.sub(r"(?<=\d)[.,:‒–](?=\d)","",normalized)
+    return (len(text)>1 and text[-1] in "?؟"
+            and not re.search(r"[.?!;:,‒–—―。؛؟،]|\s[‐-]+\s",text[:-1])
+            and len(text.splitlines())==1 and not _quotes_answer(normalized,answer))
 
 
-def _decision_status(result,correction,guide,skill,contribution):
+def _decision_status(result,correction,outcomes):
     """Only fixed outcomes can accompany a decision outside the private receipt."""
     parts=[]
     if correction:
@@ -864,9 +896,13 @@ def _decision_status(result,correction,guide,skill,contribution):
             parts.append("Task direction held.")
         if (result.get("compute") or {}).get("action"):
             parts.append("No new compute run started.")
-    for key,receipt,label in (("guide",guide,"Guide"),("skill",skill,"Skill"),("economy",contribution,"Credit")):
-        # A refused execution also prevents the remaining proposals from running.
-        if isinstance(receipt,Held) or (correction and (result.get(key) or {}).get("action")):
+    for key,receipt,label in outcomes:
+        # A refused execution also skips selected proposals. An idle study
+        # is "none", an idle rollout is "", and the other choices use action.
+        choice=result.get(key)
+        selected=choice.get("action",True) if isinstance(choice,dict) else choice
+        selected=bool(selected) and selected!="none"
+        if isinstance(receipt,Held) or (correction and selected):
             parts.append(label+" held.")
     return " ".join(parts)
 
@@ -937,6 +973,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         next_at, focus, outlook = now, who["focus"], who["outlook"]
     else:
         returning = context.get("meet",{}).get("state")=="decide" and who["next_at"]>now
+        returning = returning or (context.get("experiments",{}).get("task") and who["next_at"]>now)
         next_at = org_agenda.apply(db,who,now,result["revisit_minutes"],passed=passed,
                                    observed=context.get("agenda",[]),keep_routine=declined or check_only or returning)
     org_inboxes.acknowledge(db,actor,now,context,result)
@@ -1145,17 +1182,39 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     guide = None if held else org_guides.apply(db,who,context,result,now)
     skill = None if held else org_skills.apply(db,who,context,result,now)
     contribution = None if held else org_economy.apply(db,who,context,result,now)
-    rejected=any(isinstance(item,Held) for item in (guide,skill,contribution))
+    experiment=None if held else org_experiments.apply(db,who,now,context,result)
+    from . import org_operations,org_public,org_requests
+    post=None if held else org_public.apply(db,who,context,result,now)
+    rollout=None if held else org_operations.apply(db,who,context,result,now)
+    request=None if held else org_requests.apply(db,who,context,result,now)
+    # Keep each private receipt paired with a fixed label safe for the decider.
+    outcomes=(("study",experiment,"Study"),("public_post",post,"Public action"),
+              ("rpc_rollout",rollout,"RPC rollout"),("service_request",request,"Service request"),
+              ("guide",guide,"Guide"),("skill",skill,"Skill"),("economy",contribution,"Credit"))
+    receipts=tuple(receipt for _,receipt,_ in outcomes)
+    if experiment or post or rollout or request:
+        # These actions have their own delivery/review path. Do not circulate
+        # the model's pre-execution claim as an independent status receipt.
+        result=dict(result,messages=[],other_answer=_independent_answer(result))
+    rejected=any(isinstance(item,Held) for item in receipts)
     if rejected:
         # An uncommitted action cannot be announced or passed on as knowledge.
         signal="blocked"
         focus,outlook=who["focus"],who["outlook"]
         result=dict(result,other_answer=_independent_answer(result),messages=[])
     decision_notice=""
-    if private_decision and (rejected or correction):
+    if delegation and (request or post or rollout) and not rejected:
+        # A draft or queue entry can still be awaiting review or delivery.
+        # Only the private action receipt can confirm what actually happened.
+        if _separate_question(delegation[1],_independent_answer(result)):
+            delegation=("Decision needed · Action unconfirmed",delegation[1])
+        else:
+            signal="blocked"
+            decision_notice="I held the decision request because I couldn't separate it from the proposed action."
+    elif private_decision and (rejected or correction):
         # Even a standalone question can assume the action succeeded. Keep the
         # author's question intact and place the actual outcome first.
-        status=_decision_status(result,correction,guide,skill,contribution)
+        status=_decision_status(result,correction,outcomes)
         qualified=status+"\n\n"+delegation[1]
         if status and len(qualified)<=2000 and _separate_question(delegation[1],task_answer or _independent_answer(result)):
             delegation=("Decision needed",qualified)
@@ -1167,7 +1226,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if signal not in ("delegate","owner"):
         delegation=None
     action_receipt=""
-    actions=(attendance,mailbox,guide,skill,contribution)
+    actions=(attendance,mailbox,*receipts)
     if any(actions) or (staged and signal=="owner") or (team_receipt and (delegation or staged or held)):
         if not reader and not held:
             task_answer=_independent_answer(result)
@@ -1183,11 +1242,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 team="Team action recorded."
         action_receipt=" ".join(filter(None,(staged,team,*actions)))
         title=("Meet attendance" if attendance else "Inbox request" if mailbox else
-               "Reference guide" if guide else "Shared tool" if skill else
-               "Contribution" if contribution else "Team change")
+               "Study decision" if experiment else "Project account" if post else "RPC rollout" if rollout else
+               "Service request" if request else "Reference guide" if guide else "Shared tool" if skill else "Contribution" if contribution else "Team change")
         # A late return can still answer an independent question. Apply the
         # usual length and content checks without repeating a settled receipt.
-        prefix=" ".join(filter(None,(staged,team,attendance,guide,skill,contribution))) if settled else action_receipt
+        prefix=" ".join(filter(None,(staged,team,attendance,*receipts))) if settled else action_receipt
         if decision_notice:
             prefix+=" "+decision_notice
         report=org_attendance.with_answer(prefix,context,result,
@@ -1201,7 +1260,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             if correction:
                 # Held turns publish only this verified fallback. Retain the
                 # execution outcome without sharing private task details.
-                report+=" "+_decision_status(result,correction,guide,skill,contribution)
+                report+=" "+_decision_status(result,correction,outcomes)
     elif decision_notice:
         report+=" "+decision_notice
     from . import org_review_links
@@ -1504,6 +1563,10 @@ def process_one(swarm, *, clock=time.time):
         if profile and profile.model!=hosted_model:
             claim=(claim[0],claim[1],profile.model)
             db.execute("UPDATE org_turns SET model=? WHERE id=?",(profile.model,claim[0]))
+        # Retain the reason for an early wake across the preparation boundary.
+        chosen=member(db,claim[1])
+        study_wake=(chosen["next_at"]>now and not 0<chosen["review_at"]<=now
+                    and chosen["id"] in org_experiments.due(db,now))
         # Event and notebook IDs distinguish arrivals even in the same second.
         claimed_through=db.execute("""SELECT coalesce((SELECT max(id) FROM org_events),0),
                                            coalesce((SELECT max(id) FROM org_notes),0)""").fetchone()
@@ -1511,6 +1574,7 @@ def process_one(swarm, *, clock=time.time):
     usage = None
     looked_up = False
     recording = None
+    public_reviews = ()
     phase = "preparing the turn"
     try:
         with database(path) as db:
@@ -1538,7 +1602,7 @@ def process_one(swarm, *, clock=time.time):
             if support and not context.get("team_check"):
                 raise Interrupted()
             from . import org_attendance
-            if (actor=="coordinator" and who["next_at"]>now and not 0<who["review_at"]<=now
+            if (actor=="coordinator" and not study_wake and who["next_at"]>now and not 0<who["review_at"]<=now
                     and "decision_request" not in context and not context.get("skill_review")
                     and not support and actor not in org_attendance.due(db,now)):
                 # Early turns need a still-current decision or improvement offer.
@@ -1570,7 +1634,20 @@ def process_one(swarm, *, clock=time.time):
             from . import org_sessions, org_quality
             org_sessions.recall(db,who,now,context,inputs)
             instructions+=org_quality.offer(db,who,now,context,schema,inputs)
+            instructions+=org_experiments.offer(db,who,now,context,schema)
+            from . import org_operations,org_public,org_requests
+            for capability in (org_operations,org_public,org_requests):
+                instructions+=capability.offer(db,who,context,schema,now)
+            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study")):
+                schema["properties"].setdefault("other_answer",{"type":"string"})
+                instructions+="\nUse other_answer for independent answers separate from the proposed action."
+            if study_wake and not (support or any(context.get(k) for k in ("messages","voice_request",
+                    "group_request","review_cycle","decision_request","meet","owner_followups"))):
+                if not context.get("experiments",{}).get("task"):
+                    raise Interrupted()
+                context["experiments"]["waking"]=True
             from . import org_reference_sources
+            public_reviews=org_reference_sources.observe_public(db,inputs,context.get("post_reviews",()))
             inputs.observe_skills(context)
             for source in ("skills","skill_review","my_skills","skill_measurements"):
                 org_reference_sources.observe(db,inputs,"skill",context.get(source,()))
@@ -1665,6 +1742,8 @@ def process_one(swarm, *, clock=time.time):
             _receipt(db,key,int(clock()),None,"superseded",str(exc) or "Support request changed",unspent=True)
     except Interrupted:
         with database(path,write=True) as db:
+            for post in public_reviews:
+                org_public.hold_changed(db,post)
             # A sibling's provider error can stop the team without advancing
             # the epoch. A paid lookup can also be interrupted before its
             # guard moves to the follow-up. Neither permits an implicit retry.

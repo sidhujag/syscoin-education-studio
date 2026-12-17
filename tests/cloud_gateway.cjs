@@ -6,7 +6,7 @@ const {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync}=requ
 const {tmpdir}=require("node:os");
 const path=require("node:path");
 const config=require("../vercel.json");
-const assets=["access.js","app.js","chat.js","engineering.js","groups.js","inbox.js","index.html","media.js","resources.js","signin.html","signin.js","storyboard.js","style.css","syscoin.svg","ui.js","voice.js","work.js"];
+const assets=["access.js","app.js","chat.js","community.js","engineering.js","groups.js","inbox.js","index.html","learning.js","media.js","public.js","resources.js","signin.html","signin.js","storyboard.js","style.css","syscoin.svg","ui.js","voice.js","work.js"];
 
 function headers(route){
   const values={};

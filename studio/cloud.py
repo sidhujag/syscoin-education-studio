@@ -24,9 +24,9 @@ SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
-         "inbox","cleanup"}
+         "inbox","cleanup","community","learning"}
 WRITES = {"storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
-          "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser"}
+          "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public"}
 
 
 @dataclass(frozen=True)
@@ -137,6 +137,8 @@ class Service:
             maintenance=cloud_maintenance.view(self,db,now)
             mail=org_inboxes.health(db,now)
             choices=org_routes.settings(db,self.swarm)
+            from . import cloud_readings
+            readings=cloud_readings.status(db,now,running=authorized)
         with self.pool.connection() as pg:
             media=cloud_media.usage(pg)
             calendar=pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
@@ -147,7 +149,7 @@ class Service:
         last_seen, online = self.presence()
         routes = self.vault.routes()
         return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
-                    last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,mail=mail,
+                    last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,mail=mail,readings=readings,
                     provider_events=notifications,
                     calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
@@ -157,6 +159,9 @@ class Service:
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member, *, session_end=None):
+        if op=="public":
+            from . import cloud_public
+            return response(cloud_public.edit(self,data))
         if op=="decision":
             if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
                 raise ValueError("Choose a current decision and supply your answer.")
@@ -384,6 +389,9 @@ class Service:
             return error(401, "Sign in to Studio.")
         if op == "session":
             info = asdict(user)
+            # An owner can still remove old invitations after the final viewer is dropped.
+            if user.role=="owner" or getattr(self.config, "viewers", ()):
+                info["community"] = True
             if user.role=="owner":
                 from . import cloud_engineering
                 info["engineering_enabled"] = cloud_engineering.enabled()
@@ -393,8 +401,33 @@ class Service:
             return response(info)
         if op == "snapshot":
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
+        if op in ("community","contribute"):
+            from . import org_community
+            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer"):
+                if not auth.validate(session,fresh=True):
+                    return error(428, "Confirm your Google sign-in to share this invitation or reply.")
+            try:
+                return response(org_community.route(self,user,data if op=="contribute" else None))
+            except PermissionError:
+                return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":
             return error(403, "Owner permission required.")
+        if op in ("learning","learning_action"):
+            from . import cloud_learning
+            receipt={}
+            if op=="learning_action":
+                try:
+                    with org_store.database(self.swarm.db_path,write=True) as db:
+                        if auth.validate(session,fresh=True)!=user:
+                            return error(428, "You’re signed in. Confirm with Google for this change.")
+                        receipt=cloud_learning.decide(db,int(time.time()),data)
+                except PermissionError:
+                    return error(403, "This study does not accept owner observations.")
+            # A failed dashboard refresh must not roll back a confirmed revocation.
+            with org_store.database(self.swarm.db_path) as db:
+                if auth.validate(session)!=user:
+                    return error(401, "Sign in to Studio.")
+                return response({**cloud_learning.view(db,int(time.time())),**receipt})
         if op=="voice" and data.get("action")=="start":
             # Leave time for the final WebRTC transcript, usage and end receipts.
             if user.expires_at-int(time.time())<90:
@@ -402,7 +435,7 @@ class Service:
             return self.owner_action(op,data,member,session_end=user.expires_at)
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
-        if (op in ("save-key","reveal-key","resource","browser") or (op=="compute" and data.get("action")!="disable")
+        if (op in ("save-key","reveal-key","resource","browser","public") or (op=="compute" and data.get("action")!="disable")
                 or (op=="storyboard" and data.get("action") in ("approve","release"))
                 or (op=="sessions" and data.get("daily")!=0)
                 or (op=="maintenance" and data.get("enabled") is not False)

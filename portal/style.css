@@ -136,6 +136,20 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
+#project-accounts{margin:12px 0;border-block:1px solid var(--hair);padding:12px 0}
+#project-accounts[open]{padding-bottom:18px}
+#project-accounts summary{font-size:16px}
+#project-accounts p{margin:8px 0}
+#project-accounts p:empty{display:none}
+#project-connect{max-width:42rem}
+#project-accounts details{margin-top:16px}
+#project-enable label:not(.consent){display:block;margin:14px 0 5px}
+#project-enable label.consent{display:flex;gap:9px;margin:14px 0}
+#project-accounts #project-current,#project-accounts #project-result{color:var(--mint)}
+#project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
+#project-receipts button{margin:10px 8px 0 0}
+#project-receipts a{display:block}
+#project-receipts .project-copy{white-space:pre-wrap;color:var(--fg)}
 #compute #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
@@ -375,3 +389,36 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .chat-file .analysis{margin-top:6px;max-width:310px;overflow-wrap:anywhere;font-size:13px}
 .chat-file .analysis summary{cursor:pointer;color:var(--mint)}
 .chat-file .analysis p{white-space:pre-wrap;margin-top:.4rem}
+
+/* Owner disclosures share the existing Work and Settings layout. */
+.learn.panel{padding:16px clamp(16px,2vw,28px)}
+#experiments{margin-bottom:18px}
+#permissions{margin-top:18px}
+.learn summary{cursor:pointer;line-height:1.45}
+.learn>summary{font-size:17px;font-weight:550}
+.learn .buttons{flex-wrap:wrap;margin-top:12px}
+.learn>.buttons:first-of-type{justify-content:space-between;margin-top:4px}
+.learn h3{margin:19px 0 8px;color:var(--mint);font-size:14px}
+.learn-item{border-top:1px solid var(--hair);padding:13px 0}
+.learn-item:last-child{padding-bottom:3px}
+.learn-item summary small{display:block;margin:.25rem 0 0 1.1rem}
+.learn-item .learn-item{margin-top:14px}
+.learn-item .learn-item summary{color:var(--mint);font-size:14px}
+.learn-item p,.learn-message{margin:10px 0}
+.learn p:empty{display:none}
+.learn-message{color:var(--mint);scroll-margin-block:20px}
+.learn-facts{display:grid;grid-template-columns:minmax(7rem,20%) minmax(0,1fr);gap:7px 14px;margin:14px 0}
+.learn-facts dt{color:var(--muted)}
+.learn-facts dd{margin:0;white-space:pre-wrap;max-width:68ch}
+.learn fieldset{border:0;padding:0;margin:12px 0 0;max-width:42rem;display:grid;gap:14px}
+.learn fieldset label:not(.consent){display:grid;gap:5px}
+.learn fieldset .consent{display:flex;gap:9px;margin:0}
+.learn fieldset button{justify-self:start}
+.learn-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:520px){
+  .learn-facts{display:block}
+  .learn-facts dt{font-size:13px;margin-top:9px}
+  .learn .buttons{gap:6px}
+  .learn .buttons button{padding-inline:11px}
+  .learn-fields label{font-size:14px}
+}

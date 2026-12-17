@@ -37,6 +37,13 @@
 <div id="people" class="cards"></div>
 </section>
 <section id="activity" hidden>
+<details id="community" class="trace" hidden>
+<summary>Community projects</summary>
+<div id="community-panel" class="initiative"></div>
+</details>
+<details class="panel learn" id="experiments" hidden>
+<summary>Experiments &amp; outcomes</summary>
+</details>
 <div class="columns" id="briefing" hidden>
 <section class="panel"><h2 id="initiatives-title">Initiatives</h2>
 <button class="quiet" id="project-back" hidden>Previous page</button>
@@ -59,7 +66,7 @@
 <div id="engineering-board" class="columns" hidden>
 <div class="panel">
 <h2>Engineering work</h2>
-<p>Accepted patches stay in Studio until you publish them.</p>
+<p>Draft pull requests need standing permission. You control merging and deployment.</p>
 <div id="job-list"></div>
 <div class="buttons"><button id="older-jobs" hidden>Earlier jobs</button><button id="latest-jobs" hidden>Latest jobs</button></div>
 </div>
@@ -106,7 +113,7 @@
 <p id="inheritance" hidden>Save <strong>Default</strong> first for Aster and any teams sharing that key. For each separate key, choose a team under <strong>Key for</strong> and select <strong>Save key</strong>. All teams share one call budget and turn limit.</p>
 <p>Studio encrypts your keys. Stop work and wait for active turns to finish before editing. Key changes reset permissions for managed sessions and Studio fixes.</p>
 <dl class="scope">
-<dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public Python projects in Vercel Sandbox.</dd>
+<dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public projects in Vercel Sandbox.</dd>
 <dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
 <dt>Google Meet</dt><dd><span id="calendar-health">Calendar status unavailable.</span> The voice host can run on a team server.</dd>
 <dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
@@ -181,10 +188,56 @@
 <button id="maintenance-enable" type="button" disabled>Allow Studio fixes</button>
 <button id="maintenance-disable" type="button" hidden>Stop new fixes</button>
 </details>
+<details class="panel learn" id="permissions" hidden>
+<summary>Standing permissions</summary>
+</details>
 <details class="panel" id="resources">
 <summary>Resources <span class="pill">Optional</span></summary>
-<p>OpenAI handles everyday work. Connect a server, inbox or rental account here.</p>
+<p>Connect a project account, server, inbox or rental account.</p>
 <div class="row"><span id="resource-status" role="status"></span><button id="resource-refresh">Refresh</button></div>
+<details id="project-accounts" hidden>
+<summary>Project accounts · X and Reddit</summary>
+<p>Use a disclosed project account. A person handles signup, approval and replies.</p>
+<form id="project-connect" autocomplete="off">
+<label for="project-service">Platform</label>
+<select id="project-service"><option value="x">X</option><option value="reddit">Reddit</option></select>
+<p id="project-current"></p>
+<p id="project-next"></p>
+<div class="buttons">
+<button id="project-permissions" type="button" hidden>Review permissions</button>
+<button id="project-remove" type="button" class="quiet" hidden>Disconnect</button>
+</div>
+<details id="project-totals" hidden>
+<summary>Last 30 days</summary>
+<div id="project-measures"></div>
+</details>
+<details id="project-enable">
+<summary>Connect or replace an account</summary>
+<p id="project-links"></p>
+<label for="project-operator">Studio operator</label><select id="project-operator" required></select>
+<label for="project-custodian">Human custodian</label><input id="project-custodian" maxlength="80" required>
+<label for="project-purpose">Purpose</label>
+<select id="project-purpose"><option value="education">Education</option><option value="support">Support</option></select>
+<label for="project-id">Permanent platform account ID</label>
+<input id="project-id" maxlength="20" spellcheck="false" required autocapitalize="none">
+<label for="project-handle">Public handle without prefix</label>
+<input id="project-handle" maxlength="20" spellcheck="false" required autocapitalize="none">
+<div id="project-reddit" hidden>
+<label for="project-community">Approved subreddit without prefix</label><input id="project-community" autocapitalize="none" maxlength="21" pattern="[a-zA-Z0-9_]{1,21}">
+</div>
+<label for="project-budget">Confirmed upper cost per operation in USD</label>
+<input id="project-budget" type="text" inputmode="decimal" maxlength="10" aria-describedby="project-cost" required>
+<p id="project-cost"></p>
+<label for="project-access">User OAuth access token</label>
+<input type="password" id="project-access" minlength="16" maxlength="4096" required spellcheck="false" autocomplete="off" autocapitalize="none">
+<label class="consent"><input type="checkbox" id="project-write"> Allow posts and corrections after separate permissions and manager review.</label>
+<label class="consent"><input type="checkbox" id="project-approval" required> I confirm the account is disclosed, platform approval covers these actions and billing is bounded. I will handle verification, privacy requests and renewals.</label>
+<button id="project-save" type="submit">Save project connection</button>
+</details>
+</form>
+<p id="project-result" role="status"></p>
+<div id="project-receipts"></div>
+</details>
 <div class="columns" id="resource-body" hidden>
 <div>
 <label for="server">Server</label>

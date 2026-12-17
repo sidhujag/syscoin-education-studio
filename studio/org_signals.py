@@ -26,27 +26,43 @@ def _read(reader, *args):
 def _research(db, now):
     # Mirror research_feed.state's two-interval window without its _rows()
     # initialization or reading cached titles. Retired routes do not count.
-    total = len(research_feed.PROJECTS) * len(research_feed.ROUTES)
-    fresh, stale = 0, False
-    for row in db.execute("""SELECT last_success, (problem IS NOT '' OR failures IS NOT 0) AS failed
+    from . import cloud_readings
+    hosted = cloud_readings.enabled()
+    repos = cloud_readings.REPOS if hosted else research_feed.PROJECTS
+    total = len(repos) * len(research_feed.ROUTES)
+    fresh, stale, failed, oldest, latest = 0, 0, 0, None, 0
+    for row in db.execute("""SELECT last_checked,last_success, (problem IS NOT '' OR failures IS NOT 0) AS failed
             FROM research_activity
             WHERE repo IN (SELECT value FROM json_each(?)) AND route IN (SELECT value FROM json_each(?))""",
-            (json.dumps(list(research_feed.PROJECTS)), json.dumps(list(research_feed.ROUTES)))):
+            (json.dumps(list(repos)), json.dumps(list(research_feed.ROUTES)))):
         at = row["last_success"]
+        checked = row["last_checked"]
+        if hosted and type(checked) is int and latest<checked<=now:
+            latest = checked
         if row["failed"] or type(at) is not int or at < 0:
-            stale = True
+            failed += 1
         elif at:
             if 0 <= now - at < 2 * research_feed.INTERVAL:
                 fresh += 1
+                oldest = max(oldest or 0,now-at)
             else:
-                stale = True
-    status = "ready" if fresh == total else "partial" if fresh else "stale" if stale else "pending"
-    return {"status": status, "fresh": fresh, "total": total}
+                stale += 1
+    status = ("ready" if fresh == total else "partial" if fresh else "failed" if hosted and failed
+              else "stale" if stale or failed else "pending")
+    result = {"status": status, "fresh": fresh, "total": total}
+    if hosted:
+        result.update(failed=failed,stale=stale,oldest_seconds=oldest,
+                      latest_check_seconds=now-latest if latest else None)
+    return result
 
 
 def _testnet(db, path, now):
     # Only the engineering reader's regenerated public facts can cross this
     # boundary. Neither a private heartbeat nor a mainnet check dates them.
+    from . import cloud_readings
+    if cloud_readings.enabled():
+        snap = cloud_readings.network(db,now)
+        return {"status":snap["status"],"summary":snap["body"],"observed_at":snap["sampled_at"]}
     report = org_observations.engineering(path, now, include_operator=False, db=db)
     status = _PUBLIC_STATUS.get(report["title"], "unavailable")
     if status in ("off", "pending", "stale", "unavailable"):
@@ -70,7 +86,8 @@ def same_public_reading(db, now, observed, subject):
     asks_height = re.search(r"\b(blocks?|head|height|tip|genesis|sequenc\w*|stall\w*|idle|"
                             r"progress|zksys|sync\w*|producing|altura|bloque\w*|avance|sincron\w*)\b", subject, re.I)
     def meaning(report):
-        body = report["summary"]
+        # Elapsed age is presentation only. A ticking clock must not interrupt a paid reply.
+        body = re.sub(r" · (?:\d+h )?\d+[ms] ago", "", report["summary"])
         if report["observed_at"]:
             body = body.removeprefix(f"Testnet readings at {org_observations._stamp(report['observed_at'])}. ")
             if not asks_height and body.startswith("zkSYS Genesis — "):

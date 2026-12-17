@@ -32,7 +32,8 @@ export function engineeringPanel({api,access,change,notice}){
     return opened&&opened.version===board?.version&&sameJob(opened.job,jobOnPage(opened.job.id));
   }
   function approvalContext(){
-    return JSON.stringify([board?.version,board?.model,board?.key_revision,board?.max_calls,pinned(),revisionJob?.id,$("issue").value]);
+    return JSON.stringify([board?.version,board?.model,board?.key_revision,board?.max_calls,pinned(),
+      board?.draft_targets?.includes(pinned()?.registration),revisionJob?.id,$("issue").value]);
   }
   function updateEngineering(){
     const repo=pinned();
@@ -43,7 +44,11 @@ export function engineeringPanel({api,access,change,notice}){
     $("reset-issue").hidden=!revisionJob;
     $("issue").disabled=$("reset-issue").disabled=access.busy();
     $("share").disabled=$("assign").disabled=access.busy()||!ready||!repo;
-    text("pin",!valid?"This job changed. Reopen the latest job before reassigning.":repo?"Commit "+repo.base:"");
+    const profile=board?.profiles?.[repo?.registration];
+    const draft=board?.draft_targets?.includes(repo?.registration);
+    text("pin",!valid?"This job changed. Reopen the latest job before reassigning.":repo?
+      "Commit "+repo.base+(profile?" · "+profile+" · up to 7 minutes per sandbox":"")+
+        (draft?" · With standing permission, tested changes may open a public draft pull request.":""):"");
     if(!ready||!repo||grant!==approvalContext())$("share").checked=false;
     $("older-jobs").disabled=$("latest-jobs").disabled=access.busy()||!board;
     if(opened){
@@ -121,6 +126,19 @@ export function engineeringPanel({api,access,change,notice}){
       const receipt=job.receipt;
       const checks=["reproduction","build","repeat","focused","full"];
       if(job.scope)details.append(node("p","",job.scope));
+      if(job.native)details.append(node("p","",job.native));
+      if(job.pull){
+        const pr=job.pull;
+        box.append(node("p","","GitHub · "+pr.state+(pr.unconfirmed?" · status unconfirmed":"")));
+        if(pr.url)box.append(node("p","pin",pr.url));
+        if(pr.prior)details.append(node("p","","Revision of #"+pr.prior));
+        if(!pr.unconfirmed&&pr.ci){
+          box.append(node("p","","Required checks · "+[pr.ci,...pr.failed].join(" · ")));
+          if(pr.merge)details.append(node("p","pin","Merge "+pr.merge));
+          if(pr.tag)details.append(node("p","pin","Included in "+pr.tag+" · "+pr.release));
+          if(pr.deployment)details.append(node("p","","Deployment #"+pr.deployment+" · "+pr.environment));
+        }
+      }
       if(receipt)details.append(node("p","",checks.map(k=>
         (job.scope&&k==="full"?"core suites":k)+" · "+receipt[k]).join("\n")));
       box.append(details);
@@ -196,7 +214,7 @@ export function engineeringPanel({api,access,change,notice}){
         if(fields.action==="code_issue"){clearIssue();beforeJob=null;}
         if(original&&original===opened)closeJob();
         notice("Job #"+result.job_id+" · "+({code_issue:"Assignment confirmed.",cancel_coding:"Cancellation recorded.",
-          close_improvement:"Closed without approval.",review_code:"Review recorded. No changes were pushed."})[fields.action]);
+          close_improvement:"Closed without approval.",review_code:"Review recorded in Studio."})[fields.action]);
       }catch(e){
         if(access.retired())return;
         const msg=e.status?e.message:"No confirmation received. Check the job list before retrying.";

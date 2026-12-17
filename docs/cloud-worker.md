@@ -76,3 +76,13 @@ Fresh work based on changed inputs and repair after a known invalid answer can s
 3. Close portal tabs so polling stops and [Neon can suspend compute](https://neon.com/docs/introduction/scale-to-zero). Storage and other service charges may still apply.
 
 The [scaling override](https://vercel.com/docs/daemons/managing-daemons) survives redeployments. Clearing it restores the default of zero instances. To resume, set `iad1` to one instance. Wait for **Worker online** in Studio, then select **Start work** when ready.
+
+## Optional public readings
+
+Sampling is off by default. To opt in, set `STUDIO_PUBLIC_READINGS=1` for **both the hosted API and the worker** in the same deployment. A valid owner Start is also required. **Settings → Remote work** shows the latest check ages and GitHub coverage beside the worker heartbeat. Stop prevents the next request and discards any result still in flight. Remove the variable and redeploy to disable recurring reads. Cached observations can age out while the worker is offline.
+
+- Once per minute at most, Studio asks the public [zkSYS Genesis and Tanenbaum NEVM testnet endpoints](https://docs.syscoin.org/docs/reference/zksys) for `eth_chainId` and `eth_blockNumber` only. A response must match chain 57057 or 5700 respectively. Studio keeps 12 samples per endpoint and hides the current height after 180 seconds or a failed check. Equal heights can occur on an idle chain. A height alone cannot prove production progress, bridge delivery or finality.
+- Each worker heartbeat can sample one page of six [pull requests](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests) or [releases](https://docs.github.com/en/rest/releases/releases#list-releases) from a fixed list of public Syscoin repositories. The list covers Core, NEVM, zkSYS execution and server, zkSYS Bridge, the Syscoin Bridge app and Pali. Each route runs at most once an hour in normal operation. Studio respects GitHub's [shared public rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). An unsuccessful refresh immediately invalidates that route. Successful cache entries expire at two hours.
+- Members read the cache. Their questions cannot select network destinations or trigger requests. Studio retains canonical public links, dates, accepted version tags and broad topic labels for changes in the last 14 days. It drops contributor details, raw titles, bodies and provider errors. A fresh sample can contain no eligible items. The sample cannot establish test results, downstream inclusion or deployment.
+
+The sampler uses no GitHub token, private servers, wallet, model calls or transactions. Deployment hosting, database and network traffic can still incur costs.

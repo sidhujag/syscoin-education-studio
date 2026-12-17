@@ -197,9 +197,10 @@ def excerpts(db,bodies,names):
     return rows
 
 
-def history(db, actor, now, *, include_text=True, limit=10, before=None, own_notes=None):
+def history(db, actor, now, *, include_text=True, limit=10, before=None, own_notes=None, origins=None):
     """The authenticated owner can resume an existing DM by voice and vice versa."""
     rows = []
+    shown = {}
     who=store.member(db,actor)
     if include_text:
         for msg,text in _with_quotes(db,actor,now,org_chat.history(db,now,"dm:"+actor,before=before)["items"][-limit:]):
@@ -208,6 +209,8 @@ def history(db, actor, now, *, include_text=True, limit=10, before=None, own_not
                 rows.append(dict(source="Studio",at=msg["created_at"],
                                  role="user" if msg["member_id"]=="owner" else "assistant",
                                  text=text,order=2*msg["id"]))
+                if origins is not None:
+                    shown[id(rows[-1])]=msg
     if installed(db):
         lines = list(db.execute("""SELECT c.channel,c.start,s.start_ms,s.end_ms,s.speaker,n.body,n.id,s.after_event
             FROM org_calls c JOIN org_spoken s ON c.id=s.call JOIN org_notes n ON s.note=n.id
@@ -228,9 +231,13 @@ def history(db, actor, now, *, include_text=True, limit=10, before=None, own_not
                 if name:
                     rows[-1]["display_name"]=name
     rows.sort(key=lambda item:(item["at"],item["order"]))
+    rows=rows[-limit:]
     for row in rows:
         del row["order"]
-    return rows[-limit:]
+        # Preserve only messages in the final mixed voice/text window, privately.
+        if msg:=shown.get(id(row)):
+            origins.append((msg,row["text"]))
+    return rows
 
 
 def _pending(db, actor, now):

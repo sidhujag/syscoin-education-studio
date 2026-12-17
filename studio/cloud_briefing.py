@@ -26,7 +26,7 @@ def _projects(db, now, page):
     """Page visible cards. A withdrawn source cannot count toward a page or a next link."""
     size = 60
     skip = (page-1)*size
-    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,
+    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
           (SELECT w.id FROM org_work w WHERE w.id=p.work_id AND w.kind='storyboard') AS storyboard
           FROM org_projects p WHERE NOT EXISTS
           (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=p.id)
@@ -34,7 +34,7 @@ def _projects(db, now, page):
     visible = []
     inputs = org_lineage.Inputs()
     while batch:=rows.fetchmany(size+1):
-        allowed = inputs.projects(db,now,[dict(r) for r in batch])
+        allowed = inputs.projects(db,now,[dict(r) for r in batch],summary=True)
         if skip>=len(allowed):
             skip -= len(allowed)
             continue
@@ -51,8 +51,11 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
         cards=list(_writing_limits(db,now))
         cards.extend(org_decisions.owner_requests(db,now))
         projects,more_projects = _projects(db,now,project_page or page)
+        unavailable=org_lineage.Inputs().filter(db,now,"work",(row["work_id"] for row in projects))
         for row in projects:
             # A withdrawal or a review need not change the project timestamp.
+            if row.pop("work_id") in unavailable:
+                row.setdefault("held_fields",[]).append("work")
             if work:=row.pop("storyboard"):
                 try:
                     info=org_storyboard.details(db,now,row["id"],work)["media"]
@@ -120,10 +123,12 @@ def details(swarm,item,now=None):
                     WHERE p.id=? AND NOT EXISTS
                       (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)""",(key,)).fetchone()
             inputs = org_lineage.Inputs()
-            if row and inputs.projects(db,now,[row]):
-                detail = dict(row)
+            if row and (visible:=inputs.projects(db,now,[dict(row)])):
+                detail = visible[0]
                 work = detail.pop("work_id")
-                if work and not inputs.filter(db,now,"work",[work]):
+                if work and inputs.filter(db,now,"work",[work]):
+                    detail.setdefault("held_fields",[]).append("work")
+                elif work:
                     result = db.execute("""SELECT w.id,w.title,w.body,w.version,w.ok,w.kind FROM org_work w
                          WHERE w.id=? AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
                          (work,)).fetchone()

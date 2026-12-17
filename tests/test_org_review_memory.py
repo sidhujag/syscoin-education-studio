@@ -139,6 +139,17 @@ class ReviewMemory(TestCase):
             change,=org_perspective.changes(db,self.boss,self.f.now+2)
             self.assertIn("Private message",change["source"])
 
+    def test_literal_finding_also_retires_when_thought_cites_the_request(self):
+        job,source=self.result()
+        message=self.f.ask(self.boss,"What did you observe?")
+        thought=dict(view(f"message:{message}"),thought=NOTE)
+        self.turn(self.boss,quality=q.vote(job),memory=thought)
+        with store.database(self.f.path) as db:
+            self.assertEqual(len(org_perspective.changes(db,self.boss,self.f.now)),1)
+        self.withdraw(source)
+        with store.database(self.f.path) as db:
+            self.assertFalse(org_perspective.changes(db,self.boss,self.f.now+2))
+
     def test_deduplication_does_not_adopt_old_notes_as_new_derivatives(self):
         job,source=self.result()
         with store.database(self.f.path,write=True) as db:

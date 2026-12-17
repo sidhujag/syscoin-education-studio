@@ -802,7 +802,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         db.execute("SAVEPOINT brief_submission")
     # Acknowledge before saving new work so the original invitation keeps
     # its historical attachment. A held submission rolls this back as well.
-    from . import org_delivery, org_projects
+    from . import org_delivery, org_projects, org_project_sources
     shown = org_projects.offered(db,actor,context["projects"]) if not reader and context.get("projects") else None
     retry = None
     delivery = context
@@ -832,10 +832,12 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             raise
         held = f"Project change not applied. {error}"
     failed_calculation = False
-    project_id = None
+    project_id = changed_text = None
     if not held and action.get("action"):
         db.execute("SAVEPOINT project")
         try:
+            context=org_project_sources.snapshot(db,context)
+            project_before=db.execute("SELECT coalesce(max(id),0) FROM org_project_updates").fetchone()[0]
             if scoped and project_choice not in (0,-1):
                 raise ValueError("Submit a new deliverable for this Studio assignment.")
             submission = work.attachment(db,context,project_choice,work_id)
@@ -847,6 +849,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                         and (not card or card["work_id"] not in org_coordination.attachment_ids(context))):
                     raise ValueError("Review the current project submission before marking it done.")
             project_id = org_projects.apply(db,who,now,action,submission,context=context)
+            if project_id and not scoped:
+                changed_text=org_project_sources.recorded(db,project_id,project_before,actor)
         except ValueError as error:
             db.execute("ROLLBACK TO project")
             failed_calculation = isinstance(error,org_coordination.CalculationFailure)
@@ -968,6 +972,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             result["group_reply"]=report
     from . import org_review_links
     org_review_links.bind_work(db,context,work_id,spec)
+    if changed_text:
+        org_project_sources.bind(db,context,changed_text)
     report_work = work_id
     if signal in ("owner","delegate"):
         try:
@@ -1097,7 +1103,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if group_answer and not held:
         org_replies.settle_group(db,now,actor,context,group_answer)
     if not held and not failures:
-        org_review_links.responses(db,context,report_id,report,group_answer)
+        org_review_links.responses(db,context,report_id,group_answer)
     if not held and not failures and not who["reading_project"]:
         outlook = org_personality.apply(db,who,key,now,result["outlook"],reader=reader)
     if signal in ("owner","delegate") and not held and not failures:
@@ -1105,10 +1111,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # A repeated reflection or lesson can reuse a pre-existing notebook row.
     # Bind only notes first created by this turn, under the same write lock.
     boundary=None
-    if (not held and staffing not in ("retire","replace") and (memory or result.get("team_lesson"))
-            and ((isinstance(plan,dict) and plan.get("inspired_by")) or org_review_links.received(context)
-                 or context.get("memory") or context.get("my_work",{}).get("inspect")
-                 or any(context.get(k) for k in ("my_tasks","requested_tasks","quality_inbox","quality_followup")))):
+    if not held and staffing not in ("retire","replace") and (memory or result.get("team_lesson")):
         boundary=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
     reflection = None
     if memory and not held:
@@ -1328,6 +1331,12 @@ def process_one(swarm, *, clock=time.time):
         with database(path,write=True) as db:
             ended = int(clock())
             with inputs.recording(db,ended,actor=who["id"]):
+                # Preserve the IDs of the chat excerpts selected for this turn
+                # only during commit. Do not put private bookkeeping on the wire.
+                if inputs.episodes and context.get("earlier_studio"):
+                    shown=context["earlier_studio"]
+                    context=dict(context,_chat_sources=[row for row in inputs.episodes[1].get("chat",())
+                                 if any(i.get("text")==row["text"] for i in shown)])
                 recovery = _finish(db,key,ended,context,result,usage,observation,spec,trace,
                                    invited_through,revisions=revisions,early_improvement=early_improvement)
             if recovery:

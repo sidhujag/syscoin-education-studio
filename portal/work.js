@@ -51,7 +51,8 @@ function brief(item,load,memberName,storyboard,ask,available){
       const data=await load(item);
       if(!detail.isConnected||serial!==request||!detail.open)return;
       if(data.id!==item.id||data.revision!==item.revision||data.updated_at!==item.updated_at||data.lead_id!==item.lead_id||
-         data.status!==item.status||data.title!==item.title)throw Error("This item changed. Refresh Work.");
+         data.status!==item.status||data.title!==item.title||
+         JSON.stringify(data.held_fields)!==JSON.stringify(item.held_fields))throw Error("This item changed. Refresh Work.");
       const parts=[];
       const section=(heading,content)=>{
         if(content)parts.push(node("small","",heading),node("p","",content));
@@ -99,6 +100,7 @@ export function initiative(item,{memberName,elapsed,review,ask,available,browser
   card.append(node("small",item.review?"needed":"",item.review?"Ready for your review":
       (labels[item.status]||item.status.replaceAll("_"," "))),
     node("strong","",item.title),node("small","",memberName(item.lead_id)+" · "+elapsed(item.updated_at)));
+  if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(item.category==="Task")card.append(receipt(item));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
   const buttons=node("div","buttons");
@@ -139,7 +141,7 @@ export function drawWork(items,actions){
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){
-      const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision]);
+      const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
       detail.dataset.version=key;
       if(old&&old.dataset.version===key&&item.category!=="Task")detail.replaceWith(old);
       else if(old)detail.open=true;

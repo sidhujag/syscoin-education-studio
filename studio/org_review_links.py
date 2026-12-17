@@ -59,18 +59,59 @@ def received(context):
     return ids
 
 
+def _spans(item):
+    """Keep fields separate. Adjoining a heading and a body can invent a quote."""
+    for field in ("title","body","text"):
+        if isinstance(item.get(field),str) and item[field]:
+            yield item[field]
+
+
+def _visible(context):
+    # A receipt can appear more than once, with different truncation in each
+    # view. Never fetch the missing text from the original event.
+    for key in ("messages","direct_history","earlier_owner_messages","_chat_sources"):
+        for row in context.get(key,()):
+            if not row.get("held_event"):
+                yield row.get("id"),row
+                if answer:=row.get("answers"):
+                    yield answer.get("id"),answer
+                if reply:=row.get("reply"):
+                    yield row.get("reply_to"),reply
+    for room in context.get("group_chats",()):
+        for post in (*room["posts"],*room.get("earlier",())):
+            yield post["id"],post
+            if reply:=post.get("reply"):
+                yield reply["id"],reply
+    for row in context.get("owner_followups",()):
+        yield row.get("event"),{"body":row.get("request")}
+        yield row.get("answer"),{"body":row.get("result")}
+    if request:=context.get("decision_request"):
+        yield request["event_id"],request
+
+
 def _relayed(db,context):
     """Return only text already shown to the member, paired with its task origin."""
-    messages={m["id"]:m["body"] for m in context.get("messages",())
-              if m.get("kind")=="handoff" and m.get("body") and not m.get("held_event")}
+    from . import org_project_sources
+    yield from org_project_sources.relayed(db,context)
+    messages={}
+    for key,row in _visible(context):
+        if key:
+            messages.setdefault(key,set()).update(_spans(row))
     for key,job,_ in links(db,messages):
-        yield job,messages[key]
+        for part in messages[key]:
+            yield job,part
     work=context.get("my_work",{})
-    drafts={item["id"]:item["body"] for item in [work.get("inspect"),*work.get("also_attached",())]
-            if item and item.get("body")}
+    drafts={}
+    for item in (work.get("inspect"),*work.get("also_attached",()),*work.get("mine",())):
+        if item and item.get("id"):
+            shown=drafts.setdefault(item["id"],set())
+            shown.update(_spans(item))
+            if item.get("story"):
+                shown.add(store.compact(item["story"]))
     origins=work_events(db,drafts)
     for key,job,_ in links(db,origins):
-        yield job,drafts[origins[key]]
+        for part in drafts[origins[key]]:
+            yield job,part
     notes={n["id"]:n["body"] for n in context.get("memory",()) if n.get("id") and n.get("body")}
     if not notes or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
         return
@@ -161,14 +202,15 @@ def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):
     return jobs
 
 
-def responses(db,context,report,text,group):
+def responses(db,context,report,group):
     """A reply inherits the checks it actually closes, not every nearby message."""
-    if group:
-        bind(db,group,{job for _,job,_ in links(db,context["group_request"]["posts"])})
-    answers=[m["event"] for m in context.get("owner_followups",())]
-    jobs=dependencies(db,context,dict(body=text))
-    jobs.update(job for _,job,_ in links(db,answers))
-    bind(db,report,jobs)
+    for key in (report,group):
+        if not key:
+            continue
+        parents=(context["group_request"]["posts"] if key==group else
+                 [m["event"] for m in context.get("owner_followups",())])
+        title,body=db.execute("SELECT title,body FROM org_events WHERE id=?",(key,)).fetchone()
+        bind(db,key,dependencies(db,context,dict(title=title,body=body,answering=parents)))
 
 
 def unavailable(db,*,installed_here=False):
@@ -201,7 +243,7 @@ def retire(db):
     if not installed(db):
         return
     stale=list(db.execute(f"""SELECT e.id,e.peer_id,e.created_at FROM org_events e
-        WHERE e.unread=1 AND e.kind='handoff' AND {unavailable(db,installed_here=True)}"""))
+        WHERE e.unread=1 AND e.kind IN ('handoff','project') AND {unavailable(db,installed_here=True)}"""))
     if not stale:
         return
     keys=(store.compact([key for key,_,_ in stale]),)

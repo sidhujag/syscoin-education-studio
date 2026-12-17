@@ -2953,6 +2953,36 @@ for(const width of [320,390,1180])test("Briefs load on demand and keep questions
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Open project drops withdrawn fields without a new revision at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});
+  user.briefing=true;
+  const card={id:7,category:"Project",lead_id:"eng",title:"Documentation",status:"active",updated_at:now,revision:9};
+  let loads=0;
+  handlers.briefing=(_,before,job,query)=>{
+    if(!query.has("item"))return {items:[card],threads:[],retired:[]};
+    loads++;
+    return {...card,manager_id:"coordinator",body:card.held_fields?"":"Obsolete observation",
+      latest:card.held_fields?.includes("latest")?"":"Independent milestone",blocker:"Still waiting on layout."};
+  };
+  await open("/#activity");
+  const project=p.locator(".initiative").first();
+  await project.getByText("Details · Project #7").click();
+  await project.getByText("Obsolete observation").waitFor();
+  card.held_fields=["body"];
+  await p.clock.runFor(11000);
+  await project.getByText("Independent milestone").waitFor();
+  await project.getByText(/evidence changed/).waitFor();
+  assert.equal(await project.getByText("Obsolete observation").count(),0);
+  card.held_fields=["body","latest"];
+  await p.clock.runFor(11000);
+  await project.getByText("Still waiting on layout.").waitFor();
+  assert.equal(await project.getByText("Independent milestone").count(),0);
+  assert.equal(await project.locator("details[open]").count(),1);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.equal(loads,3);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Stale and archived filters preserve the chat and the draft at "+width,async t=>{
   const {p,open,handlers,posts,config}=await inboxFixture(t,width);
   let archived=true;

@@ -5,7 +5,7 @@ again before saving its result. The owner's original audit records remain intact
 """
 from contextlib import contextmanager
 
-from . import org_review_links, org_store as store
+from . import org_project_sources, org_review_links, org_store as store
 
 
 SCHEMA = """
@@ -155,10 +155,13 @@ class Inputs:
         self.note_ids = ()
         self.sessions = []
         self.review_events = set()
+        self.project_fields = set()
         self.verified = ()
         self.people = {}
 
     def current(self, db, now):
+        if not org_project_sources.current(db,self.project_fields):
+            return False
         if self.review_events and org_review_links.hidden(db,self.review_events):
             return False
         if self.alerts:
@@ -222,7 +225,7 @@ class Inputs:
             hidden.update(events[e] for e in org_review_links.hidden(db,events,watch=self.review_events))
         return hidden
 
-    def projects(self, db, now, items):
+    def projects(self, db, now, items, *, summary=False):
         """Child projects retain the original instructions alongside later updates."""
         from . import org_coordination
         if not items or not org_coordination.integrated(db):
@@ -241,7 +244,7 @@ class Inputs:
                 self.used = previous
                 continue
             visible.append(item)
-        return visible
+        return org_project_sources.visible(db,visible,self.project_fields,summary=summary)
 
     def _practice(self, db, context):
         # The four recent milestones can outlive the one-time task delivery.

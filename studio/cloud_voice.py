@@ -334,7 +334,7 @@ def start(service,data,*,session_end=None):
         raise RuntimeError("The voice session could not open.") from None
 
 
-def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None):
+def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=None):
     query=store.clean(query,300,"search terms")
     requested=query
     if not shared:
@@ -366,7 +366,7 @@ def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None):
     results.update(org_directory.work(db,who,now,query))
     if tasks:=org_sessions.for_call(db,who,now,query):
         results["tasks"]=tasks
-    earlier=org_episodes.statements(db,query,now,index,vector,member=who["id"],direct=True,
+    earlier=org_episodes.statements(db,query,now,index,vector,member=who["id"],direct=True,evidence=evidence,
                                     before=before,own_notes=own_notes)
     if earlier:
         results["messages"]=earlier

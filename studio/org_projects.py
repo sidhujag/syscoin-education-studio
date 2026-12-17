@@ -104,6 +104,9 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
             notification = store.event(db, now, actor or "studio", "project", title,
                                        f"Project #{key} ({status})\n{body}", peer=lead,
                                        notify=True, work_id=attachment)
+            if kind!="create":
+                from . import org_project_sources
+                org_project_sources.notice(db,key,notification,title)
             # A roster change may create this notification outside a model
             # turn. Carry the source restrictions on the original child task.
             from . import org_coordination

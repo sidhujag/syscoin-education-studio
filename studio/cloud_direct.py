@@ -2,7 +2,7 @@
 import time
 
 from . import (cloud_media, cloud_memory, cloud_provider, cloud_voice, model, org_attendance, org_capacity,
-               org_chat, org_directory, org_readers, org_runtime, org_spoken, org_store as store)
+               org_chat, org_directory, org_readers, org_review_links, org_runtime, org_spoken, org_store as store)
 
 _GUIDE = """Reply in this member's own voice to the Studio owner's private message.
 Use the language of the latest owner message unless they request another language.
@@ -45,7 +45,32 @@ def latest(db, actor, now):
                 "unconfirmed" if row["sent_at"] is not None else "saved")
 
 
-def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None):
+def _sources(db,history,evidence):
+    """Keep the visible portion of each selected event, including explicit quote prefixes."""
+    shown=[]
+    for item,rendered in history:
+        shown.append((item["id"],item["body"]))
+        if rendered!=item["body"] and (ref:=item.get("reply")):
+            shown.append((ref["id"],ref["body"]))
+    for item in evidence.get("chat",()):
+        shown.append((item["id"],item["text"]))
+        if ref:=item.get("reply"):
+            shown.append((item["reply_to"],ref["text"]))
+    # A source can appear both as a short quote and as its full visible message.
+    ids={key for key,_ in shown}
+    return sorted((event,job,note,text) for event,job,note in org_review_links.links(db,ids)
+                  for key,text in shown if key==event)
+
+
+def _bind(db,report,body,memory,sources):
+    # Only actual reviewed spans may pass through a chat excerpt. A whole
+    # neighbouring sentence or a task number in an owner DM is not evidence.
+    visible=[dict(id=job,status="completed",result=text) for _,job,_,text in sources]
+    context=dict(my_tasks=[*memory.get("tasks",()),*visible],memory=memory.get("matches",()))
+    org_review_links.bind(db,report,set(org_review_links.copied(db,context,body)))
+
+
+def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sources=None):
     who=store.member(db,actor)
     item=org_chat.history(db,now,"dm:"+actor,before=message+1)["items"][-1]
     if (item["id"]!=message or item["member_id"]!="owner" or item["kind"]!="message"
@@ -56,9 +81,13 @@ def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None):
     text=next(org_spoken._with_quotes(db,actor,now,[item]))[1]
     # Reopen the original conversation window. Our own concurrent voice
     # output is not a new question. Corrections and withdrawals still count.
-    history=org_spoken.history(db,actor,now,before=message,own_notes=own_notes)
+    origins=[(item,text)]
+    evidence={}
+    history=org_spoken.history(db,actor,now,before=message,own_notes=own_notes,origins=origins)
     memory=cloud_voice._memory(db,who,item["body"][:300],now,getattr(swarm,"org_index",None),False,
-                               before=message,own_notes=own_notes)
+                               before=message,own_notes=own_notes,evidence=evidence)
+    if sources is not None:
+        sources.extend(_sources(db,origins,evidence))
     # Freeze the age of the member's mood, but re-read the underlying data.
     return who["sector"],dict(person=cloud_memory.identity(db,who,identity_at or now,private=True,query=text),history=history,
         memory=memory,messages=[dict(id=message,sender="owner",body=text)])
@@ -121,7 +150,8 @@ def reply(service, data, *, clock=time.time):
             if wait:=_space(db,swarm,now):
                 return dict(ticket,notice=wait)
             own_notes=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
-            sector,context=_packet(db,swarm,actor,message,now,own_notes=own_notes)
+            sources=[]
+            sector,context=_packet(db,swarm,actor,message,now,own_notes=own_notes,sources=sources)
             schema=dict(_SCHEMA,properties=_SCHEMA["properties"].copy(),required=["answer"])
             guide=_GUIDE+org_attendance.offer(db,actor,now,context,schema)
             org_capacity.ensure_limits(db,swarm.org_parallelism)
@@ -143,8 +173,9 @@ def reply(service, data, *, clock=time.time):
         try:
             # Attendance has its own revision and is checked at commit. A
             # changing call must not discard an otherwise valid paid reply.
-            return (sector,{k:v for k,v in context.items() if k!="meet"})==_packet(
-                db,swarm,actor,message,at,identity_at=now,own_notes=own_notes)
+            checked=[]
+            packet=_packet(db,swarm,actor,message,at,identity_at=now,own_notes=own_notes,sources=checked)
+            return checked==sources and (sector,{k:v for k,v in context.items() if k!="meet"})==packet
         except ValueError:
             return False
 
@@ -192,6 +223,7 @@ def reply(service, data, *, clock=time.time):
             if not org_readers.visible(store.member(db,actor),body):
                 body=attendance
             report=store.event(db,at,actor,"owner","Private reply",body,reply_to=message)
+            _bind(db,report,body,context["memory"],sources)
             org_chat.answer(db,actor,report,context["messages"])
             if not attendance:
                 org_chat.suggest(db,report,result.get("follow_up"))

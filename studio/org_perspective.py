@@ -73,8 +73,7 @@ def link_results(db,context,result,after,reflection,lesson,origin):
     """Give new, unqualified lessons the dependencies of the result being handled."""
     from . import org_review_links, org_sessions
     memory=result.get("memory")
-    if isinstance(memory,dict) and memory.get("evidence"):
-        reflection=None  # record() validated this thought's own specific source.
+    cited=reflection if isinstance(memory,dict) and memory.get("evidence") else None
     notes=[key for key in (reflection,lesson) if key and key>after]
     if not notes:
         return
@@ -92,13 +91,16 @@ def link_results(db,context,result,after,reflection,lesson,origin):
     implicit=shared if messages=={event for event,_,_ in links} else set()
     defaults=selected or (asked & (returned|offered|shared)) or (returned|implicit)
     inspiration=origin if _task_origin(db,origin) else None
-    for key,body in db.execute("SELECT id,body FROM org_notes WHERE id IN (SELECT value FROM json_each(?))",
+    for key,title,body in db.execute("SELECT id,title,body FROM org_notes WHERE id IN (SELECT value FROM json_each(?))",
                                (store.compact(notes),)):
-        jobs=set(org_sessions._numbers(body)) & (returned|offered|shared)
-        if not jobs:
-            jobs.update(org_review_links.copied(db,context,body))
-        jobs=jobs or defaults
-        sources=[inspiration] if inspiration else []
+        jobs=set(org_review_links.copied(db,context,body))
+        jobs.update(org_review_links.copied(db,context,title))
+        # record() already linked an explicit citation. A different finding
+        # copied verbatim still has its own source, even in a mixed note.
+        if key!=cited:
+            jobs.update(set(org_sessions._numbers(body)) & (returned|offered|shared))
+            jobs=jobs or defaults
+        sources=[inspiration] if inspiration and key!=cited else []
         if jobs:
             sources.extend(r[0] for r in db.execute("""SELECT note FROM org_sessions WHERE state='completed'
                        AND note IS NOT NULL AND id IN (SELECT value FROM json_each(?))""",

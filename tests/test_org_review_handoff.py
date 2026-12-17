@@ -131,6 +131,57 @@ class Handoffs(TestCase):
         self.assertFalse(self.t.active(reply))
         self.assertNotIn(fixture.FACT,str(self.t.turn(PEER,"Can we use the finding?")))
 
+    def assert_copied_reply_retires(self):
+        text="The exact observation was "+fixture.FACT
+        packet=self.t.turn(PEER,OWNER,report=text,memory=text)
+        self.assertIn(fixture.FACT,str(packet))
+        self.assertTrue(self.t.active(text))
+        self.correct()
+        self.assertFalse(self.t.active(text))
+        with store.database(self.f.path) as db:
+            self.assertNotIn(text,str(org_chat.history(db,self.f.now+2,"dm:"+PEER)))
+        return packet
+
+    def test_only_the_subject_contains_the_finding(self):
+        self.t.turn(self.boss,quality=q.vote(self.job),messages=[
+            dict(mail(PEER),subject=fixture.FACT),mail(PEER,AGENDA)])
+        self.assertIn(fixture.FACT,str(self.assert_copied_reply_retires()["messages"]))
+
+    def test_only_the_attachment_title_contains_the_finding(self):
+        self.t.turn(self.boss,quality=q.vote(self.job),
+            deliverable=dict(kind="brief",title=fixture.FACT,body="Verify the example."),
+            messages=[dict(mail(PEER),attach_work=-1),dict(mail(PEER,AGENDA),attach_work=0)])
+        self.assertIn(fixture.FACT,str(self.assert_copied_reply_retires()["my_work"]))
+
+    def test_copy_from_read_private_history_inherits_only_the_shown_result(self):
+        self.assign("Use this example. "+fixture.FACT)
+        self.t.turn(PEER)
+        packet=self.assert_copied_reply_retires()
+        self.assertIn(fixture.FACT,str(packet["direct_history"]))
+        self.assertNotIn(fixture.FACT,str(packet["messages"]))
+
+    def test_private_finding_copied_into_an_independent_group_answer(self):
+        self.t.turn(self.boss,quality=q.vote(self.job),messages=[
+            dict(action="create_group",members=[PEER],teams=[],title="Examples",
+                 body="@Bina Voss Which observation should we use?"),
+            mail(PEER,"Use this example. "+fixture.FACT),mail(PEER,AGENDA)])
+        self.t.turn(PEER,group_reply="Use the recorded result. "+fixture.FACT)
+        self.correct()
+        with store.database(self.f.path) as db:
+            items=org_chat.history(db,self.f.now+2,"group:1")["items"]
+            self.assertEqual([bool(m.get("held")) for m in items],[False,True])
+
+    def test_group_finding_copied_to_a_private_message_retires_independently(self):
+        self.t.turn(self.boss,quality=q.vote(self.job),messages=[
+            dict(action="create_group",members=[PEER],teams=[],title="Examples",
+                 body="@Bina Voss Verify this. "+fixture.FACT)])
+        self.t.turn(PEER,group_reply="I replied privately.",messages=[
+            mail(self.boss,"My example. "+fixture.FACT),mail(self.boss,AGENDA)])
+        self.correct()
+        with store.database(self.f.path) as db:
+            items=org_chat.history(db,self.f.now+2,org_chat.pair(self.boss,PEER))["items"]
+            self.assertEqual([bool(m.get("held")) for m in items],[True,False])
+
     def test_unseen_portion_of_a_result_cannot_control_an_independent_reply(self):
         self.brief("Client response. «"+fixture.FACT+"»")
         independent=q.EVIDENCE[2]["quote"]

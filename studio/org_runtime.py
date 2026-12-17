@@ -855,9 +855,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     from . import org_attendance, org_mailbox
     attendance=None if held else org_attendance.apply(db,actor,now,context,result)
     mailbox=None if held else org_mailbox.request(db,actor,now,context,result)
-    if attendance or mailbox:
+    action_receipt=" ".join(filter(None,(attendance,mailbox)))
+    if action_receipt:
         title="Meet attendance" if attendance else "Inbox request"
-        report=" ".join(filter(None,(attendance,mailbox)))
+        report=action_receipt
         memory=""
         result=dict(result,follow_up="",team_lesson="")
         if context.get("group_request"):
@@ -939,14 +940,14 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         # action as a fact in the owner's chat, a lesson or a reflection.
         title="Message delivery incomplete"
         report="I couldn't deliver every message. "+" ".join(dict.fromkeys(failures))
-        if attendance:
-            report=attendance+" "+report
+        if action_receipt:
+            report=action_receipt+" "+report
         db.execute("UPDATE org_events SET title=?,body=? WHERE id=?",(title,report[:2000],report_id))
         if group_answer:
             # All linked follow-ups read this same event. Keep the delivery
             # details in the private receipt, even if the sender left the room.
             db.execute("UPDATE org_events SET body=? WHERE id=?",
-                       ((attendance+" " if attendance else "")+
+                       ((action_receipt+" " if action_receipt else "")+
                         "I couldn't deliver every message, so I can't confirm the result.",group_answer))
         focus,outlook=who["focus"],who["outlook"]
         memory=None

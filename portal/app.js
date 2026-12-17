@@ -280,13 +280,13 @@ function drawWorker(next){
   const mail=next.mail;
   if(mail)text("mail-health",!mail.linked?"No inboxes linked. Connect a provider in Resources.":
     mail.linked+" linked · "+mail.recent+" checked in the last 5 minutes"+
-      (mail.attention?" · "+mail.attention+" need attention":"")+
+      (mail.attention?" · "+mail.attention+(mail.attention===1?" needs attention":" need attention"):"")+
       (!next.enabled||offline?" · Checks paused":""));
   const calendar=next.calendar;
   if(calendar)text("calendar-health",({
-    checked:"Calendar checked "+elapsed(calendar.seen).toLowerCase()+". Host admission is separate.",
-    stale:"Last calendar check "+elapsed(calendar.seen).toLowerCase()+". Check the voice host.",
-    failed:"Calendar check failed. Check the voice host’s calendar access.",
+    checked:"Calendar checked "+elapsed(calendar.seen).toLowerCase()+". Meeting admission is separate.",
+    stale:"Last calendar check "+elapsed(calendar.seen).toLowerCase()+". Check the connector.",
+    failed:"Calendar check failed. Check the connector’s calendar access.",
     "different build":"Calendar connector is on a different release."
   })[calendar.state]||"No calendar check reported. Set up the separate Meet connector.");
   $("heartbeat").hidden=typeof next.worker_online!=="boolean";

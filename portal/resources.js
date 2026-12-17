@@ -8,13 +8,20 @@ export function resourcePanel({api,visible,expires,members}){
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
   const mailService=()=>["agentmail","botsinbox"].includes($("provider").value);
-  const serviceSlot=()=>$("provider").value+(mailService()&&$("mail-member").value?":"+ $("mail-member").value:"");
+  const serviceSlot=()=>$("provider").value+(mailService()&&$("mail-member").value?":"+$("mail-member").value:"");
+  const formerMember=()=>mailService()&&!!$("mail-member").value&&!members().has($("mail-member").value);
+  function placeStatus(inForm=false){
+    if(inForm)$("compute").append($("resource-status"));
+    else $("resource-refresh").before($("resource-status"));
+  }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
   function syncMail(){
     $("mail-scope").hidden=!mailService();
     if(!mailService())return;
     const select=$("mail-member"), selected=select.value, prefix=$("provider").value+":";
     const people=new Map(members());
+    // A refresh during editing must never broaden a personal connection.
+    if(selected&&!people.has(selected))people.set(selected,{name:"Former member",role:selected});
     for(const slot of Object.keys(inventory.providers)){
       if(slot.startsWith(prefix)&&inventory.providers[slot].configured&&!people.has(slot.slice(prefix.length))){
         people.set(slot.slice(prefix.length),{name:"Former member",role:slot.slice(prefix.length)});
@@ -23,10 +30,12 @@ export function resourcePanel({api,visible,expires,members}){
     const choices=[new Option("Whole team","")];
     for(const [id,person] of [...people].sort((a,b)=>a[1].name.localeCompare(b[1].name))){
       const saved=inventory.providers[prefix+id]?.configured;
-      choices.push(new Option(person.name+(person.role?" · "+person.role:"")+(saved?" · Connected":""),id));
+      const option=new Option(person.name+(person.role?" · "+person.role:"")+(saved?" · Saved":""),id);
+      option.disabled=!saved&&!members().has(id);
+      choices.push(option);
     }
     select.replaceChildren(...choices);
-    select.value=people.has(selected)?selected:"";
+    select.value=selected;
   }
   function closeLogin(){
     $("ssh").reset();
@@ -36,6 +45,7 @@ export function resourcePanel({api,visible,expires,members}){
   }
   function showLogin(replace=false){
     if(!fresh()||requesting||!inventory)return;
+    placeStatus();
     const server=inventory.servers[$("server").value];
     if(!replace){
       $("ssh-label").value=server?.label||($("server").value==="new"?"":$("server").selectedOptions[0].textContent);
@@ -127,6 +137,7 @@ export function resourcePanel({api,visible,expires,members}){
   }
   function resetResources(){
     resourceEpoch++;requesting=false;inventory=null;
+    placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
     $("rent-ok").checked=false;$("compute-budget").value="";
@@ -140,13 +151,19 @@ export function resourcePanel({api,visible,expires,members}){
     const editing=!$("ssh").hidden;
     const wait=requesting||!fresh()||!inventory||editing;
     for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
-    if(!fresh())$("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
+    const inactive=formerMember();
+    if(!fresh()||inactive)$("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
     $("ssh-open").disabled=$("ssh-remove").disabled=wait||keyEditing();
     for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","inbox-file","inbox-token"]){
       $(id).disabled=wait;
     }
     $("inbox-token-picker").hidden=$("provider").value!=="botsinbox"||!$("inbox-file").files.length;
-    $("compute-key").disabled=wait||!!tokenFile();
+    $("compute-key").disabled=wait||inactive||!!tokenFile();
+    if(inactive){
+      $("compute-save").disabled=$("inbox-token").disabled=$("inbox-file").disabled=true;
+      $("inbox-token-picker").hidden=true;
+      text("provider-help","This member has left. Choose another member before saving a connection.");
+    }
     for(const id of ["provider","server","resource-refresh","mail-member"])$(id).disabled=requesting||editing;
     if(keyEditing())$("mail-member").disabled=true;
     $("rent-off").disabled=requesting||editing;
@@ -229,11 +246,12 @@ export function resourcePanel({api,visible,expires,members}){
   }
   async function resourcesRequest(action="",poll=false){
     if(!resourceVisible()||requesting||!$("ssh").hidden||action&&(!fresh()||!inventory))return;
+    if(action==="save"&&formerMember())return;
     if(action!=="save"&&keyEditing())return;
     const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
     const target=$(server?"server":"provider"), current=()=>server?target.value:serviceSlot(), slot=current();
     const prev=server?inventory?.servers[slot]:selectedProvider();
-    const name=target.selectedOptions[0].textContent+(!server&&mailService()?" · "+$("mail-member").selectedOptions[0].textContent:"");
+    const name=target.selectedOptions[0].textContent+(!server&&mailService()?" · "+$("mail-member").selectedOptions[0].textContent.replace(/ · Saved$/,""):"");
     const file=action==="save"&&target.value==="botsinbox"&&$("inbox-file").files[0];
     const token=file&&tokenFile();
     if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
@@ -242,7 +260,11 @@ export function resourcePanel({api,visible,expires,members}){
     const epoch=++resourceEpoch;
     clearTimeout(resourceTimer);hideResources();
     requesting=true; resourceControls();
-    if(!poll)text("resource-status",action?"Checking…":"Refreshing…");
+    const inline=!!action&&!server&&mailService();
+    if(!poll){
+      placeStatus(inline);
+      text("resource-status",action?"Checking…":"Refreshing…");
+    }
     try{
       const payload=action?{action,slot,revision:prev.revision}:null;
       if(file){
@@ -253,6 +275,12 @@ export function resourcePanel({api,visible,expires,members}){
           if(!Array.isArray(rows)||!rows.length||rows.length>64||rows.some(row=>
              !row||Object.keys(row).length!==fields.length||fields.some(k=>typeof row[k]!=="string"||!row[k])||
              !row.address.endsWith("@botsinbox.com")))throw Error();
+          if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||formerMember()||current()!==slot)return;
+          const member=$("mail-member").value;
+          if(member&&(rows.length!==1||rows[0].member_id!==member)){
+            text("resource-status","Choose a reconnect file for this member only. Nothing was sent.");
+            return;
+          }
           payload.reconnect=JSON.stringify(rows);
         }catch{
           if(epoch===resourceEpoch)text("resource-status","Choose a Studio reconnect file with member names, IDs and BotsInbox addresses.");
@@ -272,7 +300,7 @@ export function resourcePanel({api,visible,expires,members}){
           if(epoch===resourceEpoch)text("resource-status","Choose a BotsInbox .token file containing one provider key.");
           return;
         }
-        if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||current()!==slot||
+        if(epoch!==resourceEpoch||!resourceVisible()||!fresh()||formerMember()||current()!==slot||
             token!==tokenFile()||file!==$("inbox-file").files[0])return;
         $("inbox-token").value="";
       }else if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
@@ -283,6 +311,7 @@ export function resourcePanel({api,visible,expires,members}){
          inventory?.providers.runpod.revision!==result.providers.runpod.revision||
          inventory?.compute?.revision!==result.compute?.revision)$("rent-ok").checked=false;
       inventory={servers:result.servers,providers:result.providers,compute:result.compute};
+      if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();syncMail();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
         remove:"Key removed.",reveal:"",check:""})[action]||"";
@@ -293,7 +322,9 @@ export function resourcePanel({api,visible,expires,members}){
       }
       if(action==="check"){
         const c=result.check;
-        message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+(slot==="runpod"?" pods":slot==="clore"?" orders":" inboxes"):
+        const one=c.count===1&&!c.more;
+        const unit=slot==="runpod"?(one?" pod":" pods"):slot==="clore"?(one?" order":" orders"):(one?" inbox":" inboxes");
+        message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+unit:
           c.status==="denied"?" denied access. Check the key and its permissions.":" could not be reached. Try again later.");
       }
       if(action==="pair"||action==="reveal"){
@@ -312,11 +343,13 @@ export function resourcePanel({api,visible,expires,members}){
         text("resource-status","Couldn’t verify all the inboxes. Check the key, team and reconnect file. Nothing was saved.");
         return;
       }
+      placeStatus();
       inventory=null;
       text("resource-status",e.status?e.message:"No confirmation. Refresh before trying again.");
     }finally{
       if(epoch===resourceEpoch){
         requesting=false;drawResources();nextReport();
+        if(inline&&resourceVisible()&&$("resource-status").textContent)$("resource-status").scrollIntoView({block:"nearest"});
       }
     }
   }
@@ -337,7 +370,7 @@ export function resourcePanel({api,visible,expires,members}){
         if(inventory)syncMail();
       }
     }
-    closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
+    placeStatus();closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
     if(id==="server"&&$("server").value==="new")showLogin();
   };
   for(const id of ["currency","compute-budget","compute-key"])$(id).addEventListener("input",()=>{

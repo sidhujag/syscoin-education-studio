@@ -119,6 +119,8 @@ _NEXT="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS
            WHERE m.active AND p.retry_at<=? AND coalesce(x.next_at,0)<=?
            AND (instr(p.provider,':')=0 OR substr(p.provider,instr(p.provider,':')+1)=m.id)
            AND (x.member_id IS NULL OR x.provider=p.provider)
+           AND NOT EXISTS(SELECT 1 FROM org_mail_requests other WHERE other.provider=p.provider
+               AND other.attempt!='' AND other.next_at>?)
            AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=m.id AND a.channel='email')
            ORDER BY e.decided_at,m.id LIMIT 1"""
 
@@ -126,7 +128,7 @@ _NEXT="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS
 def _reserve(path,now):
     with store.database(path,write=True) as db:
         ctl=store.settings(db)
-        row=db.execute(_NEXT,(now,now)).fetchone()
+        row=db.execute(_NEXT,(now,now,now)).fetchone()
         if not ctl["enabled"] or not row:
             return None
         # Stable across a lost POST response and worker or key replacement.
@@ -208,8 +210,11 @@ def _pause(db,provider,now,reason,*,full=False):
     for actor, in list(db.execute("""SELECT member_id FROM org_enrollment WHERE lower(plan)=?
                AND NOT EXISTS(SELECT 1 FROM org_accounts WHERE member_id=org_enrollment.member_id
                               AND channel='email')""",(provider,))):
-        org_mailbox.receipt(db,actor,now,problem=reason)
-        if full and not db.execute("SELECT 1 FROM org_mail_requests WHERE member_id=?",(actor,)).fetchone():
+        # Pausing the key does not lose a member's persisted choice. Keep
+        # private follow-ups for requests which resume under a later grant.
+        terminal=full and not db.execute("SELECT 1 FROM org_mail_requests WHERE member_id=?",(actor,)).fetchone()
+        org_mailbox.receipt(db,actor,now,problem=reason,waiting=not terminal)
+        if terminal:
             db.execute("UPDATE org_enrollment SET plan='',decided_at=? WHERE member_id=?",(now,actor))
 
 
@@ -222,7 +227,7 @@ def tick(service,clock=time.time):
         providers=dict(db.execute("SELECT provider,revision FROM org_mail_pool WHERE enabled"))
         if not providers:
             return
-        pending=db.execute(_NEXT,(now,now)).fetchone()
+        pending=db.execute(_NEXT,(now,now,now)).fetchone()
     if pending:
         _provision(service,now,clock)
     for _ in range(4):

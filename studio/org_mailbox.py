@@ -33,10 +33,14 @@ def _target(db,actor,label):
         return matches[0]
 
 
-def _private(context):
-    voice=context.get("voice_request")
-    return not context.get("group_request") and (bool(org_replies.questions(context)) or
-           bool(voice and voice["source"]!="Meet"))
+def _destination(context):
+    """Follow the original private request across a delegation, never the colleague's reply."""
+    voice=context.get("voice_request") or context.get("voice_followup")
+    if context.get("group_request") or (voice and voice["source"]!="Studio call"):
+        return False,None
+    questions=set(org_replies.questions(context))
+    questions.update(row["id"] for row in context.get("owner_followups",()))
+    return bool(voice or questions),next(iter(questions)) if len(questions)==1 and not voice else None
 
 
 def request(db,actor,now,context,result):
@@ -48,6 +52,7 @@ def request(db,actor,now,context,result):
     if not target:
         return "I couldn’t identify one current member on my team. No inbox was requested."
     ident=target["id"]
+    private,question=_destination(context)
     mine=ident==actor
     subject="My" if mine else target["name"]+"’s"
     linked=db.execute("SELECT 1 FROM org_accounts WHERE member_id=? AND channel='email'",(ident,)).fetchone()
@@ -56,7 +61,7 @@ def request(db,actor,now,context,result):
         address=cloud_calendar.contacts(db).get(ident)
         if not address:
             return subject+" existing inbox needs verification. I didn’t request a duplicate."
-        if _private(context):
+        if private:
             return subject+" verified address is "+address+"."
         return subject+" inbox is already linked."
     available=inbox.options(db,ident)
@@ -73,10 +78,7 @@ def request(db,actor,now,context,result):
         db.execute("""INSERT INTO org_enrollment(member_id,issued_at,plan,decided_at) VALUES(?,?,?,?)
                      ON CONFLICT(member_id) DO UPDATE SET plan=excluded.plan,decided_at=excluded.decided_at""",
                    (ident,now,slot,now))
-    if _private(context):
-        questions=org_replies.questions(context)
-        # Never assign an unrelated question when several arrive together.
-        question=questions[0] if len(questions)==1 else None
+    if private:
         db.execute("""CREATE TABLE IF NOT EXISTS org_inbox_receipts(
             member_id TEXT NOT NULL, requester TEXT NOT NULL, question INTEGER, waiting INTEGER DEFAULT 0,
             PRIMARY KEY(member_id,requester))""")
@@ -84,7 +86,13 @@ def request(db,actor,now,context,result):
             ON CONFLICT(member_id,requester) DO UPDATE SET question=excluded.question""",(ident,actor,question))
     paused=db.execute("SELECT retry_at>? FROM org_mail_pool WHERE provider=?",(now,slot)).fetchone()[0]
     return subject+(" inbox request is waiting for the provider." if paused else
-                    " inbox request is queued for verification.")+(" I’ll follow up here." if _private(context) else "")
+                    " inbox request is queued for verification.")+(" I’ll follow up here." if private else "")
+
+
+def retired(db,ident,now):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_inbox_receipts'").fetchone():
+        db.execute("DELETE FROM org_inbox_receipts WHERE requester=?",(ident,))
+        receipt(db,ident,now)
 
 
 def receipt(db,ident,now,*,address=None,problem=None,waiting=False):
@@ -97,7 +105,9 @@ def receipt(db,ident,now,*,address=None,problem=None,waiting=False):
                 "SELECT 1 FROM org_members WHERE id=? AND active",(actor,)).fetchone():
             continue
         target=_target(db,actor,ident)
-        if not target:
+        if not target and not db.execute("SELECT active FROM org_members WHERE id=? AND active",(ident,)).fetchone():
+            text="That member left the team. I can’t verify a new inbox for them."
+        elif not target:
             text="The reporting line changed. Check with the current manager about that inbox."
         elif problem:
             text=problem

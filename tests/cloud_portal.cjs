@@ -563,6 +563,16 @@ test("Settings distinguish one saved key from eight simultaneous turns and separ
   assert.deepEqual(posts,[]);
 });
 
+test("Email and calendar have independent receipts even with the worker online",async t=>{
+  const {p,config,open}=await portal(t,{width:320});
+  config.mail={linked:5,attention:0,recent:4};
+  config.calendar={state:"unknown",seen:null};
+  await open("/#settings");
+  assert.match(await p.textContent("#heartbeat"),/Worker online/);
+  assert.match(await p.textContent("#mail-health"),/5 linked.*4 checked.*paused/);
+  assert.match(await p.textContent("#calendar-health"),/No calendar check/);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
 test("Team overrides add, reveal, replace, and remove only the selected key at the global revision",async t=>{
   const {p,open,posts}=await routed(t);
   const teamKey=key+"2020",replacement=key+"3030";
@@ -1997,6 +2007,42 @@ test("A dedicated mail connection stays scoped across service switches and refre
   await p.waitForSelector("#resource-status:has-text('3 inboxes')");
   assert.equal(posts[1].body.revision,1);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+test("Mail scope stays personal if a member leaves before a key is entered",async t=>{
+  const {p,posts,handlers}=await resourcesPage(t,{width:320});
+  await p.selectOption("#provider","agentmail");
+  await p.selectOption("#mail-member","dev-1");
+  const before=handlers.snapshot();
+  handlers.snapshot=()=>({...before,version:8,members:before.members.filter(m=>m.id!=="dev-1")});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#provider-help:has-text('left')");
+  await p.click("#resource-refresh");
+  await p.waitForFunction(()=>document.querySelector("#mail-member").selectedOptions[0].text.includes("Former member"));
+  assert.equal(await p.inputValue("#mail-member"),"dev-1");
+  assert.ok(await p.isDisabled("#compute-key"));
+  assert.ok(await p.isDisabled("#compute-save"));
+  assert.equal(posts.length,0);
+  await p.selectOption("#mail-member","eng");
+  assert.ok(await p.isEnabled("#compute-key"));
+});
+test("Mail check clears its success on an automatic refresh after revocation",async t=>{
+  const {p,inventory,handlers}=await resourcesPage(t,{width:320});
+  const slot="botsinbox:dev-1";
+  inventory.servers.sequencer.configured=true;
+  inventory.providers[slot]={configured:true,revision:1,hint:"saved"};
+  handlers.resource=()=>({...inventory,check:{status:"ok",count:1,more:false}});
+  await p.selectOption("#server","sequencer");
+  await p.click("#resource-refresh");
+  await p.waitForSelector("#resource-refresh:enabled");
+  await p.selectOption("#provider","botsinbox");
+  await p.selectOption("#mail-member","dev-1");
+  await p.click("#compute-check");
+  await p.waitForSelector("#resource-status:has-text('1 inbox')");
+  assert.match(await p.textContent("#resource-status"),/Developer connected · 1 inbox$/);
+  inventory.providers[slot]={configured:false,revision:2};
+  await p.clock.fastForward(31000);
+  await p.waitForSelector("#provider-state:has-text('No key saved')");
+  assert.equal(await p.textContent("#resource-status"),"");
 });
 test("Reconnect uses only selected BotsInbox metadata and never uploads an unrelated file",async t=>{
   const {p,code,posts,handlers}=await resourcesPage(t,{width:390});

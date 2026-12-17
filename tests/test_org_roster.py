@@ -10,6 +10,21 @@ from studio import org_projects, org_roster as roster
 
 
 class RosterTests(TestCase):
+    def test_workspace_bootstrap_rolls_back_schema_and_team_together(self):
+        from studio import org_store
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"workspace.db"
+            with patch("studio.org_chat.upgrade",side_effect=RuntimeError("interrupted")):
+                with self.assertRaisesRegex(RuntimeError,"interrupted"):
+                    org_store.init(path,100)
+            with org_store.database(path) as db:
+                self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'org_%'").fetchone())
+            org_store.init(path,101)
+            org_store.init(path,102)
+            with org_store.database(path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],len(self.members()))
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+
     def setUp(self):
         self.db = self.open_db(":memory:")
         roster.bootstrap(self.db, 100)

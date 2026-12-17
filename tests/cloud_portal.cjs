@@ -73,6 +73,7 @@ async function portal(t,{role="owner",width=1150}={}){
         expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
       }
       if(op==="briefing"){
+        if(url.searchParams.has("item"))expected.push("item");
         if(url.searchParams.has("kind"))expected.push("kind");
         if(url.searchParams.has("page"))expected.push("page");
       }
@@ -2422,3 +2423,135 @@ for(const width of [320,1180]){
     assert.ok(!(await p.content()).includes("only-to-provider"));
   });
 }
+
+for(const width of [320,390,1180])test("Briefs load on demand and keep questions editable at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});
+  user.briefing=true;
+  const project={id:7,category:"Project",lead_id:"eng",title:"Test checkout",status:"active",updated_at:now};
+  const item={...project,category:"Case",status:"unanswered"};
+  let asked=[],pass=0;
+  handlers.briefing=(_a,_b,_c,params)=>{
+    const ref=params.get("item");
+    if(!ref)return {items:[project,item],threads:[],retired:[],tick:++pass};
+    asked.push(ref);
+    if(ref==="project:7")return {...project,body:"Brief only",latest:"A newer note",blocker:"Pending example",
+      manager_id:"coordinator",work:{id:11,title:"Receipt",body:"Matched twice."}};
+    return {...item,criteria:"Two independent checks",next_action:"Check the number."};
+  };
+  await open("/#activity");
+  await p.waitForSelector(".initiative");
+  assert.deepEqual(asked,[]);
+  const a=p.locator(".initiative").first(),b=p.locator(".initiative").last();
+  await a.getByText("Details · Project #7").click();
+  await a.getByText("A newer note").waitFor();
+  await a.getByText("Matched twice.").waitFor();
+  await b.getByText("Details · Case #7").click();
+  await b.getByText("Two independent checks").waitFor();
+  await p.clock.runFor(11000);
+  assert.equal(await a.getByText("Pending example").isVisible(),true);
+  assert.deepEqual(asked,["project:7","case:7"]);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await b.getByText("Ask lead").click();
+  const draft=await p.inputValue("#draft");
+  assert.match(draft,/case #7/);assert.doesNotMatch(draft,/Two independent/);
+  await p.fill("#draft","What evidence do we still need?");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Stale and archived filters preserve the chat and the draft at "+width,async t=>{
+  const {p,open,handlers,posts,config}=await inboxFixture(t,width);
+  let archived=true;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=(_a,_b,_c,params)=>({items:[],retired:[],archived_groups:+archived,stale_groups:1,
+    threads:(!archived||params.has("kind"))?[{thread:"group:8",title:"Team checks",preview:"Updates?",stale:true,archived}]:[]});
+  handlers.conversation=thread=>({thread,group:{id:8,revision:1,members:["dev-1","eng"],
+    changes:[{created_at:now,after_event:4,actor:"eng",action:"checked",members:["dev-1"]}],
+    status:{archived,stale:true,waiting:["dev-1"],reason:"No reply yet.",checkpoint:"shown"}},
+    items:[{id:4,member_id:"eng",created_at:now-5000,body:"Updates?"}]});
+  handlers.group=body=>{archived=false;return {version:config.version,archived:false};};
+  await open("/#activity");
+  await p.click("#archived-filter");
+  await p.waitForSelector("#conversations .stale");
+  assert.equal(await p.locator("#conversations .stale").evaluate(b=>b.clientWidth<b.parentElement.clientWidth),true);
+  await p.click("#stale-filter");
+  await p.locator("#conversations button").click();
+  await p.getByText("Sam asked Alex Reed for an update").waitFor();
+  assert.match(await p.textContent("#sector"),/Stale.*Archived/);
+  assert.equal(await p.locator("#sector").evaluate(b=>b.scrollWidth<=b.clientWidth),true);
+  if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  await p.getByText(/Waiting for Alex Reed/).waitFor();
+  await p.fill("#draft","What is blocked?");
+  await p.getByText("Restore group",{exact:true}).click();
+  await p.getByText("Archive group",{exact:true}).waitFor();
+  assert.equal(await p.inputValue("#draft"),"What is blocked?");
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.checkpoint,"shown");
+  assert.equal(posts[0].body.action,"restore_group");
+  assert.equal(await p.evaluate(()=>document.querySelector("#detail").scrollWidth<=innerWidth),true);
+});
+
+test("A new reply clears obsolete group confirmations",async t=>{
+  const {p,open,handlers,config}=await inboxFixture(t,320);
+  let archived=false;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:6",title:"Team"}]});
+  handlers.conversation=thread=>({thread,group:{id:6,revision:1,members:["dev-1","eng"],
+    status:{archived,checkpoint:"shown"}},items:[]});
+  handlers.group=()=>{archived=true;return {version:config.version,archived:true};};
+  await open("/#activity");
+  await p.locator("#conversations button").click();
+  await p.waitForSelector("#manage-group");
+  if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  await p.getByText("Archive group",{exact:true}).click();
+  await p.getByText("Restore group",{exact:true}).waitFor();
+  assert.match(await p.textContent("#receipt"),/Archived/);
+  archived=false;await p.clock.fastForward(4000);
+  await p.getByText("Archive group",{exact:true}).waitFor();
+  assert.equal(await p.textContent("#receipt"),"");
+});
+
+test("Restoring the last group on an older page returns to the groups that remain",async t=>{
+  const {p,open,handlers,config}=await inboxFixture(t,320);
+  let archived=true;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=(_a,_b,_c,q)=>({items:[],retired:[],archived_groups:archived?129:128,
+    more_threads:archived&&!q.has("page"),threads:q.has("page")?
+      (archived?[{thread:"group:8",title:"Older room",archived}]:[]):
+      [{thread:"group:9",title:"Recent room",archived:true}]});
+  handlers.conversation=thread=>({thread,group:{id:8,revision:1,members:["dev-1","eng"],
+    status:{archived,checkpoint:"shown"}},items:[]});
+  handlers.group=()=>{archived=false;return {version:config.version,archived:false};};
+  await open("/#activity");
+  await p.click("#archived-filter");
+  await p.click("#chat-more");
+  await p.locator("#conversations button:has-text('Older room')").click();
+  await p.waitForSelector("#manage-group");
+  if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  await p.getByText("Restore group",{exact:true}).click();
+  await p.getByText("Archive group",{exact:true}).waitFor();
+  await p.click("#close");
+  await p.locator("#conversations button:has-text('Recent room')").waitFor();
+  assert.equal(await p.isVisible("#chat-back"),false);
+});
+
+for(const width of [320,1180])test("Quiet group selection is independent of Trash at "+width,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);
+  let archived=0;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.cleanup=()=>({items:[],deleted:[],quiet:archived?[]:Array.from({length:40},(_,i)=>({
+    title:"Same title",group_id:i+1,sender:i?"dev-1":"eng",preview:"Same opening",key:"k"+i}))});
+  handlers.group=body=>({archived:archived=body.selected.length});
+  await open("/#activity");
+  await p.click("#open-inbox");await p.click("#organize>summary");
+  await p.getByText("Quiet groups (40)").click();
+  assert.equal(await p.getByRole("checkbox",{name:/Group #1 · Sam/}).count(),1);
+  assert.equal(await p.getByRole("checkbox",{name:/Group #2 · Alex Reed/}).count(),1);
+  await p.getByText("Select all quiet groups").click();
+  await p.getByRole("button",{name:"Archive 40 groups"}).click();
+  await p.getByText("Archived 40 groups.").waitFor();
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].op,"group");
+  assert.equal(posts[0].body.action,"archive_quiet");
+  assert.equal(posts[0].body.selected.length,40);
+  assert.equal(await p.evaluate(()=>document.querySelector("#chat-inbox").scrollWidth<=innerWidth),true);
+});

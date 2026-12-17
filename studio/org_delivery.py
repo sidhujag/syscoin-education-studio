@@ -64,7 +64,7 @@ def _review_items(db, actor, refs, items, remaining):
     return remaining
 
 
-def packet(db, actor, *, now=None, media=None, reading=None):
+def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
     from . import org_coordination, org_projects
 
     rows = db.execute("""SELECT e.id,e.member_id AS sender,e.kind,e.title,e.body,e.created_at,e.work_id,
@@ -163,6 +163,8 @@ def packet(db, actor, *, now=None, media=None, reading=None):
         if position < len(refs):
             break
 
+    if not reading and not requested:
+        requested.extend(priorities[:MAX_PROJECTS])
     projects = org_projects.context(db, {"id":actor}, requested_id=requested or None)
     if studio and projects:
         # Pick just the invited source. Without a direct invitation, use

@@ -14,9 +14,10 @@ class Briefing(TestCase):
         for expected in (401,403):
             if expected==403:
                 self.login("reader")
-            for query in ("briefing","conversation&member=dm:coordinator","inbox","cleanup"):
+            for query in ("briefing","briefing&item=project:1","briefing&item=case:1",
+                          "briefing&kind=archived","conversation&member=dm:coordinator","inbox","cleanup"):
                 self.assertEqual(self.client.get(web.API+query).status_code,expected)
-            for action in ("group-message","seen","cleanup"):
+            for action in ("group","group-message","seen","cleanup"):
                 self.assertEqual(self.client.post(web.API+action,json={}).status_code,expected)
 
     def test_only_real_owner_messages_replies_and_tags_notify(self):
@@ -53,6 +54,9 @@ class Briefing(TestCase):
         self.assertEqual(first.status_code,200,first.text)
         self.assertEqual(first.json()["items"][0]["title"],"New developer guide")
         self.assertNotIn("Hidden detail",first.text)
+        detail=self.client.get(web.API+"briefing&item=project:1")
+        self.assertEqual(detail.status_code,200,detail.text)
+        self.assertEqual(detail.json()["body"],"Hidden detail")
         version=self.client.get(web.API+"settings").json()["version"]
         sent=self.client.post(web.API+"message",json=dict(member_id="coordinator",version=version,
                    request_id="ask-guide",body="What is left for the developer guide?"))
@@ -62,6 +66,63 @@ class Briefing(TestCase):
         self.assertEqual(brief["threads"][0]["thread"],"dm:coordinator")
         self.assertNotIn("developer guide",client.get(web.API+"snapshot").text)
         self.assertIn("What is left",client.get(web.API+"conversation&member=dm:coordinator").text)
+
+    def test_project_and_case_have_separate_read_only_details(self):
+        self.login()
+        with org_store.database(self.service.swarm.db_path,write=True) as db:
+            db.execute("""INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,status,created_at,updated_at)
+                VALUES('coordinator','coordinator','engineering','Guide','Plain language','blocked',1,2)""")
+            db.execute("""INSERT INTO org_project_updates(project_id,member_id,kind,title,body,status,manager_id,lead_id,created_at)
+                VALUES(1,'engineering','update','Guide','Missing example','blocked','coordinator','engineering',2)""")
+            db.execute("UPDATE org_projects SET last_update=1,blocker='Needs a writer'")
+            db.execute("""INSERT INTO org_cases(id,revision,lead_id,title,criteria,next_action,due_at,
+                call_budget,remaining_calls,status,created_at,updated_at,draft) VALUES(
+                1,1,'engineering','Guide','Two examples','Confirm wording',20,5,5,'unanswered',1,1,'internal draft')""")
+        url=web.API+"briefing&item="
+        result=self.client.get(url+"project:1").json()
+        self.assertEqual((result["body"],result["latest"],result["blocker"]),
+                         ("Plain language","Missing example","Needs a writer"))
+        case=self.cold(self.client).get(url+"case:1")
+        self.assertEqual(case.json()["criteria"],"Two examples")
+        self.assertNotIn("internal draft",case.text)
+        self.assertNotIn("Plain language",case.text)
+        for key in ("other:1","project:0","case:1&kind=dm","case:1&item=project:1"):
+            self.assertEqual(self.client.get(url+key).status_code,400)
+        self.assertEqual(self.client.get(url+"project:2").status_code,409)
+        with org_store.database(self.service.swarm.db_path,write=True) as db:
+            from studio import org_coordination
+            key=org_coordination.create(db,3,dict(track="engineering",title="Held brief",body="Owner-only instructions."))["project_id"]
+            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',1,?)",(key,))
+            org_coordination.owner_review(db,4,dict(project_id=key,
+                revision=org_coordination.brief(db,key)["revision"],decision="archive"))
+        self.assertEqual(self.client.get(url+"project:1").status_code,409)
+        self.assertNotIn("Missing example",self.client.get(url+"project:1").text)
+
+    def test_quiet_selection_replays_and_the_next_post_reopens_the_group(self):
+        self.login()
+        now=int(time.time())
+        with org_store.database(self.service.swarm.db_path,write=True) as db:
+            g=org_chat.change(db,now-5000,dict(action="create_group",members=["developers","marketing"],
+                               title="Announcement"),actor="engineering")["group_id"]
+            org_chat.post(db,now-4999,dict(group_id=g,revision=1,body="For information only."),
+                          actor="engineering",opening=True)
+        client=self.client
+        item,=client.get(web.API+"cleanup").json()["quiet"]
+        version=client.get(web.API+"snapshot").json()["version"]
+        data=dict(version=version,request_id="clean-once",action="archive_quiet",selected=[item["key"]])
+        for session in (client,self.cold(client)):
+            result=session.post(web.API+"group",json=data)
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(result.json()["archived"],1)
+            self.assertFalse(session.get(web.API+"briefing&kind=group").json()["threads"])
+            self.assertEqual(session.get(web.API+"briefing&kind=archived").json()["archived_groups"],1)
+        status=client.get(web.API+"conversation&member=group:1").json()["group"]["status"]
+        self.assertTrue(status["archived"])
+        self.assertEqual(client.post(web.API+"group-message",json=dict(group_id=g,revision=1,
+            version=version,request_id="new-post",body="Any updates?")).status_code,200)
+        self.assertEqual(client.get(web.API+"briefing").json()["archived_groups"],0)
+        self.assertEqual(client.post(web.API+"group",json=dict(action="restore_group",group_id=g,
+            version=version,request_id="old-restore",checkpoint=status["checkpoint"])).status_code,409)
 
     def test_group_membership_fences_and_exact_replays(self):
         self.login()

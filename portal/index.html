@@ -44,6 +44,8 @@
 <div class="segments" id="chat-filter" aria-label="Filter conversations">
 <button data-kind="" aria-pressed="true">All</button><button data-kind="dm">Direct</button>
 <button data-kind="group">Groups</button><button data-kind="pair">Between agents</button>
+<button data-kind="stale" id="stale-filter" aria-pressed="false" hidden>Stale</button>
+<button data-kind="archived" id="archived-filter" aria-pressed="false" hidden>Archived</button>
 </div>
 <button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section>
 </div>
@@ -264,6 +266,7 @@
 </div>
 <section id="person-more" hidden>
 <p id="description"></p>
+<div id="group-status" hidden></div>
 <div id="reports"></div>
 <div id="recent"></div>
 </section>

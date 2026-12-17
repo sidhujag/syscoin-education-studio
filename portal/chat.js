@@ -258,6 +258,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}
       }
       article.append(head);
       const bubble=node("div","bubble");
+      if(item.subject)bubble.append(node("strong","",item.subject),node("br"));
       if(item.reply){
         const back=node("button","quote");
         back.append(quote(item.reply));back.title="View quoted message";
@@ -288,7 +289,9 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory}
       const verb=change.action==="created"?"created the group"+(names?" with "+names:""):
         change.action==="left"?"left the group":change.action==="removed"?
         (names?"removed "+names:"left the group"):(names?"added "+names:"joined the group");
-      const marker=node("p","membership",who+" "+verb);
+      const marker=node("p","membership",change.action==="concluded"?
+        (change.actor?"Concluded · Everyone agreed":"Concluded · Everyone left"):
+        change.action==="checked"?who+" asked "+names+" for an update":who+" "+verb);
       marker.title=new Date(change.created_at*1000).toLocaleString();
       const position=list.items.findIndex(item=>item.id>change.after_event);
       entries.splice(position<0?list.items.length:position,0,marker);

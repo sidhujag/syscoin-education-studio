@@ -112,6 +112,10 @@ def continuation(swarm, key, clock, result, usage, who, context, revisions, inpu
         runtime._receipt(db,key,now,usage,"completed","Searched Studio memory")
         ctl=store.settings(db)
         step=runtime._reserve(db,ctl,actor,now,slot=slot,model=model)[0]
+        from . import org_checkins
+        if org_checkins.early(db,key):
+            # The answer still belongs to the same operational check.
+            db.execute("UPDATE org_checkins SET turn=? WHERE turn=?",(step,key))
         # Losing the worker between calls would otherwise repeat the paid lookup.
         if not org_dispatch.bind(db,actor,step,follows_lookup=True):
             raise runtime.Interrupted()

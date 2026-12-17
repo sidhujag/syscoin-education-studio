@@ -178,6 +178,13 @@ reasoning cost. Regular hires grow with experience. Explain the need and cost tr
     for gap in exceptions:
         by_lead[gap["via"]]=by_lead.get(gap["via"],0)+gap["missing"]
     context["review_exceptions"]={"total":len(exceptions),"by_lead":by_lead,"oldest":exceptions[:12]}
+    if context.get("team_check"):
+        guide+="""
+Check team_check for blocked or quiet reports. Respect planned waits and existing work.
+Resolve the specific need, continue the original discussion or give a relevant assignment when useful.
+Branch counts summarize older needs below that lead. Check whether your leads have supported their teams.
+Skip busywork and blanket status requests. A quiet period alone is not evidence of poor performance.
+This is operational support, separate from a formal assessment."""
     if context["review_due"]:
         cycle=db.execute("SELECT due,cursor FROM org_review_cycles WHERE manager=?",(actor,)).fetchone()
         due=cycle[0] if cycle else who["review_at"]

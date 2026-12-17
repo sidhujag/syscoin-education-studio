@@ -137,6 +137,12 @@ def recover_tags(db, now):
             continue  # An unknown, ambiguous or ineligible old tag is not a new request.
 
 
+def informational(body):
+    return bool(re.search(
+        r"\b(?:no (?:response|reply|action) (?:is )?(?:needed|required)|for (?:reference|information) only|"
+        r"no (?:hace falta|se requiere) (?:responder|respuesta))\b",body,re.I))
+
+
 def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False, recover=False):
     """Only tag current members. An open question has one designated responder."""
     people=list(db.execute("""SELECT m.id,m.name,m.rank,r.member_id IS NOT NULL AS reader
@@ -155,9 +161,7 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         if _mentions(db,body,directory)!=targets:
             return []
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
-    if sender!="owner" and re.search(
-            r"\b(?:no (?:response|reply|action) (?:is )?(?:needed|required)|for (?:reference|information) only|"
-            r"no (?:hace falta|se requiere) (?:responder|respuesta))\b",body,re.I):
+    if sender!="owner" and informational(body):
         return []
     if (not targets and not (sender!="owner" and org_chat.owner_tag(body))
             and (sender=="owner" or opening or question or "?" in body or "？" in body)):
@@ -244,11 +248,12 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None,include_waiting=False):
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
-    rows=db.execute("""SELECT r.*,m.id AS actor,e.member_id AS sender,parent.room AS return_room,
+    rows=db.execute("""SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,
+                parent.room AS return_room,
                 CASE WHEN r.answer IS NOT NULL THEN (
                     SELECT max(h.created_at)+1800 FROM org_chat_routes child JOIN org_events h ON h.id=child.event
                     JOIN org_members delegate ON delegate.id=child.member
@@ -268,8 +273,11 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False):
           AND (parent.room IS NULL OR p.joined_after<parent.event)
           AND m.active AND (:actor IS NULL OR m.id=:actor) AND (:all OR priority)
           AND (r.room IS NULL OR c.joined_after<r.event)
-          AND ((r.answer IS NULL AND r.room IS NOT NULL) OR (r.answer IS NOT NULL AND NOT reader))
-        ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"since":now-1800}).fetchall()
+          AND ((r.answer IS NULL AND (r.room IS NOT NULL OR
+               (:visibility AND parent.room IS NOT NULL AND e.created_at>:since)))
+               OR (r.answer IS NOT NULL AND NOT reader))
+        ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,
+                "since":now-1800,"visibility":group_status}).fetchall()
     if not include_waiting:
         rows=[r for r in rows if r["waiting_until"] is None]
     if not rows:

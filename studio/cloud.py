@@ -148,6 +148,10 @@ class Service:
         if op in ("briefing","conversation"):
             from . import cloud_briefing
             if op=="briefing":
+                if "item" in data:
+                    if len(data)!=1:
+                        raise ValueError("Open a work item or a page separately.")
+                    return response(cloud_briefing.details(self.swarm,data["item"]))
                 return response(cloud_briefing.read(self.swarm,kind=data.get("kind",""),
                     page=organization._cursor(data,"page") or 1))
             return response(cloud_briefing.conversation(self.swarm,member,organization._cursor(data,"before")))
@@ -256,11 +260,16 @@ class Service:
                 if op=="steer":
                     fields.add("task_id")
             elif op=="group":
+                from . import org_groups
                 action = data.get("action")
-                if action not in ("create_group","add_group","remove_group"):
+                if action in org_groups.OWNER_ACTIONS:
+                    fields.add("action")
+                    fields |= {"selected"} if action=="archive_quiet" else {"group_id","checkpoint"}
+                elif action in ("create_group","add_group","remove_group"):
+                    fields |= {"action","members","teams"}
+                    fields |= {"title"} if action=="create_group" else {"group_id","revision"}
+                else:
                     return error(400, "Select a group action.")
-                fields |= {"action","members","teams"}
-                fields |= {"title"} if action=="create_group" else {"group_id","revision"}
             elif op=="group-message":
                 fields |= {"group_id","revision","body"}
             elif op == "control":
@@ -422,7 +431,7 @@ def routes(service=None):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before"} if op in ("messages","conversation") else
                    {"op","job","before"} if op=="engineering" else
-                   {"op","kind","page"} if op=="briefing" else {"op"})
+                   {"op","kind","page","item"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
             return error(400, "Invalid query.")
         if any(sum(part.strip().split("=",1)[0] == name for line in header.getlist("cookie")
@@ -457,7 +466,7 @@ def routes(service=None):
                 data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique)
             except (RecursionError,ValueError):
                 return error(400, "Invalid request.")
-            lists = ({"members","teams"} if op=="group" else {"media"} if op in ("message","group-message")
+            lists = ({"members","teams","selected"} if op=="group" else {"media"} if op in ("message","group-message")
                      else {"selected"} if op=="cleanup" else set())
             if op=="voice" and len(raw)>12288 and (not isinstance(data,dict) or data.get("action")!="update"):
                 return error(413, "Request too large.")
@@ -467,7 +476,7 @@ def routes(service=None):
                     for k,v in data.items()):
                 return error(400, "Invalid request.")
         elif op == "briefing":
-            data = {k:query[k] for k in ("kind","page") if k in query}
+            data = {k:query[k] for k in ("kind","page","item") if k in query}
         elif op == "engineering":
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:

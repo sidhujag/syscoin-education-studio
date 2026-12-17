@@ -46,7 +46,7 @@ const voice=voicePanel(api,(id,ended)=>{
 });
 let inboxTarget=null;
 const conversation=()=>selected&&(thread||"dm:"+selected);
-const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,
+const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,version:()=>state.version,
   reading(latest=true){
     const box=$("messages");
     if(!selected||!$("detail").open||document.hidden||!document.hasFocus()||
@@ -128,13 +128,17 @@ function elapsed(t){
 function avatar(p){
   return node("span","avatar",p.name.split(/\s+/u).slice(0,2).map(s=>s[0]).join(""));
 }
+function lastActivity(p){
+  if(p.last_turn)return "Last turn · "+elapsed(p.last_turn);
+  return p.last_at?"Shared "+elapsed(p.last_at):"No shared updates";
+}
 function personCard(p,cls=""){
   const b=node("button","person "+cls);
   b.dataset.member=p.id; b.dataset.sector=p.sector;
   const body=node("span","copy");
   body.append(node("strong","",p.name),node("small","",p.role));
   const reports=cls?state.members.filter(m=>m.manager_id===p.id).length:0;
-  const detail=p.live?.map(a=>a.label).join(" · ")||(p.working?"Working now":(reports?reports+" direct report"+(reports===1?"":"s"):elapsed(p.last_at)));
+  const detail=p.live?.map(a=>a.label).join(" · ")||(p.working?"Working now":(reports?reports+" direct report"+(reports===1?"":"s"):lastActivity(p)));
   body.append(node("span","time"+(p.working?" active":""),detail));
   if(p.live?.length)b.dataset.phase=p.live[0].label;
   b.append(avatar(p),body);
@@ -386,6 +390,7 @@ function memberName(id){
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
 function resetThread(){
+  $("group-status").hidden=true;$("group-status").replaceChildren();
   inboxTarget=null;inbox.release();
   stopWatching();
   waitingRoster=null;
@@ -418,6 +423,51 @@ function showConversation(row){
   $("pages").hidden=$("send").hidden=true;$("chat").hidden=false;
   if(!$("detail").open)$("detail").showModal();refresh();
 }
+const groupReceipts={restore:"Back in Groups.",archive:"Archived. A new message will bring it back.",
+  done:"Concluded.",vote:"Your agreement was recorded."};
+function groupStatus(group){
+  const box=$("group-status"),s=group.status;
+  box.hidden=!s;
+  if(!s)return;
+  const receipt=$("receipt").textContent;
+  if((receipt===groupReceipts.archive&&!s.archived)||(receipt===groupReceipts.restore&&s.archived)||
+     (receipt===groupReceipts.done&&!s.concluded)||
+     (receipt===groupReceipts.vote&&(!s.agreed||s.can_agree||s.concluded)))text("receipt","");
+  const labels=[s.concluded?"Concluded":s.stale?"Stale":"",s.archived?"Archived":""].filter(Boolean);
+  if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
+  const waiting=s.waiting?.map(memberName).join(", ");
+  const info=[waiting?"Waiting for "+waiting+".":"",s.reason,
+    !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to conclude.":""].filter(Boolean).join(" ");
+  const signature=JSON.stringify([s,info,!!messageCursor]);
+  if(box.dataset.key===signature&&box.childNodes.length)return;
+  box.dataset.key=signature;
+  const actions=node("div","buttons");
+  box.replaceChildren();
+  if(info)box.append(node("p","",info));
+  if(messageCursor){
+    box.append(node("small","","Return to the latest message to manage this discussion."));
+    return;
+  }
+  function option(action,label){
+    const button=node("button","",label);
+    button.type="button";
+    button.onclick=()=>{
+      if(busy||retired||!owner()||selected!=="group:"+group.id||box.dataset.key!==signature)return;
+      change(async()=>{
+        const result=await api("group",{action,group_id:group.id,checkpoint:s.checkpoint,
+          version:state.version,request_id:crypto.randomUUID()});
+        if(selected==="group:"+group.id&&!chat.hasDraft()&&!pendingPost)
+          text("receipt",action==="restore_group"?groupReceipts.restore:action==="archive_group"?
+            groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote);
+      });
+    };
+    actions.append(button);
+  }
+  if(s.can_agree)option("conclude_group","Agree to conclude");
+  if(s.archived)option("restore_group","Restore group");
+  else if(s.can_archive!==false)option("archive_group","Archive group");
+  box.append(actions);
+}
 function drawAudience(list){
   if(!list.group?.id){
     text("description","");
@@ -434,6 +484,7 @@ function drawAudience(list){
   const next=list.group;
   if(next.title)text("person",next.title);
   if(next.members.some(id=>!roster.has(id))){
+    $("group-status").hidden=true;
     $("post").disabled=true;
     $("audience").hidden=true;
     $("manage-group").hidden=true;
@@ -446,6 +497,7 @@ function drawAudience(list){
   const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
   const review=changed&&!!(chat.hasDraft()||pendingPost);
   text("sector",next.members.length+(next.members.length===1?" member":" members"));
+  groupStatus(next);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
   text("description",next.members.map(memberName).join(" · ")||"No current members");
@@ -491,12 +543,17 @@ function drawAudience(list){
   };
 }
 function drawBriefing(next){
+  if(chatPage>1&&!next.threads.length&&!next.more_threads){
+    changePage(chatPage-1);
+    return;
+  }
   site.check(next.items,expires());
   const same=briefing&&JSON.stringify(briefing)===JSON.stringify(next);
   briefing=next;
   if(same&&$("initiatives").childNodes.length)return;
   drawWork(next.items.slice(0,maxWork),{
     memberName, elapsed, available:id=>roster.has(id),
+    details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
     browser:item=>{
       if(!owner()||busy||retired)return;
       if(!(expires()>Date.now())){notice("Sign in again to review website access.");return;}
@@ -510,16 +567,26 @@ function drawBriefing(next){
     }
   });
   $("show-more").hidden=maxWork>=next.items.length;
-  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":"));
+  for(const kind of ["stale","archived"]){
+    const count=next[kind+"_groups"]||0,filter=$(kind+"-filter");
+    filter.hidden=!count&&chatKind!==kind;
+    filter.textContent=(kind==="stale"?"Stale":"Archived")+" ("+count+")";
+  }
+  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
+    ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
   const rows=filtered.slice(0,maxChats).map(row=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     copy.append(node("strong","",threadTitle(row)),node("small","",row.preview||"New conversation"));
     const badge=row.thread.startsWith("group:")?"# ":row.thread.startsWith("pair:")?"↔ ":"";
     if(badge)copy.firstChild.prepend(badge);
+    for(const kind of ["stale","concluded","archived"]){
+      if(row[kind])copy.append(node("span","chat-state "+kind,kind[0].toUpperCase()+kind.slice(1)));
+    }
     btn.append(copy,node("small","",row.created_at?elapsed(row.created_at):"New"));
     btn.onclick=()=>showConversation(row);return btn;
   });
-  $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty","Team chats will appear here.")]));
+  $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
+    chatKind==="archived"?"No archived groups.":chatKind==="stale"?"No stale groups.":"Team chats will appear here.")]));
   $("chat-back").hidden=chatPage===1;
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
@@ -533,7 +600,7 @@ for(const b of $("chat-filter").children)b.onclick=()=>{
   if(!briefing)return;
   for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(item===b));
   chatKind=b.dataset.kind;maxChats=6;
-  if(filterRemote||chatPage>1||briefing.more_threads){
+  if(filterRemote||chatPage>1||briefing.more_threads||["archived","stale"].includes(chatKind)){
     filterRemote=!!chatKind;
     changePage(1);return;
   }
@@ -562,7 +629,7 @@ function inspect(id){
   chat.begin({title:p.name,sub:p.role,person:true,owner:owner()});
   chat.presence(roster,selected,thread);
   const manager=roster.get(p.manager_id);
-  text("description",p.role+(manager?" · Reports to "+manager.name:"")+" · "+(p.working?"Working now":elapsed(p.last_at)));
+  text("description",p.role+(manager?" · Reports to "+manager.name:"")+" · "+(p.working?"Working now":lastActivity(p)));
   const reports=state.members.filter(m=>m.manager_id===id);
   $("reports").replaceChildren();
   if(reports.length){

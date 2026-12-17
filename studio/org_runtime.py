@@ -606,6 +606,16 @@ def _decision(db, now, who, proposal, context):
     return f"{target['name']} left the team."
 
 
+def _complete_held(db,actor,key,ctl,now,context,usage,title,report):
+    """A rejected proposal is a result for the request that caused this turn."""
+    from . import org_reviews, org_spoken
+    waiting=org_spoken.acknowledge(db,actor,now,context,key,report)
+    org_reviews.defer(db,actor,now,now+300)
+    db.execute("""UPDATE org_minds SET last_at=?,turns=turns+1,
+               next_at=CASE WHEN ? THEN ? ELSE next_at END WHERE id=?""",(now,waiting,now,actor))
+    _complete_turn(db,ctl,key,now,usage,title)
+
+
 def _staffing_held(db,who,key,ctl,now,context,usage,error):
     """Give the owner the actual outcome, without filing a proposed change as a fact."""
     from . import org_delivery
@@ -617,10 +627,7 @@ def _staffing_held(db,who,key,ctl,now,context,usage,error):
     report=event(db,now,actor,"waiting",title,text)
     org_chat.answer(db,actor,report,owner)
     event(db,now,actor,"returned",title,str(error))
-    from . import org_reviews
-    org_reviews.defer(db,actor,now,now+300)
-    db.execute("UPDATE org_minds SET last_at=?,turns=turns+1 WHERE id=?",(now,actor))
-    _complete_turn(db,ctl,key,now,usage,title)
+    _complete_held(db,actor,key,ctl,now,context,usage,title,report)
 
 
 def _finish(db, key, now, context, result, usage, observation, spec, trace=(), invited_through=0, *,
@@ -653,13 +660,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             # No part of the proposed handoff is evidence that it happened.
             # Leave the inbox intact and avoid repeating this paid turn immediately.
             title = "Studio assignment held"
-            event(db,now,actor,"blocked",title,
+            report_id=event(db,now,actor,"blocked",title,
                   "No job was created. Recheck the current permission, evidence and proposal before assigning.")
-            from . import org_reviews
-            org_reviews.defer(db,actor,now,now+300)
-            db.execute("UPDATE org_minds SET last_at=?,turns=turns+1 WHERE id=?",(now,actor))
-            _complete_turn(db,ctl,key,now,usage,title)
-            return
+            return _complete_held(db,actor,key,ctl,now,context,usage,title,report_id)
         report=f"Engineering received case #{receipt['case_id']} for a tested Studio patch.\n"+report
     declined = early_improvement and not (proposal and proposal.get("issue"))
     if who["reading_project"]:

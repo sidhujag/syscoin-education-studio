@@ -206,6 +206,19 @@ def refresh(service):
     """One bounded monitoring pass. No job claim, runner, arbitrary command or host input."""
     configs=_configs(service)
     batch=configs[:8]
+    if len(configs)>8:
+        # Failed hosts must take their turn too. Never use an attempted check
+        # as a successful heartbeat, and never hold the writer across SSH.
+        with org_store.database(service.swarm.db_path,write=True) as db:
+            org_fleet.install(db)
+            if not db.execute("SELECT 1 FROM pragma_table_info('org_servers') WHERE name='attempted'").fetchone():
+                db.execute("ALTER TABLE org_servers ADD COLUMN attempted INTEGER NOT NULL DEFAULT 0")
+            last={(slot,rev):stamp for slot,rev,stamp in db.execute(
+                "SELECT slot,revision,max(attempted,seen) FROM org_servers")}
+            batch=sorted(configs,key=lambda row:last.get(row[:2],0))[:8]
+            now=int(time.time())
+            db.executemany("UPDATE org_servers SET attempted=? WHERE slot=? AND revision=?",
+                           [(now,slot,rev) for slot,rev,_ in batch])
     with ThreadPoolExecutor(max_workers=8) as probes:
         samples=list(probes.map(lambda cfg:_probe(service,*cfg,monitor_only=True),batch))
     return dict(checked=len(batch),refreshed=samples.count(True),remaining=len(configs)-len(batch))

@@ -1395,6 +1395,28 @@ for(const width of [320,390,1180])test("Voice sources leave the composer usable 
   assert.equal(await p.inputValue("#draft"),"Question for after the call");
 });
 
+for(const width of [320,390,1180])test("Renewing a call guards drafts and returns to that chat without dialing at "+width,async t=>{
+  const {p,open,user,posts}=await portal(t,{width});
+  user.voice=true;user.expires_at=now+60;
+  await open();await p.locator('[data-member="eng"]').first().click();
+  await p.fill("#draft","Pending review.");
+  await p.click("#call");
+  p.once("dialog",d=>d.dismiss());
+  await p.click("#call-renew");
+  assert.equal(await p.inputValue("#draft"),"Pending review.");
+  assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());
+  await p.click("#call-renew");
+  await p.waitForSelector("#google button");
+  assert.equal(new URL(p.url()).hash,"#member=eng");
+  user.expires_at=now+28800;
+  await p.click("#google button");
+  await p.waitForSelector('#detail[open] #call[aria-label="Call Sam"]');
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.equal(new URL(p.url()).hash,"#team");
+  assert.deepEqual(posts.map(m=>m.op),["nonce","login"]);
+});
+
 test("Private voice offers renewal before the owner session runs out",async t=>{
   const {p,open,user,posts}=await portal(t);
   user.voice=true;user.expires_at=now+60;

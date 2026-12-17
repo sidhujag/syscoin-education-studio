@@ -153,6 +153,8 @@ class Departures(IsolatedAsyncioTestCase):
                 started.set()
                 await closed.wait()
                 yield words("Last words",500,800,"input")
+                if exit_kind=="shorten":
+                    yield words("Late words",11900,12080,"input")
                 if exit_kind=="lost receipt":
                     return
                 yield Item(type="session.closed",reason=reason,
@@ -193,6 +195,17 @@ class Departures(IsolatedAsyncioTestCase):
                     stop.set()
                 elif exit_kind=="withdraw":
                     events.clear()
+                elif exit_kind=="shorten":
+                    from dataclasses import replace
+                    with org_store.database(path) as db:
+                        start=db.execute("SELECT start FROM org_calls").fetchone()[0]
+                    events[actor]=replace(invite,end=start+12)
+                    while True:
+                        with org_store.database(path) as db:
+                            if db.execute("SELECT expires-start FROM org_calls").fetchone()[0]==12:
+                                break
+                        await asyncio.sleep(.01)
+                    stop.set()
                 elif exit_kind=="watcher lost":
                     watcher.cancel()
                 elif exit_kind!="calendar outage":
@@ -217,6 +230,9 @@ class Departures(IsolatedAsyncioTestCase):
             usage=cloud_usage.summary(db,now)
             failures=org_improve.voice_signals(db,now)["recent"]["counts"].get("delivery_failed",0)
             return status,usage["voice_seconds"],usage["voice_unreported"],failures
+
+    async def test_calendar_shortening_limits_buffered_words_but_keeps_receipt(self):
+        self.assertEqual(await self.simulate("shorten",seconds=12),("ended",12,0,0))
 
     async def test_final_usage_on_normal_and_intentional_exits(self):
         for kind in ("eof","withdraw","stop"):

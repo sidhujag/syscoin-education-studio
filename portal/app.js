@@ -13,6 +13,7 @@ let session, state, config, view="team", filter="", selected=null, currentUser, 
 let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
 let roster=new Map();
 let messageCursor=null;
+let returnMember=null;
 let direct=null;
 const replying=new Map();
 const slotNames={openai:"Default",engineering:"Engineering",marketing:"Marketing",developers:"Developers",community:"Community"};
@@ -503,6 +504,13 @@ function leaveChat(){
 }
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();leaveChat();};
+$("call-renew").onclick=e=>{
+  e.preventDefault();
+  if(!owner()||!selected||thread||busy||retired)return;
+  if(chat.hasDraft()&&!confirm("Discard the unsent draft?"))return;
+  // Only the roster ID travels through sign-in. Never store a private draft.
+  location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
+};
 function openPage(cursor){
   chat.page();messageCursor=cursor;version++;$("pages").hidden=true;
   $("messages").replaceChildren(node("p","empty","Loading messages…"));
@@ -624,6 +632,10 @@ async function refresh(){
     if(prefs)drawSettings(prefs);
     if(brief)drawBriefing(brief);
     if(chat)drawMessages(chat);
+    if(returnMember){
+      const id=returnMember;returnMember=null;
+      if(owner()&&session.voice&&view==="team"&&!selected&&roster.has(id))inspect(id);
+    }
     if(view==="engineering"&&owner()){
       issues.show(engineering,focusJob);
       if(engineering)focusJob=0;
@@ -812,6 +824,13 @@ document.addEventListener("visibilitychange",()=>{
 window.addEventListener("pagehide",clean);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
 (async()=>{
-  try{session=await api("session");currentUser=session.email;notice();navigate();}
+  try{
+    session=await api("session");currentUser=session.email;
+    if(location.hash.startsWith("#member=")){
+      returnMember=new URLSearchParams(location.hash.slice(1)).get("member");
+      history.replaceState(null,"","/#team");
+    }
+    notice();navigate();
+  }
   catch{if(!retired) {notice("Studio is unavailable. Refresh to reconnect.");}}
 })();

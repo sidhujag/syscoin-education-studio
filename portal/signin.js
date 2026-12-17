@@ -26,7 +26,8 @@ async function setup() {
         feedback.textContent = "Verifying your account…";
         try {
           await send("login", {credential});
-          location.replace(confirmOwner ? "/#settings" : "/");
+          const member=confirmOwner&&new URLSearchParams(location.hash.slice(1)).get("member");
+          location.replace(member ? "/#member="+encodeURIComponent(member) : confirmOwner ? "/#settings" : "/");
         } catch (e) { failed(e.message); }
       }
     });

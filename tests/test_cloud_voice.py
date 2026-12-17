@@ -357,6 +357,20 @@ class Live(TestCase):
         return json.loads(next(e["item"]["output"] for e in reply["events"]
                                if e.get("item",{}).get("call_id")==tool["call_id"]))
 
+    def test_private_explicit_quote_survives_live_delivery_and_redial(self):
+        quote="Project #41 uses https://guide.example/diagram"
+        self.dm(quote)
+        target=self.f.rows(self.f.owner,"SELECT max(event_id) FROM org_chat_log")[0][0]
+        for n in range(11):
+            self.dm("Separate topic "+str(n))
+        self.start()
+        self.f.action("message",member_id=self.actor,body="Update it to https://guide.example/new",
+                      request_id="explicit",reply_to=target,version=self.f.owner.settings()["version"])
+        self.assertIn(quote,str(self.commands()))
+        self.end()
+        self.ticket=secrets.token_urlsafe(24)
+        self.assertIn(quote,str(self.start()["input"]))
+
     def test_private_work_uses_one_normal_turn_after_start_and_links_to_its_report(self):
         self.start()
         work=call("studio_work",request="Compare both scales in the diagram and report the difference.")
@@ -383,6 +397,63 @@ class Live(TestCase):
         self.ticket=secrets.token_urlsafe(24)
         self.start()
         self.assertEqual(self.tool_output(read)["requests"],[])
+
+    def test_held_hire_closes_only_its_own_voice_request_across_workers(self):
+        self.actor="engineering-team"
+        self.start()
+        job=call("studio_work",request="Hire an RPC engineer for the global team.")
+        first=self.tool_output(job)
+        self.f.start(180)
+        original=dispatch.response
+        attempts=[]
+        def hire(result):
+            if request:=self.packet.get("voice_request"):
+                attempts.append(request["note"])
+                result["management"].update(action="hire",rank="staff",role="RPC engineer",
+                                            region="Global",reason="Add another client tester.")
+            return original(result)
+        with patch.object(dispatch,"response",side_effect=hire):
+            for at in (5,10,311,612):
+                self.f.tick(self.f.cold(),after=at)
+        self.assertEqual(attempts,[first["note"]])
+        status=self.tool_output(call("studio_status",refresh_servers=False))
+        report,=status["requests"]
+        self.assertEqual((report["state"],report["title"]),("reviewed","Staffing request held"))
+        self.assertIn("team is unchanged",report["report"])
+        self.assertEqual(self.f.rows(self.f.owner,
+            "SELECT count(*) FROM org_members WHERE active AND role='RPC engineer'"),[(1,)])
+        self.assertEqual(self.f.rows(self.f.owner,
+            "SELECT sum(charged) FROM org_turns WHERE result='Staffing request held'"),[(1,)])
+
+    def test_resume_voice_only_wakes_member_after_cooldown_without_extra_authorization(self):
+        self.actor="changes"
+        self.start()
+        self.f.start(36)
+        self.assertTrue(self.f.tick(self.f.worker))
+        self.tool_output(call("studio_work",request="Check the diagram."))
+        def lost():
+            raise TimeoutError()
+        self.f.during=lost
+        self.assertTrue(self.f.tick(self.f.worker,after=5))
+        self.f.during=None
+        self.assertTrue(self.tool_output(call("studio_status",refresh_servers=False))["held"])
+        cold=self.f.cold()
+        key,=cold.settings()["held_turns"]
+        self.f.action("control",action="resume_turn",turn_id=key["turn_id"],confirm_spend=True,
+                      version=cold.settings()["version"],request_id="resume-private")
+        self.assertFalse(self.f.tick(cold,after=15))
+        # SharedDispatch returns a manager's answer. This recipient is staff.
+        original=dispatch.response
+        def staff(result):
+            result.pop("team_lesson")
+            result.pop("management")
+            return original(result)
+        with patch.object(dispatch,"response",side_effect=staff):
+            self.assertTrue(self.f.tick(cold,after=130))
+        self.assertEqual(self.packet["you"]["id"],self.actor)
+        report,=self.tool_output(call("studio_status",refresh_servers=False))["requests"]
+        self.assertEqual(report["state"],"reviewed")
+        self.assertEqual(sum(actor==self.actor for actor,*_ in self.f.calls),2)
 
     def test_private_work_is_per_member_and_arrival_during_a_turn_waits_for_the_next(self):
         self.actor="engineering"
@@ -432,10 +503,29 @@ class Live(TestCase):
             for private in ("fixture-only","local.invalid","fixture-user","internal diagnostics","sha256:"):
                 self.assertNotIn(private,str(status))
             self.assertNotIn("refresh",self.tool_output(tool))
-            self.assertNotIn("refresh",self.tool_output(dict(tool,call_id="another")))
+            throttled=dict(tool,call_id="another")
+            self.assertNotIn("refresh",self.tool_output(throttled))
+            with patch.object(cloud_voice,"time") as clock:
+                clock.time.return_value=self.now+20
+                self.assertNotIn("refresh",self.tool_output(throttled))
             self.assertEqual(sample.call_count,3)
             dispatch.assert_not_called()
         self.assertFalse(self.f.owner.settings()["enabled"])
+
+    def test_explicit_refresh_rotates_past_unreachable_hosts_without_faking_freshness(self):
+        from studio import cloud_servers,org_fleet
+        configs=[("server-%016x"%i,1,{}) for i in range(10)]
+        with store.database(self.path,write=True) as db:
+            for slot,rev,_ in configs:
+                org_fleet.configure(db,slot,rev,slot,self.now-500)
+        with patch.object(cloud_servers,"_configs",return_value=configs), \
+                patch.object(cloud_servers,"_probe",return_value=None) as check:
+            for service in (self.f.owner,self.f.cold()):
+                result=cloud_servers.refresh(service)
+                self.assertEqual(result,dict(checked=8,refreshed=0,remaining=2))
+        self.assertEqual({c.args[1] for c in check.call_args_list},{s for s,_,_ in configs})
+        self.assertTrue(all(c.kwargs==dict(monitor_only=True) for c in check.call_args_list))
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT max(seen) FROM org_servers"),[(0,)])
 
     def test_meet_has_no_private_work_or_server_refresh_and_no_model_selected_member(self):
         from studio import cloud_servers

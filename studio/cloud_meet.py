@@ -78,10 +78,12 @@ def audio(event, bot):
 
 
 class Floor:
-    """Give one member the floor. Suppress other members hearing each other as users."""
+    """Shared room state. Track each attendee's window and give one member the floor."""
     def __init__(self):
         self.speaker=None
         self.until=0
+        self.limits={}
+        self.reserved=set()
 
     def other(self,actor):
         return self.speaker!=actor and time.monotonic()<self.until
@@ -344,8 +346,14 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
             await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=exc.args!=(_DEPART,))
         raise
     try:
+        # An edit can arrive while the reservation is still waiting for the
+        # database. Once registered, later edits update the same row directly.
+        floor.reserved.add(invite.ticket)
+        if floor.limits.get(invite.ticket,invite.end)<invite.end:
+            invite=replace(invite,end=floor.limits[invite.ticket])
+            await asyncio.to_thread(cloud_voice.shorten,service,invite.ticket,invite.end)
         async with lobby.slot() as (address,connected):
-            remaining=invite.end-int(time.time())
+            remaining=floor.limits.get(invite.ticket,invite.end)-int(time.time())
             if remaining<=0:
                 return
             plan=dict(meeting_url=invite.link,bot_name=await asyncio.to_thread(_name,service,invite),
@@ -376,7 +384,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                 async with asyncio.timeout(305):
                     await joined.wait()
                     socket=await connected
-                if time.time()>=invite.end:
+                if time.time()>=floor.limits.get(invite.ticket,invite.end):
                     return
                 key=await asyncio.to_thread(service.vault.for_sector,sector)
                 await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,address=invite.address)
@@ -412,6 +420,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
             if path:
                 await asyncio.to_thread(api,path+"/leave",{})
         finally:
+            floor.reserved.discard(invite.ticket)
             await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal)
 
 
@@ -447,10 +456,14 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                 if same and current.end<invite.end and not task.done():
                     invite=current
                     running[actor]=(invite,task)
+                    floor=floors[invite.room]
+                    floor.limits[invite.ticket]=invite.end
                     if timer:=shortened.pop(actor,None):
                         timer.cancel()
                     shortened[actor]=asyncio.get_running_loop().call_later(
                         max(0,invite.end-time.time()),depart,task,_DEPART)
+                    if invite.ticket in floor.reserved:
+                        await asyncio.to_thread(cloud_voice.shorten,service,invite.ticket,invite.end)
                 if task.done() or not same or time.time()>=invite.end:
                     if timer:=shortened.pop(actor,None):
                         timer.cancel()

@@ -51,14 +51,7 @@ def _packet(db, swarm, actor, message, now, *, identity_at=None):
         raise store.Conflict("Review the latest message.")
     # Use the same private identity, quote handling, voice history and scoped
     # retrieval as a call. Retrieval runs locally, never as another model turn.
-    # The private UI already resolved the quote in this exact thread and
-    # checked the source hold. Keep the same context in a one-off reply.
-    text=item["body"]
-    quote=item.get("reply")
-    if (quote and quote["member_id"] in ("owner",actor)
-            and org_readers.visible(who,quote["body"])):
-        author="you" if quote["member_id"]==actor else "the owner"
-        text=f'In reply to {author} (“{quote["body"]}”) — {text}'
+    text=next(org_spoken._with_quotes(db,actor,now,[item]))[1]
     history=org_spoken.history(db,actor,now)
     if history and history[-1]["role"]=="user" and history[-1]["source"]=="Studio" and history[-1]["text"] in (text,item["body"]):
         history.pop()
@@ -186,7 +179,7 @@ def reply(service, data, *, clock=time.time):
             return dict(id=message,state="answered",report=report)
         if successor:=_answered(db,actor,message):
             return successor
-        if (ticket:=latest(db,actor,at)) and ticket["id"]==message and ticket["state"]=="pending":
-            return ticket
         sent=db.execute("SELECT sent_at FROM org_turns WHERE id=?",(key,)).fetchone()[0]
+        if sent is None and (ticket:=latest(db,actor,at)) and ticket["id"]==message and ticket["state"]!="saved":
+            return ticket
         return dict(id=message,state="unconfirmed" if sent is not None else "saved",notice=notice)

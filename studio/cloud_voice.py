@@ -158,6 +158,14 @@ def reserve(service, actor, ticket, *, room="", expiry=None):
         return profile,who["sector"]
 
 
+def shorten(service,ticket,expiry):
+    """Keep buffered speech and admission bounded by the earliest verified Meet end."""
+    with store.database(service.swarm.db_path,write=True) as db:
+        db.execute("""UPDATE org_calls SET expires=min(expires,?)
+                   WHERE ticket=? AND channel='Meet' AND status IN ('opening','live')""",
+                   (expiry,ticket))
+
+
 def current(db, service, ticket, now, *, revision=None, status="live", closing=False):
     call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone() if org_spoken.installed(db) else None
     grace=FINAL_RECEIPT_GRACE if closing and status=="live" else 0
@@ -332,10 +340,12 @@ def _reserve_refresh(db,call,who,now,request):
         return {"status":"Already requested. Showing current reports."}
     recent=db.execute("""SELECT 1 FROM org_voice_tools WHERE digest='capacity'
         AND json_extract(result,'$.at')>? LIMIT 1""",(now-10,)).fetchone()
+    # Remember throttled requests too. Replaying one must neither launch a
+    # monitor pass later nor move the cooldown of the actual pass forward.
+    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
+               (call["id"],request,"capacity",store.compact({} if recent else {"at":now})))
     if recent:
         return {"status":"Recent refresh requested. Showing current reports."}
-    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
-               (call["id"],request,"capacity",store.compact({"at":now})))
     return None
 
 

@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import org_chat, org_dialogue, org_lineage, org_readers, org_store as store
+from . import org_chat, org_lineage, org_readers, org_store as store
 
 KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
 PROMPT = """
@@ -75,14 +75,15 @@ def usage(db, call, now, payload):
 
 
 def _with_quotes(db, actor, now, items):
-    ids=[i["id"] for i in items if i["reply_to"]]
-    quoted={r["id"]:r["reply"] for r in org_dialogue._read(db,actor,now,ids,direct=True)
-            if r.get("reply")} if ids else {}
+    """Resolve explicit private replies in their actual thread, as in the chat UI."""
+    who=store.member(db,actor)
+    quoted=org_chat._quotes(db,now,"dm:"+actor,{i["reply_to"] for i in items if i["reply_to"]})
     for item in items:
         text=item["body"]
-        if ref:=quoted.get(item["id"]):
-            author="you" if ref["sender"]=="you" else "the owner"
-            text=f'In reply to {author} (“{ref["text"]}”) — {text}'
+        ref=quoted.get(item["reply_to"])
+        if ref and ref["member_id"] in ("owner",actor) and org_readers.visible(who,ref["body"]):
+            author="you" if ref["member_id"]==actor else "the owner"
+            text=f'In reply to {author} (“{ref["body"]}”) — {text}'
         yield item,text
 
 

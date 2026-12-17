@@ -180,6 +180,12 @@ class Direct(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE unread").fetchone())
 
     def test_unspent_preparation_expires_old_sender_cannot_overwrite_recovery(self):
+        self._replace_preparation(timeout=False)
+
+    def test_unspent_preparation_returns_uncertain_successor_without_replay(self):
+        self._replace_preparation(timeout=True)
+
+    def _replace_preparation(self,*,timeout):
         paused,release=Event(),Event()
         data=self.post()
         def prepare(_):
@@ -195,16 +201,19 @@ class Direct(TestCase):
                 self.assertEqual(self.ask(data)["state"],"pending")
                 self.now+=60
                 self.sector.side_effect=None
+                if timeout:
+                    self.transport.getresponse.side_effect=TimeoutError("test timeout")
                 receipt=self.ask(data)
-                self.assertEqual(receipt["state"],"answered")
+                self.assertEqual(receipt["state"],"unconfirmed" if timeout else "answered")
             finally:
                 release.set()
-            self.assertEqual(first.result(),receipt)
-        self.assertEqual(self.ask(data),receipt)
+            canonical={k:v for k,v in receipt.items() if k!="notice"}
+            self.assertEqual(first.result(),canonical)
+        self.assertEqual(self.ask(data),canonical)
         self.assertEqual(len(self.sent),1)
         with store.database(self.path) as db:
             self.assertEqual(org_runtime.allowance(db,self.now)["calls"],1)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM org_chat_answers").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM org_chat_answers").fetchone()[0],0 if timeout else 1)
 
     def test_different_members_use_parallel_slots_and_respect_their_shared_ceiling(self):
         first=self.post(actor="coordinator")

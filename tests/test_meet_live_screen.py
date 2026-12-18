@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, SkipTest
 from unittest.mock import patch
 
-from studio import cloud_calendar, cloud_meet, cloud_presentation, org_spoken, org_store as store
+from studio import (cloud_calendar, cloud_meet, cloud_presentation, org_attendance, org_meet_chat,
+                    org_spoken, org_store as store, organization)
 from tests.test_cloud_presentation import ACTIVE, PHOTO, URL, grey, packet
 
 try:
@@ -53,6 +54,12 @@ class Attendee:
 
 class LiveScreen(IsolatedAsyncioTestCase):
     async def test_current_presentation_on_request_only_with_uninterrupted_audio(self):
+        await self.run_visit()
+
+    async def test_stopped_owner_can_ask_for_the_floor_while_audio_continues(self):
+        await self.run_visit(owner=True)
+
+    async def run_visit(self,owner=False):
         # Keep timestamps deterministic without changing asyncio's timeout clock.
         self.enterContext(patch("time.time",return_value=NOW))
         self.enterContext(patch.object(cloud_presentation,"time",
@@ -65,7 +72,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
             db.execute("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(?,'email','agentmail','example',?,'test',?)""",(invite.actor,invite.address,NOW))
-        service=SimpleNamespace(swarm=SimpleNamespace(db_path=path),
+        service=SimpleNamespace(swarm=SimpleNamespace(db_path=path,model_provider="api",
+            org_api_request=self.fail,org_api_model="fixture"),
             config=SimpleNamespace(deployment="offline",model="fixture"),
             vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1),for_sector=lambda _:"test"))
         api=Attendee()
@@ -100,19 +108,21 @@ class LiveScreen(IsolatedAsyncioTestCase):
                     self.assertTrue(url.startswith(lobby.origin+"/"))
                 async with connect(audio,proxy=None) as participant:
                     live=await sessions.get()
-                    await self.exchange(live,participant,video)
+                    await self.exchange(live,participant,video,service.swarm if owner else None)
                     await visit
         self.assertTrue(sessions.empty())
         self.assertFalse(lobby.slots)
         self.assertEqual(sum(path=="/bot_one/leave" for path,_ in api.calls),1)
-        self.assertEqual(api.calls.count(("/bot_one",.8)),2)
+        self.assertEqual(api.calls.count(("/bot_one",.8)),3 if owner else 2)
         self.assertGreaterEqual(sum(path=="/bot_one/participant_events" for path,_ in api.calls),2)
         with store.database(path) as db:
             call=db.execute("SELECT status,usage_final,live_seconds FROM org_calls").fetchone()
             self.assertEqual(tuple(call),("ended",1,4))
             history=org_spoken.history(db,invite.actor,NOW+5)
-            self.assertEqual([(r["role"],r["text"]) for r in history],
+            self.assertEqual([(r["role"],r["text"]) for r in history if r["source"]=="Meet"],
                              [("user","Can you see the slide?"),("assistant","I see a grey slide.")])
+            self.assertEqual([(r["source"],r["text"]) for r in history if r["source"]!="Meet"],
+                             [("Studio","BRING ME INTO CONVO NOW!")] if owner else [])
             self.assertFalse(org_spoken.history(db,"engineering",NOW+5))
             # Check every table including tool receipts, notes and any future caches.
             dump="\n".join(db.iterdump())
@@ -120,7 +130,52 @@ class LiveScreen(IsolatedAsyncioTestCase):
             self.assertNotIn(PHOTO,dump)
             self.assertNotIn(grey().hex(),dump.lower())
 
-    async def exchange(self,live,audio,video):
+    async def owner_request(self,swarm,live,speak):
+        with store.database(swarm.db_path) as db:
+            control=store.settings(db)
+            self.assertFalse(control["enabled"])
+            visit=org_attendance.view(db,"coordinator",NOW)
+            self.assertEqual(visit["state"],"connected")
+        request=dict(action="message",member_id="coordinator",direct=True,
+                     version=control["version"],request_id="owner-cue",body="BRING ME INTO CONVO NOW!",
+                     meet_reference=visit["reference"])
+        saved=organization.act(swarm,request,now=NOW)
+        self.assertEqual(saved,organization.act(swarm,request,now=NOW))
+
+        def receipt():
+            owner=dict(id=saved["event_id"],member_id="owner")
+            with store.database(swarm.db_path) as db:
+                org_meet_chat.annotate(db,NOW,"coordinator",[owner])
+            return owner["meet_delivery"]
+
+        self.assertEqual(receipt(),"pending")
+        while True:
+            cue=json.loads(await live.recv())
+            self.assertNotIn(request["body"],str(cue))
+            if cue["type"]!="session.thinking.append":
+                break
+        self.assertEqual(cue["type"],"session.commentary.append")
+        self.assertIn("meeting organizer",cue["content"])
+        self.assertNotIn("example.invalid",str(cue))
+
+        async def ack(key):
+            await live.send(json.dumps(dict(type="session.commentary.appended",event_id="ack_"+key,
+                client_event_id=key,start_ms=740,end_ms=740)))
+        await ack("another")
+        await speak(b"\x0c\x07")
+        self.assertEqual(receipt(),"pending")
+        await ack(cue["event_id"])
+        async with asyncio.timeout(3):
+            while receipt()!="received":
+                await asyncio.sleep(.02)
+        # The provider receipt is neither a chat answer nor a second model call.
+        with store.database(swarm.db_path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",
+                                         (saved["event_id"],)).fetchone())
+            self.assertFalse(org_meet_chat.pending(db,db.execute("SELECT ticket FROM org_calls").fetchone()[0],NOW))
+
+    async def exchange(self,live,audio,video,owner):
         self.assertEqual(live.request.path,"/v1/live/sessions")
         start=json.loads(await live.recv())
         self.assertEqual(start["type"],"session.start")
@@ -150,6 +205,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
             self.assertEqual(await read(),dict(type="session.input_audio.append",audio=chunk))
 
         await speak(b"\x0b\x07")  # The video socket has not opened yet.
+        if owner:
+            await self.owner_request(owner,live,speak)
         await live.send(json.dumps(dict(type="session.input_transcript.delta",delta="Can you see the slide?",
                                         start_ms=20,end_ms=730,event_id="question")))
         async with connect(video,proxy=None) as display:

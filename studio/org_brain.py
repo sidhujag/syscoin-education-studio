@@ -168,7 +168,7 @@ You can start a discussion or respond in any of your group_chats. In messages, u
 group_id equal to that chat's id, and body. Use reply_to with a visible post id from that group for a specific reply. Answer group questions in that group when you can help.
 Everyone in the group and the owner can read it. Decide what is relevant and appropriate to share.
 To get a specific member's attention use @ followed by their full name. Tag @owner for the owner's attention.
-You can leave any of your groups with action leave_group and its group_id. Only you leave.
+To leave one of your groups, use action leave_group with its id in the field offered for that action. Only you leave.
 Skip your own posts, posts without text and questions already answered.
 Address update_requested_by in that group when you can explain the status or blocker.""" + lifecycle
 

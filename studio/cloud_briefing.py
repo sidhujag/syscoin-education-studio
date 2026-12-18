@@ -203,13 +203,16 @@ def conversation(swarm,thread,before):
     with org_store.database(swarm.db_path) as db:
         now=int(time.time())
         page=org_chat.history(db,now,thread,before,owner=True)
+        if thread.startswith("dm:"):
+            from . import org_meet_chat
+            org_meet_chat.annotate(db,now,thread[3:],page["items"])
         update_attachments(db,now,page["items"])
         steering=org_steering.receipts(db,[m["id"] for m in page["items"] if not m.get("held")])
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
             cloud_media.describe(pool,page["items"],db=db)
         keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
-              "work","work_unavailable")
+              "work","work_unavailable","meet_delivery")
         return dict(thread=thread,before=page["before"],group=page["group"],**page["owner"],
                     items=[{**{k:item[k] for k in keys if k in item},
                             **({"direction":steering[item["id"]]} if item["id"] in steering else {})}

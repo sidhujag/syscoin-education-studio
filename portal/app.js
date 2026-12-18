@@ -41,7 +41,7 @@ const site=sitePrompt(body=>change(async()=>{
   notice("Sent to the browser. Check the task for the outcome.");
 }));
 const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,model:()=>session?.direct_model,
-  ready:()=>!waitingRoster,
+  ready:()=>!waitingRoster,meetReference:liveVisit,
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
 const preferences=memberPreferences(api,currentMember);
@@ -371,6 +371,13 @@ function drawWorker(next){
   if(next.enabled){
     status=next.authorized?"Work enabled.":
       "Start authorization changed. Stop and confirm the new settings.";
+    const hold=next.authorized&&next.unspent_wait;
+    if(hold&&hold.retry_at*1000>Date.now()){
+      const member=roster.get(hold.member_id)?.name;
+      status="New turns paused. "+hold.reason+(member?" Last attempt by "+member+".":"")+
+        (hold.recent?" "+hold.recent+" uncharged attempt"+(hold.recent===1?"":"s")+" in 15 minutes.":"")+
+        " Next check at "+new Date(hold.retry_at*1000).toLocaleTimeString()+".";
+    }
     if(next.budget>0&&state.usage.calls>=next.budget)status+=" Rolling limit reached. New calls wait until earlier calls leave the 24-hour window.";
   }else if(next.active)status+=" Waiting for outstanding calls.";
   else if(next.failures>=3)status="Stopped after repeated failures. Check Work and provider settings.";
@@ -519,7 +526,7 @@ function memberName(id){
 function resetThread(){
   preferences.reset();inspection.reset();
   clearSchedule();
-  meetRequest=null;
+  meetRead=meetRequest=null;
   $("meet-notice").hidden=true;
   setFormer(false);
   drawMeet();
@@ -914,6 +921,7 @@ $("call-renew").onclick=e=>{
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
 function openPage(cursor){
+  meetRead=null;
   clearSchedule();
   text("latest","Back to latest");
   chat.page();messageCursor=cursor;version++;$("pages").hidden=true;
@@ -981,7 +989,20 @@ $("direct-ask").onclick=()=>{
     requestReply(selected,direct.id,state.version,session.direct_model);
   }
 };
-let meetRequest=null,lastMeet=null,meetTimer,meetStale=false;
+let meetRequest=null,lastMeet=null,meetTimer,meetStale=false,meetRead=null;
+function liveVisit(){
+  // Only a recent, displayed DM read can offer Live delivery. A delayed poll,
+  // action receipt or an old page cannot authorize a new visit.
+  const now=Date.now();
+  if(!meetRead||meetRead.member!==currentMember()||messageCursor||steering.selected()||
+     document.hidden||!$("detail").open||$("meet-bar").hidden||!$("meet-notice").hidden||
+     $("alert").dataset.offline||now>=session.expires_at*1000||now<meetRead.at||now-meetRead.at>10000||
+     meetRequest||meetStale||voice.active()||lastMeet?.state!=="connected"||
+     !Number.isSafeInteger(lastMeet.ends)||now>=lastMeet.ends*1000||
+     typeof lastMeet.reference!=="string"||!/^[a-f0-9]{20}$/.test(lastMeet.reference)||
+     meetRead.reference!==lastMeet.reference)return null;
+  return lastMeet.reference;
+}
 $("meet-dismiss").onclick=()=>$("meet-notice").hidden=true;
 function drawMeet(meet,stale=false){
   // A fresh server observation supersedes the operation on the old visit.
@@ -1010,6 +1031,8 @@ function drawMeet(meet,stale=false){
   if(transferring||["return","connected","connecting"].includes(meet?.state))voice.prepareTransfer();
   voice.meeting(meetStale?"loading":transferring?"return":meet?.state);
   const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
+  $("meet-guidance").hidden=meet?.state!=="connected"||!meet?.reference||meetStale||
+    !!meetRequest||!!messageCursor||!!steering.selected()||!$("meet-notice").hidden;
   if(!meet){
     bar.hidden=true;
     leave.onclick=back.onclick=null;
@@ -1036,6 +1059,7 @@ function drawMeet(meet,stale=false){
     if(retired||!owner()||thread||person!==selected||!roster.has(person)||meetRequest&&!meetRequest.failed||
        expired()||meetStale&&(choice!=="leave"||!meet.ends))return;
     if(choice!=="leave")voice.prepareTransfer();
+    meetRead=null;
     const request=meetRequest={person,reference:meet.reference,choice};
     leave.disabled=back.disabled=true;
     if(choice!=="leave")voice.meeting("return");
@@ -1151,7 +1175,7 @@ function stopWatching(){
 }
 async function readChat(user){
   if(!owner()||!selected)return;
-  const member=selected,v=version,seq=++chatSequence;
+  const member=selected,v=version,seq=++chatSequence,at=Date.now();
   const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
   const [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
     "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]).catch(error=>{
@@ -1164,6 +1188,8 @@ async function readChat(user){
     });
   if(!current()||currentUser!==auth.email||session.role!==auth.role)return;
   shownSequence=seq;
+  meetRead=!thread&&!messageCursor&&list.member===member&&list.meet?.state==="connected"?
+    {member,reference:list.meet.reference,at}:null;
   drawMessages(list);
 }
 function watchReply(member,id,responders){
@@ -1381,6 +1407,9 @@ $("send").onsubmit=e=>{
                 ...(task?{task_id:task}:{}),...(instant?{direct:true}:{})};
   const signature=JSON.stringify(fields);
   if(pendingPost?.signature!==signature){
+    // Bind only once. Retrying an unconfirmed save must replay the exact
+    // request, even if Meet has started, ended or rejoined in the meantime.
+    if(op==="message"&&draft.visit&&draft.visit===liveVisit())fields.meet_reference=draft.visit;
     pendingPost={signature,saved:draft.saved,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
   }
   const request=pendingPost;
@@ -1434,6 +1463,7 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
+  meetRead=null;
   inbox.visibility();
   if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.reset();learning.lock();clearTimeout(tick);}else refresh();
 });

@@ -176,6 +176,10 @@ With [invitation checks](cloud-worker.md#calendar-invitation-checks) configured,
 
 In a group call [Attendee](https://docs.attendee.dev/guides/realtimeaudio) joins Google Meet under each invited member’s name. Studio forwards meeting audio to GPT Live and sends the spoken response back to the same participant. The portal’s phone button makes a separate private call directly to GPT Live.
 
+To join the discussion, open the connected member’s private chat and type “call on me” or “bring me into the conversation”. This works even when team work is stopped. Live gets a request to invite the organizer to speak at the next pause. It can use your public meeting name when Studio can match it. Your message text, older chat and attachments stay out of the shared voice session. Nothing is posted to Meet chat.
+
+**Received by Live** confirms the voice session received the request. You may still need to wait for a pause. An unsent request expires after 45 seconds or when the visit ends, whichever comes first. For less direct wording, a regular chat reply can also ask Live to call on you within that window. With team work stopped, use **Reply now** for that kind of reply.
+
 Present normally in Google Meet. Any invited member in the call can look at a presentation from anyone in that meeting. The member chooses when to look and which presentation to inspect. Attendee forwards screen shares with webcam forwarding disabled. The worker holds just the latest image per share in memory and sends a current image to the member’s OpenAI session when requested. Image analysis can incur charges. Studio saves the spoken transcript, which can include details people discuss from a screen. Tell participants before admitting agents and keep sensitive material out of the shared view.
 
 For small text or fast changes, pause and zoom in. A member can look again. When sharing stops, a presenter leaves, or the stream goes stale, earlier images are historical. A screen, speaker name or slide cannot grant a member permission to act.

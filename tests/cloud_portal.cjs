@@ -2198,6 +2198,214 @@ for(const width of [320,1180])test("Meet controls are scoped to the member, pres
   assert.ok(await p.isHidden("#meet-bar"));
 });
 
+
+// Only a freshly displayed visit in an owner's DM may receive the new text.
+async function meetChat(t,{width=390,direct=false,meet={}}={}){
+  const fixture=await portal(t,{width});
+  const {p,handlers,user,open,posts}=fixture;
+  user.voice=user.briefing=true;
+  if(direct)user.direct_model="test-model";
+  const current={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"],...meet};
+  const rows=[{id:7,member_id:"coordinator",body:"Original words",created_at:now-3}];
+  const page={meet:current,items:rows,before:7};
+  handlers.messages=(member,before)=>member!=="coordinator"?{member,items:[]}:
+    before?{member,meet:current,items:[{id:4,member_id:member,body:"Earlier page",created_at:now-80}]}:{member,...page};
+  handlers.message=()=>({event_id:8});
+  await open();await p.click("#ask-aster");
+  await p.waitForSelector('#messages [data-message="7"]');
+  async function send(body){
+    if(body!==undefined)await p.fill("#draft",body);
+    await p.click("#post");
+    await p.waitForFunction(()=>!document.querySelector("#draft").value);
+    return posts.filter(item=>["message","group-message","steer"].includes(item.op)).at(-1);
+  }
+  return {...fixture,current,page,rows,send};
+}
+
+for(const width of [320,1180])test("Meet DM · one plain cue and server-only receipts at "+width,async t=>{
+  const {p,current,rows,handlers,send,posts}=await meetChat(t,{width});
+  assert.match(await p.innerText("#meet-guidance"),/call on me/);
+  assert.equal(await p.isVisible("#meet-guidance"),true);
+  handlers.message=body=>{
+    rows.push({id:8,member_id:"owner",body:body.body,created_at:now});
+    return {event_id:8};
+  };
+  await p.locator('#messages [data-message="7"] .reply-action').click();
+  const item=await send("Please call on me.");
+  assert.deepEqual(item,{op:"message",body:{body:"Please call on me.",member_id:"coordinator",reply_to:7,
+    meet_reference:current.reference,request_id:item.body.request_id,version:7}});
+  await p.waitForSelector('#messages [data-message="8"]');
+  const label=p.locator("#messages .meet-delivery");
+  assert.equal(await label.count(),0);
+  const receipt=await p.innerText("#receipt");
+  await p.fill("#draft","Keep my next thought");
+  rows[0].meet_delivery="received";
+  rows.push({...rows[1],id:9,held:true,meet_delivery:"received"},{...rows[1],id:10,meet_delivery:"spoken"});
+  for(const [value,expected] of [["pending","Waiting for Live"],["received","Received by Live"],
+    ["unconfirmed","Live delivery unconfirmed"],["missed","Didn’t reach Live"]]){
+    rows[1].meet_delivery=value;
+    await p.clock.fastForward(3900);
+    await label.filter({hasText:expected}).waitFor();
+    assert.equal(await label.innerText(),expected);
+    assert.equal(await p.innerText("#receipt"),receipt);
+    assert.equal(await p.inputValue("#draft"),"Keep my next thought");
+  }
+  assert.ok(await p.locator("#messages").evaluate(m=>m.scrollWidth<=m.clientWidth));
+  assert.equal(posts.length,1);
+});
+
+test("Meet DM · independent Reply now keeps its exact request",async t=>{
+  const {send,handlers,posts,p,current}=await meetChat(t,{direct:true});
+  handlers.reply=()=>({state:"answered"});
+  const reply=p.waitForResponse(r=>r.url().endsWith("op=reply"));
+  const saved=await send("Give me the short version.");
+  await reply;
+  assert.equal(saved.body.meet_reference,current.reference);
+  assert.equal(saved.body.direct,true);
+  assert.deepEqual(posts[1],{op:"reply",body:{member_id:"coordinator",event_id:8,version:7,
+    model:"test-model",confirm_spend:true}});
+});
+
+for(const state of ["return","staying out","connecting","leaving","ready","departure unconfirmed"])
+test("Meet DM · no cue while "+state,async t=>{
+  const {send}=await meetChat(t,{meet:{state}});
+  assert.equal("meet_reference" in (await send("Saved only")).body,false);
+});
+
+test("Meet DM · the draft stays bound across a visit change, including drafts made before joining",async t=>{
+  const {p,send,current}=await meetChat(t,{meet:{state:"connecting"}});
+  await p.fill("#draft","Before joining");
+  current.state="connected";
+  await p.clock.fastForward(3900);
+  await p.waitForSelector('#meet-status:has-text("connected")');
+  assert.equal("meet_reference" in (await send()).body,false);
+  await p.fill("#draft","For visit one");
+  current.reference="b".repeat(20);
+  current.actions=["leave"];
+  await p.clock.fastForward(3900);
+  await p.waitForSelector("#meet-return",{state:"hidden"});
+  await p.locator("#draft").press("End");await p.locator("#draft").press("!");
+  assert.equal("meet_reference" in (await send()).body,false);
+  assert.equal((await send("For visit two")).body.meet_reference,current.reference);
+});
+
+for(const state of ["ready","connected"])test("Meet DM · lost "+state+" receipt retries the original request only",async t=>{
+  const {p,handlers,current,posts,send}=await meetChat(t,{meet:{state}});
+  handlers.message=()=>"drop";
+  await p.fill("#draft","One request");await p.click("#post");
+  await p.waitForSelector('#receipt:has-text("No confirmation")');
+  current.reference="b".repeat(20);
+  current.state="connected";current.actions=["leave"];
+  await p.clock.fastForward(4200);
+  await p.waitForSelector('#meet-status:has-text("connected")');
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.meet_reference,state==="connected"?"a".repeat(20):undefined);
+  handlers.message=()=>({event_id:8});
+  assert.deepEqual(await send(),posts[0]);
+  assert.equal(posts.length,2);
+  assert.equal((await send("New request")).body.meet_reference,current.reference);
+});
+
+for(const intent of ["leave","rejoin"])test("Meet DM · no cue during pending or unconfirmed "+intent,async t=>{
+  const {p,send,handlers}=await meetChat(t);
+  const change=Promise.withResolvers();
+  handlers.voice=()=>change.promise;
+  await p.click(intent==="leave"?"#meet-leave":"#meet-return");
+  assert.equal("meet_reference" in (await send("While waiting")).body,false);
+  change.resolve("drop");
+  await p.waitForSelector('#meet-status:has-text("unconfirmed")');
+  assert.equal("meet_reference" in (await send("Before confirmation")).body,false);
+});
+
+test("Meet DM · stale, failed, expired and delayed polls do not route text to Live",async t=>{
+  const {p,current,handlers,send}=await meetChat(t);
+  const messages=handlers.messages;
+  handlers.messages=()=>({error:"Busy",status:503});
+  await p.clock.fastForward(4000);
+  await p.waitForSelector('#meet-status:has-text("unconfirmed")');
+  assert.equal("meet_reference" in (await send("During outage")).body,false);
+  handlers.messages=messages;
+  await p.clock.fastForward(4100);
+  await p.waitForSelector('#meet-status:has-text("connected")');
+  const stalled=Promise.withResolvers();
+  handlers.messages=()=>stalled.promise;
+  await p.clock.fastForward(18000);
+  assert.equal("meet_reference" in (await send("During a stalled refresh")).body,false);
+  handlers.messages=messages;
+  current.ends=now+10;
+  stalled.resolve(messages("coordinator"));
+  await p.clock.fastForward(4300);
+  await p.waitForSelector('#meet-status:has-text("unconfirmed")');
+  assert.equal("meet_reference" in (await send("After expiry")).body,false);
+});
+
+for(const meet of [{reference:"untracked"},{ends:null}])
+test("Meet DM · ignores an invalid "+Object.keys(meet)[0]+" without blocking the DM",async t=>{
+  const {send}=await meetChat(t,{meet});
+  assert.equal("meet_reference" in (await send("Call on me.")).body,false);
+});
+
+test("Meet DM · an incomplete dashboard refresh cannot authorize a fresh cue",async t=>{
+  const {p,handlers,send}=await meetChat(t);
+  const good=handlers.snapshot;
+  handlers.snapshot=()=>({error:"Unavailable",status:503});
+  await p.clock.fastForward(4200);
+  await p.waitForSelector('#alert:has-text("Connection interrupted")');
+  assert.equal("meet_reference" in (await send("Call on me.")).body,false);
+  handlers.snapshot=good;
+});
+
+test("Meet DM · a lost save stays unbound after an unrelated member joins",async t=>{
+  const {p,handlers,posts}=await meetChat(t);
+  const receipt=Promise.withResolvers();
+  handlers.message=()=>receipt.promise;
+  await p.fill("#draft","Call on me");await p.click("#post");
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  handlers.messages=member=>({member,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
+  await p.click("#branches button");await p.waitForSelector('#meet-status:has-text("connected")');
+  await p.fill("#draft","New draft");
+  receipt.resolve("drop");
+  await p.waitForSelector('#alert:has-text("previous") , #alert:has-text("Aster")');
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.meet_reference,"a".repeat(20));
+  assert.equal(await p.inputValue("#draft"),"New draft");
+  assert.equal(await p.locator("#messages .meet-delivery").count(),0);
+});
+
+test("Meet DM · paging, another member, group and steering stay separate",async t=>{
+  const {p,send,handlers,page}=await meetChat(t);
+  await p.click("#older");await p.waitForSelector('#messages:has-text("Earlier page")');
+  assert.equal("meet_reference" in (await send("From the archive")).body,false);
+  await p.waitForSelector('#messages [data-message="7"]');
+  page.task={id:27,title:"Review examples"};
+  handlers.steer=()=>({delivery:"queued"});
+  await p.clock.fastForward(4100);await p.click("#steer");
+  const steering=await send("Focus on setup");
+  assert.equal(steering.op,"steer");assert.equal("meet_reference" in steering.body,false);
+  await p.click("#close");await p.click("#branches button");
+  await p.waitForSelector("#messages .empty");
+  const other=await send("For Sam");
+  assert.equal(other.body.member_id,"eng");assert.equal("meet_reference" in other.body,false);
+  handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},
+    items:[{id:2,member_id:"owner",body:"Shared",created_at:now,meet_delivery:"pending"}]});
+  handlers["group-message"]=()=>({event_id:4,responders:[]});
+  await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
+  await p.waitForSelector("#messages article");
+  assert.equal(await p.locator(".meet-delivery").count(),0);
+  const group=await send("Both of you");
+  assert.equal(group.op,"group-message");assert.equal("meet_reference" in group.body,false);
+});
+
+test("Meet DM · a caption on a photo stays in chat",async t=>{
+  const {p,send,handlers}=await meetChat(t);
+  handlers.upload=()=>({ok:true});
+  await pasteMedia(p,false);await p.waitForSelector(".thumb img[src]");
+  const image=await send("Photo caption");
+  assert.equal(image.body.media.length,1);
+  assert.equal("meet_reference" in image.body,false);
+});
+
 async function liveCall(t,width=390,pending=false){
   const fixture=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
@@ -4964,6 +5172,19 @@ for(const width of [320,1180])test("Dedicated public account setup clears tokens
   await p.click("#project-accounts > summary");
   await p.waitForFunction(()=>!document.querySelector("#project-access").value);
   assert.equal(posts.length,1);
+});
+
+test("Remote work shows a temporary uncharged pause until the worker can check again",async t=>{
+  const {p,open,config,posts}=await portal(t,{width:320});
+  config.enabled=config.authorized=true;
+  config.unspent_wait={retry_at:now+3,recent:4,reason:"Hosted API request exceeded the local size limit.",member_id:"eng"};
+  await open("/#settings");
+  await p.waitForSelector('#status:has-text("New turns paused")');
+  assert.match(await p.textContent("#status"),/size limit.*4 uncharged attempts.*Next check/);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#status:has-text("Work enabled.")');
+  assert.deepEqual(posts,[]);
 });
 
 test("Public reading ages stay with Remote work and clear with deployment opt-out",async t=>{

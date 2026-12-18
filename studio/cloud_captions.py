@@ -90,6 +90,21 @@ class Captions:
         if offset and len(self.cuts[key])<32:
             self.cuts[key].append((offset,at))
 
+    def present(self,organizer):
+        """Use only a unique public label, never an email, nickname guess or host flag."""
+        label=_label(organizer)
+        if not label or not all(c.isalpha() or c in " -’'" for c in label):
+            return ""
+        active={}
+        for (uid,_,kind),event in sorted(self.events.items(),
+                key=lambda pair:(pair[0][1],pair[0][2]=="leave")):
+            if kind=="leave":
+                active.pop(uid,None)
+            elif kind=="join" or kind=="update" and uid in active:
+                active[uid]=_label(event.get("participant_name"))
+        matches=[name for name in active.values() if name.casefold()==label.casefold()]
+        return matches[0] if len(matches)==1 else ""
+
     def spacing(self,lines):
         # Notes trim outside whitespace. Keep only boundary flags, not a second transcript.
         for line in lines:

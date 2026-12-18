@@ -168,6 +168,43 @@ class HostedProvider(TestCase):
         self.http.getresponse.return_value = reply(response(item))
         self.assertEqual(self.error(schema=schema).usage, (125, 34))
 
+    def test_overlapping_group_actions_reach_provider_and_decode_leaving_the_right_room(self):
+        # One completed room plus another ready to close used to stop the entire
+        # worker before the first request, even when answering a private message.
+        for vote,archive,check in ((True,True,False),(True,False,True),
+                                   (False,True,True),(True,True,True),(True,False,False)):
+            with self.subTest(vote=vote,archive=archive,check=check):
+                context = dict(group_chats=[
+                    dict(id=9,status=dict(can_agree=vote),posts=[dict(id=90,body="Done")]),
+                    dict(id=10,status=dict(can_archive=archive))],
+                    group_review=[dict(action="check_group",group_id=11,member_id="library")] if check else [])
+                full = org_brain.schema(True, ["library"])
+                with patch.object(org_brain.org_chat, "prepare"):
+                    org_brain._group_replies(None, {}, context, full)
+                schema = org_brain._object(messages=full["properties"]["messages"])
+                original = deepcopy(schema)
+                alias = sum((vote,archive,check)) >= 2
+                field = "leave_group_id" if alias else "group_id"
+                leave = {"action":"leave_group",field:9}
+                self.http.getresponse.return_value = reply(response(dict(messages=[leave])))
+                expected = dict(messages=[dict(action="leave_group",group_id=9)])
+                self.assertEqual(self.call(schema=schema,effort="xhigh"), (expected,(125,34)))
+                data = json.loads(self.http.request.call_args.kwargs["body"])
+                choices = data["text"]["format"]["schema"]["properties"]["messages"]["items"]["anyOf"]
+                self.assertEqual(len({next(iter(c["properties"])) for c in choices}),len(choices))
+                self.assertEqual(schema,original)
+                for wrong in (dict(leave_group_id=9,action="archive_group"),
+                              dict(leave_group_id=11,action="leave_group"),
+                              dict(leave_group_id=True,action="leave_group"),
+                              dict(leave_group_id=10,group_id=9,action="leave_group"),
+                              dict(leave_group_id=9,action="leave_group",body="unexpected")):
+                    self.http.getresponse.return_value = reply(response(dict(messages=[wrong])))
+                    self.assertEqual(self.error(schema=schema).usage,(125,34))
+                if not alias:
+                    unexpected = dict(messages=[dict(leave_group_id=9,action="leave_group")])
+                    self.http.getresponse.return_value = reply(response(unexpected))
+                    self.assertEqual(self.error(schema=schema).usage,(125,34))
+
     def test_combined_optional_actions_are_explicit_on_wire_only(self):
         schema=deepcopy(self.settings["schema"])
         schema["properties"].update(correspondence={"anyOf":[{"type":"null"},{"type":"string"}]},

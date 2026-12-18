@@ -238,6 +238,38 @@ def provider_hold(ctl, now):
         (ctl["failures"]>0 and issue!="" and issue not in _PACING))
 
 
+def _wait_reasons():
+    from . import cloud_provider as api
+    return {"settings":api._CONFIG, "size":api._SIZE, "credential":api._KEY,
+            "connection":api._NETWORK, "cancelled":api._STOP}
+
+
+def unspent_status(db, now):
+    """Owner settings only. An active pre-send delay, including on older workspaces."""
+    ctl = settings(db)
+    if not ctl["enabled"] or ctl["issue"] != _API_WAIT or ctl["next_at"] <= now:
+        return None
+    detail = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_unspent_wait'").fetchone():
+        detail = db.execute("SELECT turn,reason FROM org_unspent_wait WHERE retry_at=?",
+                            (ctl["next_at"],)).fetchone()
+    # Prefer the last writer when two preparations failed in the same second.
+    # A legacy worker can still impose a later hold without recording its cause.
+    key = detail["turn"] if detail else None
+    last = db.execute("""SELECT t.id,m.id AS member_id,count(*) FILTER (WHERE t.finished_at>?) OVER () AS recent
+        FROM org_turns t LEFT JOIN org_members m ON m.id=t.member_id
+        WHERE t.epoch=? AND t.status='failed' AND t.charged=0 AND t.result=?
+          AND (t.finished_at>? OR t.id=?)
+        ORDER BY t.finished_at DESC,t.id=? DESC,t.id DESC LIMIT 1""",
+        (now-900,ctl["epoch"],_API_WAIT,now-900,key,key)).fetchone()
+    reason = _API_WAIT
+    if last and detail and last["id"] == key:
+        reason = _wait_reasons().get(detail["reason"],_API_WAIT)
+    actor = last["member_id"] if last else None
+    return dict(retry_at=ctl["next_at"],reason=reason,recent=last["recent"] if last else 0,
+                member_id=actor if isinstance(actor,str) and re.fullmatch(r"[a-z0-9_-]{1,100}",actor) else None)
+
+
 def _owner_request(db, actor, context, *, private_only):
     if context.get("voice_request") and (not private_only or context["voice_request"]["source"]!="Meet"):
         return True
@@ -642,7 +674,7 @@ def _provider_delay(db, turn, now, wait):
 
 
 def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False, uncertain=False,
-          measured=None, preserve_agenda=False):
+          measured=None, preserve_agenda=False, wait_cause=None):
     with database(path,write=True) as db:
         turn = db.execute("SELECT * FROM org_turns WHERE id=?", (key,)).fetchone()
         if turn["finished_at"] is not None:
@@ -658,6 +690,14 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, membe
                 issue = ctl["issue"] if hold else message
                 retry = max(hold, now + _provider_delay(db,turn,now,wait))
                 db.execute("UPDATE org_control SET next_at=?,issue=?", (retry,issue))
+                if issue == message == _API_WAIT:
+                    # The shared backoff counts the original, fixed receipt. Keep
+                    # just one diagnostic code without saving any exception text.
+                    reason = next((code for code,text in _wait_reasons().items() if text == wait_cause),"")
+                    db.execute("""CREATE TABLE IF NOT EXISTS org_unspent_wait(
+                        id INTEGER PRIMARY KEY CHECK(id=1), turn INTEGER NOT NULL REFERENCES org_turns(id),
+                        retry_at INTEGER NOT NULL, reason TEXT NOT NULL)""")
+                    db.execute("INSERT OR REPLACE INTO org_unspent_wait VALUES(1,?,?,?)",(key,retry,reason))
             else:
                 interruption = event(db,now,turn["member_id"],"interruption","Turn needs another look",message)
                 db.execute("INSERT INTO org_counted_failures(event_id,turn_id) VALUES(?,?)", (interruption,key))
@@ -1594,6 +1634,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # An unused private slot can still contain a schema-required contact ID.
     # It has no content to deliver and must not displace a real message.
     actions = 0
+    agreed_here = []
     update=None
     for mail in (() if held else result["messages"]):
         if not mail.get("action") and not mail.get("attendance_for") and not mail["subject"].strip() and not mail["body"].strip():
@@ -1606,10 +1647,21 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         if mail.get("action"):
             db.execute("SAVEPOINT group_chat")
             try:
+                if mail in agreed_here:
+                    # Only votes for the current membership revision and last
+                    # post appear in votes. A changed room must go through dispatch.
+                    from . import org_groups
+                    room=mail["group_id"]
+                    group=org_groups.groups(db,now,[room]).get(room)
+                    if (group and actor in group["members"] and actor in group["votes"]
+                            and not (group["held"] or group["last_held"] or group["pending"])):
+                        continue
                 posted=org_chat.dispatch(db,now,who,mail,context)
                 if isinstance(posted,dict) and posted.get("event_id"):
                     from . import org_group_sources
                     org_group_sources.bind(db,context,posted,mail)
+                if mail["action"]=="conclude_group" and posted:
+                    agreed_here.append(mail)
             except ValueError as error:
                 db.execute("ROLLBACK TO group_chat")
                 failed_message("Group message held",str(error))
@@ -2218,7 +2270,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             cause += " Token usage was not reported."
         _fail(path,key,int(clock()),waiting if unspent else cause,
               wait=exc.wait or 60,usage=exc.usage,unspent=unspent,preserve_agenda=bool(calendar_review),
-              uncertain=exc.uncertain or looked_up or consumed)
+              uncertain=exc.uncertain or looked_up or consumed,wait_cause=cause)
     except (ValueError,TypeError,KeyError,RecursionError) as exc:
         # Never copy model or inbox text into logs or status.
         from .org_store import TextLengthError

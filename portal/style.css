@@ -289,6 +289,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #detail.former #draft{grid-column:1/-1}
 #meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
 #meet-status{min-width:0;overflow-wrap:anywhere;color:var(--mint)}
+#meet-guidance{grid-column:1/-1;overflow-wrap:anywhere}
 #meet-bar button{font-size:13px;padding:7px 4px;grid-row:1}
 /* Repeated taps on Leave must never land on a newly revealed Join. */
 #meet-leave{grid-column:2}

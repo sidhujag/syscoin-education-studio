@@ -385,11 +385,26 @@ def offer(db,actor,now,context,schema):
                     connected_peers=[p["name"] for p in peers[:20]],
                     returned_peers=[p["name"] for p in peers if p["attempt"]][:20])
     context["meet"]=info
-    schema["properties"]["meet_action"]={"type":"string","enum":["none",*info["actions"]]}
+    actions=["none",*info["actions"]]
+    guide=GUIDE
+    if owner and not group and info["state"]=="connected":
+        from . import org_meet_chat
+        org_meet_chat.offer(db,actor,now,sources,info)
+        guide+=("\nMeet participants are people in a call, not Studio message destinations. "
+                "A request for the floor isn't an attendance check, an invitation, or a request to "
+                "start or conclude a Studio discussion. Never use messages to arrange it. "
+                "floor_requests already have a separate Live delivery receipt. Don't send them again. "
+                "A receipt cannot confirm spoken words or playback.")
+        if info.get("call_on_owner_for"):
+            actions.append("call_on_owner")
+            guide+=("\nUse call_on_owner only when the owner explicitly asks in call_on_owner_for "
+                    "to be brought into the spoken discussion. It asks your live voice to invite the "
+                    "organizer to speak once. No chat text is sent to Meet. Use none for quotes, "
+                    "past requests, status questions, cancellations and unrelated conversations.")
+    schema["properties"]["meet_action"]={"type":"string","enum":actions}
     schema["properties"]["meet_status"]={"type":"boolean"}
     schema["properties"]["other_answer"]={"type":"string"}
     schema["required"].append("meet_action")
-    guide=GUIDE
     if (handoff or context.get("open_checks")) and "messages" in schema["properties"]:
         items=schema["properties"]["messages"]["items"]
         choices=list(items.get("anyOf",[items]))
@@ -536,6 +551,12 @@ def apply(db,actor,now,context,result):
     source=result.get("meet_request",sources[0] if sources else None)
     if action!="none" and sources and source not in sources:
         return "I couldn’t match the attendance change to a current request."
+    if action=="call_on_owner":
+        from . import org_meet_chat
+        return org_meet_chat.invite(db,actor,now,source if source in sources else None,info)
+    if action=="none" and len(sources)==1 and sources==info.get("floor_requests"):
+        from . import org_meet_chat
+        return org_meet_chat.receipt(db,actor,now,sources[0])
     if action=="leave":
         if source and not row and installed(db):
             for candidate in db.execute("""SELECT * FROM org_attendance WHERE actor=?

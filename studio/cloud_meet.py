@@ -17,8 +17,8 @@ import secrets
 import signal
 import time
 
-from . import (cloud_calendar, cloud_live_screen, cloud_presentation, cloud_voice,
-               org_attendance, org_invited, org_store as store)
+from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_presentation, cloud_voice,
+               org_attendance, org_invited, org_meet_chat, org_store as store)
 from .attendee import Attendee
 
 LOG=logging.getLogger(__name__)
@@ -251,7 +251,7 @@ async def _first(*actions):
 
 
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
-                on_exit=None,screens=None):
+                on_exit=None,screens=None,guidance=None):
     """Forward audio immediately. Database and tool I/O run off the media path."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
@@ -346,6 +346,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     async def output_audio():
         nonlocal clean_close,last_output,announced,last_input,played_end
         async for event in live:
+            if guidance and not draining:
+                guidance.observe(event)
             if event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
                 frame=b64decode(event.delta,validate=True)
@@ -527,6 +529,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
     if captions:
         sources.append(asyncio.create_task(identify()))
+    if guidance:
+        sources.append(asyncio.create_task(guidance.run(live,lambda:not draining)))
     disruption=False
     try:
         done,_=await asyncio.wait([reader,recorder,*sources],return_when=asyncio.FIRST_COMPLETED)
@@ -586,12 +590,19 @@ def _leave(api,path,disruption):
     return dropped,receipt.get("state") in _GONE
 
 
-async def _control(service,ticket):
+async def _control(service,ticket,ready=None):
     """Listen for a privacy stop even in the lobby or during a quiet call."""
     def active():
         with store.database(service.swarm.db_path) as db:
-            return org_attendance.allowed(db,ticket,int(time.time()))
-    while await asyncio.to_thread(active):
+            now=int(time.time())
+            return (org_attendance.allowed(db,ticket,now),
+                    ready is not None and org_meet_chat.pending(db,ticket,now))
+    while True:
+        allowed,pending=await asyncio.to_thread(active)
+        if not allowed:
+            return
+        if pending:
+            ready.set()
         await asyncio.sleep(1)
 
 
@@ -715,6 +726,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                 await asyncio.gather(request,return_exceptions=True)
                 raise
             joined=asyncio.Event()
+            guidance=cloud_live_chat.Guidance(service,invite,bot,
+                lambda:_can_view(service,api,invite,bot,authorize),lambda:"")
             async def media():
                 nonlocal opened
                 async with asyncio.timeout(305):
@@ -763,6 +776,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     if track:
                         from .cloud_captions import Captions
                         speakers=Captions(api,bot,int(time.time()*1000))
+                        guidance.organizer=lambda:(speakers.present(invite.organizer)
+                            if speakers.watermark and 0<=time.time()*1000-speakers.watermark<5000 else "")
                     reconciled=0
                     presentation=cloud_presentation.Presentation(bot) if incoming else None
                     poll=asyncio.Lock()
@@ -797,7 +812,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     try:
                         await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
                                     name=plan["bot_name"],captions=identify if track else None,
-                                    boundary=speakers.boundary if track else None,on_exit=leave,screens=screens)
+                                    boundary=speakers.boundary if track else None,on_exit=leave,screens=screens,
+                                    guidance=guidance)
                     finally:
                         if stream:
                             stream.cancel()
@@ -806,7 +822,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
             deadline=asyncio.timeout(max(.01,invite.end-time.time()))
             try:
                 async with deadline:
-                    await _first(_status(api,path,joined),media(),_control(service,invite.ticket))
+                    await _first(_status(api,path,joined),media(),_control(service,invite.ticket,guidance.ready))
             except TimeoutError:
                 if not deadline.expired():
                     raise

@@ -62,10 +62,15 @@ def _strict(spec):
         for branch in spec["anyOf"]:
             _strict(branch)
             # Manager actions can all start with "action". Give each object a
-            # distinct leading property without changing its allowed fields.
+            # distinct leading property. With multiple group decisions both
+            # "action" and "group_id" can already be taken by earlier choices.
             props = branch.get("properties")
             if props:
                 key = next((k for k in props if k not in first), None)
+                if (key is None and set(props)=={"action","group_id"}
+                        and props["action"].get("enum")==["leave_group"] and "leave_group_id" not in first):
+                    key="leave_group_id"
+                    props[key]=props.pop("group_id")
                 if key is None:
                     raise ValueError
                 first.add(key)
@@ -185,7 +190,7 @@ def matches_reply(result, schema):
     return contract._matches(result, schema)
 
 
-def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), continuation=None, more=False, recording=None, infer=False, plain=False, routes=()):
+def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), continuation=None, more=False, recording=None, infer=False, plain=False, routes=(), wire=None):
     if len(body) > (cloud_understand.LIMIT if recording else MAX_RESPONSE_BYTES):
         raise StepError(_LARGE, uncertain=True)
     try:
@@ -269,6 +274,17 @@ def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), con
             _json(result).encode("utf-8")  # Reject non-finite numbers and unpaired surrogates.
             if recording and recording.file_id and recording.file_id in _json(result):
                 raise ValueError
+            if wire and isinstance(result,dict) and isinstance(result.get("messages"),list):
+                # Only undo the wire spelling on the exact offered branch.
+                # The original schema and the live membership check still apply.
+                options=wire.get("properties",{}).get("messages",{}).get("items",{}).get("anyOf",())
+                for message in result["messages"]:
+                    if isinstance(message,dict) and "leave_group_id" in message:
+                        if (message.get("action")!="leave_group" or "group_id" in message
+                                or not any("leave_group_id" in c.get("properties",{})
+                                           and contract._matches(message,c) for c in options)):
+                            raise ValueError
+                        message["group_id"]=message.pop("leave_group_id")
             if not matches_reply(result, schema):
                 raise ValueError
     except (ValueError, KeyError, TypeError, RecursionError):
@@ -497,6 +513,7 @@ class Provider:
                     except (HTTPException, OSError, ValueError):
                         raise StepError(_NETWORK, uncertain=True) from None
                     result = _reply(status,response_headers,raw,schema,output_tokens,
+                                    wire=payload.get("text",{}).get("format",{}).get("schema"),
                                     lookup=lookup,recording=recording,skills=skills,continuation=continuation,more=more,infer=infer,plain=plain,routes=routes)
             except StepError as exc:
                 if response_headers is None:

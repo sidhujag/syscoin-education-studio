@@ -76,6 +76,57 @@ class Calendar(TestCase):
         f.tick(after=6)
         self.assertNotIn("calendar_changes",f.sent[-1])
 
+    def test_restored_before_wake_keeps_the_original_agenda_and_costs_nothing(self):
+        f=self.background_change()
+        due=f.now+3600
+        self.state=CHECKED
+        self.assertFalse(f.tick(after=31))
+        f.restart()
+        f.swarm.org_calendar=self.read
+        self.assertFalse(f.tick(after=5))
+        self.assertEqual(f.usage()["calls"],1)
+        self.assertEqual(f.one("SELECT next_at FROM org_minds WHERE id='coordinator'")[0],due)
+        f.ask("coordinator","What time is the call?")
+        self.assertTrue(f.tick(after=5))
+        self.assertEqual(f.sent[-1]["calendar"],CHECKED)
+
+    def test_notice_not_current_at_send_or_after_stop(self):
+        f=self.background_change()
+        self.assertTrue(f.tick(after=31,before=lambda:setattr(self,"state",EMPTY)))
+        self.assertEqual(f.usage()["calls"],1)
+        f.stop()
+        f.update("UPDATE org_control SET enabled=1")
+        self.state=dict(EMPTY,recent_changes=[dict(change="cancelled",title="New")])
+        self.assertFalse(f.tick(after=5))
+        self.assertEqual(f.usage()["calls"],1)
+
+    def test_update_does_not_forward_to_another_member_or_steal_the_agenda(self):
+        f=self.background_change()
+        due=f.now+3600
+        self.assertTrue(f.tick(after=31,messages=[worker.mail("engineering","Test invitation")]))
+        self.assertEqual(f.one("SELECT next_at FROM org_minds WHERE id='coordinator'")[0],due)
+        self.assertFalse(f.rows("SELECT id FROM org_events WHERE body='Test invitation'"))
+        self.assertEqual(set(f.request.call_args.args[3]["properties"]),{"messages"})
+        self.assertNotIn("contacts",f.sent[-1])
+        self.assertFalse(f.tick(after=5))
+
+    def test_multiple_changes_have_separate_receipts_and_one_review_per_15_minutes(self):
+        from studio import org_calendar_updates, cloud_invitation_reader as reader
+        f=self.background_change()
+        self.state["recent_changes"][0]["observed"]=reader._stamp(f.now+30)
+        self.assertTrue(f.tick(after=31))
+        at=f.now+30
+        new=dict(change="cancelled",title="Another invitation",observed=reader._stamp(at))
+        self.state["recent_changes"].append(new)
+        with store.database(f.path,write=True) as db:
+            org_calendar_updates.queue(db,"coordinator",at)
+        f.restart()
+        f.swarm.org_calendar=self.read
+        self.assertFalse(f.tick(after=899))
+        self.assertTrue(f.tick(after=1))
+        self.assertEqual(f.sent[-1]["calendar_changes"],[new])
+        self.assertFalse(f.tick(after=5))
+
     def test_reissued_during_inference_does_not_send_an_outdated_update(self):
         f=self.background_change()
         f.tick(after=31,messages=[worker.mail("owner","The test invitation was cancelled.")],

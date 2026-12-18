@@ -135,6 +135,37 @@ class Access(TestCase):
         self.assertEqual(self.cold(self.client).post(web.API+"resource",json=data).status_code,409)
         call.assert_called_once()
 
+    def during_prepare(self, report):
+        data=self.offer()
+        def delayed(info):
+            # A new sample starts and commits while the single pull is outside
+            # both databases. Its available reading may now be obsolete.
+            with patch.object(transport,"call",return_value=(SAMPLE,"active",IMAGE)):
+                self.assertTrue(servers._probe(self.service,data["slot"],1,info,monitor_only=True))
+            return SAMPLE,"failed",IMAGE
+        with patch.object(transport,"prepare",side_effect=delayed) as send, \
+             patch.object(transport,"call",side_effect=report) as read:
+            page=self.client.post(web.API+"resource",json=data).json()
+            send.assert_called_once()
+            read.assert_called_once_with(send.call_args.args[0],timeout=8)
+        return page["preparation"],page["servers"][data["slot"]]
+
+    def test_overlap_rechecks_current_service_and_withdraws_capacity(self):
+        state,row=self.during_prepare(lambda *a,**k:(SAMPLE,"failed",IMAGE))
+        self.assertEqual(state,"ready")
+        self.assertFalse(row["available"])
+        self.assertIn("failed",row["issue"])
+
+    def test_overlap_rechecks_current_capacity_once(self):
+        state,row=self.during_prepare(lambda *a,**k:(SAMPLE,"active",IMAGE))
+        self.assertEqual(state,"ready")
+        self.assertTrue(row["available"])
+
+    def test_overlap_lost_recheck_does_not_keep_an_old_offer(self):
+        state,row=self.during_prepare(ValueError("Unavailable"))
+        self.assertEqual(state,"unconfirmed")
+        self.assertFalse(row["available"])
+
     def test_lost_receipt_no_retry_through_restart_or_another_tab(self):
         data=self.offer()
         other=self.cold(self.client)
@@ -254,6 +285,30 @@ class Monitoring(TestCase):
             self.assertIn("overdue",str(org_delivery.packet(db,"engineering")))
             org_fleet.configure(db,"sequencer",2,"",now+203)
             self.assertNotIn("overdue",str(org_delivery.packet(db,"engineering")))
+
+    def test_declined_job_withdraws_the_offer_until_a_new_sample(self):
+        public=userkey()
+        body=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
+        body["host"]="8.8.8.8"
+        with patch.object(transport,"call",return_value=(SAMPLE,"active",IMAGE)):
+            self.f.action("resource",**body)
+            self.f.start(50)
+            now=int(time.time())
+            with store.database(self.path,write=True) as db:
+                actor=store.member(db,"operations")
+                ctx={}
+                org_compute.attach(db,actor,now,ctx,dict(properties={},required=[]))
+                org_compute.stage(db,actor,1,now,ctx,dict(job=0,action="cpu",program="print(42)",purpose="Check"))
+            config,=servers._configs(self.f.worker)
+            task=servers._probe(self.f.worker,*config)
+            with patch.object(transport,"call",return_value="unavailable"):
+                servers._execute(self.f.worker,*task)
+            with store.database(self.path) as db:
+                self.assertFalse(db.execute("SELECT 1 FROM org_compute_hosts").fetchone())
+                self.assertEqual(org_compute.evidence(db,task[-1]["job"])["state"],"failed")
+            self.assertTrue(servers._probe(self.f.worker,*config,monitor_only=True))
+            with store.database(self.path) as db:
+                self.assertTrue(db.execute("SELECT 1 FROM org_compute_hosts").fetchone())
 
     def test_controlled_dispatch_backpressure_and_receipt(self):
         public=userkey()

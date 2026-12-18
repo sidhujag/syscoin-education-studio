@@ -172,32 +172,45 @@ def prepare(service,data):
             db.execute("""CREATE TABLE IF NOT EXISTS org_cpu_preparations(
                 slot TEXT PRIMARY KEY, started INTEGER NOT NULL)""")
             db.execute("INSERT OR REPLACE INTO org_cpu_preparations VALUES(?,?)",(slot,now))
-    # Neither a workspace lock nor a connection to Postgres spans the download.
+    # Neither a workspace lock nor a connection to Postgres spans either call.
     try:
         result=cloud_ssh.prepare(info)
     except (ValueError,OSError):
         result=None
-    state="unconfirmed"
-    with vault._database(service) as (pg,cipher):
-        try:
-            _select(pg,cipher,slot,rev)
-        except (Conflict,VaultError):
-            # The original host may have finished. A replacement can receive
-            # neither its receipt nor its capacity, even if the label is reused.
-            return {"selected":slot,"preparation":state}
-        if result:
+    for attempt in range(2):
+        state="unconfirmed"
+        recheck=False
+        with vault._database(service) as (pg,cipher):
+            try:
+                _select(pg,cipher,slot,rev)
+            except (Conflict,VaultError):
+                # Never pass a receipt or capacity to a replacement server.
+                return {"selected":slot,"preparation":state}
             with org_store.database(swarm.db_path,write=True) as db:
-                if _record(pg,db,slot,rev,info,int(time.time()),result,probe):
-                    if result[2]:
-                        state="ready"
-                    elif len(result)>4 and result[4]:
-                        state=("failed" if result[3]==cloud_machine.IMAGE_ISSUES["image_missing"]
-                               else "unconfirmed")
-                    elif not cloud_machine.can_prepare(result[0],result[1]):
-                        state="busy"
-                    else:
-                        state="failed"
-        return {**vault._report(service,pg,cipher),"selected":slot,"preparation":state}
+                if result and _record(pg,db,slot,rev,info,int(time.time()),result,probe):
+                    state=_preparation_state(result,check_only=bool(attempt))
+                else:
+                    # A monitor may have observed the host during the transfer.
+                    # Neither overlapping sample establishes current capacity.
+                    db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,rev))
+                    if result and not attempt:
+                        probe=org_fleet.begin_probe(db,slot,rev)
+                        recheck=probe is not None
+            if not recheck:
+                return {**vault._report(service,pg,cipher),"selected":slot,"preparation":state}
+        try:
+            result=cloud_ssh.call(info,timeout=8)
+        except (ValueError,OSError):
+            result=None
+
+
+def _preparation_state(result,*,check_only):
+    if result[2]:
+        return "ready"
+    if check_only or (len(result)>4 and result[4]):
+        return ("failed" if len(result)>3 and result[3]==cloud_machine.IMAGE_ISSUES["image_missing"]
+                else "unconfirmed")
+    return "failed" if cloud_machine.can_prepare(result[0],result[1]) else "busy"
 
 
 def _record(pg,db,slot,revision,info,now,result,probe):
@@ -266,6 +279,8 @@ def _execute(service, slot, revision, info, task):
                         j.epoch=c.epoch AND j.state='running' AND j.deadline>?""",
                         (task["job"],int(time.time()))).fetchone()):
                 return
+            observation=db.execute("""SELECT generation FROM org_server_observations
+                WHERE slot=? AND revision=? AND NOT removed""",(slot,revision)).fetchone()
     try:
         output=cloud_ssh.call(info,task)
         with vault._database(service,reporter=True) as (pg,_):
@@ -273,6 +288,12 @@ def _execute(service, slot, revision, info, task):
                               (slot,revision)).fetchone():
                 return
             with org_store.database(swarm.db_path,write=True) as db:
+                if output=="unavailable":
+                    # The final read refused dispatch. Withdraw only the original
+                    # offer, never a later health check, even in the same second.
+                    if observation and org_fleet.current_probe(db,slot,revision,observation[0]):
+                        db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
+                    output="failed"
                 org_compute.exchange(db,int(time.time()),f"{slot}:{revision}","cpu",
                                      dict(job=task["job"],output=output))
     except ValueError:

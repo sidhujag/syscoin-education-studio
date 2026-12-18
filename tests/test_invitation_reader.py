@@ -192,3 +192,87 @@ class ReadOnly(TestCase):
             self.session.get.return_value=reply
             with self.assertRaisesRegex(reader.ReaderError,reason):
                 self.reader._fetch(NOW)
+
+
+class Changes(TestCase):
+    roster={"member":(EMAIL,"verified")}
+    gone=dict(id=event()["id"],status="cancelled")
+
+    def poll(self,previous,*events,after=30,changed=False):
+        now=NOW+after
+        found=reader._matches(events,OWNER,self.roster,now,track=True)
+        self.assertEqual(reader._changes(events,previous,found,now),{"verified"} if changed else set())
+        # Reopen the saved JSON on each poll. The evidence used to exclude
+        # ambiguous changes must not persist in the hosted reader.
+        raw=json.dumps(found)
+        for hidden in (self.gone["id"],OWNER,EMAIL):
+            self.assertNotIn(hidden,raw.lower())
+        return json.loads(raw)
+
+    def setUp(self):
+        self.initial=self.poll({},event(),after=0)
+
+    def test_removed_then_confirmed_once(self):
+        missing=self.poll(self.initial,changed=True)
+        token,=missing["_changes"]["verified"]
+        self.assertEqual(missing["_changes"]["verified"][token]["change"],"no longer listed")
+        another=self.poll(missing,dict(self.gone,id="other"),after=60)
+        self.assertEqual(another,missing)
+        confirmed=self.poll(another,self.gone,after=90,changed=True)
+        notice=confirmed["_changes"]["verified"][token]
+        self.assertEqual((notice["change"],notice["observed"]),("cancelled",reader._stamp(NOW+90)))
+        self.assertEqual(self.poll(confirmed,self.gone,after=120),confirmed)
+        self.assertEqual(self.poll(confirmed,after=120),confirmed)
+        self.assertNotIn("_changes",self.poll(confirmed,self.gone,after=90+3600))
+
+    def test_conflict_across_pages_and_changed_organizer(self):
+        service=SimpleNamespace(config=SimpleNamespace(owner=OWNER,deployment="current"),pool=None)
+        feed=reader.Reader(service,SERVICE,PROVIDER)
+        for a,b in ((event(),self.gone),(self.gone,event()),(self.gone,self.gone)):
+            feed.session=Mock()
+            feed.session.get.side_effect=[page(items=[a],nextPageToken="two"),page(items=[b])]
+            result=self.poll(self.initial,*feed._fetch(NOW+30))
+            self.assertNotIn("_changes",result)
+            self.assertFalse(result["verified"])
+        for item in (event(),self.gone):
+            foreign=dict(item,organizer={"email":"someone@example.org"})
+            self.assertNotIn("_changes",self.poll(self.initial,foreign))
+        self.poll(self.initial,dict(self.gone,organizer={"email":OWNER.upper()}),changed=True)
+
+    def test_absent_guest_is_different_from_filtered_guest_or_event(self):
+        for guest in ([],[dict(email="other@example.org",responseStatus="accepted")]):
+            removed=self.poll(self.initial,event(attendees=guest),changed=True)
+            notice,=removed["_changes"]["verified"].values()
+            self.assertEqual(notice["change"],"no longer listed")
+        for item in (event(status="tentative"),event(status="unknown"),
+                     event(end=NOW+30),event(start=NOW+86460,end=NOW+87500),
+                     dict(event(),start={"date":"2027-01-15"}),
+                     event(attendees=[dict(email=EMAIL,responseStatus="declined")]),
+                     event(attendees=event()["attendees"]*2),event(attendees=[{}])):
+            with self.subTest(item=item):
+                self.assertNotIn("_changes",self.poll(self.initial,item))
+
+    def test_replaced_rescheduled_restored_and_ended(self):
+        cancelled=self.poll(self.initial,self.gone,changed=True)
+        replacement=event(id="replacement",summary="Updated title")
+        for previous in (self.initial,cancelled):
+            for rows in ((replacement,self.gone),(event(start=NOW+900),),(event(),)):
+                result=self.poll(previous,*rows,after=60)
+                self.assertTrue(result["verified"])
+                self.assertNotIn("_changes",result)
+        ended=self.poll({},event(end=NOW+30),after=0)
+        self.assertNotIn("_changes",self.poll(ended,self.gone))
+
+    def test_existing_parallel_meeting_is_not_a_replacement(self):
+        other=event(id="other",summary="Support handover")
+        previous=self.poll({},event(),other,after=0)
+        result=self.poll(previous,other,self.gone,changed=True)
+        notice,=result["_changes"]["verified"].values()
+        self.assertEqual((notice["title"],notice["change"]),("Design review","cancelled"))
+        self.assertEqual(self.poll(result,other,self.gone,after=60),result)
+
+    def test_replacement_mailbox_cannot_receive_the_old_change(self):
+        missing=self.poll(self.initial,changed=True)
+        self.roster={"member":(EMAIL,"replacement")}
+        for previous in (self.initial,missing):
+            self.assertEqual(self.poll(previous,self.gone,after=60),{"replacement":[]})

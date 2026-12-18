@@ -6478,6 +6478,51 @@ test("Prepare CPU jobs · a single attempt and server-specific notice after "+re
   await p.click("#resource-refresh");await p.waitForSelector("#server-state:has-text('Replaced')");
   assert.ok(await notice.isHidden());assert.equal(posts.length,1);
 });
+test("Prepare CPU jobs · the complete server report refreshes other slots without touching account drafts",async t=>{
+  const {p,inventory,handlers,posts,reads}=await cpuPreparationPage(t);
+  await p.fill("#compute-budget","3.25");await p.check("#rent-ok");
+  const start=Promise.withResolvers(),ack=Promise.withResolvers();
+  handlers.resource=()=>{start.resolve();return ack.promise;};
+  const before=reads.filter(op=>op==="resources").length;
+  p.once("dialog",d=>d.accept());await p.click("#prepare-cpu");await start.promise;
+  const {sequencer,explorer,faucet}=inventory.servers;
+  for(const s of [sequencer,explorer]){
+    Object.assign(s,{last_seen:now+10,available:true});delete s.prepare_cpu;delete s.cpu_reason;
+  }
+  Object.assign(faucet,{label:"New Faucet",revision:8,jobs:false,prepare_cpu:false});
+  ack.resolve({...inventory,selected:"sequencer",preparation:"ready",
+    providers:{...inventory.providers,runpod:{configured:false,revision:3}},
+    compute:{...inventory.compute,revision:6,runpod:true}});
+  await p.waitForSelector("#server-state:has-text('CPU available')");
+  assert.equal(await p.inputValue("#server"),"sequencer");
+  assert.match(await p.innerText("#provider-state"),/4321/);
+  assert.equal(await p.inputValue("#compute-budget"),"3.25");assert.ok(await p.isChecked("#rent-ok"));
+  await p.selectOption("#server","explorer");
+  assert.match(await p.innerText("#server-state"),/CPU available/);assert.ok(await p.isHidden("#prepare-cpu"));
+  await p.selectOption("#server","faucet");
+  assert.equal(await p.textContent("#server option:checked"),"New Faucet");
+  assert.match(await p.innerText("#server-state"),/Monitor only/);assert.ok(await p.isHidden("#prepare-cpu"));
+  assert.equal(reads.filter(op=>op==="resources").length,before);assert.equal(posts.length,1);
+});
+for(const [name,change,ready] of [
+  ["spare capacity only",{last_seen:now+31,cpu_reason:"Insufficient spare capacity"},true],
+  ["Docker unavailable",{last_seen:now+31,cpu_reason:"Studio could not reach the Docker daemon"},false],
+  ["overdue without a new timestamp",{online:false,issue:"Capacity report overdue"},false]])
+test("Prepare CPU jobs · reconcile a ready notice on "+name,async t=>{
+  const {p,inventory,handlers,posts}=await cpuPreparationPage(t);
+  const s=inventory.servers.sequencer;
+  handlers.resource=()=>{
+    Object.assign(s,{available:true,last_seen:now+1});delete s.prepare_cpu;delete s.cpu_reason;
+    return {...inventory,selected:"sequencer",preparation:"ready"};
+  };
+  p.once("dialog",d=>d.accept());await p.click("#prepare-cpu");
+  await p.waitForSelector("#cpu-status:has-text('image ready')");
+  Object.assign(s,{available:false,...change});
+  await p.click("#resource-refresh");await p.waitForSelector("#server-state:has-text('CPU unavailable')");
+  assert.equal(await p.isVisible("#cpu-status"),ready);
+  if(ready)assert.match(await p.innerText("#cpu-status"),/Image ready/);
+  assert.ok(await p.isHidden("#prepare-cpu"));assert.equal(posts.length,1);
+});
 test("Prepare CPU jobs · new absence retires a ready notice during cooldown",async t=>{
   const {p,inventory,handlers,posts}=await cpuPreparationPage(t);
   handlers.resource=()=>({...inventory,selected:"sequencer",preparation:"ready"});
@@ -6508,6 +6553,28 @@ test("Prepare CPU jobs · repeated clicks and closing while pending never resubm
   assert.equal(await p.inputValue("#server"),"explorer");assert.ok(await p.isHidden("#cpu-status"));
   assert.ok(await p.isEnabled("#prepare-cpu"));assert.equal(posts.length,1);
 });
+for(const lost of [false,true])
+test("Prepare CPU jobs · reopened slot settles a late "+(lost?"lost":"successful")+" receipt during a provider edit",async t=>{
+  const {p,inventory,handlers,posts}=await cpuPreparationPage(t);
+  const start=Promise.withResolvers(),ack=Promise.withResolvers();
+  handlers.resource=()=>{start.resolve();return ack.promise;};
+  p.once("dialog",d=>d.accept());await p.click("#prepare-cpu");await start.promise;
+  await p.click("#resources summary");await p.waitForSelector("#resource-body",{state:"hidden"});
+  delete inventory.servers.sequencer.prepare_cpu;
+  await p.click("#resources summary");await p.waitForSelector("#cpu-status:has-text('Preparing')");
+  await p.fill("#compute-key","unsaved-provider-edit");
+  const s=inventory.servers.sequencer;
+  Object.assign(s,{available:true,last_seen:now+10});delete s.cpu_reason;
+  ack.resolve(lost?"drop":{...inventory,selected:"sequencer",preparation:"ready"});
+  await p.waitForSelector(lost?"#cpu-status:has-text('unconfirmed')":"#cpu-status:has-text('Image ready')");
+  await p.clock.fastForward(68000);
+  assert.equal(await p.inputValue("#compute-key"),"unsaved-provider-edit");
+  if(!lost)assert.match(await p.innerText("#server-state"),/CPU availability pending/);
+  await p.fill("#compute-key","");await p.click("#resource-refresh");
+  await p.waitForSelector("#server-state:has-text('CPU available')");
+  assert.match(await p.innerText("#cpu-status"),lost?/unconfirmed/:/image ready/);
+  assert.equal(posts.length,1);
+});
 test("Prepare CPU jobs · image receipt supersedes the old check without offering capacity",async t=>{
   const {p,inventory,handlers,posts}=await cpuPreparationPage(t);
   handlers.resource=()=>({...inventory,selected:"sequencer",preparation:"ready"});
@@ -6520,13 +6587,16 @@ test("Prepare CPU jobs · image receipt supersedes the old check without offerin
   await p.clock.fastForward(31000);await p.waitForSelector("#prepare-cpu:enabled");
   assert.ok(await p.isHidden("#cpu-status"));assert.equal(posts.length,1);
 });
-test("Prepare CPU jobs · lost receipt also survives a failed automatic read",async t=>{
+for(const kind of ["automatic","manual"])
+test("Prepare CPU jobs · lost receipt also survives a failed "+kind+" read",async t=>{
   const {p,inventory,handlers,posts}=await cpuPreparationPage(t);
   handlers.resource=()=>"drop";
   p.once("dialog",d=>d.accept());await p.click("#prepare-cpu");
   await p.waitForSelector("#cpu-status:has-text('unconfirmed')");
   handlers.resources=()=>"drop";
-  await p.clock.fastForward(31000);await p.waitForSelector("#resource-status:has-text('Image preparation unconfirmed')");
+  if(kind==="manual")await p.click("#resource-refresh");
+  else await p.clock.fastForward(31000);
+  await p.waitForSelector("#resource-status:has-text('Image preparation unconfirmed')");
   handlers.resources=()=>inventory;
   await p.click("#resource-refresh");await p.waitForSelector("#cpu-status:has-text('unconfirmed')");
   assert.ok(await p.isDisabled("#prepare-cpu"));

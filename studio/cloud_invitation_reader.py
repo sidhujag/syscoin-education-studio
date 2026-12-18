@@ -94,17 +94,35 @@ def _roster(db):
             for actor,(email,mailbox) in org_invited.mailboxes(db).items()}
 
 
+def _token(key,ident):
+    return sha256(org_store.compact([key,ident]).encode()).hexdigest()
+
+
+class _Matches(dict):
+    # Only dictionary entries enter the JSON snapshot. Keep raw occurrence IDs
+    # and evidence for guest removal in memory for this one comparison.
+    def __init__(self,roster):
+        super().__init__((key,[]) for _,key in roster.values())
+        self.cancelled=set()
+        self.guests={}
+
+
 def _matches(events, owner, roster, now, *, track=False):
-    found={key:[] for _,key in roster.values()}
+    found=_Matches(roster)
     zone=getattr(events,"zone",None)
     ids=Counter(e.get("id") for e in events)
     addresses={email:key for email,key in roster.values()}
     for event in events:
         ident=event.get("id")
         organizer=event.get("organizer")
-        if (event.get("status")!="confirmed" or not isinstance(ident,str) or not ident
-                or ids[ident]!=1 or not isinstance(organizer,dict)
-                or cloud_identity._email(organizer.get("email"))!=owner):
+        if not isinstance(ident,str) or not ident or ids[ident]!=1:
+            continue
+        owned=isinstance(organizer,dict) and cloud_identity._email(organizer.get("email"))==owner
+        # Deleted occurrences can be ID-only. A contradictory organizer or
+        # another row for this ID is not evidence of cancellation.
+        if track and event.get("status")=="cancelled" and ("organizer" not in event or owned):
+            found.cancelled.add(ident)
+        if event.get("status")!="confirmed" or not owned:
             continue
         if event.get("attendeesOmitted"):
             raise ReaderError("limited")
@@ -119,6 +137,9 @@ def _matches(events, owner, roster, now, *, track=False):
         if not isinstance(guests,list) or any(not isinstance(g,dict) for g in guests):
             raise ReaderError("failed")
         emails=Counter(cloud_identity._email(g.get("email")) for g in guests)
+        if track and "" not in emails:
+            # Declined and ambiguous guests are still listed.
+            found.guests[ident]=(start,end,{addresses[a] for a in emails if a in addresses})
         for guest in guests:
             email=cloud_identity._email(guest.get("email"))
             if (email in addresses and emails[email]==1 and
@@ -128,7 +149,7 @@ def _matches(events, owner, roster, now, *, track=False):
                 found[key].append([start,end,title])
                 if track:
                     # Cancelled occurrences can lose their attendee lists.
-                    token=sha256(org_store.compact([key,ident]).encode()).hexdigest()
+                    token=_token(key,ident)
                     found.setdefault("_watch",{}).setdefault(key,{})[token]=[start,end,title]
                 # Keep existing triples readable during a rolling deployment.
                 # Metadata is separate from counts and bound to the same mailbox.
@@ -139,36 +160,60 @@ def _matches(events, owner, roster, now, *, track=False):
 
 def _changes(events,previous,current,now):
     """Compare complete reads of one mailbox. Missing is weaker than cancelled."""
-    cancelled={e["id"] for e in events if e.get("status")=="cancelled" and isinstance(e.get("id"),str)}
-    # Keep at most an hour of private corrections. Expiry, an incomplete read
-    # or a replacement invitation ends their relevance.
-    notices={}
-    for key,prior in previous.get("_changes",{}).items():
+    ids={e["id"] for e in events}
+    watched=previous.get("_watch",{})
+    changes=previous.get("_changes",{})
+    notify=set()
+    for key in watched.keys()|changes.keys():
         if key not in current:
             continue
-        for token,item in prior.items():
-            if (now<cloud_calendar._time(item["observed"])+3600 and
-                    token not in current.get("_watch",{}).get(key,{}) and
-                    [cloud_calendar._time(item["start"]),cloud_calendar._time(item["end"]),item["title"]]
-                    not in current[key]):
-                notices.setdefault(key,{})[token]=item
-    for key,old in previous.get("_watch",{}).items():
-        if key not in current:
-            continue
+        old=watched.get(key,{})
+        prior=changes.get(key,{})
         active=current.get("_watch",{}).get(key,{})
-        removed={token for token,visit in old.items()
-                 if token not in active and visit[1]>now and visit not in current[key]}
-        if removed:
-            confirmed={sha256(org_store.compact([key,value]).encode()).hexdigest() for value in cancelled}
-            for token in sorted(removed,key=lambda ref:old[ref])[:6]:
+        missing=(old.keys()|prior.keys())-active.keys()
+        if not missing:
+            continue
+        seen={_token(key,ident):ident for ident in ids}
+        # A newly occupied slot can be a reissue with an updated title.
+        # A different meeting already sharing the slot is not a replacement.
+        replacements={tuple(visit[:2]) for token,visit in active.items()
+                      if token not in old or old[token][:2]!=visit[:2]}
+        listed={tuple(visit) for visit in current[key]}
+        notices=[]
+        for token in missing:
+            item=prior.get(token)
+            if item:
+                observed=cloud_calendar._time(item["observed"])
+                if now>=observed+3600:
+                    continue
+                start,end=(cloud_calendar._time(item[k]) for k in ("start","end"))
+                title=item["title"]
+            else:
                 start,end,title=old[token]
-                notices.setdefault(key,{})[token]=dict(title=title,start=_stamp(start),end=_stamp(end),
-                    change="cancelled" if token in confirmed else "no longer listed",observed=_stamp(now))
-    if notices:
-        current["_changes"]={key:dict(sorted(items.items(),key=lambda p:p[1]["observed"],reverse=True)[:6])
-                             for key,items in notices.items()}
-    return {key for key,items in current.get("_changes",{}).items()
-            if any(ref not in previous.get("_changes",{}).get(key,{}) for ref in items)}
+                if end<=now:
+                    continue
+            if (start,end) in replacements or (start,end,title) in listed:
+                continue
+            ident=seen.get(token)
+            cancelled=ident in current.cancelled
+            if ident is not None and not cancelled:
+                # A present row outside the display filter is not a deletion.
+                # Report only a missing guest on the same verified timed event.
+                guests=current.guests.get(ident)
+                if (not guests or guests[:2]!=(start,end) or key in guests[2]
+                        or item and item["change"]=="cancelled"):
+                    continue
+            if not item or cancelled and item["change"]!="cancelled":
+                observed=now
+                item=dict(title=title,start=_stamp(start),end=_stamp(end),
+                          change="cancelled" if cancelled else "no longer listed",observed=_stamp(now))
+            notices.append((-observed,start,end,title,token,item))
+        if notices:
+            keep={token:item for *_,token,item in sorted(notices)[:6]}
+            current.setdefault("_changes",{})[key]=keep
+            if any(prior.get(token)!=item for token,item in keep.items()):
+                notify.add(key)
+    return notify
 
 
 class Reader:

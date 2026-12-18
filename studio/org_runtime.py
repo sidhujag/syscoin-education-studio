@@ -386,7 +386,10 @@ def _claim(db, now, *, swarm, hosted_model):
                 compact(sorted(due)),coordinator_due,now,64 if ordinary else 1))
     chosen = queue.fetchone()
     if not chosen and not priority_only and not active and not reserved:
-        from . import org_checkins
+        from . import org_calendar_updates, org_checkins
+        review=org_calendar_updates.candidate(db,swarm,now,ctl,unavailable)
+        if review:
+            return (*_reserve(db,ctl,review.actor,now,slot=slot,model=hosted_model),review)
         lead = org_checkins.candidate(db,now,ctl,allowance(db,now)["calls"])
         if lead:
             claim = _reserve(db,ctl,lead,now,slot=slot,model=hosted_model)
@@ -1811,6 +1814,7 @@ def process_one(swarm, *, clock=time.time):
         if not claim:
             return False
         from . import org_routes
+        calendar_review=claim[3] if len(claim)>3 else None
         profile=org_routes.reviewed(db,swarm,claim[1],now)
         if profile and profile.model!=hosted_model:
             claim=(claim[0],claim[1],profile.model)
@@ -1824,10 +1828,10 @@ def process_one(swarm, *, clock=time.time):
         # Event and notebook IDs distinguish arrivals even in the same second.
         claimed_through=db.execute("""SELECT coalesce((SELECT max(id) FROM org_events),0),
                                            coalesce((SELECT max(id) FROM org_notes),0)""").fetchone()
-    return _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through)
+    return _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through,calendar_review)
 
 
-def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through):
+def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through,calendar_review):
     """One isolated member context, sharing the scheduler's existing accounting and tools."""
     path=swarm.db_path
     identity=pod.identity
@@ -1838,6 +1842,35 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
     public_reviews = ()
     phase = "preparing the turn"
     try:
+        if calendar_review:
+            # Independent private review. No work, group, lookup or attendance
+            # actions, and no change to any outstanding assignment or alarm.
+            from . import org_routes
+            with database(path) as db:
+                who=pod.current_member(db)
+                effort=db.execute("SELECT effort FROM org_reasoning WHERE turn_id=?",(key,)).fetchone()[0]
+                packet,schema,instructions=calendar_review.request(who,now)
+                internal=dict(packet,contacts=list(brain._contacts(db,who,[]).values()))
+            inputs=org_lineage.Inputs()
+            inputs.calendar_current=lambda db,at: calendar_review.current(db,swarm,pod.current_member(db),at)
+            if profile:
+                inputs.member_route=lambda db,at: org_routes.reviewed(db,swarm,actor,at)==profile
+            def send_review():
+                return _sending(path,key,clock,identity=identity,turn_model=model,brief_context=internal,
+                    inputs=inputs,claimed_through=claimed_through,exchange=calendar_review,
+                    swarm=swarm,revisions={},hosted_model=hosted_model)
+            result,usage=pod.request(key)("organization_turn",model,packet,schema,instructions,
+                output_tokens=600,timeout=230,effort=effort,before_send=send_review)
+            if not contract._matches(result,schema):
+                raise ValueError("Invalid Calendar response.")
+            with database(path,write=True) as db:
+                ended=int(clock())
+                if (_live(db,key,ended,identity=identity,model=model)!=actor
+                        or not _provider_current(db,swarm,hosted_model) or not inputs.current(db,ended)):
+                    raise Interrupted()
+                calendar_review.finish(db,who,packet,ended,result)
+                _complete_turn(db,settings(db),key,ended,usage,"Private calendar review")
+            return True
         with database(path) as db:
             # A reporter can refresh between claiming and opening this snapshot.
             # Judge availability against the preparation time, keeping the

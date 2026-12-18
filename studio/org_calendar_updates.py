@@ -1,61 +1,119 @@
-"""One private opportunity to reconsider a plan. Calendar details stay in the reader."""
+"""One optional, private follow-up. Only timing markers live in the team database."""
 
-from . import org_lineage, org_store
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from . import org_brain, org_chat, org_lineage, org_store
 
 
 def queue(db, actor, now):
+    # A calendar change is not a new assignment. Never advance an agenda or
+    # move a scheduled review, even temporarily. Stop/Start retires old wakes.
     db.execute("""CREATE TABLE IF NOT EXISTS org_calendar_updates(
-        actor TEXT PRIMARY KEY, observed INTEGER NOT NULL, woken INTEGER, shown INTEGER)""")
+        actor TEXT PRIMARY KEY, observed INTEGER NOT NULL, epoch INTEGER NOT NULL,
+        woken INTEGER, shown INTEGER)""")
     db.execute("DELETE FROM org_calendar_updates WHERE observed<=?",(now-3600,))
-    db.execute("""INSERT INTO org_calendar_updates(actor,observed) VALUES(?,?)
-        ON CONFLICT(actor) DO UPDATE SET observed=excluded.observed,shown=NULL
-        WHERE excluded.observed>observed""",(actor,now))
-    # Keep ordinary pacing and budget. Avoid waking a whole team on one
-    # cancellation. Follow up early only after a recent private conversation.
-    if (org_store.settings(db)["enabled"] and db.execute("""SELECT 1 FROM org_members m
-            JOIN org_calendar_updates u ON m.id=u.actor
-            WHERE m.id=? AND m.active AND m.rank!='staff' AND (u.woken IS NULL OR u.woken<=?)
-            AND EXISTS(SELECT 1 FROM org_events WHERE member_id='owner' AND kind='message'
-                       AND peer_id=m.id AND created_at>?)""",(actor,now-900,now-org_store.DAY)).fetchone()):
-        db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,actor))
-        db.execute("UPDATE org_calendar_updates SET woken=? WHERE actor=?",(now,actor))
-
-
-def pending(db, actor, now):
-    return (db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calendar_updates'").fetchone()
-            and db.execute("""SELECT 1 FROM org_calendar_updates WHERE actor=?
-                               AND shown IS NULL AND observed>?""",(actor,now-3600)).fetchone())
+    ctl=org_store.settings(db)
+    db.execute("""INSERT INTO org_calendar_updates(actor,observed,epoch) VALUES(?,?,?)
+        ON CONFLICT(actor) DO UPDATE SET observed=excluded.observed,epoch=excluded.epoch
+        WHERE excluded.observed>observed""",(actor,now,ctl["epoch"] if ctl["enabled"] else -1))
 
 
 def offer(db, swarm, who, context, inputs, now):
-    from . import org_personal
-    if not getattr(swarm,"org_calendar",None):
+    if not inputs.personal_scope or not getattr(swarm,"org_calendar",None):
         return ""
-    if inputs.personal_scope:
-        value=org_lineage.private_calendar(db,swarm,who,now)
-        inputs.calendar_current=lambda db,at: org_lineage.private_calendar(db,swarm,who,at)==value
-        if value is not None:
-            context["calendar"]=value
-            return org_lineage.CALENDAR_GUIDE
+    value=org_lineage.private_calendar(db,swarm,who,now)
+    inputs.calendar_current=lambda db,at: org_lineage.private_calendar(db,swarm,who,at)==value
+    if value is None:
         return ""
-    if (not pending(db,who["id"],now) or not org_personal._private(db,who,context)
-            or any(context.get(k) for k in ("messages","open_checks","owner_followups",
-                    "team_check","coaching_request","voice_request","voice_followup"))
-            or any(room.get("posts") for room in context.get("group_chats",()))):
-        return ""
-    # Supply the change only, never the rest of the private calendar,
-    # account details or owner-only tools on a background turn.
-    def changes(db,at):
-        calendar=org_lineage.private_calendar(db,swarm,who,at)
-        return (calendar or {}).get("recent_changes",[])
-    if recent:=changes(db,now):
-        context["calendar_changes"]=recent
-        inputs.calendar_current=lambda db,at: changes(db,at)==recent
-        return org_lineage.CHANGE_GUIDE
-    return ""
+    context["calendar"]=value
+    return org_lineage.CALENDAR_GUIDE
 
 
-def acknowledge(db,actor,now,context):
-    if ((context.get("calendar_changes") or context.get("calendar",{}).get("recent_changes"))
-            and pending(db,actor,now)):
-        db.execute("UPDATE org_calendar_updates SET shown=? WHERE actor=?",(now,actor))
+def _installed(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calendar_updates'").fetchone()
+
+
+def acknowledge(db, actor, now, context):
+    if context.get("calendar",{}).get("recent_changes") and _installed(db):
+        db.execute("UPDATE org_calendar_updates SET shown=observed WHERE actor=? AND observed<=?",(actor,now))
+
+
+def _changes(db, swarm, who, now, since):
+    from . import cloud_calendar
+    value=org_lineage.private_calendar(db,swarm,who,now)
+    if not value or value.get("state")!="checked":
+        return []
+    return [change for change in value.get("recent_changes",())
+            if not since or cloud_calendar._time(change["observed"])>since]
+
+
+def _conversation(db,actor,now):
+    # Only this guest's recent owner conversation helps evaluate a commitment.
+    items=org_chat.history(db,now,"dm:"+actor)["items"]
+    return [dict(id=m["id"],sender=m["member_id"],body=m["body"][:900],created_at=m["created_at"])
+            for m in items if m["kind"] in ("message","progress","owner_update")
+            and not m.get("held") and not m["simulated"] and m["created_at"]>now-org_store.DAY][-6:]
+
+
+def candidate(db, swarm, now, ctl, unavailable):
+    if not getattr(swarm,"org_calendar",None) or not _installed(db):
+        return
+    rows=db.execute("""SELECT u.actor,u.observed,u.shown FROM org_calendar_updates u
+        JOIN org_members m ON m.id=u.actor AND m.active AND m.rank!='staff'
+        WHERE u.epoch=? AND u.observed>? AND u.observed<=? AND u.observed>coalesce(u.shown,0)
+        AND (u.woken IS NULL OR u.woken<=?)
+        AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=u.actor)
+        AND NOT EXISTS(SELECT 1 FROM org_events WHERE peer_id=u.actor AND unread)
+        AND EXISTS(SELECT 1 FROM org_events WHERE member_id='owner' AND kind='message'
+                   AND peer_id=u.actor AND created_at>? AND created_at<=u.observed)
+        ORDER BY u.observed,u.actor""",(ctl["epoch"],now-3600,now,now-900,now-org_store.DAY))
+    for actor, observed, since in rows:
+        if actor in unavailable:
+            continue
+        who=org_store.member(db,actor)
+        changes=_changes(db,swarm,who,now,since)
+        if not changes:
+            # Restored, replaced, no longer verified or the reader is stale.
+            db.execute("UPDATE org_calendar_updates SET shown=observed WHERE actor=?",(actor,))
+            continue
+        return Review(actor,observed,since,changes,_conversation(db,actor,now))
+
+
+@dataclass(frozen=True)
+class Review:
+    actor: str
+    observed: int
+    since: int | None
+    changes: list
+    history: list
+
+    def current(self,db,swarm,who,now):
+        return (self.observed<=now<self.observed+3600 and who["rank"]!="staff"
+                and _changes(db,swarm,who,now,self.since)==self.changes
+                and _conversation(db,self.actor,now)==self.history)
+
+    def claim(self,db,swarm,actor,now,key):
+        # Consume only at the actual send boundary. A later receipt cannot
+        # acknowledge another change observed while this reply was in flight.
+        return actor==self.actor and db.execute("""UPDATE org_calendar_updates SET woken=?,shown=observed
+            WHERE actor=? AND observed=? AND observed>coalesce(shown,0)""",
+            (now,actor,self.observed)).rowcount==1
+
+    def request(self,who,now):
+        context=dict(at=datetime.fromtimestamp(now,timezone.utc).isoformat(),
+                     you={k:who[k] for k in ("id","name","role","rank","region")},
+                     direct_history=self.history,calendar_changes=self.changes,messages=[])
+        text={"type":"string"}
+        schema=org_brain._object(messages={"type":"array","items":org_brain._object(to=text,subject=text,body=text)})
+        instructions=org_lineage.CHANGE_GUIDE+"""
+Review only how these changes affect commitments in your recent owner conversation.
+Return messages=[] for silence, or one short factual update with to="owner", subject and body.
+Nothing else can be sent or changed on this review. Do not promise a new action or repeat a notice."""
+        return context,schema,instructions
+
+    def finish(self,db,who,context,now,result):
+        for mail in result["messages"]:
+            if mail["to"]=="owner" and mail["body"].strip():
+                org_chat.owner_update(db,now,who,context,mail,None)
+                break

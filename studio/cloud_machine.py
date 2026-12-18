@@ -197,7 +197,8 @@ def serve():
         return info
     if (not info["image"] or info["image"] != body["image"] or not idle(info["metrics"])
             or info["status"] not in ("","active")):
-        return {"output":"failed"}
+        # Distinguish a refused start from a failure inside a running job.
+        return {"output":"unavailable"}
     return {"output":run_job(info["image"], body["program"])}
 
 

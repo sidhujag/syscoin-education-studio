@@ -282,17 +282,23 @@ export function resourcePanel({api,visible,expires,members}){
   // preparation request. Keep that receipt with its server and login revision.
   const preparations=new Map(), prepare=$("prepare-cpu");
   const uncertainImage="Image preparation unconfirmed. Check the server before trying again. No automatic retry.";
+  // During a download the original reading can still be visible without its
+  // Prepare button. Only that reading can be superseded by a late success.
+  const awaitingReport=(s,current)=>current?.state==="ready"&&!s.available&&
+    s.last_seen===current.observed&&s.cpu_reason==="Local python:3.12-slim image missing";
   function preparation(){
     const slot=$("server").value, s=inventory?.servers[slot], receipt=preparations.get(slot);
     if(!receipt||receipt.revision!==s?.revision)return;
-    // A newer check can confirm absence even during the retry cooldown.
-    if(receipt.state==="ready"&&s.last_seen>receipt.observed&&
-        (s.prepare_cpu||(!s.available&&s.cpu_reason==="Local python:3.12-slim image missing"))){
+    // Capacity limits alone do not contradict a verified image. An overdue
+    // report can invalidate it even without advancing last_seen.
+    const capacityOnly=s.cpu_reason==="Insufficient spare capacity"||
+      s.cpu_reason==="Available memory or CPU load was not reported";
+    if(receipt.state==="ready"&&(!s.online||!s.configured||!s.jobs||s.mode!=="ssh"||
+        (!s.available&&!capacityOnly&&!awaitingReport(s,receipt)))){
       preparations.delete(slot);return;
     }
     return receipt;
   }
-  const awaitingReport=(s,current)=>current?.state==="ready"&&s.prepare_cpu&&!s.available;
   function preparationControls(wait){
     const slot=$("server").value, s=inventory?.servers[slot];
     const current=preparation();
@@ -332,14 +338,22 @@ export function resourcePanel({api,visible,expires,members}){
       if(result.selected!==slot||row?.revision!==revision||row.mode!=="ssh"||
          !["ready","busy","unconfirmed","failed"].includes(result.preparation))throw Error();
       receipt.state=result.preparation;
-      if(row.last_seen>observed)receipt.observed=row.last_seen;
-      // This action changes neither provider forms nor the other servers.
-      if(epoch===resourceEpoch&&resourceVisible()&&slot===$("server").value)inventory.servers[slot]=row;
+      if(receipt.state!=="ready"&&row.last_seen>observed)receipt.observed=row.last_seen;
+      // Other hosts may have changed while the image downloaded. Apply the
+      // server snapshot without replacing account settings or rental drafts.
+      if(epoch===resourceEpoch&&resourceVisible()&&slot===$("server").value){
+        inventory.servers=result.servers;
+        syncServers(slot);
+      }
     }catch(error){
       receipt.state=error.status===409?"changed":"unconfirmed";
     }finally{
       if(epoch===resourceEpoch){
-        requesting=false;drawResources();nextReport();
+        requesting=false;drawServer();resourceControls();nextReport();
+      }else if(resourceVisible()&&slot===$("server").value&&inventory?.servers[slot]?.revision===revision&&
+               preparations.get(slot)===receipt){
+        // Reopened while in flight. Keep the newer view and any edits.
+        drawServer();preparationControls(requesting||!fresh());
       }
     }
   };
@@ -435,13 +449,8 @@ export function resourcePanel({api,visible,expires,members}){
       return row;
     }));
   }
-  function drawResources(refreshed=false){
-    projects.draw(inventory?.public,refreshed);
-    $("resource-body").hidden=!inventory;
-    drawReceipts(inventory?.compute?.jobs||[]);
-    if(!inventory){resourceControls();return;}
-    const target=$("server").value, provider=$("provider").value;
-    const s=inventory.servers[target]||{}, p=selectedProvider();
+  function drawServer(){
+    const target=$("server").value, s=inventory.servers[target]||{};
     const ssh=s.mode==="ssh";
     $("report-mode").hidden=ssh||target==="new"||!$("ssh").hidden;
     $("ssh-remove").hidden=!ssh||!$("ssh").hidden;
@@ -458,7 +467,7 @@ export function resourcePanel({api,visible,expires,members}){
     if(s.issue)detail.push(s.issue);
     if(ssh&&awaitingReport(s,preparation()))detail.push("CPU availability pending");
     else if(ssh){
-      detail.push(!s.jobs?"Monitor only":s.available?"CPU available":"CPU unavailable");
+      detail.push(!s.jobs?"Monitor only":s.online&&s.available?"CPU available":"CPU unavailable");
       if(s.online&&s.jobs&&!s.available&&s.cpu_reason)detail.push(s.cpu_reason);
     }
     const badge=target==="new"?"Add a labeled machine for monitoring or shared compute.":!s.configured?"Unpaired":!s.last_seen?"Waiting for first report":
@@ -467,6 +476,14 @@ export function resourcePanel({api,visible,expires,members}){
     text("pair",s.configured?"Replace code":"Pair server");
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
+  }
+  function drawResources(refreshed=false){
+    projects.draw(inventory?.public,refreshed);
+    $("resource-body").hidden=!inventory;
+    drawReceipts(inventory?.compute?.jobs||[]);
+    if(!inventory){resourceControls();return;}
+    drawServer();
+    const provider=$("provider").value, p=selectedProvider();
     text("provider-state",p.configured?"Saved "+p.hint+(p.existing_only?" · Existing inboxes only":""):"No key saved");
     const mail=mailService();
     $("inbox-reconnect").hidden=provider!=="botsinbox";
@@ -628,7 +645,7 @@ export function resourcePanel({api,visible,expires,members}){
       }
       if(file)unconfirmedLink={slot,revision:prev.revision+1,file};
       placeStatus();
-      const pendingImage=poll&&preparation()?.state==="unconfirmed";
+      const pendingImage=!action&&preparation()?.state==="unconfirmed";
       inventory=null;
       text("resource-status",pendingImage?uncertainImage+" Refresh Resources for the latest report.":
         e.status?e.message:"No confirmation. Refresh before trying again.");

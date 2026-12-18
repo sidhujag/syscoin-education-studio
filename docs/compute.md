@@ -87,6 +87,8 @@ An equal-output requirement needs at least two distinct executions with matching
 
 For an open investigation, write “Use two distinct executions from the Studio compute pool. Report both recorded values.” Studio requires two receipts even when no comparison is specified. “Do not require equal outputs” allows different observations while keeping that minimum. It cannot cancel a separately approved equality requirement.
 
+For a literature review, attribute the figures to their source. “Summarize the two executions described by the authors” calls for a citation. If you also want a local replication, state that requirement separately. Check the minimum and comparison on the saved assignment before launch.
+
 Older observations count toward an equality requirement only when the saved executions actually match. Studio retains unsupported votes and charges for audit, excludes the result from verified experience and cost per verified outcome, and flags any dependent promotion for reassessment. If no verified results remain, the average is unavailable.
 
 The reviewer assesses the full question and quotes the supporting results. The worker checks the declared conditions against the saved observations. These checks cannot establish the truth of arbitrary claims in prose. Rewording an answer or citing a cache entry for the same execution set earns the author no additional milestone. Correcting or withdrawing a source invalidates dependent credit.

@@ -219,6 +219,11 @@ _LOCAL=re.compile(r"\b(?:compute pool|lookup-v1|zksys-rpc-v1|(?:execution|run) (
                   r"|(?:linked|measured|observed|submitted|distinct|fresh|successful|compare|verify) (?:the )?(?:executions?|runs?))\b"
                   r"|\bruns?\s*#")
 _NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
+_PUBLIC_SOURCE=r"(?:the |a |its |their )?(?:(?:published |public )?(?:paper|study|authors?)|(?:published |public )report)\b"
+_REPORTED_BEFORE=re.compile(r"\b(?:paper|study|report|authors?)(?:'s? | (?:describ(?:e|es|ed)|"
+                            r"(?:report|document|list|record)(?:s|ed)?) (?:the )?)$")
+_REPORTED_AFTER=re.compile(
+    rf" (?:as )?(?:(?:reported|documented|described|listed|recorded) )?(?:in|by|from) {_PUBLIC_SOURCE}")
 _COPY=re.compile(r"\b(?:wording|(?:provided|supplied|quoted) (?:copy|text|excerpt|draft)"
                  r"|(?:draft|caption|glossary|excerpt|copy) (?:explicitly )?(?:say|state|mention|include|count|describe)s?"
                  r"|redacción|(?:borrador|glosario|extracto) (?:dice|menciona|incluye))\b")
@@ -255,6 +260,15 @@ def _matching_fixtures(choice,runs):
     return not names or names=={run.get("benchmark") for run in runs}
 
 
+def _measurement_terms(text):
+    """Exclude only counts explicitly attributed to a publication from local requirements."""
+    def count(m):
+        if _REPORTED_BEFORE.search(text,0,m.start()) or _REPORTED_AFTER.match(text,m.end()):
+            return " "
+        return m[0]
+    return _REQUIRES.sub(count,text)
+
+
 def _rule(choice,linked,approved=None,*,prior=False):
     """Freeze the measured requirement before dispatch, independently of the vote."""
     selected=store.integer(choice.get("minimum_executions",0),0,8,"trial count")
@@ -275,6 +289,8 @@ def _rule(choice,linked,approved=None,*,prior=False):
     # Either can supply the count, the comparison, or both.
     terms="\n".join(key(_presentation(s)) for s in (choice.get("brief",""),
                        choice.get("verify",choice.get("criterion",""))))
+    if choice.get("kind")=="research":
+        terms=_measurement_terms(terms)
     mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(terms)}
     # Ignore only the disclaimed comparison. Counts, approved selections
     # and a positive requirement elsewhere in either field still apply.

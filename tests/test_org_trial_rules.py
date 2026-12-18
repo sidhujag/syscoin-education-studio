@@ -162,6 +162,40 @@ class TrialRules(TestCase):
             self.assertEqual(self.lab.fixture.review(db,vote),"met")
             self.assertTrue(org_reviews._proof(db,q.AUTHOR))
 
+    def test_public_execution_counts_are_not_local_measurement_requests(self):
+        public="Read the published report only. Summarize the two executions described by its authors."
+        criterion="Cite the reported values using only the published study."
+        with self.lab.write() as db:
+            task=self.owner(db,public,criterion)
+            self.assertNotIn("trial_rule",org_research.board(db)[0])
+            db.execute("UPDATE org_control SET enabled=1")
+            ctx,offer=self.lab.fixture.offer(db,q.AUTHOR)
+            org_sessions.attach(db,store.member(db,q.AUTHOR),q.NOW+8,ctx,offer)
+            self.assertNotIn("evidence_jobs",offer["properties"]["task"]["properties"])
+            task["targets"]=[dict(subject="Replication",test="Does the published report give both values?",accept="yes")]
+            job=self.lab.trial_task(db,ctx,[],**task)
+            text="Replication reported 0.375 and 0.5 in the published study."
+            self.lab.fixture.finish(db,job,"[1 yes] "+text+" "+q.PAGES[0],helpers=0)
+            vote=q.vote(job,evidence=[dict(target=1,disposition="yes",quote=text)])
+            self.assertEqual(self.lab.fixture.review(db,vote),"met")
+            self.assertTrue(org_reviews._proof(db,q.AUTHOR))
+
+    def test_public_count_does_not_change_required_local_count_or_comparator(self):
+        for public in ("The paper reports four distinct executions.",
+                       "Summarize four executions in the published report.",
+                       "Cite the study’s four executions.",
+                       "The authors described four executions."):
+            with self.subTest(public=public):
+                task=dict(kind="research",brief=public,criterion="Cite the paper.")
+                self.assertEqual(org_evidence._rule(task,False),{})
+                self.assertEqual(org_evidence._rule(task,False,EQUAL),EQUAL)
+                task["criterion"]="Use two executions from the Studio compute pool."
+                self.assertEqual(org_evidence._rule(task,False),OBSERVE)
+                task["brief"]+=" Outputs must match."
+                self.assertEqual(org_evidence._rule(task,False),EQUAL)
+        for criterion in ("Use two executions.", "Require two independent executions in the report."):
+            self.assertEqual(org_evidence._rule(dict(kind="research",criterion=criterion),False),OBSERVE)
+
     def test_earlier_unlinked_promotion_loses_credit_but_preserves_vote_and_invoice(self):
         with self.lab.write() as db:
             with patch.object(org_evidence,"_rule",return_value={}):

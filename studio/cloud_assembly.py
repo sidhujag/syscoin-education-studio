@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 
-from . import cloud_direct, cloud_vault, model, org_arrivals, org_formation
+from . import cloud_direct, cloud_vault, model, org_arrivals, org_clean_start, org_formation
 from . import org_runtime, org_store as store
 
 MAX_CALLS = 3
@@ -20,7 +20,8 @@ _TABLE = """CREATE TABLE IF NOT EXISTS org_assembly(
     cap INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, turn INTEGER, lease TEXT NOT NULL DEFAULT '',
     deadline INTEGER NOT NULL DEFAULT 0, issue TEXT NOT NULL DEFAULT '', plan TEXT NOT NULL DEFAULT '',
     answer TEXT NOT NULL DEFAULT '', reorganize INTEGER NOT NULL DEFAULT 0,
-    considered INTEGER NOT NULL DEFAULT 0, synced INTEGER NOT NULL DEFAULT 0)"""
+    considered INTEGER NOT NULL DEFAULT 0, synced INTEGER NOT NULL DEFAULT 0,
+    activity TEXT NOT NULL DEFAULT '')"""
 
 
 def current(db):
@@ -53,7 +54,8 @@ def enrolling(db,batch):
     r=current(db)
     ctl=store.settings(db)
     return bool(r and r["batch"]==batch and r["state"]=="enrolling" and not ctl["enabled"]
-                and ctl["version"]==r["version"] and _roster(db)==r["roster"])
+                and ctl["version"]==r["version"] and _roster(db)==r["roster"]
+                and org_clean_start.activity(db)==r["activity"])
 
 
 def _identity(service):
@@ -62,7 +64,6 @@ def _identity(service):
 
 
 def _guard(db,now,identity,*,publishing=False):
-    from . import org_clean_start
     ctl=store.settings(db)
     if ctl["enabled"]:
         return "Stop routine work before forming a new team."
@@ -87,7 +88,8 @@ def _eligible(db,row,identity,now):
     ctl=store.settings(db)
     return bool(identity[-1] and tuple(row[k] for k in ("build","model","revision"))==identity[:3]
                 and not ctl["enabled"] and ctl["staffing"] and ctl["version"]==row["version"]
-                and row["created"]<=now<row["created"]+_WINDOW and row["roster"]==_roster(db))
+                and row["created"]<=now<row["created"]+_WINDOW and row["roster"]==_roster(db)
+                and org_clean_start.activity(db)==row["activity"])
 
 
 def _status(service,db,now,identity):
@@ -125,7 +127,7 @@ def _status(service,db,now,identity):
     if publish:
         result["publish_only"]=True
     result["goal"]=store.settings(db)["goal"]
-    data=store.compact(["form",service.swarm.db_path.record_namespace,_roster(db),identity,
+    data=store.compact(["form",service.swarm.db_path.record_namespace,_roster(db),org_clean_start.activity(db),identity,
                         result["cap"],batch,row["created"] if row else 0,row["turn"] if row else None])
     result["preview"]=hmac.new(cloud_vault._material(service.config.encryption),data.encode(),sha256).hexdigest()
     return result
@@ -158,20 +160,23 @@ def change(service,data,*,authorize):
             db.execute(_TABLE)
             org_arrivals.install(db)
             row=current(db)
+            # Owner consent covers the material that will be removed. A saved
+            # chart can still be used after a fresh approval of the cleanup.
+            activity=org_clean_start.activity(db)
             if row and row["roster"]==_roster(db):
                 # Enrollment and signed submissions survive a confirmed refusal.
                 # Do not generate fresh identities on an explicit retry.
                 if old.get("publish_only"):
-                    db.execute("""UPDATE org_assembly SET state='review',created=?,lease='',deadline=0,issue=''
-                        WHERE batch=?""",(now,row["batch"]))
+                    db.execute("""UPDATE org_assembly SET state='review',created=?,lease='',deadline=0,issue='',
+                        activity=? WHERE batch=?""",(now,activity,row["batch"]))
                 else:
                     db.execute("""UPDATE org_assembly SET state='enrolling',created=?,build=?,model=?,revision=?,cap=?,
-                        lease='',deadline=0,issue='',attempts=0,turn=NULL,plan='',answer='' WHERE batch=?""",
-                        (now,*identity[:3],old["cap"],row["batch"]))
+                        lease='',deadline=0,issue='',attempts=0,turn=NULL,plan='',answer='',activity=? WHERE batch=?""",
+                        (now,*identity[:3],old["cap"],activity,row["batch"]))
             else:
-                db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
-                    VALUES(?,'enrolling',?,?,?,?,?,?,?)""",(secrets.token_hex(16),now,store.settings(db)["version"],
-                      _roster(db),*identity[:3],old["cap"]))
+                db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap,activity)
+                    VALUES(?,'enrolling',?,?,?,?,?,?,?,?)""",(secrets.token_hex(16),now,store.settings(db)["version"],
+                      _roster(db),*identity[:3],old["cap"],activity))
             return _status(service,db,now,identity)
 
 
@@ -328,7 +333,7 @@ def _plan(service,batch,lease,clock):
 
 def _publish(service,batch,lease,clock):
     """Swap the new SQLite image, enrollment receipts and chart in a single PostgreSQL commit."""
-    from . import org_clean_start, pg_workspace
+    from . import pg_workspace
     workspace=service.swarm.db_path
     with service.pool.connection() as pg:
         pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")

@@ -5,6 +5,7 @@ and settlement information into a separate in-memory database. Never edit the
 source, even to upgrade it. The caller places the applicants before publishing.
 """
 from contextlib import closing
+from hashlib import sha256
 import re
 
 from . import org_cost_sources, org_store as store, pg_workspace
@@ -83,13 +84,14 @@ cache_usage pending_sends route_uses primary_uses primary_attempts provider_rece
 cost_usage cost_receipts session_policy voice_usage grants grant_members grant_claims
 managed_grants grant_pauses compute_policy rentals server_observations
 public_accounts channels portable_space
+private_records private_index personal_accounts
 """.split()
 
 # Recreate the empty companions of lazily installed features as well. Their
 # presence is tested as a group by the corresponding read paths.
 _EMPTY = """
 spoken voice_tools member_stores session_lookups provider_wait mail_contacts compute_hosts
-candidates personal_accounts
+candidates
 public_posts public_samples public_questions public_briefs public_excerpts
 channel_consent skills skill_versions skill_decisions skill_sessions skill_outputs
 studies study_samples study_costs study_history study_expenses
@@ -181,14 +183,29 @@ def _roster(old, db, now):
                testnet=:testnet,version=:version,epoch=:epoch,stopped_at=:now WHERE id=1""",ctl)
 
 
+_NUMBERED = ("org_events", "org_work", "org_notes", "org_cases", "org_coding",
+             "org_projects", "org_chat_groups", "org_studies", "org_notifications",
+             "org_mail_contacts", "org_mail_outbox", "org_public_posts", "org_personal_accounts",
+             "org_candidates", "org_skills")
+
+
+def activity(db):
+    """Identify newly saved material without including it in a preview or model input."""
+    tables = _tables(db)
+    latest = [db.execute(f"SELECT coalesce(max(id),0) FROM {table}").fetchone()[0]
+              if table in tables else 0 for table in _NUMBERED]
+    # Phone and Meet conversations do not need a chat event. Spoken lines
+    # and explicit work receipts can arrive in either order, or on their own.
+    for table in ("org_spoken", "org_voice_tools"):
+        latest.append(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in tables else 0)
+    return sha256(store.compact(latest).encode()).hexdigest()
+
+
 def _identifiers(old, db, tables):
     # Empty tables normally issue rowid 1 again. Never let a stale link or a
     # prior contact permission, invoice or worker receipt name a different item.
     prior = dict(old.execute("SELECT name,seq FROM sqlite_sequence"))
-    for table in ("org_events", "org_work", "org_notes", "org_cases", "org_coding",
-                  "org_projects", "org_chat_groups", "org_studies", "org_notifications",
-                  "org_mail_contacts", "org_mail_outbox", "org_public_posts", "org_personal_accounts",
-                  "org_candidates", "org_skills"):
+    for table in _NUMBERED:
         if table not in tables:
             continue
         high = max(prior.get(table,0), old.execute(f"SELECT coalesce(max(id),0) FROM {table}").fetchone()[0])

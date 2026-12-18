@@ -8071,7 +8071,9 @@ for(const lost of [true,false])test("Team assembly · review again after "+(lost
   team.reason="retry";
   await p.click("#hosting-refresh");await p.waitForSelector('#form-team:has-text("Retry"):enabled');
   f.submit=()=>Object.assign(team,{state:"active",preview:"",issue:""});
+  const retry=p.waitForEvent("dialog");
   p.once("dialog",d=>d.accept());await p.click("#form-team");
+  assert.match((await retry).message(),/permanently clears.*transcripts and queued requests.*private agent records/);
   await p.waitForSelector("#assembly-team");
   assert.deepEqual(posts.map(x=>x.body),[{action:"form",preview:"exact-preview"},{action:"form",preview:"resume-proof"}]);
 });

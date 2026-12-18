@@ -167,6 +167,50 @@ class Team(TestCase):
         self.assertEqual(self.api()["placed"],42)
         self.assertEqual(self.provider.request.call_count,2)
 
+    def private_call(self,*,work=False):
+        actor="engineering"
+        ticket="private_"+uuid4().hex
+        cloud_voice.reserve(self.service,actor,ticket)
+        cloud_voice.mark_live(self.service,ticket,"synthetic-call")
+        if work:
+            payload=dict(tools=[dict(name="studio_work",call_id="work_call_1",
+                arguments=json.dumps({"request":"Compare the latest SDK builds."}))])
+        else:
+            payload=dict(lines=[dict(id="input_1",role="user",text="Keep my new feedback.",
+                                     **{"from":0,"to":100})])
+        receipt=cloud_voice.process(self.service,ticket,payload)
+        cloud_voice.end(self.service,ticket)
+        if work:
+            self.assertTrue(json.loads(receipt["events"][0]["item"]["output"])["saved"])
+        else:
+            self.assertEqual(receipt["saved"],1)
+
+    def test_new_transcript_expires_preview(self):
+        preview=self.api()["preview"]
+        self.private_call()
+        self.api(dict(action="form",preview=preview),status=409)
+        self.assertEqual(self.api()["state"],"new")
+        self.assertEqual(self.provider.request.call_count,0)
+
+    def test_new_voice_work_without_transcript_blocks_swap_until_new_consent(self):
+        from studio import org_spoken
+        self.api(dict(action="form",preview=self.api()["preview"]))
+        assembly.tick(self.service)
+        self.assertEqual(self.api()["state"],"review")
+        self.private_call(work=True)
+        assembly.tick(cloud.Service(self.cfg,self.pool))
+        after=self.api()
+        self.assertEqual(after["state"],"held")
+        self.assertTrue(after["publish_only"])
+        self.assertEqual(after["cap"],0)
+        with self.workspace.org_database() as db:
+            work=org_spoken.work_status(db,org_store.member(db,"engineering"),int(time.time()))
+            self.assertEqual([w["request"] for w in work],["Compare the latest SDK builds."])
+        self.api(dict(action="form",preview=after["preview"]))
+        assembly.tick(cloud.Service(self.cfg,self.pool))
+        self.assertEqual(self.api()["state"],"active")
+        self.assertEqual(self.provider.request.call_count,1)
+
     def test_prepared_operator_activates_same_identities(self):
         status=cloud_personal_slots.status(self.service)
         cloud_personal_slots.change(self.service,dict(preview=status["preview"]),authorize=lambda:True)

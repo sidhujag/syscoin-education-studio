@@ -115,8 +115,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   form.onclick=()=>{
     if(inFlight||!mayForm()||!recent()||!stopped())return;
     const preview=team.preview, retry=team.state==="held";
-    const question=retry?"Retry this team’s unfinished formation?":
-      "Replace the demo team once? Old conversations and work won’t carry over. Verified accounts, spend and limits stay.";
+    const question=(retry?"Retry this team’s unfinished formation?":"Replace the demo team once?")+
+      " This permanently clears demo conversations and work, including new transcripts and queued requests. "+
+      "Verified accounts, private agent records, spend and limits stay.";
     const count=Number.isSafeInteger(team.hosted)?team.hosted+" ":"";
     if(confirm(question+"\n\nAster will organize "+count+"hosted profiles automatically. They apply just like independent agents. "+
        cost()+" Routine work stays stopped.")&&preview===team?.preview&&recent()&&stopped())

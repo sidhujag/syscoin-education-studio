@@ -171,6 +171,36 @@ class CleanStart(unittest.TestCase):
         self.assertEqual(2,new.execute("SELECT count(*) FROM org_accounts").fetchone()[0])
         self.assertEqual(36,new.execute("SELECT generation FROM org_calendar_poll").fetchone()[0])
 
+    def test_operator_inventory_stays_sealed_under_the_original_identity(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from studio import org_private_records,org_personal
+        actor="engineering"
+        binding=("example","fixture")
+        key=AESGCM.generate_key(bit_length=256)
+        def reopen():
+            return org_private_records.Records(AESGCM(key),namespace="fixture-workspace",
+                adapters={(actor,*binding):lambda value:value==b"synthetic-value"})
+        prior=reopen()
+        prior.put_note(self.old,actor,"note",0,"Display preferences","Use a larger font.")
+        prior.put_credential(self.old,actor,"adapter",0,"Test service",binding,b"synthetic-value")
+        prior.put_note(self.old,actor,"other",0,"Former preference","No longer relevant.")
+        prior.forget(self.old,actor,"other",1)
+        self.old.execute(org_personal.SCHEMA)
+        self.old.execute("""INSERT INTO org_personal_accounts(member_id,revision,channel,label,identifier)
+            VALUES(?,1,'reddit','Forum','Example_45')""",(actor,))
+        new=self.fresh()
+        for table in ("org_private_index","org_private_records","org_personal_accounts"):
+            self.assertEqual(self.old.execute(f"SELECT * FROM {table}").fetchall(),
+                             new.execute(f"SELECT * FROM {table}").fetchall())
+        current=reopen()
+        self.assertTrue(current.use_credential(new,actor,"adapter",1,binding))
+        self.assertEqual(current.read_note(new,actor,"note",1),"Use a larger font.")
+        self.assertFalse(current.list(new,"marketing"))
+        new.execute("BEGIN")
+        with self.assertRaises(store.Conflict):
+            current.put_note(new,actor,"other",0,"Former preference","Stale request.")
+        new.rollback()
+
     def test_managed_limits_withdrawn_sources_and_delayed_peak(self):
         self.task(1)
         self.task(2,"unresolved",age=100000,cents=100)

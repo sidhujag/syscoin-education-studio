@@ -39,7 +39,7 @@ def _links(db):
 
 def targets(db, now):
     """One separate choice per active registration. Source access never implies a draft write."""
-    from . import org_arrival_mail, org_runtime
+    from . import org_runtime
     ctl = store.settings(db)
     plan = org_capacity._row(db)
     pin = org_runtime._api_pin(db)
@@ -47,14 +47,16 @@ def targets(db, now):
             or not plan["deployment"] or plan["deployment"] != os.getenv("VERCEL_DEPLOYMENT_ID")
             or (pin["epoch"],pin["budget"]) != (ctl["epoch"],ctl["budget"])):
         return
-    # A private review requires a hosted turn. Filter before limiting the
-    # shortlist, which is itself part of the owner-approved target.
+    # The reviewer cannot build the patch. The shortlist is bound to the
+    # grant, while a separate builder must be available at each check.
+    engineers = org_coding.hosted_engineers(db)
+    if len(engineers)<2:
+        return
     reviewers = [r[0] for r in db.execute("""SELECT id FROM org_members
-        WHERE active AND sector='engineering' AND rank='manager'
+        WHERE rank='manager' AND id IN (SELECT value FROM json_each(?))
         AND id NOT IN (SELECT member_id FROM org_reading)
-        AND id NOT IN (SELECT value FROM json_each(?))
         ORDER BY (parent_id='coordinator') DESC,id LIMIT 2""",
-        (store.compact(sorted(org_arrival_mail.external(db))),))]
+        (store.compact(sorted(engineers)),))]
     if not reviewers:
         return
     for r in db.execute("SELECT * FROM org_repositories WHERE path='cloud' ORDER BY name"):

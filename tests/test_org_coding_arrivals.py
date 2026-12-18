@@ -103,6 +103,57 @@ class AssignedEngineer(TestCase):
         self.assertFalse([t for t in self.team.board()["targets"] if t.get("initiative")])
         self.assertEqual(self.issue()["engineer_id"],"rpc")
 
+    def test_mailbox_staff_cannot_build_for_the_only_reviewer(self):
+        self.independent()
+        self.team.reopen()
+        self.assertFalse([t for t in self.team.board()["targets"] if t.get("initiative")])
+        self.f.request.assert_not_called()
+        self.assertEqual(self.issue()["engineer_id"],"engineering")
+
+    def marketing_grant(self, builder="rpc"):
+        self.independent()
+        self.f.update("UPDATE org_members SET active=1,retired_at=NULL,parent_id='engineering' WHERE id=?",builder)
+        self.team.decide(dict(self.team.permission(),actor="marketing"))
+        self.team.wake("marketing")
+
+    def retire_builder(self):
+        with store.database(self.f.path,write=True) as db:
+            store.retire(db,self.f.now,store.member(db,"rpc"),"Reduce the team.",False,owner=True)
+
+    def test_last_builder_leaves_before_submission_no_claim(self):
+        self.marketing_grant()
+        self.f.tick(during=self.retire_builder,repo_change=fixture.PROPOSE)
+        self.team.reopen()
+        self.assertFalse(self.team.board()["grants"][0]["available"])
+        for table in ("org_grant_claims","org_patch_proposals","org_coding"):
+            self.assertFalse(self.f.rows("SELECT 1 FROM "+table))
+
+    def test_last_builder_leaves_during_review_wait_for_another_hosted_builder(self):
+        self.marketing_grant()
+        self.assertTrue(self.f.tick(repo_change=fixture.PROPOSE))
+        grant = tuple(self.f.one("SELECT * FROM org_grants"))
+        self.f.tick(after=10,during=self.retire_builder,repo_change=fixture.APPROVE)
+        self.team.reopen()
+        self.assertFalse(self.team.board()["grants"][0]["initiative"]["pending"])
+        with store.database(self.f.path,write=True) as db:
+            self.assertFalse(list(org_initiative._available(db,"engineering",self.f.now)))
+            self.assertEqual(tuple(db.execute("SELECT reviewer,decision,job FROM org_patch_proposals").fetchone()),
+                             ("engineering","",None))
+            builder = store.hire(db,self.f.now,store.member(db,"engineering"),"staff",
+                                 role="Patch author",reason="Restore build capacity.",owner=True)
+        self.team.wake("engineering")
+        self.assertTrue(self.f.tick(after=10,repo_change=fixture.APPROVE))
+        self.assertEqual(self.team.job()["engineer_id"],builder)
+        self.assertEqual(tuple(self.f.one("SELECT * FROM org_grants")),grant)
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_grant_claims")[0],1)
+
+    def test_two_hosted_managers_can_review_and_build_separately(self):
+        self.marketing_grant("protocol")
+        self.assertTrue(self.f.tick(repo_change=fixture.PROPOSE))
+        self.assertTrue(self.f.tick(after=10,repo_change=fixture.APPROVE))
+        self.assertEqual(self.f.one("SELECT reviewer FROM org_patch_proposals")[0],"engineering")
+        self.assertEqual(self.team.job()["engineer_id"],"protocol")
+
     def external_lead(self):
         outside = self.independent()
         self.f.update("""UPDATE org_members SET active=1,retired_at=NULL,parent_id='engineering'

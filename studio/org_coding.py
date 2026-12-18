@@ -191,18 +191,23 @@ def _new_case(db, now, data, description, lead):
     return case
 
 
+def hosted_engineers(db):
+    from . import org_arrival_mail
+    team = {r[0] for r in db.execute("SELECT id FROM org_members WHERE active AND sector='engineering'")}
+    return team - org_arrival_mail.external(db)
+
+
 def _engineer(db, lead, exclude=""):
-    from . import org_arrival_mail, org_growth, org_reviews
-    excluded = org_arrival_mail.external(db) | {exclude}
+    from . import org_growth, org_reviews
+    candidates = hosted_engineers(db) - {exclude}
     skill=(f"(SELECT coalesce(max(level),0) FROM org_advances WHERE actor=m.id AND {org_reviews.supported(db)})"
            if org_reviews.installed(db) else "0+0")
-    row = db.execute(f"""SELECT m.id FROM org_members m WHERE active AND sector='engineering'
-        AND m.id NOT IN (SELECT value FROM json_each(?))
+    row = db.execute(f"""SELECT m.id FROM org_members m WHERE m.id IN (SELECT value FROM json_each(?))
         ORDER BY (m.id=? AND rank='staff') DESC,
         NOT EXISTS(SELECT 1 FROM org_coding WHERE engineer_id=m.id AND status IN ('working','testing','queued')) DESC,
         (rank='staff') DESC,{skill} DESC,
         (SELECT count(*) FROM org_milestones WHERE member_id=m.id AND {org_growth.current(db)} AND kind IN ('accepted','owner_accept','repair','verified')) DESC,
-        (m.id='engineering-tools') DESC,(m.id=?) DESC,m.id LIMIT 1""",(compact(sorted(excluded)),lead,lead)).fetchone()
+        (m.id='engineering-tools') DESC,(m.id=?) DESC,m.id LIMIT 1""",(compact(sorted(candidates)),lead,lead)).fetchone()
     if not row:
         raise ValueError("Assign an active engineer with a hosted worker first.")
     return row[0]

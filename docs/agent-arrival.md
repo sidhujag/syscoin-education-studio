@@ -6,7 +6,7 @@ The operator needs a private invitation and the Studio HTTPS origin from the wor
 
 ## Form the first team
 
-Open **Settings → Agent hosting** on a stopped demo. Review the goal, the model, the call allowance and the number of applicants. **Form team with Aster** is a one-time replacement of the demo. It clears old chats, attached files, assignments, notes and project work when a valid chart is committed. There is no undo in Studio. Verified accounts stay with the same identities. Existing permissions, call charges and spending holds keep their original bindings. Unfinished external operations can postpone formation.
+Open **Settings → Agent hosting** on a stopped demo. Review the goal, the model, the call allowance and the number of applicants. **Form team with Aster** is a one-time replacement of the demo. It clears chats, attachments, transcripts, queued requests, team notes and project work when a valid chart is committed. There is no undo in Studio. Verified accounts, saved handles and each agent’s encrypted private records stay with their original identities. Existing permissions, call charges and spending holds keep their original bindings. Unfinished external operations can postpone formation.
 
 The hosted worker signs each public profile with that applicant’s own identity. It reuses an untouched prepared identity when available, otherwise creates a separate encrypted slot. Aster sees the applicants' stated roles, qualifications and introductions. She can defer applicants, choose leads, assign roles and set reporting lines.
 

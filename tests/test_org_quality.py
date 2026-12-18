@@ -8,7 +8,7 @@ from types import SimpleNamespace as N
 from unittest import TestCase
 
 from studio import cloud_agents, cloud_provider, model, org_brain, org_capacity, org_coding
-from studio import org_evidence, org_growth, org_knowledge, org_lineage, org_quality, org_reviews
+from studio import org_evidence, org_growth, org_knowledge, org_lineage, org_quality, org_research, org_reviews
 from studio import org_sessions, org_store as store
 from tests.test_org_reviews import assess, packet, submit
 
@@ -73,6 +73,16 @@ def passed(session):
                 evaluations=[dict(id="evaluation",turn_id="root",iteration=1,status="completed",verdict="pass")])
 
 
+def assigned(db,actor=AUTHOR,*,criterion=CRITERION,required=("Red","Blue","Green","Amber")):
+    """The assigner names the four clients before seeing the author's test plan."""
+    prior=org_research._pending(db,actor)
+    if prior:
+        return dict(scope_id=prior["id"],scope_revision=prior["revision"])
+    grant=org_research.owner(db,NOW,dict(action="research_scope",member_id=actor,decision="assign",
+        request_id="fixture",version=1,title=TASK["title"],brief=BRIEF,criterion=criterion,subjects=list(required)))
+    return {k:grant[k] for k in ("scope_id","scope_revision")}
+
+
 class Quality(TestCase):
     def setUp(self):
         self.path=Path(self.enterContext(TemporaryDirectory()))/"local.db"
@@ -94,9 +104,14 @@ class Quality(TestCase):
         org_quality.offer(db,who,NOW+2,context,schema,org_lineage.Inputs())
         return context,schema
 
-    def launch(self,db,actor=AUTHOR,choice=TASK,prior=None):
-        context,schema=prior or self.offer(db,actor)
+    def launch(self,db,actor=AUTHOR,choice=TASK,prior=None,*,assignment=None):
         task=dict(choice)
+        if not prior and task["kind"]=="research" and task.get("verify") and not task.get("followup"):
+            task.update(assigned(db,actor,**(assignment or {})))
+        context,schema=prior or self.offer(db,actor)
+        if "research_assignment" in context:
+            task.setdefault("scope_id",0)
+            task.setdefault("scope_revision",0)
         fields=schema["properties"]["task"]
         if "effort" in fields["properties"]:
             task.setdefault("effort","")
@@ -377,7 +392,8 @@ class WorkerJourney(TestCase):
             org_sessions.configure(db,NOW,dict(revision=0,daily=100,key_revision=1,
                 model=name,confirm_spend=True),model=name,key_revision=1)
             boss=store.member(db,AUTHOR)["parent_id"]
-        self.assertTrue(f.tick(task=TASK))
+            task=dict(TASK,**assigned(db))
+        self.assertTrue(f.tick(task=task))
         self.assertEqual(f.sent[-1]["you"]["id"],AUTHOR)
         job=cloud_sessions._claim(f.swarm,lambda:NOW+1)
         self.assertTrue(cloud_sessions._begin(SimpleNamespace(swarm=f.swarm),job,lambda:NOW+1))

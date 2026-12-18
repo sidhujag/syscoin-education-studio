@@ -1,5 +1,7 @@
 # Checked Studio skills
 
+For new executable operations on plain data, see [Agent-authored tools](agent-tools.md).
+
 A member can propose a local calculation when the existing library cannot answer a recurring question. By default, Studio binds the tool to the author’s team. An independent manager must supply a new example, check the observed result and separately approve the revision. Aster’s proposals go to another lead. A blind reader simulation has no tool access.
 
 Run a complete example in an empty temporary workspace.

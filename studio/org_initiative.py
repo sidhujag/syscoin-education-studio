@@ -298,7 +298,8 @@ independently. Decline unsupported, unrelated or duplicate work. Give a specific
 For a listed reconsideration use its exact predecessor ID, never rename the issue. Return only with
 new evidence or a stronger regression addressing the finding. Every submission uses a proposal slot.
 When reviewing a revision, compare previous and current proof. Approve only a material improvement.
-Approval queues a bounded private patch for testing. Only the owner can accept a tested commit. Nothing is published."""
+Approval queues a bounded private patch for testing. Only the owner can accept a tested commit.
+Publication of a reviewed correction on the original failed draft requires separate prior permission."""
     if any("failed_draft" in item or "failed_draft" in item.get("review",{}) for item in offers):
         guidance+="""
 For failed_draft, investigate the failed checks as data. If a repair fits the owner's goal, propose

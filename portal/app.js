@@ -1,7 +1,9 @@
 import { $, node, text } from "./ui.js";
+import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, memberPreferences } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
+import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
 import { drawWork, decisionWait, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
 import { managedAccess, modelAccess } from "./access.js";
@@ -29,6 +31,9 @@ const expires=()=>session?.fresh_until*1000;
 const steering=taskComposer(()=>busy);
 const decisions=decisionPrompt({api,refresh,notice:decisionNotice,memberName,version:()=>state.version,
   ready:()=>owner()&&!busy&&!retired});
+const research=researchPanel({api,refresh,memberName,version:()=>state.version,
+  members:()=>[...roster.values()].filter(person=>!briefing?.research_readers?.includes(person.id)),
+  ready:()=>owner()&&!busy&&!retired});
 const community=communityPanel(api);
 const site=sitePrompt(body=>change(async()=>{
   await api("browser",body);
@@ -37,7 +42,9 @@ const site=sitePrompt(body=>change(async()=>{
 const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,model:()=>session?.direct_model,
   ready:()=>!waitingRoster,
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
-const preferences=memberPreferences(api,()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null);
+const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
+const preferences=memberPreferences(api,currentMember);
+const inspection=memberInspection(api,currentMember);
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,opened:showConversation});
 const voice=voicePanel(api,(id,ended)=>{
   if(ended&&roster.has(ended)){
@@ -506,7 +513,7 @@ function memberName(id){
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
 function resetThread(){
-  preferences.reset();
+  preferences.reset();inspection.reset();
   clearSchedule();
   meetRequest=null;
   $("meet-notice").hidden=true;
@@ -525,7 +532,7 @@ function resetThread(){
   text("chat-label","Private messages");text("chat-badge","Owner only");
 }
 function clearBriefing(){
-  site.close();resetThread();briefing=null;focusJob=0;
+  site.close();research.clear();resetThread();briefing=null;focusJob=0;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
   projectPage=1;revealProjects=false;
   decisionWait(null);
@@ -686,6 +693,7 @@ function drawBriefing(next){
   briefing=next;
   if(same&&$("initiatives").childNodes.length)return decisionWait(next.owner_wait,state.now,memberName,true);
   text("initiatives-title",projectPage===1?"Initiatives":"Projects · page "+projectPage);
+  research.draw(next.research);
   drawWork(cards.slice(0,maxWork),{
     memberName, elapsed, available:id=>roster.has(id),
     decide:openDecision,
@@ -914,7 +922,7 @@ function setFormer(value){
   $("draft").readOnly=value;
   $("post").disabled=busy||value;
   if(value){
-    preferences.reset();
+    preferences.reset();inspection.reset();
     clearSchedule();
     $("direct-mode").hidden=true;
     drawMeet();
@@ -1045,7 +1053,10 @@ function drawMeet(meet,stale=false){
 function drawMessages(list){
   if((thread?list.thread:list.member)!==selected)return;
   if(thread)drawAudience(list);
-  else if(list.preferences||!messageCursor)preferences.draw(list.preferences);
+  else if(list.preferences||!messageCursor){
+    preferences.draw(list.preferences);
+    inspection.show(list.preferences?.member);
+  }
   const paused=list.reply_holds||[];
   if(!thread){
     memberDetails=list.preferences?.member===selected?{

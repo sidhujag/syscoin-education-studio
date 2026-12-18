@@ -157,7 +157,7 @@ def _binding(db,actor,row,refs,source):
     return payload
 
 
-def _measure(db, row, actor, phase, values, expected, now, *, binding=None, request=None):
+def _measure(db, row, actor, phase, values, expected, now, *, binding=None, request=None, turn=0):
     """Persist a positive or negative measurement, including the actual timing samples."""
     steps = json.loads(row["steps"])
     value, times = ops.measure(row["field"],steps,values)
@@ -177,10 +177,13 @@ def _measure(db, row, actor, phase, values, expected, now, *, binding=None, requ
                 elapsed_ns=median(prior) if prior else None))
     payload = binding if binding is not None else values
     artifact = ops.digest([row["digest"],payload,expected,value,ok])
-    db.execute("""INSERT INTO org_skill_trials(skill,revision,digest,actor,phase,inputs,expected,observed,
+    trial=db.execute("""INSERT INTO org_skill_trials(skill,revision,digest,actor,phase,inputs,expected,observed,
                 elapsed_ns,timings,ok,artifact,request,created,baseline) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (row["id"],row["revision"],row["digest"],actor,phase,store.compact(payload),expected,value,
                 median(times) if times else None,store.compact(times),ok,artifact,request,now,baseline))
+    from . import org_expenses
+    org_expenses.bind(db,now,f"tool:{trial.lastrowid}","tool_runs",actor,
+                      parent_ref=f"turn:{turn}" if turn else "")
     return value,ok,artifact
 
 
@@ -355,7 +358,7 @@ def call(db, actor, now, id, revision, refs, *, catalog=None, turn=0, call_id=""
             raise ValueError("The recorded call and the current inputs differ.")
         value,ok,artifact = saved["observed"],bool(saved["ok"]),saved["artifact"]
     else:
-        value,ok,artifact = _measure(db,row,actor,"run",values,None,now,binding=binding,request=request)
+        value,ok,artifact = _measure(db,row,actor,"run",values,None,now,binding=binding,request=request,turn=turn)
     return dict(skill_id=id,revision=revision,ok=ok,value=value,unit=ops.unit(row["field"],json.loads(row["steps"])),
                 refs=refs,artifact_sha256=artifact)
 

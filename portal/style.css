@@ -252,7 +252,15 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .view-only #person-more{max-height:63dvh}
 #person-more h3{font-size:15px;margin-top:8px}
 #member-schedule,#member-meet{display:block;margin-top:6px;white-space:pre-line;line-height:1.5}
-#member-preferences{margin-top:6px;font-size:14px}
+#member-preferences,#member-inspection{margin-top:6px;font-size:14px}
+#member-inspection summary{color:var(--mint);cursor:pointer;padding:9px 0}
+#inspection-refresh{padding:8px 12px;flex:none}
+#inspection-report .inspection-model{padding:8px 0}
+#inspection-report strong,#inspection-report small{display:block;overflow-wrap:anywhere}
+#inspection-report details{border-top:1px solid var(--hair)}
+#inspection-report p{margin:0 0 9px}
+#inspection-report .inspection-note{color:#eccb85}
+#inspection-report strong{color:var(--fg);font-size:14px}
 #member-preferences summary{color:var(--mint);cursor:pointer;padding:9px 0}
 .preference-fields{display:grid;grid-template-columns:1.35fr 1fr;gap:7px}
 .preference-fields select{display:block;margin-top:4px;padding:8px 3px;min-height:40px}

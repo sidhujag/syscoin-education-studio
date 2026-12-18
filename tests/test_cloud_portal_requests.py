@@ -58,6 +58,37 @@ class PortalRequests(TestCase):
             return (org_store.settings(db)["version"],org_routes.settings(db,self.service.swarm)["active"],
                     org_sessions.overview(db,0)["revision"])
 
+    def test_owner_research_scope_is_versioned_before_any_session_is_enabled(self):
+        payload=dict(version=1,request_id="research-1",member_id="protocol-research",decision="assign",
+                     title="Client check",brief="Compare all clients.",criterion="Report method support.",
+                     subjects=["Red","Blue","Green","Amber"])
+        self.service.identity.validate.return_value=SimpleNamespace(role="viewer")
+        self.post("research-scope",payload,403)
+        self.service.identity.validate.return_value=self.owner
+        for bad in ([],["Red"," ＲＥＤ "],["Red",{}],["x"]*9):
+            self.post("research-scope",dict(payload,subjects=bad),400)
+        receipt=self.post("research-scope",payload)
+        self.assertEqual((receipt["scope_id"],receipt["scope_revision"]),(1,1))
+        self.client=self.open()
+        self.assertEqual(self.post("research-scope",payload),receipt)
+        self.post("research-scope",dict(payload,subjects=["Red"]),409)
+        item,=self.client.get(API+"briefing").json()["research"]
+        self.assertEqual((item["author"],item["subjects"]),(payload["member_id"],payload["subjects"]))
+        self.assertIn("Enable managed sessions",item["waiting"])
+        amendment=dict(version=1,request_id="research-2",member_id=payload["member_id"],decision="amend",
+            scope_id=1,scope_revision=1,subjects=["Red"],brief="Check Red separately.",
+            criterion="Report method support for Red.",reason="One client per round.")
+        self.post("research-scope",dict(amendment,member_id="engineering"),409)
+        changed=self.post("research-scope",amendment)
+        self.assertEqual(changed["scope_revision"],2)
+        self.post("research-scope",dict(amendment,request_id="stale"),409)
+        self.assertEqual(self.post("research-scope",amendment),changed)
+        closed=dict(version=1,request_id="research-3",member_id=payload["member_id"],decision="decline",
+                    scope_id=1,scope_revision=2,reason="Hold testing.")
+        self.assertEqual(self.post("research-scope",closed)["scope_revision"],3)
+        self.assertEqual(self.client.get(API+"briefing").json()["research"],[])
+        self.assertEqual(self.state(),(1,[],0))
+
     def test_portal_start_is_pinned_and_replays_once(self):
         first=self.post("control",self.start)
         self.client=self.open()

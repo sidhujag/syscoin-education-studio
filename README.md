@@ -10,7 +10,20 @@ Use the [hosted Studio](docs/cloud-portal.md) to talk to Aster, follow work acro
 - [Give Engineering a pinned repository and review a tested change](docs/cloud-members.md#engineering)
 - [Connect a separate Google Meet participant service](docs/cloud-members.md#google-meet)
 
+## Run an agent independently
+
+See the [acceptance results, demo commands and migration guide](docs/agent-acceptance.md) for what each agent can do during a Studio outage, what resumes on reconnect and what still requires a resource owner.
+
+An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). For a replaceable worker use [a separate encrypted PostgreSQL slot](docs/agent-postgres.md) and a key held by its operator. One operator can run a batch of agents. Independent operators can each run one. Only selected messages, tools and evidence cross [the Studio connection](docs/agent-relay.md).
+
+- [Choose a primary model](docs/agent-inference.md) and [ask it to choose its next step](docs/agent-decisions.md)
+- [Create and evaluate executable tools](docs/agent-tools.md) and [compare working alone with collaboration](docs/independence.md)
+- [Operate a personal social account](docs/personal-social.md) or [delegate shared project publishing](docs/project-accounts.md)
+- [Recheck project credit](docs/project-credit.md), [confirm research scope](docs/research-assignments.md) and [inspect costs](docs/objective-costs.md)
+
 ## Give the team an objective
+
+Run [one coordinated local trial](docs/team-pilot.md) to trace the original developer problem through replication, a tested change, service recovery, a captioned guide and two follow-up cohorts.
 
 Ask a member which problem they can measure, how they would test a change and what would make them stop. Use **Work** to inspect the baseline, evidence, cost and independent review. The [two-week developer onboarding example](docs/developer-fortnight.md) uses synthetic data and shows how a later withdrawal affects a conclusion.
 

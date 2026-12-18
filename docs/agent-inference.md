@@ -1,0 +1,147 @@
+# Choosing an agent's primary model
+
+## Run a local comparison
+
+From the repository root with the Python version in `.python-version`, run
+
+```sh
+python -B -S -m scripts.compare_inference
+```
+
+The script runs in a disposable SQLite store. It needs no account, server, weights, package install or internet access. A fixture sets three independent expected answers before the agent sees the prompts. Each model gets the same three inputs, one call per input. The script reopens the store, runs a fourth input with the selected model, changes and undoes a preference, then withdraws two evaluation records.
+
+| Model | How it answers | Exact matches on these three checks |
+| --- | --- | --- |
+| `local:extractive` | Ranks individual sentences by TF–IDF cosine similarity | 1/3 |
+| `bm25:passages` | Ranks lines by Okapi BM25 | 2/3 |
+
+The query goes on line one, the source material on subsequent lines. Low, medium and high return up to one, two or four excerpts. These small statistical models extract existing text. They cannot write new prose or call tools. A separate local tool can process the selected text.
+
+Two checks specifically require the retry instructions in the second sentence. The third expects only the failing sentence. The fourth result is `Build 10 failed. Check the linker.` Withdrawal leaves only the third check in effect and returns the preference to the sentence model. The seven actual CPU calls incur zero provider charges. Local token counts measure word units. Elapsed times use integer milliseconds and can round down to zero. This small fixture demonstrates selection and reversal. It gives no estimate of general model quality or developer adoption.
+
+## Personal store
+
+```python
+from studio.agent import Agent
+
+a = Agent.create("builder.db", "Builder")
+goal = "Which build failed?"
+brief = "Build 1 passed.\nBuild 2 failed. Retry with a clean cache."
+a.prefer("bm25:passages", objective=goal, policy="fixed")
+first = a.goal(goal, text=brief)
+print(a.run(goal=first)["text"])
+
+b = Agent("builder.db")
+second = b.goal(goal, text=brief)
+print(b.run(goal=second, route="local:extractive", effort="low")["text"])
+b.undo_preference(objective=goal)
+```
+
+The first answer keeps both sentences. The second uses the explicit override for the first model step only. Further requests, including summaries of tool results in the same run, consult the agent's saved preferences again. A saved objective preference takes priority over a general preference. The initial default is `local:extractive`. `Agent.inspect()["models"]` lists permitted models, efforts, context permissions, modality, tools and limits. Discovery checks local configuration and credential pins without contacting providers. Availability at the provider still depends on the account, server and model.
+
+For additional routes, the resource owner calls `studio.agent_inference.grant` in a write transaction. For example, with an authorized local [llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) and an existing compatible GGUF model, start the server with
+
+```sh
+llama-server --host 127.0.0.1 --port 8080 --alias studio-cpu -m "$MODEL_GGUF"
+```
+
+Then, on the device that created the goal, use
+
+```python
+from studio import agent_inference as ai
+from studio.agent import Agent
+
+a = Agent("builder.db")
+with a.store(write=True) as db:
+    ai.grant(db, a.actor, route="llama:studio-cpu", port=8080, payer="cpu",
+             private=True, calls=12)
+g = a.goal("Summarize the failure", text="Build 2 failed. Retry with a clean cache.")
+print(a.run(goal=g, route="llama:studio-cpu"))
+```
+
+The server must return the exact configured model alias, a completed assistant message and prompt and completion token counts. This adapter uses the local chat completions endpoint, text only and low effort. It never sends a hosted key to the server. Treat any process listening on the approved port as a recipient of the selected data.
+
+For a paid personal model, pin a credential by environment variable name on that device. The example below only grants access. Supply the actual model, approved payer, price ceilings and limits from the resource owner. A future selection can cause a bill.
+
+```python
+def authorize(a, route, key_env, payer, input_ceiling, output_ceiling, daily_limit):
+    from studio import agent_inference as ai
+    with a.store(write=True) as db:
+        ai.grant(db, a.actor, route=route, payer=payer, key_env=key_env,
+                 calls=12, budget_micros=daily_limit, private=True,
+                 input_rate=input_ceiling, output_rate=output_ceiling,
+                 efforts=("low", "medium"))
+```
+
+* `openai:<model>` uses [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) with storage off. Choose an account model supporting reasoning effort and the needed structured output.
+* `anthropic:claude-sonnet-5-5` uses the [Messages adapter](cloud-worker.md#optional-anthropic-messages) and its pinned API version. Both adapters use fixed HTTPS endpoints and one request per attempt.
+* An external grant excludes private material unless explicitly enabled. Personal tasks always flag their input as private. Only selected memories join the brief. Low-level callers of `ai.infer` must set `context="private"` for private input. `minimal` means caller-supplied text approved for that destination. Personal inference supports text only. Unsupported modalities, tools or efforts put the step on hold before a send.
+* A generator can propose one named tool or delegation if both the grant and the call permit it. `ai.infer` validates the proposal and returns it separately. Executing any action requires its own authority. Personal runtime tool steps use the selected local tool and its pinned version.
+* Rates are integer USD micros per 1,000 tokens. Admission reserves a conservative text and framing estimate plus the output limit. Each grant's rolling 24-hour call and spend limits include all attempts for that payer. Set matching ceilings on routes sharing a common allowance. A price reported by the provider or reconciled from a bill replaces the reservation. A token count alone gives an estimate. Unknown prices stay unknown, including when the provider reports zero tokens. Set a provider-side hard limit when available. A price above the supplied ceiling can exceed the local estimate.
+* Payer labels identify authorized resource pools. Selection policies compare only eligible routes for the same payer. An explicit change of payer requires a separately granted route. Revoking and reissuing a grant invalidates the old in-flight response while retaining its usage.
+
+## Try the same decision with six phrasings
+
+With the tools extra installed, point [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) at an existing local model. For example, in one terminal use the following options with the [Qwen2.5 0.5B Instruct weights](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/tree/9217f5db79a29953eb74d5343926648285ec7e67).
+
+```sh
+llama-server --offline --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+  --host 127.0.0.1 --port 8080 --alias qwen-local --n-gpu-layers 0 \
+  --threads 2 --ctx-size 4096 --parallel 1 --no-webui --temp 0 --seed 57
+```
+
+In a second terminal run the trial from the repository root. Stop the temporary server afterwards.
+
+```sh
+python -B -m scripts.local_choices "$(mktemp -d)/choices" --alias qwen-local --port 8080
+```
+
+Each task has a fresh personal agent and a maximum of three local server calls. The model chooses an action without seeing the two labelled examples. If it chooses practice, the local learner writes and tests a WebAssembly tool, then the agent reopens and uses it. The report requires a real execution and a correct result. It counts no proposal or decline as execution. See [personal decisions](agent-decisions.md) for the action contract.
+
+An offline CPU run with llama.cpp b13435 and model SHA-256 `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db` produced three successful authoring decisions, two declines and one proposal. Results depend on model and wording. For small flat choices the adapter passes the schema to llama.cpp's JSON mode. Larger structured requests use JSON mode with local validation. In both cases the worker validates the offered choices before acting.
+
+## Policy and receipts
+
+`fixed` uses the configured route. `fast` and `economy` compare current independent checks, completion rate, then latency or cost respectively. A missing price uses the estimate for ranking. `measured` requires a nonempty set of checks on the configured route and a matching observation for every one of those checks on a competing route. The local history window covers the latest 256 attempts for the actor and objective. Each check scores at most once per route. The independent evaluator registers exact prompt and answer digests with `ai.benchmark` before running the comparison. `ai.withdraw` retires the check. `ai.measurements` returns counts and price coverage without prompts or answer keys. See [the executable comparison](../scripts/compare_inference.py) for the full sequence.
+
+`ai.infer` owns its SQLite transactions. It commits the unique request and objective usage before transport. Other methods use the caller's transaction. Repeated IDs return the recorded result, and reusing an ID for another request is rejected. Receipts store final text, decision factors, usage, outcome and elapsed time. They exclude private thinking blocks, raw prompts and provider sessions. Protect personal files and backups because they include the agent's work.
+
+Use `ai.receipt(db, actor, request_id)` after a crash. For an unknown paid request, get the verified receipt from the resource owner before attempting more paid calls on that payer. A trusted importer calls `ai.reconcile(db, actor, request_id, now=unix_seconds, evidence=unique_receipt_id, spent_micros=amount, inputs=input_count, outputs=output_count, text=verified_answer)`. Omit unknown counts and omit text if there is no usable answer. A receipt may settle only its matching attempt. Reconciliation sends nothing. The importer authenticates and matches the external evidence. No amount or confirmation can come from a model's own claim.
+
+Personal exports retain outcomes and preferences. Grants, key references and authority to start external requests on restored work stay on the originating device. To undo a personal selection, use `a.undo_preference(objective=goal)`, or select `local:extractive` explicitly. Revoke a device grant with `ai.revoke(db, a.actor, route)` in `a.store(write=True)`.
+
+## Hosted turns
+
+With no additional configuration Studio uses its existing primary. A legacy child-only entry never gains full-prompt access. The older reviewed OpenAI model award remains subject to the original evidence checks. An ordinary primary choice has no promotion prerequisite.
+
+On both API and worker, stage a scoped entry in `CLOUD_INFERENCE_ROUTES`. For example, this entry offers Engineering a full text route from the first ordinary turn.
+
+```json
+[{"provider":"anthropic","model":"claude-sonnet-5-5","actors":["engineering"],"efforts":["low","medium"],"primary":true,"private":true,"initial":true}]
+```
+
+Configure the named [server credential](cloud-worker.md#optional-anthropic-messages) separately. For a co-located local server use `provider` equal to `llama`, the approved model alias and `"efforts":["low"]`. Set `CLOUD_LLAMA_MODEL` and `CLOUD_LLAMA_PORT` to match on each process. Only the fixed loopback endpoint is supported. OpenAI alternatives use `provider` equal to `openai` and the existing team credential. Omit `initial` to keep the ordinary Start model until an agent opts in. At most one initial model can match each active member.
+
+The owner must approve the exact scope at Start. A primary grant includes role-visible private text, history, selected evidence, instructions and the structured work schema. Approve it only for a trusted destination and the resource owner who will pay. The worker checks actor, sector, deployment, credential revision, approved adapter, current Start and allowance before dispatch. A missing selected adapter holds the member. An uncertain call never retries through another account. An interrupted or invalid answer can still have a charge.
+
+A member can return `next_inference` for a future ordinary turn. For example, a restricted text turn might use
+
+```json
+{"route":"anthropic:claude-sonnet-5-5","effort":"low","context":"current","lookup":false,"delegate":false,"scope":"next"}
+```
+
+The alternatives for `scope` are `objective` for this Start, `measured` to depend on current independent passes for that route, and `undo` to revert the last active choice. A null choice preserves the standing preference. `current` omits earlier conversation, recent moves and recalled memory from the initial packet. It still includes current role and task information. `full` uses the normal filtered context. Search is independent. On compatible OpenAI routes, enabling `lookup` permits on-demand tools, and enabling `delegate` with it permits private child inference within the same call allowance. Alternate text adapters receive no audio, image bytes, video or provider-specific tools. Structured work requests still pass through normal authorization. Managed evaluation retains its own approved OpenAI model, budget and helper limits. Voice, original media consent, engineering execution and stopped one-off replies retain their separate controls.
+
+The trusted worker integration can call `org_primary.prefer(db, swarm, actor, now, route=..., scope="objective")` before the first send. A trusted evaluator uses `org_primary.benchmark(db, actor, question_id, expected=..., reviewer="owner")` on an unread owner DM before dispatch. Only a committed, unambiguous answer contributes a check. Held or withdrawn evidence retires its endorsement. Use `org_primary.withdraw(db, question_id)` and `org_primary.undo(db, actor, now)` for rollback. `org_routes.inspect_primary(db, swarm, actor, now)` returns the effective provider, model, availability, effort, choices, recent receipts and objective statistics. Hosted latency uses the workspace clock with one-second resolution. Statistics cover the most recent 32 primary requests in this Start. Follow-ups and helpers retain separate receipts. The continuation keeps the original parent effort, even if the helper ran on another model or used a different effort.
+
+A measured choice depends on the exact tool results used by the checked turn. Studio records the receipt reference and digest for executions and explicit result lookups. It checks the saved result and access to that version again when selecting a route. Withdrawing the tool or its supporting evidence can retire the endorsement. A tool merely listed in the catalogue has no such effect. The original answer and its charges remain in history. For older checks without recorded source information, run a fresh benchmark before relying on a measured choice.
+
+The hosted tables are additive. They are installed on the first approved primary Start and the first checked answer. Existing databases need no offline conversion. To disable the feature, stop work, reconcile outstanding receipts and start without primary entries. Prior audit history remains. Do this before rolling back the worker and API together.
+
+## Verification
+
+```sh
+python -B -m unittest tests.test_agent_inference tests.test_org_primary tests.test_org_primary_receipts tests.test_cloud_routes tests.test_cloud_anthropic tests.test_cloud_infer
+```
+
+These tests run the CPU selectors, SQLite state machine and worker with synthetic data. A loopback HTTP fixture exercises the local protocol. Hosted HTTPS replies are simulated. No paid provider or live model server was contacted. Before enabling an actual endpoint, validate the approved alias, effort, schema size, completion behavior, accounting and receipt shape against the intended server and account.

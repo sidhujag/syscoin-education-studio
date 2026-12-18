@@ -191,7 +191,7 @@ def prepare(db,swarm,who,context,now):
             or not getattr(swarm,"org_community_viewers",None) or not _installed(db)
             or any(context.get(k) for k in ("simulation","reading_project","messages","owner_followups",
                 "group_request","decision_request","voice_request","voice_followup","review_cycle",
-                "meet","quality_inbox","quality_followup","skill_review","team_check"))
+                "meet","quality_inbox","quality_followup","research_review","research_assignment","skill_review","team_check"))
             or context.get("experiments",{}).get("task") or any(a["due"] for a in context.get("agenda",()))):
         return
     # Preserve at least one ordinary turn between exchanges, including after restart.

@@ -41,11 +41,14 @@ export function modelAccess(name,teams){
           input.type="checkbox";input.value=choice.id;input.autocomplete="off";
           row.append(input);
         }
-        const provider=choice.provider==="openai"?"OpenAI":choice.provider;
+        const provider={openai:"OpenAI",anthropic:"Anthropic",llama:"Local llama.cpp"}[choice.provider]||choice.provider;
         const audience=choice.actors.length?choice.actors.map(name):choice.sectors.map(team=>teams[team]||team);
-        const scope=choice.member?"Private checks and reviewed upgrades":"Private checks only";
+        const scope=choice.primary?(choice.initial?"Primary from first turn":"Optional primary")
+          :choice.member?"Private checks and reviewed upgrades":"Private checks only";
         description.append(node("strong","",provider+" · "+choice.model),
           node("small","",audience.join(", ")+" · "+scope+" · "+choice.efforts.join(", ")));
+        if(choice.primary)description.append(node("small","",
+          "This provider can receive private messages and context for full work turns. Members can switch within approved limits."));
         row.append(description);
         return row;
       }));

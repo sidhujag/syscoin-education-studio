@@ -146,9 +146,9 @@ def schema(manager, reads):
     return spec
 
 
-def _group_replies(db, who, context, spec, *, now=None, reader=False, media=None):
+def _group_replies(db, who, context, spec, *, now=None, reader=False, media=None, include_history=True):
     """Extend the role's private message choices only for groups included in this turn."""
-    org_chat.prepare(db,who,context,now=now,reader=reader,media=media)
+    org_chat.prepare(db,who,context,now=now,reader=reader,media=media,include_history=include_history)
     from . import org_groups
     lifecycle = org_groups.guidance(context,spec,_object,_choice)
     if not context.get("group_chats"):
@@ -220,7 +220,7 @@ Keep the report under 1000 characters and focus under 300. Pick one concrete ste
 Prefer a short complete result. Leave optional changes empty unless needed.""" + decision
 
 
-def _personal(db, who, context, now, index, trace, *, browse=False):
+def _personal(db, who, context, now, index, trace, *, browse=False, include_history=True):
     from . import org_affect, org_spoken, org_perspective
     context["agenda"] = org_agenda.describe(db,who["id"],now)
     context["you"]["traits"] = org_personality.active(db,who["id"])
@@ -231,10 +231,11 @@ def _personal(db, who, context, now, index, trace, *, browse=False):
         # assignment filtering separately watches what the worker receives.
         from . import org_lineage
         context["you"]["focus"] = org_lineage.Inputs().focus(db,now,who)
-    org_recall.prepare(db,who,context,index,now,trace,browse=browse)
+    if include_history:
+        org_recall.prepare(db,who,context,index,now,trace,browse=browse)
     from . import org_personal
     org_personal.prune_history(db,who["id"],context)
-    org_spoken.attach(db,who,now,context,trace)
+    org_spoken.attach(db,who,now,context,trace,include_history=include_history)
     from .org_episodes import GUIDANCE
     return ("\n" + org_personality.INSTRUCTIONS + org_perspective.INSTRUCTIONS + org_agenda.INSTRUCTIONS
             + org_affect.WORK + (GUIDANCE if context.get("earlier_studio") else "")
@@ -286,7 +287,7 @@ def _overview(db, now):
             FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active GROUP BY m.sector""", (now-DAY,))]
 
 
-def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse=False):
+def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse=False, include_history=True):
     ctl = settings(db)
     manager = who["rank"] != "staff"
     from . import org_coordination, org_delivery, org_projects, org_checkins
@@ -305,14 +306,15 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
         "my_work":attachments,
         "last_read":work.last_read(db,who,now), "available_readings":reads,
         "reading_list":list(catalog), "analysis_language":org_lab.LANGUAGE,
-        "earlier_owner_messages":[dict(m) for m in db.execute("""SELECT id,kind,title,body,created_at
+    }
+    if include_history:
+        context["earlier_owner_messages"] = [dict(m) for m in db.execute("""SELECT id,kind,title,body,created_at
              FROM org_events WHERE peer_id=? AND member_id='owner' AND unread=0 AND kind IN ('message','decision')
-             ORDER BY id DESC LIMIT 4""",(who["id"],))],
+             ORDER BY id DESC LIMIT 4""",(who["id"],))]
         # Directory replies are private to the owner and may have changed.
         # They must never be replayed as ambient progress in a staff or group turn.
-        "last_moves":[m for m in org_coordination.recent(db,who["id"])
-                      if m["kind"] not in ("personal_account","private_note")],
-    }
+        context["last_moves"] = [m for m in org_coordination.recent(db,who["id"])
+                                 if m["kind"] not in ("personal_account","private_note")]
     from . import org_growth
     context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones
         WHERE member_id=? AND {org_growth.current(db)} ORDER BY id DESC LIMIT 4""",(who["id"],))]
@@ -338,16 +340,17 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
         context["reading_project"]=key
         if key:
             return context,spec,instruction
-        instruction += _group_replies(db,who,context,spec,now=now,reader=True,media=media)
+        instruction += _group_replies(db,who,context,spec,now=now,reader=True,media=media,
+                                      include_history=include_history)
         # Defer the signup question, while still delivering notifications for linked inboxes.
         occupied = (bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
                     or any(p.get("body") and not p.get("own") for g in context.get("group_chats",())
                            for p in g["posts"]))
         instruction += org_inboxes.prepare(db,who["id"],context,spec,now,allow_setup=not occupied)
-        return context, spec, instruction + _personal(db,who,context,now,index,trace)
+        return context, spec, instruction + _personal(db,who,context,now,index,trace,include_history=include_history)
     org_direction.attach(db,who,context)
     spec = schema(manager,reads)
-    chat = _group_replies(db,who,context,spec,now=now,media=media)
+    chat = _group_replies(db,who,context,spec,now=now,media=media,include_history=include_history)
     context["projects"] = projects
     from . import org_decisions
     guidance = org_decisions.attach(db,who,context,spec,now)
@@ -378,7 +381,8 @@ and posts alone do not demonstrate adoption. Keep private context out of public 
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
     account = org_inboxes.prepare(db,who["id"],context,spec,now)
-    personal = _personal(db,who,context,now,index,trace,browse=browse and not context.get("decision_request"))
+    personal = _personal(db,who,context,now,index,trace,browse=browse and not context.get("decision_request"),
+                         include_history=include_history)
     if who["id"]=="coordinator" and "decision_request" not in context and org_coordination.integrated(db):
         from . import org_improve
         guidance += org_improve.attach(db,who,now,context,spec)

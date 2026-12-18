@@ -304,6 +304,8 @@ def tick(service,clock=time.time):
                 until,state,verifier,provider,reference,device,image) VALUES(?,?,?,?,?,?,?,?,?,'submitting',?,?,?,?,?)""",
                 (revision,job["epoch"],ident,machine,str(amount),currency,str(rate*24 if pod else rate),now,until,
                  sha256(token.encode("ascii")).hexdigest(),provider,name,device,_IMAGE)).lastrowid
+            from . import org_expenses
+            org_expenses.bind(db,now,f"rental:{lease}","rentals",job["actor"],parent_ref=f"compute:{ident}")
             db.execute("UPDATE org_compute_policy SET issue='',retry=0")
     # No provider create retry after this commit. Dirty shutdown or lost response retains the hold.
     reference=""

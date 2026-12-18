@@ -91,12 +91,17 @@ class Pod:
         return member
 
 
-def open_turn(db,swarm,key,actor,sector,model,clock):
+def open_turn(db,swarm,key,actor,sector,model,clock,*,profile=None):
     """Open from a reserved turn only. All further requests retain the original member."""
     identity=cloud_sponsor.turn(db,key,actor,sector,model)
     def request(step):
         from . import org_runtime
-        return org_runtime.api_request(swarm,identity,key=step,clock=clock)
+        provider=org_runtime.api_request(swarm,identity,key=step,clock=clock)
+        if profile is not None:
+            from . import org_primary
+            if isinstance(profile,org_primary.Selection):
+                return org_primary.Request(provider,profile,identity.sector)
+        return provider
     def notes():
         records=getattr(swarm,"org_private_records",None)
         if records is None:

@@ -1,0 +1,110 @@
+# Agent-authored tools
+
+Use [numerical skills](skills.md) for the existing reductions and transforms. For a missing operation on plain data, an agent can learn a program from examples or write a WebAssembly text module (WAT) and tests. A new tool needs no change to the worker, source tree or registry schema.
+
+## Run the three-member demonstration
+
+From the repository root, use a fresh output directory and a Python environment with the project dependencies. The isolated compiler needs the pinned binary wheel on macOS or Linux. It never downloads anything during a run.
+
+```sh
+python -m pip install --only-binary=:all: wasmtime==51.0.0
+python -B scripts/replay_agent_tools.py --out ./tool-trial
+python -B -m unittest tests.test_agent_tools tests.test_generated_tool_turn
+```
+
+The replay uses synthetic local zkSYS logs, a real SQLite workspace and three Studio members. A small offline policy selects actions instead of calling a paid model. The implementation, tests, isolated execution, review, permissions, discovery and worker turns run locally. This demonstrates the tool workflow under a controlled policy. It does not measure how often a live model identifies a missing capability.
+
+1. The author finds no eligible tool. The fixture producer writes two labelled logs with fresh field names. It knows the answers because it generated each build failure. It supplies no parsing code.
+2. The learner aligns changing values with their locations in the inputs. It infers stable left and right boundaries, output literals and field order. It emits byte comparisons, search loops and copies in WAT, and adds a test that changes a field. Missing required boundaries trap. The resulting artifact has zero permissions.
+3. Only after the artifact has been frozen does a separate reviewer receive new logs. The reviewer tests them and records a separate approval.
+4. A third member starts in a fresh Python process, discovers the approved version by topic and contract, and submits only the local log. The harness checks the observed value against the withheld answer.
+5. A narrower second training sample teaches an over-specific revision. It passes its own tests but fails on new cases. The earlier release passes those same cases. A second fresh consumer still uses the earlier digest.
+
+Inspect `report.json` for the turn order, worker process IDs, artifact and source hashes, private and independent measurements, approvals, fallback version and observed outputs. The `generated-v*.wat` files are the actual programs. Each accompanying JSON file contains the exact contract, tests, engine and limits. The output directory also contains logs, labelled cases and `team.db`. Treat a real output directory as private.
+
+To supply other local log formats, add `--fixtures PATH`. Supply six JSON arrays of objects with string fields `input` and `output`. Use `training.json` and `revision.json` for two to five examples each, `holdout.json` and `repeat.json` for two to six unseen cases each, and `use.json` and `again.json` for one consumer log each. The demonstration deliberately requires a weaker second revision and a passing original. General authoring has no such requirement. The learner works on unique values with stable boundaries and comparable output shapes. For ambiguous formats use the direct WAT path.
+
+## Author and run a private tool
+
+Use an authenticated agent identity supplied by the embedding runtime and an existing write transaction. This standalone scratch example uses a disposable database. The lower-level functions trust their caller to establish identity. Do not expose them as unauthenticated endpoints.
+
+```sh
+python -B - <<'PY'
+import sqlite3
+import time
+from studio import agent_tools as tools
+
+db = sqlite3.connect(":memory:")
+db.row_factory = sqlite3.Row
+options = dict(objective="diagnose-build", now=int(time.time()))
+examples = [{"input": "a<core>x", "output": "core"},
+            {"input": "b<driver>y", "output": "driver"}]
+with db:
+    version = tools.synthesize(db, "local", "component", examples,
+                               request_id="train-1", **options)
+    assert version["ok"], version
+    item, = tools.discover(db, "local", "component")
+    result = tools.execute(db, "local", item["id"], item["version"], "c<tests>z",
+                           request_id="use-1", **options)
+    print(result["value"])
+    print(tools.rollback(db, "local", item["id"], item["version"],
+                         now=options["now"], reason="End of experiment"))
+db.close()
+PY
+```
+
+For an agent-written implementation, call `tools.author(db, actor, proposal, objective=..., request_id=..., now=...)`. A proposal contains `name`, `purpose`, `source`, `tests` and a contract such as `{"input":"string","output":"integer"}`. Each test contains typed `input` and `output`. Only empty lists are accepted for capabilities and dependencies. Use the same name to create the next immutable revision. Failed tests keep the failed version and leave the previous working pointer intact.
+
+A worker can choose one `agent_tool` action on an eligible private turn. Leave it null when unused. `synthesize` and `author` receive example cases. The structured worker action uses raw strings or JSON encoded in strings for other types. `submit`, `evaluate`, `approve`, `run`, `rollback` and `withdraw` require a version offered on that turn. A revision requires the author's latest offered ID and version. Blind readers, group turns and voice turns lack this surface.
+
+| Private search | What the caller can see |
+| --- | --- |
+| `@tools:topic` | Matching active personal and approved team versions, contracts and digests |
+| `@tools:mine` or `@tools:mine:name` | Author's versions, including failures and comparison results |
+| `@tools:source:ID:VERSION` | Author's own implementation and tests |
+| `@tools:review` or `@tools:review:ID` | Assigned pending or checked versions, without author tests or implementation |
+| `@tools:result:wasm:HASH` | The caller's own current execution receipt when output exceeds the chat limit |
+
+## Approval, evidence and rollback
+
+A submission records the previous shared version or zero for disabled. In Studio the existing independent manager assignment determines who may evaluate and approve. The reviewer supplies at least two distinct observations that have never been used for training, execution or review of that tool in the workspace. The evaluator compares typed outputs outside the guest. A single failed case rejects the revision. A passing review still needs a separate decision and reason. The reviewer's independence is enforced by the authenticated member ID and assignment. The system cannot prove that two people have never exchanged a fixture elsewhere.
+
+Each run records the digest, compiled module hash, usage reference, fuel, result and elapsed wall time including compilation and subprocess overhead. A compatible prior release is measured on the same independent cases. The demo also records end-to-end turn times including consumer startup. Reviewers see aggregate measurements. Shared discovery excludes source, tests and other members' inputs and results. The expense ledger records each real invocation once per request identity and leaves its monetary cost unknown without a price receipt. Retries reuse the actor's existing receipt. A changed payload under the same request identity is rejected.
+
+Review decisions, failures, author, parent, origin and timestamps live alongside the immutable manifest. Restoring personal state preserves private versions and the author's own call receipts. Selecting an artifact for a connector transfer sends that implementation and its examples for retesting under a fresh Studio identity check. It transfers no permission or prior approval. Use only material cleared for that destination. Removal of the contributor grant, member or reviewer, a changed transfer revision, or withdrawal of linked review evidence invalidates the affected recommendation. Studio rechecks the versions shown before dispatch and commit.
+
+Registry tables are added on first use. To install them explicitly, call `tools.install(db)` inside the workspace migration transaction. No existing numerical records are converted. For rollback use the authenticated author or assigned reviewer, with the currently active shared ID and version.
+
+```python
+target = tools.rollback(db, actor, tool_id, version, now=now, reason="Regression on fresh logs")
+tools.withdraw(db, actor, other_id, other_version, now=now, reason="Invalid evidence")
+```
+
+Rollback follows the recorded chain and skips withdrawn or ineligible versions. If there is no valid predecessor the result is zero and discovery stops. A withdrawal retires that evidence even for future rollbacks. Keep the audit tables when reverting worker code. Previous workers ignore them.
+
+## Runtime boundary
+
+The worker starts a fresh isolated Python interpreter for each batch with no inherited environment, closed extra file descriptors and an absolute entry point. Only the child loads the pinned Wasmtime compiler. The WebAssembly guest has no imports, WASI, callbacks, host handles, filesystem, network, credentials or production access. A tool emits only a typed result. Any later external operation still uses Studio's normal authorized action and receipt path.
+
+The module must export exactly one `memory` of one 64 KiB page with the same maximum, plus `run(i32 length) -> i32`. Input starts at byte zero. Write output at byte 32768 and return its byte length. Strings use raw UTF-8. Booleans, signed 64-bit integers and lists of up to 128 strings use JSON. Each case starts in a new Store. Expected outputs and approval records never enter the guest.
+
+| Bound | Limit |
+| --- | --- |
+| Input, output, WAT source | 32768, 4096 and 24576 bytes |
+| Per case | 5 million fuel units, 128 KiB Wasm stack, no tables |
+| Per batch | One to six cases, 2 CPU seconds, 3 wall seconds |
+| Compiler process | Core dumps and file growth disabled, additional 512 MiB address-space limit on Linux |
+
+Darwin does not enforce the Linux address-space limit. The guest memory, stack, fuel and time limits still apply. Missing isolation support, an unavailable engine, a wrong version or an invalid contract yields a failed or held operation. No in-process interpreter fallback runs the source.
+
+
+## Verification record
+
+| Requirement | Implementation | Evidence and remaining checks |
+| --- | --- | --- |
+| New executable tools | `studio/agent_synthesis.py`, `studio/agent_wasm.py` | `tests/test_agent_tools.py` checks different learned programs, reordered fields, neighboring values with coincidentally matching characters, handwritten modules and actual traps. |
+| Approval, versions and measurement | `studio/agent_tools.py` | The same suite checks independent inputs, retained failed measurements, approval, withdrawal, rollback, idempotent restore, connector expiry and unknown costs. |
+| Existing worker and private lookup | `studio/org_generated_tools.py`, `org_runtime.py`, `cloud_tools.py`, `org_lineage.py` | `tests/test_generated_tool_turn.py` exercises structured worker turns, retrieval, stale results, group exclusion and withdrawal of exact reviewed text in labels, training data and reviewer cases. Semantic paraphrases are outside this text matching. |
+| Cold reuse and regression | `scripts/replay_agent_tools.py` | In a local macOS run, both versions passed three private examples. Version one passed two independent examples. Version two failed both new examples while the original passed both. Two fresh consumer processes used version one. Inspect the new run's own hashes and timings in `report.json`. |
+
+The verification above uses temporary SQLite workspaces, the real Wasmtime wheel and synthetic provider responses. Check the pinned wheel and hard limits again in the target Linux image. Live provider and deployment validation are separate from this offline replay.

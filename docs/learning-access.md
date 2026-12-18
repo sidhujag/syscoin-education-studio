@@ -8,7 +8,7 @@ Only the signed-in workspace owner can open the learning desk. Changes also requ
 
 An independently verified result that misses the target counts as a negative finding. Stopping early without evidence cannot earn a finding. The cost breakdown includes failed attempts and leaves a unit price unknown if any needed price is missing. The same expense can appear in more than one category, so do not sum the categories.
 
-Open **Work → Experiments & outcomes**. Expand a study to compare its baseline with the observed group, missing results, costs and reviewer decisions. The outcomes section shows separate operational reports. A provider accepting a post tells you it received the post. Only a separate requester confirmation records feedback on a reply.
+Open **Work → Experiments & outcomes**. Expand [Cost by objective](objective-costs.md) for unique charges, allocations, unpriced uses and verified results. Expand a study to compare its baseline with the observed group, missing results, costs and reviewer decisions. The outcomes section shows separate operational reports. A provider accepting a post tells you it received the post. Only a separate requester confirmation records feedback on a reply.
 
 Members propose experiments. An owner can stop an open experiment with a reason or add an aggregate observation to a running owner-report study. Use one short reference per report. Leave out names, personal data, links, raw responses and credentials. A blank cost means unknown. Enter zero only for a confirmed free observation.
 

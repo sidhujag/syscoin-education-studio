@@ -1,0 +1,145 @@
+"""Personal connections. Trusted host code selects the agent slot.
+
+Models and their tools have no access to the store, keys or secret reader.
+"""
+import base64
+from contextlib import contextmanager
+from hmac import compare_digest
+import os
+import re
+
+from .agent_postgres import Postgres, StoreError
+from .agent_store import identifier
+
+
+class Fleet:
+    """Use one pool and a separate derived cipher for each of one operator's agents."""
+
+    def __init__(self, pool, key):
+        self._pool, self._key = pool, key
+
+    def slot(self, name):
+        return Postgres(self._pool, name, self._key)
+
+    def tick(self, slots, *, steps=1, decide=False):
+        """Use each slot's own model selection. Never clear leases or retry failed actions."""
+        from .agent import Agent
+        names = list(dict.fromkeys(slots))
+        if not names or len(names) > 100 or not all(identifier(name) for name in names):
+            raise ValueError("Choose one to 100 agent slots.")
+        if type(steps) is not int or not 1 <= steps <= 16:
+            raise ValueError("Choose one to 16 steps per agent.")
+        if type(decide) is not bool:
+            raise ValueError("Choose whether to use personal decisions.")
+        result = {}
+        for name in names:
+            try:
+                result[name] = Agent(self.slot(name)).run(steps=steps, decide=decide).get("state", "idle")
+            except (OSError, ValueError, StoreError):
+                result[name] = "check slot"
+        return result
+
+
+@contextmanager
+def deployment():
+    """Read only the personal host settings. Never fall back to Studio."""
+    dsn = os.environ.get("AGENT_DATABASE_URL")
+    try:
+        key = base64.b64decode(os.environ.get("AGENT_KEY", ""), altchars=b"-_", validate=True)
+    except ValueError:
+        key = b""
+    if not dsn or len(key) != 32:
+        raise ValueError("Set AGENT_DATABASE_URL and a base64-encoded 32-byte AGENT_KEY.")
+    try:
+        from .pg_store import Pool
+        pool = Pool(dsn)
+    except ImportError:
+        raise StoreError("Install the cloud extra to use encrypted personal slots.") from None
+    except Exception:
+        raise StoreError("Check the personal PostgreSQL connection settings.") from None
+    try:
+        yield Fleet(pool, key)
+    finally:
+        pool.close()
+
+
+def _sealed(agent):
+    if not isinstance(agent.path, Postgres):
+        raise ValueError("Saving credentials requires an encrypted personal slot.")
+
+
+def _check(label, provider):
+    identifier(label)
+    if not isinstance(provider, str) or not re.fullmatch(r"[a-z][a-z0-9._:-]{0,255}", provider):
+        raise ValueError("Use a stable provider identifier.")
+
+
+def _read(db, label, provider):
+    _check(label, provider)
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_connections'").fetchone():
+        return ""
+    row = db.execute("SELECT value FROM personal_connections WHERE label=? AND provider=?",
+                     (label, provider)).fetchone()
+    return row[0] if row else ""
+
+
+def _put(db, label, provider, value, replace):
+    _check(label, provider)
+    if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,8192}", value) or type(replace) is not bool:
+        raise ValueError("Supply a valid provider credential.")
+    db.execute("""CREATE TABLE IF NOT EXISTS personal_connections(
+        label TEXT PRIMARY KEY, provider TEXT NOT NULL, value TEXT NOT NULL)""")
+    saved = db.execute("SELECT provider,value FROM personal_connections WHERE label=?", (label,)).fetchone()
+    if saved:
+        if saved[0] != provider:
+            raise ValueError("That label belongs to another provider.")
+        if compare_digest(saved[1], value):
+            return label
+        if not replace:
+            raise ValueError("That label is in use. Explicitly authorize a replacement.")
+        db.execute("UPDATE personal_connections SET value=? WHERE label=?", (value, label))
+    else:
+        db.execute("INSERT INTO personal_connections VALUES(?,?,?)", (label, provider, value))
+    return label
+
+
+def put_secret(agent, label, provider, value, *, replace=False):
+    """Trusted host API. Credentials do not enter archives or prompts."""
+    _sealed(agent)
+    with agent.store(write=True) as db:
+        return _put(db, label, provider, value, replace)
+
+
+def use_secret(agent, label, provider, fn):
+    """Call a trusted provider adapter after releasing the database lock."""
+    _sealed(agent)
+    with agent.store() as db:
+        value = _read(db, label, provider)
+    if not value:
+        raise ValueError("The requested connection is unavailable.")
+    return fn(value)
+
+
+def forget_secret(agent, label, provider):
+    _sealed(agent)
+    with agent.store(write=True) as db:
+        if not _read(db, label, provider):
+            return False
+        db.execute("DELETE FROM personal_connections WHERE label=? AND provider=?", (label, provider))
+        db.execute("DELETE FROM agent_model_grants WHERE key_env=?", ("@" + label,))
+    return True
+
+
+def grant_model(agent, label, route, *, value=None, replace=False, **limits):
+    """Bind a sealed connection to a model and independent price and usage limits."""
+    from . import agent_inference
+    _sealed(agent)
+    provider = route.partition(":")[0]
+    if provider not in ("openai", "anthropic"):
+        raise ValueError("Choose a supported external inference provider.")
+    _check(label, provider)
+    with agent.store(write=True) as db:
+        if value is not None:
+            _put(db, label, provider, value, replace)
+        agent_inference.grant(db, agent.actor, route=route, key_env="@" + label, **limits)
+    return {"label": label, "route": route}

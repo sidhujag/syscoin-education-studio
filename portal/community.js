@@ -2,7 +2,7 @@ import { $, node } from "./ui.js";
 
 const date=t=>new Date(t*1000).toLocaleString();
 const steps={guide:"Encontrar la guía",network:"Identificar la red de prueba",explorer:"Consultar el explorador",other:"Otro paso"};
-const stats={onboarding_completion:"Task completed",return_7d:"Recorded returns",question_resolution:"Confirmed resolutions",repeat_questions:"Asked again"};
+const stats={onboarding_completion:"Task completed",return_7d:"Community follow-ups",question_resolution:"Confirmed resolutions",repeat_questions:"Asked again"};
 const labels={invited:"Invited",active:"Participating",withdrawn:"Withdrawn",declined:"Declined",revoked:"Removed",cancelled:"Cancelled"};
 function button(name,fn,cls=""){
   const b=node("button",cls,name);
@@ -68,6 +68,8 @@ export function communityPanel(api){
       }else{
         info.textContent=e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":
+          e.status===400&&payload?.action==="developer_result"?"Check the observer’s signature, sample, challenge and submission window.":
+          e.status===400&&payload?.kind==="zksys-build"?"Check the observer’s public key and project details.":
           e.status===400&&payload?.action==="exchange_detail"?"Use one short observation without links, codes or personal details. Escribe una observación breve sin enlaces, códigos ni datos personales.":
           e.status===400?"Check the text and the invitation. Use a public Syscoin GitHub or X link, or leave it blank.":
           "Could not confirm the update. Try again or refresh.";
@@ -84,15 +86,24 @@ export function communityPanel(api){
       if(confirm("Share this brief with "+body.email+" in Studio? No email will be sent."))
         update({...body,action:"invite",project:project?.id||"",approved:true});
     });
-    f.append(node("small","","Only a named Google viewer can accept. The first week is for contributions and the second for voluntary returns."));
+    f.append(node("small","","Only a named Google viewer can accept."));
     if(!project){
       field(f,"Project or cohort name","label",80);
-      const kind=field(f,"Project","kind",0,{"es-zksys":"Spanish zkSYS testnet onboarding",general:"Community feedback"});
+      const kind=field(f,"Project","kind",0,{"es-zksys":"Spanish zkSYS testnet onboarding",general:"Community feedback","zksys-build":"zkSYS local build and return"});
       field(f,"Invitation for this group. For onboarding, include the testnet guide in Spanish.","brief",600);
+      const observer=field(f,"Independent observer’s public key","observer",72);
+      observer.placeholder="ed25519:…";
+      observer.pattern="ed25519:[a-f0-9]{64}";
+      const rules=node("small","","An independent observer checks each local run. Keep their private key off Studio. Enroll first-time developers during the first 24 hours. A comparison needs all first attempts witnessed, at least five successful builders and a 60% build rate in each group.");
+      f.append(rules);
       const baseline=field(f,"Earlier cohort","baseline",0,{},false);
       kind.onchange=()=>{
+        const dev=kind.value==="zksys-build";
+        observer.disabled=rules.hidden=observer.parentElement.hidden=!dev;
+        observer.required=dev;
+        if(!dev)observer.value="";
         baseline.replaceChildren(new Option("No baseline",""));
-        for(const p of projects)if(p.kind===kind.value&&p.end<=now)
+        for(const p of projects)if(p.kind===kind.value&&p.end<=now&&!p.archived)
           baseline.add(new Option(p.label+" · "+date(p.start),p.id));
         baseline.parentElement.hidden=baseline.length===1;
       };
@@ -101,7 +112,46 @@ export function communityPanel(api){
     field(f,"Approved viewer email","email",254);
     f.append(go);box.append(f);return box;
   }
+  function developer(box,p,m,send,now){
+    if(m.state==="invited"){
+      if(now<p.enroll_until&&!p.archived){
+        box.append(node("p","","Optional. Join one cohort for this version. An independent observer witnesses your local build and later diagnosis. Studio checks the signed observations and timing and shares aggregate results with the team. You can withdraw."),
+          button("Consent and join the exercise",()=>{
+            if(confirm("Allow verification of this sample and comparison of your participation across cohorts?"))
+              send("join",{consent:true,developer_consent:true});
+          }));
+      }
+      box.append(button("Decline",()=>send("decline")));
+      return;
+    }
+    const d=m.developer;
+    if(!d)return;
+    const state={enrolling:"Enrollment open. Check back after "+date(d.opens)+".",
+      build:"Build the local sample with the network in the guide. Keep the zipapp for your return.",
+      built:"First build verified. Return from "+date(d.opens)+" until "+date(d.closes)+".",
+      "wrong-network":"This first build used the other network. You can practice again offline.",
+      diagnose:"Use the same zipapp to diagnose the second transaction batch for the observer.",
+      unverified:"Studio could not recheck this observation. Ask the observer for help.",
+      returned:"Return diagnosis verified.",closed:"No exercise is open. Refresh to check for an update."};
+    box.append(node("p","",state[d.state]));
+    if(!d.challenge)return;
+    box.append(node("small","","Use the Studio checkout and the network ID in your guide. Share this challenge only with the observer."),
+      node("p","answer",d.challenge),node("p","answer",d.state==="build"?
+        'python -B -m scripts.developer_sample build --app reader.pyz --challenge "$CHALLENGE" --chain-id "$CHAIN_ID"':
+        'python -B -m scripts.developer_sample run --app reader.pyz --challenge "$CHALLENGE"'),
+      node("small","","Set CHALLENGE to the value above. See docs/developer-builds.md for the observer steps. Submit before "+date(d.closes)+"."));
+    const [f,go]=form("Verify observation",body=>{
+      let receipt;
+      try{receipt=JSON.parse(body.receipt);}
+      catch{info.textContent="Paste the observer’s complete JSON receipt.";return;}
+      send("developer_result",{receipt});
+    });
+    f.dataset.key="developer-"+m.id+"-"+m.revision;
+    field(f,"Signed JSON receipt","receipt",2048);
+    f.append(go);box.append(f);
+  }
   function participation(box,p,m,send,spanish,now){
+    if(p.kind==="zksys-build")return developer(box,p,m,send,now);
     const t=(en,es)=>spanish?es:en;
     if(m.state==="invited"){
       if(now<p.initial_end){
@@ -279,12 +329,25 @@ export function communityPanel(api){
       const es=p.kind==="es-zksys",box=section(p.label+(es?" · zkSYS en español":""));
       box.dataset.project=p.id;
       box.open=open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
-      box.append(node("p","answer",p.brief),node("small","",
+      box.append(node("p","answer",p.brief));
+      if(p.kind==="zksys-build")box.append(
+        node("small","",p.protocol.sample+" · Enrollment closes "+date(p.enroll_until)),
+        node("small","","First build by "+date(p.initial_end)+". Return 24 hours to seven days after the witnessed build."),
+        node("small","","Observation closes "+date(p.end)),
+        node("p","answer","Observer · "+p.observer));
+      else box.append(node("small","",
         (es&&!owner?"Primera semana · ":"Initial week · ")+date(p.start)+" – "+date(p.initial_end)),
         node("small","",(es&&!owner?"Seguimiento · ":"Follow-up · ")+date(p.initial_end)+" – "+date(p.end)));
+      if(p.archived)box.append(node("small","","This sample or invitation changed. New submissions are closed."));
       if(owner){
-        if(can_invite&&now<p.initial_end)box.append(invitation(p,projects,now));
+        if(can_invite&&!p.archived&&now<(p.enroll_until??p.initial_end))box.append(invitation(p,projects,now));
         for(const r of p.evidence){
+          if(r.metric==="developer_retention_7d"){
+            box.append(node("small","",r.attempts+" of "+r.enrolled+" first attempts observed · "+r.builds+" built · "+
+              r.recorded+" completed the later diagnosis · "+r.withdrawn+" withdrawn"));
+            if(r.reason)box.append(node("small","",r.reason));
+            continue;
+          }
           const pending=r.metric==="return_7d"&&now<p.end;
           const count=pending?r.recorded+" recorded from "+r.initial+" so far":r.numerator+"/"+r.denominator;
           const status=now<r.ended_at?" · Period open":r.value==null?" · Inconclusive":"";

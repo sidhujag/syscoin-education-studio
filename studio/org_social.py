@@ -10,13 +10,14 @@ Reddit listing permission is broad, this client never opens a mixed inbox.
 from contextlib import closing
 from http.client import HTTPException, HTTPSConnection
 import json
+from math import ceil
 import os
 import re
 import time
 import unicodedata
 from urllib.parse import urlencode
 
-from . import text_rules
+from . import model, text_rules
 
 from datetime import datetime, timezone
 
@@ -37,6 +38,7 @@ def _epoch(value):
 
 
 _HOSTS = {"x": "api.x.com", "reddit": "oauth.reddit.com"}
+_TRANSIENT = (408, 425, 429, 500, 502, 503, 504)
 _LIMIT = 25
 _LAST_SECOND = 253402300799  # 9999-12-31 23:59:59 UTC
 _X_ID = r"[1-9][0-9]{0,18}"
@@ -48,24 +50,26 @@ _SUB = r"[A-Za-z0-9_]{1,21}"
 class SocialError(RuntimeError):
     """Safe to display. Never include provider bodies, headers or exceptions."""
 
-    def __init__(self, message, *, status=None, retry_after=0):
+    def __init__(self, message, *, status=None, retry_after=0, transient=False):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
+        self.transient = transient or status in _TRANSIENT
 
 
 def _matches(value, pattern):
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
-def _wait(provider, response):
+def _wait(provider, response, default=900):
     delay = response.getheader("Retry-After")
-    reset = response.getheader("X-RateLimit-Reset")
-    seconds = int(delay) if _matches(delay, r"\d{1,8}") else 0
+    reset = response.getheader("X-RateLimit-Reset") or response.getheader("X-Rate-Limit-Reset")
+    now = int(time.time())
+    seconds = ceil(model.retry_after({"Retry-After": delay}) or 0)
     if _matches(reset, r"\d{1,12}"):
         # X uses a Unix timestamp. Reddit reports seconds until reset.
-        seconds = max(seconds, int(reset) - (int(time.time()) if provider == "x" else 0))
-    return min(86400, seconds or 900)
+        seconds = max(seconds, int(reset) - (now if provider == "x" else 0))
+    return min(_LAST_SECOND - now, seconds or default)
 
 
 def _get(provider, credential, path, **query):
@@ -93,6 +97,7 @@ def _request(provider, credential, path, *, query=None, body=None, discussion=Fa
             raise SocialError("Invalid post.")
         headers["Content-Type"] = ("application/json" if provider == "x"
                                    else "application/x-www-form-urlencoded")
+    transient = False
     try:
         with closing(HTTPSConnection(_HOSTS[provider], timeout=10)) as client:
             client.set_debuglevel(0)
@@ -106,7 +111,8 @@ def _request(provider, credential, path, *, query=None, body=None, discussion=Fa
                     raise SocialError("The platform rate limit was reached.", status=status,
                                       retry_after=_wait(provider, reply))
                 if status != 200 and not (body is not None and status == 201):
-                    raise SocialError(f"The platform returned HTTP {status}.", status=status)
+                    wait = _wait(provider, reply, default=0) if status in _TRANSIENT else 0
+                    raise SocialError(f"The platform returned HTTP {status}.", status=status, retry_after=wait)
                 raw = reply.read(MAX_RESPONSE + 1)
                 if len(raw) > MAX_RESPONSE:
                     raise SocialError("The notification response was too large.")
@@ -117,13 +123,14 @@ def _request(provider, credential, path, *, query=None, body=None, discussion=Fa
                 if not discussion and isinstance(data, dict) and not data.get("error"):
                     return data
     except (HTTPException, OSError):
+        transient = True
         failure = "The platform could not be reached securely."
     except (ValueError, RecursionError):
         failure = "The platform returned invalid JSON."
     else:
         failure = "The platform returned an invalid response."
     # Raise outside the handlers so a network error cannot retain a sensitive cause.
-    raise SocialError(failure)
+    raise SocialError(failure, transient=transient)
 
 
 def _x_public(user):

@@ -1,7 +1,8 @@
-"""A reviewed storyboard can leave Studio only as a custodian handoff.
+"""Reviewed X and Reddit storyboards leave Studio only as custodian handoffs.
 
 These functions have no account credentials, network or provider adapter. A
 custodian's report never becomes a provider receipt, a read job or a grant claim.
+Separately approved project channels reuse the revision checks in _render.
 """
 from hashlib import sha256
 import json

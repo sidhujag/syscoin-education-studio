@@ -97,13 +97,29 @@ def offer(db, swarm, who, now, context, schema, *, browse=None):
     return description,lookup
 
 
-def stage(db, who, key, now, context, result, *, trace=(), inputs=None):
+def stage(db, who, key, now, context, result, *, trace=(), inputs=None, proposal_only=False):
     """Commit one execution route and return any correction to a planned success."""
     task=result.get("task") or {}
     compute=result.get("compute") or {}
     steer=result.get("steer") or {}
+    scope=result.get("research_review") or {}
+    if proposal_only:
+        # A rejected project cannot authorize an execution, a retry or a
+        # decision on someone else's scope. Only a fresh proposal may survive.
+        refused=org_compute.Receipt("held","No research proposal was recorded. No task started.")
+        if (task.get("kind")!="research" or not task.get("targets") or task.get("followup")
+                or task.get("scope_id") or task.get("scope_revision") or context.get("research_assignment")
+                or context.get("research_pending") or compute.get("action") or steer.get("task_id")
+                or any(scope.values())):
+            return refused
     db.execute("SAVEPOINT stage_task")
     try:
+        if scope and not proposal_only:
+            from . import org_research
+            if scope.get("decision") and (task.get("kind") or compute.get("action") or steer.get("task_id")):
+                raise ValueError("Choose one independent scope decision.")
+            if org_research.review(db,who,now,context,scope):
+                return
         if steer.get("task_id"):
             if (task.get("kind") or compute.get("action") or
                     steer["task_id"] not in {r["id"] for r in context.get("steerable_tasks",())}):
@@ -115,13 +131,23 @@ def stage(db, who, key, now, context, result, *, trace=(), inputs=None):
                 raise ValueError("Select one execution route.")
             # Don't commission the same service request on both routes.
             task_context=dict(context,services=[]) if result.get("service_request") else context
-            org_sessions.stage(db,who,key,now,task_context,task,trace=trace,inputs=inputs)
+            proposal=org_sessions.stage(db,who,key,now,task_context,task,trace=trace,inputs=inputs)
+            if proposal:
+                return org_compute.Receipt("held",f"Research scope #{proposal['scope_id']} needs an independent "
+                                           "review before work can start. No task funds were reserved.")
+        if proposal_only:
+            # The savepoint must never retain a queued session on this path.
+            raise ValueError("Expected an unspent research proposal.")
         if compute.get("action") and not task.get("kind"):
             receipt=org_compute.admit(db,who,key,now,context,compute)
             if receipt.detail:
                 return receipt
     except ValueError:
         db.execute("ROLLBACK TO stage_task")
+        if proposal_only:
+            return refused
+        if scope.get("decision"):
+            return org_compute.Receipt("held","No scope change or task started. Review each required subject.")
         org_store.event(db,now,who["id"],"returned","Task held",
                         "No task started. Check the brief, current resources and remaining allowance.")
         return org_compute.Receipt("held","The execution request needs revision. No task started.")

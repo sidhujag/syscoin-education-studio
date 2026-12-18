@@ -680,7 +680,7 @@ def _posts(db, thread, after, through, limit, actor, reader, joined_after, media
     return result
 
 
-def prepare(db, who, context, *, now, reader=False, media=None):
+def prepare(db, who, context, *, now, reader=False, media=None, include_history=True):
     """Only one's own threads follow a turn. Snapshot exactly which group posts were supplied."""
     actor = who["id"]
     peers = {m["id"] for m in context["contacts"]}
@@ -688,7 +688,7 @@ def prepare(db, who, context, *, now, reader=False, media=None):
     relevant = [m["sender"] for m in context["messages"] if m.get("sender") in peers]
     if who["parent_id"] in peers:
         relevant.append(who["parent_id"])
-    if not reader:
+    if not reader and include_history:
         history = []
         if any(m.get("sender")=="owner" and m.get("kind") in ("message","decision")
                for m in context["messages"]):
@@ -723,8 +723,10 @@ def prepare(db, who, context, *, now, reader=False, media=None):
             after=source-1
         posts = _posts(db,thread,after,None,min(6,remaining),actor,reader,g["joined_after"],media,title=g["title"])
         remaining -= len(posts)
+        # Keep new posts and their explicit quotes. Earlier discussion would
+        # also grant reply and agreement targets the member has not seen.
         earlier = _posts(db,thread,g["joined_after"],after,min(3 if g["id"]==first else 1,remaining),
-                         actor,reader,g["joined_after"],title=g["title"])
+                         actor,reader,g["joined_after"],title=g["title"]) if include_history else []
         remaining -= len(earlier)
         group = {"id":g["id"],"revision":g["revision"],"earlier":earlier,"posts":posts}
         if after>g["seen"] and g["pending"] and g["pending"]<=after:

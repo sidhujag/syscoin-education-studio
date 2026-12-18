@@ -4,7 +4,7 @@ import json
 import re
 import secrets
 
-from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_method_cases, org_roster, org_store as store
+from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_method_cases, org_research, org_roster, org_store as store
 
 TEAMS = ("studio", *org_roster.SECTORS)
 OPEN = "('queued','starting','unknown','running','stopping')"
@@ -360,6 +360,7 @@ def attach(db, who, now, context, schema):
                      helpers={"type":"integer"},cents={"type":"integer"},verify=text,
                      targets={"type":"array","items":target},**options)
     schema["required"].append("task")
+    research_guide=org_research.attach(db,who,context,schema["properties"]["task"])
     trial_guide=""
     if org_evidence.recent(context) or any(i.get("compute_trials") for i in context.get("quality_followup",())):
         schema["properties"]["task"]["properties"]["evidence_jobs"]={"type":"array","items":{"type":"integer"}}
@@ -390,7 +391,7 @@ def attach(db, who, now, context, schema):
         "a decisive negative result is useful. Never combine different cases under one subject. "
         "Budget for an independent evaluation and up to one revision in the same session. "
         "For unscored routine work leave verify empty and targets=[]. "
-        + trial_guide
+        + trial_guide + research_guide + " "
         + ("Leave effort empty for routine tasks. Use max for a difficult single pass or "
            "persistent for a hard problem with feedback that can change the next attempt. Both require "
            "verify and targets. Persistent work can run "
@@ -430,12 +431,25 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
     if cents>remaining(db,now,plan,who["sector"]):
         raise store.Conflict("The team or shared allowance is already in use.")
     method=org_method_cases.choose(db,who,now,context,choice,targets,followup)
+    notes=sorted({n["id"] for n in context.get("memory",()) if type(n.get("id")) is int}
+                 | {ref for family,ref,*_ in trace if family=="note" and type(ref) is int})
+    grant=None
+    if choice["kind"]=="research" and targets:
+        grant=org_research.prepare(db,who,key,now,context,choice,targets,followup,notes)
+        if grant.get("decision")=="propose":
+            return grant
+    elif (choice.get("scope_id") or choice.get("scope_revision")
+          or (targets and org_research.reserved(db,who["id"],title,brief,verify,targets))):
+        raise store.Conflict("Use the assigned scope only for scored research.")
     event=store.event(db,now,who["id"],"session",title,"Requested an independent check.")
     job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,
            brief,helpers,cents,created,updated,state,event_id,effort,verify)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)""",
         (key,who["id"],who["sector"],plan["model"],secrets.token_hex(16),store.settings(db)["epoch"],
          plan["revision"],title,choice["kind"],brief,helpers,cents,now,now,event,effort,verify)).lastrowid
+    from . import org_expenses
+    basis=f"session:{followup}" if followup else f"turn:{key}"
+    org_expenses.bind(db,now,f"session:{job}","session",who["id"],parent_ref=basis)
     if context.get("services"):
         from . import cloud_session_services
         cloud_session_services.pin(db,job,who,context)
@@ -444,8 +458,6 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
     # text or an unrelated member's memories to a managed session.
     # On-demand lookup extends the private trace after the original context
     # has been prepared. Store the union once, with no note text.
-    notes=sorted({n["id"] for n in context.get("memory",()) if type(n.get("id")) is int}
-                 | {ref for family,ref,*_ in trace if family=="note" and type(ref) is int})
     if notes:
         db.execute("INSERT INTO org_session_lookups VALUES(?,?,?,?)",
                    (job,"@brief","",store.compact(notes)))
@@ -459,6 +471,8 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
     if targets:
         org_quality.plan(db,job,targets,followup)
         org_evidence.plan(db,job,binding)
+        if grant:
+            org_research.pin(db,job,grant,targets,followup)
     if method:
         org_method_cases.pin(db,job,method)
 
@@ -513,6 +527,11 @@ def valid(db, job, now, swarm):
     plan=policy(db)
     live=db.execute("""SELECT sector,(SELECT coalesce(project,0) FROM org_reading WHERE member_id=org_members.id)
         AS reading_project FROM org_members WHERE id=? AND active=1""",(job["actor"],)).fetchone()
+    if job["state"]=="queued" and job["verify"]:
+        if job["kind"]=="research" and not org_research.binding(db,job["id"]):
+            return False
+        if org_evidence.route_held(db,job["id"]):
+            return False
     return (live and eligible(live) and live[0]==job["sector"] and not job["cancel"] and ctl["epoch"]==job["epoch"]
             and plan["daily"] and plan["revision"]==job["revision"] and swarm.org_api_model==job["model"]==plan["model"]
             and now < deadline(job) and org_runtime.api_authorized(db,swarm)

@@ -229,10 +229,12 @@ def reply(service, data, *, clock=time.time):
             if (not current(db,at,"preparing") or _space(db,swarm,at,before=key)
                     or swarm.org_route_revision()!=route["revision"]):
                 return False
+            from . import org_expenses
+            org_expenses.bind(db,at,f"turn:{key}","ordinary",actor)
             db.execute("UPDATE org_turns SET status='working',sent_at=?,charged=1 WHERE id=?",(at,key))
         return True
 
-    usage=answer=recording=None
+    usage=answer=recording=selection=None
     unspent=False
     notice="No reply was saved."
     try:
@@ -240,8 +242,10 @@ def reply(service, data, *, clock=time.time):
         from . import cloud_understand
         if images:
             with store.database(swarm.db_path) as db:
-                recording=cloud_understand.plan(db,swarm,actor,key,clock,images,selected,
+                selection=cloud_understand.plan(db,swarm,actor,key,clock,images,selected,
                     lambda db,at: current(db,at,"working") and swarm.org_route_revision()==route["revision"])
+                recording,images=selection.recording,selection.images
+                guide+=selection.guidance
         request=pod.request(key)
         result,usage=request("organization_turn",selected,context,schema,guide,
                 output_tokens=1200,effort="low",timeout=30,images=images,before_send=before_send,
@@ -267,6 +271,8 @@ def reply(service, data, *, clock=time.time):
         org_runtime._receipt(db,key,at,usage,"answered" if accepted else "unanswered",
                              "Private reply" if accepted else notice,unspent=unspent)
         if accepted:
+            if selection:
+                selection.finish(db)
             # Direct answers aren't completed team work. They still provide
             # evidence that the provider is healthy after a rate limit.
             if usage:

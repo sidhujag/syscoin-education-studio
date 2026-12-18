@@ -1,0 +1,183 @@
+"""Exercise both commands with real local inference and disposable Studio data."""
+from importlib.util import find_spec
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+import unittest
+
+from scripts import independence as demo
+from studio import agent_inference as ai, agent_store, agent_wasm
+
+
+def read(folder, name):
+    return json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
+
+
+class Controls(unittest.TestCase):
+    def test_missing_workspace_is_restored_on_failure(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            workspace = folder / "studio.db"
+            workspace.write_bytes(b"synthetic")
+            with self.assertRaises(InterruptedError):
+                with demo._detached(folder):
+                    self.assertFalse(workspace.exists())
+                    raise InterruptedError()
+            self.assertEqual(workspace.read_bytes(), b"synthetic")
+
+    def test_unsupported_input_and_an_incorrect_value_do_not_count_as_successes(self):
+        rows = [{"id": str(i), "receipt": {"ok": True, "value": "wrong"}} for i in range(2)]
+        rows.append({"id": "2", "answer": {"state": "held"}})
+        result = demo._score({"rows": rows}, {"0": "expected", "1": None, "2": "another"})
+        self.assertEqual((result["exact"], result["wrong"], result["failed"]), (0, 1, 1))
+        self.assertEqual(result["false_positive"], 1)
+        with self.assertRaises(ValueError):
+            demo._score({"rows": rows}, {"2": "another"})
+
+    def test_no_format_match_prefers_personal_regardless_of_card_order(self):
+        personal = dict(shared=False, purpose="which build failed")
+        shared = dict(shared=True, purpose="which build failed special")
+        self.assertEqual(demo._choose([shared, personal], "build failed"), personal)
+        self.assertEqual(demo._choose([personal, shared], "build failed SPECIAL"), shared)
+
+    def test_mismatched_archive_stops_before_studio_creation(self):
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / "offline"
+            home.mkdir()
+            demo._save(home / "portable.json", dict(data={}, sha256="changed"))
+            demo._save(home / "report.json", dict(sha256="changed"))
+            with self.assertRaisesRegex(ValueError, "Archive changed"):
+                demo.connected(tmp)
+            self.assertFalse((Path(tmp) / "connected").exists())
+
+
+@unittest.skipUnless(find_spec("wasmtime"), "Install the optional tools dependency.")
+class Independence(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = TemporaryDirectory(prefix="independence demo ")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        cls.first, cls.second = cls.root / "offline", cls.root / "connected"
+        cls.reports = []
+        for action in ("offline", "connected"):
+            proc = subprocess.run([sys.executable, "-B", "-m", "scripts.independence", action, tmp.name],
+                                  cwd=demo.ROOT, stdout=subprocess.PIPE, text=True, check=True, timeout=120)
+            cls.reports.append(json.loads(proc.stdout))
+        cls.before, cls.after = cls.reports
+
+    def test_cold_restarts_same_identity_and_unavailable_database(self):
+        self.assertEqual(self.before, read(self.first, "report"))
+        self.assertEqual(self.after, read(self.second, "report"))
+        self.assertEqual(self.before["identity"], self.after["identity"])
+        self.assertEqual(self.after["sha256"], agent_store.digest(read(self.first, "portable")["data"]))
+        processes = self.before["processes"] + self.after["processes"]
+        self.assertEqual(len({r["pid"] for r in processes} - {os.getpid()}), 9)
+        absent = [p["stage"] for p in processes if not p["workspace_before"] and not p["workspace_after"]]
+        self.assertEqual(absent, ["begin", "calibrate", "finish", "alone", "resume"])
+        self.assertTrue((self.second / "studio.db").is_file())
+        self.assertFalse((self.second / "parked.db").exists())
+
+    def test_predeclared_reviews_select_provider_after_learning_and_restart(self):
+        checks = {c["id"]: c for c in read(self.first, "benchmarks")}
+        trials = read(self.first, "calibrate")["attempts"]
+        self.assertEqual(len(trials), 6)
+        for row in self.before["measurements"]:
+            attempts = {t["id"]: t["receipt"] for t in trials if t["receipt"]["route"] == row["route"]}
+            self.assertEqual(set(attempts), set(checks))
+            self.assertEqual(row["passed"], sum(attempts[k]["text"] == c["expected"] for k, c in checks.items()))
+        self.assertTrue(self.before["switched"])
+        self.assertEqual(self.before["initial_route"], "local:extractive")
+        self.assertFalse(self.before["diagnostic_in_first_answer"])
+        self.assertEqual(self.before["chosen"], "bm25:passages")
+        self.assertIn("paired checks", self.before["reason"])
+        state = read(self.first, "inspection")
+        self.assertFalse(state["connected"])
+        records = [r for r in state["checkpoints"] if r["goal"] == self.before["task"]]
+        self.assertEqual([r["phase"] for r in records], ["learn", "plan", "tool", "summarize"])
+        self.assertEqual(records[1]["receipt"]["route"], self.before["chosen"])
+        self.assertEqual(records[2]["receipt"]["tool"]["digest"], self.before["method"])
+        self.assertEqual(self.before["result"]["text"], read(self.first, "work")["expected"])
+        self.assertTrue(self.before["correct"])
+
+    def test_two_new_tools_approved_only_after_independent_new_inputs(self):
+        joined = read(self.second, "attach")
+        self.assertNotEqual(joined["peer_identity"], joined["identity"])
+        for folder, name, author, review in zip(
+                (self.first, self.second), ("local", "peer"), (demo.AUTHOR, demo.PEER), joined["reviews"]):
+            artifact = read(folder, name)
+            manifest = artifact["manifest"]
+            self.assertEqual(manifest["source"], (folder / f"{name}.wat").read_text())
+            self.assertEqual(manifest["capabilities"], [])
+            self.assertEqual(review["transfer"]["digest"], artifact["digest"])
+            self.assertNotEqual(review["transfer"]["reviewer"], author)
+            self.assertEqual(review["transfer"]["review"], "pending")
+            self.assertEqual(review["observed"]["passed"], 2)
+            self.assertTrue(review["observed"]["ok"])
+            self.assertTrue({c["input"] for c in manifest["tests"]}.isdisjoint(
+                c["input"] for c in review["checks"]))
+        self.assertEqual(joined["peer_use"]["value"], joined["trial"]["output"])
+        dispatch = read(self.second, "dispatch")
+        self.assertEqual(dispatch["consumed"]["value"], dispatch["peer_case"]["output"])
+        self.assertEqual(dispatch["consumed"]["digest"], read(self.second, "peer")["digest"])
+        self.assertIn("no longer current", self.after["withdrawn_selection"])
+
+    def test_blind_matched_workload_and_identical_resource_ceilings(self):
+        alone, opted = [read(self.second, name) for name in ("alone", "opted")]
+        cases, expected = read(self.second, "workload"), read(self.second, "answer-key")
+        hashes = read(self.second, "commitment")
+        self.assertEqual(hashes["workload"], agent_store.digest(cases))
+        self.assertEqual(hashes["labels"], agent_store.digest(expected))
+        self.assertTrue(all(set(c) == {"id", "log"} for c in cases))
+        self.assertEqual(alone["allowance"], opted["allowance"])
+        self.assertEqual(alone["usage"]["token_counts"], opted["usage"]["token_counts"])
+        self.assertEqual([r["answer"]["text"] for r in alone["rows"]], [r["answer"]["text"] for r in opted["rows"]])
+        for name, arm in (("alone", alone), ("opted", opted)):
+            self.assertEqual(arm["workload"], hashes["workload"])
+            self.assertEqual(arm["identity"], self.before["identity"])
+            self.assertEqual(arm["allowance"]["limits"], agent_wasm.LIMITS)
+            self.assertTrue(all(card["capabilities"] == [] for card in arm["candidates"]))
+            self.assertEqual(arm["usage"]["model_calls"], len(cases))
+            self.assertEqual(arm["usage"]["tool_runs"], len(cases))
+            self.assertEqual(arm["usage"]["unpriced_tools"], len(cases))
+            self.assertEqual(len({r["receipt"]["usage_ref"] for r in arm["rows"]}), len(cases))
+            self.assertEqual(self.after["scores"][name], demo._score(arm, expected))
+            self.assertEqual(self.after["scores"][name]["false_positive"], 0)
+            bad, = [r for r in arm["rows"] if expected[r["id"]] is None]
+            self.assertFalse(bad["receipt"]["ok"])
+            self.assertTrue(bad["receipt"]["error"])
+            # Neither route can be used for an extra attempt on the same payer.
+            with agent_store.database(self.second / f"{name}.db", detached=True) as db:
+                for route in demo.agent_models.LOCAL:
+                    held = ai.infer(db, arm["identity"], "One more?", objective=demo.OBJECTIVE,
+                                    request_id="over-" + route, now=int(time.time()), route=route,
+                                    allow_external=False)
+                    self.assertEqual(held["state"], "held")
+                    self.assertIn("allowance", held["reason"])
+        self.assertEqual(self.after["scores"]["alone"]["exact"], 3)
+        self.assertEqual(self.after["scores"]["opted"]["exact"], 6)
+        self.assertEqual(self.after["scores"]["opted"]["peer_uses"], 3)
+        self.assertEqual(self.after["additional_exact"], 3)
+
+    def test_assignment_completes_offline_and_reconciles_once(self):
+        start, resume, end = [read(self.second, name) for name in ("dispatch", "resume", "reconcile")]
+        self.assertEqual(start["plan"]["next"], "tool")
+        self.assertEqual(start["goal"], resume["final"]["goal"])
+        self.assertEqual([r["state"] for r in resume["queued"]], ["queued", "queued"])
+        self.assertEqual([r["operation"] for r in end["records"]], [resume["acceptance"], resume["reply"]])
+        self.assertTrue(all(r["parent"] == start["operation"] for r in end["records"]))
+        self.assertEqual(end["records"][-1]["text"], start["expected"])
+        self.assertEqual(end["task"]["state"], "answered")
+        self.assertEqual((end["events"], end["hosted"], end["repeated"]), (3, 0, []))
+        self.assertFalse(read(self.second, "inspection")["connected"])
+
+    def test_previous_evidence_is_not_overwritten(self):
+        for command in (demo.offline, demo.connected):
+            with self.assertRaises((ValueError, FileExistsError)):
+                command(self.root)
+        self.assertEqual(self.before, read(self.first, "report"))
+        self.assertEqual(self.after, read(self.second, "report"))

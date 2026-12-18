@@ -184,9 +184,11 @@ def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), con
     if not isinstance(response, dict):
         response = {}
     usage = contract._usage(response.get("usage"))
-    if usage and isinstance(response["usage"].get("input_tokens_details"),dict):
+    if usage:
         from .cloud_usage import Usage
-        usage = Usage(usage,response["usage"]["input_tokens_details"])
+        details=response["usage"].get("input_tokens_details")
+        usage = Usage(usage,details if isinstance(details,dict) else {},
+                      cost_micros=response["usage"].get("cost_micros"))
     error = response.get("error")
     if status != 200 or error is not None or response.get("status") == "failed":
         code = error.get("code") if isinstance(error, dict) else None

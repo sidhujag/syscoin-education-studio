@@ -23,6 +23,9 @@ Posts use [X's create endpoint](https://docs.x.com/x-api/posts/create-post) or R
 
 ## Illustrated posts
 
+The following instructions cover X and Reddit. A [dedicated project bot or local file feed](project-distribution.md)
+has its own credential check, standing permissions and reviewed delivery path. Existing social grants do not carry over.
+
 For a storyboard, ask the account operator to prepare a media handoff and specify the caption language. The operator can choose a current lesson they created or manage for a direct report. An owner must review the rights and claims in Work, except for routine original lessons with bundled evidence that qualify for independent manager review. Licensed work requires a license reference and owner review. Check the actual license, attribution and platform terms before use.
 
 The operator chooses a reviewed language, claim stage, source and public copy. The same account and standing permission checks apply. The operator’s manager reviews each selected caption, the evidence and the disclosed copy together. The receipt binds the project, work version, approval, language, renderer, image, panels and WebVTT hashes to that account, grant and post. Approval creates a **custodian handoff**. It never queues a media upload or a text substitute.
@@ -38,6 +41,10 @@ Opening the export reserves the account’s posting window because a copy may ha
 Each Reddit receipt keeps the subreddit the manager reviewed. After changing communities, reconnect the original account to that subreddit to check an uncertain delivery. A matching post in a different subreddit cannot resolve it. For X, every link to the same native post represents one acknowledgment, even if the link uses a different handle.
 
 An accepted post has a provider ID. Studio checks its author and exact visible copy before recording any [X public metrics](https://docs.x.com/x-api/posts/get-post-by-id) or Reddit score and comment count. It schedules the first observation after six hours and one follow-up a day after the first successful observation, subject to permission and availability. Missing counters stay missing. A timeout after submission, missing ID or expired dispatch lease can leave delivery unknown. Studio blocks further submissions on that account. Inspect the native account, then use **Check native post ID** if an exact match exists. A successful match updates the original receipt without another submission. Neither an accepted post nor a successful lookup establishes actual billing, reach or adoption.
+
+For each scheduled observation, a rate limit, temporary service failure or interrupted read permits at most two more **reads**. Studio waits at least one minute and then five minutes, honoring longer provider delays including `Retry-After` and account resets. A restart preserves the delay and attempt count. Each attempt needs the original destination, current read permission, a running team and sufficient budget. A retry cannot submit a post. The second observation is due one day after the first successful read.
+
+Check the post receipt for the next eligible read or a missing observation. Restore read permission and budget for a blocked schedule. A verified zero stays zero. A verified read with no counters leaves a gap. Exhausted attempts, permanent failures and older receipts whose schedules were already cleared stay visible as missing. Studio does not retrospectively spend on them.
 
 The worker samples up to 25 [X mentions](https://docs.x.com/x-api/users/get-mentions) or 25 top-level comments on one recent, accepted Reddit self-post per six-hour pass. It checks for public questions using question punctuation and skips private, sensitive and self-authored material. This bounded sample can miss questions. A new question opens a Community case with a public link. Studio stores a normalized text digest for repeated-question counts. It does not place inbound comment text or the sender's handle in the model prompt. A digest match measures repeated wording. It cannot establish the number of people.
 

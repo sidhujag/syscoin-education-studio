@@ -49,11 +49,11 @@ def _wait(stop, interval, workspace, revision):
 
 def _external(db,swarm,now):
     """Reuse the scheduler snapshot. Idle installations need no extra connections."""
-    from . import cloud_operations, cloud_requests, cloud_public, org_operations, org_requests
+    from . import cloud_operations, cloud_requests, cloud_public, org_requests
     from . import cloud_correspondence, cloud_signup, org_correspondence
     # Process interrupted reservations even after Stop. The worker rechecks
     # authorizations under its own write lock and again at dispatch.
-    for ledger,worker in ((org_operations,cloud_operations),(org_requests,cloud_requests),
+    for ledger,worker in ((None,cloud_operations),(org_requests,cloud_requests),
                           (org_correspondence,cloud_correspondence),(None,cloud_public),(None,cloud_signup)):
         try:
             if ledger is None:

@@ -8,7 +8,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import setup_org_models
 from studio import cloud_snapshot
 
-ASSETS = {"index.html","app.js","chat.js","public.js","community.js","inbox.js","learning.js","media.js","groups.js","ui.js","access.js","work.js","storyboard.js","voice.js",
+ASSETS = {"index.html","app.js","chat.js","oversight.js","public.js","research.js","community.js","inbox.js","learning.js","media.js","groups.js","ui.js","access.js","work.js","storyboard.js","voice.js",
           "engineering.js","resources.js","style.css","syscoin.svg","signin.html","signin.js"}
 
 

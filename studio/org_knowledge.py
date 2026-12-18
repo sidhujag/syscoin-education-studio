@@ -154,7 +154,7 @@ _ALIASES = {tuple(_words(alias)): concept for concept, aliases in _CONCEPTS.item
 _LONGEST = max(map(len, _ALIASES))
 
 
-def _terms(text, *, index=False):
+def _terms(text, *, index=False, subphrases=False):
     words = _words(text)
     i = 0
     while i < len(words):
@@ -166,6 +166,13 @@ def _terms(text, *, index=False):
                     for word in phrase:
                         if word not in _STOP:
                             yield _ALIASES.get((word,), word)
+                    # Personal recall also indexes shorter concepts occurring
+                    # contiguously in this alias, in any supported language.
+                    if subphrases:
+                        for size in range(2, length):
+                            for start in range(length-size+1):
+                                if term := _ALIASES.get(phrase[start:start+size]):
+                                    yield term
                 i += length
                 break
         else:

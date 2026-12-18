@@ -319,18 +319,24 @@ def _history(db, item, before):
     rows = db.execute(f"""SELECT u.id,u.kind,coalesce(u.member_id,'studio') AS member_id,
         coalesce(m.name,'Studio') AS name,u.title,u.body,u.status,u.manager_id,u.lead_id,
         u.created_at,u.work_id,{_WORK},review.id AS reviewed_work_id,
-        review.version AS reviewed_work_version,
+        review.version AS reviewed_work_version,submission.id AS submitted_update,
         u.status!='done' AND (SELECT prior.status FROM org_project_updates prior
             WHERE prior.project_id=u.project_id AND prior.id<u.id ORDER BY prior.id DESC LIMIT 1
         )='done' AS reopened
         FROM org_project_updates u
         LEFT JOIN org_members m ON m.id=u.member_id LEFT JOIN org_work w ON w.id=u.work_id
-        LEFT JOIN org_work review ON review.id=CASE WHEN u.status='done' AND u.member_id=u.manager_id
-            THEN (SELECT e.work_id FROM org_project_updates e WHERE e.project_id=u.project_id
+        LEFT JOIN org_project_updates submission ON submission.id=CASE
+            WHEN u.status='done' AND u.member_id=u.manager_id
+            THEN (SELECT e.id FROM org_project_updates e WHERE e.project_id=u.project_id
                   AND e.id<=u.id AND e.work_id IS NOT NULL ORDER BY e.id DESC LIMIT 1) END
+        LEFT JOIN org_work review ON review.id=submission.work_id
         WHERE u.project_id=? AND u.id<=? ORDER BY u.id DESC LIMIT ?""",
         (item["id"],before-1 if before else 2**63-1,UPDATE_LIMIT+1)).fetchall()
     item["updates"] = [dict(_item(row),reopened=bool(row["reopened"])) for row in rows[:UPDATE_LIMIT]]
+    for update in item["updates"]:
+        marked = update.pop("submitted_update")
+        if marked and not pinned(db,"update",marked,update["reviewed_work_id"]):
+            update.update(reviewed_work_id=None,reviewed_work_version=None,unconfirmed_work=True)
     item["next_update_before"] = rows[UPDATE_LIMIT-1]["id"] if len(rows)>UPDATE_LIMIT else None
 
 

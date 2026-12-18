@@ -1,6 +1,6 @@
 import { $, node, waitTime } from "./ui.js";
 
-const operations={
+export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
   correct:"Correct a post",rpc_rollout:"Roll out an RPC update",
   service_read:"Read from a service",service_write:"Write to a service",service_compute:"Run service compute",
@@ -8,7 +8,7 @@ const operations={
 };
 const email=action=>action==="email_reply"||action==="email_send";
 const date=seconds=>new Date(seconds*1000).toLocaleString();
-function dollars(micros){
+export function dollars(micros){
   if(micros==null)return "Unknown";
   const digits=String(micros).padStart(7,"0");
   return "$"+digits.slice(0,-6).replace(/\B(?=(\d{3})+(?!\d))/g,",")+"."+
@@ -120,26 +120,50 @@ function editor(title,save,commit,build){
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
-function referenceField(area){
-  const ref=field(area,"source_ref","Report reference");
+function referenceField(area,name="source_ref"){
+  const ref=field(area,name,"Report reference");
   ref.placeholder="e.g. onboarding-es-07";ref.maxLength=100;
   return ()=>{
     const value=ref.value.trim();
     return /^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://")?value:null;
   };
 }
+function expenseFields(area){
+  const shared=detail("Shared invoice or allocation");
+  const ref=field(shared,"expense_ref","Invoice reference (optional)");
+  ref.maxLength=100;ref.required=false;
+  const share=field(shared,"allocation","This study’s share in USD (optional)","usd");share.required=false;
+  shared.append(note("Enter the full invoice as cost. Use one invoice reference across reports. "+
+    "Leave the share blank to count the invoice once across metrics. If splitting, specify a share on every report. "+
+    "If Studio already recorded the charge, enter usage: followed by the usage reference, e.g. usage:turn:12."));
+  area.append(shared);
+  return amount=>{
+    const expense_ref=ref.value.trim(),allocation_micros=micros(share);
+    if(!expense_ref&&allocation_micros==null)return {};
+    if(!/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(expense_ref)||expense_ref.includes("://")||
+       (allocation_micros!=null&&(!Number.isSafeInteger(allocation_micros)||amount==null||allocation_micros>amount)))return;
+    return allocation_micros==null?{expense_ref}:{expense_ref,allocation_micros};
+  };
+}
+function allocationText(fields){
+  if(!fields.expense_ref)return "";
+  const split=fields.allocation_micros;
+  return "\nInvoice "+fields.expense_ref+(split==null?" · Shared in full":" · Study share "+dollars(split));
+}
 function finalCost(item,commit){
   return editor("Record final cost","Confirm cost",commit,area=>{
     area.append(note("Record the total once. Enter 0 only for confirmed free work. Leave it blank if unknown."));
     const cost=field(area,"cost","Final cost in USD","usd"),reference=referenceField(area);
     area.append(note("Use an aggregate reference without names or links. Recording a cost resets reviews."));
+    const invoice=expenseFields(area);
     return ()=>{
       const source_ref=reference(),cost_micros=micros(cost);
-      if(!source_ref||!Number.isSafeInteger(cost_micros))return;
-      return [{action:"observe",id:item.id,revision:item.revision,source_ref,cost_micros},
+      const fields=invoice(cost_micros);
+      if(!source_ref||!Number.isSafeInteger(cost_micros)||!fields)return;
+      return [{action:"observe",id:item.id,revision:item.revision,source_ref,cost_micros,...fields},
         "Record a final cost of "+dollars(cost_micros)+" for #"+item.id+" · "+item.title+"?\n"+
-        item.subject+" · "+source_ref+"\nThis resets reviews."+
-        (cost_micros>item.budget_micros?" The amount exceeds the budget and stops this experiment.":"")];
+        item.subject+" · "+source_ref+allocationText(fields)+"\nThis resets reviews."+
+        ((fields.allocation_micros??cost_micros)>item.budget_micros?" The amount exceeds the budget and stops this experiment.":"")];
     };
   });
 }
@@ -151,6 +175,7 @@ function observe(item,commit,now){
     d.min="1";n.max=d.max=String(1e9-item.observed.denominator-item.observed.missing);
     const reference=referenceField(area);
     const cost=field(area,"cost","Cost in USD (optional)","usd");cost.required=false;cost.placeholder="Unknown";
+    const invoice=expenseFields(area);
     const warning=note("");area.append(warning);
     return ()=>{
       if(now()<item.start||now()>=item.end){
@@ -159,10 +184,11 @@ function observe(item,commit,now){
       }
       const numerator=n.valueAsNumber,denominator=d.valueAsNumber,source_ref=reference(),cost_micros=micros(cost);
       n.setCustomValidity(numerator>denominator?"Outcomes cannot exceed the total.":"");
-      if(!source_ref||!n.validity.valid||!d.validity.valid||Number.isNaN(cost_micros))return;
-      return [{action:"observe",id:item.id,revision:item.revision,numerator,denominator,source_ref,cost_micros},
+      const fields=invoice(cost_micros);
+      if(!source_ref||!n.validity.valid||!d.validity.valid||Number.isNaN(cost_micros)||!fields)return;
+      return [{action:"observe",id:item.id,revision:item.revision,numerator,denominator,source_ref,cost_micros,...fields},
         "Record "+numerator+" of "+denominator+" for #"+item.id+" · "+item.title+"?\n"+
-        item.subject+" · "+item.metric+"\nReport "+source_ref+" · Cost "+dollars(cost_micros)];
+        item.subject+" · "+item.metric+"\nReport "+source_ref+" · Cost "+dollars(cost_micros)+allocationText(fields)];
     };
   });
 }
@@ -204,6 +230,23 @@ function study(item,people,ask,commit,now){
   ]));
   if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the study. The comparison alone cannot establish what caused a change."));
   if(!item.simulated&&item.comparison)comparison(box,item.comparison);
+  if(!item.simulated&&item.developer){
+    const d=item.developer,p=d.protocol;
+    const counts=group=>group.enrolled==null?"No sample":
+      group.attempts+"/"+group.enrolled+" witnessed · "+group.builds+" built · "+group.recorded+" returned";
+    box.append(brief("Verified local exercises",p.sample),facts([
+      ["Earlier cohort",counts(d.baseline)],["Current cohort",counts(d.observed)],
+      ["Elapsed",Math.floor(d.elapsed_seconds/3600)+" hours"],["Owner study actions",d.owner_study_actions],
+      ["Build requirement",p.coverage_percent+"% observed · at least "+p.completion_floor_percent+"% built"],
+      ["Return task","Diagnose a new transaction batch on the same build after 24 hours and before day seven"]
+    ]));
+    if(d.observed.reason)box.append(note(d.observed.reason));
+    if(d.retired)box.append(note("A later verified repeat retired this recommendation. The original decision stays in the history."));
+    if(item.completion_regressed)box.append(note("The number or share of successful builders fell. Higher retention alone cannot support adoption."));
+    box.append(note("Local exercises use offline data. They do not establish testnet activity or causation."));
+  }else if(item.metric==="return_7d"){
+    box.append(note("A community follow-up records a voluntary visit. It does not verify a build or developer retention."));
+  }
   const reading=item.exposure;
   if(reading){
     const measure=reading.metric==="return_7d"?"returned in week two":"reported completing setup";
@@ -265,6 +308,68 @@ function progressView(progress,findings){
   }
   return box;
 }
+function objectiveView(data,people,commit){
+  const box=detail("Cost by objective","USD · Includes failed attempts and retries");
+  box.append(note("The average uses independently verified results. A pending attempt or missing price keeps it unknown. "+
+    "Each receipt counts once. Use separate invoice references only for additional expenses."));
+  for(const row of data.objectives){
+    const title=row.current?"Current objective":row.objective==="unattributed"?"Unattributed":"Prior or connected objective";
+    const result=row.outcomes?unitCost(row.per_outcome_micros,row.reported_micros):null;
+    const item=detail(title,result?result+" per verified result":"No verified results");
+    item.append(facts([
+      ["ID",row.objective],["Attempts",row.attempts],["Failed or interrupted",row.failed||null],
+      ["Pending",row.pending||null],["Charges",row.charges],["Known costs",dollars(row.reported_micros)],
+      ["Prices unconfirmed",row.unknown||null],["Additional hold",row.held_micros?dollars(row.held_micros):null],
+      ["Verified results",row.outcomes],["Per verified result",result],
+      ["Measured tokens",row.inputs+" in · "+row.outputs+" out"],["Live seconds",row.seconds||null],
+      ["Missing usage",row.missing_usage||null],
+      ...Object.entries(row.kinds).map(([k,n])=>[label(k),n])
+    ]));
+    box.append(item);
+  }
+  if(data.confirmed_usage?.length){
+    const list=detail("Recent confirmed charges","References for study invoices");
+    list.append(note("To use an existing charge in a study, copy its full invoice reference and amount."));
+    for(const row of data.confirmed_usage)
+      list.append(facts([["Invoice reference","usage:"+row.usage_ref],["Cost",dollars(row.cost_micros)],
+        ["Member",identity(people,row.member)],["Started",date(row.started)],["Objective",row.objective]]));
+    box.append(list);
+  }
+  if(data.unpriced_studies?.length)box.append(editor("Record a late study invoice","Confirm invoice",commit,area=>{
+    const item=field(area,"price_study","Study","select");
+    for(const id of data.unpriced_studies){
+      const study=data.studies.find(row=>row.id===id);
+      item.add(new Option("#"+id+(study?" · "+study.title:""),id));
+    }
+    const reference=referenceField(area,"price_ref");
+    const cost=field(area,"price_total","Confirmed total in USD","usd");
+    area.append(note("Use the original report reference. The final amount updates accounting across all metrics "+
+      "on the same invoice. The original study evidence and decisions stay unchanged."));
+    return ()=>{
+      const id=Number(item.value),source_ref=reference(),cost_micros=micros(cost);
+      if(!data.unpriced_studies.includes(id)||!source_ref||!Number.isSafeInteger(cost_micros))return;
+      return [{action:"study_price",id,source_ref,cost_micros},
+        "Record "+dollars(cost_micros)+" for the invoice on study #"+id+" · "+source_ref+"? This price is final."];
+    };
+  }));
+  if(data.unpriced?.length)box.append(editor("Record a missing price","Confirm price",commit,area=>{
+    const usage=field(area,"usage_ref","Usage reference","select");
+    for(const row of data.unpriced)
+      usage.add(new Option(row.usage_ref+" · "+identity(people,row.member)+" · "+label(row.kind),row.usage_ref));
+    const earlier=data.unpriced.length===50?field(area,"earlier_usage","Other usage reference (optional)"):null;
+    if(earlier){earlier.required=false;usage.required=false;}
+    const cost=field(area,"receipt_cost","Confirmed cost in USD","usd");
+    area.append(note("Showing up to 50 recent unpriced uses. Enter only the final price for this usage. "+
+      "Use zero for confirmed free work. Recording a receipt cannot authorize spending or rerun work."));
+    return ()=>{
+      const usage_ref=earlier?.value.trim()||usage.value,cost_micros=micros(cost);
+      if(!usage_ref||!Number.isSafeInteger(cost_micros))return;
+      return [{action:"cost_receipt",usage_ref,cost_micros},
+        "Record "+dollars(cost_micros)+" for "+usage_ref+"? This receipt is final."];
+    };
+  }));
+  return box;
+}
 function costView(costs,people){
   const box=detail("Cost per outcome","All recorded attempts · USD");
   box.append(note("Each category includes failed attempts. Costs can overlap across categories. "+
@@ -273,7 +378,10 @@ function costView(costs,people){
     studies:["Study findings","Verified findings","Lead"],
     tasks:["Managed tasks with criteria","Verified tasks","Member"],
     unscored:["Other managed tasks",null,"Member"],
-    tools:["Shared tools","Current adoptions","Author"]
+    tools:["Shared tools","Current adoptions","Author"],
+    ordinary:["Ordinary model calls",null,"Member"],helper:["Helper inference",null,"Member"],
+    voice:["Voice calls",null,"Member"],compute:["Compute executions",null,"Member"],
+    rentals:["Compute leases",null,"Member"],tool_runs:["Tool executions",null,"Member"]
   };
   for(const [key,c] of Object.entries(costs)){
     const [title,outcome,role]=kinds[key]||[operations[key]||label(key),"Confirmed operations","Member"];
@@ -285,6 +393,11 @@ function costView(costs,people){
       ["Decisions to adopt",r.adopted||null],["Verified repeats",r.repeats||null],
       ["Measured improvements",r.improved||null],
       [["tasks","unscored"].includes(key)?"Peak reports":"Reported",price(r)],
+      ["Charges",r.charges||null],["Shared invoices",r.shared_invoices||null],
+      ["Includes existing charges",r.linked_charges||null],
+      ["Unallocated",r.unallocated_micros?dollars(r.unallocated_micros):null],
+      ["Input tokens",r.inputs||null],["Output tokens",r.outputs||null],
+      ["Live seconds",r.seconds||null],["Missing usage",r.missing_usage||null],
       ["Costs unknown",r.unknown||null],["Additional hold",r.held_micros?dollars(r.held_micros):null],
       ["Per outcome",r.outcomes?unitCost(r.per_outcome_micros,r.reported_micros):null],
       ["Per adoption",r.adopted?unitCost(r.per_adoption_micros,r.reported_micros):null]
@@ -311,6 +424,7 @@ function studies(body,data,people,commit,now,ask){
   }
   if(data.progress?.studies||data.progress?.owner_wait)body.append(progressView(data.progress,data.costs?.studies));
   if(current.length)body.append(node("h3","","Current"),...current);
+  if(data.objectives?.length)body.append(objectiveView(data,people,commit));
   if(data.costs&&Object.keys(data.costs).length)body.append(costView(data.costs,people));
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
@@ -324,7 +438,9 @@ function studies(body,data,people,commit,now,ask){
   if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet. Ask Aster about a question you want the team to test."));
 }
 
-const permissionName=t=>t.initiative?"Propose a private patch":operations[t.action]||label(t.action);
+const permissionName=t=>t.initiative?"Propose a private patch":
+  t.action==="draft_pr"&&t.target?.startsWith("draft-revision:")?"Publish a reviewed draft correction":
+    operations[t.action]||label(t.action);
 function patchFields(area){
   const section=node("fieldset");section.hidden=section.disabled=true;area.append(section);
   const category=field(section,"category","Category","select"),goal=field(section,"goal","Goal");
@@ -386,7 +502,7 @@ function grantForm(targets,people,commit,now,token){
         const spec=target.initiative;
         info.push(spec.repo,spec.base,spec.checks,spec.model,"Only during this Start");
       }else if(target){
-        info.push(operations[target.action],target.label);
+        info.push(permissionName(target),target.label);
         if(!target.label.includes(target.target)&&!target.action.startsWith("service_")&&!email(target.action))info.push(target.target);
         info.push("Minimum per action "+dollars(target.minimum_micros));
         if(target.operator)info.push("Requires "+identity(people,target.operator));
@@ -444,7 +560,7 @@ function grantForm(targets,people,commit,now,token){
       const day_limit=rate.valueAsNumber,expires_at=now()+hours.valueAsNumber*3600;
       const terms=initiative?initiative.category+" · "+initiative.goal+"\nTotal proposal limit · "+initiative.proposals+"\n"+
         "Each approved job may share source with "+spec.model+", use up to "+spec.calls+" coding calls and "+
-        spec.phases*initiative.attempts+" paid Sandbox starts. Independent review required. Private patches only.":
+        spec.phases*initiative.attempts+" paid Sandbox starts. Publishing a reviewed correction requires separate permission.":
         dollars(limit_micros)+" total · "+dollars(max_micros)+" per action";
       return [{action:"grant",scope:token,actor:actorId,team:team.checked,operation:target.action,target:target.target,
         day_limit,expires_at,limit_micros,max_micros,evidence,remedy:correction,confirm:true,...(zero?{included:true}:{}),
@@ -665,7 +781,16 @@ function mailReceipt(data,intent){
 }
 function receipt(data,intent){
   const b=intent.body,r=data.result,study=b.action==="observe"||b.action==="stop_study";
-  if(data.request_id!==b.request_id||!Number.isSafeInteger(r?.id)||r.id<1||(b.id!=null&&r.id!==b.id))throw Error();
+  if(data.request_id!==b.request_id)throw Error();
+  if(b.action==="cost_receipt"){
+    if(r?.usage_ref!==b.usage_ref||r.cost_micros!==b.cost_micros)throw Error();
+    return "Recorded "+dollars(r.cost_micros)+" for "+r.usage_ref+".";
+  }
+  if(!Number.isSafeInteger(r?.id)||r.id<1||(b.id!=null&&r.id!==b.id))throw Error();
+  if(b.action==="study_price"){
+    if(r.cost_micros!==b.cost_micros)throw Error();
+    return "Invoice recorded for study #"+r.id+" · "+dollars(r.cost_micros)+".";
+  }
   if(b.action==="service_review"){
     if(r.status!=="reviewed"||r.observation!==b.observation||r.evidence!==b.evidence)throw Error();
     return "Local observation saved for request #"+r.id+". No resend or change to billing.";
@@ -679,7 +804,7 @@ function receipt(data,intent){
   }else if(r.revision!==(b.revision+1)&&!(b.action==="observe"&&r.revision===b.revision+2))throw Error();
   if(study&&!row)return "Receipt #"+r.id+" · revision "+r.revision+". This experiment is outside the current list.";
   if(!Number.isSafeInteger(row?.revision)||row.revision<r.revision)throw Error();
-  if(costOnly&&row.revision===r.revision&&row.spend_micros!==b.cost_micros)throw Error();
+  if(costOnly&&row.revision===r.revision&&row.spend_micros!==(b.allocation_micros??b.cost_micros))throw Error();
   const expected={grant:"active",pause:"paused",revoke:"revoked",stop_study:intent.withdraw?"withdrawn":"stopped"};
   if(b.action==="stop_study"&&row.revision===r.revision&&row.status!==expected.stop_study)throw Error();
   if(row.revision!==r.revision||expected[b.action]&&row.status!==expected[b.action]||

@@ -9,7 +9,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from . import cloud_identity, org_cases, org_exposure, org_store as store
+from . import cloud_identity, org_cases, org_developers as developers, org_exposure, org_store as store
 
 WEEK = 7 * store.DAY
 MIN_PEOPLE = 5
@@ -52,20 +52,26 @@ def _principal(user, viewers):
     return False
 
 
+def _enrollment(kind):
+    return store.DAY if kind == developers.KIND else WEEK
+
+
 def _invite(db, now, data, viewers):
     email = cloud_identity._email(data.get("email"))
     if not email or email not in viewers or data.get("approved") is not True:
         raise PermissionError()
     key = data.get("project")
     if key:
-        if any(k in data for k in ("label","brief","kind","baseline")):
+        if any(k in data for k in ("label","brief","kind","baseline","observer")):
             raise ValueError("An existing invitation has a fixed scope.")
-        row = db.execute("SELECT started FROM org_community_projects WHERE id=?", (key,)).fetchone()
-        if not row or not row[0] <= now < row[0] + WEEK:
+        row = db.execute("SELECT started,kind FROM org_community_projects WHERE id=?", (key,)).fetchone()
+        if not row or not row[0] <= now < row[0] + _enrollment(row[1]):
             raise store.Conflict("Enrollment has closed.")
+        if row[1] == developers.KIND:
+            developers.plan(db,key)
     else:
         kind = data.get("kind")
-        if kind not in ("es-zksys", "general"):
+        if kind not in ("es-zksys", "general", developers.KIND) or ("observer" in data and kind!=developers.KIND):
             raise ValueError("Choose a project type.")
         label = store.clean(data.get("label"), 80, "project name")
         brief = store.clean(data.get("brief"), 600, "public invitation")
@@ -76,6 +82,8 @@ def _invite(db, now, data, viewers):
         key = uuid4().hex
         db.execute("INSERT INTO org_community_projects VALUES(?,?,?,?,?,?)",
                    (key,label,brief,kind,now,baseline))
+        if kind == developers.KIND:
+            developers.register(db,key,brief,baseline,data.get("observer"))
     if not db.execute("""INSERT OR IGNORE INTO org_community_members(project,identity,updated)
                         VALUES(?,?,?)""", (key,_hash(key,email),now)).rowcount:
         raise store.Conflict("An invitation already exists.")
@@ -129,6 +137,7 @@ def _case(db, now, member, item, operation):
 def _withdraw(db, now, person, state):
     """Remove the attribution, posts, participant records and outstanding private questions."""
     org_exposure.forget(db,person)
+    developers.forget(db,person)
     rows = db.execute("SELECT ticket FROM org_community_posts WHERE author=? AND ticket IS NOT NULL",
                       (person,)).fetchall()
     db.execute("DELETE FROM org_community_posts WHERE author=?", (person,))  # Cascades to exchanges.
@@ -232,8 +241,9 @@ def _record(db, now, m, data, op):
 def _change(db, now, data, user, owner, viewers):
     from . import org_contributor
     op = data.get("action")
-    fields = {"invite":{"email","project","kind","brief","baseline","label","approved"},
-              "join":{"consent","credit"},"decline":set(),"withdraw":set(),"revoke":set(),
+    fields = {"invite":{"email","project","kind","brief","baseline","label","approved","observer"},
+              "join":{"consent","credit","developer_consent"},"decline":set(),"withdraw":set(),"revoke":set(),
+              "developer_result":{"receipt"},
               "question":{"body","source"},"proposal":{"body","source"},
               "answer":{"body","approved","post"},"resolve":{"post"},"reopen":{"post"},
               "attempt":set(),"outcome":{"step"},"return":{"confirmed"},
@@ -254,6 +264,18 @@ def _change(db, now, data, user, owner, viewers):
         raise PermissionError()
     if store.integer(data.get("revision"),1,org_cases.MAX_ID,"revision") != m["revision"] or now<m["updated"]:
         raise store.Conflict("This invitation changed.")
+    if op=="developer_result":
+        return developers.submit(db,now,m,data)
+    if m["kind"]==developers.KIND:
+        if op not in ("join","decline","withdraw","revoke"):
+            raise ValueError("Submit only a witnessed exercise for this project.")
+        if op=="join":
+            if not m["started"]<=now<m["started"]+_enrollment(m["kind"]):
+                raise store.Conflict("Enrollment has closed.")
+            developers.plan(db,m["project"])
+            developers.consent(db,m["id"],user.email,data)
+    elif "developer_consent" in data:
+        raise ValueError("This project does not collect developer observations.")
     if op in org_contributor.FIELDS:
         return org_contributor.change(db,now,m,data,owner,viewers)
     if (op=="revoke" and m["state"] in ("invited","active") or
@@ -273,6 +295,12 @@ def _observations(db, p, now):
     active = [m for m in members if m["state"]=="active" and m["updated"]<=now]
     withdrawn = sum(m["state"] in ("withdrawn","revoked") and m["updated"]<=now for m in members)
     if not active and not withdrawn:
+        return
+    if p["kind"]==developers.KIND:
+        # An unaccepted invitation cannot change a completed cohort receipt.
+        last = max(m["updated"] for m in members if m["updated"]<=now
+                   and m["state"] in ("active","withdrawn","revoked"))
+        yield developers.observation(db,p,active,withdrawn,now,last)
         return
     questions = list(db.execute("""SELECT q.* FROM org_community_posts q JOIN org_community_members m
         ON q.author=m.id WHERE m.state='active' AND m.project=? AND q.kind='question' AND m.updated<=?""",
@@ -341,6 +369,8 @@ def _view(db, now, user, owner, viewers):
             item["posts"] = [dict(r) for r in db.execute("""SELECT id,kind,body,source,state,reply,ticket,created
                                   FROM org_community_posts WHERE author=? ORDER BY id DESC""",(row["id"],))]
             participant=dict(row,started=p["started"],kind=p["kind"])
+            if not owner and p["kind"]==developers.KIND and row["state"]=="active":
+                item["developer"]=developers.card(db,row,now)
             if not owner and p["kind"]=="es-zksys" and row["state"]=="active" and now<p["started"]+WEEK:
                 if tutorial:=org_exposure.card(db,row,now):
                     item["tutorial"]=tutorial
@@ -351,6 +381,10 @@ def _view(db, now, user, owner, viewers):
         if owner or people:
             project = dict(id=p["id"],label=p["label"],brief=p["brief"],kind=p["kind"],members=people,
                            start=p["started"],initial_end=p["started"]+WEEK,end=p["started"]+2*WEEK)
+            if p["kind"]==developers.KIND:
+                exercise=developers.plan(db,p["id"],history=True)
+                project.update(protocol=json.loads(exercise["policy"]), enroll_until=p["started"]+store.DAY,
+                               observer=exercise["observer"],archived=not exercise["current"])
             if owner:
                 project.update(evidence=list(_observations(db,p,now)),baseline=p["baseline"])
             result["projects"].append(project)

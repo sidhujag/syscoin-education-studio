@@ -57,7 +57,7 @@ function workStatus(item){
   return labels[item.status]||item.status.replaceAll("_"," ");
 }
 
-function receipt(item){
+function receipt(item,memberName){
   const detail=node("details","trace");
   detail.append(node("summary","",item.answer?"Read result":"Execution details"));
   if(item.answer)detail.append(answerWithSources(item.answer));
@@ -73,10 +73,18 @@ function receipt(item){
       needs_revision:"Independent check found gaps",cancelled:"Independent check cancelled"}[a.status];
     detail.append(node("p","",(verdict||"Independent check unconfirmed")+(a.revised?" · Revised once":"")));
   }
+  if(item.research_scope){
+    const r=item.research_scope;
+    detail.append(node("p","","Scope #"+r.scope_id+" v"+r.scope_revision+" · "+r.subjects.join(", ")),
+      node("small","","Required subjects confirmed by "+(r.reviewer==="owner"?"you":memberName(r.reviewer))+"."));
+  }else if(item.research_scope===null){
+    detail.append(node("small","","No independently confirmed scope. Start a new assignment to qualify for credit."));
+  }
   if(item.quality){
     const q=item.quality;
     const label={unscored:"Unscored",pending:"Awaiting manager review",met:"Criterion met",uncertain:"Evidence inconclusive",
       revise:"Another check requested",escalate:"Escalated",archived:"Review archived"}[q.status];
+    if("credit" in q)detail.append(node("small","",q.credit?"Earned one research milestone.":"No additional research credit."));
     const scope=q.route?" · "+q.route+" up to $"+(q.cents/100).toFixed(2):"";
     const coverage=q.targets?" · "+(q.targets-q.unknown)+" of "+q.targets+" assessed":"";
     detail.append(node("p","",label+coverage+scope+(q.followup?" · Task #"+q.followup:"")));
@@ -116,6 +124,15 @@ function brief(item,load,memberName,storyboard,ask,available){
         if(data.work) section((data.unconfirmed_work?"Earlier link · unconfirmed · ":"")+
           "Work #"+data.work.id+" · "+data.work.title,data.work.body);
         if(data.work_notice)parts.push(node("small","",data.work_notice));
+        if(data.reconfirmation){
+          const {notice,actor,draft,stage}=data.reconfirmation;
+          parts.push(node("small","needed",notice));
+          if(actor&&draft&&available(actor)){
+            const request=node("button","",stage==="submit"?"Draft resubmission request":"Draft review request");
+            request.onclick=()=>ask(actor,"project #"+item.id,item.title,draft);
+            parts.push(request);
+          }
+        }
         if(data.work?.media&&storyboard){
           const m=data.work.media;
           if(m.project_id!==item.id||m.work_id!==data.work.id||
@@ -151,7 +168,7 @@ export function initiative(item,{memberName,elapsed,review,ask,available,browser
   card.append(node("small",item.review?"needed":"",workStatus(item)),
     node("strong","",item.title),node("small","",memberName(item.lead_id)+" · "+elapsed(item.updated_at)));
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
-  if(item.category==="Task")card.append(receipt(item));
+  if(item.category==="Task")card.append(receipt(item,memberName));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
   const buttons=node("div","buttons");
   if(item.category==="Decision"){

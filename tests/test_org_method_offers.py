@@ -33,6 +33,7 @@ class MethodOffers(TestCase):
         return f
 
     def withdraw(self, when, *, choose=False, group=False):
+        grant = q.assigned(self.m.db) if choose else {}
         f = self.worker()
         if group:
             name = f.one("SELECT name FROM org_members WHERE id=?",q.AUTHOR)[0]
@@ -46,7 +47,7 @@ class MethodOffers(TestCase):
             self.m.g.card("withdraw",1)
             self.m.db.commit()
 
-        task = self.m.task(effort="",helpers=0) if choose else dict(SKIP,method="")
+        task = self.m.task(effort="",helpers=0,**grant) if choose else dict(SKIP,method="")
         reply = dict(group_reply=CLAIM) if group else {}
         self.assertTrue(f.tick(task=task,report=CLAIM,memory=CLAIM,**reply,**{when:revoke}))
         self.assertEqual(len(f.sent),int(when=="during"))
@@ -59,7 +60,8 @@ class MethodOffers(TestCase):
         self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE instr(body,?)",CLAIM))
         self.assertFalse(f.rows("SELECT 1 FROM org_chat_answers WHERE message=?",message))
         self.restart(f)
-        self.assertTrue(f.tick(after=301,task=SKIP,report="No current baseline."))
+        idle = dict(SKIP,scope_id=0,scope_revision=0) if choose else SKIP
+        self.assertTrue(f.tick(after=301,task=idle,report="No current baseline."))
         self.assertNotIn("method_choices",f.sent[-1])
         self.assertEqual(len(f.rows("SELECT 1 FROM org_chat_answers WHERE message=?",message)),1)
         self.assertFalse(f.rows("SELECT id FROM org_sessions"))
@@ -80,9 +82,10 @@ class MethodOffers(TestCase):
         self.withdraw("during",choose=True)
 
     def test_current_selection_queues_the_offered_baseline(self):
+        grant = q.assigned(self.m.db)
         f = self.worker()
         f.ask(q.AUTHOR,QUESTION)
-        self.assertTrue(f.tick(task=self.m.task(effort="",helpers=0)))
+        self.assertTrue(f.tick(task=self.m.task(effort="",helpers=0,**grant)))
         self.assertEqual(tuple(f.one("SELECT state,artifact FROM org_sessions JOIN org_method_cases ON job=id")),
                          ("queued",cases.BASE))
 
@@ -98,6 +101,7 @@ class MethodOffers(TestCase):
 
     def test_newer_guides_do_not_retire_an_eligible_offer_or_retarget_selection(self):
         m = self.m
+        grant = q.assigned(m.db)
         context,schema = m.offer()
         for key in (2,3):
             m.g.card("share",0,title=f"Second method {key}")
@@ -105,6 +109,6 @@ class MethodOffers(TestCase):
         q.NOW = m.g.t.now
         self.assertNotIn(cases.BASE,m.choices())
         self.assertTrue(org_quality.current(m.db,context,q.NOW))
-        job = m.f.launch(m.db,choice=m.task(),prior=(context,schema))
+        job = m.f.launch(m.db,choice=m.task(**grant),prior=(context,schema))
         self.assertEqual(m.db.execute("SELECT artifact FROM org_method_cases WHERE job=?",(job,)).fetchone()[0],
                          cases.BASE)

@@ -1,0 +1,89 @@
+"""Never choose a parser by name alone or send private demonstrations as prompts."""
+from contextlib import redirect_stdout
+from importlib.util import find_spec
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio.agent import Agent, main
+
+
+@skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+class Practice(TestCase):
+    objective = "Which package failed?"
+    first = [dict(input="a crate[zip] @1", output="zip"), dict(input="b crate[second]!2", output="second")]
+    changed = [dict(input="b item<x>/3", output="x"), dict(input="d item<file>/5", output="file")]
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.agent = Agent.create(self.root / "author", "Builder")
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("no network")))
+
+    def task(self, examples=None, text="Failed package crate[stdio]."):
+        return self.agent.goal(self.objective, text=text, examples=examples or self.first)
+
+    def test_learns_reuses_and_preserves_exact_method_after_restart_and_restore(self):
+        goal = self.task()
+        self.assertEqual(self.agent.inspect()["tools"], [])
+        trial = self.agent.run(goal=goal)["method"]
+        self.assertEqual((trial["decision"], trial["passed"]), ("author", 3))
+        self.agent.export(self.root / "saved")
+        for a in (Agent(self.agent.path), Agent.restore(self.root / "copy", self.root / "saved")):
+            self.assertEqual(a.run(goal=goal, steps=3)["text"], "stdio")
+            self.assertEqual(len(a.recall("package")), 1)
+            snapshots = a.inspect()["checkpoints"]
+            self.assertEqual([c["phase"] for c in snapshots], ["learn", "plan", "tool", "summarize"])
+            self.assertEqual(snapshots[2]["receipt"]["tool"]["digest"], trial["digest"])
+        other = self.task(text="Failed package crate[other].")
+        self.assertEqual(self.agent.run(goal=other)["method"]["decision"], "reuse")
+        self.assertEqual(self.agent.run(goal=other, steps=3)["text"], "other")
+        self.assertEqual(len(self.agent.inspect()["tools"]), 1)
+
+    def test_disagreement_causes_revision_and_superseded_trial_cannot_silently_run_it(self):
+        prior = self.task()
+        a = self.agent
+        old = a.run(goal=prior)["method"]
+        goal = self.task(self.changed, "Failed package item<test>/99")
+        new = a.run(goal=goal)["method"]
+        self.assertEqual((new["id"], new["version"]), (old["id"], 2))
+        self.assertEqual(new["checked"][0]["result"], "mismatch")
+        self.assertEqual(a.run(goal=prior, steps=3)["state"], "help")
+        self.assertEqual(a.run(goal=goal, steps=3)["text"], "test")
+
+    def test_underconstrained_problem_can_ask_for_help_then_other_goals_advance(self):
+        ambiguous = self.task([dict(input="x", output="abc"), dict(input="y", output="abc")])
+        self.assertEqual(self.agent.run()["state"], "help")
+        self.assertEqual(self.agent.inspect()["tools"], [])
+        self.task()
+        self.assertEqual(self.agent.run(steps=4)["text"], "stdio")
+        self.agent.replan(ambiguous, tool=self.agent.inspect()["tools"][0]["id"])
+        self.assertEqual(self.agent.run(steps=3)["text"], "stdio")
+
+    def test_cli_no_extra_grants_and_pause_before_learning(self):
+        file = self.root / "labels.json"
+        file.write_text(json.dumps(self.first))
+        args = ["--db", str(self.agent.path), "goal", self.objective, "--examples", str(file),
+                "--args", json.dumps("Failed package crate[core].")]
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(args), 0)
+        self.agent.pause()
+        self.assertEqual(self.agent.run()["state"], "paused")
+        self.assertEqual(self.agent.inspect()["tools"], [])
+        self.agent.resume()
+        self.assertEqual(self.agent.run(steps=4)["text"], "core")
+        self.assertEqual(self.agent.inspect()["tools"][0]["capabilities"], [])
+        self.assertFalse(self.agent.inspect()["selected"])
+
+    def test_validation_does_not_create_a_goal_or_cross_a_boundary(self):
+        for examples in [[], [self.first[0]]*2, self.first*3, [{"bad": 1}, {"bad": 2}]]:
+            with self.assertRaises(ValueError):
+                self.agent.goal(self.objective, examples=examples)
+        with self.assertRaises(ValueError):
+            self.agent.goal(self.objective, examples=self.first, tool="unrelated")
+        self.task()
+        with self.assertRaises(ValueError):
+            self.agent.run(steps=0)
+        self.assertEqual(self.agent.inspect()["tools"], [])

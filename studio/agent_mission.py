@@ -1,0 +1,238 @@
+"""Private, resumable coordination of volunteered work under one objective.
+
+This board cannot grant access or execute commands. Each adapter must still
+check resource permissions. Only selected contributions belong here.
+"""
+from dataclasses import asdict, dataclass
+import json
+from uuid import uuid4
+
+from .agent_store import digest, encode, identifier, text
+
+
+@dataclass(frozen=True)
+class Offer:
+    member: str
+    need: str
+    method: str
+    peak: int
+    reason: str
+    uses: tuple = ()
+    decline: bool = False
+
+    def __post_init__(self):
+        for field in (self.member, self.need, self.method, *self.uses):
+            identifier(field)
+        if type(self.peak) is not int or self.peak < 0 or type(self.decline) is not bool:
+            raise ValueError("Choose an upper bound on calls per rolling day.")
+        text(self.reason, 500)
+
+    def record(self):
+        return json.loads(encode(asdict(self)))
+
+
+def _tally(plan):
+    # Summing per-job peaks is conservative across independent clocks.
+    # Keep the full reservation until an independent check confirms usage.
+    return sum(row.get("measured_peak", row["peak"]) for row in plan["jobs"])
+
+
+def _latest(plan):
+    return {row["need"]: row for row in plan["jobs"] if row["state"] == "verified"}
+
+
+def _paused(db):
+    if db.execute("SELECT paused FROM person").fetchone()[0]:
+        raise ValueError("Resume the coordinator before scheduling work.")
+
+
+class Mission:
+    """Owned by the coordinator. A durable operation key precedes each handoff."""
+
+    def __init__(self, coordinator, key):
+        self.coordinator = coordinator
+        self.key = identifier(key)
+
+    def start(self, objective, *, goals, limit, participants, reviewers, requires=None):
+        """Operator entry. An existing objective and allowance cannot be overwritten."""
+        if type(limit) is not int or not 1 <= limit <= 1000000 or not goals or not participants:
+            raise ValueError("Choose at least one goal and a positive shared allowance.")
+        contract = dict(objective=text(objective, 2000), goals=sorted(set(map(identifier, goals))),
+                        limit=limit, participants={identifier(actor): sorted(set(map(identifier, services)))
+                                                   for actor, services in participants.items()})
+        contract["reviewers"] = {identifier(actor): sorted(set(map(identifier, services)))
+                                 for actor, services in reviewers.items()}
+        contract["requires"] = {identifier(k): sorted(set(map(identifier, v))) for k, v in (requires or {}).items()}
+        missing = set(contract["goals"])
+        if set(contract["requires"]) - missing:
+            raise ValueError("Unknown goal.")
+        for need in missing:
+            if not any(need in services and reviewer != actor and need in checks
+                       for actor, services in contract["participants"].items()
+                       for reviewer, checks in contract["reviewers"].items()):
+                raise ValueError("A distinct reviewer must be available for each type of work.")
+        seen = set()
+        while missing:
+            ready = {k for k in missing if set(contract["requires"].get(k, ())) <= seen}
+            if not ready:
+                raise ValueError("The objective has circular or missing prerequisites.")
+            missing -= ready
+            seen |= ready
+        with self.coordinator.store(write=True) as db:
+            _paused(db)
+            db.execute("CREATE TABLE IF NOT EXISTS agent_missions(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO agent_missions VALUES(?,?)",
+                       (self.key, encode(dict(**contract, jobs=[], considered=[]))))
+            existing = self._load(db)
+            if any(existing[k] != v for k, v in contract.items()):
+                raise ValueError("That objective is already registered with different terms.")
+        return self.inspect()
+
+    def _load(self, db):
+        row = db.execute("SELECT data FROM agent_missions WHERE id=?", (self.key,)).fetchone()
+        if not row:
+            raise ValueError("Select an existing mission.")
+        return json.loads(row[0])
+
+    def _save(self, db, plan):
+        data = encode(plan)
+        if len(data.encode()) > 2_000_000:
+            raise ValueError("Keep the review notes concise. Use a new mission for the next objective.")
+        db.execute("UPDATE agent_missions SET data=? WHERE id=?", (data, self.key))
+
+    def inspect(self):
+        with self.coordinator.store() as db:
+            plan = self._load(db)
+        missing = sorted(set(plan["goals"]) - _latest(plan).keys())
+        active = next((job for job in plan["jobs"] if job["state"] in ("reserved", "running")), None)
+        peak = _tally(plan)
+        return dict(plan, missing=missing, active=active, version=digest(plan),
+                    peak_bound=peak, available=max(0, plan["limit"] - peak))
+
+    def publish(self, version, replace):
+        """Publish an already prepared snapshot only while that board is current."""
+        with self.coordinator.store(write=True) as db:
+            if digest(self._load(db)) != version:
+                return False
+            replace()
+            return True
+
+    @staticmethod
+    def _rank(history, offer):
+        # A sustained independently checked improvement can displace a cheaper trial.
+        prior = [j for j in history if (j["member"], j["need"], j["method"]) ==
+                 (offer.member, offer.need, offer.method) and j["state"] != "withdrawn"]
+        quality = sum({"verified": 1, "rejected": -1}.get(j["state"], 0) for j in prior)
+        return (-quality, offer.peak, offer.need, offer.member, offer.method)
+
+    def select(self, offers, *, version):
+        """Reserve exactly one alternative. An offer is never a permission."""
+        with self.coordinator.store(write=True) as db:
+            _paused(db)
+            plan = self._load(db)
+            if digest(plan) != version or any(j["state"] in ("reserved", "running") for j in plan["jobs"]):
+                raise ValueError("Refresh the mission and reconcile any outstanding work.")
+            current = _latest(plan)
+            history = [j for row in db.execute("SELECT data FROM agent_missions")
+                       for j in json.loads(row[0])["jobs"]]
+            available = plan["limit"] - _tally(plan)
+            eligible = []
+            for offer in offers:
+                need = offer.need
+                if (need not in plan["goals"] or need not in plan["participants"].get(offer.member, ())
+                        or not any(r != offer.member and need in checks for r, checks in plan["reviewers"].items())):
+                    raise ValueError("That participant is outside the agreed scope.")
+                inputs = sorted(set(plan["requires"].get(need, ())) | set(offer.uses))
+                if need in current or not set(inputs) <= current.keys():
+                    continue
+                parents = {k: current[k]["operation"] for k in inputs}
+                if any((j["member"], j["need"], j["method"], j["inputs"]) ==
+                       (offer.member, need, offer.method, parents) for j in plan["jobs"]):
+                    continue
+                if offer.decline or offer.peak > available:
+                    reason = "declined" if offer.decline else "insufficient allowance"
+                    item = dict(**offer.record(), disposition=reason, inputs=parents)
+                    if item not in plan["considered"]:
+                        plan["considered"].append(item)
+                    continue
+                eligible.append((self._rank(history, offer), offer, parents))
+            row = None
+            if eligible:
+                rank, selected, parents = min(eligible, key=lambda e: (e[0], encode(e[1].record())))
+                row = dict(**selected.record(), inputs=parents, state="reserved",
+                           operation=uuid4().hex, prior_score=-rank[0])
+                plan["jobs"].append(row)
+            self._save(db, plan)
+            return row
+
+    @staticmethod
+    def _find(plan, operation):
+        for row in plan["jobs"]:
+            if row["operation"] == operation:
+                return row
+        raise ValueError("Unknown operation.")
+
+    def begin(self, operation, *, preflight=None):
+        """Only the caller winning this transition can start an operation."""
+        with self.coordinator.store(write=True) as db:
+            _paused(db)
+            plan = self._load(db)
+            job = self._find(plan, operation)
+            if job["state"] != "reserved":
+                return False
+            if preflight is not None:
+                preflight()
+            job["state"] = "running"
+            self._save(db, plan)
+            return True
+
+    def finish(self, operation, *, reviewer, outcome, evidence, note, calls, peak, elapsed_ms,
+               interventions=0, cost_micros=None):
+        """Trusted adapter boundary, after independent measurement. Replays must agree."""
+        if (outcome not in ("verified", "inconclusive", "rejected")
+                or any(type(v) is not int or v < 0 for v in (calls, peak, elapsed_ms, interventions))
+                or peak > calls or bool(calls) != bool(peak)
+                or cost_micros is not None and (type(cost_micros) is not int or cost_micros < 0)
+                or not isinstance(evidence, str) or len(evidence) != 64
+                or any(c not in "0123456789abcdef" for c in evidence)):
+            raise ValueError("Supply a checked measurement and its exact evidence digest.")
+        receipt = dict(reviewer=identifier(reviewer), outcome=outcome, evidence=evidence,
+                       note=text(note, 1500), calls=calls, measured_peak=peak,
+                       elapsed_ms=elapsed_ms, interventions=interventions, cost_micros=cost_micros)
+        with self.coordinator.store(write=True) as db:
+            plan = self._load(db)
+            job = self._find(plan, operation)
+            if "evidence" in job:
+                if any(job[k] != v for k, v in receipt.items()):
+                    raise ValueError("The receipt does not match this operation.")
+                return job
+            if (job["state"] != "running" or reviewer == job["member"]
+                    or job["need"] not in plan["reviewers"].get(reviewer, ())):
+                raise ValueError("An independent check of a running assignment is required.")
+            if any(j.get("evidence") == evidence for j in plan["jobs"]):
+                raise ValueError("Evidence already counted in this mission.")
+            job.update(receipt)
+            # Never discard actual usage just because an adapter exceeded its offer.
+            if peak > job["peak"]:
+                job["overrun"] = True
+            job["state"] = ("withdrawn" if "withdrawal" in job else
+                            "inconclusive" if job.get("overrun") else outcome)
+            self._save(db, plan)
+            return job
+
+    def withdraw(self, operation, reason):
+        """Retire derived work without erasing failed trials, charges or unrelated work."""
+        with self.coordinator.store(write=True) as db:
+            plan = self._load(db)
+            self._find(plan, operation)
+            affected = {operation}
+            for job in plan["jobs"]:
+                if job["operation"] in affected or affected.intersection(job["inputs"].values()):
+                    affected.add(job["operation"])
+                    job.setdefault("withdrawal", text(reason, 500))
+                    if job["state"] == "reserved":
+                        job["measured_peak"] = 0
+                    if job["state"] != "running":
+                        job["state"] = "withdrawn"
+            self._save(db, plan)
+            return sorted(affected)

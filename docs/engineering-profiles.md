@@ -52,6 +52,8 @@ The worker reconstructs the exact reviewed Git tree from the saved diff and pinn
 
 **Review** shows the latest confirmed state for the tested SHA. Missing checks remain pending. Incomplete histories and changed heads cannot prove a passing run. A failure alerts Engineering. An owner-requested revision uses the reviewed patch and failed check names, repeats verification and, with permission, opens a new draft linked to the previous PR. The prior branch remains untouched.
 
+Studio reads up to ten pages of 100 latest check runs for that exact commit. It checks for a stable total, the expected page sizes, distinct runs and exactly one result from the configured App for each required name. A missing required result stays pending. Duplicates, conflicting heads, an interrupted page, inconsistent totals or more than 1,000 results prevent certification. A visible failure in a partial suite can still warrant attention. Automatic repair waits for a complete set of required successes and failures. Check the required results, App slugs and total on GitHub before authorizing other work.
+
 After a verified merge, Studio checks the latest published stable release and requires its tag to point to the merge commit or a descendant. It records deployment only when the latest deployment for the selected environment has that same release SHA and a successful status. These observations do not establish product impact or production health. Measure those separately.
 
 ### Private CI follow-up
@@ -60,4 +62,39 @@ An engineer who already had both draft permission and **Propose a private patch*
 
 The engineer may propose a regression within the private grant's category and goal. A different Engineering manager reviews the evidence. Only approval with enough room in the existing budget starts a new private case. It consumes one proposal slot, up to five coding calls and the grant's one or two sets of five isolated checks. Proposal and review turns count toward the shared limit. The engineer works from the pinned base, the earlier patch and the failed check names. **Review** shows the linked case. The owner can inspect and accept the resulting patch locally.
 
-The worker normally checks GitHub every five minutes. It requires a matching failure observed within ten minutes to begin or continue the repair. Changed evidence ends the offer. An unchanged patch stops before another test run. A decline or failed repair cannot automatically create another proposal for that draft. The follow-up cannot push, update a branch or open another PR. Publishing a replacement takes a separate owner assignment with current permission.
+The worker normally checks GitHub every five minutes. It requires a matching failure observed within ten minutes to begin or continue the repair. Changed evidence ends the offer. An unchanged patch stops before another test run. A decline or failed repair cannot automatically create another proposal for that draft. These two permissions keep the repair private. To allow one public update on the same draft, configure [a separate revision permission](draft-correction.md) before assigning the original job. Opening a replacement PR requires a separate owner assignment.
+
+### Reproduce the offline engineering pilot
+
+From the repository root with Studio's Python dependencies and Git installed, choose a dedicated output directory. No keys or network services are needed.
+
+```sh
+python3 -B scripts/engineering_pilot.py artifacts/engineering
+git bundle list-heads artifacts/engineering/proposal.bundle
+git bundle list-heads artifacts/engineering/private-repair.bundle
+python3 -B -m unittest tests.test_engineering_pilot tests.test_github_pages tests.test_public_measurements
+```
+
+The Python entry point is `scripts.engineering_pilot.run(directory, objective=...)`. Both paths write `engineering.json`, two Git bundles and their patches. Rerunning replaces these five files. The JSON records the pinned base, tested commits, per-phase receipts, compatibility logs, grant claims, review, GitHub requests, elapsed time and call allowance. It reports unknown monetary cost and counts interventions after the four scripted setup choices. The test restores both bundles in a fresh repository, checks the patches and repeats the compatibility test.
+
+The disposable zkSYS onboarding sample starts at `e018c4c7490938ebbdec28a1614a3e05d616528b`. Its parser fails on hexadecimal chain IDs. The first change passes local checks for `0xdee1` and `57057` but breaks padded decimal input such as `057057`. A simulated GitHub peer reconstructs the branch from the HTTP requests. The failing check at position 101 runs the compatibility test against that branch. The other 100 check records are fixtures. After a restart, Aster coordinates a private repair. A different engineer reviews the proposal. The revision passes the same compatibility test without changing the failing draft or opening a second one.
+
+Git, SQLite, worker decisions about eligibility, both five-phase Python runs and compatibility tests run locally. Model answers, permissions, time, GitHub HTTP and the hosted Sandbox service are simulated. The local test runner accepts only this fixed sample. It cannot run arbitrary proposals. This exercise leaves live GitHub and Sandbox validation, publication, merge and deployment to separately authorized work. No database migration is required for pagination or measurement retries. To roll back, stop workers, retain the attempt ledger and restore the previous worker, API and portal together. Older workers can drop future observations after another failed read.
+
+### Repair from research observations
+
+To select the actual change from examples, run the adaptive variant in a fresh output directory. Supply a JSON array on standard input.
+
+```sh
+printf '%s\n' '[{"input":"0xdee1","expected":57057},{"input":"57057","expected":57057}]' |
+  python3 -B scripts/engineering_pilot.py artifacts/adaptive-engineering --adaptive
+python3 -B -m unittest tests.test_engineering_search
+```
+
+The equivalent Python call is `scripts.engineering_pilot.run_adaptive(directory, objective=goal, observations=rows)`. Supply two to sixteen distinct numeric strings, including a decimal and a hexadecimal representation, with unsigned 32-bit integer expectations. Public source labels and reported integer or null observations are optional. Pass just the research handoff rows, without private logs or keys. The CLI input limit is 8 KiB.
+
+The agent generates regression tests from those rows and runs them on the pinned parser. For each failure it considers integer bases that can reproduce the expected value. It can also combine observed numeric prefixes with the original decimal default. The edit is limited to the base argument in the parser. The agent runs at most six candidate changes per round and selects the smallest expression passing every test. Unsupported input, no reproducible defect or no passing change stops the run. This is a local search over a finite set of parser edits. It uses no model service and accepts no caller code.
+
+For the example, treating every string as hexadecimal turns decimal `57057` into `356439`. Automatic base detection passes the original examples. A separate compatibility test runs on the draft reconstructed by the simulated GitHub peer. The search receives only the failed input pairs from that check, after Studio verifies the exact draft and current repair grant. It reproduces both failures, selects a prefix check with a decimal fallback and retests privately. If the initial observations already include `057057`, the agent can select the working change at once. A passing draft consumes no repair grant and produces only one patch and bundle.
+
+Inspect `adaptive.initial`, `adaptive.ci_failure`, `adaptive.revision` and `adaptive.decision_counts` in `engineering.json`. The default two-row example takes seven local trial runs including the two baselines, four of which fail. Both decisions are computed locally. Four scripted coordination turns, including one manager approval, bring the worker total to six calls. The ten verification phases and two compatibility tests are additional local executions. GitHub requests, team replies, token usage, permissions, service clock and hosted Sandbox are simulated. Elapsed milliseconds are measured locally. No live model calls or further human decisions are required. The pilot demonstrates a parser repair on the disposable sample. Developer success and retention require separate evidence.

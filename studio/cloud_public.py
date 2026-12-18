@@ -7,8 +7,13 @@ from . import org_public as ledger, org_public_media as media, org_social as soc
 
 TIMEOUT=150
 INTERVAL=6*3600
+_READ_BACKOFF=(60,300)
 ACCOUNT={"provider","revision","action"}
 SAVE={"value","member_id","handle","account_id","subreddit","purpose","custodian","writable","approved","fee"}
+
+
+class _Cooldown(Exception):
+    """Another request established a wait before this dispatch."""
 
 
 def _vault(service,provider,revision,data):
@@ -111,10 +116,28 @@ def _alert(db,now,a,title,note):
                 notify=bool(ledger._actor(db,a["member_id"])))
 
 
-def _recover(db,now):
+def _sample_failed(db,now,post,issue,*,transient=False,retry_after=0):
+    """Only re-arm an accepted post's read. A successful sample resets its own retry budget."""
+    due=None
+    if transient:
+        attempts=db.execute("""SELECT count(*) FROM org_public_attempts
+            WHERE job=? AND operation='sample' AND id>coalesce((
+                SELECT max(id) FROM org_public_attempts
+                WHERE job=? AND operation='sample' AND status='succeeded'),0)""",(post,post)).fetchone()[0]
+        if 1<=attempts<=len(_READ_BACKOFF):
+            due=now+max(retry_after,_READ_BACKOFF[attempts-1])
+            issue="Public counters temporarily unavailable."
+        else:
+            issue="Public counters unavailable. The read retry limit was reached."
+    db.execute("""UPDATE org_public_posts SET next_at=?,issue=? WHERE id=? AND state='sent'""",
+               (due,issue,post))
+
+
+def _recover(db,now,*,only=None):
     from . import org_grants
-    for op in list(db.execute("""SELECT * FROM org_public_attempts WHERE ended IS NULL AND started<=?""",
-                              (now-TIMEOUT,))):
+    for op in list(db.execute("""SELECT * FROM org_public_attempts
+                              WHERE ended IS NULL AND status!='waiting' AND started<=?
+                              AND (? IS NULL OR id=?)""",(now-TIMEOUT,only,only))):
         org_grants.finish(db,now,op["claim"],"unknown",receipt="lease-expired")
         db.execute("UPDATE org_public_attempts SET status='unknown',ended=? WHERE id=?",(now,op["id"]))
         if op["operation"]=="write":
@@ -123,6 +146,8 @@ def _recover(db,now):
                 WHERE id=? AND state IN ('checking','sending')""",(op["job"],))
         elif op["operation"]=="reconcile":
             db.execute("UPDATE org_public_posts SET candidate='',next_at=NULL WHERE id=?",(op["job"],))
+        elif op["operation"]=="sample":
+            _sample_failed(db,now,op["job"],"Interrupted public observation.",transient=True)
 
 
 def _candidate(db,a,now):
@@ -196,19 +221,65 @@ def _authorized(db,swarm):
     return not org_runtime._shutdown(swarm) and org_runtime.api_authorized(db,swarm)
 
 
+def _waiting(db,swarm,now):
+    """An unsent continuation retains its claim, but has no active dispatch lease."""
+    from . import org_grants
+    for t in db.execute("SELECT * FROM org_public_attempts WHERE status='waiting' AND ended IS NULL"):
+        if not org_runtime.maintenance_allowed(db,swarm,epoch=t["epoch"]):
+            continue
+        a=ledger.account(db,t["provider"])
+        p=db.execute("SELECT * FROM org_public_posts WHERE id=?",(t["job"],)).fetchone()
+        current=(a and a["revision"]==t["revision"] and a["account_id"]==t["account_id"]
+                 and a["state"]==("pending" if t["operation"]=="verify" else "ready")
+                 and store.settings(db)["epoch"]==t["epoch"] and _authorized(db,swarm)
+                 and org_grants.current(db,now,t["claim"]) and ledger._actor(db,a["member_id"])
+                 and (t["operation"]!="write" or p["state"]=="queued" and ledger.bound(db,now,a,p,claimed=True)))
+        if not current or a["retry_at"]<=now:
+            return t,a,p,current
+
+
 def due(db,swarm,now):
     if not ledger.installed(db) or org_runtime._shutdown(swarm):
         return False
     # Interrupted attempts need a terminal hold even if the owner pressed Stop.
-    if db.execute("SELECT 1 FROM org_public_attempts WHERE ended IS NULL AND started<=? LIMIT 1",
+    if db.execute("SELECT 1 FROM org_public_attempts WHERE ended IS NULL AND status!='waiting' AND started<=? LIMIT 1",
                   (now-TIMEOUT,)).fetchone():
         return True
-    return _authorized(db,swarm) and next(_pending(db,now),None) is not None
+    return bool(_waiting(db,swarm,now) or _authorized(db,swarm) and next(_pending(db,now),None))
+
+
+def _checking(db,a,p,op,key,claim,now):
+    if op=="write":
+        db.execute("UPDATE org_public_posts SET state='checking' WHERE id=?",(p["id"],))
+    elif p and op!="poll":
+        db.execute("UPDATE org_public_posts SET next_at=NULL WHERE id=?",(p["id"],))
+    else:
+        db.execute("UPDATE org_public_accounts SET next_at=? WHERE provider=?",(now+INTERVAL,a["provider"]))
+    if op=="sample":
+        # Keep the exact authority for a late cooldown even if another
+        # worker closes the pending grant claim during the GET.
+        g=ledger._permission(db,now,a,"social_read")
+        p=dict(p,read_grant=(g["id"],g["revision"]))
+    return a,p,op,key,claim
 
 
 def _reserve(db,swarm,now):
     from . import org_grants
     _recover(db,now)
+    if waiting:=_waiting(db,swarm,now):
+        t,a,p,current=waiting
+        if not current:
+            org_grants.finish(db,now,t["claim"],"failed",spent_micros=None if t["receipt"] else 0,
+                              receipt="cancelled-before-dispatch")
+            db.execute("""UPDATE org_public_attempts SET status='failed',ended=?,
+                receipt='cancelled-before-dispatch' WHERE id=?""",(now,t["id"]))
+            if t["operation"]=="write":
+                db.execute("""UPDATE org_public_posts SET state='held',issue='Check approval and permission.'
+                    WHERE id=? AND state='queued'""",(p["id"],))
+            return
+        # Renew only the dispatch lease. Keep the exact claim, attempt and read retry number.
+        db.execute("UPDATE org_public_attempts SET started=?,status='checking' WHERE id=?",(now,t["id"]))
+        return _checking(db,a,p,t["operation"],t["id"],t["claim"],now)
     if not _authorized(db,swarm):
         return
     ctl=store.settings(db)
@@ -232,36 +303,71 @@ def _reserve(db,swarm,now):
              epoch,started,status,fee) VALUES(?,?,?,?,?,?,?,?,'checking',?)""",
              (a["provider"],a["account_id"],a["revision"],p["id"] if p else None,op,claim,
               ctl["epoch"],now,a["fee"])).lastrowid
-        if op=="write":
-            db.execute("UPDATE org_public_posts SET state='checking' WHERE id=?",(p["id"],))
-        elif p and op!="poll":
-            db.execute("UPDATE org_public_posts SET next_at=NULL WHERE id=?",(p["id"],))
-        else:
-            db.execute("UPDATE org_public_accounts SET next_at=? WHERE provider=?",(now+INTERVAL,a["provider"]))
-        return a,p,op,key,claim
+        return _checking(db,a,p,op,key,claim,now)
 
 
-def _current(db,swarm,a,p,op,key,claim,now):
+def _current(db,swarm,a,p,op,key,claim,now,*,dispatch=False):
     from . import org_grants
     ctl=store.settings(db)
     active=ledger.account(db,a["provider"])
-    return (_authorized(db,swarm) and active and active["revision"]==a["revision"] and
-        db.execute("""SELECT 1 FROM org_public_attempts WHERE id=? AND ended IS NULL AND epoch=?
+    current=(_authorized(db,swarm) and active and active["revision"]==a["revision"] and active["state"]==a["state"] and
+        db.execute("""SELECT 1 FROM org_public_attempts WHERE id=? AND ended IS NULL AND epoch=? AND status='checking'
                      AND started>?""",(key,ctl["epoch"],now-TIMEOUT)).fetchone() and
         ledger._actor(db,a["member_id"]) and org_grants.current(db,now,claim) and
         (op!="write" or ledger.bound(db,now,active,p,claimed=True) and
          db.execute("SELECT 1 FROM org_public_posts WHERE id=? AND state='checking'",(p["id"],)).fetchone()))
+    # A newly recorded wait cannot invalidate a response already in flight.
+    if dispatch and current and active["retry_at"]>now:
+        raise _Cooldown
+    return current
 
 
-def _finish(db,swarm,now,job,outcome,value,spent,issue,retry_after):
+def _defer(db,now,job,spent):
+    # Even if a later cancellation precedes any further GET, the identity check
+    # may have cost money. Keep the original ceiling until its price is known.
+    a,p,op,key,_=job
+    db.execute("""UPDATE org_public_attempts SET status='waiting',
+        receipt=CASE WHEN ? THEN 'preflight' ELSE receipt END WHERE id=?""",(spent is None,key))
+    retry=max(now,ledger.account(db,a["provider"])["retry_at"])
+    if op=="write":
+        db.execute("UPDATE org_public_posts SET state='queued' WHERE id=?",(p["id"],))
+    elif op in ("sample","reconcile"):
+        db.execute("UPDATE org_public_posts SET next_at=? WHERE id=?",(retry,p["id"]))
+    else:
+        db.execute("UPDATE org_public_accounts SET next_at=? WHERE provider=?",(retry,a["provider"]))
+
+
+def _finish(db,swarm,now,job,outcome,value,spent,issue,retry_after,*,transient=False):
     from . import org_grants
     a,p,op,key,claim=job
-    if not db.execute("SELECT 1 FROM org_public_attempts WHERE id=? AND ended IS NULL",(key,)).fetchone():
+    attempt=db.execute("SELECT * FROM org_public_attempts WHERE id=? AND claim=?",(key,claim)).fetchone()
+    if not attempt:
         return
+    if op=="sample" and (attempt["started"]<=now-TIMEOUT or attempt["status"]=="unknown"):
+        # Expiry has the same bounded retry policy whichever worker sees it
+        # first. Never use the expired result or reopen a settled observation.
+        if attempt["ended"] is None:
+            _recover(db,now,only=key)
+        if (retry_after and attempt["status"] in ("checking","unknown")
+                and attempt["epoch"]==store.settings(db)["epoch"] and _authorized(db,swarm)):
+            grant=ledger._permission(db,now,a,"social_read")
+            if grant and (grant["id"],grant["revision"])==p["read_grant"]:
+                # Only the provider's lower bound may survive this lease.
+                # Do not replace a newer sample, schedule or longer wait.
+                db.execute("""UPDATE org_public_accounts SET retry_at=max(retry_at,?)
+                    WHERE provider=? AND account_id=? AND revision=? AND state='ready'""",
+                    (now+retry_after,a["provider"],a["account_id"],a["revision"]))
+        return
+    if attempt["ended"] is not None:
+        return
+    if attempt["receipt"]=="preflight" and spent==0:
+        spent=None
     ident=value if op=="write" and outcome=="succeeded" else ""
     if ident and ledger.reserved(db,a["provider"],ident):
         ident,outcome,issue="","unknown","Post ID already recorded. Check the native account."
     current=op!="write" and _current(db,swarm,*job,now)
+    if op=="sample" and not current:
+        retry_after=0
     if outcome=="succeeded" and not current and not ident:
         outcome="failed"
         issue="Account or permission changed."
@@ -272,8 +378,9 @@ def _finish(db,swarm,now,job,outcome,value,spent,issue,retry_after):
     same=ledger.account(db,a["provider"])["revision"]==a["revision"]
     if same and issue.startswith("Identity"):
         db.execute("UPDATE org_public_accounts SET state='blocked',issue=? WHERE provider=?",(issue,a["provider"]))
-    if same and retry_after:
-        db.execute("UPDATE org_public_accounts SET retry_at=? WHERE provider=?",(now+retry_after,a["provider"]))
+    if retry_after:
+        db.execute("""UPDATE org_public_accounts SET retry_at=max(retry_at,?)
+                      WHERE provider=? AND account_id=?""",(now+retry_after,a["provider"],a["account_id"]))
     if op=="write":
         if ident:
             url=social.permalink(a,ident)
@@ -288,10 +395,12 @@ def _finish(db,swarm,now,job,outcome,value,spent,issue,retry_after):
         return
     if op=="reconcile":
         db.execute("UPDATE org_public_posts SET candidate='' WHERE id=?",(p["id"],))
+    if op=="sample" and outcome!="succeeded":
+        _sample_failed(db,now,p["id"],issue,transient=transient,retry_after=retry_after)
     if not same:
         return
     if outcome!="succeeded":
-        if p:
+        if p and op!="sample":
             db.execute("UPDATE org_public_posts SET issue=? WHERE id=?",(issue,p["id"]))
         if issue.startswith("Identity") or op in ("verify","poll"):
             db.execute("""UPDATE org_public_accounts SET issue=?,state=CASE WHEN ? THEN 'blocked' ELSE state END
@@ -343,9 +452,10 @@ def tick(service,clock=time.time):
     a,p,op,key,claim=job
     def guard():
         with store.database(path) as db:
-            if not _current(db,swarm,*job,int(clock())):
+            if not _current(db,swarm,*job,int(clock()),dispatch=True):
                 raise store.Conflict("Connection changed.")
     sending=False
+    transient=False
     spent=retry=0
     value=None
     issue=""
@@ -358,27 +468,36 @@ def tick(service,clock=time.time):
         if (identity["account_id"]!=a["account_id"] or identity["handle"].casefold()!=a["handle"].casefold()):
             issue="Identity mismatch. Check the project connection."
             raise store.Conflict(issue)
-        guard()
         if a["provider"]=="reddit" and op in ("verify","write","poll"):
-            social.community(a,token)
             guard()
+            social.community(a,token)
         if op=="write":
             with store.database(path,write=True) as db:
-                if not _current(db,swarm,*job,int(clock())):
+                if not _current(db,swarm,*job,int(clock()),dispatch=True):
                     raise store.Conflict("Permission changed.")
                 db.execute("UPDATE org_public_attempts SET status='sending' WHERE id=?",(key,))
                 db.execute("UPDATE org_public_posts SET state='sending' WHERE id=?",(p["id"],))
             sending=True
             value=social.submit(a,token,p["title"],p["text"])
         elif op=="poll":
+            guard()
             if a["provider"]=="reddit":
                 value=social.discussion(a,token,p["remote"],max(p["last_poll"],a["connected"]))
             else:
                 value=social.addressed(a["provider"],token,identity,a["cursor"],guard)["items"]
         elif op!="verify":
+            guard()
             value=social.observe(a,token,p["candidate"] or p["remote"],p["title"],p["text"])
         outcome="succeeded"
+    except _Cooldown:
+        with store.database(path,write=True) as db:
+            now=int(clock())
+            if _current(db,swarm,*job,now):
+                _defer(db,now,job,spent)
+                return True
+        outcome,issue="failed","Account or permission changed."
     except Exception as error:
+        transient=isinstance(error,OSError) or isinstance(error,social.SocialError) and error.transient
         if isinstance(error,social.SocialError) and error.status in (401,403):
             issue="Identity authorization denied. Reconnect the project after checking access."
         refused=isinstance(error,social.SocialError) and error.status in (400,401,403,404,422,429)
@@ -388,5 +507,5 @@ def tick(service,clock=time.time):
                         "Unconfirmed submission. Inspect the native account. No automatic retry." if sending else
                         "Could not verify this operation. Check the connection, permissions and evidence.")
     with store.database(path,write=True) as db:
-        _finish(db,swarm,int(clock()),job,outcome,value,spent,issue,retry)
+        _finish(db,swarm,int(clock()),job,outcome,value,spent,issue,retry,transient=transient)
     return True

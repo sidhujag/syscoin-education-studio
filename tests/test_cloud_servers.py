@@ -323,9 +323,13 @@ class Monitoring(TestCase):
                 # The monitor reads healthy during handoff. Its reply can
                 # arrive on either side of the refused dispatch receipt.
                 with store.database(self.path,write=True) as db:
+                    # Tie the overlap to the actual dispatch sample. Job
+                    # staging can precede that sample by a clock tick.
+                    self.sampled_at,=db.execute("""SELECT checked FROM org_server_observations
+                        WHERE slot=? AND revision=?""",(slot,revision)).fetchone()
                     self.late=org_fleet.begin_probe(db,slot,revision)
                     if recheck:
-                        self.assertTrue(org_fleet.sample(db,slot,revision,"RPC",now,SAMPLE,
+                        self.assertTrue(org_fleet.sample(db,slot,revision,"RPC",self.sampled_at,SAMPLE,
                             service="active",offer=True,probe=self.late))
                 return "unavailable"
             with patch.object(transport,"call",side_effect=refuse) as transport_call:
@@ -333,7 +337,7 @@ class Monitoring(TestCase):
             self.assertEqual(transport_call.call_count,2 if recheck else 1)
             self.assertEqual(sum(len(c.args)>1 for c in transport_call.call_args_list),1)
             with store.database(self.f.cold().swarm.db_path,write=True) as db:
-                self.assertFalse(org_fleet.sample(db,slot,revision,"RPC",now+1,SAMPLE,
+                self.assertFalse(org_fleet.sample(db,slot,revision,"RPC",self.sampled_at+1,SAMPLE,
                     service="active",offer=True,probe=self.late))
                 self.assertEqual(bool(db.execute("SELECT 1 FROM org_compute_hosts").fetchone()),recheck=="active")
                 self.assertEqual(org_compute.evidence(db,task[-1]["job"])["state"],"failed")

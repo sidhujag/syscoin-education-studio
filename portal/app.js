@@ -98,7 +98,10 @@ const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&
     chat.resize();$("draft").focus();
   }
 });
-const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden});
+const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
+  fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden,
+  freshUntil:()=>Math.min(expires(),session?.expires_at*1000),
+  settings:()=>config&&!busy&&!$("alert").dataset.offline?config:null});
 const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
@@ -238,6 +241,7 @@ const managed=managedAccess(payload=>change(async()=>{
     notice(payload.daily?"Session allowance saved.":"Managed sessions off. Work already in progress may still incur charges.");
 }));
 function waitForSettings(){
+  hosting.hideInvitation();
   text("mail-health","Inbox status unavailable.");
   text("invitation-health","Invitation status unavailable.");
   text("calendar-health","Meet connector status unavailable.");
@@ -873,9 +877,9 @@ function memberStatus(){
 function inspect(id){
   const p=roster.get(id);if(!p)return;
   resetThread();
-  if(owner()&&session.voice){voice.select(p);voice.meeting("loading");}
+  if(owner()&&session.voice&&!p.independent){voice.select(p);voice.meeting("loading");}
   selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
-  chat.begin({title:p.name,sub:p.role,person:true,owner:owner()});
+  chat.begin({title:p.name,sub:p.role,person:true,owner:owner(),independent:p.independent});
   chat.presence(roster,selected,thread);
   memberStatus();
   const reports=state.members.filter(m=>m.manager_id===id);
@@ -942,7 +946,7 @@ function setFormer(value){
   }
 }
 function drawDirect(){
-  const show=owner()&&session.direct_model&&roster.has(selected)&&!thread&&!state.enabled&&!steering.selected();
+  const show=owner()&&session.direct_model&&roster.has(selected)&&!roster.get(selected).independent&&!thread&&!state.enabled&&!steering.selected();
   const bar=$("direct-mode");
   // A Stop in another tab must never turn a queued draft into a paid request.
   if(show&&bar.hidden&&chat.hasDraft())$("direct-now").checked=false;

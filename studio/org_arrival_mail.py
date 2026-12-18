@@ -1,0 +1,193 @@
+"""Ordinary direct mail for a signed, currently placed applicant.
+
+The exchange owns authentication and the write transaction. Mail is never a
+decision, a task result or a request for the workspace to pay for inference.
+"""
+from itertools import islice
+
+from . import org_brain, org_chat, org_continuity, org_delivery, org_replies, org_review_links
+from . import org_store as store
+from .agent_store import digest, identifier
+
+
+def _installed(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+
+
+def external(db):
+    """A departed independent seat must never fall back to hosted inference."""
+    if not _installed(db, "org_arrivals"):
+        return set()
+    return {r[0] for r in db.execute("SELECT member FROM org_arrivals WHERE sponsor='' AND member!=''")}
+
+
+def _leave(db, now, applicant):
+    if not applicant["sponsor"]:
+        who = store.member(db, applicant["member"], active=False)
+        if who["active"]:
+            if (who["parent_id"] == "coordinator" and who["sector"] != "studio"
+                    or db.execute("SELECT 1 FROM org_members WHERE active AND parent_id=?", (who["id"],)).fetchone()):
+                raise store.Conflict("Transfer the team and its reports before leaving Studio.")
+            store.retire(db, now, who, "The independent member left Studio.", False)
+    return {"state": "left"}
+
+
+def _contacts(db, who):
+    contacts = org_brain._contacts(db, who)
+    if who["id"] != "coordinator":
+        contacts["coordinator"] = store.member(db, "coordinator")
+    readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
+    return {key: {k: row[k] for k in ("id", "name", "role")}
+            for key, row in contacts.items() if key not in readers}
+
+
+def _text(value, limit, *, optional=False):
+    text = store.clean(value, limit, "message", optional=optional)
+    if "join1_" in text:
+        raise ValueError("Keep invitations out of mail.")
+    return text
+
+
+def _current(db, now, event, *related):
+    ids = [i for i in (event, *related) if i]
+    # A colleague may have asked on behalf of the owner. Check that original
+    # direction privately, without forwarding it to the person doing the work.
+    if org_replies._installed(db):
+        ids.extend(r[0] for r in db.execute("""SELECT question FROM org_chat_routes
+            WHERE event=? AND question IS NOT NULL""", (event,)))
+    if org_chat._held(db, now, ids) or db.execute("""SELECT 1 FROM org_held_events
+            WHERE event_id IN (SELECT value FROM json_each(?))""", (store.compact(ids),)).fetchone():
+        return False
+    for key, sender, recipient in db.execute("""SELECT e.id,e.member_id,e.peer_id FROM org_events e
+            WHERE e.id IN (SELECT value FROM json_each(?))""", (store.compact(ids),)):
+        if sender == "owner" and key not in related and recipient:
+            _, stamp = org_continuity.lookup(db, recipient, now, f"@dialogue:dm:{key}", direct=True)
+            if key in stamp.replaced_events:
+                return False
+        if sender != "owner" and not db.execute(
+                "SELECT 1 FROM org_members WHERE id=? AND active", (sender,)).fetchone():
+            return False
+    return True
+
+
+def _incoming(db, now, who, applicant, epoch, event=None):
+    actor = who["id"]
+    extra = org_chat.replay_filter(db)
+    if _installed(db, "org_portable_relay"):
+        extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
+    if org_replies._installed(db):
+        extra += """ AND NOT EXISTS(SELECT 1 FROM org_chat_routes r
+            WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
+    rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
+               e.kind, e.reply_to, l.thread
+          FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
+          WHERE e.peer_id=? AND e.unread=1 AND e.created_at<=? AND (? IS NULL OR e.id=?)
+          AND e.work_id IS NULL AND NOT l.inferred
+          AND (e.kind='message' AND e.member_id='owner' OR e.kind='handoff' AND EXISTS(
+            SELECT 1 FROM org_members m WHERE m.id=e.member_id AND m.active
+            AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)))
+          AND e.id NOT IN (SELECT id FROM org_simulated_events)
+          AND e.id NOT IN (SELECT event_id FROM org_delivery)
+          AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
+          AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
+              AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
+          {extra} ORDER BY e.member_id!='owner',e.reply_to IS NOT NULL,e.id""", (actor, now, event, event))
+    for row in rows:
+        item = dict(row)
+        owner = row["sender"] == "owner"
+        if item.pop("thread") != ("dm:"+actor if owner else org_chat.pair(actor, row["sender"])):
+            continue
+        if row["sender"] == actor or org_delivery._references(item):
+            continue
+        if not _current(db, now, row["id"], row["reply_to"]):
+            continue
+        try:
+            _text(item["body"], 1200)
+            _text(item["subject"], 125, optional=True)
+        except ValueError:
+            continue
+        item["can_reply"] = owner or not row["reply_to"]
+        item["source"] = digest([applicant["reference"], actor, epoch, item])
+        yield item
+
+
+def _handoff(db, now, actor, recipient, subject, body, reply=None):
+    if db.execute("""SELECT count(*) FROM org_events WHERE member_id=? AND peer_id=? AND unread=1""",
+                  (actor, recipient)).fetchone()[0] >= 2:
+        raise store.Conflict("Two messages are already waiting with this person.")
+    if db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=? AND kind='handoff'
+              AND body=? AND reply_to IS ? AND created_at>?""", (actor, recipient, body, reply, now-3600)).fetchone():
+        raise store.Conflict("This person already received that message.")
+    return store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=True, reply_to=reply)
+
+
+def _deliver(db, now, actor, msg, body):
+    source = msg["id"]
+    if msg["can_reply"] != bool(body):
+        raise ValueError("Reply to a request or acknowledge an answer with an empty body.")
+    if not body:
+        sent = source
+    elif msg["sender"] == "owner":
+        sent = store.event(db, now, actor, "progress", "Independent reply", body, reply_to=source)
+        org_chat.answer(db, actor, sent, [msg])
+    else:
+        sent = _handoff(db, now, actor, msg["sender"], "Independent reply", body, source)
+        org_replies._answered(db, now, source, actor, sent)
+    if sent != source:
+        org_review_links.bind(db, sent, {job for _, job, _ in org_review_links.links(db, [source])})
+    org_delivery.acknowledge(db, actor, {"messages": [msg]}, body, now=now)
+    return sent
+
+
+def handle(db, now, applicant, action, data):
+    """Recheck the seat and exact input in the same transaction as the reply."""
+    if action == "leave":
+        return _leave(db, now, applicant)
+    actor = applicant["member"]
+    who = store.member(db, actor)
+    if applicant["state"] != "placed" or who["reading_project"] is not None:
+        raise store.Conflict("A current placement is required.")
+    ctl = store.settings(db)
+    busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
+        AND status IN ('preparing','working')""", (actor, now)).fetchone()
+    if action == "poll" and not data:
+        inbox = _incoming(db, now, who, applicant, ctl["epoch"]) if ctl["enabled"] and not busy else ()
+        return dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(islice(inbox, 12)),
+                    contacts=list(_contacts(db, who).values()))
+    event = None
+    if action == "post" and set(data) == {"to", "subject", "body", "needs_reply", "operation"}:
+        key = "post:" + identifier(data["operation"])
+        recipient = identifier(data["to"])
+        subject = _text(data["subject"], 125, optional=True) or "Team message"
+        if recipient not in _contacts(db, who) or type(data["needs_reply"]) is not bool:
+            raise ValueError("Choose a current contact and whether to request a reply.")
+    elif action == "deliver" and set(data) == {"event", "body", "source"}:
+        event = store.integer(data["event"], 1, 2**63-1, "a message")
+        key = "reply:" + str(event)
+    else:
+        raise ValueError("Choose a supported mail action.")
+    body = _text(data["body"], 1200, optional=bool(event))
+    checksum = digest(data)
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_mail(
+        applicant INTEGER REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
+        event INTEGER NOT NULL REFERENCES org_events(id), PRIMARY KEY(applicant,operation))""")
+    prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=? AND operation=?",
+                       (applicant["id"], key)).fetchone()
+    if prior:
+        sent = prior["event"]
+        if prior["checksum"] != checksum or not _current(db, now, event or sent, sent):
+            raise store.Conflict("The original message changed or is unavailable.")
+    else:
+        if not ctl["enabled"] or busy:
+            raise store.Conflict("Wait for Studio to be running and the member to be free.")
+        if event:
+            msg = next(_incoming(db, now, who, applicant, ctl["epoch"], event), None)
+            if not msg or msg["source"] != data["source"]:
+                raise store.Conflict("Check the current messages before replying.")
+            sent = _deliver(db, now, actor, msg, body)
+        else:
+            sent = _handoff(db, now, actor, recipient, subject, body)
+            if data["needs_reply"]:
+                org_replies._save(db, sent, recipient, None, None)
+        db.execute("INSERT INTO org_arrival_mail VALUES(?,?,?,?)", (applicant["id"], key, checksum, sent))
+    return {"state": "delivered" if body else "read", "event": sent}

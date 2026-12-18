@@ -65,7 +65,7 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
       const read=["meet-host","personal-profiles","inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning","member-inspection"].includes(op)
-        ||(op==="cleanup"&&req.method()==="GET");
+        ||(["cleanup","assembly"].includes(op)&&req.method()==="GET");
       const expected=["messages","conversation","member-inspection"].includes(op)?["op","member"]:["op"];
       if(["messages","conversation","engineering"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
@@ -3462,6 +3462,25 @@ test("A member's invite address appears in their private chat only",async t=>{
   await p.keyboard.press("Escape");
   await p.waitForSelector("#recent .member-email",{state:"detached"});
   assert.equal(posts.length,0);
+});
+
+test("Team assembly · an independent colleague gets queued text on their own worker",async t=>{
+  const {p,open,user,handlers,config,posts}=await portal(t,{width:390});
+  user.direct_model=config.model;user.voice=true;
+  const snapshot=handlers.snapshot();
+  snapshot.members.find(m=>m.id==="eng").independent=true;
+  handlers.snapshot=()=>snapshot;
+  handlers.message=()=>({event_id:16,version:7});
+  await open();await p.click("#branches button");
+  await p.waitForSelector("#draft");
+  assert.match(await p.textContent("#sector"),/Independent worker/);
+  for(const id of ["#direct-mode","#call","#attach"])assert.ok(await p.isHidden(id),id);
+  await p.fill("#draft","Can you check this build?");
+  await p.click("#post");
+  await p.waitForFunction(()=>document.getElementById("draft").value==="");
+  assert.deepEqual(posts.map(x=>x.op),["message"]);
+  assert.equal(posts[0].body.member_id,"eng");
+  assert.equal(posts[0].body.direct,undefined);
 });
 
 for(const width of [320,1170])test("Stopped DMs get one reply without a worker and preserve the next draft at "+width,async t=>{
@@ -7971,6 +7990,7 @@ function hostingFixture(handlers){
   const host={state:"off",slot:"",reader:true,revision:0,seen:null,
     options:[{slot:"faucet",label:"Faucet",proof:"host-1"}]};
   const profiles={members:42,missing:42,paused:0,preview:"roster-1"};
+  handlers.assembly=()=>({});
   handlers["meet-host"]=()=>host;
   handlers["personal-profiles"]=()=>profiles;
   handlers["prepare-profiles"]=()=>Object.assign(profiles,{missing:0,paused:42,created:42,preview:""});
@@ -7978,6 +7998,170 @@ function hostingFixture(handlers){
     {slot:"faucet",revision:1,state:"waiting"}:{slot:"",revision:2,state:"off"});
   return {host,profiles};
 }
+
+async function assemblyPage(t,{width=390,status={},configuration={},fresh=300}={}){
+  const f=await portal(t,{width}),{handlers,p,open,user,config,reads}=f;
+  const {profiles}=hostingFixture(handlers);
+  Object.assign(profiles,{missing:0,paused:42,preview:""});
+  Object.assign(config,{budget:5000},configuration);
+  user.fresh_until=now+fresh;
+  f.team={state:"new",batch:"",hosted:42,
+    cap:3,preview:"exact-preview",model:"test-model",invite:false,...status};
+  handlers.assembly=body=>body?f.submit(body):f.team;
+  await open("/#settings");
+  assert.ok(!reads.includes("assembly"));
+  await p.click("#hosting > summary");
+  await p.waitForSelector("#meet-pick:enabled");
+  return f;
+}
+
+for(const width of [320,1180])test("Team assembly · one approval and progress while stopped at "+width,async t=>{
+  const f=await assemblyPage(t,{width}),{p,team,posts,reads}=f;
+  await p.waitForSelector("#form-team:enabled");
+  const stopped=async()=>{
+    assert.equal(await p.textContent("#running"),"Stopped");
+    assert.equal(await p.textContent("#status"),"Stopped.");
+    assert.ok(await p.isHidden("#stop")&&await p.isVisible("#start"));
+    assert.ok(!(await p.isChecked("#confirm")));
+    assert.equal(await p.inputValue("#limit"),"5000");
+  };
+  await stopped();
+  assert.equal(await p.innerText("#assembly-counts"),"42 hosted");
+  assert.match(await p.innerText("#assembly-detail"),/same application process.*independent agents.*3 paid Aster calls.*work stays stopped/);
+  assert.ok(await p.isHidden("#invite-agent")&&await p.isHidden("#assembly-team"));
+  const prompt=p.waitForEvent("dialog");
+  p.once("dialog",d=>d.dismiss());await p.click("#form-team");
+  assert.match((await prompt).message(),/demo team.*conversations and work.*Verified accounts.*spend[\s\S]*Aster.*independent agents.*3 paid Aster calls.*test-model.*5,?000.*work stays stopped/i);
+  assert.deepEqual(posts,[]);
+  f.submit=()=>Object.assign(team,{state:"enrolling",batch:"batch-1",preview:"",submitted:23,placed:0,declined:0,pending:23});
+  p.once("dialog",d=>d.accept());await p.click("#form-team");
+  await p.waitForSelector('#assembly-state:has-text("Applying")');
+  assert.match(await p.innerText("#assembly-counts"),/23 submitted.*23 pending/);
+  for(const [state,label] of [["planning","Planning"],["review","Reviewing"],["active","Team formed"]]){
+    Object.assign(team,{state,placed:40,declined:2,pending:0,submitted:42});
+    await p.clock.fastForward(15100);
+    await p.locator("#assembly-state").filter({hasText:label}).waitFor();
+  }
+  await stopped();
+  assert.match(await p.innerText("#assembly-counts"),/40 placed.*2 declined/);
+  assert.ok(await p.isHidden("#form-team"));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.clock.fastForward(32000);
+  assert.equal(reads.filter(x=>x==="assembly").length,4);
+  assert.equal(reads.filter(x=>x==="personal-profiles").length,1);
+  assert.equal(reads.filter(x=>x==="meet-host").length,1);
+  await p.click("#assembly-team");
+  await p.waitForURL("**/#team");
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"form",preview:"exact-preview"}}]);
+});
+
+for(const lost of [true,false])test("Team assembly · review again after "+(lost?"a lost receipt":"a changed preview"),async t=>{
+  const f=await assemblyPage(t),{p,posts,team}=f;
+  f.submit=()=>{
+    Object.assign(team,{state:"held",reason:"wait",issue:"Check funding.",preview:"resume-proof"});
+    return lost?"drop":{error:"Review the preview.",status:409};
+  };
+  p.once("dialog",d=>d.accept());await p.click("#form-team");
+  await p.locator("#assembly-message").filter({hasText:/Refresh hosting/}).waitFor();
+  assert.ok(await p.isHidden("#form-team"));await p.clock.fastForward(32000);
+  await p.click("#hosting-refresh");
+  await p.locator("#assembly-detail").filter({hasText:"Check funding."}).waitFor();
+  assert.ok(await p.isHidden("#form-team"));assert.equal(posts.length,1);
+  team.reason="retry";
+  await p.click("#hosting-refresh");await p.waitForSelector('#form-team:has-text("Retry"):enabled');
+  f.submit=()=>Object.assign(team,{state:"active",preview:"",issue:""});
+  p.once("dialog",d=>d.accept());await p.click("#form-team");
+  await p.waitForSelector("#assembly-team");
+  assert.deepEqual(posts.map(x=>x.body),[{action:"form",preview:"exact-preview"},{action:"form",preview:"resume-proof"}]);
+});
+
+test("Team assembly · reuse a settled plan at the call limit",async t=>{
+  const f=await assemblyPage(t,{status:{state:"held",cap:0,reason:"retry",publish_only:true}});
+  const {p,team,posts}=f;
+  await p.waitForSelector("#form-team:enabled");
+  assert.match(await p.innerText("#assembly-detail"),/without another model call/);
+  assert.ok(await p.isHidden("#profile-summary"));
+  f.submit=()=>Object.assign(team,{state:"active",preview:"",issue:""});
+  p.once("dialog",d=>d.accept());await p.click("#form-team");
+  await p.waitForSelector("#assembly-team");
+  assert.equal(posts.length,1);
+});
+
+for(const configuration of [{enabled:true},{active:1}])test("Team assembly · guard "+JSON.stringify(configuration),async t=>{
+  const {p,posts}=await assemblyPage(t,{configuration});
+  assert.ok(await p.isDisabled("#form-team"));
+  await p.evaluate(()=>document.getElementById("form-team").onclick());
+  assert.deepEqual(posts,[]);
+});
+
+const activeAssembly={state:"active",batch:"batch-1",preview:"",invite:true};
+const sampleInvite="offline-only-invitation."+"s".repeat(400);
+test("Team assembly · invitation stays private until explicit copy on mobile",async t=>{
+  const f=await assemblyPage(t,{width:320,status:activeAssembly}),{p,posts}=f;
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{window.copied=v;}}}));
+  f.submit=()=>({invitation:sampleInvite,expires:now+120});
+  await p.click("#invite-agent");await p.waitForSelector("#invitation");
+  assert.ok(await p.isHidden("#invite-agent"));
+  assert.ok(!(await p.textContent("body")).includes(sampleInvite));
+  assert.equal(await p.evaluate(()=>window.copied),undefined);
+  await p.click("#invitation-copy");
+  await p.waitForSelector("#invitation",{state:"hidden"});
+  assert.equal(await p.evaluate(()=>window.copied),sampleInvite);
+  assert.equal(await p.textContent("#invitation-value"),"");
+  assert.ok(!(await p.evaluate(()=>JSON.stringify([localStorage,sessionStorage,location.href]))).includes(sampleInvite));
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"invite",batch:"batch-1"}}]);
+});
+
+for(const end of ["expire","dismiss","hide","leave","sign out"])test("Team assembly · erase invitation on "+end,async t=>{
+  const f=await assemblyPage(t,{width:320,status:activeAssembly}),{p,handlers}=f;
+  f.submit=()=>({invitation:sampleInvite,expires:now+15});
+  await p.click("#invite-agent");await p.click("#invitation-reveal");
+  assert.equal(await p.textContent("#invitation-value"),sampleInvite);
+  assert.ok(await p.isHidden("#invitation-reveal"));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  if(end==="expire")await p.clock.fastForward(15100);
+  if(end==="dismiss")await p.click("#invitation-dismiss");
+  if(end==="hide")await p.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{value:true});document.dispatchEvent(new Event("visibilitychange"));
+  });
+  if(end==="leave")await p.click("#assembly-team");
+  if(end==="sign out"){handlers.logout=()=>"drop";await p.click("#logout");}
+  await p.waitForFunction(()=>document.getElementById("invitation-value").textContent==="");
+  assert.ok(await p.isHidden("#invitation"));
+});
+
+test("Team assembly · discard invitation arriving after close",async t=>{
+  const f=await assemblyPage(t,{status:activeAssembly}),{p,posts}=f;
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  f.submit=()=>{started.resolve();return pending.promise;};
+  await p.click("#invite-agent");await started.promise;
+  await p.click("#hosting > summary");
+  const arrived=p.waitForResponse(r=>r.url().endsWith("op=assembly"));
+  pending.resolve({invitation:sampleInvite,expires:now+120});await arrived;
+  await p.click("#hosting > summary");await p.waitForSelector("#invite-agent:enabled");
+  assert.ok(await p.isHidden("#invitation"));
+  assert.equal(await p.textContent("#invitation-value"),"");
+  assert.equal(posts.length,1);
+});
+
+test("Team assembly · authority expires during invitation request",async t=>{
+  const f=await assemblyPage(t,{status:activeAssembly}),{p,posts,user}=f;
+  f.submit=()=>{user.fresh_until=now-1;return {error:"Confirmation needed.",status:428};};
+  await p.click("#invite-agent");
+  await p.waitForSelector("#reauth");
+  assert.ok(await p.isHidden("#invitation"));assert.ok(await p.isHidden("#assembly"));
+  await p.clock.fastForward(15100);
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"invite",batch:"batch-1"}}]);
+});
+
+test("Team assembly · fresh sign-in required for changes",async t=>{
+  const {p,posts,team}=await assemblyPage(t,{fresh:-1});
+  assert.ok(await p.isDisabled("#form-team"));assert.ok(await p.isVisible("#hosting-confirm"));
+  Object.assign(team,activeAssembly);await p.click("#hosting-refresh");
+  await p.waitForSelector("#invite-agent:disabled");
+  await p.evaluate(()=>document.getElementById("invite-agent").onclick());
+  assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Meet health distinguishes a paired host from admission at "+width,async t=>{
   const {p,open,config,handlers,reads,posts}=await portal(t,{width});

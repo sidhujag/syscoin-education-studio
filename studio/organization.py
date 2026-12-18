@@ -117,6 +117,13 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         direct=data.get("direct",False)
         if type(direct) is not bool:
             raise ValueError("Choose a delivery mode.")
+        from . import org_arrival_mail, org_delivery
+        if recipient in org_arrival_mail.external(db):
+            if direct or any(k in data for k in ("analyze","media","meet_reference")):
+                raise Conflict("Send plain text to this member’s own worker. It checks mail while the team is running.")
+            org_arrival_mail._text(body,1200)
+            if org_delivery._references(dict(sender="owner",body=body)):
+                raise Conflict("This worker receives text only. Describe the item without a Studio reference.")
         if direct and (not hosted_model or ctl["enabled"]):
             raise Conflict("Check the team status before sending.")
         title = "Owner direction"

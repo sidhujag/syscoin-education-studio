@@ -54,12 +54,8 @@ def _images(pg, locations):
         ([location._slot for location in locations.values()],)))
 
 
-def _inspect(service, pg, db):
-    ctl = org_store.settings(db)
-    rows = list(db.execute("""SELECT id,name,parent_id,sector,rank,role,region,created_at
-        FROM org_members m WHERE active=1 AND NOT EXISTS (
-          SELECT 1 FROM org_reading WHERE member_id=m.id) ORDER BY id"""))
-    locations = {r["id"]: slot(service, r["id"]) for r in rows}
+def _inventory(service, pg, db, actors):
+    locations = {actor: slot(service, actor) for actor in actors}
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     prepared = (dict(db.execute("SELECT actor,stamp FROM org_hosted_personal"))
                 if "org_hosted_personal" in tables else {})
@@ -73,19 +69,48 @@ def _inspect(service, pg, db):
     space = space[0] if space else ""
     images = _images(pg, locations)
     receipt_key = _key(service, b"receipt")
+    pristine = {}
+    for actor, location in locations.items():
+        image, stamp = images.get(location._slot), prepared.get(actor)
+        if (actor not in connected and space and image and stamp and
+                hmac.compare_digest(_sign(receipt_key, [space, actor, image]), stamp)):
+            pristine[actor] = location
+    return space, prepared, connected, locations, images, pristine
+
+
+def _pristine(service, pg, db, actors):
+    """Hand off only an untouched paused identity under the creating operator's receipt."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_hosted_personal'").fetchone():
+        return {}
+    selected=set(actors)
+    _, prepared, _, _, _, pristine = _inventory(service, pg, db, selected)
+    if selected.intersection(prepared).difference(pristine):
+        raise org_store.Conflict(_CHECK_SLOT)
+    return pristine
+
+
+def _inspect(service, pg, db):
+    ctl = org_store.settings(db)
+    rows = list(db.execute("""SELECT id,name,parent_id,sector,rank,role,region,created_at
+        FROM org_members m WHERE active=1 AND NOT EXISTS (
+          SELECT 1 FROM org_reading WHERE member_id=m.id) ORDER BY id"""))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_assembly'").fetchone() and db.execute(
+            "SELECT 1 FROM org_assembly LIMIT 1").fetchone():
+        return dict(members=len(rows),paused=0,missing=0,blocked=0,managed=True,
+                    reason="Team formation manages these profiles.",preview=""), {}
+    space, prepared, connected, locations, images, pristine = _inventory(
+        service, pg, db, (row["id"] for row in rows))
     missing, roster = {}, []
     blocked = 0
     for row in rows:
         actor = row["id"]
         name, prefs, revision, _ = agent_migration._eligible(db, actor, ())
         location = locations[actor]
-        image = images.get(location._slot)
         stamp = prepared.get(actor)
         roster.append([tuple(row), prefs, revision, stamp])
         if actor not in connected and actor not in prepared and location._slot not in images:
             missing[actor] = (location, name, prefs, revision)
-        elif (actor in connected or not space or not image or not stamp
-              or not hmac.compare_digest(_sign(receipt_key, [space, actor, image]), stamp)):
+        elif actor not in pristine:
             blocked += 1
     reason = preview = ""
     if ctl["enabled"] or org_capacity.active(db, int(time.time())):

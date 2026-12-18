@@ -32,7 +32,8 @@ def _installed(db):
 
 def latest(db, actor, now):
     """Only a deliberately private, still-current DM can request a reply."""
-    if not _installed(db):
+    from . import org_arrival_mail
+    if not _installed(db) or actor in org_arrival_mail.external(db):
         return None
     row=db.execute("""SELECT d.message,t.sent_at,t.status,t.deadline FROM org_direct_replies d
         LEFT JOIN org_turns t ON t.id=d.turn_id

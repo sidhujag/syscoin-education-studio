@@ -22,6 +22,9 @@ class Member:
 
 def turn(db, key, actor, sector, model):
     """Resolve the actual claim, including a stopped team's authorized direct reply."""
+    from . import org_arrival_mail
+    if actor in org_arrival_mail.external(db):
+        raise ValueError("This member uses an independent worker.")
     row = db.execute("""SELECT t.member_id,m.sector FROM org_turns t
         JOIN org_members m ON m.id=t.member_id JOIN org_control c ON c.epoch=t.epoch
         WHERE t.id=? AND t.status='preparing' AND NOT t.charged AND t.model=? AND m.active

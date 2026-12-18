@@ -376,7 +376,8 @@ def _claim(db, now, *, swarm, hosted_model):
     # Oldest unserved work gains priority. A constant exchange on one branch
     # cannot permanently consume the whole allowance. Owner messages take precedence.
     from . import org_primary
-    held_routes = org_primary.unavailable(db,swarm,now)
+    from . import org_arrival_mail
+    held_routes = set(org_primary.unavailable(db,swarm,now)) | org_arrival_mail.external(db)
     unavailable = sorted(org_dispatch.blocked(db).union(_busy_engineers(db,now),held_routes))
     decision = org_decisions.pending(db,now)
     from . import org_improve, org_spoken, org_attendance
@@ -420,6 +421,13 @@ def _claim(db, now, *, swarm, hosted_model):
                (now-900,now,now,coordinator_due,compact(sorted(recoveries|studies_due)),compact(unavailable),recipients,recipients,
                 compact(sorted(due)),coordinator_due,now,64 if ordinary else 1))
     chosen = queue.fetchone()
+    if (not priority_only and not coordinator_due and not reserved and
+            (not chosen or (chosen["oldest"] is None and chosen["id"] not in due
+                            and not 0 < chosen["review_at"] <= now))):
+        from . import org_assembly_review
+        review=org_assembly_review.candidate(db,swarm,now,ctl,unavailable)
+        if review:
+            return (*_reserve(db,ctl,review.actor,now,slot=slot,model=hosted_model),review)
     if not chosen and not priority_only and not active and not reserved:
         from . import org_calendar_updates, org_checkins
         review=org_calendar_updates.candidate(db,swarm,now,ctl,unavailable)
@@ -745,6 +753,12 @@ def _decision(db, now, who, proposal, context):
     if who["rank"]=="staff":
         raise ValueError("Only managers can change the team.")
     reason = clean(proposal["reason"],500,"decision reason")
+    if action=="organize":
+        from . import org_assembly_review
+        if (key!="coordinator" or not context.get("team_review") or
+                not org_assembly_review.request(db,now)):
+            raise ValueError("The current team is not available for review.")
+        return "Aster requested a new review of the team and its reporting lines."
     if proposal.get("candidate") or action in ("refer","decline"):
         from . import org_candidates
         if action!="hire":
@@ -1631,6 +1645,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     recipients = {entry["id"] for entry in context["contacts"]}
     if not manager:
         recipients.intersection_update([who["parent_id"]])
+    from . import org_setup, org_arrival_mail
+    recipients.update(org_setup.recipients(db,who,context,inputs,now))
     # An unused private slot can still contain a schema-required contact ID.
     # It has no content to deliver and must not displace a real message.
     actions = 0
@@ -1681,6 +1697,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             continue
         try:
             attachment=work.attachment(db,context,mail.get("attach_work",0),work_id)
+            if attachment and recipient in org_arrival_mail.external(db):
+                raise ValueError("This contact can receive text only. Send a message without an attachment.")
             reply=org_replies.reply_target(context,mail)
             text=org_attendance.private_answer(db,actor,now,context,result,mail,attendance)
             reply=mail.get("attendance_for") or reply
@@ -1966,9 +1984,10 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                     inputs=inputs,claimed_through=claimed_through,exchange=calendar_review,
                     swarm=swarm,revisions={},hosted_model=hosted_model)
             result,usage=pod.request(key)("organization_turn",model,packet,schema,instructions,
-                output_tokens=600,timeout=230,effort=effort,before_send=send_review)
+                output_tokens=getattr(calendar_review,"output_tokens",600),timeout=230,
+                effort=effort,before_send=send_review)
             if not contract._matches(result,schema):
-                raise ValueError("Invalid Calendar response.")
+                raise ValueError("Invalid review response.")
             with database(path,write=True) as db:
                 ended=int(clock())
                 if (_live(db,key,ended,identity=identity,model=model)!=actor
@@ -1977,7 +1996,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 calendar_review.finish(db,who,packet,ended,result)
                 if getattr(inputs,"primary_turn",None):
                     org_primary_history.delivered(db,inputs.primary_turn)
-                _complete_turn(db,settings(db),key,ended,usage,"Private calendar review")
+                _complete_turn(db,settings(db),key,ended,usage,getattr(calendar_review,"title","Private calendar review"))
             return True
         with database(path) as db:
             # A reporter can refresh between claiming and opening this snapshot.
@@ -2116,6 +2135,16 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 from . import org_generated_tools
                 instructions+=org_generated_tools.offer(db,who,context,schema,inputs,now,lookup=offer_lookup)
                 instructions+=org_candidates.offer(db,now,who,context,schema)
+                if actor=="coordinator" and "management" in schema["properties"]:
+                    from . import org_assembly_review
+                    if org_assembly_review.available(db):
+                        context["team_review"]=True
+                        actions=schema["properties"]["management"]["properties"]["action"]["enum"]
+                        if "organize" not in actions:
+                            actions.append("organize")
+                        instructions+=("\nYou also manage onboarding. Use management.action=organize when a new "
+                                       "team review is useful. You'll see qualifications, reporting lines and verified "
+                                       "contributions and can change assignments then. New applications prompt their own review.")
                 instructions+=org_personal.offer(db,who,context,schema,now,worker=inputs,browse=offer_lookup)
                 from . import org_calendar_updates
                 instructions+=org_calendar_updates.offer(db,swarm,who,context,inputs,now)

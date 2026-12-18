@@ -129,7 +129,17 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #pages{flex-wrap:wrap;gap:6px;margin-top:10px}
 #pages button{padding:6px 10px}
 #recent,#secret,#messages{overflow-wrap:anywhere}
-#secret,#enrollment,#compute-secret{display:block;background:var(--bg);border-radius:8px;margin:16px 0;padding:12px;font:14px/1.5 var(--mono);user-select:all}
+#secret,#enrollment,#compute-secret,#invitation-value{display:block;background:var(--bg);border-radius:8px;margin:16px 0;padding:12px;font:14px/1.5 var(--mono);user-select:all}
+#hosting{margin-top:20px;padding-block:22px}
+#hosting>summary{font-size:19px;cursor:pointer}
+#hosting>.row{margin-block:14px}
+#hosting-message{margin:0}
+#assembly{border-block:1px solid var(--hair);padding-block:18px;margin-bottom:22px}
+#assembly p{margin:9px 0;max-width:78ch}
+#assembly p:empty{display:none}
+#assembly-counts{font-variant-numeric:tabular-nums;color:var(--fg)}
+#assembly .buttons{flex-wrap:wrap}
+#invitation-value{max-height:10em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #resources{margin-top:20px;padding-block:22px}
 #resources summary{font-size:19px;cursor:pointer}
 #resources .pill{vertical-align:middle;margin-left:5px}

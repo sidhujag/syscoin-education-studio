@@ -123,7 +123,7 @@ const liveDelivery=new Map([
 export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
-  const media=mediaDraft({api,hint,changed:showQuestion,model,locked:()=>input.readOnly||busy()||!!steering.selected()||$("send").hidden});
+  const media=mediaDraft({api,hint,changed:showQuestion,model,locked:()=>active?.independent||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh,name);
   const author=id=>id==="owner"?"You":name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
@@ -253,8 +253,9 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
   function hasDraft(){
     return !!(input.value||target||media.list().length);
   }
-  function begin({title,sub,group=false,person=false,owner=true}){
-    active={title,sub,group,person,owner};
+  function begin({title,sub,group=false,person=false,owner=true,independent=false}){
+    active={title,sub,group,person,owner,independent};
+    $("attach").hidden=independent;
     text("person",title);text("sector",sub);
     text("chat-avatar",group?"#":initials(title));
     $("detail").classList.toggle("view-only",!owner);
@@ -465,7 +466,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
       }
     }
     const phase=speaking===selected?"Speaking":p?.live?.filter(job=>!job.threads?.includes(relevant)).map(job=>job.label).join(" · ");
-    if(p)text("sector",phase||(!p.live&&p.working?"Working now":active.sub));
+    if(p)text("sector",p.independent?"Independent worker · Text only":phase||(!p.live&&p.working?"Working now":active.sub));
     $("sector").classList.toggle("live",!!phase);
     const activity=$("typing");
     activity.hidden=!focused.length;

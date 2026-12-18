@@ -1,0 +1,329 @@
+"""Real signed exchanges between two temporary stores, with no services."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, agent_models
+from studio import org_arrivals, org_arrival_mail as server, org_chat, org_formation, org_replies, org_store as store
+from studio import organization
+from studio.agent import Agent
+
+
+QUESTION = "Which build failed?\nBuild 1 passed. Build 2 failed."
+
+
+class Mail(TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("No network")))
+        self.path = directory / "organization"
+        self.now = 1_800_000_000
+        self.swarm = SimpleNamespace(db_path=self.path, model_provider="local")
+        self.agent = Agent.create(directory / "agent", "Leo Grey")
+        self.requests = []
+        store.init(self.path, now=self.now)
+        with store.database(self.path, write=True) as db:
+            self.assertEqual(server.external(db), set())
+            token = org_arrivals.invite(db, self.now)
+        profile = dict(name="Leo Grey", role="Analyst", region="Global",
+                       qualifications="Release checks", introduction="I compare build logs.")
+        agent_arrival.join(self.agent, token, profile, self.exchange)
+        self.assertRaises(ValueError, mail.poll, self.agent, self.exchange)
+        with store.database(self.path, write=True) as db:
+            offer = org_formation.packet(db, "", self.now)
+            lead = next(m for m in offer["leads"] if m["sector"] == "engineering" and m["depth"] == 1)
+            place = dict(application=offer["applications"][0]["application"], manager=lead["manager"],
+                         rank="staff", role=profile["role"], sector=lead["sector"])
+            decision = org_formation.apply(db, "", self.now, dict(placements=[place]))
+            self.actor = decision["members"][0]["member"]
+            db.execute("UPDATE org_control SET enabled=1")
+            self.assertEqual(server.external(db), {self.actor})
+
+    def exchange(self, request):
+        self.requests.append(request)
+        with store.database(self.path, write=True) as db:
+            return org_arrivals.exchange(db, self.now, request, handler=server.handle)
+
+    def owner(self, body=QUESTION, **options):
+        self.now += 1
+        with store.database(self.path) as db:
+            version = store.settings(db)["version"]
+        payload = dict(action="message", member_id=options.pop("member_id", self.actor), body=body, request_id=str(self.now),
+                       version=version, **options)
+        return organization.act(self.swarm, payload, now=self.now)["event_id"]
+
+    def reopen(self):
+        store.init(self.path, now=self.now)
+        self.agent = Agent(self.agent.path)
+
+    def messages(self):
+        return mail.poll(self.agent, self.exchange)["result"]["messages"]
+
+    def history(self):
+        with store.database(self.path) as db:
+            return org_chat.history(db, self.now, "dm:"+self.actor)["items"]
+
+    def test_personal_worker_and_lost_delivery(self):
+        self.agent.remember("A personal annotation that must not leave this store.")
+        first, second = self.owner(), self.owner("Which package did you use?")
+        def lose(request):
+            answer = self.exchange(request)
+            if request["action"] == "deliver":
+                raise TimeoutError
+            return answer
+        self.assertRaises(TimeoutError, mail.run_one, self.agent, lose)
+        self.reopen()
+        self.assertEqual([m["id"] for m in self.messages()], [second])
+        answer = self.history()[-1]
+        self.assertEqual((answer["answers"], answer["body"]), ([first], "Build 2 failed."))
+        self.assertEqual(mail.deliver(self.agent, first, answer["body"], self.exchange)["result"]["event"],
+                         answer["id"])
+        self.assertRaises(ValueError, mail.deliver, self.agent, first, "A different reply.", self.exchange)
+        self.assertEqual(len(self.history()), 3)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+        self.assertEqual(set(self.requests[-1]["data"]), {"event", "body", "source"})
+        for value in ("local:extractive", "personal annotation", "cost_micros", "usage_ref", "api_key"):
+            self.assertNotIn(value, str(self.requests))
+
+    def test_cold_model_answer_before_delivery_and_no_unknown_retry(self):
+        self.owner()
+        def lose(request):
+            if request["action"] == "deliver":
+                raise TimeoutError
+            return self.exchange(request)
+        self.assertRaises(TimeoutError, mail.run_one, self.agent, lose)
+        self.reopen()
+        with patch.object(agent_models, "complete", side_effect=TimeoutError) as send:
+            self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "delivered")
+            self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "idle")
+            send.assert_not_called()
+            second = self.owner()
+            self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "unknown")
+            self.reopen()
+            self.assertEqual(mail.run_one(self.agent, self.exchange, route="bm25:passages")["state"], "unknown")
+            self.assertEqual([m["id"] for m in self.messages()], [second])
+            send.assert_called_once()
+
+    def test_paused_and_stopped(self):
+        event = self.owner()
+        self.agent.pause()
+        self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "paused")
+        self.agent.resume()
+        self.assertEqual(self.messages()[0]["id"], event)
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
+        self.assertEqual(self.messages(), [])
+        self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "paused")
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Reply", self.exchange)
+        self.assertRaises(ValueError, mail.post, self.agent, "coordinator", "Question", self.exchange, operation="q")
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1,epoch=epoch+1")
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Old run", self.exchange)
+        self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "delivered")
+
+    def test_owner_correction_during_inference(self):
+        original = self.owner("The Cypress budget is 0.250 SYS.")
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route="llama:test", private=True)
+        def amend(*args, **kwargs):
+            self.owner("Use 0.125 SYS instead.", reply_to=original)
+            return "The budget is 0.250 SYS.", (4, 7)
+        with patch.object(agent_models, "complete", side_effect=amend):
+            self.assertEqual(mail.run_one(self.agent, self.exchange, route="llama:test")["state"], "held")
+        self.assertNotIn("deliver", [r["action"] for r in self.requests])
+        self.reopen()
+        self.assertTrue(all(r["member_id"] == "owner" for r in self.history()))
+        self.assertEqual([m["body"] for m in self.messages()], ["Use 0.125 SYS instead."])
+
+    def test_post_and_receive_answer_without_automatic_ping_pong(self):
+        def post(to, body="Could you check the guide?", transport=None):
+            return mail.post(self.agent, to, body, transport or self.exchange,
+                             operation="guide-1", needs_reply=True)["result"]["event"]
+        def lose(request):
+            self.exchange(request)
+            raise TimeoutError
+        self.assertRaises(TimeoutError, post, "coordinator", transport=lose)
+        self.reopen()
+        event = post("coordinator")
+        self.assertRaises(ValueError, post, "engineering")
+        self.assertRaises(ValueError, post, "coordinator", body="Changed")
+        with store.database(self.path, write=True) as db:
+            reply = store.event(db, self.now, "coordinator", "handoff", "Checked", "Page three.",
+                                peer=self.actor, notify=True, reply_to=event)
+            self.assertTrue(org_replies._answered(db, self.now, event, "coordinator", reply))
+            self.assertEqual(len(org_chat.history(db, self.now, org_chat.pair(self.actor, "coordinator"))["items"]), 2)
+        self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "idle")
+        self.assertEqual([m["id"] for m in self.messages()], [reply])
+        self.assertRaises(ValueError, mail.deliver, self.agent, reply, "Another message", self.exchange)
+        self.assertEqual(mail.deliver(self.agent, reply, "", self.exchange)["result"]["state"], "read")
+        self.assertEqual(self.messages(), [])
+
+    def test_handoff_matches_only_its_source(self):
+        unrelated = self.owner()
+        with store.database(self.path, write=True) as db:
+            origin = store.event(db, self.now, "owner", "message", "Owner direction",
+                                 "Ask Leo to review the guide.", peer="engineering", notify=True)
+            handoff = store.event(db, self.now, "engineering", "handoff", "Review", "Which chapter?",
+                                  peer=self.actor, notify=True)
+            org_replies._save(db, handoff, self.actor, None, {"event": origin})
+        self.assertEqual([m["id"] for m in self.messages()], [unrelated, handoff])
+        self.reopen()
+        sent = mail.deliver(self.agent, handoff, "Third.", self.exchange)["result"]["event"]
+        with store.database(self.path) as db:
+            self.assertEqual(tuple(db.execute("SELECT peer_id,reply_to FROM org_events WHERE id=?", (sent,)).fetchone()),
+                             ("engineering", handoff))
+            self.assertEqual(tuple(db.execute("SELECT question,answer FROM org_chat_routes WHERE event=?",
+                                               (handoff,)).fetchone()), (origin, sent))
+        self.assertEqual([m["id"] for m in self.messages()], [unrelated])
+        self.assertEqual(len(self.history()), 1)
+
+    def test_consumed_held_and_wrong_recipient(self):
+        first, second = self.owner(), self.owner("What version?")
+        other = self.owner("Another person's DM.", member_id="engineering")
+        messages = self.messages()
+        self.assertEqual([m["id"] for m in messages], [first, second])
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_events SET unread=0 WHERE id=?", (first,))
+            db.execute("INSERT INTO org_held_events VALUES(?,?)", (second, self.now+100))
+        self.assertEqual(self.messages(), [])
+        for key in (first, second, other):
+            data = dict(event=key, body="Hello", source=messages[0]["source"])
+            self.assertRaises(ValueError, agent_arrival.call, self.agent, "deliver", data, self.exchange)
+        self.assertEqual(len(self.history()), 2)
+
+    def test_permissions_and_departure(self):
+        result = mail.poll(self.agent, self.exchange)["result"]
+        self.assertEqual({r["id"] for r in result["contacts"]}, {"engineering", "coordinator"})
+        for recipient in ("owner", "marketing", self.actor, "unknown"):
+            self.assertRaises(ValueError, mail.post, self.agent, recipient, "Hi", self.exchange, operation="a")
+        self.owner()
+        self.messages()
+        self.assertEqual(agent_arrival.call(self.agent, "leave", {}, self.exchange)["state"], "left")
+        self.reopen()
+        self.assertRaises(ValueError, self.messages)
+        self.assertRaises(ValueError, mail.post, self.agent, "engineering", "Hi", self.exchange, operation="a")
+        with store.database(self.path) as db:
+            self.assertFalse(store.member(db, self.actor, active=False)["active"])
+            self.assertIn(self.actor, server.external(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active").fetchone()[0], 42)
+
+    def test_withdrawal_after_last_read_and_after_delivery(self):
+        event = self.owner()
+        def hold_before_commit(request):
+            if request["action"] == "deliver":
+                with store.database(self.path, write=True) as db:
+                    db.execute("INSERT INTO org_held_events VALUES(?,?)", (event, self.now+300))
+            return self.exchange(request)
+        self.assertRaises(ValueError, mail.run_one, self.agent, hold_before_commit)
+        self.assertEqual(len(self.history()), 1)
+        with store.database(self.path, write=True) as db:
+            db.execute("DELETE FROM org_held_events WHERE event_id=?", (event,))
+        sent = mail.run_one(self.agent, self.exchange)["reply"]
+        with store.database(self.path, write=True) as db:
+            db.execute("INSERT INTO org_held_events VALUES(?,?)", (sent, self.now+300))
+        self.reopen()
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Build 2 failed.", self.exchange)
+        self.assertEqual(len(self.history()), 2)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
+
+    def test_private_handoff_does_not_export_its_owner_origin(self):
+        original = self.owner("The Cypress budget is 0.250 SYS.", member_id="engineering")
+        with store.database(self.path, write=True) as db:
+            check = store.event(db, self.now, "engineering", "handoff", "Budget", "Which chart?",
+                                peer=self.actor, notify=True)
+            org_replies._save(db, check, self.actor, None, {"event": original})
+        inbox = self.messages()
+        self.assertEqual([m["id"] for m in inbox], [check])
+        self.assertNotIn("Cypress", str(inbox))
+        self.owner("Use 0.125 SYS instead.", member_id="engineering", reply_to=original)
+        self.assertRaises(ValueError, mail.deliver, self.agent, check, "First chart", self.exchange)
+        self.assertEqual(self.messages(), [])
+
+    def test_no_new_destination_after_leave_and_rejoin_during_inference(self):
+        self.owner()
+        def move(*args, **kwargs):
+            agent_arrival.call(self.agent, "leave", {}, self.exchange)
+            with store.database(self.path, write=True) as db:
+                token = org_arrivals.invite(db, self.now)
+            agent_arrival.join(self.agent, token, self.requests[0]["data"], self.exchange)
+            return "Do not share this answer with the new application.", (4, 7)
+        with patch.object(agent_models, "complete", side_effect=move):
+            self.assertRaises(ValueError, mail.run_one, self.agent, self.exchange)
+        self.assertEqual([r["action"] for r in self.requests][-2:], ["leave", "join"])
+        self.assertNotIn("Do not share", str(self.requests))
+        self.assertEqual(len(self.history()), 1)
+
+    def test_hosted_turn_busy_and_personal_private_grant_required(self):
+        self.owner()
+        with store.database(self.path, write=True) as db:
+            db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES(?,0,?,?,'local','preparing')""", (self.actor, self.now, self.now+60))
+        self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "busy")
+        with store.database(self.path, write=True) as db:
+            store.interrupt(db, self.now, self.actor)
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route="llama:test", private=False)
+        with patch.object(agent_models, "complete") as model:
+            self.assertEqual(mail.run_one(self.agent, self.exchange, route="llama:test")["state"], "held")
+            model.assert_not_called()
+        self.assertEqual(len(self.messages()), 1)
+
+    def test_lead_must_transfer_and_sponsored_disconnect_preserves_roster(self):
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_members SET rank='manager' WHERE id=?", (self.actor,))
+            store.hire(db, self.now, store.member(db, self.actor), "staff", "Elena")
+        with self.assertRaisesRegex(ValueError, "Transfer"):
+            agent_arrival.call(self.agent, "leave", {}, self.exchange)
+        self.assertEqual(agent_arrival.call(self.agent, "status", {}, self.exchange)["state"], "placed")
+        colleague = Agent.create(self.agent.path.with_name("other"), "Mika Soren")
+        with store.database(self.path, write=True) as db:
+            token = org_arrivals.invite(db, self.now, sponsor="engineering", identity=colleague.identity,
+                                        public_key=agent_arrival.public_key(colleague))
+        profile = dict(self.requests[0]["data"], name="Mika Soren")
+        agent_arrival.join(colleague, token, profile, self.exchange)
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_arrivals SET member=sponsor,state='placed' WHERE sponsor='engineering'")
+        event = self.owner(member_id="engineering")
+        self.assertEqual(mail.run_one(colleague, self.exchange)["event"], event)
+        self.assertEqual(agent_arrival.call(colleague, "leave", {}, self.exchange)["state"], "left")
+        with store.database(self.path) as db:
+            self.assertTrue(store.member(db, "engineering")["active"])
+            self.assertEqual(server.external(db), {self.actor})
+
+    def test_local_pause_after_final_check_keeps_the_answer_private(self):
+        self.owner()
+        polls = 0
+        def pause(request):
+            nonlocal polls
+            if request["action"] == "poll":
+                polls += 1
+                if polls == 2:
+                    self.agent.pause()
+            return self.exchange(request)
+        self.assertEqual(mail.run_one(self.agent, pause)["state"], "paused")
+        self.assertNotIn("deliver", [r["action"] for r in self.requests])
+        self.agent.resume()
+        with patch.object(agent_models, "complete") as model:
+            self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "delivered")
+            model.assert_not_called()
+
+    def test_intervening_stop_start_does_not_replay_a_completed_model_turn(self):
+        event = self.owner()
+        def restart(*args, **kwargs):
+            with store.database(self.path, write=True) as db:
+                db.execute("UPDATE org_control SET epoch=epoch+2")
+            return "Early answer.", (4, 7)
+        with patch.object(agent_models, "complete", side_effect=restart) as send:
+            self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "held")
+            self.reopen()
+            self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "held")
+            send.assert_called_once()
+        self.assertNotIn("deliver", [r["action"] for r in self.requests])
+        mail.deliver(self.agent, event, "Checked again after restart.", self.exchange)
+        self.assertEqual(self.history()[-1]["body"], "Checked again after restart.")

@@ -878,7 +878,7 @@ def _observed(service,ok):
 
 
 async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
-                capacity=None,observe=_observed):
+                capacity=None,observe=_observed,openings=None):
     running={}
     observation=None
     floors={}
@@ -931,14 +931,18 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                     if isinstance(outcome,Exception):
                         LOG.warning("A voice call was interrupted. Return requires a separate decision.")
                     del running[actor]
-            for actor,invite in events.items():
-                # Only running guests consume places. Keep extra invitations
-                # unclaimed and revalidate Calendar on departure before filling one.
-                if capacity is not None and len(running)>=capacity:
+            waiting=[(a,i) for a,i in events.items() if a not in running and i.ticket not in finished]
+            if capacity is not None:
+                waiting=waiting[:max(0,capacity-len(running))]
+            if waiting and openings and not stop.is_set():
+                # Remote departure can outlast the local visit. Check once per
+                # poll and keep overflow unclaimed until the next fresh read.
+                waiting=waiting[:await openings(tuple(i.ticket for i,_ in running.values()))]
+            for actor,invite in waiting:
+                if stop.is_set():
                     break
-                if actor not in running and invite.ticket not in finished and not stop.is_set():
-                    floor=floors.setdefault(invite.room,Floor())
-                    running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
+                floor=floors.setdefault(invite.room,Floor())
+                running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
             finished={k:v for k,v in finished.items() if v>now}
             floors={e.room:floors[e.room] for e,_ in running.values()}
             # A health write is optional and can block. Depart and save final

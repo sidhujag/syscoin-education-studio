@@ -199,6 +199,8 @@ class Host(IsolatedAsyncioTestCase):
 
 
 class Linked(IsolatedAsyncioTestCase):
+    capacity=1
+
     def setUp(self):
         f=self.f=fixtures.Invited()
         self.addCleanup(f.doCleanups)
@@ -251,7 +253,7 @@ class Linked(IsolatedAsyncioTestCase):
 
     def linked(self):
         return link._linked(self.service,self.stop,self.current,self.observe,"revision-1",
-                            Obj(wait_closed=self.lease.wait),self.lobby,self.api,1)
+                            Obj(wait_closed=self.lease.wait),self.lobby,self.api,self.capacity)
 
     async def wait(self,check):
         async with asyncio.timeout(4):
@@ -319,6 +321,91 @@ class Linked(IsolatedAsyncioTestCase):
         with self.f.db() as db:
             self.assertFalse(db.execute("SELECT enabled FROM org_control").fetchone()[0])
             self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE status IN ('opening','live')").fetchone())
+
+    async def test_two_workers_wait_for_terminal_departure_before_claiming_third_guest(self):
+        from urllib.parse import parse_qs
+        self.capacity=2
+        with self.f.db(True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                        VALUES('marketing','email','agentmail','marketing',?,'fake',?)""",
+                       (fixtures.guest("marketing")["email"],self.f.now))
+        self.page["items"][0]["attendees"].append(fixtures.guest("marketing"))
+        bots={}
+        checks=[]
+        api=self.api
+        def participant(path,body=None):
+            if path.startswith("?states="):
+                states=parse_qs(path[1:])["states"]
+                rows=[r.copy() for r in bots.values() if r["state"] in states]
+                checks.append((self.session.get.call_count,[r["state"] for r in rows]))
+                return dict(results=rows,next=None,previous=None)
+            if path.startswith("?"):
+                return api(path)
+            if not path:
+                ident=api(path,body)["id"]
+                bots[ident]=dict(id=ident,state="waiting_room",deduplication_key=body["deduplication_key"])
+                return bots[ident]
+            row=bots[path.split("/")[1]]
+            if path.endswith("/leave"):
+                self.leaves.append(path)
+                row["state"]="leaving"
+            return row.copy()
+        self.api=participant
+        await self.worker()
+        await self.wait(lambda:len(bots)==2)
+        await self.wait(lambda:self.session.get.call_count>=3)
+        self.assertEqual(len(checks),1)
+        self.page["items"]=[fixtures.event(attendees=[fixtures.guest(),fixtures.guest("marketing")])]
+        await self.wait(lambda:len(checks)>=3)
+        self.assertIn("leaving",checks[-1][1])
+        self.assertEqual(len(self.leaves),1)
+        prior=bots[self.leaves[0].split("/")[1]]
+        prior["state"]="post_processing"
+        await self.wait(lambda:"post_processing" in checks[-1][1])
+        self.assertEqual(len(self.calls),2)
+        with self.f.db() as db:
+            self.assertEqual(tuple(db.execute("""SELECT state,bot FROM org_attendance
+                                                WHERE actor='marketing'""").fetchone()),("ready",""))
+            self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE actor='marketing'").fetchone())
+        prior["state"]="ended"
+        await self.wait(lambda:len(self.calls)==3)
+        self.assertEqual(self.calls[-1]["bot_name"],"Romi Tejada")
+        self.assertEqual(len({call["deduplication_key"] for call in self.calls}),3)
+        self.assertEqual(len(checks),len({poll for poll,_ in checks}))
+
+    async def test_prior_lease_occupant_and_later_invitation_withdrawal(self):
+        polls=[]
+        api=self.api
+        def occupied(path,body=None):
+            if path.startswith("?states="):
+                polls.append(self.session.get.call_count)
+                return dict(results=[dict(id="bot_prior",state="leaving",deduplication_key=None)])
+            return api(path,body)
+        self.api=occupied
+        await self.worker()
+        await self.wait(lambda:len(polls)>=3)
+        self.page["items"]=[]
+        await self.wait(lambda:self.session.get.call_count>=polls[-1]+3)
+        self.assertEqual(len(polls),len(set(polls)))
+        self.assertFalse(self.calls)
+        self.assertFalse(self.leaves)
+
+    def test_remote_slots_count_each_inflight_create_once_and_fail_closed(self):
+        page={}
+        def free():
+            return link._openings(lambda _:page,2,("held",))
+        page.update(results=[])
+        self.assertEqual(free(),1)
+        row={"state":"joining","deduplication_key":"studio-held"}
+        page.update(results=[row])
+        self.assertEqual(free(),1)
+        row["deduplication_key"]="studio-other"
+        self.assertEqual(free(),0)
+        page.update(next="another page",results=[])
+        self.assertEqual(free(),0)
+        page.update(next=None,results=[{}])
+        with self.assertRaisesRegex(link._Unavailable,"participant"):
+            free()
 
     async def test_revocation_during_lobby_leaves(self):
         task=await self.worker()

@@ -14,7 +14,10 @@ HERE = Path(__file__).resolve().parent
 SOCKET = HERE / "run" / "voice.sock"
 PARTICIPANTS = ("first", "second")
 ACTIVE = ("joining", "joined_recording", "joined_not_recording", "waiting_room",
-          "joined_recording_paused", "joining_breakout_room", "leaving_breakout_room")
+          "joined_recording_paused", "joined_recording_permission_denied",
+          "joining_breakout_room", "leaving_breakout_room", "staged")
+OCCUPIED = ACTIVE + ("ready", "leaving", "post_processing")
+RECOVER = "clean_up_bots_with_heartbeat_timeout_or_that_never_launched"
 
 
 def send(**fields):
@@ -45,12 +48,32 @@ def request(token, path, post=False):
         conn.close()
 
 
+def occupied(token):
+    # This is a single-purpose project. Only retain an identity and state.
+    path = "?" + "&".join("states=" + item for item in OCCUPIED)
+    return {r["id"]: r["state"] for r in request(token, path)["results"]
+            if r.get("state") in OCCUPIED and re.fullmatch(r"bot_[a-zA-Z0-9_-]+", r.get("id", ""))}
+
+
+def recover(token, prior):
+    # Run only on an idle challenge with a persistent reservation. Attendee
+    # checks the actual heartbeat. Passage of time here never releases a slot.
+    try:
+        now = set(occupied(token))
+        if prior.intersection(now):
+            subprocess.run(["docker", "compose", "run", "--no-deps", "--rm", "-d",
+                            "--entrypoint", "python3", "api", "-B", "manage.py", RECOVER],
+                           cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=8)
+        return now
+    except Exception:
+        # Capacity remains unavailable until the API confirms a terminal state.
+        return prior
+
+
 def depart(token):
-    # The project belongs to this connector alone. Never fetch meeting transcripts.
-    path = "?" + "&".join("states=" + item for item in ACTIVE)
-    for row in request(token, path)["results"]:
-        ident = row.get("id", "")
-        if row.get("state") in ACTIVE and re.fullmatch(r"bot_[a-zA-Z0-9_-]+", ident):
+    for ident, state in occupied(token).items():
+        if state in ACTIVE:
             try:
                 request(token, "/" + ident + "/leave", True)
             except Exception:
@@ -85,6 +108,7 @@ def main():
         # Reconcile an earlier hard exit before exposing any new admission.
         depart(token)
         index = 0
+        lingering = set()
         try:
             send(token=token, socket=str(SOCKET), capacity=len(PARTICIPANTS))
             while select.select([sys.stdin], [], [], 50)[0]:
@@ -97,6 +121,7 @@ def main():
                 elif isinstance(message, dict) and set(message) == {"probe"}:
                     send(ok=probe(PARTICIPANTS[index % len(PARTICIPANTS)], message["probe"]))
                     index += 1
+                    lingering = recover(token, lingering)
                 else:
                     break
         finally:

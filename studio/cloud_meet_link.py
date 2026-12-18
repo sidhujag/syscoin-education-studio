@@ -17,6 +17,12 @@ _ORIGIN="wss://studio-voice.internal:8443"
 _RECHECK=5
 _ALIVE=15
 _PROBE=180
+# Attendee edcbb5e BotEventManager.get_in_meeting_states_q_filter counts
+# even leaving and post_processing against the project concurrency limit.
+_OCCUPIED=("joining","joined_recording","joined_not_recording","waiting_room",
+           "joined_recording_paused","joining_breakout_room","leaving_breakout_room",
+           "joined_recording_permission_denied","leaving","post_processing",
+           "connecting","connected","disconnecting")
 
 
 class _Unavailable(Exception):
@@ -84,11 +90,30 @@ async def _keepalive(proc,lobby):
 
 
 def _authenticated(api):
-    # A health endpoint alone cannot verify the project. Never fetch the bot list.
+    # A health endpoint alone cannot verify the project. Check without reading visits.
     try:
         page=api("?deduplication_key=studio-readiness-"+secrets.token_hex(16))
         if page.get("results")!=[] or page.get("next"):
             raise ValueError()
+    except Exception:
+        raise _Unavailable("participant") from None
+
+
+def _openings(api,capacity,tickets):
+    """Include in-flight creates and other occupants of this dedicated project."""
+    try:
+        page=api("?"+"&".join("states="+state for state in _OCCUPIED))
+        rows=page["results"]
+        if not isinstance(rows,list) or any(row["state"] not in _OCCUPIED for row in rows):
+            raise ValueError()
+        if page.get("next"):
+            return 0
+        # A local reservation may not have reached Attendee yet. Count it
+        # once, even if it became visible while the request was in flight.
+        pending={"studio-"+ticket for ticket in tickets}
+        for row in rows:
+            pending.discard(row.get("deduplication_key"))
+        return max(0,capacity-len(rows)-len(pending))
     except Exception:
         raise _Unavailable("participant") from None
 
@@ -176,12 +201,14 @@ async def _linked(service,stop,current,observed,binding,proc,lobby,api,capacity)
             except Exception:
                 pass
 
-    async def admit(*args):
+    async def openings(tickets):
         try:
-            await asyncio.to_thread(_authenticated,api)
+            return await asyncio.to_thread(_openings,api,capacity,tickets)
         except _Unavailable:
             fail("participant")
-            return
+            return 0
+
+    async def admit(*args):
         await asyncio.to_thread(valid)
         await cloud_meet.visit(*args,authorize=valid)
 
@@ -206,7 +233,8 @@ async def _linked(service,stop,current,observed,binding,proc,lobby,api,capacity)
     # A Google error suspends participation through the regular watch. The
     # SSH lease stays open and the next scheduled poll can restore readiness.
     watcher=asyncio.create_task(cloud_meet.watch(service,calendar,api,lobby,halt,
-                                               capacity=capacity,observe=health,attend=admit))
+                                               capacity=capacity,observe=health,attend=admit,
+                                               openings=openings))
     lease=asyncio.create_task(proc.wait_closed())
     monitor=asyncio.create_task(guard())
     pulses=asyncio.create_task(_keepalive(proc,lobby))

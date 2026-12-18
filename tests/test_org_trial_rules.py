@@ -31,11 +31,11 @@ class TrialRules(TestCase):
 
     def old_gate(self,db,weak_job=None,*,previous="org_freeze_trial_rule"):
         # Simulate a workspace which already completed the previous replay.
-        old=db.execute("SELECT sql FROM sqlite_master WHERE name='org_freeze_trial_rule_v3'").fetchone()[0]
-        db.execute("DROP TRIGGER org_freeze_trial_rule_v3")
+        old=db.execute("SELECT sql FROM sqlite_master WHERE name='org_freeze_trial_rule_v4'").fetchone()[0]
+        db.execute("DROP TRIGGER org_freeze_trial_rule_v4")
         if weak_job:
             db.execute("UPDATE org_task_provenance SET trial_rule=? WHERE job=?",(json.dumps(OBSERVE),weak_job))
-        db.execute(old.replace("org_freeze_trial_rule_v3",previous))
+        db.execute(old.replace("org_freeze_trial_rule_v4",previous))
 
     def test_incompatible_selections_never_reserve_and_mistaken_pass_stays_pending(self):
         with self.lab.write() as db:
@@ -195,6 +195,44 @@ class TrialRules(TestCase):
                 self.assertEqual(org_evidence._rule(task,False),EQUAL)
         for criterion in ("Use two executions.", "Require two independent executions in the report."):
             self.assertEqual(org_evidence._rule(dict(kind="research",criterion=criterion),False),OBSERVE)
+
+    def test_published_count_used_as_a_local_reproduction_target(self):
+        for brief,criterion in (
+                ("Reproduce the paper's two executions using the Studio compute pool.",GENERIC),
+                ("Reproduce the paper's two executions using the Studio compute pool and add one run as a control.",GENERIC),
+                ("The authors reported two executions.","Repeat them locally."),
+                ("The study reports four runs.","Require two local runs."),
+                ("Re-run the two trials described by the authors.",GENERIC),
+                ("The study reports five runs. Reproduce its authors' two executions locally.",GENERIC),
+                ("Report the study's four executions and reproduce the paper's two executions locally.",GENERIC),
+                ("The authors reported four executions and we need two local executions from the compute pool.",GENERIC),
+                ("Summarize four executions from the paper and use two executions from the Studio compute pool.",GENERIC)):
+            with self.subTest(brief=brief):
+                task=dict(kind="research",brief=brief,criterion=criterion)
+                self.assertEqual(org_evidence._rule(task,False),OBSERVE)
+                with self.assertRaises(store.Conflict):
+                    org_evidence._rule(dict(task,minimum_executions=1),True)
+        with self.lab.write() as db:
+            task=self.owner(db,"Reproduce the paper's two executions using the Studio compute pool.",GENERIC)
+            ctx=self.lab.runs(db,repeat="0.5")
+            self.assertEqual(ctx["research_assignment"]["trial_rule"],OBSERVE)
+            for refs in ([],[1],[1,2]):
+                with self.assertRaises(store.Conflict):
+                    self.lab.trial_task(db,ctx,refs,**task,minimum_executions=0,trial_check="")
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            job=self.lab.trial_task(db,ctx,[1,3],**task)
+            self.assertEqual(org_research.binding(db,job)["trial_rule"],OBSERVE)
+
+    def test_no_local_reproduction_retains_independent_measurements(self):
+        for instruction in ("Do not reproduce them locally.", "Do not use the Studio compute pool.",
+                            "Don't repeat the measurements."):
+            with self.subTest(instruction=instruction):
+                task=dict(kind="research",brief="Summarize the four executions described by its authors.",
+                          criterion="Cite the published values only. "+instruction)
+                self.assertEqual(org_evidence._rule(task,False),{})
+                self.assertEqual(org_evidence._rule(task,False,OBSERVE),OBSERVE)
+                task["criterion"]+=" Separately, use two independent executions from the Studio compute pool."
+                self.assertEqual(org_evidence._rule(task,False),OBSERVE)
 
     def test_earlier_unlinked_promotion_loses_credit_but_preserves_vote_and_invoice(self):
         with self.lab.write() as db:

@@ -211,7 +211,7 @@ _NUMBERS={word:i for sequence in ("one two three four five six seven eight nine 
           for i,word in enumerate(sequence.split(),1)}
 _NUMBERS.update(both=2,ambos=2,ambas=2)
 _REQUIRES=re.compile(r"\b(\d{1,3}|"+'|'.join(_NUMBERS)+r")\s+"
-    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|compute|cpu|gpu)\s+){0,5}"
+    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|compute|cpu|gpu|local|studio)\s+){0,5}"
     r"(?:executions?|trials?|(?:benchmark )?runs?|ejecuci[oó]n(?:es)?|pruebas?)\b")
 _EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\b\s*(?:ids?\s*)?[:=]?\s*"
     r"((?:#\s*)?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&\s*)(?:#\s*)?\d+)*)\b(?![.]\d)")
@@ -224,6 +224,11 @@ _REPORTED_BEFORE=re.compile(r"\b(?:paper|study|report|authors?)(?:'s? | (?:descr
                             r"(?:report|document|list|record)(?:s|ed)?) (?:the )?)$")
 _REPORTED_AFTER=re.compile(
     rf" (?:as )?(?:(?:reported|documented|described|listed|recorded) )?(?:in|by|from) {_PUBLIC_SOURCE}")
+_CLAUSE=re.compile(r"([.!?;,\n]|\b(?:and|but|then)\b)")
+_REPEAT=r"(?:reproduce|replicate|re-?run|repeat)"
+_REPRODUCE=re.compile(rf"\b(?:{_REPEAT}|locally|compute pool|lookup-v1|zksys-rpc-v1|(?:local|studio) (?:runs?|trials?)"
+                      r"|(?:execution|run) (?:ids?|receipts?))\b")
+_NO_REPEAT=re.compile(rf"\b(?:do not|don['’]t|never) (?:{_REPEAT}|run|use (?:the )?(?:studio )?compute pool)\b")
 _COPY=re.compile(r"\b(?:wording|(?:provided|supplied|quoted) (?:copy|text|excerpt|draft)"
                  r"|(?:draft|caption|glossary|excerpt|copy) (?:explicitly )?(?:say|state|mention|include|count|describe)s?"
                  r"|redacción|(?:borrador|glosario|extracto) (?:dice|menciona|incluye))\b")
@@ -261,12 +266,27 @@ def _matching_fixtures(choice,runs):
 
 
 def _measurement_terms(text):
-    """Exclude only counts explicitly attributed to a publication from local requirements."""
+    """Separate published observations from the measurements we must make."""
     def count(m):
-        if _REPORTED_BEFORE.search(text,0,m.start()) or _REPORTED_AFTER.match(text,m.end()):
+        if _REPORTED_BEFORE.search(m.string,0,m.start()) or _REPORTED_AFTER.match(m.string,m.end()):
             return " "
         return m[0]
-    return _REQUIRES.sub(count,text)
+
+    # Attribute each count independently. A local reproduction request
+    # can refer to a paper while a separate clause describes other work.
+    parts=_CLAUSE.split(text)
+    repeat=False
+    for i in range(0,len(parts),2):
+        clause=parts[i]
+        if _REPRODUCE.search(clause) and not _NO_REPEAT.search(clause):
+            repeat=True
+        else:
+            parts[i]=_REQUIRES.sub(count,clause)
+    terms="".join(parts)
+    # The count and the request can be in different approved fields.
+    if repeat and not _REQUIRES.search(terms):
+        return text
+    return terms
 
 
 def _rule(choice,linked,approved=None,*,prior=False):
@@ -309,9 +329,10 @@ def _rule(choice,linked,approved=None,*,prior=False):
         if not mandatory and choice.get("kind")!="review":
             # Asking for independent measurements does not imply matching
             # results. Keep that count even when no receipts were offered.
-            if not (_REQUIRES.search(terms) and (_LOCAL.search(terms) or _NOUN.search(terms))):
+            reproduction=choice.get("kind")=="research" and _REPRODUCE.search(terms)
+            if not (_REQUIRES.search(terms) and (_LOCAL.search(terms) or _NOUN.search(terms) or reproduction)):
                 return {}
-        if not (local or _NOUN.search(text) or (mandatory and re.search(r"\b(?:require|must|two|both|2)\b",terms))):
+        elif not (local or _NOUN.search(text) or (mandatory and re.search(r"\b(?:require|must|two|both|2)\b",terms))):
             return {}
     if mandatory:
         if len(mandatory)>1 or (rule and rule not in mandatory):
@@ -722,7 +743,7 @@ def route_held(db,job):
 
 def legacy_trial_holds(db,job=None):
     """Apply the new proof gate on old read-only snapshots before the first upgrade."""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v3'").fetchone() or not installed(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v4'").fetchone() or not installed(db):
         return []
     held=[]
     for row in db.execute("""SELECT s.id,s.state,s.title,s.kind,s.verify,coalesce(prior.brief,s.brief) AS brief,
@@ -758,14 +779,15 @@ def upgrade_claims(db):
         return
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_digest_v5'").fetchone():
         # Rebuilding the credit index also rebuilds any trial holds in it.
-        db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v3")
+        db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v4")
         _index_claims(db)
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v3'").fetchone():
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v4'").fetchone():
         return
     # Replay the complete assignment once, including count-only requests
     # and the original terms of a manager-authorized retry.
     db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule")
     db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v2")
+    db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v3")
     if "trial_rule" not in {col[1] for col in db.execute("PRAGMA table_info(org_task_provenance)")}:
         db.execute("ALTER TABLE org_task_provenance ADD COLUMN trial_rule TEXT NOT NULL DEFAULT '{}'")
     # Retain the original plan, vote and charge. Held keys are excluded from
@@ -773,7 +795,7 @@ def upgrade_claims(db):
     hold="""INSERT INTO org_review_keys(job,digest,held) VALUES({},'',1)
             ON CONFLICT(job) DO UPDATE SET held=1"""
     db.executemany(hold.format("?"),((job,) for job in legacy_trial_holds(db)))
-    db.execute(f"""CREATE TRIGGER org_freeze_trial_rule_v3 AFTER UPDATE OF trial_rule ON org_task_provenance
+    db.execute(f"""CREATE TRIGGER org_freeze_trial_rule_v4 AFTER UPDATE OF trial_rule ON org_task_provenance
         WHEN NEW.trial_rule IS NOT OLD.trial_rule BEGIN {hold.format("NEW.job")}; END""")
 
 

@@ -132,10 +132,14 @@ class Floor:
         self.speaker=None
         self.until=0
         self.limits={}
+        self.organizers={}
         self.reserved=set()
         self.listeners={}
         self.admitted={}
         self.opened=False
+
+    def organizer(self,invite):
+        return self.organizers.get(invite.ticket,invite.organizer)
 
     def heard(self,actor,name,words,started):
         """Supply the caption of audio suppressed on other Studio tiles, without replaying audio."""
@@ -346,7 +350,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     async def output_audio():
         nonlocal clean_close,last_output,announced,last_input,played_end
         async for event in live:
-            if guidance and not draining:
+            if guidance:
                 guidance.observe(event)
             if event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
@@ -507,6 +511,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         await asyncio.shield(reader)
             reader.cancel()
             await asyncio.gather(reader,*sources,return_exceptions=True)
+            if guidance:
+                await guidance.flush()
             submit()
             if not recorder.done():
                 async with asyncio.timeout(4):
@@ -776,7 +782,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     if track:
                         from .cloud_captions import Captions
                         speakers=Captions(api,bot,int(time.time()*1000))
-                        guidance.organizer=lambda:(speakers.present(invite.organizer)
+                        guidance.organizer=lambda:(speakers.present(floor.organizer(invite))
                             if speakers.watermark and 0<=time.time()*1000-speakers.watermark<5000 else "")
                     reconciled=0
                     presentation=cloud_presentation.Presentation(bot) if incoming else None
@@ -1006,6 +1012,11 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                 # A duration edit alone can shorten the current authorization.
                 # Never extend the original window or wait for the next poll to leave.
                 same=current and replace(current,end=invite.end)==invite
+                if same:
+                    # Labels are ephemeral and may change without a new ticket.
+                    # A superseded poll carries no fresh identity information.
+                    floors[invite.room].organizers[invite.ticket]=(
+                        "" if isinstance(events,_Retained) else current.organizer)
                 if same and current.end<invite.end and not task.done():
                     invite=current
                     running[actor]=(invite,task)
@@ -1018,6 +1029,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                     if invite.ticket in floor.reserved:
                         await asyncio.to_thread(cloud_voice.shorten,service,invite.ticket,invite.end)
                 if task.done() or not same or time.time()>=invite.end:
+                    floors[invite.room].organizers.pop(invite.ticket,None)
                     if timer:=shortened.pop(actor,None):
                         timer.cancel()
                     depart(task,_DEPART if verified else None)

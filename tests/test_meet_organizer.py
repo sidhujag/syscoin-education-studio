@@ -1,10 +1,11 @@
 """Synthetic Calendar reader, public Meet events and a private invitation to speak."""
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock, patch
 
-from studio import cloud_calendar, cloud_captions, cloud_invitation_reader, cloud_live_chat
+from studio import cloud_calendar, cloud_captions, cloud_invitation_reader, cloud_live_chat, cloud_meet
 from tests import test_org_invited as fixtures
 
 
@@ -63,6 +64,29 @@ class Organizer(IsolatedAsyncioTestCase):
         self.room.ingest([],[edge("a",kind="leave",at=1600),edge("a",kind="update",at=1700)],1800)
         self.assertEqual(self.room.present(NAME),"")
 
+    async def test_one_admission_tracks_verified_label_changes_and_removal(self):
+        loop=asyncio.get_running_loop()
+        stop=asyncio.Event()
+        invite=cloud_calendar.Invitation("member","room","link",1,2**40,"guest@example.invalid",organizer=NAME)
+        admitted=[]
+        labels=[]
+        async def visit(_service,_api,_lobby,original,floor):
+            admitted.append((original,floor))
+            await asyncio.Future()
+        def poll(*_):
+            if not admitted:
+                return {invite.actor:invite}
+            original,floor=admitted[0]
+            labels.append(floor.organizer(original))
+            if len(labels)>=3:
+                loop.call_soon_threadsafe(stop.set)
+            return {invite.actor:replace(invite,organizer="Other Name" if len(labels)==1 else "")}
+        with patch.object(cloud_meet,"_poll",poll):
+            async with asyncio.timeout(3):
+                await cloud_meet.watch(None,None,None,None,stop,interval=.01,attend=visit)
+        self.assertEqual(len(admitted),1)
+        self.assertEqual(labels,[NAME,"Other Name",""])
+
     def test_leave_wins_same_millisecond_in_either_order(self):
         events=[edge("a"),edge("a",kind="leave")]
         for order in (events,events[::-1]):
@@ -80,6 +104,7 @@ class Organizer(IsolatedAsyncioTestCase):
         guidance=cloud_live_chat.Guidance(None,None,None,None,lambda:self.room.present(NAME))
         private="bring me into convo"
         guidance._claim=Mock(return_value=(123,2**40))
+        guidance._current=Mock(return_value=True)
         sent=asyncio.Event()
         packets=[]
         async def send(event):

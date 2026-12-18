@@ -1,4 +1,5 @@
 """An owner DM can cue only the original admitted Meet visit, once."""
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
@@ -6,10 +7,10 @@ from importlib.util import find_spec
 import json
 from threading import Barrier
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
-from studio import cloud_briefing, cloud_meet, cloud_voice, org_attendance as attendance
+from studio import cloud_briefing, cloud_live_chat, cloud_live_screen, cloud_meet, cloud_voice, org_attendance as attendance
 from studio import org_meet_chat as queue, org_store as store
 from tests import test_org_runtime as scripted
 from tests.test_org_attendance import ACTOR, PEER, event
@@ -241,6 +242,18 @@ class MeetQueue(TestCase):
         self.acknowledge(visit,message)
         self.assertEqual(self.deliveries(),{message:"received"})
 
+    def test_owner_hold_survives_temporary_loss_of_heartbeat(self):
+        visit=self.join()
+        self.f.now+=40
+        ref=self.ref()
+        message=self.send()
+        self.f.now+=1
+        self.send(body="Wait, don't call on me.",reference=ref)
+        self.f.now+=1
+        cloud_voice.process(self.service,visit.ticket,{},meeting=True)
+        self.assertIsNone(self.claim(visit))
+        self.assertEqual(self.deliveries()[message],"missed")
+
     def test_calendar_cancel_prevents_claim(self):
         visit=self.join()
         message=self.send()
@@ -278,3 +291,93 @@ class MeetQueue(TestCase):
         self.assertEqual(tuple(self.f.one("SELECT message,turn_id FROM org_direct_replies")),(message,None))
         self.assertEqual(self.f.one("SELECT enabled FROM org_control")[0],0)
         self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
+
+
+class GuidanceTiming(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.q=q=MeetQueue()
+        self.addCleanup(q.doCleanups)
+        q.setUp()
+        self.visit=q.join()
+        self.guide=cloud_live_chat.Guidance(q.service,self.visit,"bot_"+ACTOR,lambda:True,lambda:"")
+        self.sent=[]
+
+    def ack(self,key):
+        self.guide.observe(SimpleNamespace(type="session.commentary.appended",client_event_id=key))
+
+    async def pump(self,submit=None):
+        # Finish just one dispatch attempt, including any receipt write.
+        idle=asyncio.Event()
+        class Signal(asyncio.Event):
+            async def wait(self):
+                if not self.is_set():
+                    idle.set()
+                await super().wait()
+        async def send(payload):
+            key=payload["event_id"]
+            self.sent.append(key)
+            if submit:
+                await submit(key)
+            else:
+                self.ack(key)
+        self.guide.ready=Signal()
+        self.guide.ready.set()
+        task=asyncio.create_task(self.guide.run(SimpleNamespace(send=send),lambda:True))
+        try:
+            await asyncio.wait_for(idle.wait(),2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+    async def test_owner_corrects_after_commit_before_send(self):
+        message=self.q.send()
+        def check():
+            self.q.send(body="Wait, don't ask me.")
+            return True
+        self.guide.authorized=check
+        await self.pump()
+        self.assertEqual(self.sent,[])
+        self.assertEqual(self.q.deliveries()[message],"missed")
+
+    async def test_expiry_while_resolving_host_status_is_known_unsent(self):
+        message=self.q.send()
+        def check():
+            self.q.f.now+=45
+            cloud_voice.process(self.q.service,self.visit.ticket,{},meeting=True)
+            return True
+        self.guide.authorized=check
+        await self.pump()
+        self.assertEqual(self.sent,[])
+        self.assertEqual(self.q.deliveries()[message],"missed")
+
+    async def test_only_provably_unsent_transient_status_can_retry(self):
+        message=self.q.send()
+        def timeout():
+            raise cloud_live_screen.StatusUnavailable
+        self.guide.authorized=timeout
+        await self.pump()
+        self.assertEqual(self.sent,[])
+        self.assertEqual(self.q.deliveries()[message],"pending")
+        self.guide.authorized=lambda:True
+        await self.pump()
+        await self.pump()
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(self.q.deliveries()[message],"received")
+
+    async def test_lost_response_then_late_ack_during_second_request(self):
+        first=self.q.send()
+        async def lost(_):
+            raise TimeoutError
+        await self.pump(lost)
+        self.q.f.now+=6
+        self.assertEqual(self.q.deliveries()[first],"unconfirmed")
+        second=self.q.send()
+        async def later(key):
+            self.ack(self.sent[0])
+            await self.guide.flush()
+            self.during=self.q.deliveries()
+            self.ack(key)
+        await self.pump(later)
+        self.assertEqual(self.during,{first:"received",second:"pending"})
+        self.assertEqual(self.q.deliveries(),{first:"received",second:"received"})
+        self.assertEqual(len(set(self.sent)),2)

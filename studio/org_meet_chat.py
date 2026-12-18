@@ -26,6 +26,17 @@ def _connected(db,actor,now,reference):
 def queue(db,now,actor,message,reference,body):
     if not isinstance(reference,str) or not re.fullmatch(r"[0-9a-f]{20}",reference):
         raise ValueError("Choose the current Meet visit.")
+    if re.match(r"^(?:please[ ,]+)?(?:stop|wait|hold on|never ?mind|cancel|don't|do not)\b",
+                body.strip().casefold().replace("’","'")):
+        # The same visit can be between heartbeats. Cancellation must still
+        # win until submission, including while a claim is being committed.
+        # It cannot erase a confirmed receipt or retract a packet already sent.
+        if _installed(db):
+            db.execute("""UPDATE org_meet_chat SET deadline=0 WHERE reference=? AND message<?
+                AND received IS NULL AND deadline>? AND call IN
+                (SELECT id FROM org_calls WHERE actor=? AND channel='Meet')""",
+                (reference,message,now,actor))
+        return
     immediate=_request(body)
     call=_connected(db,actor,now,reference)
     if not call and not immediate:
@@ -37,12 +48,6 @@ def queue(db,now,actor,message,reference,body):
         reference TEXT NOT NULL, deadline INTEGER NOT NULL, cue INTEGER NOT NULL, sent INTEGER, received INTEGER)""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_meet_chat_ready ON org_meet_chat(call,message)
                   WHERE cue AND sent IS NULL""")
-    if call and not immediate and re.match(
-            r"^(?:please[ ,]+)?(?:stop|wait|hold on|never ?mind|cancel|don't|do not)\b",
-            body.strip().casefold().replace("’","'")):
-        db.execute("""UPDATE org_meet_chat SET deadline=? WHERE call=? AND sent IS NULL
-            AND reference=? AND deadline>?""",(now,call["id"],reference,now))
-        return
     db.execute("INSERT INTO org_meet_chat(message,call,reference,deadline,cue) VALUES(?,?,?,?,?)",
                (message,call["id"] if call else None,reference,
                 min(now+LIFETIME,call["expires"]) if call else now,int(immediate)))
@@ -147,6 +152,22 @@ def claim(db,now,invite,bot,deployment,revision):
                       (now,row["message"])).rowcount:
         return
     return row["message"],row["deadline"]
+
+
+def current(db,invite,message,now):
+    """Re-read the committed claim after any wait for the provider or storage."""
+    row=db.execute("""SELECT c.call,c.reference FROM org_meet_chat c JOIN org_calls v ON v.id=c.call
+        WHERE c.message=? AND v.ticket=? AND c.sent IS NOT NULL AND c.received IS NULL
+        AND c.deadline>?""",(message,invite.ticket,now)).fetchone()
+    return bool(row and (call:=_connected(db,invite.actor,now,row["reference"]))
+                and call["id"]==row["call"])
+
+
+def unsent(db,ticket,message,*,retry=False):
+    """Only the claimant can prove it stopped before calling the socket."""
+    db.execute("""UPDATE org_meet_chat SET sent=NULL,deadline=CASE WHEN ? THEN deadline ELSE 0 END
+        WHERE message=? AND sent IS NOT NULL AND received IS NULL
+        AND call=(SELECT id FROM org_calls WHERE ticket=?)""",(retry,message,ticket))
 
 
 def received(db,ticket,message,now):

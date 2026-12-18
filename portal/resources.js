@@ -285,7 +285,11 @@ export function resourcePanel({api,visible,expires,members}){
   function preparation(){
     const slot=$("server").value, s=inventory?.servers[slot], receipt=preparations.get(slot);
     if(!receipt||receipt.revision!==s?.revision)return;
-    if(receipt.state==="ready"&&s.prepare_cpu&&s.last_seen>receipt.observed)return;
+    // A newer check can confirm absence even during the retry cooldown.
+    if(receipt.state==="ready"&&s.last_seen>receipt.observed&&
+        (s.prepare_cpu||(!s.available&&s.cpu_reason==="Local python:3.12-slim image missing"))){
+      preparations.delete(slot);return;
+    }
     return receipt;
   }
   const awaitingReport=(s,current)=>current?.state==="ready"&&s.prepare_cpu&&!s.available;
@@ -301,7 +305,7 @@ export function resourcePanel({api,visible,expires,members}){
       ready:s.available?"CPU job image ready.":"Image ready. CPU availability is checked separately.",
       busy:"The server was busy. Check its status before trying again.",
       failed:"Image preparation failed. Check the server before trying again.",
-      changed:"Preparation skipped because the server report changed.",
+      changed:"Server report changed. Preparation unconfirmed. Check the server before trying again.",
       unconfirmed:uncertainImage
     })[current.state];
     $("cpu-status").hidden=!message;

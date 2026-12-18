@@ -79,6 +79,24 @@ class Preparation(TestCase):
             self.send()
         self.commands.assert_called_once()
 
+    def test_pressure_during_image_checks_prevents_pull(self):
+        def inspect(command,**_):
+            if command[-1]==cloud_machine.CPU_IMAGE:
+                cloud_machine.metrics.return_value={**SAMPLE,"ram_available_mib":800}
+            raise self.missing[int(command[-1]==cloud_machine.CPU_IMAGE)]
+        self.inspect.side_effect=inspect
+        self.assertEqual(self.send()["metrics"]["ram_available_mib"],800)
+        self.commands.assert_not_called()
+
+    def test_attempt_status_is_separate_from_last_check(self):
+        self.inspect.side_effect=[*self.missing,subprocess.TimeoutExpired("inspect",10)]
+        result=self.send()
+        self.assertTrue(result["attempted"])
+        self.assertEqual(result["image_issue"],"timeout")
+        with patch.object(cloud_ssh,"_call",return_value=result):
+            host=cloud_ssh.prepare({"jobs":True,"unit":""})
+        self.assertEqual(host[3:],(cloud_machine.IMAGE_ISSUES["timeout"],True))
+
     def test_failed_pull_does_not_offer_capacity_or_emit_remote_errors(self):
         self.inspect.side_effect=2*self.missing
         self.commands.side_effect=subprocess.CalledProcessError(1,"docker",stderr="private")

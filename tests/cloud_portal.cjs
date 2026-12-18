@@ -22,9 +22,9 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
   args:["--use-fake-device-for-media-stream"]});});
 after(()=>browser?.close());
 
-async function portal(t,{role="owner",width=1150}={}){
+async function portal(t,{role="owner",width=1150,timezoneId}={}){
   const p=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
-    offline:true,serviceWorkers:"block"});
+    offline:true,serviceWorkers:"block",timezoneId});
   p.setDefaultTimeout(4000);
   await p.clock.install({time:new Date(now*1000)});
   const errors=[],reads=[],posts=[],scripts=[];
@@ -6310,6 +6310,24 @@ for(const width of [320,1180])test("Calendar invitations · private connector he
   assert.equal(await line.textContent(),"");
   assert.ok(!reads.includes("settings"));assert.deepEqual(posts,[]);
 });
+for(const timezoneId of ["America/Vancouver","America/Los_Angeles","UTC"])
+test("Calendar invitations · local wall time and date in "+timezoneId,async t=>{
+  const {p,handlers,open}=await portal(t,{timezoneId,width:390});
+  const item={title:"Review",start:"2027-12-18T07:30:00Z",end:"2027-12-18T08:00:00Z",
+    time_zone:"America/Vancouver",local_start:"2027-12-18T00:30:00-07:00"};
+  handlers.messages=member=>({member,items:[],preferences:memberChoices(member),
+    calendar:{state:"checked",invitations:[item]}});
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  const label=p.locator("#member-calendar");
+  const expected=await p.evaluate(item=>new Date(item.start).toLocaleString([],
+    {dateStyle:"medium",timeStyle:"short"}),item);
+  if(timezoneId===item.time_zone){
+    assert.match(await label.innerText(),/Dec 18, 2027, 12:30 AM/);
+    item.local_start="2027-12-18T02:30:00-07:00";
+    await p.clock.fastForward(4100);
+  }
+  await label.filter({hasText:expected}).waitFor();
+});
 test("Calendar invitations · delayed results cannot follow an owner into another chat",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
   const started=Promise.withResolvers(),late=Promise.withResolvers();
@@ -6446,6 +6464,7 @@ test("Prepare CPU jobs · a single attempt and server-specific notice after "+re
   const notice=p.locator("#cpu-status");
   await notice.filter({hasText:({busy:/busy/,failed:/failed/,changed:/changed/})[result]||/unconfirmed/}).waitFor();
   const prior=await notice.innerText();
+  if(result==="changed")assert.doesNotMatch(prior,/skipped/i);
   assert.ok(await p.isDisabled("#prepare-cpu"));
   const before=reads.filter(op=>op==="resources").length;
   Object.assign(server,{last_seen:now+27,available:true,prepare_cpu:false});
@@ -6458,6 +6477,19 @@ test("Prepare CPU jobs · a single attempt and server-specific notice after "+re
   server.revision++;server.hostname="Replaced";
   await p.click("#resource-refresh");await p.waitForSelector("#server-state:has-text('Replaced')");
   assert.ok(await notice.isHidden());assert.equal(posts.length,1);
+});
+test("Prepare CPU jobs · new absence retires a ready notice during cooldown",async t=>{
+  const {p,inventory,handlers,posts}=await cpuPreparationPage(t);
+  handlers.resource=()=>({...inventory,selected:"sequencer",preparation:"ready"});
+  p.once("dialog",d=>d.accept());await p.click("#prepare-cpu");
+  await p.waitForSelector("#cpu-status:has-text('Image ready')");
+  const server=inventory.servers.sequencer;
+  server.last_seen=now+23;
+  delete server.prepare_cpu;
+  await p.clock.fastForward(31000);
+  await p.waitForSelector("#server-state:has-text('image missing')");
+  assert.ok(await p.isHidden("#cpu-status"));
+  assert.ok(await p.isHidden("#prepare-cpu"));assert.equal(posts.length,1);
 });
 test("Prepare CPU jobs · repeated clicks and closing while pending never resubmit",async t=>{
   const {p,inventory,handlers,posts}=await cpuPreparationPage(t);

@@ -145,7 +145,9 @@ def idle(sample):
 
 
 def inspect(unit, jobs):
-    sample = metrics()
+    # Local image checks can take 20 seconds. Recheck service health and
+    # capacity after them, just before any preparation or job.
+    image, issue = check_image() if jobs else ("","")
     status = ""
     if unit:
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_@.:-]{0,110}\.service", unit):
@@ -158,8 +160,7 @@ def inspect(unit, jobs):
                 status = "unknown"
         except (OSError, subprocess.SubprocessError):
             status = "unknown"
-    image, issue = check_image() if jobs else ("","")
-    return {"metrics":sample, "status":status, "image":image, "image_issue":issue}
+    return {"metrics":metrics(), "status":status, "image":image, "image_issue":issue}
 
 
 def can_prepare(sample, status):
@@ -181,7 +182,7 @@ def prepare_cpu(unit):
         raise
     except (OSError,subprocess.CalledProcessError):
         pass
-    return inspect(unit,True)
+    return dict(inspect(unit,True),attempted=True)
 
 
 def serve():

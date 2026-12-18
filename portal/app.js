@@ -785,23 +785,33 @@ function clearSchedule(){
     text(id,"");
   }
 }
+function invitationTime(item,instant,stamp){
+  // Calendar supplies the offset in effect on this date. A browser may still
+  // have older daylight-saving rules. Never shift the underlying instant.
+  const local=item.local_start;
+  if(typeof local==="string"&&item.time_zone===Intl.DateTimeFormat().resolvedOptions().timeZone&&
+     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d\d:\d\d$/.test(local)&&Date.parse(local)===instant*1000){
+    return new Date(local.slice(0,19)+"Z").toLocaleString([],{dateStyle:"medium",timeStyle:"short",timeZone:"UTC"});
+  }
+  return stamp(instant);
+}
 function invitationDetails(calendar,now,stamp,hasMeet){
   if(calendar?.state==="unavailable")return ["Calendar unavailable.",""];
   if(calendar?.state!=="checked"||!Array.isArray(calendar.invitations))return ["",""];
   let next;
   for(const item of calendar.invitations){
     const start=Date.parse(item?.start)/1000,end=Date.parse(item?.end)/1000;
-    if(end>now&&end>start&&(!next||start<next.start))next={start,title:item.title};
+    if(end>now&&end>start&&(!next||start<next.start))next={start,item};
   }
   if(!next)return ["Calendar · No eligible invitations.",""];
-  const title=typeof next.title==="string"?next.title.trim():"";
+  const title=typeof next.item.title==="string"?next.item.title.trim():"";
   const label=title&&!/https?:\/\/|www\.|meet\.google\.com|@/i.test(title)?title:"Invitation";
   let meet=meetHealth(calendar.meet_connector);
   if(hasMeet)meet=calendar.meet_connector==="checked"?"Meet connector checked in. See attendance below.":
     "Meet connector needs attention. See current attendance below.";
   else if(calendar.meet_connector==="checked"&&next.start<=now)
     meet="Meet connector checked in. No current Meet invitation is confirmed for this member.";
-  return ["Calendar · "+stamp(next.start)+" · "+label,meet];
+  return ["Calendar · "+invitationTime(next.item,next.start,stamp)+" · "+label,meet];
 }
 function memberStatus(){
   const p=roster.get(selected);

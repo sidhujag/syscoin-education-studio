@@ -185,6 +185,9 @@ def prepare(service,data):
                 if _record(pg,db,slot,rev,info,int(time.time()),result,probe):
                     if result[2]:
                         state="ready"
+                    elif len(result)>4 and result[4]:
+                        state=("failed" if result[3]==cloud_machine.IMAGE_ISSUES["image_missing"]
+                               else "unconfirmed")
                     elif not cloud_machine.can_prepare(result[0],result[1]):
                         state="busy"
                     else:

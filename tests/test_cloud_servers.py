@@ -148,6 +148,21 @@ class Access(TestCase):
             self.assertEqual(self.cold(self.client).post(web.API+"resource",json=data).status_code,409)
             send.assert_called_once()
 
+    def test_inspection_after_download_lost(self):
+        data=self.offer()
+        reason=servers.cloud_machine.IMAGE_ISSUES["daemon_unreachable"]
+        with patch.object(transport,"prepare",return_value=(SAMPLE,"active","",reason,True)):
+            page=self.client.post(web.API+"resource",json=data).json()
+        self.assertEqual(page["preparation"],"unconfirmed")
+        self.assertFalse(page["servers"][data["slot"]]["available"])
+
+    def test_failed_pull_is_still_failed_when_load_rises(self):
+        data=self.offer()
+        reason=servers.cloud_machine.IMAGE_ISSUES["image_missing"]
+        with patch.object(transport,"prepare",return_value=({**SAMPLE,"load100":9999},"active","",reason,True)):
+            page=self.client.post(web.API+"resource",json=data).json()
+        self.assertEqual(page["preparation"],"failed")
+
     def test_fresh_file_login_revoke_and_private_inventory(self):
         public=userkey()
         raw=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())

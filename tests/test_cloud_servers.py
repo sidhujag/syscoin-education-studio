@@ -287,6 +287,18 @@ class Monitoring(TestCase):
             self.assertNotIn("overdue",str(org_delivery.packet(db,"engineering")))
 
     def test_declined_job_withdraws_the_offer_until_a_new_sample(self):
+        self._decline_job()
+
+    def test_report_committed_before_refusal_must_be_rechecked(self):
+        self._decline_job("failed")
+
+    def test_lost_recheck_does_not_restore_an_old_offer(self):
+        self._decline_job("lost")
+
+    def test_overlap_can_confirm_recovery_without_repeating_a_job(self):
+        self._decline_job("active")
+
+    def _decline_job(self, recheck=None):
         public=userkey()
         body=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
         body["host"]="8.8.8.8"
@@ -302,18 +314,28 @@ class Monitoring(TestCase):
             config,=servers._configs(self.f.worker)
             task=servers._probe(self.f.worker,*config)
             slot,revision,_=config
-            def refuse(*args):
-                # The monitor samples before the final check refuses the job.
-                # Its healthy reply arrives only after the refusal.
+            def refuse(info,job=None,**options):
+                if job is None:
+                    self.assertEqual(options,{"timeout":8})
+                    if recheck=="lost":
+                        raise ValueError("Monitor timed out.")
+                    return SAMPLE,recheck,IMAGE
+                # The monitor reads healthy during handoff. Its reply can
+                # arrive on either side of the refused dispatch receipt.
                 with store.database(self.path,write=True) as db:
                     self.late=org_fleet.begin_probe(db,slot,revision)
+                    if recheck:
+                        self.assertTrue(org_fleet.sample(db,slot,revision,"RPC",now,SAMPLE,
+                            service="active",offer=True,probe=self.late))
                 return "unavailable"
-            with patch.object(transport,"call",side_effect=refuse):
+            with patch.object(transport,"call",side_effect=refuse) as transport_call:
                 servers._execute(self.f.worker,*task)
-            with store.database(self.path,write=True) as db:
+            self.assertEqual(transport_call.call_count,2 if recheck else 1)
+            self.assertEqual(sum(len(c.args)>1 for c in transport_call.call_args_list),1)
+            with store.database(self.f.cold().swarm.db_path,write=True) as db:
                 self.assertFalse(org_fleet.sample(db,slot,revision,"RPC",now+1,SAMPLE,
                     service="active",offer=True,probe=self.late))
-                self.assertFalse(db.execute("SELECT 1 FROM org_compute_hosts").fetchone())
+                self.assertEqual(bool(db.execute("SELECT 1 FROM org_compute_hosts").fetchone()),recheck=="active")
                 self.assertEqual(org_compute.evidence(db,task[-1]["job"])["state"],"failed")
             self.assertTrue(servers._probe(self.f.worker,*config,monitor_only=True))
             with store.database(self.path) as db:

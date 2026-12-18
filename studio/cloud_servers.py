@@ -289,18 +289,20 @@ def _execute(service, slot, revision, info, task):
                 WHERE slot=? AND revision=? AND NOT removed""",(slot,revision)).fetchone()
     try:
         output=cloud_ssh.call(info,task)
+        recheck=False
         with vault._database(service,reporter=True) as (pg,_):
             if not pg.execute("SELECT 1 FROM studio_resources WHERE slot=%s AND revision=%s FOR UPDATE",
                               (slot,revision)).fetchone():
                 return
             with org_store.database(swarm.db_path,write=True) as db:
                 if output=="unavailable":
-                    # The final read refused dispatch. Withdraw only the original
-                    # offer, never a later health check, even in the same second.
-                    if observation and db.execute("""SELECT 1 FROM org_server_observations
-                            WHERE slot=? AND revision=? AND NOT removed AND sampled<=?""",
-                            (slot,revision,observation[0])).fetchone():
-                        _withhold(db,slot,revision)
+                    # A monitor that completed during this handoff may have
+                    # sampled either side of the final refusal. Retire both
+                    # offers before one read-only check resolves the overlap.
+                    recheck=bool(observation and db.execute("""SELECT 1 FROM org_server_observations
+                        WHERE slot=? AND revision=? AND NOT removed AND sampled>?""",
+                        (slot,revision,observation[0])).fetchone())
+                    _withhold(db,slot,revision)
                     output="failed"
                 org_compute.exchange(db,int(time.time()),f"{slot}:{revision}","cpu",
                                      dict(job=task["job"],output=output))
@@ -308,6 +310,8 @@ def _execute(service, slot, revision, info, task):
         # No second execution after an uncertain handoff. The job deadline
         # converts an absent or malformed receipt to unknown.
         return
+    if recheck:
+        _probe(service,slot,revision,info,monitor_only=True)
 
 
 def _configs(service):

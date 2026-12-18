@@ -179,7 +179,12 @@ def prepare(service,data):
         result=None
     state="unconfirmed"
     with vault._database(service) as (pg,cipher):
-        _select(pg,cipher,slot,rev)
+        try:
+            _select(pg,cipher,slot,rev)
+        except (Conflict,VaultError):
+            # The original host may have finished. A replacement can receive
+            # neither its receipt nor its capacity, even if the label is reused.
+            return {"selected":slot,"preparation":state}
         if result:
             with org_store.database(swarm.db_path,write=True) as db:
                 if _record(pg,db,slot,rev,info,int(time.time()),result,probe):

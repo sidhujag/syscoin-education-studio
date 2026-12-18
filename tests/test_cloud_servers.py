@@ -156,6 +156,16 @@ class Access(TestCase):
         self.assertEqual(page["preparation"],"unconfirmed")
         self.assertFalse(page["servers"][data["slot"]]["available"])
 
+    def test_login_change_after_dispatch_cannot_certify_the_new_target(self):
+        data=self.offer()
+        def sent(_):
+            self.enterContext(patch.object(servers,"_select",side_effect=servers.Conflict("Changed")))
+            return SAMPLE,"active",IMAGE
+        with patch.object(transport,"prepare",side_effect=sent) as send:
+            page=self.client.post(web.API+"resource",json=data).json()
+        self.assertEqual(page,{"selected":data["slot"],"preparation":"unconfirmed"})
+        send.assert_called_once()
+
     def test_failed_pull_is_still_failed_when_load_rises(self):
         data=self.offer()
         reason=servers.cloud_machine.IMAGE_ISSUES["image_missing"]

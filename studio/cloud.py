@@ -145,6 +145,7 @@ class Service:
             now = int(time.time())
             active = org_capacity.active(db, now)
             capacity = org_capacity.status(db, now, self.config.workers)
+            wait = org_runtime.unspent_status(db,now)
             held_turns = org_dispatch.held(db,now)
             sessions = org_sessions.overview(db,now)
             notifications=cloud_events.status(db)
@@ -172,6 +173,7 @@ class Service:
                     staffing=bool(ctl["staffing"]),maintenance=maintenance,
                     **({"inference_routes":choices} if choices else {}),
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
+                    **({"unspent_wait":wait} if wait else {}),
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member, *, session_end=None):
@@ -248,6 +250,8 @@ class Service:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before, owner=True)
                 from . import cloud_briefing, cloud_direct, org_attendance
+                from . import org_meet_chat
+                org_meet_chat.annotate(db,now,member,history["items"])
                 cloud_briefing.update_attachments(db,now,history["items"])
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
@@ -275,7 +279,7 @@ class Service:
                 prefs=org_pods.preferences(db,member)
                 schedule=org_checkins.schedule(db,member,now) if prefs else None
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable")
+                    "work","work_unavailable","meet_delivery")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],
@@ -336,8 +340,8 @@ class Service:
             fields = {"version","request_id"}
             if op in ("message","group-message"):
                 fields.update(k for k in ("reply_to","media","analyze") if k in data)
-            if op=="message" and "direct" in data:
-                fields.add("direct")
+            if op=="message":
+                fields.update(k for k in ("direct","meet_reference") if k in data)
             if op in ("message","steer"):
                 fields |= {"member_id","body"}
                 if op=="steer":

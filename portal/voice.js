@@ -1,11 +1,108 @@
 import { $, text, citation } from "./ui.js";
 
-// WebRTC carries the sound. Only completed text fragments and local tool calls
+// Require H.264 on the actual negotiated video m-line, not just a browser codec list.
+function videoSection(sdp,answer=false){
+  const sections=(sdp||"").split(/\r?\n(?=m=)/).filter(s=>s.startsWith("m=video "));
+  if(sections.length!==1)return false;
+  const [media,...attributes]=sections[0].split(/\r?\n/);
+  const [_,port,proto,...payloads]=media.split(/\s+/);
+  const dirs=attributes.filter(a=>/^a=(sendonly|recvonly|sendrecv|inactive)$/.test(a));
+  if(!(Number(port)>0)||!proto?.includes("RTP/")||dirs.length!==1||
+      !(answer?["a=recvonly","a=sendrecv"]:["a=sendonly"]).includes(dirs[0]))return false;
+  return attributes.some(a=>payloads.includes(a.match(/^a=rtpmap:(\d+)\s+H264\/90000$/i)?.[1]));
+}
+
+function canShare(){
+  if(!navigator.mediaDevices?.getDisplayMedia)return false;
+  try{
+    const codecs=window.RTCRtpSender?.getCapabilities?.("video")?.codecs;
+    return !codecs||codecs.some(codec=>codec.mimeType.toLowerCase()==="video/h264");
+  }catch{return false;}
+}
+
+// WebRTC carries the sound and, on request, a display track. Only completed text and local tool calls
 // cross the Studio API. A pending microphone permission may outlive this dialog.
 export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSaved=()=>{}) {
   let member, active, inMeet=false;
   const finishing=new Map();
   const caller=$("call"), status=value=>text("call-status",value);
+  const share=$("share-screen");
+  const shareHint="Selected view goes to OpenAI · 7¢/min while sharing, plus tools.";
+  function screenView(c){
+    const visible=!!(c?.ready&&c.display&&c.peer?.connectionState!=="disconnected");
+    const occupied=c?.capture, sharing=!!occupied?.attached;
+    $("call-screen").hidden=!visible&&!c?.screenNote;
+    share.hidden=!visible;
+    share.disabled=!!occupied&&!sharing;
+    share.setAttribute("aria-pressed",String(sharing));
+    text("share-screen",sharing?"Stop sharing":"Share screen");
+    text("screen-status",c?.screenNote||(visible?shareHint:""));
+  }
+  function screenNotice(c,on){
+    if(c!==active||c.events?.readyState!=="open")return;
+    c.sharedBefore=true;
+    const content=on?"A screen is being shared now. Use only the current view.":
+      "Screen sharing stopped. Earlier images are history. You have no live view now.";
+    try{
+      c.events.send(JSON.stringify({type:"session.thinking.append",delegation_id:null,
+        event_id:"screen-"+crypto.randomUUID(),content:content+" Do not announce this update."}));
+    }catch{} // Media teardown cannot depend on delivery of a context hint.
+  }
+  function stopScreen(c,note=""){
+    const capture=c.capture;
+    if(!capture)return;
+    c.capture=null;
+    // Release capture now, even if WebRTC is congested or the session is closing.
+    if(capture.track){
+      capture.track.onended=capture.track.onmute=capture.track.onunmute=null;
+      capture.track.stop();
+      try{c.display.replaceTrack(null).catch(()=>{});}catch{}
+    }
+    if(capture.attached)screenNotice(c,false);
+    c.screenNote=note;
+    if(c===active)screenView(c);
+  }
+  share.onclick=async()=>{
+    const c=active;
+    if(!c?.ready||!c.display||c.peer.connectionState==="disconnected")return;
+    if(c.capture){
+      if(c.capture.attached)stopScreen(c);
+      return;
+    }
+    const capture=c.capture={};
+    c.screenNote="Choose what to share. Hide passwords and keys.";
+    screenView(c);
+    try{
+      // Only this direct user gesture opens the browser's display picker.
+      const stream=await navigator.mediaDevices.getDisplayMedia({audio:false,video:true});
+      const track=stream.getVideoTracks()[0];
+      for(const item of stream.getTracks())if(item!==track)item.stop();
+      if(c!==active||c.capture!==capture||!$("detail").open){
+        track?.stop();
+        return;
+      }
+      if(!track||track.readyState==="ended")throw new Error();
+      capture.track=track;
+      track.onended=()=>{if(c.capture===capture)stopScreen(c);};
+      await c.display.replaceTrack(track);
+      if(c!==active||c.capture!==capture)return;
+      if(track.readyState==="ended")return stopScreen(c);
+      capture.attached=true;
+      const update=()=>{
+        if(c!==active||c.capture!==capture)return;
+        c.screenNote=track.muted?"Screen paused by the browser. Sharing will resume when the view returns.":
+          "Sharing with "+c.member.name+" · 7¢/min plus tools. Mute only stops audio.";
+        screenNotice(c,!track.muted);
+        screenView(c);
+      };
+      track.onmute=track.onunmute=update;
+      update();
+    }catch(error){
+      if(c===active&&c.capture===capture)stopScreen(c,
+        ["NotAllowedError","AbortError"].includes(error.name)?"Screen not shared. "+shareHint:
+        "Couldn’t share. Your voice call continues. "+shareHint);
+    }
+  };
   const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";
   function clearSources(){
     const list=$("call-sources");
@@ -34,6 +131,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     $("mute").hidden=!call?.ready;
     $("call-bar").classList.toggle("live",!!call?.ready);
     text("mute",call?.muted?"Unmute":"Mute");
+    screenView(call);
   }
   // WebRTC playout can lag transcript events. Only signal speech from
   // received audio levels while the player is actually active.
@@ -82,6 +180,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     clearTimeout(c.disconnect);
     clearInterval(c.watch);clearInterval(c.meter);
     speaker(null,c.member.id);
+    stopScreen(c);
     c.mic?.getTracks().forEach(t=>t.stop());
     c.audio.muted=true;
     c.audio.pause();c.audio.srcObject=null;
@@ -167,6 +266,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     if(e.type==="session.started"){
       c.ready=true;clearTimeout(c.timeout);view(c);
       status("On the call · "+c.member.name);
+    }else if(e.type==="session.resumed"&&c.sharedBefore){
+      screenNotice(c,c.capture?.attached&&!c.capture.track.muted);
     }else if(e.type==="session.usage.updated"||e.type==="session.closed"){
       const seconds=e.usage?.seconds;
       const confirmed=Number.isSafeInteger(seconds)&&seconds>=(c.seconds??0);
@@ -184,7 +285,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       }
     }else if(e.type==="error"){
       const rejected=e.error?.client_event_id||e.client_event_id;
-      if(typeof rejected==="string"&&rejected.startsWith("work-"))return;
+      if(typeof rejected==="string"&&(rejected.startsWith("work-")||rejected.startsWith("screen-")))return;
       if(rejected&&c.mail?.sending===rejected){
         // Only an explicit rejection allows one more attempt on the next
         // update. Never infer acceptance or resend after an ambiguous timeout.
@@ -233,6 +334,30 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       }
     }
   }
+  async function negotiate(c,track,wantScreen){
+    const peer=c.peer=new RTCPeerConnection();
+    peer.addTrack(track,c.mic);
+    let display;
+    try{
+      if(wantScreen){
+        const transceiver=peer.addTransceiver("video",{direction:"sendonly"});
+        display=transceiver.sender;
+        if(!display?.replaceTrack)throw new Error();
+        const codecs=window.RTCRtpSender?.getCapabilities?.("video")?.codecs;
+        if(codecs&&transceiver.setCodecPreferences)
+          transceiver.setCodecPreferences(codecs.filter(codec=>codec.mimeType.toLowerCase()==="video/h264"));
+      }
+      const events=peer.createDataChannel("oai-events");
+      await peer.setLocalDescription(await peer.createOffer());
+      if(display&&!videoSection(peer.localDescription.sdp))throw new Error();
+      return {peer,events,display};
+    }catch(e){
+      peer.close();
+      // There has been no request to OpenAI. Never retry a paid opening.
+      if(wantScreen&&c===active&&$("detail").open)return negotiate(c,track,false);
+      throw e;
+    }
+  }
   async function open(remaining){
     if(active||!member)return;
     clearSources();
@@ -246,12 +371,12 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       c.mic=mic;
       c.timeout=setTimeout(()=>{if(active===c)close("Voice took too long to connect.");},25000);
       status("Connecting to "+c.member.name+"…"+limit);
-      const peer=c.peer=new RTCPeerConnection();
       const track=mic.getAudioTracks()[0];
       track.onended=()=>{if(c===active)close("Microphone disconnected.");};
-      peer.addTrack(track,mic);
+      const {peer,events,display}=await negotiate(c,track,canShare());
+      if(c!==active||!$("detail").open)return;
       peer.ontrack=e=>{
-        if(c!==active)return;
+        if(c!==active||e.track?.kind==="video")return;
         c.audio.srcObject=e.streams[0]||new MediaStream([e.track]);
         watchAudio(c);
         c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
@@ -259,17 +384,19 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       const lost=()=>{if(c.ending)finish(c);else if(c===active)close("Voice disconnected. You can call again.");};
       peer.onconnectionstatechange=()=>{
         clearTimeout(c.disconnect);
-        if(peer.connectionState==="disconnected")c.disconnect=setTimeout(lost,3500);
+        if(peer.connectionState==="disconnected"){
+          stopScreen(c);
+          c.disconnect=setTimeout(lost,3500);
+        }
+        if(c===active)screenView(c);
         if(["closed","failed"].includes(peer.connectionState))lost();
       };
-      const events=c.events=peer.createDataChannel("oai-events");
+      c.events=events;
       events.onmessage=e=>{try{message(c,e.data);}catch{lost();}};
       events.onclose=events.onerror=lost;
-      await peer.setLocalDescription(await peer.createOffer());
-      if(c!==active||!$("detail").open)return;
       c.started=true;
       const opening=api("voice",{action:"start",ticket:c.ticket,member:c.member.id,
-                                 sdp:peer.localDescription.sdp,confirm:true});
+                                 sdp:peer.localDescription.sdp,confirm:true,...(display?{screen:true}:{})});
       // A hangup during admission must close this ticket exactly once,
       // after Studio has had a chance to record the opening request.
       c.queue=opening.then(()=>{},()=>{});
@@ -277,6 +404,11 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       if(c!==active)return;
       await peer.setRemoteDescription({type:"answer",sdp:res.sdp});
       if(c!==active)return;
+      if(display){
+        if(videoSection(res.sdp,true))c.display=display;
+        else c.screenNote="Screen sharing unavailable. This call is audio only.";
+        screenView(c);
+      }
       c.deadline=setTimeout(()=>{
         if(c===active)close("Time’s up. The call has ended.");
       },Math.max(0,res.expires*1000-Date.now()));

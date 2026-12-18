@@ -9,7 +9,7 @@ import secrets
 import threading
 import time
 
-from . import cloud_calendar, cloud_meet, cloud_ssh
+from . import cloud_calendar, cloud_meet, cloud_presentation, cloud_ssh
 from .attendee import Attendee
 
 _LEASE="python3 -ISB .local/share/syscoin-studio-meet/lease.py"
@@ -152,7 +152,7 @@ async def _host(info):
             token,path,capacity=_lease(await _read(proc),user)
             server=await enter(serve(lobby.accept,_LOCAL,0,origins=[None],
                 logger=logging.Logger("meet-socket",level=logging.CRITICAL+1),
-                max_size=131072,close_timeout=2))
+                max_size=cloud_presentation.MAX_PACKET,max_queue=4,close_timeout=2))
             await enter(conn.forward_remote_path_to_port(path,_LOCAL,server.sockets[0].getsockname()[1]))
             local=await enter(conn.forward_local_port(_LOCAL,0,_LOCAL,18765))
             api=Attendee(local.get_port(),token)

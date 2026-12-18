@@ -17,7 +17,8 @@ import secrets
 import signal
 import time
 
-from . import cloud_calendar, cloud_voice, org_attendance, org_invited, org_store as store
+from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_presentation, cloud_voice,
+               org_attendance, org_invited, org_meet_chat, org_store as store)
 from .attendee import Attendee
 
 LOG=logging.getLogger(__name__)
@@ -131,10 +132,14 @@ class Floor:
         self.speaker=None
         self.until=0
         self.limits={}
+        self.organizers={}
         self.reserved=set()
         self.listeners={}
         self.admitted={}
         self.opened=False
+
+    def organizer(self,invite):
+        return self.organizers.get(invite.ticket,invite.organizer)
 
     def heard(self,actor,name,words,started):
         """Supply the caption of audio suppressed on other Studio tiles, without replaying audio."""
@@ -250,7 +255,7 @@ async def _first(*actions):
 
 
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
-                on_exit=None):
+                on_exit=None,screens=None,guidance=None):
     """Forward audio immediately. Database and tool I/O run off the media path."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
@@ -274,6 +279,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         async for raw in socket:
             if draining:
                 return
+            if len(raw)>131072:
+                raise ValueError("Unexpected audio packet size.")
             chunk=audio(json.loads(raw),bot)
             if floor.other(actor):
                 # Keep the input clock continuous while suppressing another tile's echo.
@@ -343,6 +350,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     async def output_audio():
         nonlocal clean_close,last_output,announced,last_input,played_end
         async for event in live:
+            if guidance:
+                guidance.observe(event)
             if event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
                 frame=b64decode(event.delta,validate=True)
@@ -402,7 +411,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 item=event.event["item"]
                 if not draining and item["type"]=="function_call" and item["call_id"] not in seen:
                     seen.add(item["call_id"])
-                    submit([item])
+                    if item.get("name")==cloud_live_screen.NAME and screens:
+                        submit(view=screens.request(item),force=True)
+                    else:
+                        submit([item])
             elif event.type=="response.event" and event.event.get("type") in (
                     "response.completed","response.incomplete","response.failed"):
                 response=event.event.get("response") or {}
@@ -447,6 +459,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         while True:
             batch,played=await queue.get()
             try:
+                view=batch.pop("view",None)
                 if draining:
                     batch["tools"]=[]
                 result=await asyncio.to_thread(record,batch)
@@ -459,6 +472,21 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     if draining:
                         break
                     await live.send(event)
+                if view and not draining:
+                    # The picture goes straight to the already-open Responses delegation.
+                    # Neither pixels nor their data URLs enter the workspace or retries.
+                    answer=await screens.answer(view)
+                    if not draining and not screens.ended:
+                        await live.send(answer)
+                    del answer
+                    # Leave can arrive while refreshing the roster or sending the tool item.
+                    # Drain the original receipt without starting a fresh delegated response.
+                    if draining or not await screens.current(voice_only=True):
+                        draining=True
+                        leaving.set()
+                        continue
+                    if not draining:
+                        await live.send(dict(type="response.create"))
                 for key,content in result.get("progress",{}).items():
                     if not draining and progress.get(key)!=content:
                         progress[key]=content
@@ -471,6 +499,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             await asyncio.sleep(2)
             for update in await captions():
                 await send_caption(update)
+            if screens and not draining and (content:=screens.notice()):
+                await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
 
     async def drain():
         try:
@@ -481,6 +511,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         await asyncio.shield(reader)
             reader.cancel()
             await asyncio.gather(reader,*sources,return_exceptions=True)
+            if guidance:
+                await guidance.flush()
             submit()
             if not recorder.done():
                 async with asyncio.timeout(4):
@@ -503,6 +535,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
     if captions:
         sources.append(asyncio.create_task(identify()))
+    if guidance:
+        sources.append(asyncio.create_task(guidance.run(live,lambda:not draining)))
     disruption=False
     try:
         done,_=await asyncio.wait([reader,recorder,*sources],return_when=asyncio.FIRST_COMPLETED)
@@ -562,12 +596,19 @@ def _leave(api,path,disruption):
     return dropped,receipt.get("state") in _GONE
 
 
-async def _control(service,ticket):
+async def _control(service,ticket,ready=None):
     """Listen for a privacy stop even in the lobby or during a quiet call."""
     def active():
         with store.database(service.swarm.db_path) as db:
-            return org_attendance.allowed(db,ticket,int(time.time()))
-    while await asyncio.to_thread(active):
+            now=int(time.time())
+            return (org_attendance.allowed(db,ticket,now),
+                    ready is not None and org_meet_chat.pending(db,ticket,now))
+    while True:
+        allowed,pending=await asyncio.to_thread(active)
+        if not allowed:
+            return
+        if pending:
+            ready.set()
         await asyncio.sleep(1)
 
 
@@ -583,6 +624,43 @@ async def _close_start(live,service,ticket,remote):
                     seconds=getattr(getattr(event,"usage",None),"seconds",None)
                     break
     await asyncio.to_thread(cloud_voice.declined_start,service,ticket,remote,seconds)
+
+
+def _can_view(service,api,invite,bot,authorize):
+    """The attendee, workspace, owner grant and invitation must still agree at lookup."""
+    from http.client import HTTPException
+    try:
+        status=api("/"+bot,timeout=.8)
+    except (OSError,HTTPException,RuntimeError):
+        # A transport error isn't evidence of departure. Check the lease and
+        # workspace *after* this read, even if it failed while someone left.
+        status=None
+    else:
+        if status.get("state") not in _JOINED:
+            return False
+    if authorize:
+        authorize()
+    revision=service.vault.metadata()["revision"]
+    with store.database(service.swarm.db_path) as db:
+        now=int(time.time())
+        call,_=cloud_voice.current(db,service,invite.ticket,now,revision=revision)
+        cloud_calendar.verify(db,invite.actor,invite.address)
+        allowed=(call["channel"]=="Meet" and call["actor"]==invite.actor and call["room"]==invite.room
+            and org_attendance.allowed(db,invite.ticket,now)
+            and db.execute("""SELECT 1 FROM org_attendance WHERE ticket=? AND bot=? AND binding=?
+                              AND actor=? AND room=?""",
+                           (invite.ticket,bot,invite.binding,invite.actor,invite.room)).fetchone() is not None)
+    if allowed and status is None:
+        raise cloud_live_screen.StatusUnavailable
+    return allowed
+
+
+async def _watch_screen(presentation,ready):
+    # Attendee opens this second socket lazily. Do not delay or interrupt audio.
+    try:
+        await presentation.receive(await asyncio.shield(ready))
+    except Exception:
+        presentation.clear()
 
 
 async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=None):
@@ -612,7 +690,10 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
         if floor.limits.get(invite.ticket,invite.end)<invite.end:
             invite=replace(invite,end=floor.limits[invite.ticket])
             await asyncio.to_thread(cloud_voice.shorten,service,invite.ticket,invite.end)
-        async with lobby.slot() as (address,connected):
+        track=getattr(api,"supports_roster",False) is True
+        video=track and getattr(api,"supports_presentations",False) is True
+        slot=lobby.slot() if video else contextlib.nullcontext()
+        async with lobby.slot() as (address,connected),slot as incoming:
             remaining=floor.limits.get(invite.ticket,invite.end)-int(time.time())
             if remaining<=0:
                 return
@@ -623,9 +704,10 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                       automatic_leave_settings={"max_uptime_seconds":remaining,
                           "waiting_room_timeout_seconds":min(300,remaining),
                           "only_participant_in_meeting_timeout_seconds":120})
-            track=getattr(api,"supports_roster",False) is True
             if track:
                 plan["recording_settings"]["record_participant_speech_start_stop_events"]=True
+            if incoming:
+                plan["websocket_settings"]["per_participant_video"]=cloud_presentation.settings(incoming[0])
             def create_bot():
                 if authorize:
                     authorize()
@@ -650,6 +732,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                 await asyncio.gather(request,return_exceptions=True)
                 raise
             joined=asyncio.Event()
+            guidance=cloud_live_chat.Guidance(service,invite,bot,
+                lambda:_can_view(service,api,invite,bot,authorize),lambda:"")
             async def media():
                 nonlocal opened
                 async with asyncio.timeout(305):
@@ -666,6 +750,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         await asyncio.to_thread(authorize)
                     profile=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,
                                                     address=invite.address,admitted=True)
+                    if incoming:
+                        cloud_live_screen.offer(profile)
                     remote=None
                     try:
                         async with asyncio.timeout(10):
@@ -696,12 +782,21 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     if track:
                         from .cloud_captions import Captions
                         speakers=Captions(api,bot,int(time.time()*1000))
+                        guidance.organizer=lambda:(speakers.present(floor.organizer(invite))
+                            if speakers.watermark and 0<=time.time()*1000-speakers.watermark<5000 else "")
                     reconciled=0
+                    presentation=cloud_presentation.Presentation(bot) if incoming else None
+                    poll=asyncio.Lock()
+                    async def refresh():
+                        async with poll:
+                            evidence=await asyncio.to_thread(speakers.fetch,int(time.time()*1000))
+                            speakers.ingest(*evidence)
+                            if presentation:
+                                presentation.roster(speakers.events.values())
                     async def identify():
                         nonlocal reconciled
                         try:
-                            evidence=await asyncio.to_thread(speakers.fetch,int(time.time()*1000))
-                            speakers.ingest(*evidence)
+                            await refresh()
                             if speakers.speech:
                                 floor.opened=True
                             version=revisions
@@ -712,15 +807,28 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                                 return updates
                         except Exception:
                             # Speaker data is optional. Keep audio, tools and receipts working.
-                            pass
+                            if presentation:
+                                presentation.clear()
                         return []
-                    await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
-                                name=plan["bot_name"],captions=identify if track else None,
-                                boundary=speakers.boundary if track else None,on_exit=leave)
+                    screens=stream=None
+                    if presentation:
+                        screens=cloud_live_screen.Screens(presentation,refresh,
+                            lambda:_can_view(service,api,invite,bot,authorize))
+                        stream=asyncio.create_task(_watch_screen(presentation,incoming[1]))
+                    try:
+                        await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
+                                    name=plan["bot_name"],captions=identify if track else None,
+                                    boundary=speakers.boundary if track else None,on_exit=leave,screens=screens,
+                                    guidance=guidance)
+                    finally:
+                        if stream:
+                            stream.cancel()
+                            presentation.clear()
+                            await asyncio.gather(stream,return_exceptions=True)
             deadline=asyncio.timeout(max(.01,invite.end-time.time()))
             try:
                 async with deadline:
-                    await _first(_status(api,path,joined),media(),_control(service,invite.ticket))
+                    await _first(_status(api,path,joined),media(),_control(service,invite.ticket,guidance.ready))
             except TimeoutError:
                 if not deadline.expired():
                     raise
@@ -904,6 +1012,11 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                 # A duration edit alone can shorten the current authorization.
                 # Never extend the original window or wait for the next poll to leave.
                 same=current and replace(current,end=invite.end)==invite
+                if same:
+                    # Labels are ephemeral and may change without a new ticket.
+                    # A superseded poll carries no fresh identity information.
+                    floors[invite.room].organizers[invite.ticket]=(
+                        "" if isinstance(events,_Retained) else current.organizer)
                 if same and current.end<invite.end and not task.done():
                     invite=current
                     running[actor]=(invite,task)
@@ -916,6 +1029,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                     if invite.ticket in floor.reserved:
                         await asyncio.to_thread(cloud_voice.shorten,service,invite.ticket,invite.end)
                 if task.done() or not same or time.time()>=invite.end:
+                    floors[invite.room].organizers.pop(invite.ticket,None)
                     if timer:=shortened.pop(actor,None):
                         timer.cancel()
                     depart(task,_DEPART if verified else None)
@@ -988,7 +1102,8 @@ async def main():
         stop=asyncio.Event()
         for sig in (signal.SIGTERM,signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(sig,stop.set)
-        async with serve(lobby.accept,"127.0.0.1",port,origins=[None],max_size=131072,close_timeout=2):
+        async with serve(lobby.accept,"127.0.0.1",port,origins=[None],
+                         max_size=cloud_presentation.MAX_PACKET,max_queue=4,close_timeout=2):
             await watch(service,calendar,api,lobby,stop)
     finally:
         service.pool.close()

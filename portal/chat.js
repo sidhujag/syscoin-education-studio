@@ -115,16 +115,29 @@ function attachedWork(api,item){
   return detail;
 }
 
-export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model}){
+const liveDelivery=new Map([
+  ["pending","Waiting for Live"],["received","Received by Live"],
+  ["unconfirmed","Live delivery unconfirmed"],["missed","Didn’t reach Live"]
+]);
+
+export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   const media=mediaDraft({api,hint,changed:showQuestion,model,locked:()=>input.readOnly||busy()||!!steering.selected()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh,name);
   const author=id=>id==="owner"?"You":name(id);
-  let target=null,signature="",active=null,speaking=null;
+  let target=null,signature="",active=null,speaking=null,draftVisit;
   const question=$("follow-up");
   let offered=0,used=0;
+  function showDelivery(){
+    const visit=meetReference();
+    const live=visit&&$("attachments").hidden&&(draftVisit===undefined||draftVisit===visit);
+    $("meet-guidance").hidden=!live;
+    if(live)input.setAttribute("aria-describedby","meet-guidance");
+    else input.removeAttribute("aria-describedby");
+  }
   function showQuestion(){
+    showDelivery();
     question.hidden=!offered||offered===used||!question.textContent||!!input.value||!!target||
       !!steering.selected()||!$("attachments").hidden||!$("audience").hidden||$("send").hidden;
   }
@@ -197,6 +210,9 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     input.setAttribute("aria-controls",menu.id);highlight(0);
   }
   function resize(){
+    // A draft started outside Meet stays private even if the member joins.
+    if(!input.value.trim())draftVisit=undefined;
+    else if(draftVisit===undefined)draftVisit=meetReference();
     showQuestion();
     input.style.height="0";
     input.style.height=Math.min(138,input.scrollHeight)+"px";
@@ -256,7 +272,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
   function reset(){
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];dismiss();
-    active=speaking=target=null;signature="";
+    active=speaking=target=null;signature="";draftVisit=undefined;
     viewer.reset();media.reset();emojis(false);
     $("typing").hidden=true;text("typing","");
     $("quote").hidden=true;$("quote").replaceChildren();
@@ -381,6 +397,10 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
         else if(item.work_unavailable)bubble.append(node("small","","Attachment no longer available."));
       }
       article.append(bubble);
+      const delivery=liveDelivery.get(item.meet_delivery);
+      const dm=list.member&&!list.thread||list.thread?.startsWith("dm:");
+      if(delivery&&mine&&active?.owner&&dm&&!active.group&&!item.held&&!item.simulated)
+        article.append(node("small","meet-delivery",delivery));
       return article;
     });
     // A marker is ordered after the last post visible when membership changed.
@@ -418,6 +438,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     if(!body||active?.group&&!validTags(body))return;
     const quote=target,proposal=offered;
     return {
+      visit:files.length?null:draftVisit,
       fields:{body,...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(files.length===1&&files[0].analyze?{analyze:files[0].analyze}:{})},
       restart:()=>files.forEach(f=>{f.next=0;}),
@@ -453,6 +474,6 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
         (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
-  return {reset,begin,draw,capture,hasDraft,resize,presence,page,resetAnalysis:media.resetAnalysis,
+  return {reset,begin,draw,capture,hasDraft,resize,presence,page,showDelivery,resetAnalysis:media.resetAnalysis,
           speaker:id=>{speaking=id;}};
 }

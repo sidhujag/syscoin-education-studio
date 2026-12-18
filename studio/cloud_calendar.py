@@ -17,6 +17,7 @@ class Invitation:
     end: int
     address: str = field(repr=False)
     attempt: int = 0
+    organizer: str = field(default="",repr=False,compare=False)
 
     @property
     def ticket(self):
@@ -59,7 +60,7 @@ def invitations(events, owner, accounts, now, *, replies=None):
         organizer=event.get("organizer")
         if (event.get("status")!="confirmed" or event.get("attendeesOmitted")
                 or not isinstance(organizer,dict) or not isinstance(organizer.get("email"),str)
-                or organizer["email"].casefold()!=owner.casefold()):
+                or not organizer["email"].isascii() or organizer["email"].casefold()!=owner.casefold()):
             continue
         link=event.get("hangoutLink","")
         if not isinstance(link,str) or not re.fullmatch(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}",link):
@@ -80,7 +81,9 @@ def invitations(events, owner, accounts, now, *, replies=None):
             matches=[a for a in attendees if isinstance(a,dict) and isinstance(a.get("email"),str)
                      and a["email"].casefold()==email.casefold()]
             if len(matches)==1 and matches[0].get("responseStatus") in ("accepted","needsAction","tentative"):
-                invite=Invitation(actor,room,link,start,end,email.casefold())
+                label=organizer.get("displayName")
+                invite=Invitation(actor,room,link,start,end,email.casefold(),
+                                  organizer=label if isinstance(label,str) else "")
                 if start<=now:
                     found.setdefault(actor,set()).add(invite)
                 if replies is not None and matches[0]["email"].isascii():
@@ -138,7 +141,7 @@ class Calendar:
         url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
         detail="summary,recurringEventId,originalStartTime/dateTime," if replies is not None else ""
         params=dict(singleEvents="true",timeMin=stamp(now-1800),timeMax=stamp(now+1),
-                    maxResults=100,fields=f"nextPageToken,items({detail}id,status,organizer/email,start/dateTime,"
+                    maxResults=100,fields=f"nextPageToken,items({detail}id,status,organizer(email,displayName),start/dateTime,"
                     "end/dateTime,hangoutLink,attendeesOmitted,attendees(email,responseStatus))")
         if self._hosted:
             params["fields"]="kind,accessRole,"+params["fields"]

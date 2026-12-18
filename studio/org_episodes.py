@@ -161,14 +161,13 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
             continue
         # A private call already receives the owner's DM, even with work
         # stopped. Searching that DM must not consume the worker's unread flag.
-        messages = reader.rows(db,member,now,direct=direct) if key=="chat" else reader.rows(db,member,now)
+        window = dict(direct=direct) if key=="chat" else dict(own_notes=own_notes)
+        messages = reader.rows(db,member,now,**window)
         replaced = replaced_events if key=="chat" else replaced_notes
         for original in messages:
             if original["id"] in replaced:
                 continue
             if key=="chat" and before is not None and original["id"]>=before:
-                continue
-            if key=="voice" and own_notes is not None and original["sender"]=="you" and original["id"]>own_notes:
                 continue
             text=original["text"]
             if not history._safe(text) or owner.confidential(text):
@@ -209,7 +208,7 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         for report,message in db.execute("""SELECT report,message FROM org_chat_answers
                 WHERE report IN (SELECT value FROM json_each(?))""",(org_store.compact(list(reports)),)):
             pairs.setdefault((None,message),[]).append(reports[report])
-    scores, recent = {}, {}
+    scores, recent, incidental = {}, {}, set()
     # Real-time transcripts have no message-to-reply ID. Keep the adjacent
     # utterance for context, with its speaker, inside that one call only.
     last_spoken = {}
@@ -228,6 +227,11 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
         if score:
             score += len(terms & _topics(" ".join(item.get(k,"") for k in ("sender_name","peer_name"))))
         if item.get("note") in notes or latest and sender=="owner":
+            # Recent personal notes are also presented here without a topic
+            # match. Distinguish that repetition from a requested quotation.
+            if (not score and via=="Meet" and sender=="participant" and not item.get("sender_name")
+                    and not source and not lens):
+                incidental.add(key)
             score = max(score,1)
         room=original.get("room_id")
         if sender=="you":
@@ -267,7 +271,9 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
     candidates = [i for i in rows if id(i) in scores]
     candidates.sort(key=lambda i:(id(i) in exact,"?" not in i["text"],i["sender"]!="you",scores[id(i)]),reverse=True)
     if terms and len(candidates)<3:
-        candidates += _similar(index,vector,[r for r in rows if r["sender"]!="you" and "?" not in r["text"]][:24])
+        similar = _similar(index,vector,[r for r in rows if r["sender"]!="you" and "?" not in r["text"]][:24])
+        incidental.difference_update(map(id,similar))
+        candidates += similar
     chosen = {}
     for item in candidates:
         if item["text"] in exclude:
@@ -295,6 +301,8 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
             if id(item) in originals:
                 key,original = originals[id(item)]
                 evidence.setdefault(key,[]).append(original)
+                if id(item) in incidental:
+                    evidence.setdefault("incidental",[]).append(original["id"])
         if evidence.get("chat"):
             evidence["chat_cursor"]=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
     return selected

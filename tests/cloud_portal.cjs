@@ -1164,7 +1164,7 @@ test("Settings distinguish one saved key from eight simultaneous turns and separ
   assert.match(await p.textContent("#turns"),/up to 8 simultaneous turns.*0 active/i);
   assert.match(await p.textContent("#inheritance"),/Default.*Aster.*Key for.*Save key.*share one call budget/i);
   assert.match(await p.textContent("#settings"),/Key changes reset permissions for managed sessions and Studio fixes/i);
-  assert.match(await p.textContent(".scope"),/Hosted.*organization.*OpenAI.*Vercel Sandbox.*Google Meet.*voice host.*team server.*Review.*tested patch.*GitHub and production unchanged/is);
+  assert.match(await p.textContent(".scope"),/Hosted.*organization.*OpenAI.*Vercel Sandbox.*Google Meet.*status unavailable.*Review.*tested patch.*GitHub and production unchanged/is);
   assert.deepEqual(await p.locator("#slot option").evaluateAll(nodes=>nodes.map(n=>n.value)),
     ["openai","engineering","marketing","developers","community"]);
   assert.equal(await p.inputValue("#concurrency"),"2");
@@ -2198,6 +2198,267 @@ for(const width of [320,1180])test("Meet controls are scoped to the member, pres
   assert.ok(await p.isHidden("#meet-bar"));
 });
 
+
+// Only a freshly displayed visit in an owner's DM may receive the new text.
+async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
+  const fixture=await portal(t,{width});
+  const {p,handlers,user,open,posts}=fixture;
+  user.voice=user.briefing=true;
+  fixture.config.enabled=enabled;
+  if(direct)user.direct_model="test-model";
+  const current={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"],...meet};
+  const rows=[{id:7,member_id:"coordinator",body:"Original words",created_at:now-3}];
+  const page={meet:current,items:rows,before:7};
+  handlers.messages=(member,before)=>member!=="coordinator"?{member,items:[]}:
+    before?{member,meet:current,items:[{id:4,member_id:member,body:"Earlier page",created_at:now-80}]}:{member,...page};
+  handlers.message=()=>({event_id:8});
+  await open();await p.click("#ask-aster");
+  await p.waitForSelector('#messages [data-message="7"]');
+  async function send(body){
+    if(body!==undefined)await p.fill("#draft",body);
+    await p.click("#post");
+    await p.waitForFunction(()=>!document.querySelector("#draft").value);
+    return posts.filter(item=>["message","group-message","steer"].includes(item.op)).at(-1);
+  }
+  return {...fixture,current,page,rows,send};
+}
+
+for(const width of [320,1180])test("Meet DM · one plain cue and server-only receipts at "+width,async t=>{
+  const {p,current,rows,handlers,send,posts}=await meetChat(t,{width});
+  assert.match(await p.innerText("#meet-guidance"),/New DM text.*privately.*reply aloud/);
+  assert.equal(await p.isVisible("#meet-guidance"),true);
+  assert.equal(await p.getAttribute("#draft","aria-describedby"),"meet-guidance");
+  assert.ok(await p.locator("#meet-bar").evaluate(m=>m.scrollWidth<=m.clientWidth));
+  handlers.message=body=>{
+    rows.push({id:8,member_id:"owner",body:body.body,created_at:now});
+    return {event_id:8};
+  };
+  await p.locator('#messages [data-message="7"] .reply-action').click();
+  const item=await send("The release is Thursday. Please correct the date.");
+  assert.deepEqual(item,{op:"message",body:{body:"The release is Thursday. Please correct the date.",member_id:"coordinator",reply_to:7,
+    meet_reference:current.reference,request_id:item.body.request_id,version:7}});
+  await p.waitForSelector('#messages [data-message="8"]');
+  const label=p.locator("#messages .meet-delivery");
+  assert.equal(await label.count(),0);
+  const receipt=await p.innerText("#receipt");
+  await p.fill("#draft","Keep my next thought");
+  rows[0].meet_delivery="received";
+  rows.push({...rows[1],id:9,held:true,meet_delivery:"received"},{...rows[1],id:10,meet_delivery:"spoken"});
+  for(const [value,expected] of [["pending","Waiting for Live"],["received","Received by Live"],
+    ["unconfirmed","Live delivery unconfirmed"],["missed","Didn’t reach Live"]]){
+    rows[1].meet_delivery=value;
+    await p.clock.fastForward(3900);
+    await label.filter({hasText:expected}).waitFor();
+    assert.equal(await label.innerText(),expected);
+    assert.equal(await p.innerText("#receipt"),receipt);
+    assert.equal(await p.inputValue("#draft"),"Keep my next thought");
+  }
+  assert.ok(await p.locator("#messages").evaluate(m=>m.scrollWidth<=m.clientWidth));
+  assert.equal(posts.length,1);
+});
+
+test("Meet DM · an older failed chat poll cannot override a newer reply and block the next DM",async t=>{
+  const {p,current,rows,handlers,send,page}=await meetChat(t,{enabled:true});
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  let first=true;
+  handlers.messages=member=>{
+    if(first){first=false;started.resolve();return late.promise;}
+    return {member,...page};
+  };
+  await send("Could you explain the timeline?");
+  await started.promise;
+  rows.push({id:9,member_id:"coordinator",answers:[8],body:"Updated timeline",created_at:now});
+  await p.clock.fastForward(900);
+  await p.waitForSelector('#messages [data-message="9"]');
+  const old=p.waitForResponse(r=>r.url().includes("op=messages")&&r.status()===503);
+  late.resolve({error:"Old read failed",status:503});
+  await old;
+  await p.locator('#messages [data-message="9"] .reply-action').click();
+  const next=await send("¿Puedes aclarar la tercera fecha?");
+  assert.equal(next.body.reply_to,9);
+  assert.equal(next.body.meet_reference,current.reference);
+  assert.ok(!JSON.stringify(next.body).includes("Updated timeline"));
+});
+
+test("Meet DM · an ordinary quoted draft follows refreshed reads of the same visit",async t=>{
+  const {p,rows,current,send,posts}=await meetChat(t);
+  await p.locator('#messages [data-message="7"] .reply-action').click();
+  const note="El dato correcto es 0,025 SYS.";
+  await p.fill("#draft",note);
+  for(let i=0;i<4;i++){
+    rows.push({id:8+i,member_id:"coordinator",body:"Recent note "+i,created_at:now});
+    await p.clock.fastForward(3900);
+    await p.waitForSelector('#messages [data-message="'+(8+i)+'"]');
+    assert.ok(await p.isVisible("#meet-guidance"));
+    assert.equal(await p.inputValue("#draft"),note);
+  }
+  assert.deepEqual(posts,[]);
+  const {body}=await send();
+  assert.deepEqual(body,{body:note,reply_to:7,member_id:"coordinator",version:7,
+    request_id:body.request_id,meet_reference:current.reference});
+});
+
+test("Meet DM · independent Reply now keeps its exact request",async t=>{
+  const {send,handlers,posts,p,current}=await meetChat(t,{direct:true});
+  handlers.reply=()=>({state:"answered"});
+  const reply=p.waitForResponse(r=>r.url().endsWith("op=reply"));
+  const saved=await send("Give me the short version.");
+  await reply;
+  assert.equal(saved.body.meet_reference,current.reference);
+  assert.equal(saved.body.direct,true);
+  assert.deepEqual(posts[1],{op:"reply",body:{member_id:"coordinator",event_id:8,version:7,
+    model:"test-model",confirm_spend:true}});
+});
+
+for(const state of ["return","staying out","connecting","leaving","ready","departure unconfirmed"])
+test("Meet DM · no cue while "+state,async t=>{
+  const {p,send}=await meetChat(t,{meet:{state}});
+  assert.ok(await p.isHidden("#meet-guidance"));
+  assert.equal("meet_reference" in (await send("Saved only")).body,false);
+});
+
+test("Meet DM · the draft stays bound across a visit change, including drafts made before joining",async t=>{
+  const {p,send,current}=await meetChat(t,{meet:{state:"connecting"}});
+  await p.fill("#draft","Before joining");
+  current.state="connected";
+  await p.clock.fastForward(3900);
+  await p.waitForSelector('#meet-status:has-text("connected")');
+  assert.equal("meet_reference" in (await send()).body,false);
+  await p.fill("#draft","For visit one");
+  current.reference="b".repeat(20);
+  current.actions=["leave"];
+  await p.clock.fastForward(3900);
+  await p.waitForSelector("#meet-return",{state:"hidden"});
+  await p.locator("#draft").press("End");await p.locator("#draft").press("!");
+  assert.ok(await p.isHidden("#meet-guidance"));
+  assert.equal("meet_reference" in (await send()).body,false);
+  await p.waitForSelector("#meet-guidance");
+  assert.equal((await send("For visit two")).body.meet_reference,current.reference);
+});
+
+for(const state of ["ready","connected"])test("Meet DM · lost "+state+" receipt retries the original request only",async t=>{
+  const {p,handlers,current,posts,send}=await meetChat(t,{meet:{state}});
+  handlers.message=()=>"drop";
+  await p.fill("#draft","One request");await p.click("#post");
+  await p.waitForSelector('#receipt:has-text("No confirmation")');
+  current.reference="b".repeat(20);
+  current.state="connected";current.actions=["leave"];
+  await p.clock.fastForward(4200);
+  await p.waitForSelector('#meet-status:has-text("connected")');
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.meet_reference,state==="connected"?"a".repeat(20):undefined);
+  handlers.message=()=>({event_id:8});
+  assert.deepEqual(await send(),posts[0]);
+  assert.equal(posts.length,2);
+  assert.equal((await send("New request")).body.meet_reference,current.reference);
+});
+
+for(const intent of ["leave","rejoin"])test("Meet DM · no cue during pending or unconfirmed "+intent,async t=>{
+  const {p,send,handlers}=await meetChat(t);
+  const change=Promise.withResolvers();
+  handlers.voice=()=>change.promise;
+  await p.click(intent==="leave"?"#meet-leave":"#meet-return");
+  assert.ok(await p.isHidden("#meet-guidance"));
+  assert.equal("meet_reference" in (await send("While waiting")).body,false);
+  change.resolve("drop");
+  await p.waitForSelector('#meet-status:has-text("unconfirmed")');
+  assert.equal("meet_reference" in (await send("Before confirmation")).body,false);
+});
+
+test("Meet DM · stale, failed, expired and delayed polls do not route text to Live",async t=>{
+  const {p,current,handlers,send}=await meetChat(t);
+  const messages=handlers.messages;
+  handlers.messages=()=>({error:"Busy",status:503});
+  await p.clock.fastForward(4000);
+  await p.waitForSelector('#meet-status:has-text("unconfirmed")');
+  assert.equal("meet_reference" in (await send("During outage")).body,false);
+  handlers.messages=messages;
+  await p.clock.fastForward(4100);
+  await p.waitForSelector('#meet-status:has-text("connected")');
+  const stalled=Promise.withResolvers();
+  handlers.messages=()=>stalled.promise;
+  await p.clock.fastForward(18000);
+  assert.ok(await p.isHidden("#meet-guidance"));
+  assert.equal("meet_reference" in (await send("During a stalled refresh")).body,false);
+  handlers.messages=messages;
+  current.ends=now+10;
+  stalled.resolve(messages("coordinator"));
+  await p.clock.fastForward(4300);
+  await p.waitForSelector('#meet-status:has-text("unconfirmed")');
+  assert.equal("meet_reference" in (await send("After expiry")).body,false);
+});
+
+for(const meet of [{reference:"untracked"},{ends:null}])
+test("Meet DM · ignores an invalid "+Object.keys(meet)[0]+" without blocking the DM",async t=>{
+  const {send}=await meetChat(t,{meet});
+  assert.equal("meet_reference" in (await send("What changed?")).body,false);
+});
+
+test("Meet DM · an incomplete dashboard refresh cannot authorize a fresh cue",async t=>{
+  const {p,handlers,send}=await meetChat(t);
+  const good=handlers.snapshot;
+  handlers.snapshot=()=>({error:"Unavailable",status:503});
+  await p.clock.fastForward(4200);
+  await p.waitForSelector('#alert:has-text("Connection interrupted")');
+  await p.locator("#meet-guidance").waitFor({state:"hidden"});
+  assert.equal("meet_reference" in (await send("What changed?")).body,false);
+  handlers.snapshot=good;
+});
+
+test("Meet DM · a lost save stays unbound after an unrelated member joins",async t=>{
+  const {p,handlers,posts}=await meetChat(t);
+  const receipt=Promise.withResolvers();
+  handlers.message=()=>receipt.promise;
+  await p.fill("#draft","Have a look at the graph.");await p.click("#post");
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  handlers.messages=member=>({member,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
+  await p.click("#branches button");await p.waitForSelector('#meet-status:has-text("connected")');
+  await p.fill("#draft","New draft");
+  receipt.resolve("drop");
+  await p.waitForSelector('#alert:has-text("previous") , #alert:has-text("Aster")');
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.meet_reference,"a".repeat(20));
+  assert.equal(await p.inputValue("#draft"),"New draft");
+  assert.equal(await p.locator("#messages .meet-delivery").count(),0);
+});
+
+test("Meet DM · paging, another member, group and steering stay separate",async t=>{
+  const {p,send,handlers,page}=await meetChat(t);
+  await p.click("#older");await p.waitForSelector('#messages:has-text("Earlier page")');
+  assert.ok(await p.isHidden("#meet-guidance"));
+  assert.equal("meet_reference" in (await send("From the archive")).body,false);
+  await p.waitForSelector('#messages [data-message="7"]');
+  page.task={id:27,title:"Review examples"};
+  handlers.steer=()=>({delivery:"queued"});
+  await p.clock.fastForward(4100);await p.click("#steer");
+  assert.ok(await p.isHidden("#meet-guidance"));
+  const steering=await send("Focus on setup");
+  assert.equal(steering.op,"steer");assert.equal("meet_reference" in steering.body,false);
+  await p.click("#close");await p.click("#branches button");
+  await p.waitForSelector("#messages .empty");
+  const other=await send("For Sam");
+  assert.equal(other.body.member_id,"eng");assert.equal("meet_reference" in other.body,false);
+  handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},
+    items:[{id:2,member_id:"owner",body:"Shared",created_at:now,meet_delivery:"pending"}]});
+  handlers["group-message"]=()=>({event_id:4,responders:[]});
+  await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
+  await p.waitForSelector("#messages article");
+  assert.equal(await p.locator(".meet-delivery").count(),0);
+  const group=await send("Both of you");
+  assert.equal(group.op,"group-message");assert.equal("meet_reference" in group.body,false);
+});
+
+test("Meet DM · a caption on a photo stays in chat",async t=>{
+  const {p,send,handlers}=await meetChat(t);
+  handlers.upload=()=>({ok:true});
+  await pasteMedia(p,false);await p.waitForSelector(".thumb img[src]");
+  assert.ok(await p.isHidden("#meet-guidance"));
+  const image=await send("Photo caption");
+  assert.equal(image.body.media.length,1);
+  assert.equal("meet_reference" in image.body,false);
+});
+
 async function liveCall(t,width=390,pending=false){
   const fixture=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
@@ -2467,6 +2728,336 @@ test("Closing the member before microphone consent cannot make a paid call",asyn
   assert.equal(posts.length,0);
 });
 
+
+
+// Native offers, answers and senders in an offline page. Synthetic media and a
+// local Live channel let the test time permissions, sessions and disconnects.
+async function screenCall(t,{width=390,mode=""}={}){
+  const fixture=await portal(t,{width});
+  const {p,handlers,open,user,posts}=fixture;
+  if(mode==="loopback"){
+    // As in the audio-only peer test below, allow local RTP packets only.
+    // All HTTP stays intercepted and neither peer has any ICE servers.
+    await p.context().grantPermissions(["microphone"],{origin});
+    await p.context().setOffline(false);
+  }
+  user.voice=true;
+  await p.addInitScript(mode=>{
+    const Peer=window.RTCPeerConnection;
+    const probe=window.probe={requests:[],picks:[],tracks:[],sent:[],replaced:[],offers:[],mode};
+    const devices={async getUserMedia(request){
+      probe.requests.push(request);
+      const wave=new AudioContext(),mic=wave.createMediaStreamDestination();
+      if(mode==="loopback"){
+        const tone=wave.createOscillator();
+        tone.connect(mic);tone.start();await wave.resume();
+      }
+      return probe.mic=mic.stream;
+    }};
+    if(mode!=="no picker")devices.getDisplayMedia=async request=>{
+      probe.picks.push({request,active:navigator.userActivation.isActive});
+      if(probe.mode==="deny")throw new DOMException("Declined","NotAllowedError");
+      if(probe.mode==="wait")await new Promise(resolve=>{probe.allow=resolve;});
+      const canvas=document.createElement("canvas");
+      const ctx=canvas.getContext("2d"),stream=canvas.captureStream(10);
+      const track=stream.getVideoTracks()[0];
+      probe.tracks.push(track);
+      if(mode==="loopback"){
+        let n=0;
+        const paint=setInterval(()=>{
+          if(track.readyState==="ended")return clearInterval(paint);
+          ctx.fillStyle=++n%2?"skyblue":"orange";ctx.fillRect(0,0,300,150);
+        },100);
+      }
+      return stream;
+    };
+    Object.defineProperty(navigator,"mediaDevices",{value:devices});
+    if(mode==="no H264"){
+      const caps=RTCRtpSender.getCapabilities.bind(RTCRtpSender);
+      RTCRtpSender.getCapabilities=kind=>{
+        const result=caps(kind);
+        result.codecs=result.codecs.filter(c=>!/^video\/H264$/i.test(c.mimeType));
+        return result;
+      };
+    }
+    const replace=RTCRtpSender.prototype.replaceTrack;
+    RTCRtpSender.prototype.replaceTrack=function(track){
+      probe.replaced.push(track?.id??null);
+      if(track&&probe.mode==="lost sender")return Promise.reject(new Error("Sender unavailable"));
+      return replace.call(this,track);
+    };
+    const video=peer=>peer.getTransceivers().find(t=>t.receiver.track.kind==="video");
+    const vp8=()=>RTCRtpSender.getCapabilities("video").codecs.filter(c=>c.mimeType==="video/VP8");
+    window.RTCPeerConnection=class extends Peer {
+      constructor(){super({iceServers:[]});probe.peer=this;}
+      createDataChannel(name){
+        const channel=super.createDataChannel(name);
+        if(mode==="loopback")return channel;
+        return probe.channel={readyState:"open",send(data){probe.sent.push(data);}};
+      }
+      async createOffer(){
+        probe.offers.push(this.getTransceivers().map(t=>[t.receiver.track.kind,t.direction,t.sender.track?.kind??null]));
+        // A reported capability can be absent from the actual negotiation.
+        if(mode==="VP8 offer")video(this)?.setCodecPreferences(vp8());
+        if(mode==="VP8 answer")video(this).setCodecPreferences([]);
+        return super.createOffer();
+      }
+      async setRemoteDescription(answer){
+        await super.setRemoteDescription(answer);
+        probe.ready=true;
+      }
+    };
+    probe.answer=async sdp=>{
+      const peer=new Peer({iceServers:[]});
+      if(mode==="loopback"){
+        probe.remote=peer;
+        peer.ondatachannel=e=>{probe.live=e.channel;};
+      }
+      await peer.setRemoteDescription({type:"offer",sdp});
+      if(mode==="VP8 answer")video(peer).setCodecPreferences(vp8());
+      const answer=await peer.createAnswer();
+      if(mode==="loopback"){
+        await peer.setLocalDescription(answer);
+        if(peer.iceGatheringState!=="complete")await new Promise(resolve=>{
+          peer.onicegatheringstatechange=()=>{if(peer.iceGatheringState==="complete")resolve();};
+        });
+        return peer.localDescription.sdp;
+      }
+      peer.close();
+      if(mode==="malformed")return "not an SDP answer";
+      if(mode==="inactive")return answer.sdp.replace(/(m=video [\s\S]*?)a=recvonly/,"$1a=inactive");
+      if(mode==="rejected")return answer.sdp.replace("m=video 9 ","m=video 0 ");
+      return answer.sdp;
+    };
+    probe.emit=type=>probe.channel.onmessage({data:JSON.stringify({type})});
+    probe.connection=state=>{
+      Object.defineProperty(probe.peer,"connectionState",{value:state,configurable:true});
+      probe.peer.dispatchEvent(new Event("connectionstatechange"));
+    };
+    probe.video=()=>video(probe.peer)?.sender.track;
+    probe.audio=()=>probe.mic.getAudioTracks()[0];
+  },mode);
+  handlers.voice=async body=>body.action==="start"?
+    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+1800}:
+    body.action==="end"?{ended:true}:{events:[]};
+  await open();
+  await p.click('[data-member="coordinator"]');
+  const share=p.locator("#share-screen");
+  assert.ok(await share.isHidden());
+  await p.click("#call");
+  const failed=mode==="malformed"||mode==="lost answer";
+  if(failed)await p.waitForFunction(()=>probe.mic&&probe.audio().readyState==="ended");
+  else await p.waitForFunction(()=>probe.ready);
+  assert.ok(await share.isHidden());
+  assert.deepEqual(await p.evaluate(()=>[probe.requests.length,!!probe.requests[0].video,probe.picks.length]),[1,false,0]);
+  const starts=posts.filter(m=>m.op==="voice"&&m.body.action==="start");
+  assert.equal(starts.length,1);
+  const start=starts[0].body;
+  if(mode==="no picker"||mode==="no H264"||mode==="VP8 offer"){
+    assert.doesNotMatch(start.sdp,/m=video /);
+    assert.equal(start.screen,undefined);
+  }else{
+    assert.equal(start.screen,true);
+    const section=start.sdp.split(/\r?\n(?=m=)/).filter(s=>s.startsWith("m=video "));
+    assert.equal(section.length,1);
+    assert.match(section[0],/a=sendonly/);
+    assert.match(section[0],/a=rtpmap:\d+ H264\/90000/i);
+    assert.deepEqual(await p.evaluate(()=>probe.offers.map(o=>o.filter(t=>t[0]==="video"))),[[["video","sendonly",null]]]);
+  }
+  if(mode==="loopback"){
+    await p.waitForFunction(()=>probe.live?.readyState==="open",null,{timeout:8000});
+    await p.evaluate(()=>probe.live.send(JSON.stringify({type:"session.started"})));
+    await p.waitForSelector("#mute");
+  }else if(!failed){
+    await p.evaluate(()=>probe.emit("session.started"));
+    await p.waitForSelector("#mute");
+  }
+  return {...fixture,share,failed};
+}
+
+test("Private screen · absent in Meet and in a group conversation",async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width:320});
+  user.voice=user.briefing=true;
+  handlers.messages=member=>({member,items:[],meet:{reference:"existing",state:"connected",actions:["leave","rejoin"]}});
+  handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
+  await open();
+  await p.click("#ask-aster");
+  await p.waitForSelector("#meet-leave");
+  assert.ok(await p.isDisabled("#call")&&await p.isHidden("#share-screen"));
+  await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
+  await p.waitForSelector("#manage-group");
+  assert.ok(await p.isHidden("#share-screen"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Private screen · explicit sharing, mute, stop and re-share at "+width,async t=>{
+  const {p,share,posts}=await screenCall(t,{width});
+  await share.waitFor();
+  assert.match(await p.innerText("#screen-status"),/OpenAI.*7¢/);
+  await p.fill("#draft","Question for later");
+  await p.clock.fastForward(4200);
+  assert.equal(await p.evaluate(()=>probe.picks.length),0);
+  await share.click();
+  await share.filter({hasText:/Stop sharing/i}).waitFor();
+  assert.match(await p.innerText("#screen-status"),/Sharing with Aster.*Mute only stops audio/i);
+  assert.deepEqual(await p.evaluate(()=>[probe.picks.length,probe.picks[0].active,!!probe.picks[0].request.video,
+    probe.picks[0].request.audio,probe.video()===probe.tracks[0]]),[1,true,true,false,true]);
+  for(const id of ["share-screen","mute","hangup","post"])assert.ok(await p.locator("#"+id).evaluate(button=>{
+    const r=button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }),id);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.click("#mute");
+  assert.deepEqual(await p.evaluate(()=>[probe.audio().enabled,probe.video().readyState,probe.video().enabled]),[false,"live",true]);
+  await p.click("#mute");
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===null&&probe.tracks[0].readyState==="ended");
+  assert.deepEqual(await p.evaluate(()=>[probe.audio().enabled,probe.audio().readyState,probe.replaced.at(-1)]),[true,"live",null]);
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===probe.tracks[1]);
+  await p.evaluate(()=>{const track=probe.video();track.stop();track.dispatchEvent(new Event("ended"));});
+  await p.waitForFunction(()=>probe.video()===null);
+  await p.clock.fastForward(13000);
+  assert.deepEqual(await p.evaluate(()=>[probe.audio().readyState,probe.picks.length]),["live",2]);
+  const notices=await p.evaluate(()=>probe.sent.map(raw=>JSON.parse(raw)));
+  assert.equal(notices.length,4);
+  for(const [i,event] of notices.entries()){
+    assert.deepEqual(Object.keys(event).sort(),["content","delegation_id","event_id","type"]);
+    assert.equal(event.type,"session.thinking.append");
+    assert.match(event.event_id,/^screen-/);
+    assert.match(event.content,i%2?/sharing stopped/i:/being shared/i);
+    assert.ok(event.content.length<200&&!/base64|data:|blob:/i.test(event.content));
+  }
+  assert.equal(posts.filter(m=>m.op==="voice"&&m.body.action==="start").length,1);
+  for(const item of posts.slice(1)){
+    assert.equal(item.op,"voice");
+    assert.equal(item.body.action,"update");
+    const payload=JSON.parse(item.body.payload);
+    assert.deepEqual([payload.lines,payload.tools],[[],[]]);
+    assert.doesNotMatch(item.body.payload,/screenshot|video|screen|image|base64/i);
+  }
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===probe.tracks[2]);
+  await p.click("#hangup");
+  assert.deepEqual(await p.evaluate(()=>[probe.audio(),...probe.tracks].map(t=>t.readyState)),Array(4).fill("ended"));
+  assert.ok(await share.isHidden());
+});
+
+test("Private screen · a paused view and a resumed session reflect the current track",async t=>{
+  const {p,share}=await screenCall(t);
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===probe.tracks[0]);
+  const pause=muted=>p.evaluate(muted=>{
+    const track=probe.video();
+    Object.defineProperty(track,"muted",{value:muted,configurable:true});
+    track.dispatchEvent(new Event(muted?"mute":"unmute"));
+    probe.emit("session.resumed");
+    return JSON.parse(probe.sent.at(-1)).content;
+  },muted);
+  assert.match(await pause(true),/no live view/);
+  assert.match(await p.innerText("#screen-status"),/paused/);
+  assert.match(await pause(false),/being shared/);
+  await share.click();
+  await p.evaluate(()=>probe.emit("session.resumed"));
+  assert.match(await p.evaluate(()=>JSON.parse(probe.sent.at(-1)).content),/no live view/);
+  await p.waitForFunction(()=>probe.video()===null&&probe.tracks[0].readyState==="ended");
+  assert.deepEqual(await p.evaluate(()=>[probe.picks.length,probe.video(),probe.audio().readyState]),[1,null,"live"]);
+});
+
+for(const mode of ["no picker","no H264","VP8 offer","VP8 answer","inactive","rejected","malformed","lost answer"])
+test("Private screen · stays off with "+mode,async t=>{
+  const {p,share,posts,failed}=await screenCall(t,{mode});
+  await p.clock.fastForward(5000);
+  assert.ok(await share.isHidden());
+  assert.deepEqual(await p.evaluate(()=>[probe.offers.length,probe.picks.length,probe.audio().readyState]),
+    [mode==="VP8 offer"?2:1,0,failed?"ended":"live"]);
+  if(["VP8 answer","inactive","rejected"].includes(mode))
+    assert.match(await p.innerText("#screen-status"),/unavailable.*audio only/);
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
+});
+
+for(const mode of ["deny","lost sender"])test("Private screen · manual retry after "+mode,async t=>{
+  const {p,share,posts}=await screenCall(t,{mode});
+  await share.click();
+  await p.clock.fastForward(4100);
+  assert.match(await p.innerText("#screen-status"),/unavailable|stopped|cancel|denied|failed|couldn|didn|not shar|try again/i);
+  assert.deepEqual(await p.evaluate(()=>[probe.picks.length,probe.audio().readyState,probe.tracks.every(t=>t.readyState==="ended")]),[1,"live",true]);
+  await p.evaluate(()=>{probe.mode="";});
+  await share.click();
+  await share.filter({hasText:/Stop sharing/i}).waitFor();
+  assert.equal(await p.evaluate(()=>probe.picks.length),2);
+  assert.equal(posts.length,1);
+  await p.click("#close");
+  await p.click('[data-member="eng"]');
+  await p.waitForSelector('#call[aria-label="Call Sam"]');
+  assert.ok(await share.isHidden());
+  assert.ok(await p.evaluate(()=>probe.tracks.every(t=>t.readyState==="ended")));
+});
+
+test("Private screen · late picker cannot enter a replacement call",async t=>{
+  const {p,share}=await screenCall(t,{mode:"wait"});
+  await share.click();
+  await p.waitForFunction(()=>!!probe.allow);
+  await p.evaluate(()=>document.querySelector("#share-screen").click());
+  assert.equal(await p.evaluate(()=>probe.picks.length),1);
+  await p.click("#hangup");
+  await p.evaluate(()=>{probe.emit("session.closed");probe.ready=false;});
+  await p.click("#call:enabled");
+  await p.waitForFunction(()=>probe.ready);
+  await p.evaluate(()=>{probe.emit("session.started");probe.allow();});
+  await p.waitForFunction(()=>probe.tracks[0]?.readyState==="ended");
+  assert.deepEqual(await p.evaluate(()=>[probe.picks.length,probe.video(),probe.audio().readyState,probe.replaced.filter(Boolean)]),[1,null,"live",[]]);
+  assert.ok(await share.isEnabled());
+});
+
+for(const state of ["failed","disconnected"])test("Private screen · releases capture when peer is "+state,async t=>{
+  const {p,share}=await screenCall(t);
+  await share.click();
+  await p.waitForFunction(()=>!!probe.video());
+  await p.evaluate(value=>probe.connection(value),state);
+  await p.clock.fastForward(3600);
+  await p.waitForFunction(()=>probe.tracks[0].readyState==="ended");
+  assert.ok(await share.isHidden());
+  assert.equal(await p.evaluate(()=>probe.picks.length),1);
+});
+
+test("Private screen · reconnecting leaves sharing off until the next click",async t=>{
+  const {p,share}=await screenCall(t);
+  await share.click();
+  await share.filter({hasText:/Stop sharing/i}).waitFor();
+  await p.evaluate(()=>probe.connection("disconnected"));
+  assert.ok(await share.isHidden());
+  assert.equal(await p.evaluate(()=>probe.tracks[0].readyState),"ended");
+  await p.evaluate(()=>probe.connection("connected"));
+  await p.clock.fastForward(4000);
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.audio().readyState,probe.picks.length]),[null,"live",1]);
+  await share.click();
+  await share.filter({hasText:/Stop sharing/i}).waitFor();
+  assert.equal(await p.evaluate(()=>probe.picks.length),2);
+});
+
+test("Private screen · a local peer decodes H264 only after sharing and still receives audio after stop",async t=>{
+  const {p,share}=await screenCall(t,{mode:"loopback"});
+  await p.waitForFunction(async()=>[...await probe.remote.getStats()].some(([,m])=>
+    m.type==="inbound-rtp"&&m.kind==="audio"&&m.packetsReceived>3));
+  assert.equal(await p.evaluate(async()=>[...await probe.remote.getStats()].some(([,m])=>
+    m.type==="inbound-rtp"&&m.kind==="video"&&m.bytesReceived>0)),false);
+  await share.click();
+  await p.waitForFunction(async()=>{
+    const stats=await probe.remote.getStats();
+    return [...stats.values()].some(m=>m.type==="inbound-rtp"&&m.kind==="video"&&m.bytesReceived>0&&
+      m.framesDecoded>=2&&stats.get(m.codecId)?.mimeType.toLowerCase()==="video/h264");
+  },null,{timeout:8000});
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===null&&probe.tracks[0].readyState==="ended");
+  const after=await p.evaluate(async()=>[...(await probe.remote.getStats()).values()].find(m=>
+    m.type==="inbound-rtp"&&m.kind==="audio").packetsReceived);
+  await p.waitForFunction(async n=>[...(await probe.remote.getStats()).values()].some(m=>
+    m.type==="inbound-rtp"&&m.kind==="audio"&&m.packetsReceived>n+3),after);
+  await p.click("#hangup");
+  await p.evaluate(()=>probe.remote.close());
+});
 
 test("Native WebRTC exchanges audio and Live data events with an offline peer",async t=>{
   const {p,user,handlers,open,posts}=await portal(t);
@@ -4636,6 +5227,19 @@ for(const width of [320,1180])test("Dedicated public account setup clears tokens
   assert.equal(posts.length,1);
 });
 
+test("Remote work shows a temporary uncharged pause until the worker can check again",async t=>{
+  const {p,open,config,posts}=await portal(t,{width:320});
+  config.enabled=config.authorized=true;
+  config.unspent_wait={retry_at:now+3,recent:4,reason:"Hosted API request exceeded the local size limit.",member_id:"eng"};
+  await open("/#settings");
+  await p.waitForSelector('#status:has-text("New turns paused")');
+  assert.match(await p.textContent("#status"),/size limit.*4 uncharged attempts.*Next check/);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#status:has-text("Work enabled.")');
+  assert.deepEqual(posts,[]);
+});
+
 test("Public reading ages stay with Remote work and clear with deployment opt-out",async t=>{
   const {p,open,config,posts}=await portal(t,{width:320});
   config.readings={summary:"Public readings · zkSYS Genesis #1,234 (20s ago) · Tanenbaum NEVM unavailable (20s ago) · GitHub 1/14 fresh, 1 failed"};
@@ -6675,7 +7279,8 @@ for(const width of [320,1180])test("Calendar invitations · distinguish worker c
   await open("/#settings");
   const worker=p.locator("#invitation-health"),meet=p.locator("#calendar-health");
   assert.match(await worker.innerText(),/not configured/i);
-  assert.match(await meet.innerText(),/Meet connector checked in.*Admission is not guaranteed/);
+  assert.match(await meet.innerText(),/Meet connector checked in.*Invited agents can request to join.*meeting host control admission/);
+  assert.doesNotMatch(await p.innerText(".scope"),/Choose a voice host|Agent hosting/);
   const n=reads.length;
   async function update(check,expected){
     config.invitation_check=check;
@@ -6685,13 +7290,14 @@ for(const width of [320,1180])test("Calendar invitations · distinguish worker c
   await update({state:"waiting",seen:null},/waiting/i);
   config.calendar={state:"unknown",seen:null};
   await update({state:"checked",seen:now-120,matched:0},/Worker checked 2m ago.*No eligible invitations/);
-  assert.match(await meet.innerText(),/Meet unavailable.*never checked in/);
+  assert.match(await meet.innerText(),/Meet unavailable.*never checked in.*Agent hosting/);
   config.calendar={state:"failed",seen:null};
   await update({state:"checked",seen:now,matched:1},/1 eligible invitation\./);
-  assert.match(await meet.innerText(),/Meet needs attention.*failed/);
+  assert.match(await meet.innerText(),/Meet needs attention.*failed.*Agent hosting/);
+  assert.doesNotMatch(await meet.innerText(),/check invitations/);
   config.calendar={state:"stale",seen:now-900};
   await update({state:"checked",seen:now,matched:2},/2 eligible invitations/);
-  assert.match(await meet.innerText(),/Meet unavailable.*Last check 15m ago/);
+  assert.match(await meet.innerText(),/Meet unavailable.*Last check 15m ago.*Agent hosting/);
   config.calendar={state:"different build",seen:null};
   await update({state:"stale",seen:now-600},/out of date.*10m ago/);
   assert.match(await meet.innerText(),/different release/);
@@ -6757,7 +7363,7 @@ for(const width of [320,1180])test("Calendar invitations · private connector he
   assert.match(await p.innerText("#member-calendar"),/Release/);
   assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
   for(const [status,expected] of [["stale",/overdue/],["stopped",/stopped/],["failed",/failed/],
-    ["different build",/different release/],["checked",/Admission is not guaranteed/]]){
+    ["different build",/different release/],["checked",/request to join.*meeting host control admission/]]){
     calendar.meet_connector=status;
     await p.clock.fastForward(4100);await line.filter({hasText:expected}).waitFor();
     assert.ok(await p.isHidden("#meet-bar"));
@@ -7372,6 +7978,21 @@ function hostingFixture(handlers){
     {slot:"faucet",revision:1,state:"waiting"}:{slot:"",revision:2,state:"off"});
   return {host,profiles};
 }
+
+for(const width of [320,1180])test("Meet health distinguishes a paired host from admission at "+width,async t=>{
+  const {p,open,config,handlers,reads,posts}=await portal(t,{width});
+  const {host}=hostingFixture(handlers);
+  Object.assign(host,{slot:"faucet",revision:1,state:"connected",seen:now-10});
+  config.calendar={state:"checked",seen:host.seen};
+  await open("/#settings");
+  assert.ok(!reads.includes("meet-host"));
+  await p.click("#hosting summary");
+  await p.locator("#host-summary").filter({hasText:/Faucet.*checked in/}).waitFor();
+  assert.match(await p.innerText("#calendar-health"),/checked in.*request to join.*control admission/);
+  assert.doesNotMatch(await p.innerText(".scope"),/Choose a voice host|Agent hosting|has joined/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Agent hosting uses separate explicit owner confirmations at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{width});

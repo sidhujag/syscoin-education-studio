@@ -122,6 +122,9 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         title = "Owner direction"
         ident = event(db,now,"owner",action,title,body,peer=recipient,notify=not direct,
                       reply_to=org_chat.reply_target(db,now,"dm:"+recipient,data))
+        if "meet_reference" in data and not ("media" in data or "analyze" in data):
+            from . import org_meet_chat
+            org_meet_chat.queue(db,now,recipient,ident,data["meet_reference"])
         if direct:
             # Never let Start automatically process a conversational message,
             # even if the browser closes between saving and requesting a reply.

@@ -385,11 +385,20 @@ def offer(db,actor,now,context,schema):
                     connected_peers=[p["name"] for p in peers[:20]],
                     returned_peers=[p["name"] for p in peers if p["attempt"]][:20])
     context["meet"]=info
-    schema["properties"]["meet_action"]={"type":"string","enum":["none",*info["actions"]]}
+    actions=["none",*info["actions"]]
+    guide=GUIDE
+    if owner and not group and info["state"]=="connected":
+        from . import org_meet_chat
+        org_meet_chat.offer(db,actor,now,sources,info)
+        guide+=("\nYou are the same person here and in Meet. Reply privately here. "
+                "meet.live_messages shows delivery of these DMs to your voice at the time of this snapshot. "
+                "Received means the voice session has the text, not that anyone heard you. "
+                "Use recent dialogue to follow the discussion. People in Meet are not Studio message "
+                "destinations. Your voice decides how to participate. Never send a second copy.")
+    schema["properties"]["meet_action"]={"type":"string","enum":actions}
     schema["properties"]["meet_status"]={"type":"boolean"}
     schema["properties"]["other_answer"]={"type":"string"}
     schema["required"].append("meet_action")
-    guide=GUIDE
     if (handoff or context.get("open_checks")) and "messages" in schema["properties"]:
         items=schema["properties"]["messages"]["items"]
         choices=list(items.get("anyOf",[items]))

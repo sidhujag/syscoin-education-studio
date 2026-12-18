@@ -160,7 +160,8 @@ def private_dialogue(db,who,now,context,inputs,trace,*,browse,include_history=Tr
     return guide
 
 
-def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only=False, context=None):
+def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only=False, context=None,
+           own_notes=None):
     """The authenticated turn fixes the audience. No model-provided member IDs or scopes."""
     from . import cloud_context, org_coordination, org_perspective, org_readers
     if org_readers.reading(who):
@@ -204,12 +205,12 @@ def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only
     if query=="@tasks" or query.startswith("@tasks:"):
         from . import cloud_session_api
         return [] if notes_only else {"matches":[],**cloud_session_api.tasks(db,who,query,inputs,now)}
-    selected=cloud_context.select(db,who,query)
+    selected=cloud_context.select(db,who,query,own_notes=own_notes)
     if selected is None:
         if vector is None and index:
             vector=index.query(query)
         notes=org_knowledge.search(db,query,sector=who["sector"],member_id=who["id"],
-                  group_ids=store.ancestors(db,who),vector=vector,limit=6)
+                  group_ids=store.ancestors(db,who),vector=vector,limit=6,own_notes=own_notes)
         extra={}
     else:
         notes,extra=selected

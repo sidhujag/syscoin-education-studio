@@ -441,7 +441,7 @@ def visible(db, keys, *, sector, member_id, group_ids):
 
 
 def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=False,
-           only_scope="", kind=None, limit=12, vector=None, ids=None):
+           only_scope="", kind=None, limit=12, vector=None, ids=None, own_notes=None):
     """Search only the supplied audience. An entirely unscoped search is owner-only.
 
     Empty searches return newest first. Otherwise sum title/body/source/related
@@ -469,6 +469,13 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
     # recall it only through the complete, visibility-checked spoken view.
     if member_id and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_parts'").fetchone():
         active += " AND NOT EXISTS(SELECT 1 FROM org_meet_parts p WHERE p.note=n.id)"
+    if own_notes is not None and member_id:
+        from . import org_spoken
+        if org_spoken.installed(db):
+            # Apply the same window before both lexical and semantic ranking.
+            active += f""" AND NOT EXISTS (SELECT 1 FROM org_spoken s JOIN org_calls c ON c.id=s.call
+                WHERE s.note=n.id AND c.actor=? AND NOT {org_spoken.REPLY_WINDOW})"""
+            args = (*args,member_id,own_notes,own_notes)
     sample = query[:MAX_QUERY]
     if not limit:
         return []

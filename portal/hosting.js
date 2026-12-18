@@ -113,7 +113,7 @@ export function hostingPanel({api,visible,fresh}){
     }
     const choice=selected();
     if(!choice?.proof||!fresh())return;
-    if(confirm("Connect Meet on "+choice.label+"? Invited members will request admission automatically, even with team work stopped. This uses paid GPT Live audio and saves transcripts. Confirm you have permission from the participants."))
+    if(confirm("Connect Meet on "+choice.label+"? Invited members will request admission automatically, even with team work stopped. This uses paid GPT Live audio, lets admitted members inspect shared presentations via OpenAI and saves transcripts. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   prepare.onclick=()=>{

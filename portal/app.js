@@ -41,7 +41,7 @@ const site=sitePrompt(body=>change(async()=>{
   notice("Sent to the browser. Check the task for the outcome.");
 }));
 const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,model:()=>session?.direct_model,
-  ready:()=>!waitingRoster,
+  ready:()=>!waitingRoster,meetReference:liveVisit,
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
 const preferences=memberPreferences(api,currentMember);
@@ -336,13 +336,14 @@ function invitationStatus(check){
 }
 function meetHealth(status,seen){
   const when=seen?" "+elapsed(seen).toLowerCase():"";
+  const help=" Check the connection under Settings → Agent hosting.";
   switch(status){
-    case "checked":return "Meet connector checked in"+when+". Admission is not guaranteed.";
-    case "unknown":return "Meet unavailable. The connector has never checked in. Set up or start the connector.";
-    case "stale":return "Meet unavailable. Connector check overdue."+(when?" Last check"+when+".":"")+" Check that it’s running.";
-    case "stopped":return "Meet unavailable. The connector is stopped.";
-    case "failed":return "Meet needs attention. The connector failed to check invitations.";
-    case "different build":return "Meet unavailable. The connector is on a different release.";
+    case "checked":return "Meet connector checked in"+when+". Invited agents can request to join. Google Meet and the meeting host control admission.";
+    case "unknown":return "Meet unavailable. The connector has never checked in."+help;
+    case "stale":return "Meet unavailable. Connector check overdue."+(when?" Last check"+when+".":"")+help;
+    case "stopped":return "Meet unavailable. The connector is stopped."+help;
+    case "failed":return "Meet needs attention. The connector check failed."+help;
+    case "different build":return "Meet unavailable. The connector is on a different release."+help;
     default:return "Meet connector status unavailable.";
   }
 }
@@ -370,6 +371,13 @@ function drawWorker(next){
   if(next.enabled){
     status=next.authorized?"Work enabled.":
       "Start authorization changed. Stop and confirm the new settings.";
+    const hold=next.authorized&&next.unspent_wait;
+    if(hold&&hold.retry_at*1000>Date.now()){
+      const member=roster.get(hold.member_id)?.name;
+      status="New turns paused. "+hold.reason+(member?" Last attempt by "+member+".":"")+
+        (hold.recent?" "+hold.recent+" uncharged attempt"+(hold.recent===1?"":"s")+" in 15 minutes.":"")+
+        " Next check at "+new Date(hold.retry_at*1000).toLocaleTimeString()+".";
+    }
     if(next.budget>0&&state.usage.calls>=next.budget)status+=" Rolling limit reached. New calls wait until earlier calls leave the 24-hour window.";
   }else if(next.active)status+=" Waiting for outstanding calls.";
   else if(next.failures>=3)status="Stopped after repeated failures. Check Work and provider settings.";
@@ -518,7 +526,8 @@ function memberName(id){
 function resetThread(){
   preferences.reset();inspection.reset();
   clearSchedule();
-  meetRequest=null;
+  clearTimeout(meetReadTimer);
+  meetRead=meetRequest=null;
   $("meet-notice").hidden=true;
   setFormer(false);
   drawMeet();
@@ -913,6 +922,7 @@ $("call-renew").onclick=e=>{
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
 function openPage(cursor){
+  meetRead=null;
   clearSchedule();
   text("latest","Back to latest");
   chat.page();messageCursor=cursor;version++;$("pages").hidden=true;
@@ -980,8 +990,21 @@ $("direct-ask").onclick=()=>{
     requestReply(selected,direct.id,state.version,session.direct_model);
   }
 };
-let meetRequest=null,lastMeet=null,meetTimer,meetStale=false;
-$("meet-dismiss").onclick=()=>$("meet-notice").hidden=true;
+let meetRequest=null,lastMeet=null,meetTimer,meetStale=false,meetRead=null,meetReadTimer;
+function liveVisit(){
+  // Only a recent, displayed DM read can offer Live delivery. A delayed poll,
+  // action receipt or an old page cannot authorize a new visit.
+  const now=Date.now();
+  if(!meetRead||meetRead.member!==currentMember()||messageCursor||steering.selected()||
+     document.hidden||!$("detail").open||$("meet-bar").hidden||!$("meet-notice").hidden||
+     $("alert").dataset.offline||now>=session.expires_at*1000||performance.now()>=meetRead.until||
+     meetRequest||meetStale||voice.active()||lastMeet?.state!=="connected"||
+     !Number.isSafeInteger(lastMeet.ends)||now>=lastMeet.ends*1000||
+     typeof lastMeet.reference!=="string"||!/^[a-f0-9]{20}$/.test(lastMeet.reference)||
+     meetRead.reference!==lastMeet.reference)return null;
+  return lastMeet.reference;
+}
+$("meet-dismiss").onclick=()=>{$("meet-notice").hidden=true;chat.showDelivery();};
 function drawMeet(meet,stale=false){
   // A fresh server observation supersedes the operation on the old visit.
   // A late response must neither redraw it nor unlock the next operation.
@@ -1009,13 +1032,13 @@ function drawMeet(meet,stale=false){
   if(transferring||["return","connected","connecting"].includes(meet?.state))voice.prepareTransfer();
   voice.meeting(meetStale?"loading":transferring?"return":meet?.state);
   const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
+  bar.hidden=!meet;
+  chat.showDelivery();
   if(!meet){
-    bar.hidden=true;
     leave.onclick=back.onclick=null;
     text("meet-status","");
     return;
   }
-  bar.hidden=false;
   const waiting=voice.active()&&["ready","return"].includes(meet.state);
   const label=waiting?"waiting for your call to end":{ready:"waiting to join",active:"connecting",return:"rejoining",decide:"disconnected",
     waiting:"waiting for confirmation",dropped:"checking connection",out:"out of call"}[meet.state]||meet.state;
@@ -1035,7 +1058,9 @@ function drawMeet(meet,stale=false){
     if(retired||!owner()||thread||person!==selected||!roster.has(person)||meetRequest&&!meetRequest.failed||
        expired()||meetStale&&(choice!=="leave"||!meet.ends))return;
     if(choice!=="leave")voice.prepareTransfer();
+    meetRead=null;
     const request=meetRequest={person,reference:meet.reference,choice};
+    chat.showDelivery();
     leave.disabled=back.disabled=true;
     if(choice!=="leave")voice.meeting("return");
     try{
@@ -1150,19 +1175,32 @@ function stopWatching(){
 }
 async function readChat(user){
   if(!owner()||!selected)return;
-  const member=selected,v=version,seq=++chatSequence;
+  const member=selected,v=version,seq=++chatSequence,until=performance.now()+10000;
   const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
-  const [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
-    "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]).catch(error=>{
-      if(current()&&!thread){
-        clearSchedule();
-        shownSequence=seq;
-        if(lastMeet)drawMeet(lastMeet,true);
-      }
-      throw error;
-    });
+  let auth,list;
+  try{
+    [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
+      "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]);
+  }catch(error){
+    // A faster reply poll can already have replaced this read. Its older
+    // transport failure must not mark the newly displayed chat offline.
+    if(seq<shownSequence&&(!error.status||error.status>=500))return;
+    if(current()&&!thread){
+      clearSchedule();
+      shownSequence=seq;
+      if(lastMeet)drawMeet(lastMeet,true);
+    }
+    throw error;
+  }
   if(!current()||currentUser!==auth.email||session.role!==auth.role)return;
   shownSequence=seq;
+  clearTimeout(meetReadTimer);
+  meetRead=!thread&&!messageCursor&&list.member===member&&list.meet?.state==="connected"?
+    {member,reference:list.meet.reference,until}:null;
+  if(meetRead){
+    const remaining=Math.min(until-performance.now(),auth.expires_at*1000-Date.now());
+    meetReadTimer=setTimeout(()=>{meetRead=null;chat.showDelivery();},Math.max(0,remaining));
+  }
   drawMessages(list);
 }
 function watchReply(member,id,responders){
@@ -1234,7 +1272,10 @@ async function refresh(){
     if(view==="engineering"){issues.offline();}
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
   }finally{
-    if(seq===refreshNumber&&!retired)tick=setTimeout(refresh,member?3500:5000);
+    if(seq===refreshNumber&&!retired){
+      if(member)chat.showDelivery();
+      tick=setTimeout(refresh,member?3500:5000);
+    }
   }
 }
 function navigate(){
@@ -1380,6 +1421,9 @@ $("send").onsubmit=e=>{
                 ...(task?{task_id:task}:{}),...(instant?{direct:true}:{})};
   const signature=JSON.stringify(fields);
   if(pendingPost?.signature!==signature){
+    // Bind only once. Retrying an unconfirmed save must replay the exact
+    // request, even if Meet has started, ended or rejoined in the meantime.
+    if(op==="message"&&draft.visit&&draft.visit===liveVisit())fields.meet_reference=draft.visit;
     pendingPost={signature,saved:draft.saved,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
   }
   const request=pendingPost;
@@ -1433,6 +1477,7 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
+  meetRead=null;chat.showDelivery();
   inbox.visibility();
   if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.reset();learning.lock();clearTimeout(tick);}else refresh();
 });

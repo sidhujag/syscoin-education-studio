@@ -106,6 +106,7 @@ def upgrade(db):
 
 def answer(db, actor, report, messages):
     """Bind a committed answer to the exact owner inputs present on this turn."""
+    bound=False
     for msg in messages:
         if msg.get("held_event") or not msg.get("body"):
             continue
@@ -113,7 +114,11 @@ def answer(db, actor, report, messages):
                          AND kind IN ('message','decision')""", (msg["id"],actor)).fetchone():
             db.execute("INSERT OR IGNORE INTO org_chat_log(event_id,thread) VALUES(?,?)",
                        (report,"dm:"+actor))
-            db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)", (report,msg["id"]))
+            if db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)", (report,msg["id"])).rowcount:
+                bound=True
+    if bound:
+        from . import org_meet_chat
+        org_meet_chat.reply(db,actor,report)
 
 
 def _asks_for_permission(text,*,subject=False):

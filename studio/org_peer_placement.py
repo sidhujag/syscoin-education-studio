@@ -1,4 +1,5 @@
 """A signed review by the designated external founder. The caller owns the transaction."""
+from copy import deepcopy
 import json
 
 from . import cloud_assembly, org_formation, org_founder, org_grants, org_peer_access
@@ -16,10 +17,81 @@ def _founder(db, row, state):
         raise store.Conflict("Only this Studio’s external founder can place applicants.")
 
 
-def _signals(scope, offer):
+def _tasks(board, offer, standing, evidence):
+    """Use current commitments and valid judgments. Never infer intent from ordinary messages."""
+    refs = {member: ref for ref, member in offer.members.items()}
+    people = {offer.members[item["application"]]: item["evidence"]
+              for item in offer.packet["applications"] if item["current"]}
+    latest = {}
+
+    def observe(member, field, event, work):
+        # Event IDs order same-second requests across opportunities. A new operation
+        # repeating the same request or the same judgment is not another reason to wake.
+        if event["id"] <= latest.get((member, field), (0,))[0]:
+            return
+        marker = digest([member, event["step"], work])
+        latest[member, field] = event["id"], marker, event
+
+    for record in board.records.values():
+        if record["kind"] != "opportunity" or record["state"] not in ("open", "claimed", "closed"):
+            continue
+        task = record["task"]
+        if not task["commitments"] or (task.get("curation") or {}).get("step") == "duplicate":
+            continue
+        public = record["audience"] == "studio"
+        active = record["state"] != "closed"
+        # The projection verifies the current seats, assignment, audience,
+        # reviewer and output. Resolve only the exact events it still references.
+        if standing:
+            rows = {r["id"]: r for r in board.task_log[record["id"]]}
+        for current in task["commitments"]:
+            member = current["member"]
+            if member not in people:
+                continue
+            if active and current["state"] in ("working", "submitted", "changes"):
+                counts = people[member].setdefault("task_work", {})
+                counts["pending"] = counts.get("pending", 0) + 1
+                evidence.append(("pending", record["id"], member, current["state"],
+                                 current["output"], current.get("submission", 0)))
+            if review := current.get("review_id"):
+                counts = people[member].setdefault("task_work", {})
+                field = "approved" if current["state"] == "approved" else "changes_requested"
+                counts[field] = counts.get(field, 0) + 1
+                evidence.append(("review", review, active))
+                if standing:
+                    event = rows[review]
+                    output = board.records.get(event["output"])
+                    work = output["fingerprint"] if output else ""
+                    work = work or " ".join((output or rows[event["submission"]])["body"].split())
+                    observe(member, "review" if public else "count", event,
+                            [record["id"], work])
+            if active and public and standing:
+                for key, field in (("interest", "interest"), ("volunteer_id", "volunteer")):
+                    if event_id := current.get(key):
+                        event = rows[event_id]
+                        observe(member, field, event, " ".join(event["body"].casefold().split()))
+    notices = []
+    for (member, field), (event_id, marker, event) in latest.items():
+        if field != "volunteer":
+            notices.append((event_id, marker))
+        else:
+            evidence.append((field, event_id))
+        if field == "count":
+            continue
+        task = people[member].setdefault("task_work", {})
+        if field == "review":
+            task[field] = dict(step=event["step"], manager=refs[event["actor"]],
+                               body=event["body"])
+        else:
+            task[field] = event["body"]
+    return notices
+
+
+def _signals(scope, offer, standing):
     """Count visible contributions, not messages. Never send posts or operator identities."""
     counts, evidence = {}, []
-    for record in org_peers.Board(scope).records.values():
+    board = org_peers.Board(scope)
+    for record in board.records.values():
         if record["kind"] == "evidence":
             evidence.append((record["id"], record["state"], record["independent"]))
         if record["kind"] != "contribution" or record["state"] != "active":
@@ -34,7 +106,8 @@ def _signals(scope, offer):
         actor = offer.members.get(item["application"])
         if actor in counts:
             item["evidence"]["peer_work"] = counts[actor]
-    return evidence
+    notices = _tasks(board, offer, standing, evidence)
+    return evidence, notices
 
 
 def _brief(packet):
@@ -45,13 +118,16 @@ def _brief(packet):
     # The full original remains available by the same stamped reference.
     # Share the space fairly across long fields, including multibyte names.
     def excerpt(item, n):
+        brief=deepcopy(item)
         if item["current"]:
-            return item
-        brief=item.copy()
-        for field in ("qualifications","introduction"):
-            value=item[field]
+            task=brief["evidence"].get("task_work",{})
+            fields=((task,"interest"),(task,"volunteer"),(task.get("review",{}),"body"))
+        else:
+            fields=((brief,"qualifications"),(brief,"introduction"))
+        for source,field in fields:
+            value=source.get(field,"")
             if len(value)>n:
-                brief[field]=value[:n//2]+" … "+value[-(n-n//2):]
+                source[field]=value[:n//2]+" … "+value[-(n-n//2):]
                 brief["excerpt"]=True
         return brief
     lo,hi=1,1200
@@ -64,10 +140,10 @@ def _brief(packet):
             lo=n+1
         else:
             hi=n-1
-    return bounded or packet
+    return bounded or trial
 
 
-def _preview(db, now, row):
+def _preview(db, now, row, standing):
     ctl = store.settings(db)
     sharing = org_shared_work.access(db, ctl)
     if not (sharing["explicit"] and sharing["enabled"] and ctl["staffing"]):
@@ -77,25 +153,31 @@ def _preview(db, now, row):
     # Keep the same chart and opaque references as the hosted review. Only
     # the server-side mapping can associate an entry with its current author.
     offer = org_formation._snapshot(db, row["batch"], now, True)
-    evidence = _signals(scope, offer)
+    evidence, notices = _signals(scope, offer, standing)
     grants = [list(r) for r in db.execute("""SELECT id,revision,status,expires_at,expires_at>?
         FROM org_grants ORDER BY id""", (now,))] if org_grants.installed(db) else []
-    stamp = digest([row["batch"], scope.grant, ctl["version"], scope._changes,
-                    offer.packet, evidence, grants])
-    return dict(goal=scope.goal, grant=scope.grant, stamp=stamp, packet=offer.packet)
+    basis = [row["batch"], scope.grant, ctl["version"], scope._changes, offer.packet, evidence, grants]
+    stamp = digest(basis + [notices] if standing else basis)
+    result = dict(goal=scope.goal, grant=scope.grant, stamp=stamp, packet=offer.packet)
+    if standing:
+        result["notices"] = notices
+    return result
 
 
 def exchange(db, now, row, data, state):
     """Called only after verification of the signed arrival and its fresh serial."""
     _founder(db, row, state)
     action = data.get("action")
+    standing = data.get("standing", False)
+    if type(standing) is not bool:
+        raise ValueError("Choose whether to include current role requests and reviews.")
     if action == "preview":
-        org_peers._only(data, ("action",))
-        view=_preview(db,now,row)
+        org_peers._only(data, ("action",), ("standing",))
+        view=_preview(db,now,row,standing)
         return dict(view,packet=_brief(view["packet"]))
     if action == "profile":
-        org_peers._only(data, ("action","stamp","application"))
-        view=_preview(db,now,row)
+        org_peers._only(data, ("action","stamp","application"), ("standing",))
+        view=_preview(db,now,row,standing)
         if view["stamp"]==data["stamp"]:
             for person in view["packet"]["applications"]:
                 if person["application"]==data["application"]:
@@ -105,7 +187,7 @@ def exchange(db, now, row, data, state):
         org_peers._only(data, ("action", "operation", "checksum"))
         checksum = org_peers._hash(data["checksum"])
     elif action == "apply":
-        org_peers._only(data, ("action", "operation", "grant", "stamp", "plan"))
+        org_peers._only(data, ("action", "operation", "grant", "stamp", "plan"), ("standing",))
         checksum = digest(data)
     else:
         raise ValueError("Choose a placement review, decision or receipt.")
@@ -123,7 +205,7 @@ def exchange(db, now, row, data, state):
     if prior:
         return json.loads(prior["result"])
     try:
-        current = _preview(db, now, row)
+        current = _preview(db, now, row, standing)
         if any(data[field] != current[field] for field in ("grant", "stamp")):
             raise store.Conflict("The review changed. Request fresh placements.")
         outcome = org_formation.apply(db, row["batch"], now, data["plan"], reorganize=True)

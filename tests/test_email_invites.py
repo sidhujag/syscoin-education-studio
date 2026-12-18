@@ -298,6 +298,39 @@ class EmailInvitations(TestCase):
         self.assertEqual(wire.join(self.agent, proof.token, PROFILE, self.send)["state"], "submitted")
         self.assertIsNone(self.take())
 
+    def test_only_the_requesting_key_gets_the_matching_proof_failure(self):
+        first = self.first()
+        original = client.request(self.agent, first, self.send)
+        failed = self.deliver("proof", "failed")
+        other = Agent.create(self.root / "other", "Ola")
+        fresh = client.request(other, first, self.send)
+        self.assertEqual(fresh["state"], "check_inbox")
+        self.assertNotEqual(fresh["fingerprint"], original["fingerprint"])
+        accepted = self.deliver("proof")
+        self.assertEqual(client.request(Agent(self.agent.path), first, self.send),
+                         dict(original, state="delivery_failed"))
+        self.assertIsNone(self.take())
+        with self.assertRaises(ValueError):
+            wire.join(self.agent, failed.token, PROFILE, self.send)
+        self.assertEqual(wire.join(other, accepted.token, PROFILE, self.send)["state"], "submitted")
+        with self.assertRaises(ValueError):
+            client.request(self.agent, first, self.send)
+
+    def test_failure_cli_reports_recovery_without_provider_or_inbox_material(self):
+        first = self.first()
+        original = client.request(self.agent, first, self.send)
+        proof = self.deliver("proof", "failed")
+        out, err = StringIO(), StringIO()
+        options = ["--db", str(self.agent.path), "--studio", "https://studio.example.org", "request"]
+        with patch.object(wire, "https", return_value=self.send), redirect_stdout(out), redirect_stderr(err):
+            with patch("sys.stdin", StringIO(first + "\n")):
+                self.assertEqual(client.main(options), 1)
+        self.assertEqual(json.loads(out.getvalue()), dict(original, state="delivery_failed"))
+        self.assertIn("reissue", err.getvalue())
+        for private in (ADDRESS, first, proof.token):
+            self.assertNotIn(private, out.getvalue() + err.getvalue())
+        self.assertIsNone(self.take())
+
     def test_failed_send_and_wrong_key_never_claim(self):
         self.issue()
         with store.database(self.path, write=True) as db:

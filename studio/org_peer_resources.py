@@ -244,7 +244,7 @@ def exchange(db, now, row, data, state, *, signed, deployment):
     action=data.get("action")
     if action=="receipt":
         from . import org_peer_review
-        return org_peer_review.exchange(db,None,data,applicant=row["id"])
+        return org_peer_review.exchange(db,None,data,applicant=row["id"],deployment=deployment)
     if not (scope:=_scope(db,now,actor)) or not scope.direction:
         raise store.Conflict(_CHANGED)
     if action=="catalog" and set(data)=={"action"}:
@@ -261,6 +261,11 @@ def exchange(db, now, row, data, state, *, signed, deployment):
             summary=f"Service #{result['grant_id']} · {result['method']} · request #{result['id']}"
             _record(db,scope,"services",signed,purpose,summary,result,result["id"],operation=data["operation"])
         return result
+    if action in ("worklog","task-link"):
+        from . import org_worklog
+        view=org_worklog.View(db,now,actor,scope=scope)
+        params={k:v for k,v in data.items() if k!="action"}
+        return view.change(params) if action=="task-link" else view.read(params)
     if action=="conversations":
         from . import org_peer_dialogue
         return org_peer_dialogue.read(db,actor,now,data)
@@ -268,10 +273,10 @@ def exchange(db, now, row, data, state, *, signed, deployment):
         raise store.Conflict(_CHANGED)
     if action=="supervise" or action=="notice" and "grant" in data:
         from . import org_peer_review
-        return org_peer_review.exchange(db,scope,data,applicant=row["id"])
+        return org_peer_review.exchange(db,scope,data,applicant=row["id"],deployment=deployment)
     if action=="notice" and set(data)=={"action"}:
         from . import org_peer_review
-        return org_peer_review.notice(db,actor,now)
+        return org_peer_review.notice(db,actor,now,deployment=deployment)
     if action=="overview" and set(data)<={"action","before"}:
         return overview(db,actor,now,before=data.get("before",0))
     if action=="inspect" and set(data)=={"action","id"}:

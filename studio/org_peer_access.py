@@ -135,6 +135,19 @@ class Scope:
     def permits(self, circle):
         return self.owner or not circle or self.seat(self.actor).key==circle.get(self.actor)
 
+    def oversees(self, actor):
+        """Strict current reporting line for task review, never a tool grant."""
+        if self.owner or actor==self.actor:
+            return False
+        manager = self.seat(self.actor)
+        if not manager or manager.reader or manager.rank=="staff":
+            return False
+        while actor and (seat:=self.seat(actor)) and not seat.reader:
+            actor = seat.parent
+            if actor==self.actor:
+                return True
+        return False
+
     def independent(self, author, user):
         return (user!=author and self.seat(user) and self.seat(author)
                 and self.seat(user).operator!=self.seat(author).operator

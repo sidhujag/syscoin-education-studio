@@ -1,0 +1,217 @@
+"""Ordinary signed clients and the owner share assignment references, never audiences."""
+import json
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import cloud, cloud_briefing, cloud_view, org_chat, org_growth, org_lineage, org_peer_dialogue as dialogue
+from studio import org_store as store, org_worklog as log
+from studio.agent_resources import Client
+from tests import test_peer_tasks as tasks
+from tests.test_peer_records import need, recipe
+
+
+class Worklog(TestCase):
+    def setUp(self):
+        t = self.t = tasks.Tasks()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        self.p = t.p
+        media = SimpleNamespace(execute=lambda *_: ())
+        self.p.service.pool = SimpleNamespace(connection=lambda: nullcontext(media))
+        self.enterContext(patch.object(cloud,"time",SimpleNamespace(time=lambda:self.p.now)))
+        self.enterContext(patch.object(cloud_briefing,"time",SimpleNamespace(time=lambda:self.p.now)))
+        self.aster,self.ada,self.bob,self.cam,self.dan = [
+            Client(c.agent,self.p.exchange) for c in (t.aster,t.ada,t.bob,t.cam,t.dan)]
+        self.person = self.bob.sync()["actor"]
+        self.other = self.dan.sync()["actor"]
+        self.thread = f"dm:{self.person}"
+        self.key = f"peer:{t.key}"
+
+    def owner(self, member="", op="worklog", **data):
+        result = cloud.Service.owner_action(self.p.service,op,data,member)
+        return json.loads(result.body)
+
+    def send(self, text="Check the second target."):
+        with self.p.db() as db:
+            return store.event(db,self.p.now,"owner","message","Question",text,peer=self.person)
+
+    def test_cross_team_work_does_not_move_a_member_or_open_their_dms(self):
+        before = self.dan.sync()["grant"]
+        self.t.act(self.t.dan,"interest",body="I would like to learn more.")
+        self.assertEqual(self.owner(self.other)["items"],[])
+        self.t.act(self.t.ada,"offer",self.t.dan)
+        self.assertEqual(self.owner(self.other)["items"],[])
+        self.p.now += 12
+        self.t.act(self.t.dan,"accept")
+        self.p.now += 49
+        self.t.act(self.t.dan,"update",body="Both runners now compile.")
+        card = self.owner(self.other)["items"][0]
+        self.assertEqual((card["assignees"],card["updated"]),([self.other],self.p.now))
+        self.assertEqual(self.owner(item=self.key)["events"][0]["body"],"Both runners now compile.")
+        self.assertEqual(self.cam.worklog(item=self.key)["card"]["assignees"],[self.other])
+        self.assertEqual(self.dan.sync()["grant"],before)
+        self.assertNotIn("cost",str(card))
+        self.assertEqual(self.aster.worklog(item=self.key)["links"]["items"],[])
+
+    def test_owner_link_lost_receipt_removal_and_signed_boundaries(self):
+        event = self.send()
+        card = self.owner()["items"][0]
+        request = dict(op="task-link",key=self.key,event=event,thread=self.thread,
+                       stamp=card["stamp"],operation="add-row",link=True)
+        self.assertTrue(self.owner(**request)["linked"])
+        self.assertTrue(self.owner(**request)["replay"])
+        by_id = self.owner(thread=self.thread,events=str(event))["tasks"]
+        self.assertEqual(by_id[str(event)],[dict(key=self.key,title=card["title"])])
+        self.assertEqual(self.bob.worklog(item=self.key)["links"]["items"][0]["id"],event)
+        self.assertEqual(self.bob.worklog(thread=self.thread,events=[event])["tasks"],by_id)
+        for c in (self.ada,self.dan,self.cam,self.aster):
+            self.assertEqual(c.worklog(item=self.key)["links"]["items"],[])
+            self.assertEqual(c.worklog(thread=self.thread,events=[event])["tasks"],{})
+        self.assertRaises(ValueError,self.owner,**dict(request,link=False))
+        self.owner(**dict(request,link=False,operation="remove-row"))
+        self.assertTrue(self.owner(**request)["replay"])
+        self.assertEqual(self.owner(item=self.key)["links"]["items"],[])
+
+    def test_chat_and_conversation_use_the_same_current_link_for_older_messages(self):
+        msg = self.send("One specific question.")
+        next_msg = self.send("Separate question.")
+        card = self.owner(item=self.key)["card"]
+        request = dict(op="task-link",key=self.key,event=msg,thread=self.thread,
+                       stamp=card["stamp"],operation="first",link=True)
+        self.owner(**request)
+        for op,thread in (("messages",self.person),("conversation",self.thread)):
+            page = self.owner(thread,op)["items"]
+            self.assertEqual([m["id"] for m in page if m.get("tasks")],[msg])
+            older = self.owner(thread,op,before=str(next_msg))["items"]
+            self.assertEqual(older[-1]["tasks"],[dict(key=self.key,title=card["title"])])
+        self.owner(**dict(request,operation="second",link=False))
+        for op,thread in (("messages",self.person),("conversation",self.thread)):
+            self.assertFalse(any(m.get("tasks") for m in self.owner(thread,op)["items"]))
+
+    def test_snapshot_distinguishes_offer_acceptance_and_finished_work(self):
+        def teammate(*, owner=True):
+            roster = cloud_view.snapshot(self.p.service.swarm,self.p.now,owner=owner)["members"]
+            return next(m for m in roster if m["id"]==self.other)
+        self.t.act(self.t.ada,"offer",self.t.dan)
+        self.assertNotIn("assignment",teammate())
+        self.t.act(self.t.dan,"accept")
+        self.assertTrue(teammate()["assignment"]["active"])
+        self.p.now += 900
+        self.t.act(self.t.dan,"update",body="A fresh checkout passed.")
+        at = self.p.now
+        self.p.now += 123
+        self.send()
+        self.assertEqual(teammate()["assignment"]["at"],at)
+        self.assertNotIn("assignment",teammate(owner=False))
+        self.t.post(self.t.dan,recipe(self.t.key))
+        self.t.act(self.t.ada,"approve",self.t.dan)
+        snapshot = teammate()
+        self.assertTrue(snapshot["independent"])
+        self.assertFalse(snapshot["assignment"]["active"])
+        self.assertEqual(snapshot["assignment"]["key"],self.key)
+        self.assertFalse(snapshot["working"])
+
+    def test_long_multilingual_discussions_remain_pageable_on_signed_channel(self):
+        # Simulate a full page of long messages on the storage boundary.
+        # Exercise both the actual signed exchange and the next cursor.
+        body = "📬" * 3100
+        ids = list(range(20,0,-1))
+        def batch(db, now, actor, key, before):
+            return dict(items=[dict(id=i,body=body,member_id=actor) for i in ids if not before or i<before],before=0)
+        with patch.object(log.threads,"linked",batch):
+            first = self.bob.worklog(item=self.key)["links"]
+            self.assertTrue(first["before"])
+            second = self.bob.worklog(item=self.key,linked_before=first["before"])["links"]
+            self.assertFalse(second["before"])
+            self.assertEqual([m["id"] for m in first["items"]+second["items"]],ids)
+            self.assertEqual(len(self.owner(item=self.key)["links"]["items"]),len(ids))
+
+    def test_bound_card_does_not_touch_unrelated_task_or_reused_id(self):
+        card = self.owner()["items"][0]
+        event = self.send()
+        second = self.t.post(self.t.bob,need())
+        request = dict(op="task-link",key=self.key,event=event,thread=self.thread,
+                       stamp=card["stamp"],operation="picked",link=True)
+        self.assertRaises(ValueError,self.owner,**dict(request,key=f"peer:{second}"))
+        self.t.act(self.t.bob,"volunteer")
+        self.assertRaises(ValueError,self.owner,**request)
+        self.assertEqual(self.owner(thread=self.thread,events=str(event))["tasks"],{})
+
+    def test_only_participants_link_and_only_aster_can_inspect_an_unrelated_pair(self):
+        with self.p.db() as db:
+            event=store.event(db,self.p.now,self.person,"handoff","Build","Try a fresh checkout.",peer=self.other)
+        thread=org_chat.pair(self.person,self.other)
+        card = self.dan.worklog(item=self.key)["card"]
+        self.assertRaises(ValueError,self.dan.link_message,card,thread=thread,event=event,operation="not-mine")
+        card = self.bob.worklog(item=self.key)["card"]
+        self.bob.link_message(card,thread=thread,event=event,operation="mine")
+        self.assertEqual(self.dan.worklog(item=self.key)["links"]["items"][0]["thread"],thread)
+        self.assertEqual(self.aster.worklog(item=self.key)["links"]["items"][0]["id"],event)
+        self.assertEqual(self.ada.worklog(item=self.key)["links"]["items"],[])
+        self.assertEqual(self.cam.worklog(item=self.key)["links"]["items"],[])
+        self.assertRaises(ValueError,self.aster.link_message,card,thread=thread,event=event,operation="wrong")
+
+    def test_scoped_team_opportunity_discussion_lookup_rechecks_link_at_commit(self):
+        key = "peer:"+str(self.t.post(self.t.bob,need(audience="team")))
+        with self.p.db() as db:
+            event=store.event(db,self.p.now,self.person,"handoff","Build","The compact target passes.",peer=self.other)
+        thread=org_chat.pair(self.person,self.other)
+        op = dict(op="task-link",key=key,thread=thread,event=event,
+                  stamp=self.owner(item=key)["card"]["stamp"],link=True,operation="link")
+        self.owner(**op)
+        self.assertRaises(ValueError,self.dan.worklog,item=key)
+        self.assertEqual(self.dan.worklog(thread=thread,events=[event])["tasks"],{})
+        with self.p.db() as db:
+            me=store.member(db,"coordinator")
+            inputs=org_lineage.Inputs()
+            context=dict(you={"id":"coordinator"})
+            self.assertIn("task:peer",dialogue.offer(db,me,context,inputs,self.p.now))
+            page=dialogue.lookup(db,me,"@conversations:task:"+key,context,inputs,self.p.now)
+            self.assertEqual(page["conversations"]["items"][0]["text"],"The compact target passes.")
+            self.assertTrue(inputs.conversation_view.current(db,self.p.now))
+            log.View(db,self.p.now,"owner").change({k:v for k,v in dict(op,operation="unlink",link=False).items()
+                                                    if k!="op"})
+            self.assertFalse(inputs.conversation_view.current(db,self.p.now))
+
+    def test_output_and_status_stay_current_after_withdrawal(self):
+        output = self.t.post(self.t.dan,recipe(self.t.key))
+        self.t.act(self.t.ada,"approve",self.t.dan)
+        detail = self.owner(item=self.key)
+        self.assertEqual(detail["card"]["state"],"approved")
+        self.assertEqual(detail["outputs"][0]["actor"],self.other)
+        self.t.dan.withdraw(output,grant=self.dan.sync()["grant"],operation="remove",reason="Stale release")
+        detail = self.owner(item=self.key)
+        self.assertEqual(detail["outputs"],[])
+        self.assertNotIn(self.other,detail["card"]["assignees"])
+        self.assertNotEqual(detail["card"]["state"],"approved")
+
+    def test_same_second_cursors_include_every_task_once(self):
+        keys = {self.key}
+        for i in range(18):
+            keys.add("peer:"+str(self.t.post(self.t.bob,need())))
+        page = self.owner()
+        self.assertTrue(page["before"])
+        last = self.owner(before=page["before"])
+        self.assertFalse(last["before"])
+        self.assertCountEqual([i["key"] for i in page["items"]+last["items"]],keys)
+        self.assertEqual(self.aster.worklog(before=page["before"])["items"][0]["key"],last["items"][0]["key"])
+
+    def test_no_social_grade_changes_model_effort(self):
+        with self.p.db() as db:
+            who = store.member(db,self.person)
+            initial = org_growth.choose(db,who)
+            with patch("studio.org_reviews.level",return_value=3):
+                self.assertEqual(org_growth.baseline(db,who)[0],3)
+                self.assertEqual(org_growth.choose(db,who),initial)
+
+    def test_invalid_filters_and_shutdown(self):
+        for data in (dict(before="3"),dict(item="garbage"),dict(item="peer:123",before=True),
+                     dict(thread=self.thread,events="1,"),dict(thread=self.thread,events="0"),
+                     dict(item=self.key,member=self.person),dict(actor=self.person)):
+            with self.subTest(data=data):
+                self.assertRaises(ValueError,self.owner,**data)
+        self.p.share(False)
+        self.assertRaises(ValueError,self.bob.worklog,item=self.key)
+        self.assertTrue(self.owner()["items"])

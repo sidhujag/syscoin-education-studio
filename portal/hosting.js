@@ -100,9 +100,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
       };
       actions.append(b);
     }
-    if(valid&&maySend()&&(pending||item.state==="expired"&&!emailPending()))
+    // On older servers only a pending email identifies the selected coordinator.
+    const current=!founder()||(team.founder_email_ref===undefined?pending:team.founder_email_ref===item.ref);
+    if(valid&&current&&maySend()&&(pending||item.state==="expired"&&!emailPending()))
       button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Previous links will stop working.");
-    if(valid&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
+    if(valid&&current&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
     if(actions.childElementCount)card.append(actions);
     return card;
   }
@@ -186,9 +188,14 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     }
   };
   const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
-  let latest=null, edited=null, checking=null;
+  let latest=null, edited=null, checking=null, suspended=null;
   function overview(data){
-    if(data&&(!latest||data.revision>=latest.revision))latest=data;
+    if(data&&(!latest||data.revision>=latest.revision)){
+      if(latest&&!checking&&(data.revision!==latest.revision||data.enabled!==latest.enabled||data.goal!==latest.goal))
+        text("shared-notice","");
+      const {enabled,explicit,goal,revision}=data;
+      latest={enabled,explicit,goal,revision};
+    }
     const pending=team?.independent?founder():settings()?.founder_pending;
     $("sharing-title").textContent=pending?"Invite your coordinator":"Goal, invitations & Meet setup";
     $("shared-state").hidden=!latest||!!pending;
@@ -233,6 +240,13 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     $("shared-work").hidden=!a||founder();
     overview(a);
     if(!a||founder())return;
+    if(suspended){
+      goal.value=suspended.value;
+      edited=suspended.edited;
+      if(edited!==null&&suspended.batch!==team.batch)edited=-1;
+      checking=suspended.checking;
+      suspended=null;
+    }
     if(edited===null||a.goal===goal.value.trim()){
       edited=null;
       goal.value=a.goal;
@@ -258,6 +272,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   };
   $("shared-reset").onclick=()=>{
     goal.value=team.access.goal;
+    if(!checking)text("shared-notice","");
     edited=null;
     lockShared();
   };
@@ -507,7 +522,15 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   $("hosting-refresh").onclick=()=>request();
   return {
     hideInvitation(){hideInvitation();address.value="";cpu.clear();},
-    reset(){latest=null;panel.open=false;reset();overview();},
+    suspend(){
+      // Keep only the shared goal in memory across a tab switch. A fresh read
+      // reconciles the last write without retaining any approval or secret.
+      if(panel.open&&team?.access&&!founder()&&(edited!==null||checking))
+        suspended={batch:team.batch,value:goal.value,edited,
+          checking:checking&&{enabled:checking.enabled,goal:checking.goal}};
+      panel.open=false;reset();
+    },
+    reset(){latest=suspended=null;panel.open=false;reset();overview();},
     update(){overview(settings()?.shared_work);if(panel.open)lock();}
   };
 }

@@ -15,7 +15,9 @@ function record(item){
   const entry=node("details","learn-item"),head=node("summary");
   head.append(node("strong","",item.title));
   const line=["#"+item.id,item.name,kind,label,item.target&&"On #"+item.target];
-  if(method)line.push(count(item.checks,"validator"),count(item.uses,"user"));
+  if(method)line.push((item.local_checks>item.checks||item.local_uses>item.uses)?
+    count(item.local_checks,"check")+" · "+count(item.local_uses,"reuse")+" including team":
+    count(item.checks,"validator")+" · "+count(item.uses,"user"));
   if(evidence)line.push(item.independent?"Independent":"Not independent");
   head.append(node("small","",line.filter(Boolean).join(" · ")));
   entry.append(head,node("p","peer-text",item.body));
@@ -32,6 +34,8 @@ function record(item){
   }
   if(method){
     fact("Source",item.source);
+    if(item.local_checks>item.checks||item.local_uses>item.uses)
+      fact("Independent operators",count(item.checks,"validator")+" · "+count(item.uses,"user"));
     fact("Assessment",item.reason);
   }
   if(evidence)fact("Reported cost",dollars(item.cost_micros));

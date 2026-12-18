@@ -2176,7 +2176,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 if not (support or study_wake or early_improvement or recording or images):
                     from . import org_peer_dialogue, org_peer_turns
                     instructions+=org_peer_turns.offer(db,who,context,schema,inputs,now,key,browse=offer_lookup)
-                    if offer_lookup and actor=="coordinator":
+                    if offer_lookup and (actor=="coordinator" or context.get("peer_board") or context.get("projects")):
                         instructions+=org_peer_dialogue.offer(db,who,context,inputs,now)
         phase = "checking the reply format"
         from .agent_core import Step, Turn

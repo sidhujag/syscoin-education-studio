@@ -18,9 +18,10 @@ class Client:
     Do not open a personal write transaction around a call. The local intent,
     remote transaction and local acknowledgement are independent commits.
     """
-    def __init__(self, agent, transport, *, before_dispatch=None):
+    def __init__(self, agent, transport, *, before_dispatch=None, before_retry=None):
         self.agent = agent
         self.before_dispatch = before_dispatch
+        self.before_retry = before_retry
         with agent.store() as db:
             link = arrival._link(db)
             if not link or not link["reference"]:
@@ -85,6 +86,9 @@ class Client:
         """A fresh, current-version check. Never execute on receipt."""
         return self._send(dict(action="fetch",grant=grant,target=target,purpose=purpose))
 
+    def task_history(self, target, *, grant, before=0):
+        return self._send(dict(action="task_history",target=target,grant=grant,before=before))
+
     def _key(self, operation):
         return self.workspace,self.reference,identifier(operation)
 
@@ -119,6 +123,8 @@ class Client:
         result = self.reconcile(operation)
         if result is not None:
             return result
+        if self.before_retry:
+            self.before_retry()
         with self.agent.store() as db:
             self._guard(db)
             row = self._saved(db,operation)
@@ -128,7 +134,7 @@ class Client:
 
     def write(self, request):
         if not isinstance(request,dict) or request.get("action") not in (
-                "publish","withdraw","claim","release","close") or "operator" in request:
+                "publish","withdraw","claim","release","close","task") or "operator" in request:
             raise ValueError("Use a supported peer write.")
         operation = identifier(request.get("operation"))
         payload = arrival._packet(request)
@@ -151,6 +157,11 @@ class Client:
 
     def publish(self, item, *, grant, operation):
         return self.write(dict(action="publish",grant=grant,operation=operation,item=item))
+
+    def task(self, target, step, *, grant, operation, stamp, body, member=""):
+        """Accept only a choice from this opportunity's current task summary."""
+        return self.write(dict(action="task",target=target,step=step,grant=grant,operation=operation,
+                               stamp=stamp,body=body,member=member))
 
     def claim(self, target, *, grant, operation, seconds=900):
         return self.write(dict(action="claim",target=target,grant=grant,operation=operation,seconds=seconds))

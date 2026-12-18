@@ -299,9 +299,9 @@ def owner(db, now, *, deployment=""):
                 max_jobs=_JOBS,max_minutes=_MINUTES,**_LIMITS)
 
 
-def overview(db, actor, now):
+def overview(db, actor, now, *, deployment=""):
     """Supervisor summaries carry no program, output, grant token or signing material."""
-    return _report(_View(db,now),identifier(actor))
+    return _report(_View(db,now,deployment),identifier(actor))
 
 
 def _revoke(view, actor, data, signed=None):
@@ -329,9 +329,10 @@ def _revoke(view, actor, data, signed=None):
     return _record(db,principal,data,result,signed)
 
 
-def revoke(db, actor, now, id, operation, reason):
+def revoke(db, actor, now, id, operation, reason, deployment=""):
     """A trusted hosted supervisor may withdraw an existing permission, never grant one."""
-    return _revoke(_View(db,now),identifier(actor),dict(action="revoke",id=id,operation=operation,reason=reason))
+    return _revoke(_View(db,now,deployment),identifier(actor),
+                   dict(action="revoke",id=id,operation=operation,reason=reason))
 
 
 def change(db, now, data, *, deployment=""):

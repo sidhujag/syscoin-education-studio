@@ -8,7 +8,7 @@ from decimal import Decimal
 import json
 import re
 
-from . import cloud_tensor, org_compute, org_store as store
+from . import org_compute, org_store as store
 
 
 _BUILTINS = set("""abs all any bool divmod enumerate float int len list max min pow range reversed
@@ -30,6 +30,11 @@ _NODES = (ast.Module, ast.Assign, ast.AugAssign, ast.For, ast.If, ast.IfExp, ast
           ast.LShift, ast.RShift, ast.USub, ast.UAdd, ast.Invert, ast.And, ast.Or,
           ast.Not, ast.Eq, ast.NotEq, ast.Gt, ast.GtE, ast.Lt, ast.LtE, ast.In, ast.NotIn)
 _UNSUPPORTED = "Use a bounded numeric program ending in one print of a number or vector."
+
+
+def _bounded(value):
+    # Python's nearest float to 10**24 is smaller than the integer limit.
+    return type(value) in (int,float,Decimal) and -(10**24)<=value<=10**24
 
 
 def public(text, limit, label):
@@ -73,7 +78,10 @@ def program(source):
             if node.id not in variables:
                 raise ValueError(_UNSUPPORTED)
         elif isinstance(node, ast.Constant):
-            if type(node.value) is not bool and not cloud_tensor.number(node.value):
+            if type(node.value) is float:
+                # The AST's rounded float can hide a decimal just above the cap.
+                org_compute._result_number(ast.get_source_segment(source,node))
+            elif type(node.value) is not bool and not _bounded(node.value):
                 raise ValueError(_UNSUPPORTED)
         elif isinstance(node, ast.Call):
             fn = node.func
@@ -103,7 +111,7 @@ def output(value):
     numbers = json.loads(value, parse_float=org_compute._result_number)
     if type(numbers) is not list:
         numbers = [numbers]
-    if not 1<=len(numbers)<=64 or not all(type(n) is Decimal or cloud_tensor.number(n) for n in numbers):
+    if not 1<=len(numbers)<=64 or not all(map(_bounded,numbers)):
         raise ValueError("Expected one to 64 finite numbers.")
     result = "[" + ",".join(map(str,numbers)) + "]"
     if len(result)>2200:

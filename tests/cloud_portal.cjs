@@ -58,17 +58,21 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
-      const read=["meet-host","personal-profiles","inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning","peers","member-inspection"].includes(op)
+      const read=["worklog","thread_files","meet-host","personal-profiles","inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning","peers","member-inspection"].includes(op)
         ||(["cleanup","assembly"].includes(op)&&req.method()==="GET");
       const expected=["messages","conversation","member-inspection"].includes(op)?["op","member"]:["op"];
+      if(op==="thread_files")expected.push("member","category");
+      if(op==="worklog")for(const key of ["member","item","before","linked_before","outputs_before","thread","events"]){
+        if(url.searchParams.has(key))expected.push(key);
+      }
       if(op==="peers"&&url.searchParams.get("resource")==="uses")expected.push("resource");
-      if(["messages","conversation","engineering","peers"].includes(op)&&url.searchParams.has("before")) {
+      if(["messages","conversation","engineering","peers","thread_files"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
       }else if(op==="engineering"&&url.searchParams.has("job")){
         expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
@@ -3464,6 +3468,9 @@ test("A member's invite address appears in their private chat only",async t=>{
   await p.waitForSelector("#recent .member-email");
   assert.equal(await p.textContent("#recent .member-email"),"coordinator@example.invalid");
   assert.equal(await p.inputValue("#draft"),"");
+  await p.keyboard.press("Escape");
+  await p.waitForSelector("#recent .member-email",{state:"hidden"});
+  assert.ok(await p.isVisible("#draft"));
   await p.keyboard.press("Escape");
   await p.waitForSelector("#recent .member-email",{state:"detached"});
   assert.equal(posts.length,0);
@@ -9115,4 +9122,367 @@ test("Shared resources · viewers never read receipts",async t=>{
   await p.evaluate(()=>{for(const id of ["peers","peer-uses"])document.getElementById(id).open=true;});
   await p.clock.fastForward(6000);
   assert.ok(await p.isHidden("#peer-uses"));assert.ok(!reads.includes("peers"));assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1280])test("Coordinator · only the designated expired email can be reissued at "+width,async t=>{
+  const state=pendingCoordinator();
+  state.founder_email_ref=inviteRef;
+  state.founder_revision=3;
+  const current={...pendingEmail,state:"expired",expires:now-3,created:now-86403};
+  // The server's current designation, not order, masked label or timestamp, controls the action.
+  state.email.invites=[{...current,ref:"8".repeat(32)},current];
+  const f=await founderPage(t,{width,status:state}),{p,posts,team}=f;
+  const cards=p.locator("#email-invitations article");
+  assert.equal(await cards.count(),2);
+  assert.equal(await cards.first().locator("button").count(),0);
+  assert.equal(await cards.last().locator("button").count(),1);
+  f.submit=()=>{
+    Object.assign(current,{state:"pending",delivery:"queued",revision:2,expires:now+86400});
+    team.founder_revision++;
+    return team;
+  };
+  p.once("dialog",d=>d.accept());await cards.last().getByRole("button",{name:"Reissue"}).click();
+  await cards.last().filter({hasText:"Reissued"}).waitFor();
+  assert.equal(await cards.first().locator("button").count(),0);
+  assert.ok(await p.isHidden("#invite-agent"));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(emailWrites(posts),[{action:"email_reissue",ref:inviteRef,revision:1,founder:true,founder_revision:3}]);
+});
+
+test("Coordinator · a manual replacement retires every old email even after the code expires",async t=>{
+  const state=pendingCoordinator();
+  state.founder_email_ref=inviteRef;
+  state.email.invites=[{...pendingEmail,state:"expired",expires:now-5}];
+  const f=await founderPage(t,{status:state}),{p,team,posts}=f;
+  const button=p.locator("#email-invitations button");
+  const stale=await button.elementHandle();
+  team.founder_email_ref="";
+  team.founder_revision++;
+  await p.click("#hosting-refresh");await p.waitForSelector("#invite-agent:enabled");
+  assert.equal(await button.count(),0);
+  await stale.evaluate(b=>b.click());
+  assert.deepEqual(posts,[]);
+  assert.ok(await p.isEnabled("#email-send"));
+});
+
+test("Coordinator · unknown reissue requires a read before any further action",async t=>{
+  const state=pendingCoordinator();
+  state.founder_email_ref=inviteRef;
+  state.email.invites=[{...pendingEmail,state:"expired",expires:now-5}];
+  const f=await founderPage(t,{status:state}),{p,team,posts}=f;
+  f.submit=()=>{
+    team.founder_email_ref="";
+    team.founder_revision++;
+    return "drop";
+  };
+  p.once("dialog",d=>d.accept());await p.click("#email-invitations button");
+  await p.locator("#assembly-message").filter({hasText:"No confirmation"}).waitFor();
+  await p.clock.fastForward(16000);
+  await p.click("#hosting-refresh");await p.waitForSelector("#email-send:enabled");
+  assert.equal(await p.locator("#email-invitations button").count(),0);
+  assert.equal(posts.length,1);
+});
+
+test("Coordinator · ordinary expired invitations remain available after placement",async t=>{
+  const state=pendingCoordinator();
+  Object.assign(state,{founder_pending:false,placed:1});
+  state.email.invites=[inviteRef,"9".repeat(32)].map(ref=>({...pendingEmail,ref,state:"expired",expires:now-2}));
+  const {p,posts}=await founderPage(t,{status:state,configuration:{...independentConfig,founder_pending:false}});
+  assert.equal(await p.locator("#email-invitations").getByRole("button",{name:"Reissue"}).count(),2);
+  assert.equal(posts.length,0);
+});
+
+for(const width of [320,1280])test("Shared work · a pause in another tab retires the earlier open receipt at "+width,async t=>{
+  const access={...accessView,explicit:true,goal:"Track releases"};
+  const f=await assemblyPage(t,{width,status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  f.submit=b=>commitAccess(team,b);
+  await p.click("#shared-save");await p.locator("#shared-notice").filter({hasText:"Shared work is open."}).waitFor();
+  config.shared_work=team.access;
+  await p.clock.fastForward(5100);
+  assert.match(await p.textContent("#shared-notice"),/Shared work is open/);
+  commitAccess(team,{enabled:false,goal:access.goal});
+  config.shared_work=team.access;
+  await p.clock.fastForward(5100);
+  await p.waitForFunction(()=>document.getElementById("shared-state").textContent==="Paused");
+  assert.doesNotMatch(await p.textContent("#shared-notice"),/Shared work is open/);
+  assert.ok(await p.isDisabled("#shared-save")&&await p.isDisabled("#shared-pause"));
+  await p.click("#hosting-refresh");await p.waitForSelector("#shared-save:enabled");
+  assert.doesNotMatch(await p.textContent("#shared-notice"),/Shared work is open/);
+  assert.equal(posts.length,1);
+});
+
+test("Shared work · lost pause preserves edits and a later refresh retires the pause receipt",async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track releases"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  f.submit=b=>{commitAccess(team,b);config.shared_work=team.access;return "drop";};
+  await p.fill("#shared-goal","Draft for discussion");
+  await p.click("#shared-pause");await p.locator("#shared-notice").filter({hasText:"No confirmation"}).waitFor();
+  await p.clock.fastForward(5100);
+  await p.waitForFunction(()=>document.getElementById("shared-state").textContent==="Paused");
+  assert.match(await p.textContent("#shared-notice"),/No confirmation/);
+  await p.click("#hosting-refresh");
+  await p.locator("#shared-notice").filter({hasText:/paused.*unsaved/}).waitFor();
+  commitAccess(team,{enabled:true,goal:"New direction"});
+  await p.click("#hosting-refresh");
+  await p.locator("#shared-overview").filter({hasText:"New direction"}).waitFor();
+  assert.equal(await p.textContent("#shared-notice"),"");
+  assert.equal(await p.inputValue("#shared-goal"),"Draft for discussion");
+  assert.ok(await p.isDisabled("#shared-save"));
+  await p.click("#shared-reset");
+  assert.equal(await p.inputValue("#shared-goal"),"New direction");
+  assert.equal(posts.length,1);
+});
+
+async function sharedTabVisibility(p,hidden){
+  const read=hidden?null:p.waitForResponse(r=>r.url().endsWith("op=settings"));
+  await p.evaluate(value=>{
+    Object.defineProperty(document,"hidden",{value,configurable:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  },hidden);
+  if(read)await read;
+  else await p.waitForFunction(()=>!document.getElementById("hosting").open);
+}
+
+for(const width of [320,1280])test("Shared work · tab switches keep only the unsaved goal at "+width,async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
+  const email={enabled:true,invites:[],proposals:[]};
+  const {p,posts}=await assemblyPage(t,{width,status:{...activeAssembly,access,email}});
+  const draft="Check why the daily report slipped";
+  await p.fill("#shared-goal",draft);
+  await p.fill("#invite-address",inviteAddress);
+  await sharedTabVisibility(p,true);
+  assert.equal(await p.inputValue("#shared-goal"),"");
+  assert.equal(await p.inputValue("#invite-address"),"");
+  await sharedTabVisibility(p,false);
+  await p.click("#hosting > summary");await p.waitForSelector("#invite-address:enabled");
+  assert.equal(await p.inputValue("#shared-goal"),draft);
+  assert.equal(await p.inputValue("#invite-address"),"");
+  assert.ok(await p.isEnabled("#shared-save"));
+  assert.ok(!await p.evaluate(v=>JSON.stringify([localStorage,sessionStorage,location.href]).includes(v),draft));
+  await sharedTabVisibility(p,true);
+  await sharedTabVisibility(p,false);
+  await p.click('[data-view="team"]');await p.waitForSelector("#directory");
+  await p.click("#prefs");await p.click("#hosting > summary");await p.waitForSelector("#invite-address:enabled");
+  assert.equal(await p.inputValue("#shared-goal"),"Track tests");
+  assert.deepEqual(posts,[]);
+});
+
+test("Shared work · a stale draft needs review after a hidden tab returns",async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  await p.fill("#shared-goal","My draft");
+  await sharedTabVisibility(p,true);
+  commitAccess(team,{enabled:true,goal:"Other owner’s change"});
+  config.shared_work=team.access;
+  await sharedTabVisibility(p,false);
+  await p.click("#hosting > summary");await p.waitForSelector("#shared-reset:enabled");
+  assert.equal(await p.inputValue("#shared-goal"),"My draft");
+  assert.equal(await p.textContent("#shared-overview"),"Other owner’s change");
+  assert.ok(await p.isDisabled("#shared-save"));
+  await p.click("#shared-reset");
+  assert.equal(await p.inputValue("#shared-goal"),"Other owner’s change");
+  assert.deepEqual(posts,[]);
+});
+
+test("Shared work · a tab switch reconciles a pending pause without repeating it",async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  f.submit=body=>{commitAccess(team,body);started.resolve();return pending.promise;};
+  await p.fill("#shared-goal","Keep editing");
+  await p.click("#shared-pause");await started.promise;
+  await sharedTabVisibility(p,true);
+  config.shared_work=team.access;
+  await sharedTabVisibility(p,false);
+  await p.click("#hosting > summary");
+  await p.locator("#shared-notice").filter({hasText:/paused.*unsaved/}).waitFor();
+  const late=p.waitForResponse(r=>r.request().method()==="POST"&&r.url().endsWith("op=assembly"));
+  pending.resolve({...team,access});await late;
+  assert.equal(await p.textContent("#shared-state"),"Paused");
+  assert.equal(await p.inputValue("#shared-goal"),"Keep editing");
+  assert.ok(await p.isEnabled("#shared-save"));
+  assert.equal(posts.length,1);
+});
+
+test("Shared work · reopening in another client retires an earlier pause receipt",async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  f.submit=body=>commitAccess(team,body);
+  await p.click("#shared-pause");await p.locator("#shared-notice").filter({hasText:"Shared work is paused."}).waitFor();
+  commitAccess(team,{enabled:true,goal:access.goal});
+  config.shared_work=team.access;
+  await p.clock.fastForward(5100);
+  await p.waitForFunction(()=>document.getElementById("shared-state").textContent==="Open");
+  assert.equal(await p.textContent("#shared-notice"),"");
+  await p.click("#hosting-refresh");await p.waitForSelector("#shared-pause:enabled");
+  assert.equal(await p.textContent("#shared-notice"),"");
+  assert.equal(posts.length,1);
+});
+
+async function taskChat(t,width=1180,long=false){
+  const shell=await portal(t,{width});
+  const {p,open,handlers}=shell;
+  const names={owner:"Owner",eng:"Sam","dev-1":"Alex Reed",coordinator:"Aster"};
+  const key="peer:31",title="Reproduce the wallet sync delay on Android";
+  const text="The delay starts after the second batch. I can reproduce it on a cold start.";
+  const before={id:82,member_id:"owner",body:"Which change would you try next?",created_at:now-312};
+  const response={id:83,member_id:"eng",body:"I’ll try smaller batches first and compare them against the 2,000-block baseline.",created_at:now-123};
+  const first={id:81,member_id:"eng",body:text,created_at:now-468};
+  const link={...first,title:"Sam",thread:"dm:eng",explicit:true};
+  const group={id:57,member_id:"dev-1",title:"Wallet sync",thread:"group:2",body:"Android takes 8 s longer than desktop.",created_at:now-671};
+  const card={key,title,updated:now-123,state:"working",closed:false,creator:"dev-1",supervisor:"coordinator",
+    assignees:["eng","dev-1"],stamp:"stable",audience:"studio"};
+  const old={...card,key:"project:11",assignees:["eng"],state:"done",closed:true,updated:now-78912,title:"Publish the RPC setup guide"};
+  let linked=true;
+  const set={id:12,version:3,title:"Wallet setup notes"};
+  const history=long?Array.from({length:23},(_,i)=>({...first,id:i+1,body:"Message "+i+" · "+text.repeat(2)})):[];
+  handlers.messages=member=>({member,items:member==="eng"?[...history,
+    {...first,...(linked?{tasks:[{key,title}]}:{})},before,response]:
+    [{id:97,member_id:member,body:"No new questions.",created_at:now}]});
+  handlers.conversation=(thread,prior)=>thread==="dm:eng"?{thread,items:[first],group:null,before:0}:
+    ({thread,items:[{id:43,member_id:"owner",body:"Does the test include mobile?",created_at:now-720},group],
+    group:{id:2,title:group.title,members:["eng","dev-1"],revision:1},before:0});
+  handlers.worklog=(member,cursor,job,q)=>{
+    const target=q.get("item");
+    if(target)return {card:target===key?card:old,now,names,
+      summary:"Compare clean installs and upgrades using the same block range.",expected:"Timing for each run, with device and OS version.",
+      commitments:[{member:"eng",state:"working"}],before:0,links:{items:linked?[link,group]:[group],before:0},
+      events:[{id:14,actor:"eng",at:now-123,kind:"update",body:"Device logs attached."}]};
+    return {member:member||"",items:cursor?[old]:[card],before:cursor?"":"12:peer:31",names,now};
+  };
+  handlers["task-link"]=body=>{
+    assert.equal(body.thread,link.thread);assert.equal(body.event,81);assert.equal(body.stamp,"stable");
+    linked=body.link;
+    return {...body,linked};
+  };
+  handlers.thread_files=(thread,prior,job,q)=>{
+    const category=q.get("category");
+    return {thread,category,before:0,items:[{id:81,member_id:first.member_id,created_at:first.created_at,
+      ...({files:{work:set},links:{links:["https://docs.example.invalid/wallet/readme"]},
+        media:{media:[{id:"recording",mime:"audio/wav",size:45}]}})[category]}]};
+  };
+  handlers.briefing=(_member,_prior,_job,q)=>{
+    assert.equal(q.get("item"),"update:81");
+    return {message_id:81,work:{...set,body:"Enable USB debugging on the test device."}};
+  };
+  await open();await p.click("#branches button");await p.waitForSelector("#messages .linked-task");
+  await p.click('[data-message="83"] .reply-action');
+  await p.fill("#draft","Keep this draft until the review.");
+  shell.kept=async()=>{
+    assert.equal(await p.inputValue("#draft"),"Keep this draft until the review.");
+    assert.equal(await p.locator("#quote").evaluate(el=>!el.hidden),true);
+    assert.equal(await p.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  };
+  return {...shell,card};
+}
+for(const width of [320,390,1180]){
+  test("Task sidebar · assignments, pages and linked conversations at "+width,async t=>{
+    const {p,kept,posts}=await taskChat(t,width);
+    await p.click("#open-work");await p.waitForSelector("#side-work .task-card");
+    assert.match(await p.innerText("#side-work"),/2m ago/);
+    assert.match(await p.innerText("#side-work"),/Sam, Alex Reed/);
+    await p.getByRole("button",{name:"Earlier tasks"}).click();
+    await p.waitForSelector('[data-key="project:11"]');
+    await p.getByRole("button",{name:"Newer",exact:true}).click();
+    await p.click('[data-key="peer:31"]');await p.waitForSelector("#side-work .task-conversation");
+    assert.equal(await p.locator("#side-work").evaluate(e=>e.scrollWidth<=e.clientWidth),true);
+    assert.match(await p.innerText("#side-work"),/Aster/);
+    await p.locator(".task-conversation").last().click();
+    await p.waitForSelector(".task-target");
+    assert.match(await p.innerText(".task-target"),/Android takes/);
+    assert.match(await p.innerText("#side-work"),/Does the test include mobile/);
+    await kept();
+    await p.click(".task-back");await p.waitForSelector(".task-conversation");
+    await p.locator(".task-conversation").first().click();await p.click(".task-open");
+    await p.waitForSelector('[data-message="81"].target-message');await kept();
+    assert.ok(await p.isHidden("#chat-side"));
+    assert.deepEqual(posts,[]);
+  });
+  test("Task sidebar · linked message survives lost transport, removing it preserves the draft at "+width,async t=>{
+    const {p,kept,posts,handlers}=await taskChat(t,width);
+    await p.click(".linked-task");await p.click(".task-unlink");
+    await p.locator(".linked-task").waitFor({state:"hidden"});
+    await p.click("#side-close");
+    const submit=handlers["task-link"];
+    handlers["task-link"]=body=>{submit(body);return "drop";};
+    await p.click('[data-message="81"] .link-to-task');
+    await p.click(".task-card");
+    await p.waitForSelector(".task-warning");
+    await p.waitForSelector(".task-unlink");
+    assert.equal(await p.locator(".task-unlink").count(),1);
+    await p.keyboard.press("Escape");await p.waitForSelector("#messages .linked-task");
+    assert.equal(await p.locator("#messages .linked-task").count(),1);
+    await kept();
+    assert.deepEqual(posts.map(q=>q.body.link),[false,true]);
+    assert.equal(new Set(posts.map(q=>q.body.operation)).size,2);
+  });
+  test("Task sidebar · maximize, media, files, links and return to message at "+width,async t=>{
+    const {p,kept,posts}=await taskChat(t,width);
+    await p.click("#expand-chat");
+    assert.equal(await p.locator("#detail").evaluate(d=>d.clientHeight),760);
+    await p.click("#open-shared");
+    await p.waitForSelector("#side-shared .audio-file");await kept();
+    assert.equal(await p.locator("#detail").evaluate(d=>d.clientWidth),width);
+    const tabs=p.locator("#side-shared");
+    await tabs.getByRole("tab",{name:"Files",exact:true}).click();
+    await p.click(".shelf-work summary");await p.waitForSelector(".shelf-work .shelf-save");
+    assert.match(await p.innerText("#side-shared"),/USB debugging/);
+    await tabs.getByRole("tab",{name:"Files",exact:true}).focus();
+    await p.keyboard.press("ArrowRight");await p.waitForSelector(".shelf-link");
+    assert.equal(await p.getAttribute(".shelf-link","href"),"https://docs.example.invalid/wallet/readme");
+    await p.click(".shelf-jump");
+    await p.waitForSelector('[data-message="81"].target-message');
+    assert.equal(await p.getAttribute("#expand-chat","aria-pressed"),"true");
+    await p.keyboard.press("Escape");
+    await p.waitForSelector('#expand-chat[aria-pressed="false"]');await kept();
+    assert.deepEqual(posts,[]);
+  });
+  test("Task sidebar · keep reading position across a poll, two panels and expansion at "+width,async t=>{
+    const {p,kept}=await taskChat(t,width,true);
+    const row=p.locator('[data-message="12"]');
+    const offset=()=>row.evaluate(el=>el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top);
+    await row.evaluate(el=>el.parentNode.scrollTop+=el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top+10);
+    const start=await offset();
+    assert.ok(Math.abs(start+10)<2);
+    await p.click("#open-work");await p.waitForSelector("#side-work .task-card");
+    await p.click("#open-shared");await p.waitForSelector("#side-shared .audio-file");
+    await p.clock.fastForward(16000);
+    await p.click("#expand-chat");await p.click("#side-close");
+    assert.ok(Math.abs(await offset()-start)<2);
+    await p.click("#expand-chat");
+    assert.ok(Math.abs(await offset()-start)<2);
+    await kept();
+  });
+}
+test("Task sidebar · a late task read cannot enter another profile",async t=>{
+  const {p,handlers,kept}=await taskChat(t);
+  let unblock,started;
+  const requested=new Promise(resolve=>started=resolve);
+  const answer=handlers.worklog;
+  handlers.worklog=(...args)=>new Promise(resolve=>{unblock=()=>resolve(answer(...args));started();});
+  await p.click("#open-work");await p.waitForSelector("#side-work[aria-busy=true]");
+  await requested;
+  assert.ok(unblock);
+  await p.click("#profile-toggle");
+  await p.waitForSelector("#person-more");unblock();
+  await p.clock.fastForward(6000);
+  assert.equal(await p.textContent("#side-work"),"");
+  await kept();
+});
+test("Task sidebar · a viewer sees a profile without task or attachment reads",async t=>{
+  const {p,open,reads}=await portal(t,{role:"viewer",width:320});
+  await open();await p.click("#branches button");await p.waitForSelector("#person-more");
+  for(const id of ["#open-work","#open-shared","#profile-work","#chat-main","#expand-chat"])assert.ok(await p.isHidden(id));
+  assert.ok(!reads.includes("thread_files")&&!reads.includes("worklog"));
+});
+test("Task sidebar · a task is available on Work without selecting a profile",async t=>{
+  const {p}=await taskChat(t);
+  p.once("dialog",d=>d.accept());
+  await p.click("#close");
+  await p.click('[data-view="activity"]');
+  await p.click("#task-directory > summary");
+  await p.click("#directory-work .task-card");
+  await p.waitForSelector("#directory-work .task-conversation");
+  assert.ok(await p.isHidden("#detail"));
 });

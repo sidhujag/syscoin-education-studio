@@ -46,7 +46,8 @@ export function peerCompute({ready,send,freshUntil,settings}){
   const current=g=>["active","exhausted"].includes(g.state);
   const prior=()=>data?.grants.find(g=>current(g)&&g.actor===agent.value);
   function lock(){
-    if(shown&&(!allowed()||shown!==scope()))clear();
+    if(shown&&(!allowed()||shown.scope!==scope()||
+       shown.job!==JSON.stringify(data.jobs.find(job=>job.id===shown.id))))clear();
     fields.disabled=!ready();
     for(const button of list.querySelectorAll("button"))button.disabled=!ready();
     const existing=prior();
@@ -74,7 +75,7 @@ export function peerCompute({ready,send,freshUntil,settings}){
       detail.textContent="The job or its scope changed. Review the updated list.";
       return;
     }
-    shown=at;
+    shown={scope:at,id:item.id,job:JSON.stringify(job)};
     const close=node("button","","Hide details"),facts=node("dl","learn-facts");
     const {cores,cpu_seconds,memory_mib}=item.proof;
     close.onclick=clear;
@@ -97,7 +98,7 @@ export function peerCompute({ready,send,freshUntil,settings}){
     detail.focus();
   }
   function draw(team){
-    if(detail.hasChildNodes())clear();
+    if(!shown&&detail.hasChildNodes())clear();
     const next=team?.state==="active"&&team.batch?team.compute:null;
     const previous=batch===team?.batch&&data;
     data=next;batch=team?.batch;

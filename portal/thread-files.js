@@ -1,0 +1,235 @@
+import {node,citation} from "./ui.js";
+import {mediaViewer,validMedia} from "./media.js";
+
+const categories={media:"Media",files:"Files",links:"Links"};
+const positive=value=>Number.isSafeInteger(value)&&value>0;
+const endings={"image/jpeg":"jpg","audio/mpeg":"mp3","audio/mp4":"m4a","video/quicktime":"mov"};
+
+function button(cls,text){
+  const b=node("button",cls,text);
+  b.type="button";
+  return b;
+}
+
+function save(title,filename,source,label="↓"){
+  const b=button("shelf-save",label);
+  b.title=b.ariaLabel="Download "+title;
+  b.onclick=async()=>{
+    if(b.disabled||!b.isConnected)return;
+    b.disabled=true;
+    try{
+      const url=await source();
+      if(!url||!b.isConnected)return;
+      const a=node("a");
+      a.href=url;a.download=filename;
+      a.click();
+      b.textContent=label;b.title=b.ariaLabel="Download "+title;
+    }catch{
+      if(b.isConnected){b.textContent="↻";b.title=b.ariaLabel="Retry download";}
+    }finally{b.disabled=false;}
+  };
+  return b;
+}
+
+function workFile(row,item,request){
+  const work=item.work,details=node("details","shelf-work"),body=node("div");
+  const top=node("summary");
+  top.append(node("strong","",work.title),node("small","","Work #"+work.id+" · Revision "+work.version));
+  details.append(top,body);row.append(details);
+  let serial=0,url;
+  function release(){
+    serial++;
+    if(url)URL.revokeObjectURL(url);
+    url=null;body.replaceChildren();
+  }
+  row.release=release;
+  details.ontoggle=async()=>{
+    release();
+    if(!details.open||!row.isConnected)return;
+    const key=serial;
+    const current=()=>key===serial&&details.open&&row.isConnected;
+    body.append(node("small","","Loading file…"));
+    try{
+      const data=await request("briefing",null,"&item=update:"+item.id);
+      if(!current())return;
+      if(data.message_id!==item.id||data.work?.id!==work.id||data.work.version!==work.version||
+         data.work.title!==work.title||typeof data.work.body!=="string")throw Error();
+      const text=data.work.body;
+      const download=save("text file","work-"+work.id+"-v"+work.version+".txt",()=>
+        url??=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"})),"Download text");
+      body.replaceChildren(node("p","",text),download);
+    }catch{
+      if(current())body.replaceChildren(node("small","","File unavailable. Reopen to try again."));
+    }
+  };
+}
+
+function validate(data,thread,category,before){
+  if(data?.thread!==thread||data.category!==category||!Array.isArray(data.items)||
+     data.before!==0&&(!positive(data.before)||before&&data.before>=before))throw Error();
+  let last=before;
+  for(const item of data.items){
+    if(!positive(item.id)||last&&item.id>=last||data.before>item.id||
+       typeof item.member_id!=="string"||!item.member_id||!Number.isFinite(item.created_at)||
+       category==="media"&&!Array.isArray(item.media)||category==="links"&&!Array.isArray(item.links))throw Error();
+    last=item.id;
+  }
+}
+
+// One authenticated page at a time. A change of chat, category or page
+// releases every frame. A refresh keeps unchanged players in the DOM.
+export function threadFiles({root,api,name,jump}){
+  const shell=node("div","thread-shelf"),tabs=node("div","shelf-tabs"),panel=node("div","shelf-panel");
+  const list=node("div","shelf-list"),status=node("small","shelf-status"),nav=node("div","shelf-nav");
+  const older=button("shelf-older","Earlier"),newer=button("shelf-newer","Newer"),retry=button("shelf-retry","Retry");
+  const keys=Object.keys(categories);
+  let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map();
+  const request=(op,body,query="")=>api(op,body,query,false,scope.signal);
+  const viewer=mediaViewer(request,null,null,name,{root:null,readOnly:true});
+  tabs.setAttribute("role","tablist");tabs.ariaLabel="Conversation attachments";
+  panel.id=(root.id||"thread-files")+"-page";panel.setAttribute("role","tabpanel");
+  status.setAttribute("role","status");
+  for(const key of keys){
+    const tab=button("shelf-tab",categories[key]);
+    tab.id=panel.id+"-"+key;tab.dataset.category=key;
+    tab.setAttribute("role","tab");tab.setAttribute("aria-controls",panel.id);
+    tab.onclick=()=>select(key);
+    tab.onkeydown=event=>{
+      const i=keys.indexOf(key);
+      const target={ArrowLeft:(i+keys.length-1)%keys.length,ArrowRight:(i+1)%keys.length,Home:0,End:keys.length-1}[event.key];
+      if(!Number.isInteger(target))return;
+      event.preventDefault();tabs.children[target].focus();select(keys[target]);
+    };
+    tabs.append(tab);
+  }
+  nav.append(newer,retry,older);
+  panel.append(list,status,nav);shell.append(tabs,panel);
+  function dispose(){
+    scope?.abort();scope=null;busy=again=false;
+    for(const row of entries.values())row.release?.();
+    entries.clear();viewer.reset();list.replaceChildren();
+  }
+  function reset(){
+    dispose();thread=category="";pages=[];next=0;
+    status.textContent="";shell.remove();
+  }
+  function render(items){
+    const rows=new Map();
+    for(const item of items){
+      if(item.held||item.simulated)continue;
+      const author=item.member_id==="owner"?"You":name(item.member_id);
+      const date=new Date(item.created_at*1000),when=author+" · "+date.toLocaleString();
+      function card(identity,build){
+        const id=JSON.stringify([item.id,item.member_id,item.created_at,author,identity]);
+        if(rows.has(id))return;
+        const row=entries.get(id)||node("article","shelf-entry");
+        rows.set(id,row);
+        if(entries.has(id))return;
+        row.dataset.event=item.id;
+        const footer=node("div","shelf-meta");
+        const back=button("shelf-jump",category==="media"?date.toLocaleDateString([],{day:"numeric",month:"short"}):when);
+        back.title=back.ariaLabel="Go to message #"+item.id+" · "+when;
+        back.onclick=()=>{if(list.contains(row))jump(item.id);};
+        footer.append(back);build(row,footer);row.append(footer);
+      }
+      if(category==="media"){
+        for(const [index,file] of item.media.entries()){
+          if(!validMedia(file))continue;
+          card([file.id,file.mime,file.size],(row,footer)=>{
+            const [kind,subtype]=file.mime.split("/"),ext=endings[file.mime]||subtype;
+            const frame=viewer.render(item,file),opener=frame.querySelector(".preview");
+            const title=kind==="image"?"photo":kind;
+            opener.ariaLabel=(kind==="image"?"Open ":"Play ")+title+" · "+when;
+            const size=file.size<1048576?Math.ceil(file.size/1024)+" KiB":(file.size/1048576).toFixed(1)+" MiB";
+            const filename="attachment-"+item.id+"-"+(index+1)+"."+ext;
+            footer.append(save(title+" · "+size,filename,frame.original));
+            row.append(frame);row.release=frame.release;
+          });
+        }
+      }else if(category==="files"){
+        const w=item.work;
+        if(positive(w?.id)&&positive(w.version)&&typeof w.title==="string")
+          card([w.id,w.version,w.title],row=>workFile(row,item,request));
+      }else{
+        for(const raw of item.links){
+          const a=citation(raw);
+          if(!a)continue;
+          card(a.href,row=>{
+            const url=new URL(a.href);
+            a.className="shelf-link";
+            a.replaceChildren(node("strong","",url.host+" ↗"),node("small","",raw));
+            row.append(a);
+          });
+        }
+      }
+    }
+    for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
+    entries=rows;
+    let i=0;
+    for(const row of rows.values()){
+      if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);
+      i++;
+    }
+  }
+  async function load(path,keep=false){
+    if(!thread)return;
+    if(!keep){
+      dispose();scope=new AbortController();
+      pages=path;next=0;older.hidden=newer.hidden=true;
+      status.textContent="Loading…";
+    }
+    const current=scope,before=path.at(-1)||0;
+    busy=true;retry.hidden=true;older.disabled=newer.disabled=true;
+    panel.setAttribute("aria-busy","true");
+    try{
+      const data=await request("thread_files",null,"&member="+encodeURIComponent(thread)+
+        "&category="+category+(before?"&before="+before:""));
+      if(scope!==current||again)return;
+      validate(data,thread,category,before);
+      render(data.items);
+      next=data.before;
+      status.textContent=entries.size?"":"No "+category+(before||next?" on this page.":" yet.");
+    }catch{
+      if(scope!==current||again)return;
+      render([]);next=0;
+      status.textContent="Couldn’t load "+category+".";
+      retry.hidden=false;
+    }finally{
+      if(scope===current){
+        busy=false;
+        if(again){again=false;return load(path,true);}
+        panel.setAttribute("aria-busy","false");
+        older.hidden=!next;newer.hidden=!pages.length;
+        older.disabled=newer.disabled=false;
+      }
+    }
+  }
+  function select(key){
+    if(!thread||category===key)return;
+    category=list.dataset.category=key;
+    for(const tab of tabs.children){
+      const active=category===tab.dataset.category;
+      tab.setAttribute("aria-selected",String(active));tab.tabIndex=active?0:-1;
+      if(active)panel.setAttribute("aria-labelledby",tab.id);
+    }
+    return load([]);
+  }
+  newer.onclick=()=>load(pages.slice(0,-1));
+  older.onclick=()=>load([...pages,next]);
+  retry.onclick=()=>load(pages);
+  return {
+    reset,
+    open(id){
+      if(thread===id)return;
+      reset();
+      if(!id)return;
+      thread=id;root.append(shell);
+      return select("media");
+    },
+    refresh(){
+      if(!thread)return;
+      if(busy){again=true;return;}
+      return load(pages,true);
+    }
+  };
+}

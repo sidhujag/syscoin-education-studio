@@ -35,7 +35,7 @@ class Endpoint(TestCase):
                 VALUES('batch','active',?,1,'roster','build','model',1,1)""", (_NOW,))
             self.invitation = org_arrivals.invite(db, _NOW, batch="batch")
         service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),
-                                  config=SimpleNamespace(origin=_ORIGIN, alias=""))
+                                  config=SimpleNamespace(origin=_ORIGIN, alias="", deployment="build"))
         self.http = self.enterContext(TestClient(cloud.routes(service), base_url=_ORIGIN, follow_redirects=False))
 
     def _status(self):

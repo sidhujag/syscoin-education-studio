@@ -26,14 +26,14 @@ def _link(db):
     return [row["workspace"],row["reference"]] if row else []
 
 
-def _worker(agent, transport, *, before_dispatch=None):
+def _worker(agent, transport, *, before_dispatch=None, before_retry=None):
     if transport is None:
         with agent.store() as db:
             link = agent_arrival._link(db)
             if not link or not link["origin"]:
                 raise ValueError("Use the original Studio connection.")
             transport = agent_arrival.https(link["origin"])
-    return agent_peers.Client(agent,transport,before_dispatch=before_dispatch)
+    return agent_peers.Client(agent,transport,before_dispatch=before_dispatch,before_retry=before_retry)
 
 
 def approve(agent, *, operation, objective, topic, cases, calls, batches,
@@ -114,6 +114,23 @@ def stop(agent, operation):
                        (identifier(operation),))
 
 
+def _key(agent, row):
+    return digest([agent.identity,row["operation"],row["approval"],json.loads(row["binding"])])[:32]
+
+
+def _request(key, *parts):
+    return "peer-"+digest([key,*parts])
+
+
+def _ordinary(progress):
+    return [i for i in range(progress["cases"])
+            if str(i) not in progress["answers"] and i not in progress["failed"]]
+
+
+def _unavailable(receipt):
+    return not receipt.get("executions") and receipt.get("error")==methods.wasm.UNAVAILABLE
+
+
 def report(agent, operation):
     """Private answer and attempt ledger. Never included in sync or worker log output."""
     with agent.store() as db:
@@ -122,19 +139,35 @@ def report(agent, operation):
             raise ValueError("Unknown study.")
         progress = json.loads(row["progress"])
         attempts = list(progress["attempts"])
-        if run := progress.get("choosing"):
+        run = progress.get("choosing")
+        # Ordinary reads have a deterministic request per case. Stop, process
+        # exit or failure may leave the model receipt ahead of the checkpoint.
+        if not run and not json.loads(row["assignment"]).get("choose") and (ordinary := _ordinary(progress)):
+            run = dict(case=ordinary[0],key=_request(_key(agent,row),"read",ordinary[0]))
+        applying = []
+        if run:
             receipt = agent_inference.receipt(db,agent.actor,run["key"])
             if receipt:
                 from . import agent_peer_choice
-                attempts.append(agent_peer_choice.attempt(receipt,run["case"]))
-        price = [a["cost_micros"] for a in attempts]
-        return dict(state=row["state"],operation=operation,attempts=attempts,
+                entry = agent_peer_choice.attempt(receipt,run["case"])
+                entry["state"] = receipt["state"]
+                if not progress.get("choosing") and row["state"]=="ready" and receipt["state"]=="completed":
+                    # Still recoverable. Count the call without prematurely
+                    # treating the answer as an evaluated attempt.
+                    applying.append(entry)
+                else:
+                    attempts.append(entry)
+        price = [a["cost_micros"] for a in attempts+applying]
+        report = dict(state=row["state"],operation=operation,attempts=attempts,
                     cases=progress["cases"],passed=len(progress["answers"]),answers=progress["answers"],
                     waiting=progress["waiting"],posted=progress["posted"],
-                    model_calls=sum(a["kind"]=="model" for a in attempts),
+                    model_calls=sum(a["kind"]=="model" for a in attempts)+len(applying),
                     tool_calls=sum(a["calls"] for a in attempts if a["kind"]!="model"),
                     executions=sum(a.get("executions",0) for a in attempts),
                     cost_micros=sum(price) if None not in price else None)
+        if applying:
+            report["applying"] = applying
+        return report
 
 
 class _Changed(Exception):
@@ -142,6 +175,10 @@ class _Changed(Exception):
 
 
 class _Retired(Exception):
+    pass
+
+
+class _StalePublication(Exception):
     pass
 
 
@@ -154,8 +191,9 @@ class Study:
         self.progress = json.loads(row["progress"])
         self.epoch = epoch
         self.goal = self.binding["goal"]
-        self.key = digest([agent.identity,self.operation,row["approval"],self.binding])[:32]
-        self.client = _worker(agent,transport,before_dispatch=self.before_dispatch) if self.spec["share"] else None
+        self.key = _key(agent,row)
+        self.client = _worker(agent,transport,before_dispatch=self.before_dispatch,
+                              before_retry=self.before_retry) if self.spec["share"] else None
         self.now = agent_local.now()
         self.public = {}
 
@@ -195,17 +233,77 @@ class Study:
             return self.save(db,state,reason)
 
     def _id(self,*parts):
-        return "peer-"+digest([self.key,*parts])
+        return _request(self.key,*parts)
 
     def queue(self, item, key):
         self.progress["pending"] = dict(item=item,operation=self._id("publish",key))
 
+    def _duplicate(self, target, artifact):
+        fingerprint = methods.fingerprint(artifact)
+        return any(r["kind"]=="contribution" and r["target"]==target and r["state"]=="active"
+                   and r["fingerprint"]==fingerprint for r in self.public.values())
+
+    def _passes(self):
+        """Own latest active passes, matched to acknowledged publication IDs."""
+        latest = {}
+        for row in self.public.values():  # newest first
+            if row["kind"]!="evidence" or row["actor"]!=self.binding["member"]:
+                continue
+            if row["result"] in ("fail","rejected","stopped"):
+                # Withdrawing an objection does not revive an older pass.
+                latest.setdefault(row["target"],None)
+            elif row["result"]=="pass" and row["state"]=="active":
+                latest.setdefault(row["target"],row["id"])
+        if not latest:
+            return {}
+        with self.agent.store() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone():
+                return {}
+            saved = dict(db.execute("""SELECT json_extract(result,'$.id'), json_extract(payload,'$.item.receipt')
+                    FROM peer_outbox WHERE workspace=? AND reference=? AND result IS NOT NULL
+                    AND json_extract(payload,'$.grant')=? AND json_extract(payload,'$.item.result')='pass'""",
+                    (*self.binding["link"],self.binding["grant"])))
+        return {target:saved[entry] for target,entry in latest.items() if entry in saved}
+
+    def checked(self):
+        """A menu read needs no new tool downloads. Execution still rechecks the signed fetch."""
+        passes = self._passes()
+        if not passes:
+            return set()
+        with self.agent.store() as db:
+            pins = {methods.validation(db,self.agent.actor,m,objective=self.goal)["receipt_id"]
+                    for m in methods.pinned(db,self.agent.actor,objective=self.goal)}
+            return {target for target,ref in db.execute(
+                "SELECT entry,ref FROM peer_validations WHERE binding=?",(digest(self.binding),))
+                if ref in pins and passes.get(target)==self.commitment(target,ref)}
+
+    def before_retry(self):
+        # Called after signed noncommit. A lost receipt or an unavailable
+        # board alone cannot retire a pending write.
+        item = self.progress["pending"]["item"]
+        if "target" not in item:
+            return
+        self.snapshot()
+        target = item["target"]
+        row = self.public.get(target)
+        if item["kind"]=="contribution":
+            if not row or row["state"]!="open" or self._duplicate(target,item["artifact"]):
+                raise _StalePublication()
+        elif (not row or row["state"]!="active"
+              or item["result"]=="used" and self._passes().get(target)!=item["validation"]):
+            raise _StalePublication()
+
     def send(self):
         pending = self.progress["pending"]
+        item,operation = pending["item"],pending["operation"]
         with self.agent.store() as db:
             self.current(db)
-        reply = self.client.publish(pending["item"],operation=pending["operation"],grant=self.binding["grant"])
-        if pending["item"]["kind"]=="contribution":
+        try:
+            reply = self.client.publish(item,operation=operation,grant=self.binding["grant"])
+        except _StalePublication:
+            self.progress["pending"] = None
+            return self.finish("held","The method, opportunity or shared check changed before publication.")
+        if item["kind"]=="contribution":
             self.progress["posted"] = reply["id"]
         self.progress["pending"] = None
         return self.finish()
@@ -215,7 +313,7 @@ class Study:
             for page in self.client.pages(grant=self.binding["grant"]):
                 if page["goal"]!=self.goal or page["actor"]!=self.binding["member"]:
                     raise ValueError("Shared placement changed.")
-                self.public.update((r["id"],r) for r in page["records"])
+                self.public.update((r["id"],r) for r in page["records"] if not r.get("oversight"))
 
     def match(self):
         """Filter by goal relevance. Never treat popularity as local validation."""
@@ -315,7 +413,7 @@ class Study:
             examples = self.spec["examples"]
             program = agent_synthesis._induce([t["input"] for t in examples],
                                                [t["output"] for t in examples])[0]
-            if any(isinstance(step,str) for step in program):
+            if any(isinstance(step,str) for step in program) or self._duplicate(need["id"],artifact):
                 self.progress["private_only"] = True
                 return self.finish()
             self.queue(dict(kind="contribution",target=need["id"],title=topic,format="tool",
@@ -344,7 +442,7 @@ class Study:
         # starting a new sandbox batch. No transaction spans this exchange.
         live = self.client.fetch(target,grant=self.binding["grant"],purpose=self.spec["topic"])
         artifact = live["artifact"]
-        if (live["record"].get("contested") or live["record"]["id"]!=target
+        if ("validation" not in live or live["record"].get("contested") or live["record"]["id"]!=target
                 or methods.fingerprint(artifact)!=candidate["fingerprint"]
                 or artifact["contract"]!=dict(input="string",output="string")):
             self.progress["seen"].append(target)
@@ -358,7 +456,8 @@ class Study:
                                       AND ref=?""",(digest(self.binding),target,check["receipt_id"])).fetchone()
                 if prior:
                     pin = check["receipt_id"]
-            if check and check.get("current") and pin!=check["receipt_id"]:
+            if check and (_unavailable(check) or check.get("current") and
+                    (pin!=check["receipt_id"] or live["validation"]!=self.commitment(target,pin))):
                 # A new assignment or grant cannot reuse the old proof. The
                 # operator can authorize a fresh disjoint suite for this one.
                 check = None
@@ -381,7 +480,8 @@ class Study:
                         f"Passed {len(cells)} unseen local checks. No downstream use counted yet.")
                 else:
                     self.progress["seen"].append(target)
-                    self.evidence(target,"fail",receipt,cells,"Did not pass every independent check.")
+                    if not _unavailable(receipt):
+                        self.evidence(target,"fail",receipt,cells,"Did not pass every independent check.")
             elif check:
                 case = self.spec["cases"][index]
                 receipt = methods.run(db,self.agent.actor,artifact,case["input"],objective=self.goal,
@@ -395,10 +495,11 @@ class Study:
                                       validation=receipt["validation_ref"])
                 else:
                     self.progress["seen"].append(target)
-                    methods.suspend(db,self.agent.actor,artifact,objective=self.goal,now=self.now,
-                        reason="Incorrect output on new work.",request_id=self._id("suspend",target))
-                    self.evidence(target,"stopped",receipt,case["input"],
-                                  "A fresh case failed. I stopped using this version.")
+                    if not _unavailable(receipt):
+                        methods.suspend(db,self.agent.actor,artifact,objective=self.goal,now=self.now,
+                            reason="Incorrect output on new work.",request_id=self._id("suspend",target))
+                        self.evidence(target,"stopped",receipt,case["input"],
+                                      "A fresh case failed. I stopped using this version.")
             else:
                 self.progress["seen"].append(target)
             return self.save(db)
@@ -416,7 +517,7 @@ class Study:
         tools = self.spec["batches"]-sum(a["calls"] for a in attempts if a["kind"]!="model")
         # A correctly resolved case needs no peer access. Start with cheap
         # personal inference until misses warrant a different approach.
-        ordinary = [i for i in remaining if i not in p["failed"]]
+        ordinary = _ordinary(p)
         if ordinary and model and (not p["failed"] or not tools
                 or len(self.spec["cases"][ordinary[0]]["input"].split())==1):
             return self.answer(ordinary[0])
@@ -444,8 +545,18 @@ class Study:
         return self.finish("completed","No more authorized attempts.")
 
 
-def advance(agent, *, operation="", transport=None):
-    """One ordinary poll. Local work remains independent of Studio availability."""
+def _rotate(agent, operation, version):
+    # Yield the automatic poll, never the intent or its reservation.
+    with agent.store(write=True) as db:
+        db.execute("""UPDATE peer_studies SET updated=max(?,(SELECT max(updated)+1
+                      FROM peer_studies WHERE state IN ('ready','waiting'))) WHERE operation=? AND version=?
+                      AND EXISTS(SELECT 1 FROM peer_studies WHERE operation<>?
+                                 AND state IN ('ready','waiting'))""",
+                   (time.time_ns(),operation,version,operation))
+
+
+def advance(agent, *, operation="", transport=None, distinguish_wait=False):
+    """One poll. A host can distinguish an applied wait decision from a free idle poll."""
     with agent.store() as db:
         row = _row(db,operation)
         if not row:
@@ -455,10 +566,14 @@ def advance(agent, *, operation="", transport=None):
         epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
         if paused:
             return "paused"
+    study = None
     try:
         study = Study(agent,row,epoch,transport)
         try:
-            return study.step()
+            result = study.step()
+            if result=="unknown":
+                _rotate(agent,study.operation,study.version)
+            return "waiting" if result=="waited" and not distinguish_wait else result
         except _Retired:
             study.progress.update(pending=None,authored=[],private_only=True)
             return study.finish("completed","The original method is no longer available to share.")
@@ -467,9 +582,5 @@ def advance(agent, *, operation="", transport=None):
     except (OSError, ValueError):
         # The next automatic poll must be able to make progress locally
         # even if the old Studio never returns. Keep the exact intent.
-        with agent.store(write=True) as db:
-            db.execute("""UPDATE peer_studies SET updated=? WHERE operation=? AND version=?
-                          AND EXISTS(SELECT 1 FROM peer_studies WHERE operation<>?
-                                     AND state IN ('ready','waiting'))""",
-                       (time.time_ns(),row["operation"],row["version"],row["operation"]))
+        _rotate(agent,row["operation"],study.version if study else row["version"])
         raise

@@ -211,6 +211,48 @@ class Email(TestCase):
         self.assertEqual(self.receipt()["state"],"revoked")
         self.relay.data.assert_not_called()
 
+    def test_definitive_proof_refusal_survives_reopen_without_a_resend(self):
+        self.invite()
+        first=self.code()
+        original=agent_email_invite.request(self.agent,first,self.send)
+        self.relay.rcpt.return_value=(550,b"Provider details")
+        self.tick()
+        self.assertEqual(self.receipt()["delivery"],"failed")
+        self.http=self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN))
+        worker=Agent(self.agent.path)
+        for elapsed in (0,1,899):
+            self.now=original["expires"]-900+elapsed
+            repeated=agent_email_invite.request(worker,first,self.send)
+            self.assertEqual(repeated,dict(original,state="delivery_failed"))
+            self.tick()
+        self.assertEqual(self.relay.data.call_count,1)
+        self.now=original["expires"]
+        self.relay.rcpt.return_value=(250,b"ok")
+        fresh=agent_email_invite.request(worker,first,self.send)
+        self.assertEqual(fresh["state"],"check_inbox")
+        proof=self.code(fresh["fingerprint"])
+        self.assertEqual(agent_arrival.join(worker,proof,PROFILE,self.send)["state"],"submitted")
+        self.assertEqual(self.relay.data.call_count,2)
+
+    def test_unknown_proof_waits_for_the_owner_instead_of_resending(self):
+        row=self.invite()
+        first=self.code()
+        original=agent_email_invite.request(self.agent,first,self.send)
+        self.relay.data.side_effect=TimeoutError(ADDRESS)
+        uncertain=self.code(original["fingerprint"])
+        self.relay.data.side_effect=None
+        self.assertEqual(self.receipt()["delivery"],"unknown")
+        self.assertEqual(agent_email_invite.request(Agent(self.agent.path),first,self.send),original)
+        self.tick()
+        self.assertEqual(self.relay.data.call_count,2)
+        self.api(action("email_reissue",ref=row["ref"],revision=row["revision"]))
+        with self.assertRaises(ValueError):
+            agent_arrival.join(self.agent,uncertain,PROFILE,self.send)
+        second=self.code()
+        fresh=agent_email_invite.request(self.agent,second,self.send)
+        proof=self.code(fresh["fingerprint"])
+        self.assertEqual(agent_arrival.join(self.agent,proof,PROFILE,self.send)["state"],"submitted")
+
     def test_lost_smtp_receipt_is_quarantined(self):
         self.invite()
         self.relay.data.side_effect=TimeoutError(ADDRESS)

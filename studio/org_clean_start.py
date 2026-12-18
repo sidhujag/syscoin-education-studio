@@ -186,7 +186,7 @@ def _roster(old, db, now):
 _NUMBERED = ("org_events", "org_work", "org_notes", "org_cases", "org_coding",
              "org_projects", "org_chat_groups", "org_studies", "org_notifications",
              "org_mail_contacts", "org_mail_outbox", "org_public_posts", "org_personal_accounts",
-             "org_candidates", "org_skills")
+             "org_candidates", "org_skills", "org_task_link_ops")
 
 
 def activity(db):

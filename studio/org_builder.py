@@ -141,9 +141,6 @@ class Assignment:
             now = self.now()
             actor=job["engineer_id"]
             effort="high"
-            from . import org_reviews
-            if org_reviews.level(db,actor)>=3:
-                effort="xhigh"
             if self.progress:
                 self.ordinal+=1
                 self.step=background.Step(self,context,schema,instructions,effort)

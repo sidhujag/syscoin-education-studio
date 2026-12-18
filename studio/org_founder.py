@@ -58,6 +58,9 @@ def status(db, now, team):
     team.update(independent=True, founder_pending=waiting, founder_revision=row["revision"],
                 founder_manual_expires=row["expires"] if manual else 0, hosted=0, cap=0)
     if waiting:
+        # Public masked-list ID only. A later manual invitation can supersede
+        # every displayed email without leaving an active manual code.
+        team["founder_email_ref"] = row["email_ref"]
         team["placed"] = 0
         team["access"].update(can_change=False, can_edit_goal=False, preview="")
 

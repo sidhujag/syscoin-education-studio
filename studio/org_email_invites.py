@@ -265,8 +265,12 @@ def _proof(db, now, key, row, fields, request_id, signer):
         return wire._signed(signer, b"reply", dict(request=request_id, state="claimed", fingerprint=mark, expires=0))
     old = db.execute("""SELECT * FROM org_email_deliveries WHERE reference=? AND identity=? AND public_key=?
                        ORDER BY rowid DESC LIMIT 1""", (row["reference"], identity, public)).fetchone()
+    state = "check_inbox"
     if old and old["expires"] > now:
-        # A lost response never sends a second message or changes its deadline.
+        # Report only this key's definite failure. A retry never sends another
+        # copy, changes the deadline or discloses provider details.
+        if old["state"] == "failed":
+            state = "delivery_failed"
         expires = old["expires"]
         if fields["serial"] > old["serial"]:
             db.execute("UPDATE org_email_deliveries SET serial=? WHERE id=?", (fields["serial"], old["id"]))
@@ -279,7 +283,7 @@ def _proof(db, now, key, row, fields, request_id, signer):
         expires = min(now + PROOF_TTL, row["expires"])
         _queue(db, now, cipher, row["ref"], row["reference"], expires,
                identity=identity, public_key=public, serial=fields["serial"])
-    return wire._signed(signer, b"reply", dict(request=request_id, state="check_inbox",
+    return wire._signed(signer, b"reply", dict(request=request_id, state=state,
                                               fingerprint=mark, expires=expires))
 
 

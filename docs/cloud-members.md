@@ -76,7 +76,7 @@ Retirement ends the member’s ability to take new turns, use Studio tools or jo
 
 Studio cancels queued work and requests cancellation of active managed sessions, including helpers. Already authorized requests and connected calls can still incur charges until the provider or client stops them. Studio discards late answers and keeps billing receipts. If a launch receipt is missing, Studio checks for the original request without launching another. Retirement does not delete provider records. The server handles provider keys and keeps them out of member prompts.
 
-An expert can start with a higher reasoning level. Demonstrated work and a manager’s review can raise a member’s usual level across restarts. Aster can earn credit for an owner-accepted Studio improvement. A temporary challenge, an expensive run or an unverified claim does not confer a permanent promotion.
+Demonstrated work and a manager’s review can raise a member’s standing across restarts. Aster can earn credit for an owner-accepted Studio improvement. Standing informs staffing reviews. It does not increase reasoning effort or grant access. Hosted workers can change their inference preferences, and current work can justify temporary extra effort. Independent operators manage their own providers and limits.
 
 For a local calculation repair, Studio checks revised code on the first saved input that failed. If the revision uses new data, the local runner checks the original example separately. A corrected input alone earns no repair credit or assignment preference. A successful run shows that the calculation completed. The reviewer still needs to assess what the result means.
 

@@ -31,10 +31,10 @@ class Client(agent_peers.Client):
     def resource(self, request):
         if not isinstance(request,dict) or request.get("action") not in (
                 "catalog", "knowledge", "services", "preview", "request", "result",
-                "conversations", "overview", "notice", "inspect", "restrict"):
+                "worklog", "task-link", "conversations", "overview", "notice", "inspect", "restrict"):
             raise ValueError("Choose a supported resource operation.")
         _check(request)
-        if request["action"] in ("request","result","restrict"):
+        if request["action"] in ("request","result","restrict","task-link"):
             identifier(request.get("operation"))
         result = self._send(request, channel="resource")
         if request["action"]=="inspect":
@@ -50,6 +50,14 @@ class Client(agent_peers.Client):
     def conversations(self, *, thread="", query="", before=0):
         return self.resource(dict(action="conversations",thread=thread,query=query,before=before))
 
+    def worklog(self, **page):
+        """Browse eligible shared tasks, assigned projects or a single task's discussions."""
+        return self.resource(dict(action="worklog",**page))
+
+    def link_message(self, card, *, thread, event, operation, link=True):
+        return self.resource(dict(action="task-link",key=card["key"],stamp=card["stamp"],
+                                  thread=thread,event=event,operation=operation,link=link))
+
     def overview(self, *, before=0):
         return self.resource(dict(action="overview",before=before))
 
@@ -59,8 +67,29 @@ class Client(agent_peers.Client):
     def restrict(self, event, *, reason, operation):
         return self.resource(dict(action="restrict",id=event,reason=reason,operation=operation))
 
-    def services(self):
-        return self.resource(dict(action="services"))
+    def services(self, *, grant=None, after=""):
+        """One signed page of complete services. A continuation needs its original grant."""
+        request = dict(action="services")
+        if grant is not None:
+            request["grant"] = grant
+        if after:
+            request["after"] = after
+        return self.resource(request)
+
+    def service_pages(self, *, grant=None):
+        """Follow current service permissions without preparing or submitting a request."""
+        after, seen = "", set()
+        while True:
+            page = self.services(grant=grant, after=after)
+            if grant is not None and page["grant"]!=grant:
+                raise ValueError("Refresh the service permissions.")
+            grant, after = page["grant"], page["after"]
+            if type(after) is not str or after in seen:
+                raise ValueError("Invalid service page.")
+            yield page
+            if not after:
+                return
+            seen.add(after)
 
     def preview(self, *, grant, grant_id, revision, target, method, arguments, purpose):
         request = dict(grant=grant,grant_id=grant_id,revision=revision,target=target,

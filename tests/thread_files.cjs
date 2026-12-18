@@ -1,0 +1,249 @@
+// No browser, network or media codecs. Exercise DOM identity, requests and URL lifetimes.
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const file=(id,mime="image/jpeg",size=3)=>({id,mime,size});
+const item=(id,fields={})=>({id,member_id:"owner",created_at:1800000000+id,...fields});
+const page=(items,category="media",before=0,thread="dm:ren")=>({items,category,thread,before});
+
+class Element{
+  constructor(tag){Object.assign(this,{tag,children:[],dataset:{},className:"",classList:{
+    add:token=>{this.className+=" "+token;}
+  }});}
+  get isConnected(){return !!(this.attached||this.parent?.isConnected);}
+  get textContent(){return this.children.map(n=>n instanceof Element?n.textContent:n).join("");}
+  set textContent(v){this.replaceChildren(String(v));}
+  setAttribute(k,v){this[k]=v;}
+  removeAttribute(k){delete this[k];}
+  remove(){
+    if(this.parent)this.parent.children.splice(this.parent.children.indexOf(this),1);
+    this.parent=null;
+  }
+  insertBefore(n,before){
+    if(n instanceof Element){n.remove();n.parent=this;}
+    this.children.splice(before?this.children.indexOf(before):this.children.length,0,n);
+  }
+  append(...nodes){for(const n of nodes)this.insertBefore(n,null);}
+  replaceChildren(...nodes){
+    for(const n of this.children)if(n instanceof Element)n.parent=null;
+    this.children=[];this.append(...nodes);
+  }
+  replaceWith(n){this.parent.insertBefore(n,this);this.remove();}
+  contains(n){return n===this||!!n.parent&&this.contains(n.parent);}
+  querySelectorAll(sel){
+    return this.children.filter(n=>n instanceof Element).flatMap(n=>{
+      const matches=sel.split(",").some(s=>s[0]==="."?n.className.split(" ").includes(s.slice(1)):n.tag===s);
+      return [...(matches?[n]:[]),...n.querySelectorAll(sel)];
+    });
+  }
+  querySelector(sel){return this.querySelectorAll(sel)[0];}
+  focus(){this.focused=true;}
+  async play(){this.playing=true;}
+  pause(){this.playing=false;}
+  load(){this.unloaded=true;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.onclose?.();}
+  toggle(open){this.open=open;return this.ontoggle();}
+}
+
+async function fixture(t){
+  const {threadFiles}=await import("../portal/thread-files.js");
+  const nodes={},blobs=new Map(),saved=[],jumps=[],calls=[],observers=[];
+  const get=id=>nodes[id]??=Object.assign(new Element("div"),{id,attached:true});
+  global.document={getElementById:get,createElement:tag=>{
+    const el=new Element(tag);
+    el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.();};
+    return el;
+  }};
+  global.IntersectionObserver=class{
+    constructor(cb){this.cb=cb;this.targets=new Set();observers.push(this);}
+    observe(target){this.targets.add(target);}
+    unobserve(target){this.targets.delete(target);}
+    disconnect(){this.targets.clear();}
+    show(target){
+      assert(this.targets.has(target));
+      this.cb([{target,isIntersecting:true}]);
+    }
+  };
+  let sequence=0;
+  t.mock.method(URL,"createObjectURL",blob=>{
+    const id="blob:studio-"+(++sequence);blobs.set(id,blob);return id;
+  });
+  t.mock.method(URL,"revokeObjectURL",id=>blobs.delete(id));
+  const root=get("shelf");
+  const f={get,root,saved,blobs,jumps,calls,observers,find:s=>root.querySelector(s),all:s=>root.querySelectorAll(s)};
+  f.api=async(op,body,query,_,signal)=>{
+    calls.push({op,body,query,signal});
+    if(op==="thread_files")return f.read(query,signal);
+    if(op==="briefing")return f.work(query);
+    if(op==="media")return f.media?f.media(body):{data:"YWJj"};
+    throw Error("Unexpected action "+op);
+  };
+  f.shelf=threadFiles({root,api:f.api,name:id=>"Name "+id,jump:id=>jumps.push(id)});
+  f.open=()=>f.shelf.open("dm:ren");
+  f.tab=key=>f.all(".shelf-tab").find(b=>b.dataset.category===key).click();
+  t.after(()=>{
+    f.shelf.reset();
+    assert.equal(blobs.size,0);
+    delete global.document;delete global.IntersectionObserver;
+  });
+  return f;
+}
+
+test("Explicit filter reads, sparse cursor pages, original message and keyboard navigation",async t=>{
+  const f=await fixture(t),thread="pair:red:blue";
+  const pages=[page([],"media",75,thread),page([item(55,{media:[file("a")]})],"media",0,thread),
+    page([],"media",75,thread),page([],"files",0,thread)];
+  f.read=()=>pages.shift();
+  assert.equal(f.calls.length,0);
+  await f.shelf.open(thread);await f.shelf.open(thread);
+  assert.equal(f.calls.length,1);
+  assert(!f.find(".shelf-older").hidden);
+  await f.find(".shelf-older").click();f.find(".shelf-jump").click();
+  assert.deepEqual(f.jumps,[55]);assert(f.find(".shelf-older").hidden);
+  await f.find(".shelf-newer").click();
+  f.find(".shelf-tab").onkeydown({key:"ArrowRight",preventDefault(){}});
+  await tick();
+  assert.equal(f.all(".shelf-tab")[1]["aria-selected"],"true");
+  assert(f.all(".shelf-tab")[1].focused);
+  assert.deepEqual(f.calls.map(x=>x.query),["media","media&before=75","media","files"]
+    .map(s=>"&member=pair%3Ared%3Ablue&category="+s));
+});
+
+test("Lazy image preview, original reused for download, no remove or analysis",async t=>{
+  const f=await fixture(t);
+  f.read=()=>page([item(9,{media:[{...file("photo"),analysis:[{state:"unknown",actor:"hidden"}]}]})]);
+  await f.open();assert.equal(f.calls.length,1);
+  const preview=f.find(".preview");
+  assert.equal(f.find(".delete-file"),undefined);assert.equal(f.find(".analysis"),undefined);
+  f.observers[0].show(preview);await tick();
+  assert(f.blobs.has(f.find("img").src));
+  await Promise.all([preview.click(),f.find(".shelf-save").click()]);
+  assert.deepEqual(f.calls.slice(1).map(x=>x.body.part),[-1,0]);
+  assert(f.get("photo-view").open);assert(f.blobs.has(f.get("photo-full").src));
+  assert.equal(f.saved[0][0],"attachment-9-1.jpg");assert.equal(await f.saved[0][1].text(),"abc");
+  f.shelf.reset();assert.equal(f.blobs.size,0);assert(!f.get("photo-view").open);
+  assert(!f.get("photo-full").src);assert.equal(f.root.children.length,0);
+});
+
+for(const type of ["video","audio"])test(type+" playback survives a refresh and stops on removal",async t=>{
+  const f=await fixture(t);
+  const playing=item(80,{media:[file("clip",type+"/webm")]});
+  f.read=()=>page([playing]);await f.open();
+  await f.find(".preview").click();
+  const player=f.find(type);assert(player.playing);
+  f.read=()=>page([item(89,{media:[file("new")]}),structuredClone(playing)]);
+  await f.shelf.refresh();
+  assert.equal(f.find(type),player);assert(player.playing);
+  assert.equal(f.calls.filter(x=>x.op==="media").length,1);
+  f.read=()=>page([]);await f.shelf.refresh();
+  assert(!player.playing&&player.unloaded&&!player.src);
+  assert.equal(f.blobs.size,0);
+});
+
+test("Replaced chat fences old metadata and cancels remaining media chunks",async t=>{
+  const f=await fixture(t),late=Promise.withResolvers(),chunk=Promise.withResolvers();
+  f.read=()=>late.promise;
+  const first=f.shelf.open("dm:old");
+  f.read=()=>page([item(77,{media:[file("clip","audio/wav",300000)]})]);
+  await f.open();late.resolve(page([item(10,{media:[file("old")]})],"media",0,"dm:old"));await first;
+  assert(f.calls[0].signal.aborted);assert.equal(f.find("article").dataset.event,77);
+  f.media=()=>chunk.promise;
+  const loading=f.find(".shelf-save").click();
+  const outgoing=f.calls.at(-1);
+  f.shelf.reset();assert(outgoing.signal.aborted);
+  chunk.resolve({data:Buffer.alloc(256*1024).toString("base64")});await loading;
+  assert.equal(f.calls.filter(x=>x.op==="media").length,1);
+  assert.equal(f.saved.length+f.blobs.size,0);
+});
+
+test("Work opens only by explicit request, verifies message and revision before download",async t=>{
+  const f=await fixture(t),work={id:3,title:"Notes <img>",version:2};
+  f.read=()=>page([]);await f.open();
+  f.read=()=>page([item(42,{work})],"files");await f.tab("files");
+  const details=f.find(".shelf-work");
+  assert.equal(f.calls.length,2);assert.equal(f.find("img"),undefined);
+  for(const mismatch of [{message_id:41},{work:{...work,id:4}},{work:{...work,version:1}},{work:{...work,title:"old"}}]){
+    f.work=()=>({message_id:mismatch.message_id||42,work:{...(mismatch.work||work),body:"withheld body"}});
+    await details.toggle(true);assert.doesNotMatch(details.textContent,/withheld/);
+    assert(!f.find(".shelf-save"));await details.toggle(false);
+  }
+  f.work=query=>{assert.equal(query,"&item=update:42");return {message_id:42,work:{...work,body:"Approved <i>\nText"}};};
+  await details.toggle(true);assert.equal(f.find("i"),undefined);await f.find(".shelf-save").click();
+  assert.equal(f.saved[0][0],"work-3-v2.txt");assert.equal(await f.saved[0][1].text(),"Approved <i>\nText");
+  await details.toggle(false);assert.equal(f.blobs.size,0);
+  const pending=Promise.withResolvers();
+  f.work=()=>pending.promise;
+  const read=details.toggle(true);await details.toggle(false);
+  pending.resolve({message_id:42,work:{...work,body:"late text"}});await read;
+  assert.doesNotMatch(details.textContent,/late text/);
+});
+
+test("Only HTTP links without credentials, never load external previews",async t=>{
+  const f=await fixture(t);
+  f.read=()=>page([]);await f.open();
+  f.read=()=>page([item(14,{member_id:"ren",links:["https://example.invalid/a","javascript:alert(1)",
+    "file:///example","https://example.invalid/a","http://name:pass@example.invalid","https://other.invalid/"]})],"links");
+  await f.tab("links");
+  assert.equal(f.all("a").length,2);assert.equal(f.all("img").length,0);
+  for(const a of f.all("a"))assert.equal(a.rel,"noopener noreferrer");
+  assert.match(f.root.textContent,/Name ren/);
+  assert(f.calls.every(x=>x.op==="thread_files"));
+  f.all(".shelf-jump")[1].click();assert.deepEqual(f.jumps,[14]);
+});
+
+test("Wrong receipts, loops, unavailable items and unsupported media stay out",async t=>{
+  const f=await fixture(t),photo=item(64,{media:[file("photo")]});
+  f.read=()=>page([photo]);await f.open();
+  for(const invalid of [page([photo],"media",0,"dm:wrong"),page([photo],"files"),page([photo],"media",66),page([photo,photo])]){
+    f.read=()=>invalid;await f.shelf.refresh();
+    assert(!f.find("article"));assert(!f.find(".shelf-retry").hidden);
+  }
+  f.read=()=>page([{...photo,held:true},item(63,{media:[file("x")],simulated:true}),
+    item(62,{media:[file("doc","text/html"),file("big","video/mp4",24*1024*1024+1)]})]);
+  await f.find(".shelf-retry").click();assert(!f.find("article"));
+  f.read=()=>page([photo],"media",64);await f.shelf.refresh();
+  f.read=()=>page([],"media",64);await f.find(".shelf-older").click();
+  assert(!f.find(".shelf-retry").hidden);assert(f.find(".shelf-older").hidden);
+});
+
+test("Partial media can retry, and hiding the shelf leaves an ordinary chat image open",async t=>{
+  const {mediaViewer}=await import("../portal/media.js"),f=await fixture(t),pic=file("i");
+  f.read=()=>page([item(9,{media:[pic]})]);await f.open();
+  f.media=()=>({data:"YQ=="});await f.find(".shelf-save").click();assert(!f.saved.length);
+  f.media=()=>({data:"YWJj"});await f.find(".shelf-save").click();assert.equal(f.saved.length,1);
+  const main=mediaViewer(f.api,()=>{},()=>{},()=>"Ren");
+  const frame=main.render(item(22),pic);f.get("messages").append(frame);
+  assert(frame.querySelector(".delete-file"));await frame.querySelector(".preview").click();
+  const url=f.get("photo-full").src;f.shelf.reset();
+  assert(f.blobs.has(url)&&f.get("photo-view").open);
+  frame.release();main.reset();assert.equal(f.blobs.size,0);
+});
+
+test("An overlapping change coalesces to one fresh read and never publishes the old reply",async t=>{
+  const f=await fixture(t),first=Promise.withResolvers(),second=Promise.withResolvers();
+  f.read=()=>first.promise;
+  const reading=f.open();
+  f.shelf.refresh();f.shelf.refresh();
+  f.read=()=>second.promise;
+  first.resolve(page([item(11,{media:[file("old")]})]));await tick();
+  assert.equal(f.calls.length,2);assert(!f.find("article"));
+  second.resolve(page([item(21,{media:[file("new")]})]));await reading;
+  assert.equal(f.find("article").dataset.event,21);
+});
+
+test("Stamped chunk reads assemble the declared bytes exactly once",async t=>{
+  const f=await fixture(t),size=2*256*1024+7;
+  f.read=()=>page([item(4,{media:[file("recording","audio/mp4",size)]})]);
+  f.media=({event_id,id,part})=>{
+    assert.equal(event_id,4);assert.equal(id,"recording");
+    return {data:Buffer.alloc(part===2?7:256*1024,part).toString("base64")};
+  };
+  await f.open();
+  await f.find(".shelf-save").click();
+  const [filename,data]=f.saved[0];
+  assert.equal(filename,"attachment-4-1.m4a");
+  assert.equal(data.size,size);assert.equal(data.type,"audio/mp4");
+  assert.deepEqual([...new Uint8Array(await data.slice(-8).arrayBuffer())],[1,2,2,2,2,2,2,2]);
+  assert.deepEqual(f.calls.slice(1).map(c=>c.body.part),[0,1,2]);
+});

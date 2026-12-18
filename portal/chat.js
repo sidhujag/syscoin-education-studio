@@ -265,11 +265,6 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     $("manage-group").hidden=true;
     input.placeholder=group?"Message group…":"Message "+title.split(" ")[0]+"…";
   }
-  $("profile-toggle").onclick=()=>{
-    const expanded=$("person-more").hidden;
-    $("profile-toggle").setAttribute("aria-expanded",String(expanded));
-    $("person-more").hidden=!expanded;
-  };
   function reset(){
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];dismiss();
@@ -309,7 +304,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     }
   };
   $("detail").addEventListener("keydown",e=>{
-    if(e.key==="Escape"&&(!tray.hidden||target)){
+    if(e.key==="Escape"&&(!tray.hidden||target&&!$("detail").dataset.side&&!$("detail").classList.contains("maximized"))){
       e.preventDefault();
       if(!tray.hidden)emojis(false);else reply(null);
       input.focus();

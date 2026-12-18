@@ -24,6 +24,8 @@
 !/portal/oversight.js
 !/portal/peers.js
 !/portal/peer-compute.js
+!/portal/thread-files.js
+!/portal/worklog.js
 !/portal/hosting.js
 !/portal/community.js
 !/portal/inbox.js

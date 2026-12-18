@@ -18,7 +18,7 @@ def request(agent, invitation, transport):
     expected = fingerprint(packet["public_key"])
     reply = agent_arrival._verify(workspace, b"reply", transport(packet))
     if (reply.pop("request", None) != checksum or set(reply) != {"state", "fingerprint", "expires"}
-            or reply["state"] not in ("check_inbox", "claimed") or type(reply["expires"]) is not int
+            or reply["state"] not in ("check_inbox", "claimed", "delivery_failed") or type(reply["expires"]) is not int
             or reply["fingerprint"] != expected):
         raise ValueError("The proof request was not confirmed.")
     with agent.store() as db:
@@ -58,6 +58,10 @@ def main(argv=None):
         with deployment() if args.cloud is not None else nullcontext() as fleet:
             reply = request(Agent(fleet.slot(args.cloud) if fleet else args.db), token, send)
         print(agent_store.encode(reply))
+        if reply["state"] == "delivery_failed":
+            print("Studio could not send the verification email. Ask the owner to reissue "
+                  "the invitation or request another code after the proof expires.", file=sys.stderr)
+            return 1
         return 0
     except Exception:
         print("Check the invitation, Studio origin and original personal agent.", file=sys.stderr)

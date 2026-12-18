@@ -6,7 +6,7 @@ an artifact, or permission to execute as a retry receipt.
 """
 import json
 
-from . import org_peer_access as access, org_store as store
+from . import org_peer_access as access, org_peer_tasks, org_store as store
 from .agent_store import digest, encode, identifier
 
 
@@ -61,21 +61,34 @@ class Board:
     def __init__(self, scope):
         self.scope = scope
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
-        self.feedback = {}
+        self.feedback, self._validations = {}, {}
+        self._stale_authors = set()
         if not access.installed(scope.db):
             return
+        hidden = []
         for row in scope.db.execute("""SELECT e.*, c.actor claimant,c.grant claim_grant,c.lease,c.until
                 FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=e.id
                 WHERE e.goal=? ORDER BY e.id""", (scope.goal,)):
             item, author = row["id"], row["actor"]
             circle = json.loads(row["circle"])
-            if not scope.permits(circle):
-                continue
-            self.circles[item] = circle
-            d = self.details[item] = json.loads(row["details"])
             kind, target, state = row["kind"], row["target"], row["state"]
             parent = self.records.get(target)
             present = scope.current(author,row["seat"])
+            oversight = not scope.permits(circle)
+            if oversight:
+                # A current supervisor may review a report's branch work, but
+                # does not enter its audience. Read evidence for counts only.
+                if kind=="opportunity":
+                    if not present or not scope.oversees(author):
+                        continue
+                elif kind not in ("contribution","evidence") or not parent or not parent.get("oversight"):
+                    continue
+                elif kind=="evidence":
+                    hidden.append(item)
+            self.circles[item] = circle
+            d = self.details[item] = json.loads(row["details"])
+            if kind=="opportunity" and not present:
+                self._stale_authors.add(item)
             if state in ("active","open") and (not present or target and
                     (not parent or parent["state"] in ("withdrawn","held","superseded"))):
                 state = "held"
@@ -92,15 +105,29 @@ class Board:
             self.records[item] = dict(id=item, actor=author, name=row["name"], kind=kind,
                 state=state, target=target, audience=row["audience"], created=row["created"],
                 title=d["title"], body=d["body"], reason=row["reason"], changed=row["changed"],
-                claimant=claimant, until=until, independent=independent, checks=0, uses=0,
+                claimant=claimant, claimant_name=scope.seat(claimant).name if claimant else "",
+                until=until, independent=independent, checks=0, uses=0,
                 expected=d.get("expected",""), exclusive=d.get("exclusive",False),
                 budget_micros=d.get("budget_micros"), cost_micros=d.get("cost_micros"),
                 fingerprint=d.get("fingerprint",""), result=d.get("result",""),
                 source=d.get("source",""), format=d.get("format",""), recommended=False,
                 replaces=d.get("replaces",0), fork=d.get("fork",0), version=d.get("version",1))
+            if oversight:
+                self.records[item]["oversight"] = True
         for record in self.records.values():
             if record["kind"]=="contribution":
                 self._signals(record)
+        for item in hidden:
+            self.feedback.pop(self.records[item]["target"],None)
+            del self.records[item], self.circles[item], self.details[item]
+        org_peer_tasks.attach(self)
+
+    def people(self, records):
+        """Identify only the currently offered recipients, once per page."""
+        ids = {member for row in records for step,members in row.get("task",{}).get("offers",{}).items()
+               if step in ("offer","transfer") for member in members}
+        return {key:dict(name=self.scope.seat(key).name, role=self.scope._members[key]["role"])
+                for key in sorted(ids)}
 
     def _signals(self, record):
         # The newest validation and any later use belong to one particular
@@ -129,6 +156,8 @@ class Board:
                       local_checks=len(checks), local_uses=len(uses), contested=bool(objections))
         if record["state"]!="active":
             return
+        if record["format"]=="tool" and self.scope.actor in checks:
+            self._validations[record["id"]] = checks[self.scope.actor]
         record["recommended"] = bool(uses and not objections)
         if objections:
             record["reason"] = "A peer reported a problem. Check the evidence."
@@ -139,10 +168,10 @@ class Board:
         elif checks:
             record["reason"] = "Checked. No fresh use reported yet."
 
-    def page(self, before=0, limit=16):
+    def page(self, before=0, limit=16, *, _all=False):
         scope = self.scope
         before = store.integer(before,0,2**63-1,"page")
-        limit = store.integer(limit,1,32,"page size")
+        limit = len(self.records) if _all else store.integer(limit,1,32,"page size")
         records = list(reversed(self.records.values()))
         eligible = [r for r in records if not before or r["id"]<before]
         page = eligible[:limit]
@@ -158,11 +187,20 @@ class Board:
             data["grant"] = scope.grant
             if scope.direction:
                 data["direction"] = scope.direction
+            # A busy task can have a commitment for every occupied seat. Keep
+            # the signed reply within its envelope without dropping recipients.
+            people = self.people(page)
+            if people:
+                data["people"] = people
+            while not _all and len(page)>1 and len(encode(data).encode())>240_000:
+                del page[(len(page)+1)//2:]
+                data.update(before=page[-1]["id"],people=self.people(page))
         return data
 
-    def get(self, key, *, kind=None, states=("active",)):
+    def get(self, key, *, kind=None, states=("active",), oversight=False):
         record = self.records.get(_id(key))
-        if not record or kind and record["kind"]!=kind or states and record["state"] not in states:
+        if (not record or not oversight and record.get("oversight")
+                or kind and record["kind"]!=kind or states and record["state"] not in states):
             raise store.Conflict("Refresh this opportunity or version and its audience.")
         return record
 
@@ -170,6 +208,7 @@ class Board:
         record = self.get(key,kind="contribution")
         result = dict(record=record)
         if record["format"]=="tool":
+            result["validation"] = self._validations.get(key,"")
             source = self.scope.db.execute("SELECT artifact FROM org_peer_artifacts WHERE entry=?",
                                            (key,)).fetchone()
             result["artifact"] = json.loads(source[0])
@@ -303,11 +342,13 @@ class Board:
             lease = digest([actor,self.scope.grant,entry,request["operation"],now])
             db.execute("""INSERT OR REPLACE INTO org_peer_claims(entry,actor,grant,lease,until)
                 VALUES(?,?,?,?,?)""",(entry,actor,self.scope.grant,lease,until))
+            db.execute("UPDATE org_peer_entries SET changed=? WHERE id=?",(now,entry))
             return dict(id=entry,state="claimed",lease=lease,until=until)
         if action=="release":
             _only(request,(*common,"lease"))
             if target["claimant"]!=actor or self.claims.get(entry)!=request["lease"]:
                 raise store.Conflict("This reservation is no longer yours.")
+            db.execute("UPDATE org_peer_entries SET changed=? WHERE id=?",(now,entry))
             db.execute("DELETE FROM org_peer_claims WHERE entry=?",(entry,))
             return dict(id=entry,state="open")
         _only(request,common,("reason",))
@@ -333,10 +374,11 @@ def grant(db, actor, now):
 
 
 def summary(db, actor, now, *, limit=12):
+    """Hosted policy can select its cards in one pass with limit=None."""
     if not access.active(db):
         return None
     try:
-        return Board(access.Scope(db,int(now),actor)).page(limit=limit)
+        return Board(access.Scope(db,int(now),actor)).page(limit=limit,_all=limit is None)
     except store.Conflict:
         return None
 
@@ -373,6 +415,9 @@ def _write(scope, principal, data, *, signed=False):
                 and (item.get("kind")=="evidence" or item.get("format")=="tool")):
             raise ValueError("Use the method's personal runner for this receipt.")
         result = board.add(item)
+    elif data.get("action")=="task":
+        _only(data,("action","grant","operation","target","step","stamp","body"),("member",))
+        result = org_peer_tasks.apply(board,data)
     else:
         result = board.amend(data)
     scope.db.execute("INSERT INTO org_peer_writes VALUES(?,?,?,?,?)",
@@ -385,6 +430,14 @@ def publish(db, actor, now, grant, operation, item):
     install(db)
     scope = _current(db,actor,now)
     return _write(scope,"turn:"+actor,dict(action="publish",grant=grant,operation=operation,item=item))
+
+
+def task(db, actor, now, grant, operation, target, step, stamp, body, member=""):
+    """One optional, already offered action on the current turn."""
+    install(db)
+    scope = _current(db,actor,now)
+    return _write(scope,"turn:"+actor,dict(action="task",grant=grant,operation=operation,
+                  target=target,step=step,stamp=stamp,body=body,member=member))
 
 
 def exchange(db, now, row, request, state, *, signed=None):
@@ -411,6 +464,11 @@ def exchange(db, now, row, request, state, *, signed=None):
     if action=="sync":
         _only(data,("action",),("before",))
         return Board(scope).page(data.get("before",0))
+    if action=="task_history":
+        _only(data,("action","grant","target"),("before",))
+        if data["grant"]!=scope.grant:
+            raise store.Conflict("Check the current seat before reading.")
+        return org_peer_tasks.history(Board(scope),data["target"],data.get("before",0))
     if action=="fetch":
         _only(data,("action","grant","target"),("purpose",))
         if data["grant"]!=scope.grant:
@@ -422,6 +480,6 @@ def exchange(db, now, row, request, state, *, signed=None):
                 raise store.Conflict("Sign this method request.")
             org_peer_resources.tools(db,scope,signed,data.get("purpose"),result)
         return result
-    if action not in ("publish","claim","release","close","withdraw"):
+    if action not in ("publish","claim","release","close","withdraw","task"):
         raise ValueError("Choose a peer operation.")
     return _write(scope,principal,data,signed=True)

@@ -120,9 +120,8 @@ def _at_work(db, key):
                          WHERE member_id=? AND {current(db)} GROUP BY kind""",(key,)).fetchall()
 
 
-def baseline(db, who):
-    """Working style, verified experience and durable manager decisions."""
-    key = who["id"]
+def _default(who):
+    """Initial hosted preference before a member chooses a route or effort."""
     manager = who["rank"]!="staff"
     reader = org_readers.reading(who)
     styles = (who["outlook"], who["personality"])
@@ -137,6 +136,13 @@ def baseline(db, who):
         level, why = 1, "Prefers to test assumptions or compare evidence."
     else:
         level, why = 0, "Starts with a light pass for everyday work."
+    return level, why
+
+
+def baseline(db, who):
+    """Historical standing for work reviews, independent of inference selection."""
+    key = who["id"]
+    level, why = _default(who)
 
     experience = dict(_at_work(db,key))
     learned = ""
@@ -165,7 +171,7 @@ def baseline(db, who):
 def choose(db, who):
     """A harder assignment can temporarily deepen effort without a promotion."""
     key=who["id"]
-    level,why=baseline(db,who)
+    level,why=_default(who)
     reader=org_readers.reading(who)
     # Internal directions and hidden project statuses never reach this role.
     if reader:

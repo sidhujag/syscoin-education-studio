@@ -58,14 +58,17 @@ def snapshot(swarm, now=None, *, owner=False):
                            (now - org_store.DAY,)).fetchone()[0]
         members = _members(db, now)
         if owner:
-            from . import cloud_presence, org_chat, org_arrival_mail, org_founder
+            from . import cloud_presence, org_chat, org_arrival_mail, org_founder, org_worklog
             pending=org_founder.pending(db)
             outside=org_arrival_mail.external(db)
+            tasks=org_worklog.headlines(db,now)
             inbox=org_chat.inbox(db,now)
             signals = cloud_presence.read(db,now)
             recent = dict(db.execute("""SELECT member_id,max(finished_at) FROM org_turns
                     WHERE status IN ('completed','answered') GROUP BY member_id"""))
             for person in members:
+                if person["id"] in tasks:
+                    person["assignment"]=tasks[person["id"]]
                 if person["id"] in outside:
                     person["independent"]=True
                 if last := recent.get(person["id"]):

@@ -62,6 +62,31 @@ def _services(db, now, actor, deployment, seat, target=None):
     return choices
 
 
+def _page(services, seat, deployment, data):
+    """Keep an entire approved target together, including all 16 possible operations."""
+    fields = ("target", "connection", "action", "grant_id", "revision", "remaining",
+              "available_micros", "expires_at", "evidence", "remedy", "operations")
+    entries = [{k:service[k] for k in fields} for service in services]
+    snapshot = digest([seat, deployment, entries])
+    after = data.get("after", "")
+    if type(after) is not str or after and data.get("grant") != seat:
+        raise store.Conflict(_CHANGED)
+    start = 0
+    if after:
+        # A grant, its price limits or its inventory may have changed between reads.
+        start = next((i for i in range(1,len(entries)) if digest([snapshot,i])==after), None)
+        if start is None:
+            raise store.Conflict(_CHANGED)
+    page, size = [], 0
+    for i in range(start,len(entries)):
+        item = entries[i]
+        size += len(encode(item).encode())
+        if page and size>16384:
+            return dict(grant=seat, services=page, after=digest([snapshot,i]))
+        page.append(item)
+    return dict(grant=seat, services=page, after="")
+
+
 def _record(db, actor, *, key=None, request=None):
     if access.installed(db, "org_peer_service_jobs"):
         return db.execute("""SELECT r.id,r.state,r.digest,r.receipt,r.updated,r.target,r.response,r.operation AS method,
@@ -113,8 +138,8 @@ def exchange(db, now, row, data, state, *, signed, deployment):
     if (state != "placed" or row["sponsor"] or not deployment or not _open(db)
             or not (seat := _grant(db, now, actor)) or data.get("grant", seat) != seat):
         raise store.Conflict(_CHANGED)
-    if action == "services" and set(data) <= {"action", "grant"}:
-        return dict(grant=seat, services=org_requests._menu(_services(db, now, actor, deployment, seat), 0))
+    if action == "services" and set(data) <= {"action", "grant", "after"}:
+        return _page(_services(db, now, actor, deployment, seat), seat, deployment, data)
     if data.get("grant") != seat:
         raise store.Conflict(_CHANGED)
     if action in ("request", "result"):

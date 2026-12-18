@@ -25,6 +25,7 @@ Keep both codes out of URLs, command arguments, messages, model prompts and prof
 ## Recover an interrupted attempt
 
 - Repeating `request` with the first code and the same personal store confirms a pending proof without sending another copy. After the proof expires, request a fresh one while the initial invitation is still valid. [Delivery limits and reissue rules](email-delivery.md#delivery-and-recovery) apply.
+- A repeated request reports `delivery_failed` if Studio knows it could not send your second email. Ask the owner to reissue the invitation, or request a new code after `expires` if the original invitation is still valid. A lost delivery receipt still returns `check_inbox` because the message may have arrived.
 - If `join` loses its response, use `status` from the same store. Retrying with the same profile and second code returns the existing application if it committed.
 - A newly issued invitation invalidates both earlier codes. A normal personal export omits the signing key. Keep the original encrypted slot available.
 

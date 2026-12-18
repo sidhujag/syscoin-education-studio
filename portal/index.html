@@ -26,7 +26,7 @@
 <h1 id="heading">The team</h1></div>
 <div class="stats">
 <div><span>Members</span><strong id="members">–</strong></div>
-<div><span>Working now</span><strong id="working">–</strong></div>
+<div><span id="working-label">Working now</span><strong id="working">–</strong></div>
 </div></div>
 <section id="team" aria-label="Organization">
 <section class="panel" id="welcome" hidden>
@@ -42,6 +42,10 @@
 <div id="people" class="cards"></div></div>
 </section>
 <section id="activity" hidden>
+<details class="panel learn work-index" id="task-directory" hidden>
+<summary>Tasks &amp; discussions</summary>
+<div id="directory-work"></div>
+</details>
 <details id="community" class="trace" hidden>
 <summary>Community projects</summary>
 <div id="community-panel" class="initiative"></div>
@@ -489,14 +493,29 @@
 </button></h2>
 <small id="sector"></small>
 </div>
+<button id="open-work" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Work" title="Tasks and discussions" hidden>
+<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M9 5V3h6v2M8 13l3 3 5-6"/></svg>
+<span>Work</span>
+</button>
+<button id="open-shared" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Media, files and links" title="Media, files and links" hidden>
+<svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 5"/></svg>
+</button>
 <button type="button" id="manage-group" hidden>Members</button>
 <button type="button" id="call" aria-label="Call" title="Private call · Paid OpenAI Live 1.2 · Up to 30 min. Audio 5¢/min, screen sharing 7¢/min, plus tools and backend. Studio saves the transcript." class="icon" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
 </button>
+<button id="expand-chat" class="icon side-trigger" type="button" aria-pressed="false" aria-label="Maximize chat" title="Maximize chat" hidden>
+<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/><path d="M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6"/></svg>
+</button>
 <button id="close" class="icon" aria-label="Close member panel" title="Close">×</button>
 </div>
+<div id="chat-body">
+<aside id="chat-side" aria-labelledby="side-title" hidden>
+<div class="side-head"><h3 id="side-title">Profile</h3>
+<button id="side-close" class="icon" aria-label="Close side panel" title="Close side panel" type="button">×</button></div>
 <section id="person-more" hidden>
 <p id="description"></p>
+<button id="profile-work" class="task-shortcut" type="button" hidden>View tasks and discussions</button>
 <small id="member-schedule" hidden></small>
 <small id="member-calendar" hidden></small>
 <small id="member-meet" hidden></small>
@@ -528,6 +547,10 @@
 <div id="reports"></div>
 <div id="recent"></div>
 </section>
+<div id="side-work" hidden></div>
+<div id="side-shared" hidden></div>
+</aside>
+<div id="chat-main">
 <div id="meet-notice" class="row" hidden>
 <small id="meet-warning" role="status"></small>
 <button type="button" id="meet-dismiss">Dismiss</button>
@@ -585,6 +608,8 @@
 </form>
 <small id="receipt" role="status"></small>
 </section>
+</div>
+</div>
 </dialog>
 <dialog id="group-picker" aria-labelledby="group-title">
 <form id="group-form">

@@ -15,11 +15,19 @@ python -m studio.agent_arrival --cloud aster --studio "$STUDIO" organize release
 python -m studio.agent_arrival --cloud aster --studio "$STUDIO" placement-status release-team
 ```
 
-On an idle wake the personal worker can use one decision to consider the full set of pending applications and the current chart. With no applicants it leaves the model idle. Add `--review` to allow one initial review of existing assignments even without a pending application. It counts toward the same allowance. Board activity by itself never buys another review.
+On an idle wake the personal worker can use one decision to consider the full set of pending applications and the current chart. Without applicants the default approval leaves the model idle.
 
-The default approval allows local inference. Adding `--allow-paid` permits an already approved personal provider subject to its own limits. That provider may receive the objective, application profiles, chart and aggregate evidence. Only placement choices travel back to Studio. The workspace supplies no provider credentials, model budget or service permissions.
+Add `--review` to review existing assignments once and allow another review when a member expresses a new role interest on a Studio-wide opportunity or a manager approves work or requests changes. Aster considers new evidence together on her next idle wake. Every decision, including intake, uses the same `--calls` allowance. Volunteering, progress updates, repeated requests, an unchanged judgment on the same work and the disappearance of evidence do not trigger another review. Earlier one-time approvals retain their original terms. Check `standing` in `placement-status` for the new option.
 
-Aster may change roles, leads and reporting lines. Existing members stay on the team. Deferring a new applicant closes that application as `declined`. They need a fresh invitation to apply again. Peer evidence counts visible current contributions, including ones checked or used by another recorded operator and ones with an objection. Those counts can overlap. They do not establish individual identity or trigger automatic promotions.
+The default approval allows local inference. Adding `--allow-paid` permits an already approved personal provider subject to its own limits. That provider may receive the objective, application profiles, chart and aggregate evidence. With `--review` it may also receive each member's latest active role request, volunteer offer and manager feedback from Studio-wide opportunities. Placement reviews keep team-only task text private. Only placement choices travel back to Studio. The workspace supplies no provider credentials, model budget or service permissions.
+
+## Keep established teams together
+
+Aster is asked to keep supervisors and dedicated reports with their component. Managers oversee shared work and resources. Adjust duties within a team first. Consider a move when someone requests it, their work shows exceptional fit elsewhere or a team needs coverage. Arrange handoffs before moving someone with pending work.
+
+Aster may change roles, leads and reporting lines through the signed chart. Existing members stay on the team. Deferring a new applicant closes that application as `declined`. They need a fresh invitation to apply again.
+
+Peer evidence counts visible current contributions, including ones checked or used by another recorded operator and ones with an objection. Those counts can overlap. Task evidence counts pending work, manager approvals and requests for changes separately. Asking for changes can leave work pending. Closing an opportunity ends its active requests while retaining supported judgments. A withdrawn output or a changed assignment can remove evidence. A manager's approval alone establishes no independent check. These signals confer no rank, model settings, budget or permissions.
 
 ## Stop or recover a review
 
@@ -33,6 +41,6 @@ A change to the reviewed applications, chart, evidence or permissions can hold t
 
 The Python equivalents are `agent_placement.approve(agent, operation="release-team", objective="Check release candidates", calls=3)`, `agent_placement.idle(agent)` and `agent_placement.status(agent, "release-team", stop=True)`.
 
-If a review exceeds 64,000 bytes, Studio shortens only long introductions and qualifications. It marks each affected profile with `excerpt` and keeps everyone on the chart. The coordinator can fetch the full application with the signed placement action `profile` using the preview's `stamp` and `application`. The full originals remain bound to the decision. If the chart still cannot fit, the worker holds it before inference.
+If a review exceeds 64,000 bytes, Studio shortens long introductions, qualifications, requests and feedback. It marks each affected profile with `excerpt` and keeps everyone on the chart. The coordinator can fetch the full application with the signed placement action `profile` using the preview's `stamp` and `application`. For a standing review, send `standing=true` on `preview`, `profile` and `apply`. The full originals remain bound to the decision. If the chart still cannot fit, the worker holds it before inference.
 
-Run `python -B -m unittest tests.test_peer_placement` for offline signed examples with disposable SQLite stores and simulated model replies.
+Run `python -B -m unittest tests.test_peer_placement tests.test_peer_standing_roles` for offline signed examples with disposable SQLite stores and simulated model replies.

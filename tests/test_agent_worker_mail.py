@@ -71,6 +71,94 @@ class IndependentMail(TestCase):
             agent_inference.grant(db,self.a.actor,route="llama:test",private=private,calls=4)
         self.a.prefer("llama:test")
 
+    def group_question(self):
+        room = self.owner("create_group", title="Build audit", members=["coordinator", self.member])["group_id"]
+        question = self.owner("group_message", group_id=room, revision=1, body="@Leo Grey "+QUESTION)
+        return f"group:{room}", question["event_id"]
+
+    def test_twelve_unread_answers_do_not_consume_an_addressed_question_slot(self):
+        self.place()
+        p = self.p
+        team = [p.submit(name) for name in ("Sam Ivy", "Lee Hart", "Cy Shah", "Joe Ray", "Eve Cole", "Pat Black")]
+
+        def promote(packet):
+            ids = {r["name"]:r["application"] for r in packet["applications"]}
+            lead = ids.pop("Leo Grey")
+            return dict(placements=[setup.place(lead, sector="engineering", rank="manager")] +
+                        [setup.place(ref, lead, "engineering") for ref in ids.values()])
+        self.assertEqual(p.call(p.decision("promote", promote))["placed"], 6)
+        agent_arrival.call(self.a, "status", {}, p.exchange)
+        answers = []
+        for i, person in enumerate(team):
+            key = agent_arrival.call(person, "status", {}, p.exchange)["member"]
+            for j in range(2):
+                issue = f"check-{i}-{j}"
+                sent = mail.post(self.a, key, f"How was {issue}?", p.exchange, operation=issue, needs_reply=True)
+                mail.poll(person, p.exchange)
+                reply = mail.deliver(person, sent["result"]["event"], f"Passed {issue}.", p.exchange)
+                answers.append(reply["result"]["event"])
+        thread, question = self.group_question()
+        page = mail.poll(self.a, p.exchange)["result"]["messages"]
+        self.assertEqual(len(page), 12)
+        self.assertEqual([m["id"] for m in page if m["can_reply"]], [question])
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.history(thread)[-1]["reply_to"], question)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(len(self.runs()), 1)
+        unread = mail.poll(self.a, p.exchange)["result"]["messages"]
+        self.assertEqual([m["id"] for m in unread], answers)
+        self.assertEqual(mail.deliver(self.a, answers[0], "", p.exchange)["result"]["state"], "read")
+
+    def test_fyi_is_manual_even_if_worded_as_a_question(self):
+        self.place()
+        p = self.p
+        fyi = mail.post(p.agent, self.member, QUESTION, p.exchange, operation="fyi", needs_reply=False)
+        self.assertEqual(self.wake(), "idle")
+        self.assertFalse(self.runs())
+        group, question = self.group_question()
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.history(group)[-1]["reply_to"], question)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(len(self.runs()), 1)
+        key = fyi["result"]["event"]
+        self.assertEqual(mail.deliver(self.a, key, "", p.exchange)["result"]["state"], "read")
+        self.assertEqual(mail.poll(self.a, p.exchange)["result"]["messages"], [])
+
+    def test_explicit_peer_check_still_precedes_group_but_not_private_owner(self):
+        self.place()
+        p = self.p
+        group, question = self.group_question()
+        request = mail.post(p.agent, self.member, QUESTION, p.exchange, operation="check", needs_reply=True)
+        private = self.owner()["event_id"]
+        for thread, key in ((None, private), (org_chat.pair(self.member,"coordinator"), request["result"]["event"]),
+                            (group, question)):
+            self.assertEqual(self.wake(), "completed")
+            self.assertEqual(self.history(thread)[-1]["reply_to"], key)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(len(self.runs()), 3)
+
+    def test_overlong_completion_held_once_and_followup_delivered_without_truncation(self):
+        self.place()
+        self.private_model()
+        first = self.owner()["event_id"]
+        long = "Build passed. "*85 + "Check again"
+        self.assertEqual(len(long), 1201)
+        valid = long[:-1]
+        with patch.object(agent_models, "complete", side_effect=[(long,(1,8)), (valid,(1,8))]) as model:
+            self.assertEqual(self.wake(), "held")
+            second = self.owner(body="Any followup?")["event_id"]
+            self.assertEqual(self.wake(), "completed")
+            self.assertEqual(self.wake(), "held")
+            self.assertEqual(model.call_count, 2)
+        self.assertEqual([(r["data"]["event"],r["data"]["body"]) for r in self.p.sent
+                          if r["action"]=="deliver"], [(second, valid)])
+        with self.a.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM goals WHERE result=?", (long,)).fetchone())
+        self.assertEqual(mail.deliver(self.a, first, "Summary by hand.", self.p.exchange)["result"]["state"],
+                         "delivered")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(len(self.runs()), 2)
+
     def cli(self,*args,code=0):
         out = StringIO()
         with redirect_stdout(out), patch.object(agent_cloud,"deployment",return_value=nullcontext(self.fleet)):

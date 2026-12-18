@@ -127,6 +127,5 @@ export function memberInspection(api,member){
   }
   panel.ontoggle=()=>panel.open?read():clear();
   refresh.onclick=read;
-  $("profile-toggle").addEventListener("click",()=>{if($("person-more").hidden)clear();});
-  return {show,reset};
+  return {show,reset,clear};
 }

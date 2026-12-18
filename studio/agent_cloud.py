@@ -56,8 +56,12 @@ class Fleet:
                     result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name))
                 if result[name]=="idle":
                     from . import agent_peer_work, agent_initiative, agent_placement
-                    result[name] = agent_peer_work.advance(agent,transport=(peers or {}).get(name))
-                    if result[name] in ("idle","waiting"):
+                    result[name] = agent_peer_work.advance(agent,transport=(peers or {}).get(name),
+                                                           distinguish_wait=True)
+                    if result[name]=="waited":
+                        # A fresh decision to wait was already this poll's initiative.
+                        result[name] = "waiting"
+                    elif result[name] in ("idle","waiting"):
                         peer = agent_placement.idle(agent,transport=(peers or {}).get(name))
                         if peer=="idle":
                             peer = agent_initiative.idle(agent,transport=(peers or {}).get(name))

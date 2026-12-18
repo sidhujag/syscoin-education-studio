@@ -1,7 +1,7 @@
 """Voluntary supervision of shared resources on a manager's existing private turn."""
 import json
 
-from . import model, org_brain, org_fleet, org_peer_access, org_roster, org_store as store
+from . import model, org_brain, org_capacity, org_fleet, org_peer_access, org_roster, org_store as store
 from .agent_store import digest, encode, identifier
 
 
@@ -37,7 +37,16 @@ def _usage(compute,hosted):
         yield item
 
 
-def _view(db, actor, now, *, standing=False):
+def _build(db, deployment):
+    # An independent supervisor uses the signed route's actual serving build.
+    # Ordinary hosted turns already require the current owner Start.
+    if deployment is not None:
+        return deployment
+    pin = org_capacity._row(db) if store.settings(db)["enabled"] else None
+    return pin["deployment"] if pin else ""
+
+
+def _view(db, actor, now, *, standing=False, deployment=None):
     """Bind the selected record and both current seats, never the rest of the page."""
     empty = {}, {}
     if not org_peer_access.active(db):
@@ -54,8 +63,10 @@ def _view(db, actor, now, *, standing=False):
         return empty
     from . import org_peer_compute, org_peer_resources
     events = org_peer_resources.overview(db,actor,now)["events"]
-    grants = (_usage(org_peer_compute.overview(db,actor,now),store.settings(db)["enabled"])
-              if org_peer_compute.installed(db) else ())
+    grants = ()
+    if (deployment is None or deployment) and org_peer_compute.installed(db):
+        compute = org_peer_compute.overview(db,actor,now,deployment=_build(db,deployment))
+        grants = _usage(compute,store.settings(db)["enabled"])
     recent = (_fields(r,"id actor name resource purpose summary at state allowed reference")
               for r in events if r["allowed"] and 0<=now-r["at"]<86400)
     priority = sorted(grants,key=lambda r:bool(r.get("alert") or r.get("pressure")),reverse=True)
@@ -91,30 +102,32 @@ def _view(db, actor, now, *, standing=False):
     return page, offered
 
 
-def notice(db, actor, now):
+def notice(db, actor, now, *, deployment=None):
     """Same bounded metadata for a signed supervisor, without internal authorization bindings."""
-    return _view(db,actor,now)[0]
+    return _view(db,actor,now,deployment=deployment)[0]
 
 
 def _choice(offered):
     return org_brain._object(target=org_brain._choice(*offered),reason=org_brain._choice(*_REASONS))
 
 
-def _restrict(db, actor, now, target, operation, reason):
+def _restrict(db, actor, now, target, operation, reason, *, deployment=None):
     from . import org_peer_compute, org_peer_resources
     kind, reference = target.split(":")
-    revoke = org_peer_compute.revoke if kind=="grant" else org_peer_resources.restrict
-    revoke(db,actor,now,int(reference),operation,reason)
-    return "revoked" if kind=="grant" else "restricted"
+    if kind=="grant":
+        org_peer_compute.revoke(db,actor,now,int(reference),operation,reason,_build(db,deployment))
+        return "revoked"
+    org_peer_resources.restrict(db,actor,now,int(reference),operation,reason)
+    return "restricted"
 
 
-def exchange(db, scope, data, *, applicant):
+def exchange(db, scope, data, *, applicant, deployment):
     """Only for verified arrivals. Recheck the same signed offer inside the write."""
     action = data["action"]
     if action=="notice" and set(data)=={"action","grant"}:
         if data["grant"]!=scope.grant:
             raise store.Conflict("Confirm the current assignment.")
-        page, offered = _view(db,scope.actor,scope.now,standing=True)
+        page, offered = _view(db,scope.actor,scope.now,standing=True,deployment=deployment)
         return dict(page=page,offered=offered)
     if action=="receipt" and set(data)=={"action","operation","checksum"}:
         checksum = data["checksum"]
@@ -131,12 +144,13 @@ def exchange(db, scope, data, *, applicant):
         return dict(committed=bool(prior),result=json.loads(prior["result"]) if prior else {})
     if prior:
         return json.loads(prior["result"])
-    offered = _view(db,scope.actor,scope.now,standing=True)[1]
+    offered = _view(db,scope.actor,scope.now,standing=True,deployment=deployment)[1]
     target = data["target"]
     result = dict(state="stale")
     if (scope.grant==data["grant"] and isinstance(target,str) and target in offered
             and offered[target]==data["stamp"] and data["reason"] in _REASONS):
-        result["state"] = _restrict(db,scope.actor,scope.now,target,data["operation"],data["reason"])
+        result["state"] = _restrict(db,scope.actor,scope.now,target,data["operation"],data["reason"],
+                                    deployment=deployment)
     db.execute("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",(*key,checksum,encode(result)))
     return result
 

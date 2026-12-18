@@ -156,6 +156,60 @@ class Independent(TestCase):
         self.assertEqual(self.api()["email"]["invites"][0]["state"], "claimed")
         self.assertFalse(self.api()["founder_pending"])
 
+    def test_only_the_designated_expired_email_can_be_reissued(self):
+        first = self.api(self.payload("email_invite", email="earlier@example.invalid"))
+        earlier, = first["email"]["invites"]
+        self.now = earlier["expires"]
+        second = self.api(self.payload("email_invite", email=relay.ADDRESS))
+        latest = second["email"]["invites"][0]
+        self.now = latest["expires"]
+        before = self.api()
+        self.assertEqual([r["state"] for r in before["email"]["invites"]], ["expired", "expired"])
+        self.assertEqual(before["founder_email_ref"], latest["ref"])
+        self.assertNotIn("earlier@example.invalid", str(before))
+
+        def reissue(item):
+            return self.payload("email_reissue", team=before, ref=item["ref"], revision=item["revision"])
+
+        self.api(reissue(earlier), expected=409)
+        request = reissue(latest)
+        self.user.role = "viewer"
+        self.api(request, expected=403)
+        self.user.role = "owner"
+        with patch.object(self.service.identity, "validate", side_effect=[self.user, self.user, None]):
+            self.api(request, expected=428)
+        with patch.dict(os.environ, {}, clear=True):
+            self.api(request, expected=409)
+        self.assertEqual(self.api(), before)
+        self.smtp.assert_not_called()
+
+        current = self.api(request)
+        self.api(request, expected=409)
+        self.assertEqual(self.api(), current)
+        self.assertEqual(current["founder_email_ref"], latest["ref"])
+        self.assertEqual(current["email"]["invites"][0]["revision"], latest["revision"] + 1)
+        prompt = agent_email_invite.request(self.agent, self.code(), self.send)
+        self.assertEqual(self.join(self.code(prompt["fingerprint"]))["member"], "coordinator")
+        self.assertNotIn("founder_email_ref", self.api())
+        self.api(request, expected=409)
+        self.service.swarm.org_api_request.assert_not_called()
+
+    def test_manual_invitation_supersedes_even_the_newest_expired_email(self):
+        team = self.api(self.payload("email_invite", email=relay.ADDRESS))
+        row, = team["email"]["invites"]
+        self.now = row["expires"]
+        self.assertEqual(self.api()["founder_email_ref"], row["ref"])
+        manual = self.api(self.payload("invite"))
+        self.assertEqual(manual["founder_email_ref"], "")
+        self.now = manual["founder_manual_expires"]
+        expired = self.api()
+        self.assertFalse(expired["founder_manual_expires"] or expired["founder_email_ref"])
+        self.assertEqual(expired["email"]["invites"][0]["state"], "expired")
+        self.api(self.payload("email_reissue", ref=row["ref"], revision=row["revision"]), expected=409)
+        replacement = self.api(self.payload("email_invite", email=relay.ADDRESS))
+        self.assertNotEqual(replacement["founder_email_ref"], row["ref"])
+        self.smtp.assert_not_called()
+
     def test_email_reissue_then_revoke_cancel_only_their_approved_challenge(self):
         info = self.api(self.payload("email_invite", email=relay.ADDRESS))
         email, = info["email"]["invites"]

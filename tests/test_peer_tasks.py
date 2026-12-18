@@ -1,0 +1,408 @@
+"""Signed choices against a disposable founder, two teams and the real board."""
+from itertools import count
+from unittest import TestCase
+
+from studio import agent_arrival, agent_wasm, org_peer_access, org_peer_tasks, org_peers, org_roster
+from studio.agent import Agent
+from studio.agent_peers import Client
+from studio.agent_store import encode
+from tests import test_peer_placement as placement
+from tests.test_agent_tools import copy_tool
+from tests.test_org_formation import place
+from tests.test_peer_records import evidence, need, recipe, records
+
+
+def chart(packet):
+    ids = {r["name"]:r["application"] for r in packet["applications"]}
+    return dict(placements=[
+        place(ids["Ada"],sector="engineering",rank="manager",role="Build lead"),
+        place(ids["Bob"],ids["Ada"],"engineering",role="Build investigator"),
+        place(ids["Cam"],sector="community",rank="manager",role="Tutorial lead"),
+        place(ids["Dan"],ids["Cam"],"community",role="Writer")])
+
+
+class Tasks(TestCase):
+    def setUp(self):
+        p = self.p = placement.Placement()
+        self.addCleanup(p.doCleanups)
+        p.setUp()
+        agents = [p.agent]+[p.submit(name) for name in ("Ada","Bob","Cam","Dan")]
+        self.assertEqual(p.call(p.decision(policy=chart))["placed"],4)
+        self.aster,self.ada,self.bob,self.cam,self.dan = [Client(a,p.exchange) for a in agents]
+        self.serial = count()
+        self.key = self.post(self.bob,need())
+
+    def post(self, client, item):
+        return client.publish(item,grant=client.sync()["grant"],operation=f"p-{next(self.serial)}")["id"]
+
+    def view(self, client):
+        return records(client.sync())[self.key]["task"]
+
+    def request(self, client, step, to=None, body="Current reason"):
+        page = client.sync()
+        member = to.sync()["actor"] if to else ""
+        return dict(target=self.key,step=step,member=member,grant=page["grant"],body=body,
+                    operation=f"t-{next(self.serial)}",stamp=records(page)[self.key]["task"]["stamp"])
+
+    def act(self, client, step, to=None, body="Current reason"):
+        return client.task(**self.request(client,step,to,body))
+
+    def history(self, client, before=0):
+        return client.task_history(self.key,grant=client.sync()["grant"],before=before)
+
+    def worker(self, client):
+        actor = client.sync()["actor"]
+        return next(c for c in self.view(client)["commitments"] if c["member"]==actor)
+
+    def test_creator_questions_and_voluntary_assignment_are_distinct_from_paid_work(self):
+        def baseline():
+            with self.p.db() as db:
+                return [[tuple(r) for r in db.execute("SELECT * FROM "+table)]
+                        for table in ("org_members","org_control","org_turns","org_milestones")]
+        original = baseline()
+        self.act(self.ada,"question",body="Which architecture failed?")
+        offer = self.act(self.aster,"offer",self.dan,body="Would you cross-check the guide?")
+        self.assertEqual(self.worker(self.dan)["state"],"offered")
+        self.assertEqual(self.worker(self.dan)["offer_id"],offer["id"])
+        self.assertEqual(self.view(self.bob)["curation"]["body"],"Which architecture failed?")
+        self.assertRaises(ValueError,self.act,self.dan,"answer")
+        self.act(self.bob,"answer",body="Linux ARM.")
+        self.act(self.ada,"revise",body="Please add the target version.")
+        self.act(self.bob,"answer",body="Build 311.")
+        self.act(self.ada,"useful")
+        self.act(self.dan,"decline")
+        self.assertEqual(self.worker(self.dan)["state"],"declined")
+        self.assertRaises(ValueError,self.act,self.dan,"submit")
+        self.assertEqual(records(self.bob.sync())[self.key]["state"],"open")
+        self.assertEqual(baseline(),original)
+
+    def test_volunteer_across_teams_request_role_change_and_handoff_only_on_accept(self):
+        interest = self.act(self.dan,"interest",body="Please consider me for QA.")
+        start = self.act(self.dan,"volunteer")
+        self.act(self.dan,"update",body="I can reproduce the issue.")
+        work = self.worker(self.dan)
+        self.assertEqual((work["interest"],work["volunteer_id"]),(interest["id"],start["id"]))
+        self.assertEqual(work["interest_body"],"Please consider me for QA.")
+        self.act(self.dan,"transfer",self.bob)
+        self.assertEqual(self.worker(self.dan)["state"],"working")
+        self.assertEqual(self.worker(self.bob)["from_member"],self.dan.sync()["actor"])
+        self.act(self.bob,"decline")
+        self.assertEqual(self.worker(self.dan)["state"],"working")
+        self.act(self.dan,"transfer",self.ada)
+        self.act(self.ada,"accept")
+        self.assertEqual(self.worker(self.dan)["state"],"transferred")
+        self.assertEqual(self.worker(self.ada)["state"],"working")
+        self.assertNotIn("volunteer_id",self.worker(self.ada))
+        self.assertRaises(ValueError,self.act,self.dan,"submit")
+        self.assertEqual(self.aster.sync()["people"][self.cam.sync()["actor"]]["role"],"Tutorial lead")
+
+    def test_offer_accept_submit_changes_then_exact_fresh_manager_review(self):
+        self.act(self.ada,"offer",self.dan)
+        self.act(self.dan,"accept")
+        self.act(self.dan,"submit",body="Build passed locally.")
+        stale = self.request(self.ada,"approve",self.dan)
+        change = self.act(self.cam,"changes",self.dan,"Attach the runner version.")
+        self.act(self.bob,"volunteer")
+        current = self.worker(self.dan)
+        self.assertEqual((current["review_id"],current["body"]),(change["id"],"Attach the runner version."))
+        self.assertRaises(ValueError,self.act,self.ada,"approve",self.dan)
+        receipt = self.act(self.dan,"submit",body="Verified with runner 5.")
+        self.assertRaises(ValueError,self.ada.task,**stale)
+        approved = self.act(self.ada,"approve",self.dan)
+        self.assertEqual(self.history(self.dan)["events"][0]["submission"],receipt["id"])
+        self.assertEqual(self.worker(self.dan)["review_id"],approved["id"])
+        self.assertRaises(ValueError,self.act,self.aster,"approve",self.dan)
+
+    def test_duplicate_suspends_approval_without_destroying_opportunity(self):
+        self.post(self.dan,recipe(self.key))
+        self.act(self.ada,"approve",self.dan)
+        self.assertEqual(self.worker(self.dan)["state"],"approved")
+        self.act(self.aster,"duplicate",body="Already tracked in another build request.")
+        self.assertEqual(self.view(self.dan)["state"],"duplicate")
+        self.assertNotIn("review_id",self.worker(self.dan))
+        self.assertRaises(ValueError,self.act,self.cam,"approve",self.dan)
+        self.act(self.ada,"useful",body="These are for different architectures.")
+        self.assertEqual(self.view(self.dan)["state"],"submitted")
+        self.act(self.aster,"approve",self.dan)
+        self.assertEqual(records(self.bob.sync())[self.key]["state"],"open")
+
+    def test_unrelated_manager_staff_and_author_cannot_exercise_review(self):
+        self.post(self.ada,recipe(self.key))
+        for client in (self.cam,self.bob,self.ada):
+            self.assertRaises(ValueError,self.act,client,"approve",self.ada)
+        self.assertRaises(ValueError,self.act,self.cam,"offer",self.dan)
+        self.assertRaises(ValueError,self.act,self.bob,"useful")
+        self.assertRaises(ValueError,self.act,self.bob,"offer",self.dan)
+        self.assertRaises(ValueError,self.act,self.aster,"approve",self.ada," ")
+        self.assertRaises(ValueError,self.act,self.aster,"approve",self.ada,"x"*301)
+        self.assertFalse(self.history(self.ada)["events"])
+
+    def test_preexisting_contribution_replacement_and_withdrawal_in_one_second(self):
+        original = self.post(self.dan,recipe(self.key))
+        self.assertEqual(self.worker(self.dan)["output"],original)
+        self.assertFalse(self.history(self.ada)["events"])
+        decision = self.request(self.ada,"approve",self.dan)
+        self.act(self.aster,"approve",self.dan)
+        replacement = self.post(self.dan,dict(recipe(self.key,replaces=original),body="R"*800))
+        self.assertRaises(ValueError,self.ada.task,**decision)
+        item = self.worker(self.dan)
+        self.assertTrue(item["truncated"])
+        self.assertEqual((item["state"],item["output"]),("submitted",replacement))
+        self.act(self.ada,"approve",self.dan)
+        self.assertEqual(self.history(self.ada)["events"][0]["output"],replacement)
+        self.dan.withdraw(replacement,grant=self.dan.sync()["grant"],operation="retire")
+        self.assertEqual(self.view(self.ada)["commitments"],[])
+        self.assertNotIn("approve",self.view(self.ada)["offers"])
+
+    def test_contested_submission_stops_showing_approval(self):
+        output = self.post(self.dan,recipe(self.key))
+        self.act(self.ada,"approve",self.dan)
+        self.post(self.bob,evidence(output,"fail","Linux"))
+        self.assertEqual(self.worker(self.dan)["state"],"submitted")
+        self.assertRaises(ValueError,self.act,self.aster,"approve",self.dan)
+        self.act(self.aster,"changes",self.dan)
+
+    def test_reservation_limits_expire_and_cannot_be_reused(self):
+        self.key = self.post(self.bob,need(exclusive=True))
+        self.act(self.ada,"offer",self.dan)
+        self.assertRaises(ValueError,self.act,self.dan,"accept")
+        grant = self.dan.sync()["grant"]
+        old = self.dan.claim(self.key,grant=grant,operation="first",seconds=5)
+        self.assertEqual(records(self.bob.sync())[self.key]["claimant_name"],"Dan")
+        self.act(self.dan,"accept")
+        self.assertRaises(ValueError,self.act,self.bob,"volunteer")
+        stale = self.request(self.dan,"submit")
+        self.p.now += 5
+        self.assertNotIn("submit",self.view(self.dan)["offers"])
+        self.dan.claim(self.key,grant=grant,operation="second")
+        self.assertRaises(ValueError,self.dan.task,**stale)
+        self.assertNotIn(old["lease"],encode(self.history(self.ada)))
+        self.assertNotIn("accept",self.view(self.dan)["offers"])
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"submit")
+        self.act(self.ada,"approve",self.dan)
+
+    def test_close_preserves_valid_reserved_work_without_renewing_authority(self):
+        self.key = self.post(self.bob,need(exclusive=True))
+        self.act(self.ada,"offer",self.dan)
+        self.dan.claim(self.key,grant=self.dan.sync()["grant"],operation="reserve",seconds=5)
+        self.act(self.dan,"accept")
+        self.act(self.dan,"update")
+        outcome = self.act(self.dan,"submit")
+        approved = self.act(self.ada,"approve",self.dan)
+        self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="complete")
+        self.p.now += 10
+        after = self.history(Client(Agent(self.dan.agent.path),self.p.exchange))
+        task = after["task"]
+        self.assertEqual((task["state"],task["stamp"],task["offers"]),("closed","",{}))
+        final, = task["commitments"]
+        self.assertEqual((final["state"],final["submission"],final["review_id"]),
+                         ("approved",outcome["id"],approved["id"]))
+        self.assertEqual([e["step"] for e in after["events"]],["approve","submit","update","accept","offer"])
+        self.assertRaises(ValueError,self.act,self.ada,"changes",self.dan)
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='Different duties' WHERE name='Bob'")
+        self.assertEqual(self.view(self.dan)["state"],"held")
+        self.assertFalse(self.view(self.dan)["commitments"])
+
+    def test_closed_review_never_outlives_withdrawn_output(self):
+        self.key = self.post(self.bob,need(exclusive=True))
+        grant = self.dan.sync()["grant"]
+        lease = self.dan.claim(self.key,grant=grant,operation="reserve")["lease"]
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"update")
+        output = self.post(self.dan,recipe(self.key,lease=lease))
+        judgment = self.act(self.ada,"approve",self.dan)
+        self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="complete")
+        self.assertEqual(self.worker(self.dan)["review_id"],judgment["id"])
+        self.dan.withdraw(output,grant=grant,operation="withdraw")
+        self.assertFalse(self.view(self.dan)["commitments"])
+        self.assertEqual(self.history(self.dan)["events"][0]["id"],judgment["id"])
+
+    def test_close_cannot_revive_expired_unfinished_work(self):
+        self.key = self.post(self.bob,need(exclusive=True))
+        self.dan.claim(self.key,grant=self.dan.sync()["grant"],operation="reserve",seconds=5)
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"update")
+        self.p.now += 5
+        self.assertFalse(self.view(self.dan)["commitments"])
+        self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="finished")
+        history = self.history(self.dan)
+        self.assertFalse(history["task"]["commitments"])
+        self.assertEqual([e["step"] for e in history["events"]],["update","volunteer"])
+
+    def test_private_audience_excludes_other_team_and_reader_after_move(self):
+        self.key = self.post(self.bob,need(audience="team"))
+        self.act(self.ada,"offer",self.bob,body="Private branch details")
+        self.assertNotIn("Private branch details",encode(self.dan.sync()))
+        self.assertRaises(ValueError,self.history,self.dan)
+        self.assertRaises(ValueError,self.act,self.ada,"offer",self.dan)
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='Reassigned' WHERE name='Ada'")
+        self.assertNotIn(self.key,records(self.ada.sync()))
+        self.assertRaises(ValueError,self.history,self.bob)
+
+    def test_supervisor_can_curate_descendant_work_without_entering_the_team(self):
+        self.key = self.post(self.bob,need(audience="team"))
+        output = self.post(self.ada,recipe(self.key))
+        private = self.post(self.bob,dict(kind="record",target=self.key,title="Note",body="Private note"))
+        check = self.post(self.bob,dict(evidence(output,"fail","test"),body="Private result"))
+        page = self.aster.sync()
+        rows = records(page)
+        self.assertTrue(rows[self.key]["oversight"])
+        self.assertTrue(rows[output]["oversight"])
+        self.assertTrue(rows[output]["contested"])
+        self.assertNotIn(private,rows)
+        self.assertNotIn(check,rows)
+        self.assertNotIn("Private",encode(page))
+        self.assertRaises(ValueError,self.aster.fetch,output,grant=page["grant"])
+        self.assertRaises(ValueError,self.post,self.aster,recipe(self.key))
+        self.assertRaises(ValueError,self.act,self.aster,"volunteer")
+        self.assertRaises(ValueError,self.act,self.aster,"approve",self.ada)
+        self.assertRaises(ValueError,self.act,self.aster,"offer",self.cam)
+        self.act(self.aster,"changes",self.ada)
+        self.assertEqual(self.worker(self.ada)["state"],"changes")
+        self.act(self.aster,"offer",self.bob)
+        self.assertEqual(self.worker(self.bob)["state"],"offered")
+        self.assertNotIn(self.key,records(self.cam.sync()))
+        self.key = self.post(self.bob,need(audience="team",exclusive=True))
+        self.assertRaises(ValueError,self.aster.claim,self.key,grant=page["grant"],operation="outside")
+
+    def test_seat_changes_invalidate_offers_and_reviews_even_after_return(self):
+        decision = self.request(self.ada,"offer",self.dan)
+        with self.p.db() as db:
+            for role in ("Editor","Writer"):
+                db.execute("UPDATE org_members SET role=? WHERE name='Dan'",(role,))
+        self.assertRaises(ValueError,self.ada.task,**decision)
+        self.post(self.dan,recipe(self.key))
+        self.act(self.cam,"approve",self.dan)
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='New role' WHERE name='Cam'")
+        self.assertFalse(self.view(self.ada)["commitments"])
+        self.assertRaises(ValueError,self.act,self.ada,"approve",self.dan)
+
+    def test_pending_transfer_ends_when_sender_finishes_or_restarts_work(self):
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"transfer",self.ada)
+        self.act(self.dan,"decline")
+        self.act(self.dan,"volunteer")
+        self.assertRaises(ValueError,self.act,self.ada,"accept")
+        self.act(self.dan,"transfer",self.ada)
+        self.post(self.dan,recipe(self.key))
+        self.assertRaises(ValueError,self.act,self.ada,"accept")
+
+    def test_held_author_and_closed_opportunity_reject_new_work(self):
+        for action in ("close","withdraw","leave"):
+            self.key = self.post(self.bob,need())
+            self.act(self.dan,"volunteer")
+            old = self.request(self.dan,"update")
+            if action=="leave":
+                agent_arrival.call(self.bob.agent,"leave",{},self.p.exchange)
+            else:
+                getattr(self.bob,action)(self.key,grant=self.bob.sync()["grant"],operation=action)
+            self.assertFalse(self.view(self.dan)["offers"])
+            self.assertRaises(ValueError,self.dan.task,**old)
+            self.assertEqual(len(self.history(self.dan)["events"]),1)
+
+    def test_lost_acknowledgment_resume_replay_and_shared_access_fence(self):
+        def lost(request):
+            self.p.exchange(request)
+            raise TimeoutError
+        sent = self.request(self.dan,"volunteer")
+        self.assertRaises(TimeoutError,Client(self.dan.agent,lost).task,**sent)
+        cold = Client(Agent(self.dan.agent.path),self.p.exchange)
+        old = self.request(cold,"submit")
+        self.p.share(False)
+        prior = cold.resume(sent["operation"])
+        self.assertEqual(cold.task(**sent),prior)
+        self.assertRaises(ValueError,cold.task,**dict(sent,body="Changed"))
+        self.assertRaises(ValueError,cold.task,**old)
+        self.p.share(True)
+        self.assertRaises(ValueError,cold.resume,old["operation"])
+        self.assertEqual(len(self.history(cold)["events"]),1)
+        self.act(cold,"submit")
+
+    def test_retry_hook_only_after_confirmed_noncommit(self):
+        called = []
+        def before_retry():
+            called.append("check")
+            raise ValueError("Review this again.")
+        def offline(request):
+            raise TimeoutError
+        draft = self.request(self.dan,"volunteer")
+        self.assertRaises(TimeoutError,Client(self.dan.agent,offline).task,**draft)
+        cold = Client(self.dan.agent,self.p.exchange,before_retry=before_retry)
+        self.assertRaises(ValueError,cold.resume,draft["operation"])
+        self.assertFalse(self.history(self.ada)["events"])
+        committed = self.dan.resume(draft["operation"])
+        self.assertEqual(cold.resume(draft["operation"]),committed)
+        self.assertEqual(called,["check"])
+
+    def test_large_roster_keeps_every_target_and_uses_one_scoped_log_query(self):
+        with self.p.db() as db:
+            # Synthetic full roster. Every actor has a distinct seat and the
+            # maximum number of people in the supported placement policy.
+            for n in range(95):
+                member = f"member-{n:032x}"
+                parent = f"member-{n//16*16:032x}" if n%16 else "coordinator"
+                db.execute(org_roster._INSERT,(member,parent,"studio","staff" if n%16 else "manager",
+                    "🎨"*58+f"{n:02}","🎨"*100,"Global","Helpful","Art",self.p.now))
+            for n in range(15):
+                org_peers.Board(org_peer_access.Scope(db,self.p.now,"coordinator")).add(
+                    dict(need(),body="🎨"*800,expected="🎨"*300))
+        self.act(self.aster,"question")
+        self.act(self.aster,"volunteer")
+        with self.p.db() as db:
+            trace = []
+            db.set_trace_callback(trace.append)
+            internal = org_peers.summary(db,"coordinator",self.p.now,limit=None)
+            self.assertEqual(len(internal["records"]),16)
+            self.assertFalse(internal["before"])
+            self.assertEqual(sum("FROM org_peer_task_events" in q for q in trace),1)
+            self.assertRaises(ValueError,org_peers.owner,db,self.p.now,limit=None)
+        pages = list(self.aster.pages())
+        self.assertEqual(sum(len(p["records"]) for p in pages),16)
+        for page in pages:
+            self.assertEqual(len(page["people"]),99)
+            self.assertLess(len(encode(page).encode()),240000)
+            for record in page["records"]:
+                self.assertEqual(set(record["task"]["offers"]["offer"]),set(page["people"]))
+
+    def test_hosted_write_owner_read_pagination_and_one_log_query(self):
+        actor = self.dan.sync()["actor"]
+        with self.p.db() as db:
+            def board():
+                return org_peers.Board(org_peer_access.Scope(db,self.p.now,actor))
+            for pos in range(18):
+                page = board()
+                step = "update" if pos else "volunteer"
+                args = (db,actor,self.p.now,page.scope.grant,f"update-{pos}",self.key,step,
+                        org_peer_tasks.summary(page,self.key)["stamp"],f"Step {pos}")
+                self.assertEqual(org_peers.task(*args),org_peers.task(*args))
+            statements=[]
+            db.set_trace_callback(statements.append)
+            owner = org_peers.Board(org_peer_access.Scope(db,self.p.now,"owner",owner=True))
+            view = org_peer_tasks.history(owner,self.key)
+            self.assertFalse(view["task"]["offers"])
+            self.assertFalse(view["task"]["stamp"])
+            self.assertEqual(view["task"]["last"]["body"],"Step 17")
+            self.assertEqual(sum("FROM org_peer_task_events" in q for q in statements),1)
+        second = self.history(self.dan,view["before"])
+        self.assertEqual([e["body"] for e in second["events"]],["Step 1","Step 0"])
+        self.assertEqual(second["before"],0)
+
+    def test_only_fetching_validators_get_their_own_current_tool_receipt(self):
+        tool = copy_tool()
+        tool.pop("tests")
+        tool.update(abi=agent_wasm.ABI,runtime="wasmtime=="+agent_wasm.ENGINE)
+        ref = self.post(self.dan,dict(recipe(self.key),format="tool",artifact=tool))
+        check = evidence(ref,"pass","local")
+        self.post(self.bob,check)
+        def receipt(client):
+            return client.fetch(ref,grant=client.sync()["grant"])["validation"]
+        self.assertEqual(receipt(self.bob),check["receipt"])
+        self.assertEqual(receipt(self.dan),"")
+        self.assertEqual(receipt(self.ada),"")
+        self.assertNotIn(check["receipt"],encode(self.bob.sync()))
+        self.post(self.bob,evidence(ref,"stopped","incident"))
+        self.assertEqual(receipt(self.bob),"")

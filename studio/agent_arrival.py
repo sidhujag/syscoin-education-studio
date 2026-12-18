@@ -334,7 +334,8 @@ def main(argv=None):
     organize.add_argument("--objective",required=True)
     organize.add_argument("--calls",type=int,required=True)
     organize.add_argument("--approve",action="store_true",required=True)
-    organize.add_argument("--review",action="store_true")
+    organize.add_argument("--review",action="store_true",
+                          help="Include current requests and reviewed outcomes in placement decisions")
     organize.add_argument("--allow-paid",action="store_true")
     for name in ("placement-status","stop-placement"):
         commands.add_parser(name).add_argument("operation")

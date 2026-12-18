@@ -48,7 +48,7 @@ def _menu(study, remaining, budget):
     study.public.clear()
     study.snapshot()
     need, ranked=study.match()
-    checked=p.get("checked",{})
+    checked=study.checked() if pending is not None and budget and study.client else set()
     offers=[]
     for row in study.public.values():
         key=row["id"]
@@ -57,7 +57,8 @@ def _menu(study, remaining, budget):
             offers.append((f"share_{key}",row))
         if (pending is not None and budget and row["kind"]=="contribution" and row["format"]=="tool"
                 and row["actor"]!=study.binding["member"] and row["state"]=="active"
-                and not row.get("contested") and key not in p["seen"] and (spec["checks"] or str(key) in checked)):
+                and not row.get("contested") and key not in p["seen"]
+                and (key in checked or spec["checks"] and str(key) not in p.get("checked",{}))):
             offers.append((f"try_{key}",row))
     priority={r["id"]:i for i,r in enumerate(([need] if need else [])+ranked)}
     offers.sort(key=lambda pair:priority.get(pair[1]["id"],len(priority)))
@@ -71,7 +72,7 @@ def _menu(study, remaining, budget):
         actions[action]=row["id"]
         cards[action]={k:row[k] for k in ("title","body","source","checks","uses","fingerprint")}
         if action.startswith("try_"):
-            cards[action]["checked_here"]=str(row["id"]) in checked
+            cards[action]["checked_here"]=row["id"] in checked
     if index+12<len(offers):
         actions["more"]=None
     if pending is not None and len(rejected)<2:
@@ -189,7 +190,8 @@ def step(study):
         return study.finish()
     if action=="wait":
         p["waiting_for"]=changes
-        return study.finish("waiting","Watching for new methods.")
+        study.finish("waiting","Watching for new methods.")
+        return "waited"
     if action=="finish":
         return study.finish("completed")
     if action=="learn":

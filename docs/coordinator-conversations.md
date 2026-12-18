@@ -13,6 +13,10 @@ During an ordinary private owner question or a quiet management turn, Aster can 
 | `@conversations:pair:engineering:rpc` | Posts in that pair, using the ID as listed |
 | `@conversations:group:4` | Posts in the selected room |
 | `@conversations:group:4:before:128 packaging` | Older matches in the same room |
+| `@conversations:task:peer:4` | Eligible messages linked to shared task 4 |
+| `@conversations:task:project:3` | Eligible messages linked to project 3 |
+
+The two [task lookups](work-and-conversations.md) are also available to members who can see the assignment and the source messages. They accept a page cursor. The full member-chat index remains a coordinator responsibility.
 
 Results are newest first. Use the returned `before` cursor with the same query for earlier messages. Zero means the end. Each page uses the currently visible history. Restart from the newest page if the conversation has changed.
 

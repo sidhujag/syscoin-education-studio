@@ -24,10 +24,10 @@ SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
-         "inbox","cleanup","community","learning","member-inspection","assembly","peers"}
+         "inbox","cleanup","community","learning","member-inspection","assembly","peers","worklog","thread_files"}
 WRITES = {"set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","assembly"}
+          "member-preferences", "research-scope","assembly","task-link"}
 
 
 @dataclass(frozen=True)
@@ -183,6 +183,17 @@ class Service:
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member, *, session_end=None):
+        if op=="thread_files":
+            from . import cloud_thread_files
+            before=organization._cursor(data,"before") or 0
+            return response(cloud_thread_files.read(self.swarm,int(time.time()),member,data.get("category"),before))
+        if op in ("worklog","task-link"):
+            from . import org_worklog
+            with org_store.database(self.swarm.db_path,write=op=="task-link") as db:
+                view=org_worklog.View(db,int(time.time()),"owner")
+                if op=="task-link":
+                    return response(view.change(data))
+                return response(view.read(dict(data,member=member) if member else data))
         if op=="peers":
             from . import org_peers
             with org_store.database(self.swarm.db_path) as db:
@@ -270,10 +281,11 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before, owner=True)
-                from . import cloud_briefing, cloud_direct, org_attendance
+                from . import cloud_briefing, cloud_direct, org_attendance, org_worklog
                 from . import org_meet_chat
                 org_meet_chat.annotate(db,now,member,history["items"])
                 cloud_briefing.update_attachments(db,now,history["items"])
+                org_worklog.annotate(db,now,"dm:"+member,history["items"])
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar
@@ -300,7 +312,7 @@ class Service:
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
                 schedule=org_checkins.schedule(db,member,now) if prefs else None
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery")
+                    "work","work_unavailable","meet_delivery","tasks")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],
@@ -640,7 +652,9 @@ def routes(service=None):
         write = request.method == "POST"
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
-        allowed = ({"op","member","before"} if op in ("messages","conversation") else
+        allowed = ({"op","member","before","category"} if op=="thread_files" else
+                   {"op","member","before","item","thread","events","linked_before","outputs_before"} if op=="worklog" else
+                   {"op","member","before"} if op in ("messages","conversation") else
                    {"op","before","resource"} if op=="peers" else
                    {"op","member"} if op=="member-inspection" else
                    {"op","job","before"} if op=="engineering" else
@@ -684,6 +698,8 @@ def routes(service=None):
                 return error(413, "Request too large.")
             if not _valid_body(op,data) or (op=="cleanup" and "page" in data) or (op=="assembly" and not data):
                 return error(400, "Invalid request.")
+        elif op in ("worklog","thread_files"):
+            data = {k:v for k,v in query.items() if k not in ("member","op")}
         elif op=="cleanup" and "page" in query:
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
                 return error(400,"Choose a valid archive page.")

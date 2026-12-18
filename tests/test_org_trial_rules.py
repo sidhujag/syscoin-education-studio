@@ -29,13 +29,13 @@ class TrialRules(TestCase):
         return (dict(org_growth._at_work(db,q.AUTHOR)).get("verified",0),org_reviews.level(db,q.AUTHOR),
                 charges["reported_micros"],charges["outcomes"],charges["per_outcome_micros"])
 
-    def old_gate(self,db,weak_job=None):
-        # The previous release already completed the criterion-only replay.
-        old=db.execute("SELECT sql FROM sqlite_master WHERE name='org_freeze_trial_rule_v2'").fetchone()[0]
-        db.execute("DROP TRIGGER org_freeze_trial_rule_v2")
+    def old_gate(self,db,weak_job=None,*,previous="org_freeze_trial_rule"):
+        # Simulate a workspace which already completed the previous replay.
+        old=db.execute("SELECT sql FROM sqlite_master WHERE name='org_freeze_trial_rule_v3'").fetchone()[0]
+        db.execute("DROP TRIGGER org_freeze_trial_rule_v3")
         if weak_job:
             db.execute("UPDATE org_task_provenance SET trial_rule=? WHERE job=?",(json.dumps(OBSERVE),weak_job))
-        db.execute(old.replace("org_freeze_trial_rule_v2","org_freeze_trial_rule"))
+        db.execute(old.replace("org_freeze_trial_rule_v3",previous))
 
     def test_incompatible_selections_never_reserve_and_mistaken_pass_stays_pending(self):
         with self.lab.write() as db:
@@ -122,6 +122,70 @@ class TrialRules(TestCase):
                     org_evidence._rule(dict(task,**EQUAL),True)
         with self.assertRaises(store.Conflict):
             org_evidence._rule(dict(brief=BRIEF,verify="Both runs must meet their targets."),True)
+
+    def test_open_measurement_does_not_waive_an_independent_requirement(self):
+        count="Use two distinct successful executions from the Studio compute pool."
+        for phrase in ("Do not require equal outputs.", "Don't require identical output values.",
+                       "Compare without requiring the same output.", "Equal outputs are not required.",
+                       "Identical outputs are optional."):
+            for brief,verify in ((count,phrase),(phrase,count)):
+                with self.subTest(brief=brief,verify=verify):
+                    task=dict(kind="research",brief=brief,verify=verify)
+                    self.assertEqual(org_evidence._rule(task,False),OBSERVE)
+                    self.assertEqual(org_evidence._rule(task,False,EQUAL),EQUAL)
+                    for field in ("brief","verify"):
+                        strict={**task,field:task[field]+" Outputs must match."}
+                        self.assertEqual(org_evidence._rule(strict,False),EQUAL)
+                        with self.assertRaises(store.Conflict):
+                            org_evidence._rule(dict(strict,trial_check="observe"),True)
+
+    def test_count_without_comparison_requires_receipts_even_before_first_compute_job(self):
+        count="Use two distinct successful executions from the Studio compute pool."
+        for brief,criterion in ((count,GENERIC),(GENERIC,count)):
+            task=dict(kind="research",brief=brief,criterion=criterion)
+            self.assertEqual(org_evidence._rule(task,False),OBSERVE)
+            with self.lab.write() as db,self.assertRaises(store.Conflict):
+                org_evidence.prepare(db,{},task)
+        with self.lab.write() as db:
+            task=self.owner(db,count,"Describe both recorded values. Do not require equal outputs.")
+            ctx=self.lab.runs(db,repeat="0.5")
+            self.assertEqual(ctx["research_assignment"]["trial_rule"],OBSERVE)
+            for ids in ([],[1],[1,2]):
+                with self.subTest(ids=ids),self.assertRaises(store.Conflict):
+                    self.lab.trial_task(db,ctx,ids,**task,minimum_executions=0,trial_check="")
+                self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            task["targets"]=[dict(subject="Replication",test="Did the observations agree?",accept="either")]
+            job=self.lab.trial_task(db,ctx,[1,3],**task,**OBSERVE)
+            text="Replication returned 0.375 and 0.5 on execution IDs 1 and 3."
+            self.lab.fixture.finish(db,job,"[1 no] "+text+" "+q.PAGES[0],helpers=0)
+            vote=q.vote(job,evidence=[dict(target=1,disposition="no",quote=text)])
+            self.assertEqual(self.lab.fixture.review(db,vote),"met")
+            self.assertTrue(org_reviews._proof(db,q.AUTHOR))
+
+    def test_earlier_unlinked_promotion_loses_credit_but_preserves_vote_and_invoice(self):
+        with self.lab.write() as db:
+            with patch.object(org_evidence,"_rule",return_value={}):
+                task=self.owner(db,"Use two distinct successful executions from the Studio compute pool.",GENERIC)
+                ctx=self.lab.runs(db)
+                sentence="Replication showed 0.375 on each sample."
+                task["targets"]=[dict(subject="Replication",test="Were both values reported?",accept="yes")]
+                job=self.lab.trial_task(db,ctx,[],**task)
+                db.execute("UPDATE org_sessions SET started=?,spent=7 WHERE id=?",(q.NOW,job))
+                self.lab.fixture.finish(db,job,"[1 yes] "+sentence+" "+q.PAGES[0],helpers=0)
+                vote=q.vote(job,evidence=[dict(target=1,disposition="yes",quote=sentence)])
+                self.assertEqual(self.lab.fixture.review(db,vote),"met")
+                self.assertTrue(org_reviews._advance(db,store.member(db,q.AUTHOR),self.lab.boss,q.NOW+20,
+                                                     org_reviews._proof(db,q.AUTHOR),"Prior review."))
+            self.assertEqual(self.standing(db),(1,1,70000,1,70000))
+            self.old_gate(db,previous="org_freeze_trial_rule_v2")
+        for phase in ("reading","upgrade","restart"):
+            if phase!="reading":
+                store.init(self.lab.db,q.NOW+30)
+            with store.database(self.lab.db) as db:
+                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(self.standing(db),(0,0,70000,0,None))
+                self.assertTrue(org_reviews._evidence(db,q.AUTHOR)["reassessment"])
+                self.assertEqual(db.execute("SELECT status FROM org_quality").fetchone()[0],"met")
 
     def test_amended_brief_increases_the_minimum_and_invalidates_the_first_offer(self):
         with self.lab.write() as db:

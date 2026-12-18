@@ -228,6 +228,10 @@ TRIAL_RULES=("","observe","equal_output","meet_target","miss_target")
 _EQUAL=re.compile(r"\b(?:equal|identical) outputs?\b|\boutputs?(?: values?)? must (?:match|be (?:equal|identical))\b"
                   r"|\b(?:require|return|produce|with) (?:the )?(?:same|identical) outputs?\b"
                   r"|\bcon (?:el mismo resultado|la misma salida)\b")
+_SAME=r"(?:equal|identical|(?:the )?same) outputs?(?: values?)?"
+_OPTIONAL_EQUAL=re.compile(
+    rf"\b(?:(?:(?:do(?:es)? not|don[’']t|doesn[’']t) require|without requiring) {_SAME}"
+    rf"|{_SAME} (?:is|are) (?:not required|optional))\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
 
 
@@ -272,7 +276,9 @@ def _rule(choice,linked,approved=None,*,prior=False):
     terms="\n".join(key(_presentation(s)) for s in (choice.get("brief",""),
                        choice.get("verify",choice.get("criterion",""))))
     mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(terms)}
-    if _EQUAL.search(terms):
+    # Ignore only the disclaimed comparison. Counts, approved selections
+    # and a positive requirement elsewhere in either field still apply.
+    if _EQUAL.search(_OPTIONAL_EQUAL.sub(" ",terms)):
         mandatory.add("equal_output")
     text=key(" ".join([choice.get("title",""),terms,
                        *(t["test"] for t in choice.get("targets",()))]))
@@ -285,7 +291,10 @@ def _rule(choice,linked,approved=None,*,prior=False):
         if not local and _editorial(choice) and not _REQUIRES.search(text) and not _EXECUTIONS.search(text):
             return {}
         if not mandatory and choice.get("kind")!="review":
-            return {}
+            # Asking for independent measurements does not imply matching
+            # results. Keep that count even when no receipts were offered.
+            if not (_REQUIRES.search(terms) and (_LOCAL.search(terms) or _NOUN.search(terms))):
+                return {}
         if not (local or _NOUN.search(text) or (mandatory and re.search(r"\b(?:require|must|two|both|2)\b",terms))):
             return {}
     if mandatory:
@@ -697,7 +706,7 @@ def route_held(db,job):
 
 def legacy_trial_holds(db,job=None):
     """Apply the new proof gate on old read-only snapshots before the first upgrade."""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v2'").fetchone() or not installed(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v3'").fetchone() or not installed(db):
         return []
     held=[]
     for row in db.execute("""SELECT s.id,s.state,s.title,s.kind,s.verify,coalesce(prior.brief,s.brief) AS brief,
@@ -733,13 +742,14 @@ def upgrade_claims(db):
         return
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_digest_v5'").fetchone():
         # Rebuilding the credit index also rebuilds any trial holds in it.
-        db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v2")
+        db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v3")
         _index_claims(db)
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v2'").fetchone():
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v3'").fetchone():
         return
-    # The first gate checked only the criterion. Replay it once with the
-    # original brief too, including manager-authorized followup sessions.
+    # Replay the complete assignment once, including count-only requests
+    # and the original terms of a manager-authorized retry.
     db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule")
+    db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v2")
     if "trial_rule" not in {col[1] for col in db.execute("PRAGMA table_info(org_task_provenance)")}:
         db.execute("ALTER TABLE org_task_provenance ADD COLUMN trial_rule TEXT NOT NULL DEFAULT '{}'")
     # Retain the original plan, vote and charge. Held keys are excluded from
@@ -747,7 +757,7 @@ def upgrade_claims(db):
     hold="""INSERT INTO org_review_keys(job,digest,held) VALUES({},'',1)
             ON CONFLICT(job) DO UPDATE SET held=1"""
     db.executemany(hold.format("?"),((job,) for job in legacy_trial_holds(db)))
-    db.execute(f"""CREATE TRIGGER org_freeze_trial_rule_v2 AFTER UPDATE OF trial_rule ON org_task_provenance
+    db.execute(f"""CREATE TRIGGER org_freeze_trial_rule_v3 AFTER UPDATE OF trial_rule ON org_task_provenance
         WHEN NEW.trial_rule IS NOT OLD.trial_rule BEGIN {hold.format("NEW.job")}; END""")
 
 

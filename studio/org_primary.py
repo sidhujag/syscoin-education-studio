@@ -7,7 +7,17 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 import json
 
-from . import cloud_provider as api, model, org_growth, org_routes as routes, org_store as store
+from . import cloud_provider as api, model, org_growth, org_primary_history, org_routes as routes, org_store as store
+from .org_primary_history import measurements
+
+
+@dataclass(frozen=True)
+class Check:
+    question: int
+    turn: int
+    route: str
+    effort: str
+    passed: bool
 
 
 @dataclass(frozen=True)
@@ -24,7 +34,9 @@ class Selection:
     reason: str
     available: bool
     driver: routes.Adapter | None = field(repr=False)
-    checks: tuple = ()
+    # Re-check the effective preference and all its permissions in flight.
+    # A score used only to offer a future choice cannot veto today's answer.
+    checks: tuple = field(default=(), compare=False)
 
     @property
     def model(self):
@@ -61,12 +73,17 @@ def _approval(db):
 
 
 def _saved(db, epoch, actor, checks=()):
-    current = {(q, route) for q, route, passed in checks if passed}
+    current = {(c.question, c.route): c.effort for c in checks if c.passed}
     for row in db.execute("""SELECT * FROM org_primary_preferences WHERE epoch=? AND actor=? AND retired=0
                       ORDER BY scope='next' DESC,id DESC""", (epoch, actor)):
         bound = json.loads(row["checks"])
-        if row["scope"] != "measured" or bound and all((q, row["route"]) in current for q in bound):
+        if row["scope"] != "measured":
             return row
+        # Old preferences could leave effort automatic. Only reuse one if
+        # every supporting receipt establishes the same actual effort.
+        efforts = {current.get((q, row["route"])) for q in bound}
+        if len(efforts) == 1 and None not in efforts and (not row["effort"] or row["effort"] in efforts):
+            return dict(row, effort=next(iter(efforts)))
 
 
 def resolve(db, swarm, actor, now):
@@ -159,8 +176,42 @@ def bind(db, turn, plan):
 
 def _targets(plan):
     return [dict(route=r.id, efforts=list(r.efforts), tools=r.provider == "openai",
+                 measured=[e for e in r.efforts if any(c.passed and c.route == r.id and c.effort == e
+                                                       for c in plan.checks)],
                  modalities=(["text", "image"] if r.provider == "openai" else ["text"]))
             for r in plan.options]
+
+
+def _choices(targets, *, compact=False):
+    """Only offer approved route/effort pairs and supported tool combinations."""
+    groups = {}
+    for target in targets:
+        for measured, levels in ((False, ["", *target["efforts"]]), (True, target["measured"])):
+            if not levels:
+                continue
+            for lookup in ([False, True] if target["tools"] else [False]):
+                names = groups.setdefault((measured, lookup, () if compact else tuple(levels)), [])
+                if compact:
+                    names.extend(target["route"] + "/" + level for level in levels)
+                else:
+                    names.append(target["route"])
+    # Strict Responses requires a different leading key for each object
+    # alternative. Even eight distinct grants fit four compact alternatives.
+    if len(groups) > 6:
+        return _choices(targets, compact=True)
+    branches = [{"type": "null"}]
+    for (measured, lookup, levels), names in groups.items():
+        if compact:
+            fields = dict(route_effort={"type": "string", "enum": names})
+        else:
+            fields = dict(route={"type": "string", "enum": names},
+                          effort={"type": "string", "enum": list(levels)})
+        fields.update(context={"type": "string", "enum": ["full", "current"]},
+                      lookup={"type": "boolean", "enum": [lookup]},
+                      delegate={"type": "boolean"} if lookup else {"type": "boolean", "enum": [False]},
+                      scope={"type": "string", "enum": ["measured"] if measured else ["next", "objective", "undo"]})
+        branches.append(dict(type="object", properties=fields, required=list(fields), additionalProperties=False))
+    return {"anyOf": branches}
 
 
 def offer(db, plan, context, schema):
@@ -168,27 +219,36 @@ def offer(db, plan, context, schema):
         return routes.offer_choice(plan, context, schema)
     if context.get("simulation"):
         return ""
-    context["primary_inference"] = dict(route=plan.route.id, context=plan.context, lookup=plan.lookup,
+    task = org_primary_history.task(context)
+    context["primary_inference"] = dict(route=plan.route.id, task=task, context=plan.context, lookup=plan.lookup,
                                         delegate=plan.delegate, options=_targets(plan))
-    observed = measurements(db, context["you"]["id"], plan)
+    observed = measurements(db, context["you"]["id"], plan, current=task)
     if observed:
         context["primary_inference"]["recent_primary_calls"] = observed
-    scopes = ["next", "objective", "undo"]
-    if any(passed for _, _, passed in plan.checks):
-        scopes.append("measured")
-    fields = dict(route={"type": "string", "enum": [r.id for r in plan.options]},
-                  effort={"type": "string", "enum": ["", *org_growth.LEVELS]},
-                  context={"type": "string", "enum": ["full", "current"]},
-                  lookup={"type": "boolean"}, delegate={"type": "boolean"},
-                  scope={"type": "string", "enum": scopes})
-    spec = dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
-    schema["properties"]["next_inference"] = {"anyOf": [{"type": "null"}, spec]}
+    schema["properties"]["next_inference"] = _choices(context["primary_inference"]["options"])
     return ("\nChoose next_inference for your next turn or this objective, null to keep the current policy. "
-            "Use an offered route and effort (empty uses your normal level). Current context omits older "
+            "Use an offered route and effort, combined as route_effort if shown (empty effort uses your "
+            "normal level). Current context omits older "
             "history. Set lookup for on-demand search and delegate for optional child inference. "
             "Set both false for text-only models. Managed evaluation has a separate permission. "
             "Use scope undo to revert your last preference, or measured when offered to tie a choice to "
-            "current independent passes for that route. Unpriced calls have unknown costs.")
+            "current independent passes for that route and effort. Compare like tasks by independent checks, "
+            "delivered results and whole-attempt cost. Unpriced calls have unknown costs.")
+
+
+def propose(db, actor, now, config, option):
+    """Reject an invalid proposal before retiring any existing choice."""
+    if not model._matches(option, _choices(config["options"])):
+        return False
+    if option and "route_effort" in option:
+        route, effort = option["route_effort"].split("/")
+        option = dict(option, route=route, effort=effort)
+    try:
+        remember(db, actor, now, config, option)
+    except ValueError:
+        # A passing check may have retired since preparation.
+        return False
+    return True
 
 
 def remember(db, actor, now, config, option):
@@ -204,9 +264,13 @@ def remember(db, actor, now, config, option):
                 or option["lookup"] and not selected["tools"] or option["delegate"] and not option["lookup"]):
             raise ValueError("Invalid primary route capabilities.")
         if option["scope"] == "measured":
-            checks = [q for q, route, passed in scored(db, epoch, actor, now) if passed and route == option["route"]]
-            if not checks:
-                raise ValueError("No independent check for this route.")
+            support = [c for c in scored(db, epoch, actor, now) if c.passed and c.route == option["route"]
+                       and (not option["effort"] or c.effort == option["effort"])]
+            levels = {c.effort for c in support}
+            if len(levels) != 1:
+                raise ValueError("Choose an effort supported by an independent check.")
+            option = dict(option, effort=next(iter(levels)))
+            checks = [c.question for c in support]
     db.execute("""UPDATE org_primary_preferences SET retired=1
                   WHERE actor=? AND epoch=? AND scope='next' AND retired=0""", (actor, epoch))
     if not option:
@@ -220,7 +284,7 @@ def prefer(db, swarm, actor, now, *, route, effort="", context="full", lookup=Fa
            scope="objective"):
     """Trusted per-agent policy hook, usable before the first send. The Start grant is still required."""
     plan = resolve(db, swarm, actor, now)
-    if (not isinstance(plan, Selection) or context not in ("full", "current")
+    if (not isinstance(plan, Selection) or context not in ("full", "current") or type(effort) is not str
             or scope not in ("next", "objective", "measured") or type(delegate) is not bool or type(lookup) is not bool
             or not any(r.id == route for r in plan.options)):
         raise ValueError("Select a current primary route.")
@@ -343,7 +407,7 @@ class Request:
                 raise ValueError
             result = json.loads(text, object_pairs_hook=api._unique)
             store.compact(result).encode()
-            if not model._matches(result, schema):
+            if not api.matches_reply(result, schema):
                 raise ValueError
         except (ValueError, TypeError, RecursionError):
             raise model.StepError(api._REPLY, usage=usage) from None
@@ -387,14 +451,25 @@ def benchmark(db, actor, question, *, expected, reviewer="owner"):
     approval = _approval(db)
     who = store.member(db, actor)
     if (not approval or reviewer == actor or reviewer not in ("owner", who["parent_id"])
-            or not reviewer or type(question) is not int or not db.execute("""SELECT 1 FROM org_events
+            or not reviewer or type(question) is not int):
+        raise ValueError("Select a fresh owner question before dispatch.")
+    digest = sha256(store.clean(expected, 2000).encode()).hexdigest()
+    registration = (actor, approval["epoch"], digest, reviewer)
+    old = db.execute("""SELECT actor,epoch,expected,reviewer,withdrawn FROM org_primary_checks
+                      WHERE question=?""", (question,)).fetchone()
+    if old:
+        if tuple(old) != (*registration, 0):
+            raise ValueError("That question already has a different or retired check.")
+        return
+    presented = db.execute("SELECT 1 FROM sqlite_master WHERE name='org_primary_presented'").fetchone()
+    if (presented and db.execute("SELECT 1 FROM org_primary_presented WHERE question=?", (question,)).fetchone()
+            or not db.execute("""SELECT 1 FROM org_events
             WHERE id=? AND kind='message' AND member_id='owner' AND peer_id=? AND unread=1
             AND NOT EXISTS(SELECT 1 FROM org_turns WHERE member_id=? AND status IN ('preparing','working'))""",
             (question, actor, actor)).fetchone()):
         raise ValueError("Select a fresh owner question before dispatch.")
-    digest = sha256(store.clean(expected, 2000).encode()).hexdigest()
     db.execute("INSERT INTO org_primary_checks(question,actor,epoch,expected,reviewer) VALUES(?,?,?,?,?)",
-               (question, actor, approval["epoch"], digest, reviewer))
+               (question, *registration))
 
 
 def evaluate(db, turn, report, tools=()):
@@ -409,6 +484,7 @@ def evaluate(db, turn, report, tools=()):
         # catalogue entry must not invalidate an otherwise independent answer.
         question, actor = check
         receipts = [pin for member, kind, pin in tools if member == actor and kind == "result"]
+        receipts.extend(org_primary_history.skill_receipts(db, actor, turn))
         db.execute("""CREATE TABLE IF NOT EXISTS org_primary_sources(
             question INTEGER PRIMARY KEY REFERENCES org_primary_checks(question), receipts TEXT NOT NULL)""")
         db.execute("INSERT INTO org_primary_sources VALUES(?,?)", (question, store.compact(receipts)))
@@ -419,14 +495,22 @@ def withdraw(db, question):
 
 
 def _supported(db, actor, receipts, now):
-    from . import org_generated_tools
+    from . import org_generated_tools, org_skills
     try:
         pins = json.loads(receipts)
         if not isinstance(pins, list) or any(not isinstance(p, list) or len(p) != 2
                 or not all(isinstance(x, str) for x in p) for p in pins):
             return False
-        return org_generated_tools.current(db, ((actor, "result", p) for p in pins), now)
-    except (KeyError, TypeError, ValueError, RecursionError):
+        generated = []
+        for ref, proof in pins:
+            if ref.startswith("tool:"):
+                trials = org_skills.recent(db, actor, now, trial_ids=[int(ref[5:])])
+                if not trials or trials[0]["phase"] != "run" or trials[0]["artifact_sha256"] != proof:
+                    return False
+            else:
+                generated.append((actor, "result", (ref, proof)))
+        return org_generated_tools.current(db, generated, now)
+    except (KeyError, TypeError, ValueError, RecursionError, OverflowError):
         return False
 
 
@@ -437,32 +521,16 @@ def scored(db, epoch, actor, now):
     # sources backed it. An explicit empty list means an independent answer.
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_primary_sources'").fetchone():
         return ()
-    rows = list(db.execute("""SELECT c.question,c.report,c.expected,e.body,u.route,s.receipts
+    rows = list(db.execute("""SELECT c.question,c.report,c.expected,e.body,u.route,s.receipts,c.turn,r.effort
          FROM org_primary_checks c JOIN org_primary_uses u USING(turn)
          JOIN org_primary_sources s USING(question)
+         JOIN org_reasoning r ON r.turn_id=c.turn
          JOIN org_events e ON e.id=c.report JOIN org_chat_answers a ON a.report=c.report AND a.message=c.question
          WHERE c.epoch=? AND c.actor=? AND NOT c.withdrawn ORDER BY c.question DESC LIMIT 32""", (epoch, actor)))
     if not rows:
         return ()
     held = org_chat._held(db, now, [item for row in rows for item in row[:2]])
-    return tuple((q, route, sha256(body.strip().encode()).hexdigest() == expected)
-                 for q, report, expected, body, route, receipts in rows if q not in held and report not in held
+    return tuple(Check(q, turn, route, effort, sha256(body.strip().encode()).hexdigest() == expected)
+                 for q, report, expected, body, route, receipts, turn, effort in rows
+                 if q not in held and report not in held
                  and _supported(db, actor, receipts, now))
-
-
-def measurements(db, actor, plan):
-    """Recent first requests in this objective and Start. Follow-ups have their own cost ledger."""
-    priced = db.execute("SELECT 1 FROM sqlite_master WHERE name='org_cost_receipts'").fetchone()
-    cost = "c.cost_micros" if priced else "NULL"
-    join = "LEFT JOIN org_cost_receipts c ON c.charge_ref='turn:'||u.turn" if priced else ""
-    rows = db.execute(f"""SELECT route,count(*),sum(status='completed'),sum(ms),sum(cost),count(cost)
-        FROM (SELECT u.route,t.status,max(0,t.finished_at-t.sent_at)*1000 ms,{cost} cost
-              FROM org_primary_uses u JOIN org_turns t ON t.id=u.turn {join}
-              WHERE t.epoch=? AND t.member_id=? AND t.charged AND t.finished_at IS NOT NULL
-              ORDER BY t.id DESC LIMIT 32) GROUP BY route""", (plan.epoch, actor))
-    summary = []
-    for route, n, done, ms, total, known in rows:
-        results = [ok for _, selected, ok in plan.checks if selected == route]
-        summary.append(dict(route=route, attempts=n, completed=done, mean_ms=ms//n, known_micros=total,
-                            missing_prices=n-known, checked=len(results), passed=sum(results)))
-    return summary

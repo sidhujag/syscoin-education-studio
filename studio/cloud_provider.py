@@ -174,6 +174,17 @@ def _delay(headers):
     return min(86400,math.ceil(delay))
 
 
+def matches_reply(result, schema):
+    """The optional future preference has its own validator at commit."""
+    if (type(result) is dict and "next_inference" in result
+            and "next_inference" in schema.get("properties", {})
+            and "next_inference" not in schema.get("required", ())):
+        # Keep the original proposal intact. Replacing it with null in the
+        # actual reply would consume a pending one-turn preference on rejection.
+        result = dict(result, next_inference=None)
+    return contract._matches(result, schema)
+
+
 def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), continuation=None, more=False, recording=None, infer=False, plain=False, routes=()):
     if len(body) > (cloud_understand.LIMIT if recording else MAX_RESPONSE_BYTES):
         raise StepError(_LARGE, uncertain=True)
@@ -258,7 +269,7 @@ def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), con
             _json(result).encode("utf-8")  # Reject non-finite numbers and unpaired surrogates.
             if recording and recording.file_id and recording.file_id in _json(result):
                 raise ValueError
-            if not contract._matches(result, schema):
+            if not matches_reply(result, schema):
                 raise ValueError
     except (ValueError, KeyError, TypeError, RecursionError):
         raise StepError(_REPLY, usage=usage, uncertain=usage is None) from None

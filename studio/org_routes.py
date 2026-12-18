@@ -259,7 +259,9 @@ def offer_choice(plan,context,schema):
 def choose(db,actor,now,context,result):
     if "primary_inference" in context:
         from . import org_primary
-        org_primary.remember(db,actor,now,context["primary_inference"],result.get("next_inference"))
+        if not org_primary.propose(db,actor,now,context["primary_inference"],result.get("next_inference")):
+            store.event(db,now,actor,"returned","Model preference held",
+                        "The proposed inference settings were unavailable. Your prior settings are unchanged.")
     review=context.get("model_review")
     if not review or "preferred_model" not in result:
         return

@@ -31,9 +31,16 @@ NAMES = {"coordinator": "Aster", "auxpow": "Bina", "protocol": "Flint"}
 
 
 def _write(path, obj):
-    with path.open("x", encoding="utf-8") as file:
-        json.dump(obj, file, indent=2, sort_keys=True)
-        file.write("\n")
+    # Publish only complete receipts. A crashed writer must not leave a
+    # partial check that blocks recovery, or replace another worker's proof.
+    with TemporaryDirectory(dir=path.parent) as scratch:
+        pending = Path(scratch) / "receipt"
+        with pending.open("x", encoding="utf-8") as file:
+            json.dump(obj, file, indent=2, sort_keys=True)
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(pending, path)
 
 
 def _build(package, channel, answer=""):

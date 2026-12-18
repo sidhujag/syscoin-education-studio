@@ -89,6 +89,8 @@ Only an exact typed observation from an actual new program scores. A proposal, c
 
 ## Recovery
 
+If a provider was revoked after returning a decision but before the agent could save its next step, the agent can still finish a text question from the saved brief. Once the decision has a confirmed result and price, name the goal and choose an in-process route, for example `a.run(goal=goal, route="bm25:passages")`. This leaves the provider's proposed actions unused and preserves both attempts. A background poll cannot make this choice for you. An unconfirmed request still needs reconciliation.
+
 `inspect` includes an `unreconciled` list of the agent's outstanding request IDs, charge references, start times, states and known amounts. A missing price can survive a completed goal. A timeout can survive a tool rollback. Match the original receipt before changing an unconfirmed operation. Replanning stays blocked until its outcome is known.
 
 Repeating the separate `decide` call on a committed goal returns the original checkpoint. A scheduled `run --decide` can advance a pending tool or summary instead. For an interrupted write, reopen the original agent and repeat the call with the same options. Studio checks the recorded request and current permissions before reusing a response. If a worker stopped before recording a request, the next automatic run holds that goal for an explicit route check. An uncertain call needs [receipt reconciliation](agent-inference.md) using the request ID from `inspect`. A receipt without a confirmed action cannot authorize work.

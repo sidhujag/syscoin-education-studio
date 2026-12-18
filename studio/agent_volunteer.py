@@ -6,6 +6,7 @@ the roles of willing peers. They never receive the judge's answer or test set.
 from dataclasses import dataclass, field
 
 from . import agent_discovery, agent_inference, agent_local, agent_models, agent_tools, org_expenses
+from .agent_connector import Unavailable
 from .agent_mission import Offer
 from .agent_store import identifier
 
@@ -62,7 +63,14 @@ class Volunteer:
             if db.execute("SELECT paused FROM person").fetchone()[0]:
                 return
             local = [card for card in agent_tools.discover(db, agent.actor, "") if card["author"] == agent.actor]
-        shared = agent._studio.methods(agent._binding)
+        try:
+            shared = agent._studio.methods(agent._binding)
+        except Unavailable:
+            # A contributor can offer a new implementation without permission
+            # to read or execute anyone else's. Still require the original link.
+            if agent._studio.session(agent.identity) != agent._binding:
+                raise
+            shared = []
         words = set(objective.casefold().split())
         matches = agent_discovery.rank(local + shared, dict(phase="plan", tool="auto",
                                                            objective=objective, brief=brief))

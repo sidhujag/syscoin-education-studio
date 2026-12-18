@@ -225,7 +225,7 @@ _COPY=re.compile(r"\b(?:wording|(?:provided|supplied|quoted) (?:copy|text|excerp
 _COUNTED_ACTION=re.compile(r"\b[\w-]+ (runs \d+) [a-z][\w-]*s\b")
 _FIXTURE=re.compile(r"\b(?:lookup-v1|zksys-rpc-v1)\b")
 TRIAL_RULES=("","observe","equal_output","meet_target","miss_target")
-_EQUAL=re.compile(r"\bequal outputs?\b|\boutputs? must (?:match|be (?:equal|identical))\b"
+_EQUAL=re.compile(r"\b(?:equal|identical) outputs?\b|\boutputs?(?: values?)? must (?:match|be (?:equal|identical))\b"
                   r"|\b(?:require|return|produce|with) (?:the )?(?:same|identical) outputs?\b"
                   r"|\bcon (?:el mismo resultado|la misma salida)\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
@@ -251,23 +251,30 @@ def _matching_fixtures(choice,runs):
     return not names or names=={run.get("benchmark") for run in runs}
 
 
-def _rule(choice,linked,approved=None):
+def _rule(choice,linked,approved=None,*,prior=False):
     """Freeze the measured requirement before dispatch, independently of the vote."""
     selected=store.integer(choice.get("minimum_executions",0),0,8,"trial count")
     minimum=selected
     rule=choice.get("trial_check","")
     if rule not in TRIAL_RULES:
         raise store.Conflict("Choose a supported measurement test.")
+    # Older observations may still prove the mandatory test. Recover the
+    # stronger requirement without changing what was originally submitted.
+    if prior and rule=="observe":
+        rule=""
     if approved:
         minimum=max(minimum,approved["minimum_executions"])
         if rule and rule!=approved["trial_check"]:
             raise store.Conflict("Keep the approved measurement test.")
         rule=approved["trial_check"]
-    criterion=key(_presentation(choice.get("verify",choice.get("criterion",""))))
-    mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(criterion)}
-    if _EQUAL.search(criterion):
+    # An approved brief and its success criterion are one scoring contract.
+    # Either can supply the count, the comparison, or both.
+    terms="\n".join(key(_presentation(s)) for s in (choice.get("brief",""),
+                       choice.get("verify",choice.get("criterion",""))))
+    mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(terms)}
+    if _EQUAL.search(terms):
         mandatory.add("equal_output")
-    text=key(" ".join([choice.get("title",""),choice.get("brief",""),criterion,
+    text=key(" ".join([choice.get("title",""),terms,
                        *(t["test"] for t in choice.get("targets",()))]))
     # A count in a paper or a test suite is not a local compute request.
     # Preserve older local mandates, including a higher minimum in the brief.
@@ -279,34 +286,38 @@ def _rule(choice,linked,approved=None):
             return {}
         if not mandatory and choice.get("kind")!="review":
             return {}
-        if not (local or _NOUN.search(text) or (mandatory and re.search(r"\b(?:require|must|two|both|2)\b",criterion))):
+        if not (local or _NOUN.search(text) or (mandatory and re.search(r"\b(?:require|must|two|both|2)\b",terms))):
             return {}
     if mandatory:
         if len(mandatory)>1 or (rule and rule not in mandatory):
-            raise store.Conflict("Choose the measurement test required by the success criterion.")
+            raise store.Conflict("Keep the measurement required by the brief and success criterion.")
         rule=mandatory.pop()
     for count in _REQUIRES.findall(text):
         minimum=max(minimum,_NUMBERS[count] if count in _NUMBERS else int(count))
     minimum=max(minimum,2 if rule=="equal_output" else 1)
-    if selected and selected<minimum:
+    if selected and selected<minimum and not prior:
         raise store.Conflict("Keep the required number of independent executions.")
     return dict(minimum_executions=minimum,trial_check=rule or "observe")
 
 
 def prepare(db,context,choice):
     offered=recent(context)
+    approved=None
     # A retry may outlive the recent-runs carousel. Only its own manager's
     # still-current, exact mandate can restore those already-bound facts.
     if choice.get("followup"):
         for item in context.get("quality_followup",()):
             if item["task_id"]==choice["followup"]:
                 offered.update({run["request_id"]:run for run in item.get("compute_trials",())})
+                if item.get("trial_check"):
+                    approved=item
+    elif choice.get("kind")=="research":
+        approved=context.get("research_assignment",{}).get("trial_rule")
     requests=choice.get("evidence_jobs",[])
     if (not isinstance(requests,list) or len(requests)>8 or any(type(i) is not int or i not in offered for i in requests)
             or (pins:=_resolve(db,requests,offered)) is None):
         raise store.Conflict("Choose distinct, completed compute trials that are still available.")
-    grant=context.get("research_assignment",{}) if choice.get("kind")=="research" and not choice.get("followup") else {}
-    rule=_rule(choice,bool(pins),grant.get("trial_rule"))
+    rule=_rule(choice,bool(pins),approved)
     if len(pins)<rule.get("minimum_executions",0):
         raise store.Conflict("Link enough distinct, completed executions to satisfy the test.")
     if not _matching_fixtures(choice,(offered[i] for i in requests)):
@@ -686,7 +697,7 @@ def route_held(db,job):
 
 def legacy_trial_holds(db,job=None):
     """Apply the new proof gate on old read-only snapshots before the first upgrade."""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule'").fetchone() or not installed(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v2'").fetchone() or not installed(db):
         return []
     held=[]
     for row in db.execute("""SELECT s.id,s.state,s.title,s.kind,s.verify,coalesce(prior.brief,s.brief) AS brief,
@@ -703,11 +714,7 @@ def legacy_trial_holds(db,job=None):
                 raise ValueError("Unknown trial rule.")
             # Before dispatch, reject an incompatible selection. For an existing
             # award, the actual evidence may still prove the stronger criterion.
-            if not queued and saved.get("trial_check")=="observe":
-                saved["trial_check"]=""
-                if saved.get("minimum_executions")==1:
-                    saved["minimum_executions"]=0  # old default for an observation
-            rule=_rule(dict(row,targets=json.loads(row["targets"]),**saved),row["measured"])
+            rule=_rule(dict(row,targets=json.loads(row["targets"]),**saved),row["measured"],prior=not queued)
             if not rule:
                 continue
             runs=trials(db,ident)
@@ -726,10 +733,13 @@ def upgrade_claims(db):
         return
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_digest_v5'").fetchone():
         # Rebuilding the credit index also rebuilds any trial holds in it.
-        db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule")
+        db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v2")
         _index_claims(db)
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule'").fetchone():
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_freeze_trial_rule_v2'").fetchone():
         return
+    # The first gate checked only the criterion. Replay it once with the
+    # original brief too, including manager-authorized followup sessions.
+    db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule")
     if "trial_rule" not in {col[1] for col in db.execute("PRAGMA table_info(org_task_provenance)")}:
         db.execute("ALTER TABLE org_task_provenance ADD COLUMN trial_rule TEXT NOT NULL DEFAULT '{}'")
     # Retain the original plan, vote and charge. Held keys are excluded from
@@ -737,7 +747,7 @@ def upgrade_claims(db):
     hold="""INSERT INTO org_review_keys(job,digest,held) VALUES({},'',1)
             ON CONFLICT(job) DO UPDATE SET held=1"""
     db.executemany(hold.format("?"),((job,) for job in legacy_trial_holds(db)))
-    db.execute(f"""CREATE TRIGGER org_freeze_trial_rule AFTER UPDATE OF trial_rule ON org_task_provenance
+    db.execute(f"""CREATE TRIGGER org_freeze_trial_rule_v2 AFTER UPDATE OF trial_rule ON org_task_provenance
         WHEN NEW.trial_rule IS NOT OLD.trial_rule BEGIN {hold.format("NEW.job")}; END""")
 
 

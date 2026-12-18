@@ -130,8 +130,21 @@ def _live(db,row):
                                               group_ids=store.ancestors(db,member))
 
 
+def _scope_rule(row):
+    saved=json.loads(row["trial_rule"]) if "trial_rule" in row.keys() else {}
+    # Old open scopes may have omitted a condition from the public brief.
+    # Show the effective requirement without rewriting that version.
+    terms=dict(kind="research",title=row["title"],brief=row["brief"],criterion=row["criterion"],**saved)
+    return org_evidence._rule(terms,bool(saved),prior=True)
+
+
 def _with_rule(item,row):
-    if "trial_rule" in row.keys() and (rule:=json.loads(row["trial_rule"])):
+    try:
+        rule=_scope_rule(row)
+    except ValueError:
+        # Keep an inconsistent old scope visible for amendment or closure.
+        rule=json.loads(row["trial_rule"]) if "trial_rule" in row.keys() else {}
+    if rule:
         item["trial_rule"]=rule
     return item
 
@@ -169,11 +182,17 @@ def _decide(db,now,reviewer,actor,data):
         criterion=store.clean(data["criterion"],300,"success criterion")
         if brief==row["brief"] and criterion==row["criterion"] and not _covers(required,old):
             raise store.Conflict("Update the public assignment to reflect the narrower scope.")
-    # Confirmation carries forward the proposed measurement. A change to
-    # the success criterion requires a new, explicit owner amendment.
-    rule=json.loads(row["trial_rule"]) if criterion==row["criterion"] else None
-    result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required,
-                 rule if action=="decline" else rule or None)
+    # A brief-only amendment can add requirements. Replacing an approved
+    # measurement still requires an explicit change to the criterion.
+    rule=None
+    if action=="decline":
+        rule=json.loads(row["trial_rule"])
+    elif criterion==row["criterion"]:
+        rule=_scope_rule(row)
+        if brief!=row["brief"]:
+            rule=org_evidence._rule(dict(kind="research",title=row["title"],brief=brief,
+                                        criterion=criterion,**rule),bool(rule),prior=True)
+    result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required,rule)
     db.execute("UPDATE org_research_scopes SET revision=?,open=? WHERE id=?",
                (revision+1,action!="decline",ident))
     store.event(db,now,reviewer,"review",f"Research scope #{ident} · v{revision+1}",

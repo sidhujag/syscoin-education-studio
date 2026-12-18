@@ -182,6 +182,56 @@ class Worker(TestCase):
         self.f.llama.request.assert_called_once()
         self.assertEqual(self.a.inspect()["costs"][OBJECTIVE]["attempts"], 2)
 
+    def test_withdrawn_route_and_settled_decision_allow_only_explicit_offline_answer(self):
+        self.grant(CHEAP, 1)
+        self.a.prefer(CHEAP)
+        goal, _ = self.failed_decision(text=LOG)
+        self.f.reply("answer", "Uncommitted.", during=self.a.pause)
+        self.assertEqual(self.a.run(goal=goal, decide=True)["state"], "interrupted")
+        a = Agent(self.a.path)
+        a.resume()
+        local = agent_models.LOCAL[0]
+        self.assertEqual(a.run(goal=goal, route=local)["state"], "held")
+        with a.store(write=True) as db:
+            ai.revoke(db, a.actor, decisions.LLAMA)
+        self.assertEqual(a.run(goal=goal, decide=True, route=CHEAP)["state"], "held")
+        self.assertEqual(a.run(goal=goal, route=CHEAP)["state"], "held")
+        self.assertEqual(a.run(goal=goal)["state"], "held")
+        self.assertEqual(a.run(route=local)["state"], "idle")
+        with patch.object(agent_local.Personal, "_save", side_effect=OSError("lost checkpoint")):
+            with self.assertRaises(OSError):
+                a.run(goal=goal, route=local)
+        done = Agent(a.path).run(goal=goal)
+        self.assertEqual((done["state"], done["receipt"]["route"]), ("completed", local))
+        self.assertIn("stdio", done["text"])
+        with a.store() as db:
+            self.assertEqual([item["delivered"] for item in ai.deliveries(db, a.actor, goal)],
+                             [False, False, True])
+        self.f.llama.request.assert_called_once()
+        self.f.remote.request.assert_not_called()
+
+    def test_offline_resolution_waits_for_the_price_of_the_unused_decision(self):
+        self.grant(CHEAP, 1)
+        goal = self.a.goal(OBJECTIVE, text=LOG)
+        def respond():
+            self.a.pause()
+            return decisions.http.reply(decisions.http.response(
+                dict(action="answer", text="Uncommitted.", next="keep")))
+        self.f.remote.getresponse.side_effect = respond
+        interrupted = self.a.run(goal=goal, decide=True, route=CHEAP)
+        self.assertEqual(interrupted["state"], "interrupted")
+        with self.a.store(write=True) as db:
+            ai.revoke(db, self.a.actor, CHEAP)
+        self.a.resume()
+        local = agent_models.LOCAL[0]
+        self.assertEqual(self.a.run(goal=goal, route=local)["state"], "held")
+        with self.a.store(write=True) as db:
+            ai.reconcile(db, self.a.actor, interrupted["request_id"], now=agent_local.now(),
+                         evidence="settled-decision", spent_micros=1)
+        self.assertEqual(Agent(self.a.path).run(goal=goal, route=local)["state"], "completed")
+        self.assertEqual(self.a.inspect()["costs"][OBJECTIVE]["reported_micros"], 1)
+        self.f.remote.request.assert_called_once()
+
     @decisions.ENGINE
     def test_retried_decision_can_still_practice_and_apply(self):
         goal, _ = self.failed_decision(text=LOG, examples=decisions.CASES, exact=True)

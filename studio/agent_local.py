@@ -4,10 +4,10 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import agent_discovery, agent_inference, agent_tools, org_expenses
+from . import agent_discovery, agent_inference, agent_models, agent_tools, org_expenses
 from .agent_connector import WorkspaceOffline
 from .agent_core import Step, Turn
-from .agent_store import database, digest, encode, text
+from .agent_store import database, digest, encode, next_goal, text
 
 
 def now():
@@ -279,8 +279,7 @@ def run(agent, *, goal, route, effort, steps):
             if not row:
                 raise ValueError("No such personal objective.")
         else:
-            row = db.execute("""SELECT * FROM goals WHERE state IN ('ready','routing') AND deadline<=?
-                             ORDER BY rowid LIMIT 1""", (now(),)).fetchone()
+            row = next_goal(db, now())
             if not row:
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":
@@ -297,12 +296,16 @@ def run(agent, *, goal, route, effort, steps):
             if prior and prior["state"] == "unknown":
                 return dict(state="unknown", goal=row["id"], request_id=key,
                             reason="Reconcile the original decision before continuing.")
-            # A revoked selection can leave a retry held before reservation.
-            # An ordinary restart must not turn it into a paid default.
-            pending = (retry and not prior and not route
-                       and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key))
-            if (row["state"] in ("deciding", "decision_retry") or pending
-                    or (row["state"] in ("unknown", "held") or retry) and prior and prior["proposal"]):
+            # A local answer can finish the named goal using its brief after
+            # revocation. Never execute the stale proposal, repeat a charge,
+            # or block recovery of an already recorded ordinary attempt.
+            revoked = prior and not db.execute("SELECT 1 FROM agent_model_grants WHERE actor=? AND route=?",
+                                               (agent.actor, prior["route"])).fetchone()
+            local = (revoked and goal and route in agent_models.LOCAL and row["phase"] == "answer"
+                     and row["brief"].strip() and prior["state"] == "completed" and prior["cost_micros"] is not None)
+            pending = (row["state"] in ("deciding", "decision_retry") or (retry and not prior and not route)
+                       or (row["state"] in ("unknown", "held") or retry or revoked) and prior and prior["proposal"])
+            if pending and not local and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key):
                 return dict(state="held", goal=row["id"], request_id=key,
                             reason="Recover the personal decision with the original options first.")
         if row["state"] in ("routing", "route_check") and (not goal or not route):

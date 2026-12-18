@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from . import agent_discovery, agent_inference as ai, agent_local, agent_practice, agent_relay, agent_wasm
 from . import agent_authoring, org_expenses
-from .agent_store import database, digest, encode, identifier, text
+from .agent_store import database, digest, encode, identifier, next_goal, text
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class Choices:
     pin: str
     authoring: str = ""
     exact: bool = False
+    local_input: bool = False
 
     def contract(self):
         actions = ["answer", "clarify", "propose", "decline", *self.methods, *self.peers]
@@ -120,7 +121,7 @@ def _offer(db, agent, row, route, contacts, allow_preference):
         (agent.actor, objective))]
     pin = digest([revisions, previous, methods, stamp, contacts or {}, row["arguments"], row["tool"]])
     return Choices(methods, peers, prefs, practice, lines, pin, agent_authoring.input_type(row, value),
-                   exact=agent_discovery.exact(db, row["id"]))
+                   exact=agent_discovery.exact(db, row["id"]), local_input=value is not None)
 
 
 def _prompt(row, choices):
@@ -277,8 +278,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             return dict(state="paused", reason="Resume the agent to continue.")
         automatic = not goal
         if automatic:
-            pending = db.execute("""SELECT id FROM goals WHERE state IN ('ready','decision_retry','deciding','routing')
-                AND deadline<=? ORDER BY rowid LIMIT 1""", (now,)).fetchone()
+            pending = next_goal(db, now, decide=True)
             if not pending:
                 return dict(state="idle", reason="Add a goal or inspect held work.")
             goal = pending["id"]

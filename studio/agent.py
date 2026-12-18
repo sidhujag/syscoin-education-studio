@@ -184,6 +184,7 @@ class Agent:
             if require_route:
                 # A generic worker must not buy an answer on a default provider
                 # between accepting a reserved job and starting its named route.
+                agent_store.reserve_goal(db, key)
                 db.execute("UPDATE goals SET state='route_check',reason=? WHERE id=?",
                            ("Waiting for the selected worker route.", key))
             agent_local._prompt(db, db.execute("SELECT * FROM goals WHERE id=?", (key,)).fetchone())

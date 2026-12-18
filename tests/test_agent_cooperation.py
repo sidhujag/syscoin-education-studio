@@ -138,6 +138,18 @@ class Request(TestCase):
         self.assertEqual(c.tick()["state"], "held")
         self.assertFalse(p.outbox())
 
+    def test_reopen_while_paused_cannot_dispatch_or_register_more_work(self):
+        c = charter(self.home, create=True)
+        c.board.coordinator.pause()
+        cold = charter(self.home)
+        self.assertEqual(cold.tick()["state"], "paused")
+        self.assertFalse(cold.board.inspect()["jobs"])
+        with self.assertRaises(ValueError):
+            Challenge(cold.board.coordinator, "new", objective=OBJECTIVE, problems=cold.problems,
+                      volunteers=list(cold.people.values()), limit=2)
+        cold.board.coordinator.resume()
+        self.assertEqual(charter(self.home).tick()["state"], "inconclusive")
+
     def test_holdouts_must_be_unseen_across_all_cases_and_people(self):
         c = charter(self.home, create=True)
         public = c.people["auxpow"].examples
@@ -167,6 +179,36 @@ class Cooperation(TestCase):
         task, = (j for j in study["jobs"] if j["member"] == "protocol")
         self.assertEqual(task["trace"]["answer"], "trial")
         self.assertFalse(task["trace"]["tool"]["tool"].get("shared"))
+
+    def test_personal_polls_cannot_take_a_reserved_tool_or_summary_checkpoint(self):
+        c = charter(self.home, create=True, include_update=False)
+        self.assertEqual(c.tick()["state"], "inconclusive")
+        for phase in ("tool", "summarize"):
+            self.assertEqual(c.tick()["state"], "ready")
+            bound = c.board.inspect()["active"]
+            agent = c.people[bound["member"]].agent
+            def snapshot(person):
+                with person.store() as db:
+                    step = tuple(db.execute("SELECT phase,step,state FROM goals WHERE id=?",
+                                            (bound["goal"],)).fetchone())
+                    return step, agent_inference.deliveries(db, person.actor, bound["goal"])
+            before = snapshot(agent)
+            self.assertEqual(before[0][0], phase)
+            self.assertFalse(any(r["delivered"] or r["passed"] for r in before[1]))
+            for decide in (False, True):
+                poll = Agent(agent.path)
+                job = poll.goal("Which task succeeded?", text="Task 73 succeeded.")
+                self.assertEqual(poll.run(decide=decide)["goal"], job)
+                self.assertEqual(poll.run(decide=decide)["state"], "idle")
+                self.assertEqual(snapshot(poll), before)
+            archive = self.home / (phase + ".json")
+            agent.export(archive)
+            replacement = Agent.restore(self.home / (phase + ".db"), archive)
+            for decide in (False, True):
+                self.assertEqual(replacement.run(decide=decide)["state"], "idle")
+            self.assertEqual(snapshot(replacement), before)
+            c = charter(self.home, include_update=False)
+        self.assertEqual(c.tick()["state"], "verified")
 
     def test_a_reused_private_implementation_is_never_transferred(self):
         c = charter(self.home, create=True, include_update=False)
@@ -240,6 +282,15 @@ class Cooperation(TestCase):
         self.assertEqual(current.board.inspect()["jobs"], report["jobs"])
         with org_store.database(self.home / "studio.db") as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tools WHERE shared>0").fetchone()[0], 0)
+
+    def test_a_contributor_can_offer_a_method_without_using_the_shared_catalog(self):
+        charter(self.home, create=True, include_update=False, grants={"auxpow": ["tool", "relay"]})
+        reopen = lambda: charter(self.home, include_update=False)
+        result = advance(reopen)
+        self.assertEqual(len([j for j in result["jobs"] if j["state"] == "verified"]), 2)
+        author = reopen().people["auxpow"].agent
+        with self.assertRaises(ValueError):
+            author._studio.methods(author._binding)
 
     def test_lost_review_and_final_receipts_do_not_repeat_calls_or_tools(self):
         charter(self.home, create=True, include_update=False)

@@ -54,6 +54,18 @@ class BuildAccounting(TestCase):
         self.assertNotIn("calls", before["active"])
         self.assertEqual(sum(job.get("calls", 0) for job in before["jobs"]), 0)
 
+    def test_interrupted_receipt_cannot_mask_or_overwrite_a_success(self):
+        self.root.mkdir()
+        path = self.root / "check.json"
+        with patch.object(pilot.os, "fsync", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                pilot._write(path, {"passed": True})
+        self.assertFalse(path.exists())
+        pilot._write(path, {"passed": True})
+        with self.assertRaises(FileExistsError):
+            pilot._write(path, {"passed": False})
+        self.assertEqual(json.loads(path.read_text()), {"passed": True})
+
     def lose_compile_receipt(self, number):
         pilot.prepare(self.root)
         verify = pilot.CompileCheck.verify

@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from . import agent_connector, agent_migration, agent_store, cloud_vault, org_capacity, org_store
-from .agent_postgres import Postgres
+from .agent_postgres import Postgres, snapshot_tables
 
 
 _DOMAIN = b"syscoin-studio/hosted-personal-slots/v1/"
@@ -38,8 +38,7 @@ def slot(service, actor):
 
 def _images(pg, locations):
     """Compare the original encrypted images in one query. Do not restore private data."""
-    heads, blocks = pg.execute("""SELECT to_regclass('agent_snapshots') IS NOT NULL,
-        to_regclass('agent_snapshot_blocks') IS NOT NULL""").fetchone()
+    heads, blocks = snapshot_tables(pg)
     if heads != blocks:
         raise org_store.Conflict(_CHECK_SLOT)
     if not heads:

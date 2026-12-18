@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from os import environ, urandom
 from threading import Barrier, Event
+from time import monotonic, sleep
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 import sqlite3
@@ -118,6 +119,87 @@ class PersonalStore(TestCase):
                 if isinstance(field,bytes):
                     self.assertFalse(any(token in field for token in
                         (b"private record for",b"CREATE TABLE",b"SQLite format 3",self.key,b"agent-00")))
+
+    def overlap_install(self, action, *, partial=False):
+        """Commit the first slot while another backend is checking the schema."""
+        def second_worker():
+            with self.pool.connection() as pg:
+                if partial:
+                    # Both tables still look absent. Wait for the real DDL lock.
+                    return action(pg)
+                execute = pg.execute
+                first = []
+                def pause_between_lookups(query, *args, **kwargs):
+                    blocks = "to_regclass('agent_snapshot_blocks')"
+                    if not first and blocks in query:
+                        # Keep both native lookups in the same SELECT. Let the
+                        # initializer commit just before the second lookup.
+                        pause = "pg_advisory_xact_lock(hashtext(current_schema()), 7)"
+                        query = query.replace(blocks, f"(CASE WHEN {pause} IS NOT NULL THEN {blocks} END)")
+                        cursor = execute(query, *args, **kwargs)
+                        first.append(cursor.fetchone())
+                        cursor.scroll(0, mode="absolute")
+                        return cursor
+                    return execute(query, *args, **kwargs)
+                with patch.object(pg, "execute", pause_between_lookups):
+                    result = action(pg)
+                self.assertEqual(first, [(False, True)])
+                return result
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with self.pool.connection() as pg, pg.transaction():
+                self.create()
+                if partial:
+                    pg.execute("DROP TABLE agent_snapshot_blocks")
+                else:
+                    pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()), 7)")
+                waiting = executor.submit(second_worker)
+                deadline = monotonic() + 8
+                while not pg.execute("""SELECT EXISTS (SELECT 1 FROM pg_locks
+                        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))""").fetchone()[0]:
+                    if waiting.done():
+                        waiting.result()
+                        self.fail("The second worker did not wait for the first")
+                    self.assertLess(monotonic(), deadline)
+                    sleep(0.005)
+            return waiting.result(timeout=8)
+
+    def test_create_during_schema_commit(self):
+        second = Postgres(self.pool, "second", self.key)
+        self.overlap_install(lambda pg: self.create(second, "next"))
+        self.assertEqual(self.read(self.worker()), ("sample", 0))
+        self.assertEqual(self.read(self.worker("second")), ("next", 0))
+
+    def test_read_during_schema_commit(self):
+        self.assertEqual(self.overlap_install(lambda pg: self.read()), ("sample", 0))
+
+    def test_profile_preview_during_schema_commit(self):
+        from studio.cloud_personal_slots import _images
+        images = self.overlap_install(lambda pg: _images(pg, {"sample": self.store}))
+        self.assertRegex(images[self.store._slot], r"^[0-9a-f]{64}$")
+
+    def test_partial_schema_committed_while_waiting_is_not_repaired(self):
+        second = Postgres(self.pool, "second", self.key)
+        with self.assertRaisesRegex(StoreError, "could not be verified"):
+            self.overlap_install(lambda pg: self.create(second), partial=True)
+        with self.pool.connection() as pg:
+            self.assertIsNone(pg.execute("SELECT to_regclass('agent_snapshot_blocks')").fetchone()[0])
+            self.assertEqual(pg.execute("SELECT count(*) FROM agent_snapshots").fetchone()[0], 1)
+
+    def test_persistent_partial_schema_blocks_read_create_and_profile_preview(self):
+        from studio import cloud_personal_slots, org_store
+        self.create()
+        second = Postgres(self.pool, "second", self.key)
+        for table in ("agent_snapshots", "agent_snapshot_blocks"):
+            with self.subTest(table=table), self.pool.connection() as pg, pg.transaction(force_rollback=True):
+                pg.execute(f"ALTER TABLE {table} RENAME TO missing")
+                with self.assertRaisesRegex(StoreError, "could not be verified"):
+                    self.read()
+                with self.assertRaisesRegex(StoreError, "could not be verified"):
+                    self.create(second)
+                with self.assertRaises(org_store.Conflict):
+                    cloud_personal_slots._images(pg, {"sample": self.store})
+        self.assertEqual(self.read(), ("sample", 0))
 
     def test_same_slot_create_has_one_winner(self):
         gate=Barrier(4,timeout=8)

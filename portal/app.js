@@ -336,13 +336,14 @@ function invitationStatus(check){
 }
 function meetHealth(status,seen){
   const when=seen?" "+elapsed(seen).toLowerCase():"";
+  const help=" Check the connection under Settings → Agent hosting.";
   switch(status){
-    case "checked":return "Meet connector checked in"+when+". Admission is not guaranteed.";
-    case "unknown":return "Meet unavailable. The connector has never checked in. Set up or start the connector.";
-    case "stale":return "Meet unavailable. Connector check overdue."+(when?" Last check"+when+".":"")+" Check that it’s running.";
-    case "stopped":return "Meet unavailable. The connector is stopped.";
-    case "failed":return "Meet needs attention. The connector failed to check invitations.";
-    case "different build":return "Meet unavailable. The connector is on a different release.";
+    case "checked":return "Meet connector checked in"+when+". Invited agents can request to join. Google Meet and the meeting host control admission.";
+    case "unknown":return "Meet unavailable. The connector has never checked in."+help;
+    case "stale":return "Meet unavailable. Connector check overdue."+(when?" Last check"+when+".":"")+help;
+    case "stopped":return "Meet unavailable. The connector is stopped."+help;
+    case "failed":return "Meet needs attention. The connector check failed."+help;
+    case "different build":return "Meet unavailable. The connector is on a different release."+help;
     default:return "Meet connector status unavailable.";
   }
 }

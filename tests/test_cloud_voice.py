@@ -59,7 +59,8 @@ class Live(TestCase):
             self.sent.append(body)
             self.assertEqual(body["transport"]["type"],"webrtc")
             self.assertEqual(body["session"]["delegation"]["type"],"responses")
-            self.assertEqual(body["session"]["model"],"gpt-live-1.1")
+            self.assertEqual(body["session"]["model"],"gpt-live-1.2")
+            self.assertEqual(body["session"]["speech_eagerness"],"medium")
             self.assertIs(body["session"]["store"],False)
             self.assertNotIn("format",body["session"]["audio"])
             return httpx2.Response(self.code,json=dict(session=dict(id="ls_offline"),

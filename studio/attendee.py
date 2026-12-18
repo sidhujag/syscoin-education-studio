@@ -6,6 +6,7 @@ from http.client import HTTPConnection
 class Attendee:
     """Only the paired participant service. No redirects, cookies or automatic retries."""
     supports_roster = True
+    supports_presentations = True
     def __init__(self, port, token):
         self.port = port
         self.token = token

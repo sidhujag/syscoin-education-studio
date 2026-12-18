@@ -118,7 +118,7 @@
 <dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public projects in Vercel Sandbox.</dd>
 <dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
 <dt>Google Calendar · Next 24 hours</dt><dd id="invitation-health">Invitation status unavailable.</dd>
-<dt>Google Meet connector</dt><dd><span id="calendar-health">Meet connector status unavailable.</span> Choose a voice host on a team server under Agent hosting.</dd>
+<dt>Google Meet connector</dt><dd id="calendar-health">Meet connector status unavailable.</dd>
 <dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
 </dl>
 </div>
@@ -191,7 +191,7 @@
 <div class="columns">
 <div>
 <h3>Google Meet</h3>
-<p>Up to two invited members at a time can automatically request admission to meetings you organize. Paid GPT Live audio and saved transcripts work even while the team is stopped.</p>
+<p>Up to two invited members at a time can automatically request admission to meetings you organize. Admitted members can hear the call and look at shared presentations, even while work is stopped. Studio saves transcripts. GPT Live and visual analysis are billed by OpenAI.</p>
 <p id="host-summary" role="status"></p>
 <div id="meet-choice"><label for="meet-pick">Server with Attendee installed</label><select id="meet-pick" disabled></select></div>
 <button type="button" id="meet-toggle" hidden>Connect Meet</button>
@@ -384,7 +384,7 @@
 <small id="sector"></small>
 </div>
 <button type="button" id="manage-group" hidden>Members</button>
-<button type="button" id="call" aria-label="Call" title="Private call · Paid OpenAI Live, transcription and tools · Up to 30 min. Studio saves the transcript and discards audio." class="icon" hidden>
+<button type="button" id="call" aria-label="Call" title="Private call · Paid OpenAI Live 1.2 · Up to 30 min. Audio 5¢/min, screen sharing 7¢/min, plus tools and backend. Studio saves the transcript." class="icon" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
 </button>
 <button id="close" class="icon" aria-label="Close member panel" title="Close">×</button>
@@ -437,6 +437,10 @@
 <button type="button" id="hear" hidden>Enable sound</button>
 <button type="button" id="mute" hidden>Mute</button>
 <button type="button" class="danger" id="hangup" hidden>End call</button>
+<div id="call-screen" class="row" hidden>
+<button type="button" id="share-screen" aria-describedby="screen-status" hidden>Share screen</button>
+<small id="screen-status" role="status"></small>
+</div>
 </div>
 <div id="call-sources" class="row" aria-label="Sources for this call" hidden></div>
 <section id="chat" hidden>

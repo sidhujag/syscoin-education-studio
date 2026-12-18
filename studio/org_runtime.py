@@ -1962,12 +1962,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 from . import org_candidates, org_personal
                 instructions+=org_candidates.offer(db,now,who,context,schema)
                 instructions+=org_personal.offer(db,who,context,schema,now,worker=inputs,browse=offer_lookup)
-                if inputs.personal_scope and getattr(swarm,"org_calendar",None):
-                    calendar=org_lineage.private_calendar(db,swarm,who,now)
-                    if calendar is not None:
-                        context["calendar"]=calendar
-                        instructions+=org_lineage.CALENDAR_GUIDE
-                    inputs.calendar_current=lambda db,at: org_lineage.private_calendar(db,swarm,who,at)==calendar
+                from . import org_calendar_updates
+                instructions+=org_calendar_updates.offer(db,swarm,who,context,inputs,now)
                 if inputs.personal_scope and (records:=pod.notes()) is not None:
                     from . import org_private_notes
                     inputs.private_records=records
@@ -2086,6 +2082,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 recovery = _finish(db,key,ended,context,result,usage,observation,spec,trace,
                                    invited_through,revisions=revisions,early_improvement=early_improvement,
                                    inputs=inputs,identity=identity,model=model)
+                if not exchange:
+                    org_calendar_updates.acknowledge(db,actor,ended,context)
             if recovery:
                 # Recording consumed the prior wake. An archive or reassignment
                 # can now cancel this correction without advancing ordinary work.

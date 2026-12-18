@@ -54,6 +54,43 @@ class InvitationCheck(TestCase):
             pg.execute("""UPDATE studio_invitation_check SET started=started-interval '1 day',
                           seen=seen-interval '1 day'""")
 
+    def fresh_poll(self,events):
+        with self.f.pool.connection() as pg:
+            pg.execute("UPDATE studio_invitation_check SET started=started-interval '30 seconds'")
+        self.fetch.return_value=events
+        self.tick()
+
+    def test_explicit_cancellation_is_private_and_never_inferred_from_absence(self):
+        event=self.event()
+        self.fresh_poll([event,self.event("coordinator","Another call")])
+        self.fresh_poll([dict(id=event["id"],status="cancelled")])
+        self.assertEqual(self.status("checked")["matched"],0)
+        self.f.owner=self.f.cold()
+        first=self.member()
+        self.assertEqual(first["recent_changes"][0]["change"],"cancelled")
+        self.assertEqual(first["recent_changes"][0]["title"],"Engineering meeting")
+        self.assertNotIn("private-source",str(first))
+        self.assertEqual(self.member("coordinator")["recent_changes"][0]["change"],"no longer listed")
+        self.assertNotIn("Another call",str(first))
+        self.assertNotIn("meet",self.page("engineering"))
+        with store.database(self.f.owner.swarm.db_path,write=True) as db:
+            db.execute("UPDATE org_calendar_updates SET shown=observed")
+        self.fresh_poll([])
+        self.assertEqual(self.member(),first)
+        with store.database(self.f.owner.swarm.db_path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_calendar_updates WHERE shown IS NULL").fetchone()[0],0)
+        self.fresh_poll([event])
+        self.assertNotIn("recent_changes",self.member())
+
+    def test_replaced_invitation_and_rescheduling_do_not_claim_cancellation(self):
+        event=self.event()
+        self.fresh_poll([event])
+        self.fresh_poll([{**event,"id":"reissued"}])
+        self.assertNotIn("recent_changes",self.member())
+        self.fresh_poll([{**event,"id":"reissued","start":event["end"],
+                          "end":dict(dateTime=datetime.fromtimestamp(self.f.now+3600,timezone.utc).isoformat())}])
+        self.assertNotIn("recent_changes",self.member())
+
     def tick(self, service=None):
         service = service or self.f.worker
         service.calendar_reader.tick(service)

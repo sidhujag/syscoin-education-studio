@@ -94,7 +94,7 @@ def _roster(db):
             for actor,(email,mailbox) in org_invited.mailboxes(db).items()}
 
 
-def _matches(events, owner, roster, now):
+def _matches(events, owner, roster, now, *, track=False):
     found={key:[] for _,key in roster.values()}
     zone=getattr(events,"zone",None)
     ids=Counter(e.get("id") for e in events)
@@ -126,11 +126,49 @@ def _matches(events, owner, roster, now):
                 title=org_invited.display_title(event.get("summary"),"Invitation")
                 key=addresses[email]
                 found[key].append([start,end,title])
+                if track:
+                    # Cancelled occurrences can lose their attendee lists.
+                    token=sha256(org_store.compact([key,ident]).encode()).hexdigest()
+                    found.setdefault("_watch",{}).setdefault(key,{})[token]=[start,end,title]
                 # Keep existing triples readable during a rolling deployment.
                 # Metadata is separate from counts and bound to the same mailbox.
                 if zone and (local:=_local(event,zone)):
                     found.setdefault("_local",{}).setdefault(key,{})[f"{start}/{end}"]=local
     return found
+
+
+def _changes(events,previous,current,now):
+    """Compare complete reads of one mailbox. Missing is weaker than cancelled."""
+    cancelled={e["id"] for e in events if e.get("status")=="cancelled" and isinstance(e.get("id"),str)}
+    # Keep at most an hour of private corrections. Expiry, an incomplete read
+    # or a replacement invitation ends their relevance.
+    notices={}
+    for key,prior in previous.get("_changes",{}).items():
+        if key not in current:
+            continue
+        for token,item in prior.items():
+            if (now<cloud_calendar._time(item["observed"])+3600 and
+                    token not in current.get("_watch",{}).get(key,{}) and
+                    [cloud_calendar._time(item["start"]),cloud_calendar._time(item["end"]),item["title"]]
+                    not in current[key]):
+                notices.setdefault(key,{})[token]=item
+    for key,old in previous.get("_watch",{}).items():
+        if key not in current:
+            continue
+        active=current.get("_watch",{}).get(key,{})
+        removed={token for token,visit in old.items()
+                 if token not in active and visit[1]>now and visit not in current[key]}
+        if removed:
+            confirmed={sha256(org_store.compact([key,value]).encode()).hexdigest() for value in cancelled}
+            for token in sorted(removed,key=lambda ref:old[ref])[:6]:
+                start,end,title=old[token]
+                notices.setdefault(key,{})[token]=dict(title=title,start=_stamp(start),end=_stamp(end),
+                    change="cancelled" if token in confirmed else "no longer listed",observed=_stamp(now))
+    if notices:
+        current["_changes"]={key:dict(sorted(items.items(),key=lambda p:p[1]["observed"],reverse=True)[:6])
+                             for key,items in notices.items()}
+    return {key for key,items in current.get("_changes",{}).items()
+            if any(ref not in previous.get("_changes",{}).get(key,{}) for ref in items)}
 
 
 class Reader:
@@ -147,7 +185,7 @@ class Reader:
         if not self.owner:
             raise ReaderError("identity")
         url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
-        params=dict(singleEvents="true",timeMin=_stamp(now),timeMax=_stamp(now+org_store.DAY),
+        params=dict(singleEvents="true",showDeleted="true",timeMin=_stamp(now),timeMax=_stamp(now+org_store.DAY),
                     orderBy="startTime",maxResults=250,fields=FIELDS)
         events=_Events()
         for _ in range(4):
@@ -202,29 +240,39 @@ class Reader:
                     VALUES(%s,%s,clock_timestamp(),'waiting','{}')
                     ON CONFLICT(binding) DO UPDATE SET claim=excluded.claim,started=excluded.started
                     WHERE prev.started<=clock_timestamp()-interval '25 seconds'
-                    RETURNING floor(extract(epoch FROM started))::bigint""",(self.binding,claim)).fetchone()
+                    RETURNING floor(extract(epoch FROM started))::bigint,
+                        CASE WHEN state='checked' AND seen>clock_timestamp()-interval '90 seconds'
+                             THEN matches ELSE '{}'::jsonb END""",(self.binding,claim)).fetchone()
         if not row:
             return
-        now=row[0]
+        now,previous=row
+        notices={}
         try:
-            matches=_matches(self._fetch(now),self.owner,roster,now)
+            events=self._fetch(now)
+            matches=_matches(events,self.owner,roster,now,track=True)
+            notices=_changes(events,previous,matches,now)
             state="checked"
         except ReaderError as exc:
             state=exc.args[0] if exc.args and exc.args[0] in ("identity","denied","limited") else "failed"
             matches={}
         except Exception:
             state,matches="failed",{}
-        with org_store.database(swarm.db_path) as db:
+        with org_store.database(swarm.db_path,write=bool(notices)) as db:
             if not org_runtime.maintenance_allowed(db,swarm):
                 return
             current=_roster(db)
             if current!=roster:
                 state,matches="limited",{}
             with self.pool.connection() as pg:
-                pg.execute("""UPDATE studio_invitation_check SET state=%s,seen=started,matches=%s
+                published=pg.execute("""UPDATE studio_invitation_check SET state=%s,seen=started,matches=%s
                     WHERE binding=%s AND claim=%s
                     AND started>clock_timestamp()-interval '25 seconds'""",
-                    (state,Jsonb(matches),self.binding,claim))
+                    (state,Jsonb(matches),self.binding,claim)).rowcount
+            if published and state=="checked" and notices:
+                from . import org_calendar_updates
+                for actor,(_,key) in roster.items():
+                    if key in notices:
+                        org_calendar_updates.queue(db,actor,now)
 
     def _read(self,now,mailbox=None):
         # One round trip. Only read Meet health when this mailbox has invitations.
@@ -260,6 +308,8 @@ class Reader:
             return {"state":"unavailable"}
         rows=sorted(item for item in matches.get(account[1],()) if item[1]>now)
         local=matches.get("_local",{}).get(account[1],{})
-        return dict(state="checked",**({"meet_connector":status.get("meet_connector","unknown")} if rows else {}),invitations=[
+        changes=list(matches.get("_changes",{}).get(account[1],{}).values())
+        return dict(state="checked",**({"recent_changes":sorted(changes,key=lambda c:c["start"])} if changes else {}),
+                    **({"meet_connector":status.get("meet_connector","unknown")} if rows else {}),invitations=[
             dict(title=title,start=_stamp(start),end=_stamp(end),**local.get(f"{start}/{end}",{}))
             for start,end,title in rows[:6]])

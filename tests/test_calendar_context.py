@@ -51,6 +51,45 @@ class Calendar(TestCase):
         self.assertFalse(self.reads)
         self.assertNotIn("calendar",f.sent[0])
 
+    def background_change(self):
+        from studio import org_calendar_updates
+        f=self.fixture(worker.OrganizationRuntime)
+        f.ask("coordinator","Do you see my invite?")
+        f.tick(report="I see the invitation.")
+        self.state=dict(EMPTY,recent_changes=[dict(change="cancelled",title="Test invitation")])
+        f.update("UPDATE org_minds SET next_at=?",f.now+3600)
+        with store.database(f.path,write=True) as db:
+            org_calendar_updates.queue(db,"coordinator",f.now+30)
+        f.restart()
+        f.swarm.org_calendar=self.read
+        return f
+
+    def test_one_proactive_opportunity_without_authorizing_attendance(self):
+        f=self.background_change()
+        self.assertTrue(f.tick(after=31,messages=[worker.mail("owner","The test invitation was cancelled.")]))
+        self.assertEqual(f.sent[-1]["calendar_changes"],self.state["recent_changes"])
+        self.assertNotIn("calendar",f.sent[-1])
+        self.assertNotIn("meet",f.sent[-1])
+        self.assertEqual(f.one("SELECT body FROM org_events WHERE kind='owner_update'")[0],
+                         "The test invitation was cancelled.")
+        f.update("UPDATE org_minds SET next_at=? WHERE id='coordinator'",f.now+5)
+        f.tick(after=6)
+        self.assertNotIn("calendar_changes",f.sent[-1])
+
+    def test_reissued_during_inference_does_not_send_an_outdated_update(self):
+        f=self.background_change()
+        f.tick(after=31,messages=[worker.mail("owner","The test invitation was cancelled.")],
+               during=lambda:setattr(self,"state",CHECKED))
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='owner_update'")[0],0)
+        self.assertEqual(f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
+
+    def test_silence_is_a_valid_choice(self):
+        f=self.background_change()
+        self.assertTrue(f.tick(after=31))
+        self.assertIn("calendar_changes",f.sent[-1])
+        self.assertEqual(f.one("SELECT count(*) FROM org_events WHERE kind='owner_update'")[0],0)
+        self.assertFalse(f.tick(after=5))
+
     def test_no_schedule_read_in_group(self):
         f=self.fixture(worker.OrganizationRuntime)
         room=f.owner_action("create_group",title="Team",members=["coordinator","marketing"])["group_id"]

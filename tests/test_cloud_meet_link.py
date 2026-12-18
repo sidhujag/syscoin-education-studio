@@ -147,6 +147,36 @@ class Host(IsolatedAsyncioTestCase):
         self.assertEqual(await link.check_host(INFO),{"state":"connected","capacity":2})
         await asyncio.gather(*self.commands)
 
+    async def test_accepted_call_stops_idle_challenges_but_keeps_lease_alive(self):
+        with patch.object(link,"_ALIVE",.02), patch.object(link,"_PROBE",0):
+            async with link._host(INFO) as (proc,lobby,_,_):
+                async with lobby.slot() as (address,ready):
+                    done=asyncio.Event()
+                    def peer():
+                        return Obj(request=Obj(path=address.removeprefix(link._ORIGIN)),
+                                   close=AsyncMock(side_effect=lambda **_: done.set()),
+                                   wait_closed=done.wait)
+                    first,again=peer(),peer()
+                    attached=asyncio.create_task(lobby.accept(first))
+                    self.assertIs(await asyncio.wait_for(ready,1),first)
+                    again.close=AsyncMock()
+                    await lobby.accept(again)
+                    again.close.assert_awaited_once_with(code=1008)
+                    self.assertFalse(done.is_set())
+                    task=asyncio.create_task(link._keepalive(proc,lobby))
+                    try:
+                        async with asyncio.timeout(2):
+                            while len(self.signals)<4:
+                                await asyncio.sleep(.005)
+                        self.assertEqual(len(self.probes),1)
+                        self.assertTrue(all(m=={"alive":True} for m in self.signals[1:]))
+                    finally:
+                        task.cancel()
+                        await asyncio.gather(task,return_exceptions=True)
+                await asyncio.wait_for(attached,1)
+                self.assertFalse(lobby.slots)
+        await asyncio.gather(*self.commands)
+
     async def test_liveness_serialized_and_private_probe_only_when_idle(self):
         with patch.object(link,"_ALIVE",.025),patch.object(link,"_PROBE",0):
             async with link._host(INFO) as (proc,lobby,_,_):

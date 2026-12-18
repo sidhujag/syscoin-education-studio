@@ -60,7 +60,9 @@ class Lobby:
                 await connected.result().close()
 
     async def accept(self, socket):
-        pending=self.slots.pop(socket.request.path,None)
+        # Retain the occupied slot through teardown. The completed future
+        # rejects a second socket and keeps idle probes out of live calls.
+        pending=self.slots.get(socket.request.path)
         if not pending or pending.done():
             await socket.close(code=1008)
             return

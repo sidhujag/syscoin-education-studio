@@ -202,7 +202,8 @@ class VercelHTTP(TestCase):
             ids = [org_store.event(db,now,"owner","message","Owner direction",f"Private {i}",peer="coordinator")
                    for i in range(81)]
         first = self.client.get(path).json()
-        self.assertEqual(set(first), {"member","items","before","reports","preferences"})
+        self.assertEqual(set(first), {"member","items","before","reports","preferences","schedule"})
+        self.assertEqual(first["schedule"]["member"], "coordinator")
         self.assertEqual(first["preferences"]["member"],"coordinator")
         self.assertEqual(first["before"], ids[-40])
         self.assertEqual([r["id"] for r in first["reports"]], reports[::-1][:5])
@@ -259,7 +260,9 @@ class VercelHTTP(TestCase):
         for bad in ("", "0", "01", "-1", "1.5", "1&before=2", "1"*19):
             with self.subTest(before=bad):
                 self.assertEqual(self.client.get(path+bad).status_code,400)
-        self.assertEqual(self.client.get(path+"9"*18).json(),
+        page = self.client.get(path+"9"*18).json()
+        self.assertEqual(page.pop("schedule")["member"], "coordinator")
+        self.assertEqual(page,
                          {"member":"coordinator","items":[],"before":None,"reports":[],
                           "preferences":self.client.get(DM).json()["preferences"]})
 

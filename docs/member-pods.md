@@ -17,6 +17,20 @@ have their own limits. Switching to Compact preserves the originals. If another
 tab saves first, review the saved values before submitting again. **Use saved**
 discards your unsaved choices.
 
+## Checking a quiet member
+
+Open the member’s name in a private chat to see their last turn and the
+next routine turn, when one is planned. Times use your device’s time zone.
+New messages can bring a turn forward. Available workers, spending limits
+and other work can delay it.
+
+For the past 24 hours the profile also shows the most recent completed
+team check that included this member under their current manager. A
+manager’s own profile shows how many direct reports were included in
+their latest check. These entries mean Studio gave the manager that
+information during a completed turn. The manager decides whether to act
+or send a message. Opening the profile starts no work.
+
 ## How the worker runs the team
 
 Studio uses one codebase, one pool of workers and a separate logical pod

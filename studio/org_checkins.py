@@ -22,6 +22,41 @@ def _install(db):
     db.execute("CREATE INDEX IF NOT EXISTS org_checkins_at ON org_checkins(at)")
 
 
+def schedule(db, actor, now):
+    """Owner profile only. A recorded team check is an opportunity to help."""
+    from . import org_agenda
+    member = db.execute("""SELECT m.rank,p.id,b.next_at,c.enabled
+        FROM org_members m JOIN org_control c ON c.id=1
+        LEFT JOIN org_minds b ON b.id=m.id
+        LEFT JOIN org_members p ON p.id=m.parent_id AND p.active
+        WHERE m.id=? AND m.active""",(actor,)).fetchone()
+    if not member:
+        return
+    rank, parent, wake, enabled = member
+    result = dict(member=actor,at=now,enabled=bool(enabled),
+                  next_at=wake if wake is not None and wake<org_agenda.STOPPED else None)
+    if not _installed(db):
+        return result
+
+    def latest(manager, report=None):
+        # Read backwards over org_checkins_at. Reservations have no reports.
+        return db.execute("""SELECT c.at,json_array_length(c.reports)
+            FROM org_checkins c
+            WHERE c.at>:since AND c.at<=:now AND c.manager=:manager
+              AND json_array_length(c.reports)>0
+              AND EXISTS (SELECT 1 FROM org_turns t WHERE t.id=c.turn AND t.member_id=c.manager
+                          AND t.status='completed' AND t.finished_at<=:now)
+              AND (:report IS NULL OR EXISTS (SELECT 1 FROM json_each(c.reports) WHERE value=:report))
+            ORDER BY c.at DESC,c.turn DESC LIMIT 1""",
+            dict(since=now-store.DAY,now=now,manager=manager,report=report)).fetchone()
+
+    if parent and (check:=latest(parent,actor)):
+        result["included"] = dict(manager=parent,at=check[0])
+    if rank!="staff" and (check:=latest(actor)):
+        result["team"] = dict(reports=check[1],at=check[0])
+    return result
+
+
 def _occupied(db, now):
     from . import org_compute, org_sessions, org_runtime, org_spoken
     skip = org_dispatch.blocked(db).union(org_runtime._busy_engineers(db,now))

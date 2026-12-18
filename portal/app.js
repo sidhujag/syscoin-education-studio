@@ -19,7 +19,7 @@ let roster=new Map();
 let messageCursor=null;
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
 let returnMember=null;
-let direct=null;
+let direct=null, memberSchedule=null;
 const replying=new Map();
 const slotNames={openai:"Default",engineering:"Engineering",marketing:"Marketing",developers:"Developers",community:"Community"};
 let slot="openai",editingRevision=null;
@@ -481,6 +481,7 @@ function memberName(id){
 }
 function resetThread(){
   preferences.reset();
+  clearSchedule();
   meetRequest=null;
   $("meet-notice").hidden=true;
   setFormer(false);
@@ -751,6 +752,38 @@ $("chat-more").onclick=()=>{
   maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("draft").focus();};
+function clearSchedule(){
+  memberSchedule=null;
+  $("member-schedule").hidden=true;
+  text("member-schedule","");
+}
+function memberStatus(){
+  const p=roster.get(selected);
+  if(thread||!p)return clearSchedule();
+  const manager=roster.get(p.manager_id);
+  text("description",p.role+(manager?" · Reports to "+manager.name:"")+" · "+(p.working?"Working now":lastActivity(p)));
+  const plan=memberSchedule;
+  if(!owner()||retired||!plan||plan.member!==p.id)return clearSchedule();
+  const stamp=t=>new Date(t*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"});
+  const now=Math.max(plan.at,state.now);
+  const recent=check=>check&&check.at<=plan.at&&check.at>now-86400;
+  const lines=[];
+  if(!plan.enabled||!state.enabled)lines.push("Routine turns paused");
+  else if(plan.held)lines.push("On hold for your review");
+  else if(!p.working){
+    if(plan.next_at==null)lines.push("No routine turn planned");
+    else lines.push(plan.next_at<=now?"Routine turn due":
+      "Next routine turn planned for "+stamp(plan.next_at));
+  }
+  if(manager&&recent(plan.included)&&plan.included.manager===manager.id)
+    lines.push("Included in "+manager.name+"’s team check · "+stamp(plan.included.at));
+  if(recent(plan.team)){
+    const n=plan.team.reports;
+    lines.push("Team check · "+n+" direct report"+(n===1?"":"s")+" · "+stamp(plan.team.at));
+  }
+  text("member-schedule",lines.join("\n"));
+  $("member-schedule").hidden=!lines.length;
+}
 function inspect(id){
   const p=roster.get(id);if(!p)return;
   resetThread();
@@ -758,8 +791,7 @@ function inspect(id){
   selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
   chat.begin({title:p.name,sub:p.role,person:true,owner:owner()});
   chat.presence(roster,selected,thread);
-  const manager=roster.get(p.manager_id);
-  text("description",p.role+(manager?" · Reports to "+manager.name:"")+" · "+(p.working?"Working now":lastActivity(p)));
+  memberStatus();
   const reports=state.members.filter(m=>m.manager_id===id);
   $("reports").replaceChildren();
   if(reports.length){
@@ -816,6 +848,7 @@ function setFormer(value){
   $("post").disabled=busy||value;
   if(value){
     preferences.reset();
+    clearSchedule();
     $("direct-mode").hidden=true;
     drawMeet();
   }
@@ -947,6 +980,11 @@ function drawMessages(list){
   if(thread)drawAudience(list);
   else if(list.preferences||!messageCursor)preferences.draw(list.preferences);
   const paused=list.reply_holds||[];
+  if(!thread){
+    memberSchedule=list.preferences?.member===selected&&list.schedule?
+      {...list.schedule,held:paused.includes(selected)}:null;
+    memberStatus();
+  }
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
   const note=paused.length?"Chat replies from "+people+" are paused. Review in Settings → Remote work.":"";
   if($("reply-hold").textContent!==note)text("reply-hold",note);
@@ -1033,9 +1071,10 @@ async function readChat(user){
   const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
   const [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
     "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]).catch(error=>{
-      if(current()&&!thread&&lastMeet){
+      if(current()&&!thread){
+        clearSchedule();
         shownSequence=seq;
-        drawMeet(lastMeet,true);
+        if(lastMeet)drawMeet(lastMeet,true);
       }
       throw error;
     });
@@ -1080,6 +1119,7 @@ async function refresh(){
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
+      if(!thread)memberStatus();
       drawDirect();
       if(state.enabled&&$("receipt").textContent==="Saved. The team is stopped.")text("receipt","");
     }

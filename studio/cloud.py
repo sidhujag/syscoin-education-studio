@@ -24,10 +24,10 @@ SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
-         "inbox","cleanup","community","learning","member-inspection"}
+         "inbox","cleanup","community","learning","member-inspection","assembly"}
 WRITES = {"set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope"}
+          "member-preferences", "research-scope","assembly"}
 
 
 @dataclass(frozen=True)
@@ -99,6 +99,7 @@ class Service:
         if self.calendar_reader:
             self.swarm.org_calendar=self.calendar_reader.member
         self.swarm.org_private_records=self.private_records
+        self.swarm.org_setup_status=self.setup_status
         self.swarm.org_deployment_source=lambda repo,folder:cloud_snapshot.unpack(self,repo,folder)
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
         if not org_runtime.api_model(self.swarm):
@@ -239,6 +240,9 @@ class Service:
             if set(data)!={"member","revision","voice","recall"}:
                 raise ValueError("Submit only the current member's preferences.")
             with org_store.database(self.swarm.db_path,write=True) as db:
+                from . import org_arrival_mail
+                if data["member"] in org_arrival_mail.external(db):
+                    raise org_store.Conflict("This member manages their preferences on their own worker.")
                 updated=org_pods.configure(db,data["member"],revision=data["revision"],
                                            voice=data["voice"],recall=data["recall"])
             return response({"preferences":updated.view()})
@@ -273,10 +277,10 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,history["items"],db=db)
-                from . import org_checkins, org_pods
+                from . import org_checkins, org_pods, org_arrival_mail
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
-                prefs=org_pods.preferences(db,member)
+                prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
                 schedule=org_checkins.schedule(db,member,now) if prefs else None
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery")
@@ -407,6 +411,10 @@ class Service:
                 cloud_media.bind(pg,data["media"],result["event_id"],analyze="analyze" in data)
             return response(result)
 
+    def setup_status(self,db,now):
+        from . import org_setup
+        return org_setup.service_status(self,db,now)
+
     def handle(self, op, data, session, nonce, member):
         auth = self.identity
         if op == "nonce":
@@ -454,6 +462,18 @@ class Service:
                 return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":
             return error(403, "Owner permission required.")
+        if op=="assembly":
+            from . import cloud_assembly
+            if not data:
+                return response(cloud_assembly.status(self))
+            def authorize():
+                return auth.validate(session,fresh=True)==user
+            try:
+                if not authorize():
+                    raise PermissionError()
+                return response(cloud_assembly.change(self,data,authorize=authorize))
+            except PermissionError:
+                return error(428, "Confirm with Google to manage agent hosting.")
         if op in ("meet-host", "set-meet-host", "personal-profiles", "prepare-profiles"):
             from . import cloud_meet_host, cloud_personal_slots
             handler = cloud_meet_host if op in ("meet-host", "set-meet-host") else cloud_personal_slots
@@ -587,6 +607,9 @@ def routes(service=None):
 
     @app.api_route("/api/studio", methods=["GET","POST"])
     async def handle(request: Request):
+        if request.query_params.get("op")=="arrival":
+            from . import cloud_assembly
+            return await cloud_assembly.endpoint(request,get_service)
         if request.query_params.get("op")=="openai-events":
             from . import cloud_events
             return await cloud_events.endpoint(request,get_service)
@@ -639,7 +662,7 @@ def routes(service=None):
                 return error(400, "Invalid request.")
             if op=="voice" and len(raw)>12288 and (not isinstance(data,dict) or data.get("action")!="update"):
                 return error(413, "Request too large.")
-            if not _valid_body(op,data) or (op=="cleanup" and "page" in data):
+            if not _valid_body(op,data) or (op=="cleanup" and "page" in data) or (op=="assembly" and not data):
                 return error(400, "Invalid request.")
         elif op=="cleanup" and "page" in query:
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):

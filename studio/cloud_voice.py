@@ -265,6 +265,9 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
         who=store.member(db,actor)
+        from . import org_arrival_mail
+        if actor in org_arrival_mail.external(db):
+            raise ValueError("This independent worker has no sponsored voice connection.")
         org_spoken.install(db)
         ends=min(expiry or now+LENGTH, now+LENGTH)
         # The client sends a heartbeat while connected. Only reclaim private

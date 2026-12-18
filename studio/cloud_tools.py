@@ -166,6 +166,12 @@ def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only
     from . import cloud_context, org_coordination, org_perspective, org_readers
     if org_readers.reading(who):
         return {"matches":[]}
+    if query=="@setup" or query.startswith("@setup:"):
+        if notes_only:
+            return []
+        from . import org_setup
+        setup=org_setup.lookup(db,who,query,now,context,inputs)
+        return {"matches":[],**({"setup":setup} if setup else {})}
     if query=="@dialogue" or query.startswith("@dialogue:"):
         if notes_only:
             return []
@@ -301,6 +307,7 @@ def continuation(swarm, key, clock, result, usage, who, context, revisions, inpu
         else:
             from . import org_review_links, org_spoken
             from .cloud_toolkit import lookup
+            inputs.setup_status=getattr(swarm,"org_setup_status",None)
             results=lookup(result.call_id,result.query,
                 lambda q: search(db,current,q,getattr(swarm,"org_index",None),inputs,trace,now,context=context))
             if inputs.dialogue_views and "error" not in results:

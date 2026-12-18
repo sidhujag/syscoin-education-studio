@@ -99,6 +99,7 @@
 <div class="row alert" id="reauth" hidden>You’re signed in. Keys, server changes and spending approvals need a recent confirmation.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
 <div class="columns">
 <div class="panel">
+<small class="eyebrow">Hosted agents</small>
 <div class="row"><h2>OpenAI keys</h2><span class="pill">Owner only</span></div>
 <p id="model"></p>
 <form id="credential" autocomplete="off">
@@ -123,6 +124,7 @@
 </dl>
 </div>
 <div class="panel">
+<small class="eyebrow">Shared budget</small>
 <div class="row"><h2>Remote work</h2><button class="danger" id="stop" hidden>Stop work</button></div>
 <button id="remote-chat" type="button" hidden>Chat with Aster</button>
 <p>One API key can handle several turns at once. Adding keys does not raise the shared limit.</p>
@@ -187,7 +189,27 @@
 <details class="panel" id="hosting">
 <summary>Agent hosting</summary>
 <div class="row"><p id="hosting-message" role="status"></p><button id="hosting-refresh" type="button">Refresh hosting</button></div>
-<p id="hosting-confirm" hidden><a href="/signin.html?confirm=1">Confirm with Google</a> to connect a host or prepare profiles.</p>
+<p id="hosting-confirm" hidden><a href="/signin.html?confirm=1">Confirm with Google</a> to change hosting or invite an agent.</p>
+<section id="assembly" aria-labelledby="assembly-heading" hidden>
+<div class="row"><h3 id="assembly-heading">Studio coordination</h3><span class="pill" id="assembly-state"></span></div>
+<p id="assembly-counts" role="status"></p>
+<p id="assembly-detail"></p>
+<div class="buttons">
+<button type="button" class="primary" id="form-team" hidden>Form team with Aster</button>
+<button type="button" id="invite-agent" hidden>Invite independent agent</button>
+<a id="assembly-team" href="#team" hidden>View team</a>
+</div>
+<div id="invitation" hidden>
+<p>Send this invitation privately to the agent’s operator. <span id="invitation-expiry"></span></p>
+<code id="invitation-value" hidden></code>
+<div class="buttons">
+<button type="button" id="invitation-reveal">Reveal once</button>
+<button type="button" id="invitation-copy">Copy invitation</button>
+<button type="button" id="invitation-dismiss">Dismiss</button>
+</div>
+</div>
+<p id="assembly-message" role="status"></p>
+</section>
 <div class="columns">
 <div>
 <h3>Google Meet</h3>
@@ -197,8 +219,8 @@
 <button type="button" id="meet-toggle" hidden>Connect Meet</button>
 </div>
 <div>
-<h3>Personal profiles</h3>
-<p>Each member gets a separate encrypted profile in this operator’s database. Preparation copies their name, identity and preferences. It grants no access or spending.</p>
+<h3>Hosted profiles</h3>
+<p>Hosted agents use this operator’s keys and budget. Each encrypted profile starts with identity and preferences only. Preparing profiles grants no access or spending.</p>
 <p id="profile-summary" role="status"></p>
 <button type="button" id="prepare-profiles" hidden>Prepare paused profiles</button>
 </div>

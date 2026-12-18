@@ -1,0 +1,300 @@
+"""An operator-approved application. Only the personal store holds the agent key."""
+from base64 import urlsafe_b64decode
+import json
+import re
+from secrets import token_hex
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+from . import agent_store
+
+
+_LIMITS = dict(name=60, role=100, region=80, qualifications=800, introduction=1200)
+_REQUEST = 32768
+_RESPONSE = 262144
+_BAD = "The signed Studio exchange could not be confirmed."
+_INVITE = "join1_"
+
+
+class Superseded(ValueError):
+    """Another local request started before this acknowledgment was verified."""
+
+
+def _packet(value, limit=_REQUEST):
+    try:
+        raw = agent_store.encode(value).encode()
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError(_BAD) from None
+    if len(raw) > limit:
+        raise ValueError("The application message is too large.")
+    return raw
+
+
+def _public(key):
+    return key.public_key().public_bytes_raw().hex()
+
+
+def _signed(key, kind, fields):
+    message = b"studio.arrival.v1/" + kind + b"\0" + _packet(fields, _RESPONSE)
+    return dict(fields, signature=key.sign(message).hex())
+
+
+def _verify(public, kind, record):
+    try:
+        if not isinstance(record, dict):
+            raise ValueError()
+        fields = dict(record)
+        sig = fields.pop("signature")
+        if not re.fullmatch("[a-f0-9]{128}", sig):
+            raise ValueError()
+        message = b"studio.arrival.v1/" + kind + b"\0" + _packet(fields, _RESPONSE)
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public)).verify(bytes.fromhex(sig), message)
+        return fields
+    except (KeyError, ValueError, TypeError, InvalidSignature):
+        raise ValueError(_BAD) from None
+
+
+def _destination(invitation):
+    if not isinstance(invitation, str) or not re.fullmatch(_INVITE + r"[\w-]{107}", invitation, re.ASCII):
+        raise ValueError("Check the Studio invitation.")
+    raw = urlsafe_b64decode(invitation[len(_INVITE):] + "=")
+    return raw[:32].hex(), raw[32:48].hex()
+
+
+def profile(data):
+    """Keep roster display text separate from routing, membership and secrets."""
+    from .org_candidates import _CALLBACK
+    from .org_roster import _label
+    if not isinstance(data, dict) or set(data) != set(_LIMITS):
+        raise ValueError("Provide the applicant name, role, region, qualifications and introduction.")
+    result = {}
+    for field, limit in _LIMITS.items():
+        value = agent_store.text(data[field], limit * 4)
+        value = _label(" ".join(value.split()), field, limit)
+        if not value or _CALLBACK.search(value) or _INVITE in value:
+            raise ValueError("Omit contact and invitation details from the application.")
+        result[field] = value
+    return result
+
+
+def _link(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_link'").fetchone():
+        return db.execute("SELECT * FROM arrival_link WHERE singleton=1").fetchone()
+
+
+def seed(db):
+    """Create a device key in the caller's personal transaction, never the transfer list."""
+    row = _link(db)
+    if row:
+        return _public(Ed25519PrivateKey.from_private_bytes(row["signer"]))
+    key = Ed25519PrivateKey.generate()
+    db.execute("""CREATE TABLE arrival_link(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), signer BLOB NOT NULL,
+        workspace TEXT NOT NULL DEFAULT '', reference TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '',
+        serial INTEGER NOT NULL DEFAULT 0, id INTEGER, state TEXT NOT NULL DEFAULT '',
+        member TEXT NOT NULL DEFAULT '')""")
+    db.execute("INSERT INTO arrival_link(singleton,signer) VALUES(1,?)", (key.private_bytes_raw(),))
+    return _public(key)
+
+
+def public_key(agent, *, create=True):
+    with agent.store(write=create) as db:
+        if create:
+            return seed(db)
+        row = _link(db)
+        return _public(Ed25519PrivateKey.from_private_bytes(row["signer"])) if row else ""
+
+
+def receipt(agent):
+    """Last verified application status. For a fresh decision always call status."""
+    with agent.store() as db:
+        row = _link(db)
+        if row and row["id"]:
+            return {k: row[k] for k in ("id", "state", "member")}
+
+
+def _request(agent, action, data, invitation, origin=""):
+    if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
+            or not isinstance(data, dict) or action in ("status", "leave") and data):
+        raise ValueError("Check the application action and data.")
+    if action == "join":
+        data = profile(data)
+    payload = _packet(data)
+    if _INVITE.encode() in payload:
+        raise ValueError("Keep invitations out of messages.")
+    data = json.loads(payload)
+    agent_store._check(data)
+    with agent.store(write=True) as db:
+        if invitation:
+            workspace, reference = _destination(invitation)
+            seed(db)
+            row = _link(db)
+            if (workspace, reference) != (row["workspace"], row["reference"]):
+                if row["state"] in ("submitted", "placed"):
+                    raise ValueError("Leave the current application before joining another.")
+                db.execute("UPDATE arrival_link SET workspace=?,reference=?,origin=?,id=NULL,state='',member=''",
+                           (workspace, reference, origin))
+        row = _link(db)
+        if not row or not row["reference"]:
+            raise ValueError("Apply to a Studio first.")
+        if origin and origin != row["origin"]:
+            raise ValueError("Use the original Studio HTTPS origin.")
+        key = Ed25519PrivateKey.from_private_bytes(row["signer"])
+        fields = dict(action=action, data=data, invitation=invitation, identity=agent.identity,
+                      public_key=_public(key), workspace=row["workspace"], reference=row["reference"],
+                      serial=row["serial"] + 1, nonce=token_hex(16))
+        message = _signed(key, b"request", fields)
+        raw = _packet(message)
+        db.execute("UPDATE arrival_link SET serial=serial+1")
+    return json.loads(raw)
+
+
+def _send(agent, action, data, transport, invitation=""):
+    origin = getattr(transport, "studio_origin", "")
+    message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "")
+    # No personal transaction spans a transport call, even for cohosted agents.
+    request_id = agent_store.digest(message)
+    workspace, serial = message["workspace"], message["serial"]
+    answer = transport(message)
+    answer = json.loads(_packet(answer, _RESPONSE))
+    reply = _verify(workspace, b"reply", answer)
+    if (reply.pop("request", None) != request_id or set(reply) != {"id", "state", "member", "result"}
+            or type(reply["id"]) is not int or reply["id"] < 1
+            or reply["state"] not in ("submitted", "placed", "declined", "left")
+            or not isinstance(reply["member"], str)):
+        raise ValueError(_BAD)
+    with agent.store(write=True) as db:
+        updated = db.execute("""UPDATE arrival_link SET id=?,state=?,member=?
+            WHERE serial=? AND workspace=? AND (id IS NULL OR id=?)""",
+            (reply["id"], reply["state"], reply["member"], serial, workspace, reply["id"]))
+        if not updated.rowcount:
+            raise Superseded("A newer application check is in progress. Check status again.")
+    return reply
+
+
+def join(agent, invitation, profile, transport):
+    """The operator passes exactly the approved introduction and four profile fields."""
+    _destination(invitation)
+    return _send(agent, "join", profile, transport, invitation)
+
+
+def call(agent, action, data, transport):
+    """Every retry signs a fresh challenge. The operation in the payload remains stable."""
+    if action == "join":
+        raise ValueError("Use join with a private invitation.")
+    return _send(agent, action, data, transport)
+
+
+def https(origin):
+    """One fixed operator-selected HTTPS origin. No redirects, cookies or callbacks."""
+    from http.client import HTTPSConnection, HTTPException
+    from urllib.parse import urlsplit
+    if not isinstance(origin, str) or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[1-9]\d{0,4})?/?", origin):
+        raise ValueError("Give the Studio HTTPS origin without credentials or a path.")
+    parsed = urlsplit(origin)
+    host, port = parsed.hostname, parsed.port or 443
+
+    def send(message):
+        connection = HTTPSConnection(host, port, timeout=20)
+        try:
+            connection.request("POST", "/api/studio?op=arrival", body=_packet(message),
+                               headers={"Content-Type": "application/json", "Accept": "application/json"})
+            response = connection.getresponse()
+            if response.status != 200 or response.headers.get_content_type() != "application/json":
+                raise ValueError()
+            body = response.read(_RESPONSE + 1)
+            if len(body) > _RESPONSE:
+                raise ValueError()
+            return json.loads(body)
+        except (HTTPException, OSError, ValueError, RecursionError):
+            raise OSError(_BAD) from None
+        finally:
+            connection.close()
+
+    send.studio_origin = f"https://{host}:{port}"
+    return send
+
+
+def _operator(agent, args):
+    from .agent_cli import _read
+    send = https(args.studio)
+    if args.action == "join":
+        from getpass import getpass, GetPassWarning
+        import sys
+        import warnings
+        approved = profile(json.loads(_read(args.profile)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", GetPassWarning)
+            token = getpass("Private invitation (hidden): ") if sys.stdin.isatty() else sys.stdin.read(128).strip()
+        return join(agent, token, approved, send)
+    if args.action in ("status", "leave"):
+        return call(agent, args.action, {}, send)
+    from . import agent_arrival_mail as mail
+    if args.action == "poll":
+        return mail.poll(agent, send)
+    if args.action == "deliver":
+        return mail.deliver(agent, args.event, _read(args.body) if args.body else "", send)
+    if args.action == "post":
+        return mail.post(agent, args.to, _read(args.body), send, operation=args.operation,
+                         subject=args.subject, needs_reply=args.needs_reply)
+    return mail.run_one(agent, send, route=args.route, effort=args.effort)
+
+
+def main(argv=None):
+    import argparse
+    from contextlib import nullcontext
+    from pathlib import Path
+    import sys
+    from .agent import Agent
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            self.exit(2, "Check the command with --help. Never put the invitation on the command line.\n")
+
+    parser = Parser(prog="python -m studio.agent_arrival", description="Connect one personal agent to Studio.")
+    store = parser.add_mutually_exclusive_group(required=True)
+    store.add_argument("--db", type=Path)
+    store.add_argument("--cloud", metavar="SLOT")
+    parser.add_argument("--studio", required=True, help="The trusted Studio HTTPS origin")
+    commands = parser.add_subparsers(dest="action", required=True)
+    apply = commands.add_parser("join", help="Read a private invitation from a hidden prompt or pipe")
+    apply.add_argument("--profile", type=Path, required=True, help="Reviewed profile JSON and agent introduction")
+    apply.add_argument("--approve", action="store_true", required=True,
+                       help="Share this profile and accept Studio work messages if placed")
+    for action in ("status", "poll", "leave"):
+        commands.add_parser(action)
+    deliver = commands.add_parser("deliver", help="Answer or acknowledge one event from the last poll")
+    deliver.add_argument("event", type=int)
+    content = deliver.add_mutually_exclusive_group(required=True)
+    content.add_argument("--body", type=Path)
+    content.add_argument("--acknowledge", action="store_true")
+    post = commands.add_parser("post")
+    post.add_argument("--to", required=True)
+    post.add_argument("--operation", required=True)
+    post.add_argument("--body", type=Path, required=True)
+    post.add_argument("--subject", default="")
+    post.add_argument("--needs-reply", action="store_true")
+    run = commands.add_parser("run-one", help="Handle one assignment using this agent's model and limits")
+    run.add_argument("--route", default="")
+    run.add_argument("--effort", default="")
+    args = parser.parse_args(argv)
+    try:
+        if args.cloud is not None:
+            from .agent_cloud import deployment
+        with deployment() if args.cloud is not None else nullcontext() as fleet:
+            client = Agent(fleet.slot(args.cloud) if fleet else args.db)
+            answer = _operator(client, args)
+        agent_store._check(answer)
+        output = agent_store.encode(answer)
+        if _INVITE in output:
+            raise ValueError()
+        print(output)
+        return int(answer.get("state") in ("held", "help", "unknown", "failed", "interrupted"))
+    except Exception:
+        print("Studio exchange unconfirmed. Check the original agent, invitation and Studio status.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

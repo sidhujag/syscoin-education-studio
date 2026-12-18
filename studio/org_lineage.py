@@ -229,6 +229,8 @@ class Inputs:
         self.member_route = None
         self.access_grants = {}
         self.access_views = []
+        self.setup_views = []
+        self.setup_status = None
         self.dialogue_views = []
         self.personal_scope = None
         self.calendar_current = None
@@ -299,6 +301,10 @@ class Inputs:
         if self.access_views:
             from . import org_access
             if not org_access.current(db,now,self.access_views):
+                return False
+        if self.setup_views:
+            from . import org_setup
+            if not org_setup.current(db,now,self):
                 return False
         if self.personal_scope or self.personal_views:
             from . import org_personal

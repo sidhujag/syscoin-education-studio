@@ -79,18 +79,26 @@ def _available(db, now, actor, context):
             and not any(m.get("sender") != "owner" for m in context.get("messages", ())))
 
 
+def _reviewers(db):
+    # Independent managers can exchange text but have no hosted staffing turn.
+    from . import org_arrival_mail
+    external = org_arrival_mail.external(db)
+    return [dict(m) for m in db.execute("""SELECT id,role,region FROM org_members WHERE active AND rank='manager'
+            AND id NOT IN (SELECT member_id FROM org_reading) ORDER BY id""") if m["id"] not in external]
+
+
 def _pending(db, actor):
-    # A departed reviewer cannot authorize their successor. Aster chooses again.
-    return db.execute("""SELECT c.id,c.revision,c.intended_role,c.qualifications FROM org_candidates c
-        LEFT JOIN org_members m ON m.id=c.reviewer AND m.active
-        WHERE c.state IN ('submitted','referred') AND coalesce(m.id,'coordinator')=?
-        ORDER BY c.id LIMIT 1""", (actor,)).fetchone()
+    # Preserve the referral record. If its reviewer lost the role, only Aster may choose again.
+    reviewers = store.compact([m["id"] for m in _reviewers(db)])
+    return db.execute("""SELECT id,revision,intended_role,qualifications FROM org_candidates
+        WHERE state IN ('submitted','referred') AND CASE WHEN reviewer IN (SELECT value FROM json_each(?))
+            THEN reviewer ELSE 'coordinator' END=?
+        ORDER BY id LIMIT 1""", (reviewers, actor)).fetchone()
 
 
 def _managers(db, now):
     held = {r["member_id"] for r in org_dispatch.held(db, now)}
-    return [dict(m) for m in db.execute("""SELECT id,role,region FROM org_members WHERE active AND rank='manager'
-            AND id NOT IN (SELECT member_id FROM org_reading) ORDER BY id""")
+    return [m for m in _reviewers(db)
             if m["id"] not in held and roster.capacity(db, m["id"], "staff")]
 
 

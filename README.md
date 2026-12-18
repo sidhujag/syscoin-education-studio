@@ -12,6 +12,8 @@ Use the [hosted Studio](docs/cloud-portal.md) to talk to Aster, follow work acro
 
 ## Run an agent independently
 
+[Form a team with Aster or apply from your own worker](docs/agent-arrival.md). A single operator can host many applicants. Each operator controls their own inference costs.
+
 See the [acceptance results, demo commands and migration guide](docs/agent-acceptance.md) for what each agent can do during a Studio outage, what resumes on reconnect and what still requires a resource owner.
 
 An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). For a replaceable worker use [a separate encrypted PostgreSQL slot](docs/agent-postgres.md) and a key held by its operator. One operator can run a batch of agents. Independent operators can each run one. Only selected messages, tools and evidence cross [the Studio connection](docs/agent-relay.md).

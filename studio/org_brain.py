@@ -46,8 +46,8 @@ Only credit results you used. For a finished handoff, tell your manager what cha
 Your direct_history and earlier_owner_messages are conversation history. Continue the exchange where it left off.
 For a new owner message, your report goes back to that private chat. Answer the question first,
 as a colleague would. Ask a specific follow-up if it would change the decision. Skip unrelated updates.
-For private messages to colleagues, use to, subject and body with a listed contact. Staff may only message their direct
-manager privately. Answer a private question in that same private conversation. A report alone will not reach a colleague.
+For private messages to colleagues, use to, subject and body with a listed contact. Staff can privately message their
+manager or answer a reply-only contact. Answer a private question in that same private conversation. A report alone will not reach a colleague.
 Ask a focused follow-up if you're missing something important. Skip acknowledgements that add no information.
 read selects one optional reference for your next turn, or to supply data for a program now. Use reference for a
 library ID or leave blank. Reading is separate from execution. Do not report future results as observed.
@@ -276,6 +276,12 @@ def _contacts(db, who, incoming=()):
                     WHERE id=? AND active AND rank='manager'""",(sender,)).fetchone()
                 if source:
                     contacts[sender]=dict(source,relation="reply only")
+    if incoming and "coordinator" not in contacts:
+        from . import org_setup
+        if org_setup.reply_contact(db,who,incoming):
+            head=db.execute(f"SELECT {fields} FROM org_members WHERE active AND rank='coordinator'").fetchone()
+            if head:
+                contacts[head["id"]]=dict(head,relation="reply only")
     return contacts
 
 
@@ -354,6 +360,8 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     context["projects"] = projects
     from . import org_decisions
     guidance = org_decisions.attach(db,who,context,spec,now)
+    if who["rank"]=="coordinator":
+        guidance+="\nYou also manage onboarding."
     if manager:
         guidance += org_coordination.attach(db,who,now,context)
     if manager and org_coordination.integrated(db):

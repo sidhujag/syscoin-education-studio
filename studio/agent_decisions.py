@@ -20,6 +20,10 @@ class Choices:
     exact: bool = False
     local_input: bool = False
 
+    def grammar(self, prompt, schema):
+        """Optional llama.cpp decoding aid. The portable contract still validates the reply."""
+        return None
+
     def contract(self):
         actions = ["answer", "clarify", "propose", "decline", *self.methods, *self.peers]
         if self.exact:

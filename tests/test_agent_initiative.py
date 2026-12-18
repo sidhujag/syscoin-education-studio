@@ -63,8 +63,11 @@ class Initiative(TestCase):
 
     def wire(self):
         data = json.loads(self.local.request.call_args.kwargs["body"])
-        return (json.loads(data["messages"][-1]["content"]),
-                data["response_format"]["schema"]["properties"]["action"]["enum"])
+        schema = data["response_format"]["schema"]
+        actions = [a for branch in schema.get("anyOf", [schema])
+                   for a in branch["properties"]["action"]["enum"]]
+        self.assertEqual(len(actions), len(set(actions)))
+        return json.loads(data["messages"][-1]["content"]), actions
 
     def test_two_workers_choose_need_contribution_and_skip_without_personal_tasks(self):
         for i, agent in enumerate(self.w.agents):
@@ -85,6 +88,12 @@ class Initiative(TestCase):
         self.answer(dict(IDEA, action=choice))
         self.assertEqual(self.wake(1), "ready")
         self.assertIn(choice, self.wire()[1])
+        parts = json.loads(self.local.request.call_args.kwargs["body"])["response_format"]["schema"]["anyOf"]
+        fields = [p["properties"] for p in parts]
+        volunteer = next(p for p in fields if "volunteer_" + str(first["id"]) in p["action"]["enum"])
+        self.assertEqual(volunteer["title"]["enum"], [""])
+        self.assertEqual(volunteer["text"]["maxLength"], 300)
+        self.assertTrue(any(choice in p["action"]["enum"] and "enum" not in p["title"] for p in fields))
         posted, original = self.a.sync()["records"]
         self.assertEqual((posted["kind"], posted["format"], posted["target"], posted["actor"]),
                          ("contribution","note",original["id"],self.w.members[1]))

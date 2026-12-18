@@ -143,7 +143,16 @@ class View:
     def _stamp(self, card):
         scope = self.board.scope if self.board else None
         context = "owner" if self.owner else scope.grant if scope else self.actor
-        return dict(card, stamp=digest([context, card]))
+        revision = []
+        if card["key"].startswith("peer:"):
+            _, key = _parse(card["key"])
+            # Two updates can share a timestamp and all the same people.
+            # Include the actual task receipts, including a new submission.
+            history = self.board.task_log[key]
+            revision = [history[-1]["id"] if history else 0,
+                        [(p["id"],p["state"],p["contested"],p["checks"],p["uses"])
+                         for p in self.board.outputs[key]]]
+        return dict(card, stamp=digest([context, card, revision]))
 
     def card(self, key):
         kind, ref = _parse(key)
@@ -266,7 +275,10 @@ class View:
             return dict(key=key, thread=data["thread"], event=data["event"], linked=data["link"], replay=True)
         if card["stamp"] != data["stamp"]:
             raise store.Conflict(_STALE)
-        if not self.owner and self.actor not in (card["creator"], card["supervisor"], *card["assignees"]):
+        # Handing off responsibility must not trap the original chat link.
+        # unbind checks current message access and original authorship itself.
+        if data["link"] and not self.owner and self.actor not in (
+                card["creator"], card["supervisor"], *card["assignees"]):
             raise store.Conflict("Only participants can add a task link.")
         fn = threads.bind if data["link"] else threads.unbind
         result = fn(self.db, self.now, self.actor, key, data["thread"], data["event"])

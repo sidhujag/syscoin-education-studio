@@ -143,7 +143,7 @@ export function threadFiles({root,api,name,jump}){
             const size=file.size<1048576?Math.ceil(file.size/1024)+" KiB":(file.size/1048576).toFixed(1)+" MiB";
             const filename="attachment-"+item.id+"-"+(index+1)+"."+ext;
             footer.append(save(title+" · "+size,filename,frame.original));
-            row.append(frame);row.release=frame.release;
+            row.append(frame);row.release=frame.release;row.fileId=file.id;
           });
         }
       }else if(category==="files"){
@@ -219,6 +219,17 @@ export function threadFiles({root,api,name,jump}){
   retry.onclick=()=>load(pages);
   return {
     reset,
+    removed(event,id){
+      if(category!=="media")return;
+      for(const [key,row] of entries){
+        if(row.fileId===id&&Number(row.dataset.event)===event){
+          row.release();row.remove();entries.delete(key);
+        }
+      }
+      // Discard a read started before deletion and refill the page.
+      if(busy)again=true;
+      else return load(pages,true);
+    },
     open(id){
       if(thread===id)return;
       reset();

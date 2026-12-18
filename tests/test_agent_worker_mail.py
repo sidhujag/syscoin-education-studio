@@ -121,8 +121,30 @@ class IndependentMail(TestCase):
         self.assertEqual(self.wake(), "idle")
         self.assertEqual(len(self.runs()), 1)
         key = fyi["result"]["event"]
+        with self.assertRaises(ValueError):
+            mail.deliver(self.a, key, "An unsolicited reply.", p.exchange)
         self.assertEqual(mail.deliver(self.a, key, "", p.exchange)["result"]["state"], "read")
         self.assertEqual(mail.poll(self.a, p.exchange)["result"]["messages"], [])
+
+    def test_hosted_handoff_without_a_request_route_can_be_answered_by_hand(self):
+        self.place()
+        with self.p.db() as db:
+            event = store.event(db, self.p.now, "coordinator", "handoff", "Design", "Which draft?",
+                                peer=self.member, notify=True)
+        self.assertEqual(self.wake(), "idle")
+        message, = mail.poll(self.a, self.p.exchange)["result"]["messages"]
+        self.assertEqual(message["id"], event)
+        self.assertTrue(message["can_reply"] and message["manual_only"])
+        self.assertFalse(self.runs())
+        thread, group = self.group_question()
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.history(thread)[-1]["reply_to"], group)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(len(self.runs()), 1)
+        reply = mail.deliver(self.a, event, "The first draft.", self.p.exchange)["result"]
+        self.assertEqual(reply["state"], "delivered")
+        self.assertEqual(self.history(org_chat.pair(self.member, "coordinator"))[-1]["reply_to"], event)
+        self.assertEqual(mail.poll(self.a, self.p.exchange)["result"]["messages"], [])
 
     def test_explicit_peer_check_still_precedes_group_but_not_private_owner(self):
         self.place()
@@ -157,6 +179,111 @@ class IndependentMail(TestCase):
         self.assertEqual(mail.deliver(self.a, first, "Summary by hand.", self.p.exchange)["result"]["state"],
                          "delivered")
         self.assertEqual(self.wake(), "idle")
+        self.assertEqual(len(self.runs()), 2)
+
+    def held_private(self):
+        self.place()
+        self.private_model()
+        event = self.owner(body="What about the cobalt invoice?\nThe unreleased balance is 917.")["event_id"]
+        with patch.object(agent_models, "complete", return_value=("Build passed. "*85+"Check again", (1,8))):
+            self.assertEqual(self.wake(), "held")
+        self.p.sent.clear()
+        return event
+
+    def test_held_private_answer_keeps_group_question_separate_and_recoverable(self):
+        direct = self.held_private()
+        mail.post(self.p.agent, self.member, "Other private handoff.", self.p.exchange, operation="notice")
+        thread, group = self.group_question()
+        polls = []
+        def inspect(request):
+            reply = self.p.exchange(request)
+            if request["action"] == "poll":
+                polls.append((request["data"], reply["result"]))
+            return reply
+        with patch.object(agent_models, "complete", return_value=("Build 2 failed.", (4,3))) as model:
+            self.assertEqual(self.wake(send=inspect), "completed")
+            self.assertEqual(self.wake(), "held")
+            model.assert_called_once()
+            prompt = str(model.call_args)
+            self.assertIn("Everyone in this group", prompt)
+            for private in ("cobalt", "917", "Other private handoff", "Build passed."):
+                self.assertNotIn(private, prompt)
+        self.assertEqual(len(polls), 3)
+        self.assertEqual(polls[0][0], {})
+        self.assertNotIn(group, [m["id"] for m in polls[0][1]["messages"]])
+        for request, page in polls[1:]:
+            self.assertEqual(set(request), {"groups_after"})
+            self.assertRegex(request["groups_after"], "^[0-9a-f]{64}$")
+            self.assertEqual(page["contacts"], [])
+            self.assertEqual([m["id"] for m in page["messages"]], [group])
+        self.assertEqual(self.history(thread)[-1]["reply_to"], group)
+        self.assertEqual(len(self.history()), 1)
+        self.assertEqual([x["data"]["event"] for x in self.p.sent if x["action"]=="deliver"], [group])
+        self.assertEqual(mail.deliver(self.a, direct, "Summary by hand.", self.p.exchange)["result"]["state"],
+                         "delivered")
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_new_private_question_invalidates_the_second_poll_without_a_charge(self):
+        self.held_private()
+        thread, group = self.group_question()
+        added = []
+        def interrupt(request):
+            if request["action"] == "poll" and request["data"]:
+                added.append(self.owner(body="First tell me the room number.")["event_id"])
+            return self.p.exchange(request)
+        with patch.object(agent_models, "complete", side_effect=[("Room 9.", (4,2)), ("Build 2 failed.", (4,3))]) as model:
+            self.assertEqual(self.wake(send=interrupt), "held")
+            model.assert_not_called()
+            self.assertEqual(len(added), 1)
+            self.assertEqual(self.wake(), "completed")
+            self.assertEqual(self.history()[-1]["reply_to"], added[0])
+            self.assertEqual(self.wake(), "completed")
+            self.assertEqual(self.history(thread)[-1]["reply_to"], group)
+            self.assertEqual(model.call_count, 2)
+
+    def test_group_only_reply_rechecks_shared_work_even_after_restart(self):
+        self.held_private()
+        thread, _ = self.group_question()
+        def restart(*args, **kwargs):
+            self.p.share(False)
+            self.p.share(True)
+            return "Before Stop.", (4,2)
+        with patch.object(agent_models, "complete", side_effect=restart) as model:
+            self.assertEqual(self.wake(), "held")
+            self.assertEqual(self.wake(), "held")
+            model.assert_called_once()
+        self.assertEqual(len(self.history(thread)), 1)
+        self.assertFalse(any(r["action"] == "deliver" for r in self.p.sent))
+
+    def test_group_only_poll_respects_a_personal_pause(self):
+        self.held_private()
+        thread, group = self.group_question()
+        def pause(request):
+            reply = self.p.exchange(request)
+            if request["action"] == "poll" and request["data"]:
+                self.a.pause()
+                self.a.resume()
+            return reply
+        with patch.object(agent_models, "complete", return_value=("Checked.", (4,2))) as model:
+            self.assertEqual(self.wake(send=pause), "paused")
+            model.assert_not_called()
+            self.assertEqual(self.wake(), "completed")
+            model.assert_called_once()
+        self.assertEqual(self.history(thread)[-1]["reply_to"], group)
+
+    def test_group_only_delivery_recovers_without_a_second_generation(self):
+        self.held_private()
+        thread, group = self.group_question()
+        def lost(request):
+            if request["action"] == "deliver":
+                raise TimeoutError
+            return self.p.exchange(request)
+        with patch.object(agent_models, "complete", return_value=("Build 2 failed.", (4,3))) as model:
+            self.assertEqual(self.wake(send=lost), "check slot")
+            self.assertEqual(self.wake(), "completed")
+            self.assertEqual(self.wake(), "held")
+            model.assert_called_once()
+        self.assertEqual([r["reply_to"] for r in self.history(thread) if r["member_id"]==self.member], [group])
         self.assertEqual(len(self.runs()), 2)
 
     def cli(self,*args,code=0):

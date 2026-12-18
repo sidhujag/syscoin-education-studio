@@ -1,9 +1,11 @@
 """Cold personal worker recovery with signed local board exchanges."""
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest import skipUnless
 from unittest.mock import patch
 
-from studio import agent_inference, agent_models, agent_peer_work as work, agent_peers, agent_wasm
+from studio import agent_cloud, agent_inference, agent_models, agent_peer_work as work, agent_peers, agent_wasm
 from studio.cloud_usage import Usage
 from tests.test_agent_peer_work import BLIND, TRAIN, Interrupted, Workers, diagnostic, kinds, pilot
 
@@ -17,6 +19,105 @@ def structured(agent):
 class Attempts(Workers):
     def setUp(self):
         self.start()
+
+    def overlap(self, unknown):
+        reader = self.team.reopen(1)
+        route = "openai:test-chat"
+        agent_cloud.grant_model(reader,"sample",route,value="test-agent-fake-provider",
+                                private=True,input_rate=10,output_rate=5,calls=3,budget_micros=50000)
+        reader.prefer(route)
+        self.approve(1,"observe",[diagnostic("parser")],choose=True,allow_paid=True)
+        selected,send,dispatched,finish = (Event() for _ in range(4))
+        original = agent_inference.infer
+
+        def reserve(*args,**kw):
+            selected.set()
+            self.assertTrue(send.wait(10))
+            return original(*args,**kw)
+
+        def model(*args,**kw):
+            dispatched.set()
+            self.assertTrue(finish.wait(10))
+            if unknown:
+                raise TimeoutError
+            return json.dumps(dict(action="answer",answer="parser")),Usage((13,7),{},cost_micros=3)
+
+        def refresh(packet):
+            response = self.transport(packet)
+            if packet["data"]["action"]=="sync":
+                # The second worker read no receipt. Reserve the exact call
+                # before it gets a chance to clear the changed menu.
+                send.set()
+                self.assertTrue(dispatched.wait(10))
+            return response
+
+        with patch.object(agent_inference,"infer",side_effect=reserve), \
+                patch.object(agent_models,"complete",side_effect=model) as calls, ThreadPoolExecutor(1) as pool:
+            first = pool.submit(self.tick,1)
+            try:
+                self.assertTrue(selected.wait(10))
+                author = agent_peers.Client(self.team.reopen(0),self.transport)
+                author.publish(dict(kind="opportunity",title=pilot.TOPIC,body="Which package failed?",
+                                    expected="Build diagnosis."),grant=author.sync()["grant"],operation="news")
+                self.assertEqual(self.tick(1,refresh),"unknown")
+                pending = self.report(1,"observe")
+                self.assertEqual((pending["model_calls"],pending["passed"],pending["cost_micros"]),(1,0,None))
+            finally:
+                send.set()
+                finish.set()
+            self.assertEqual(first.result(10),"unknown" if unknown else "held")
+            self.assertEqual(self.tick(1),"unknown" if unknown else "idle")
+            self.assertEqual(calls.call_count,1)
+        result = self.report(1,"observe")
+        self.assertEqual((result["model_calls"],result["passed"],result["cost_micros"]),
+                         (1,0,None if unknown else 3))
+        self.assertEqual(result["attempts"][0]["receipt"],pending["attempts"][0]["receipt"])
+
+    def test_changed_board_during_reservation_keeps_completed_charge(self):
+        self.overlap(False)
+
+    def test_changed_board_during_reservation_keeps_unknown_charge(self):
+        self.overlap(True)
+
+    def test_imported_bill_updates_a_completed_study_without_replay(self):
+        reader = self.team.reopen(1)
+        route = "openai:test-chat"
+        agent_cloud.grant_model(reader,"sample",route,value="test-agent-fake-provider",
+                                private=True,input_rate=10,output_rate=5,calls=3,budget_micros=50000)
+        reader.prefer(route)
+        self.approve(1,"cost",[diagnostic("parser")],choose=True,allow_paid=True)
+        answer = json.dumps(dict(action="answer",answer="parser")),(6,3)
+        with patch.object(agent_models,"complete",return_value=answer) as model:
+            first = self.finish(1,"cost")
+            self.assertIsNone(first["cost_micros"])
+            with reader.store(write=True) as db:
+                request,started = db.execute("SELECT request_id,started FROM agent_model_runs WHERE usage_ref=?",
+                                             (first["attempts"][0]["receipt"],)).fetchone()
+                agent_inference.reconcile(db,reader.actor,request,now=started+5,evidence="settled",spent_micros=2)
+            self.assertEqual(self.tick(1),"idle")
+            final = self.report(1,"cost")
+        self.assertEqual((model.call_count,final["cost_micros"],final["attempts"][0]["cost_micros"]),(1,2,2))
+        self.assertEqual(final["answers"],first["answers"])
+
+    def test_waiting_study_yields_on_backwards_and_frozen_clock(self):
+        reader = self.team.reopen(1)
+        structured(reader)
+        with patch.object(work.time,"time_ns",return_value=100) as clock:
+            work.approve(reader,operation="watch",objective=self.team.goal,topic=pilot.TOPIC,
+                         cases=BLIND[:1],calls=3,batches=0,choose=True,share=True,transport=self.transport)
+            wait = json.dumps(dict(action="wait",answer="")),Usage((8,2),{},cost_micros=0)
+            with patch.object(agent_models,"complete",return_value=wait) as model:
+                self.assertEqual(self.tick(1),"waiting")
+                self.assertEqual(model.call_count,1)
+            reader.prefer("local:extractive")
+            self.approve(1,"other",[dict(input="done",output="done")],share=False,batches=0)
+            clock.return_value = 50
+            with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+                for _ in range(5):
+                    self.tick(1)
+                self.assertEqual(model.call_count,1)
+        self.assertEqual(self.report(1,"watch")["state"],"waiting")
+        self.assertEqual(self.report(1,"other")["answers"],{"0":"done"})
 
     def test_unsettled_choice_yields_to_independent_private_work(self):
         reader = self.team.reopen(1)
@@ -111,6 +212,116 @@ class Evidence(Workers):
         self.approve(1,"first",[diagnostic("amber")],checks=BLIND)
         self.assertEqual([self.tick(1),self.tick(1)],["ready","ready"])
         self.assertEqual(kinds(self.report(1,"first")),["model","check"])
+
+    def later_check(self, *, committed, bad):
+        self.stage()
+        def advance(operation, transport=None):
+            return work.advance(self.team.reopen(1),operation=operation,transport=transport or self.transport)
+
+        def drop(packet):
+            if committed:
+                self.transport(packet)
+            raise TimeoutError
+        if committed is not None:
+            with self.assertRaises(TimeoutError):
+                advance("first",drop)
+        # Only fresh work determines the outcome if an existing pass was
+        # already committed. In that case no redundant check should run.
+        wrong = dict(input="Resolved first{yesterday} then failed first{today}",output="today")
+        case = wrong if bad else diagnostic("bronze")
+        checks = [diagnostic("copper"),wrong if committed and not bad else diagnostic("steel")]
+        self.approve(1,"next",[case],checks=checks)
+        for _ in range(8):
+            if advance("next")!="ready":
+                break
+        result = self.report(1,"next")
+        self.assertEqual(kinds(result),["model","reuse"] if committed else ["model","check","reuse"])
+        self.assertEqual(result["passed"],int(not bad))
+        before = self.method()
+        self.assertEqual((before["contested"],before["uses"]),(bad,int(not bad)))
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("Already tested.")):
+            self.assertEqual(advance("first"),"held" if bad and not committed else "ready")
+        self.assertEqual(self.method(),before)
+        if not bad and not committed:
+            for _ in range(5):
+                if advance("first")!="ready":
+                    break
+            self.assertEqual(self.report(1,"first")["answers"],{"0":"amber"})
+            self.assertEqual(sum(e.get("result")=="pass" for e in self.published()),1)
+
+    def test_uncommitted_pass_cannot_clear_a_later_failure(self):
+        self.later_check(committed=False,bad=True)
+
+    def test_delayed_pass_cannot_displace_newer_use(self):
+        self.later_check(committed=None,bad=False)
+
+    def test_lost_pass_ack_settles_after_a_genuine_failed_use(self):
+        self.later_check(committed=True,bad=True)
+
+    def test_committed_pass_allows_reuse_despite_unused_extra_checks(self):
+        self.later_check(committed=True,bad=False)
+
+    def test_overlapping_choices_need_one_validation_and_three_model_calls(self):
+        reader = self.team.reopen(1)
+        structured(reader)
+        for key,checks in (("oak",BLIND),("pine",[diagnostic("rain"),diagnostic("sun")])):
+            work.approve(reader,operation=key,objective=self.team.goal,topic=pilot.TOPIC,cases=[diagnostic(key)],
+                         checks=checks,calls=3,batches=2,choose=True,share=True,transport=self.transport)
+        action = "try_"+str(self.target)
+        reply = json.dumps(dict(action=action,answer="")),Usage((12,6),{},cost_micros=0)
+        with patch.object(agent_models,"complete",return_value=reply) as model:
+            for _ in range(12):
+                if self.tick(1)=="idle":
+                    break
+        self.assertEqual(model.call_count,3)
+        self.assertEqual([self.report(1,key)["passed"] for key in ("oak","pine")],[1,1])
+        self.assertEqual(sum(e.get("result")=="pass" for e in self.published()),1)
+
+    def test_waiting_reader_reopens_method_on_new_sibling_pass(self):
+        self.stage()
+        self.approve(1,"sibling",[diagnostic("birch")])
+        for _ in range(4):
+            if work.advance(self.team.reopen(1),operation="sibling",transport=self.transport)=="waiting":
+                break
+        self.assertEqual(self.report(1,"sibling")["state"],"waiting")
+        for _ in range(10):
+            if self.tick(1)=="idle":
+                break
+        self.assertEqual(kinds(self.report(1,"sibling")),["model","reuse"])
+        self.assertEqual(self.report(1,"sibling")["answers"],{"0":"birch"})
+        self.assertEqual(self.report(1,"first")["passed"],1)
+
+    def test_newer_confirmed_check_replaces_stale_per_study_reference(self):
+        self.stage()
+        self.assertEqual(self.tick(1),"ready")
+        self.withdraw(1,next(r["id"] for r in self.page()["records"] if r["result"]=="pass"))
+        self.approve(1,"renew",[diagnostic("cedar")],checks=[diagnostic("tin"),diagnostic("zinc")])
+        for _ in range(8):
+            if work.advance(self.team.reopen(1),operation="renew",transport=self.transport)!="ready":
+                break
+        self.assertEqual(self.report(1,"renew")["passed"],1)
+        result = self.finish(1,"first")
+        self.assertEqual(kinds(result),["model","check","reuse"])
+        self.assertEqual(result["answers"],{"0":"amber"})
+
+    def test_lost_committed_pass_is_available_to_a_later_choice(self):
+        self.stage()
+        def lose(packet):
+            self.transport(packet)
+            raise TimeoutError
+        self.assertEqual(self.tick(1,lose),"check slot")
+        structured(self.team.reopen(1))
+        self.approve(1,"sibling",[diagnostic("birch")],choose=True)
+        def choose(route,prompt,**kw):
+            action = next((a for a in json.loads(prompt)["candidates"] if a.startswith("try_")),"wait")
+            return json.dumps(dict(action=action,answer="")),Usage((12,6),{},cost_micros=0)
+        with patch.object(agent_models,"complete",side_effect=choose):
+            for _ in range(4):
+                if work.advance(self.team.reopen(1),operation="sibling",transport=self.transport)!="ready":
+                    break
+        self.assertEqual(self.report(1,"sibling")["answers"],{"0":"birch"})
+        self.assertEqual(kinds(self.report(1,"sibling")),["model","reuse"])
+        self.assertEqual(sum(e.get("result")=="pass" for e in self.published()),1)
 
     def withdraw(self, index, target):
         client = agent_peers.Client(self.team.reopen(index),self.transport)

@@ -560,6 +560,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if (not hmac.compare_digest(pin, row["pin"])
                 or any(k in prompt or k in instructions or k in contract for k in keys)):
             return _hold(target, "Check the approved provider settings.")
+        grammar = personal.grammar(prompt, schema) if personal and target.startswith("llama:") else None
         reserve = decision["reserve_micros"]
         if before_send is not None:
             current = before_send(db, target) if personal is not None else before_send(db)
@@ -592,7 +593,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     text, proposal = "", None
     try:
         answer, counts = models.complete(target, prompt, effort=decision["effort"], key=key, port=row["port"],
-                                         limit=output_limit, instructions=instructions, schema=schema)
+                                         limit=output_limit, instructions=instructions, schema=schema,
+                                         **({"grammar": grammar} if grammar else {}))
         if (not isinstance(answer, str) or not answer.strip() or _unsafe(answer) or any(k in answer for k in keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError

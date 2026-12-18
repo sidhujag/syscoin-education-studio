@@ -9439,7 +9439,7 @@ for(const width of [320,390,1180]){
     assert.deepEqual(posts,[]);
   });
   test("Task sidebar · keep reading position across a poll, two panels and expansion at "+width,async t=>{
-    const {p,kept}=await taskChat(t,width,true);
+    const {p,kept,handlers}=await taskChat(t,width,true);
     const row=p.locator('[data-message="12"]');
     const offset=()=>row.evaluate(el=>el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top);
     await row.evaluate(el=>el.parentNode.scrollTop+=el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top+10);
@@ -9447,7 +9447,11 @@ for(const width of [320,390,1180]){
     assert.ok(Math.abs(start+10)<2);
     await p.click("#open-work");await p.waitForSelector("#side-work .task-card");
     await p.click("#open-shared");await p.waitForSelector("#side-shared .audio-file");
+    const messages=handlers.messages;
+    handlers.messages=member=>({member,items:[...messages(member).items.slice(1),
+      {id:84,member_id:member,created_at:now,body:"One new result."}]});
     await p.clock.fastForward(16000);
+    await p.waitForSelector('[data-message="84"]',{state:"attached"});
     await p.click("#expand-chat");await p.click("#side-close");
     assert.ok(Math.abs(await offset()-start)<2);
     await p.click("#expand-chat");
@@ -9455,6 +9459,37 @@ for(const width of [320,390,1180]){
     await kept();
   });
 }
+test("Task sidebar · an uncertain post explains blocked navigation inside the panel",async t=>{
+  const {p,handlers,posts}=await taskChat(t,320);
+  handlers.message=()=>"drop";
+  await p.click("#post");await p.waitForSelector("#receipt:not(:empty)");
+  await p.click("#open-work");await p.click(".task-card");
+  await p.locator(".task-conversation").last().click();
+  await p.click(".task-open");
+  await p.waitForSelector(".task-nav + .task-warning");
+  assert.match(await p.innerText(".task-nav + .task-warning"),/unconfirmed.*Close this panel/);
+  assert.equal(posts.filter(r=>r.op==="message").length,1);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft until the review.");
+});
+test("Task sidebar · removing a recording invalidates the open shared copy immediately",async t=>{
+  const {p,handlers,open}=await portal(t,{width:1280});
+  const raw=silence().buffer;
+  const clip={id:9,member_id:"owner",body:"Release review.",created_at:now,
+    media:[{id:"quiet",mime:"audio/wav",size:raw.length}]};
+  handlers.messages=member=>({member,items:[clip]});
+  handlers.thread_files=thread=>({thread,category:"media",items:clip.media?[clip]:[],before:0});
+  handlers.media=()=>({data:raw.toString("base64")});
+  handlers["remove-media"]=()=>{delete clip.media;return {ok:true};};
+  await open();await p.click("#branches button");await p.click("#open-shared");
+  await p.click("#side-shared .preview");
+  const player=await p.waitForSelector("#side-shared audio[src]");
+  await p.hover("#messages .chat-file");
+  p.once("dialog",d=>d.accept());await p.click("#messages .delete-file");
+  await p.waitForSelector("#messages .chat-file",{state:"detached"});
+  assert.ok(await player.evaluate(el=>!el.isConnected&&el.paused&&!el.hasAttribute("src")));
+  assert.equal(await p.locator("#side-shared .shelf-save").count(),0);
+  assert.equal(await p.textContent("#messages .answer"),"Release review.");
+});
 test("Task sidebar · a late task read cannot enter another profile",async t=>{
   const {p,handlers,kept}=await taskChat(t);
   let unblock,started;
@@ -9486,3 +9521,83 @@ test("Task sidebar · a task is available on Work without selecting a profile",a
   await p.waitForSelector("#directory-work .task-conversation");
   assert.ok(await p.isHidden("#detail"));
 });
+
+async function inspectDuringPulse(t,width=390){
+  const f=await independentCPU(t,{width,existing:true});
+  const {p,box,team,inspection}=f;
+  team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+  f.submit=()=>({...team,inspection});
+  await box.getByText("Inspect #41").click();
+  const detail=p.locator("#peer-inspection");
+  await detail.getByText("Signed request").click();
+  await detail.getByText("Signed receipt").click();
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  f.handlers.assembly=body=>{
+    assert.equal(body,null);
+    started.resolve();
+    return pending.promise;
+  };
+  await p.clock.fastForward(16100);await started.promise;
+  return {...f,detail,complete:async(result=team)=>{
+    const read=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+    pending.resolve(result);await (await read).finished();
+    if(await p.locator("#hosting").evaluate(el=>el.open))await p.waitForSelector("#hosting-refresh:enabled");
+  }};
+}
+
+for(const width of [320,1280])test("Independent CPU · preserve an expanded receipt across an invitation check at "+width,async t=>{
+  const {p,box,detail,team,posts,complete}=await inspectDuringPulse(t,width);
+  const inspect=box.getByText("Inspect #41"),revoke=box.getByRole("button",{name:"Revoke",exact:true});
+  const expanded=async()=>{
+    assert.equal(await detail.locator("details[open]").count(),2);
+    assert.match(await detail.innerText(),/worker-signature/);
+    assert.match(await detail.innerText(),/runner-signature/);
+  };
+  await expanded();
+  assert.ok(await inspect.isDisabled()&&await revoke.isDisabled());
+  await inspect.evaluate(b=>b.onclick());
+  await revoke.evaluate(b=>b.onclick());
+  team.email.invites[0].delivery="sent";
+  await complete();
+  await expanded();
+  assert.ok(await inspect.isEnabled()&&await revoke.isEnabled());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+});
+
+for(const [change,update] of Object.entries({
+  grant:f=>{f.grant.state="revoked";},
+  actor:f=>{f.actor.scope="d".repeat(64);},
+  host:f=>{f.server.revision++;},
+  job:f=>{f.job.state="failed";},
+  batch:f=>{f.team.batch="another";},
+  unavailable:f=>{f.team.compute=null;}
+}))test("Independent CPU · a changed "+change+" clears the inspection at the next check",async t=>{
+  const f=await inspectDuringPulse(t);
+  update(f);await f.complete();
+  assert.doesNotMatch(await f.p.textContent("#assembly"),/runner-signature|worker-signature|print\(42\)/);
+  assert.equal(f.posts.length,1);
+});
+
+for(const change of ["approval","hidden tab","owner settings","closed details"])
+  test("Independent CPU · "+change+" takes priority over a delayed invitation check",async t=>{
+    const {p,team,config,detail,posts,complete}=await inspectDuringPulse(t);
+    if(change==="hidden tab"){
+      await p.evaluate(()=>{
+        Object.defineProperty(document,"hidden",{value:true,configurable:true});
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await p.waitForSelector("#peer-compute",{state:"detached"});
+    }else if(change==="closed details"){
+      await detail.getByText("Hide details").click();
+    }else{
+      if(change==="approval")config.key.revision++;
+      else config.version++;
+      const poll=p.waitForResponse(r=>r.url().endsWith("op=settings"));
+      await p.clock.fastForward(6100);await poll;
+    }
+    await p.waitForFunction(()=>!document.getElementById("assembly").textContent.includes("worker-signature"));
+    await complete(team);
+    assert.doesNotMatch(await p.textContent("#assembly"),/worker-signature|runner-signature|print\(42\)/);
+    assert.equal(posts.length,1);
+  });

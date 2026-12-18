@@ -2174,9 +2174,12 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                     instructions+=org_private_notes.offer(db,who,context,schema,now,records=records,
                                                           worker=inputs,browse=offer_lookup)
                 if not (support or study_wake or early_improvement or recording or images):
-                    from . import org_peer_dialogue, org_peer_turns
+                    from . import org_peer_access, org_peer_dialogue, org_peer_turns
                     instructions+=org_peer_turns.offer(db,who,context,schema,inputs,now,key,browse=offer_lookup)
-                    if offer_lookup and (actor=="coordinator" or context.get("peer_board") or context.get("projects")):
+                    # A private DM can suppress the board prompt even though
+                    # the member still has access to the linked task.
+                    if offer_lookup and (actor=="coordinator" or context.get("projects") or
+                                         org_peer_access.installed(db) and org_peer_access.active(db)):
                         instructions+=org_peer_dialogue.offer(db,who,context,inputs,now)
         phase = "checking the reply format"
         from .agent_core import Step, Turn

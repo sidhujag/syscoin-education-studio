@@ -45,7 +45,7 @@ const site=sitePrompt(body=>change(async()=>{
   notice("Sent to the browser. Check the task for the outcome.");
 }));
 const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,model:()=>session?.direct_model,
-  ready:()=>!waitingRoster,meetReference:liveVisit,
+  ready:()=>!waitingRoster,meetReference:liveVisit,removed:(event,id)=>tools.removed(event,id),
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
 const preferences=memberPreferences(api,currentMember);
@@ -68,11 +68,13 @@ const conversation=()=>selected&&(thread||"dm:"+selected);
 const tools=conversationTools({api,name:memberName,thread:conversation,clearInspection:inspection.clear,
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   openChat(row){
-    if(!owner()||retired||busy)return;
+    if(!owner()||retired)return;
+    if(busy)return "Finish the current operation before switching chats.";
     if(conversation()!==row.thread){
-      if(voice.active()||pendingPost||!canLeaveChat()){
-        notice("Finish this call or message to switch conversations.");return;
-      }
+      if(voice.active())return "Finish the current call before switching chats.";
+      if(pendingPost?.uncertain)return "Delivery is unconfirmed. Close this panel and check the last message before switching chats.";
+      if(pendingPost)return "Finish sending the current message before switching chats.";
+      if(!canLeaveChat())return;
       showConversation(row);
       inboxTarget={thread:row.thread,id:row.id};
       return;

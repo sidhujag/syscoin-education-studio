@@ -35,7 +35,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   const mayInvite=()=>team?.invite===true&&validScope()&&typeof team.batch==="string"&&team.batch.length>0;
   const stopped=()=>settings()?.enabled===false&&settings().active===0;
   const recent=()=>active()&&fresh()&&Date.now()<freshUntil();
-  const cpu=peerCompute({freshUntil,settings,ready:()=>!inFlight&&recent()&&settings(),
+  const canView=()=>recent()&&settings();
+  const cpu=peerCompute({freshUntil,settings,canView,ready:()=>!inFlight&&canView(),
     send:fields=>{hideInvitation();return request("assembly",{batch:team.batch,...fields});}});
   const say=message=>text("assembly-message",message);
   const address=$("invite-address"), suggestion=$("invite-proposal"), invitations=$("email-invitations");
@@ -405,6 +406,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   async function request(kind="read",body=null){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
+    // Polls lock every action but keep a current inspection open. Inspect
+    // itself already cleared the old view before capturing its request ID.
+    if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
     inFlight=true;clearTimeout(timer);lock();
     const sharedAction=kind==="assembly"&&body.action==="access";
     const emailAction=kind==="assembly"&&body.action.startsWith("email_");

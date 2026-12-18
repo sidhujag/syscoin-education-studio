@@ -7,6 +7,11 @@ from . import org_peers, org_shared_work, org_store as store
 from .agent_store import digest, encode, identifier
 
 
+# The signed response also carries the chart. Keep review markers out of its
+# 64 KB model input and below the 256 KB wire limit, even on long-running teams.
+_NOTICE_PAGE = 1500
+
+
 def _founder(db, row, state):
     assembly = cloud_assembly.current(db)
     if (state != "placed" or row["member"] != "coordinator" or row["sponsor"]
@@ -22,15 +27,13 @@ def _tasks(board, offer, standing, evidence):
     refs = {member: ref for ref, member in offer.members.items()}
     people = {offer.members[item["application"]]: item["evidence"]
               for item in offer.packet["applications"] if item["current"]}
-    latest = {}
+    latest, notices = {}, []
 
-    def observe(member, field, event, work):
-        # Event IDs order same-second requests across opportunities. A new operation
-        # repeating the same request or the same judgment is not another reason to wake.
-        if event["id"] <= latest.get((member, field), (0,))[0]:
-            return
-        marker = digest([member, event["step"], work])
-        latest[member, field] = event["id"], marker, event
+    def observe(member, field, event):
+        # Only the displayed text is latest per person. Event IDs break same-second ties.
+        previous = latest.get((member, field))
+        if not previous or event["id"] > previous["id"]:
+            latest[member, field] = event
 
     for record in board.records.values():
         if record["kind"] != "opportunity" or record["state"] not in ("open", "claimed", "closed"):
@@ -63,27 +66,27 @@ def _tasks(board, offer, standing, evidence):
                     output = board.records.get(event["output"])
                     work = output["fingerprint"] if output else ""
                     work = work or " ".join((output or rows[event["submission"]])["body"].split())
-                    observe(member, "review" if public else "count", event,
-                            [record["id"], work])
+                    # Every judgment behind the counts must be checked and settled,
+                    # even if a repeat on a different task supplies the latest text.
+                    notices.append((review, digest([member, event["step"], [record["id"], work]])))
+                    if public:
+                        observe(member, "review", event)
             if active and public and standing:
                 for key, field in (("interest", "interest"), ("volunteer_id", "volunteer")):
                     if event_id := current.get(key):
-                        event = rows[event_id]
-                        observe(member, field, event, " ".join(event["body"].casefold().split()))
-    notices = []
-    for (member, field), (event_id, marker, event) in latest.items():
-        if field != "volunteer":
-            notices.append((event_id, marker))
-        else:
-            evidence.append((field, event_id))
-        if field == "count":
-            continue
+                        observe(member, field, rows[event_id])
+    for (member, field), event in latest.items():
         task = people[member].setdefault("task_work", {})
         if field == "review":
             task[field] = dict(step=event["step"], manager=refs[event["actor"]],
                                body=event["body"])
         else:
             task[field] = event["body"]
+            if field == "interest":
+                work = " ".join(event["body"].casefold().split())
+                notices.append((event["id"], digest([member, field, work])))
+            else:
+                evidence.append((field, event["id"]))
     return notices
 
 
@@ -164,6 +167,15 @@ def _preview(db, now, row, standing):
     return result
 
 
+def _page(view, start=0):
+    notices = view["notices"]
+    end = start + _NOTICE_PAGE
+    view["notices"] = notices[start:end]
+    if end < len(notices):
+        view["more"] = end
+    return view
+
+
 def exchange(db, now, row, data, state):
     """Called only after verification of the signed arrival and its fresh serial."""
     _founder(db, row, state)
@@ -174,7 +186,15 @@ def exchange(db, now, row, data, state):
     if action == "preview":
         org_peers._only(data, ("action",), ("standing",))
         view=_preview(db,now,row,standing)
-        return dict(view,packet=_brief(view["packet"]))
+        view["packet"] = _brief(view["packet"])
+        return _page(view) if standing else view
+    if action == "notices":
+        org_peers._only(data, ("action", "stamp", "start"))
+        view = _preview(db, now, row, True)
+        if view["stamp"] != data["stamp"]:
+            raise store.Conflict("The review changed. Read the current placements first.")
+        start = store.integer(data["start"], 1, len(view["notices"])-1, "review position")
+        return _page(dict(notices=view["notices"]), start)
     if action == "profile":
         org_peers._only(data, ("action","stamp","application"), ("standing",))
         view=_preview(db,now,row,standing)

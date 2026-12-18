@@ -81,6 +81,31 @@ class Placement(TestCase):
         return placement.approve(self.agent, operation=operation, objective=GOAL, calls=calls,
                                  transport=self.exchange, **terms)
 
+    def test_local_decode_names_each_person_once_without_prescribing_their_place(self):
+        self.submit("Ana")
+        self.call(self.decision())
+        self.submit("Bob")
+        self.submit("Cam")
+        packet = self.preview()["packet"]
+        staff = packet["applications"]
+        offer = placement._Chart(packet, {}, {}, 0, 0, "pin")
+        original = org_formation._schema(packet)
+        plan = offer.grammar(json.dumps(packet), original)["properties"]["placements"]
+        self.assertEqual((plan["minItems"], plan["maxItems"]), (3, 3))
+        keys = {"founder"} | {r["application"] for r in staff}
+        for person, slot in zip(staff, plan["prefixItems"], strict=True):
+            self.assertEqual("anyOf" in slot, not person["current"])
+            if not person["current"]:
+                slot, deferred = slot["anyOf"]
+                self.assertEqual(deferred["properties"]["rank"], {"const": "defer"})
+                self.assertEqual(deferred["properties"]["application"]["const"], person["application"])
+            fields = slot["properties"]
+            self.assertEqual(fields["application"]["const"], person["application"])
+            self.assertEqual(set(fields["manager"]["enum"]), keys - {person["application"]})
+            self.assertEqual(set(fields["rank"]["enum"]), {"staff", "manager"})
+            self.assertEqual(fields["sector"]["enum"], packet["rules"]["sectors"])
+        self.assertEqual(original, org_formation._schema(packet))
+
     def test_founder_only_current_active_batch_requires_explicit_sharing_and_staffing(self):
         another = self.submit("Aster Venn")
         request = dict(action="preview")

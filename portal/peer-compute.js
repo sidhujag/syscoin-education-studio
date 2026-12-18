@@ -21,7 +21,7 @@ function capacity(host){
 }
 
 // The host panel owns authentication and serializes these actions with other assembly changes.
-export function peerCompute({ready,send,freshUntil,settings}){
+export function peerCompute({ready,canView,send,freshUntil,settings}){
   const box=node("details","learn learn-item"),description=node("p"),form=node("form"),fields=node("fieldset");
   const agent=node("select"),machine=node("select"),limit=number(1),minutes=number(15),load=node("small");
   const grant=node("button","primary","Grant CPU access"),list=node("div"),detail=node("div");
@@ -35,7 +35,7 @@ export function peerCompute({ready,send,freshUntil,settings}){
   let data,batch,serial=0,expiry,shown;
   const scope=()=>JSON.stringify([batch,settings()?.version,settings()?.key?.revision,freshUntil(),data?.enabled,agent.value,machine.value,
     data?.actors.map(a=>[a.actor,a.scope]),data?.hosts.map(h=>[h.slot,h.revision]),
-    data?.grants.map(g=>[g.id,g.state])]);
+    data?.grants.map(g=>[g.id,g.state,g.actor,g.slot,g.revision,g.expires,g.limit]),settings()?.shared_work?.revision]);
   function clear(){
     serial++;clearTimeout(expiry);shown=null;detail.replaceChildren();
   }
@@ -46,7 +46,7 @@ export function peerCompute({ready,send,freshUntil,settings}){
   const current=g=>["active","exhausted"].includes(g.state);
   const prior=()=>data?.grants.find(g=>current(g)&&g.actor===agent.value);
   function lock(){
-    if(shown&&(!allowed()||shown.scope!==scope()||
+    if(shown&&(!data||!box.open||!canView()||shown.scope!==scope()||
        shown.job!==JSON.stringify(data.jobs.find(job=>job.id===shown.id))))clear();
     fields.disabled=!ready();
     for(const button of list.querySelectorAll("button"))button.disabled=!ready();

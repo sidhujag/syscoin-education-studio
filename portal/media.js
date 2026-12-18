@@ -207,7 +207,7 @@ export function validMedia(file){
     Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes;
 }
 
-export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=false}={}){
+export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=false,removed}={}){
   const urls=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
@@ -259,6 +259,7 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
       remove.disabled=true;
       try{
         await api("remove-media",{id:file.id,event_id:item.id,confirm:true});
+        removed?.(item.id,file.id);
         if(valid()){frame.release();frame.remove();refresh();}
       }catch(error){
         if(valid()){remove.disabled=false;hint(error.status?error.message:"Removal unconfirmed. Check this chat and try again.");}

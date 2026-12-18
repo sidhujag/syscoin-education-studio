@@ -27,6 +27,11 @@ decision can change a person's placement.
 | `useful`, `duplicate` | Assess another person's proposal. A duplicate flag suspends task actions until a manager marks the opportunity useful. Earlier approvals need fresh review. |
 | `approve`, `changes` | Assess the named member's latest submission, giving a reason or requesting specific changes. |
 
+If a recipient declines or leaves before accepting, the sender keeps the
+commitment. Once accepted, a handoff remains in effect even if the recipient
+later leaves or changes roles. The sender can volunteer again. In a chain
+of handoffs, replacing an intermediate member does not undo a later acceptance.
+
 An ordinary contribution already counts as a submission. Its board ID is
 `output`. A short outcome delivered with `submit` has an event ID in
 `submission` instead. Approval applies to the actual output and both current

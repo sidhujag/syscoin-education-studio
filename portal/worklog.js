@@ -1,5 +1,6 @@
 import { $, node, text } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
+import { rememberPosition } from "./chat.js";
 
 const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
 const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
@@ -168,8 +169,15 @@ function browser({root,api,name,openChat,current,changed}){
     if(!source||source.held)throw Error("This message is no longer available.");
     box.append(node("h4","task-title",data.group?.title||m.title));
     const row=node("div","task-nav");
-    row.append(button("Open conversation",()=>openChat(m),"task-open"));
+    const warning=node("p","task-warning");
+    warning.hidden=true;warning.setAttribute("role","status");
+    row.append(button("Open conversation",()=>{
+      const message=openChat(m);
+      warning.textContent=message||"";
+      warning.hidden=!message;
+    },"task-open"));
     box.append(row);
+    box.append(warning);
     const log=node("div","task-context");
     const start=data.items.indexOf(source);
     for(const item of data.items.slice(Math.max(0,start-5),start+1)){
@@ -269,19 +277,10 @@ export function conversationTools({api,name,thread,session,openChat,changed,resi
   let anchor=null;
   function reposition(fn){
     const log=$("messages");
-    if(log.clientHeight){
-      const top=log.getBoundingClientRect().top;
-      const first=Array.from(log.children).find(row=>row.getBoundingClientRect().bottom>top);
-      anchor={first,id:first?.dataset.message,offset:first?.getBoundingClientRect().top-top,
-        end:log.scrollHeight-log.clientHeight-log.scrollTop<40,scroll:log.scrollTop};
-    }
+    if(log.clientHeight)anchor=rememberPosition(log);
     fn();resize();
     if(!log.clientHeight||!anchor)return;
-    const first=anchor.first?.isConnected?anchor.first:
-      anchor.id&&Array.from(log.children).find(row=>row.dataset.message===anchor.id);
-    if(anchor.end)log.scrollTop=log.scrollHeight;
-    else if(first)log.scrollTop+=first.getBoundingClientRect().top-log.getBoundingClientRect().top-anchor.offset;
-    else log.scrollTop=anchor.scroll;
+    anchor();
     anchor=null;
   }
   function setPanel(next,item="",message=null){
@@ -368,7 +367,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,resi
   }
   directory.ontoggle=()=>directory.open&&!directory.hidden?all.show():all.reset();
   return {
-    reset,begin,decorate,hide,
+    reset,begin,decorate,hide,removed:gallery.removed,
     profile(){if(panel!=="profile")setPanel("profile");},
     collapse(){
       if(panel&&!modal.classList.contains("view-only")){setPanel("");return true;}

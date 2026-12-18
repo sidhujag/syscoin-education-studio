@@ -8,6 +8,30 @@ from .agent_store import digest, encode, identifier, text
 
 
 class _Chart(Choices):
+    def grammar(self, prompt, schema):
+        # Bind each slot to its applicant. Leave every valid placement
+        # available, including a later applicant as a prospective manager.
+        fields = schema["properties"]["placements"]["items"]["properties"]
+        sectors = [s for s in fields["sector"]["enum"] if s]
+        managers = [m for m in fields["manager"]["enum"] if m]
+        def row(**values):
+            return dict(type="object", properties=values, required=list(values), additionalProperties=False)
+        entries = []
+        for person in self.methods["applications"]:
+            key = person["application"]
+            identity = dict(const=key)
+            entry = row(application=identity, rank=dict(type="string", enum=["manager", "staff"]),
+                        sector=dict(type="string", enum=sectors),
+                        manager=dict(type="string", enum=[m for m in managers if m != key]),
+                        role=dict(type="string", minLength=1, maxLength=100))
+            if not person["current"]:
+                blank = dict(const="")
+                defer = row(application=identity, rank=dict(const="defer"), sector=blank, manager=blank, role=blank)
+                entry = dict(anyOf=[entry, defer])
+            entries.append(entry)
+        if entries:
+            return row(placements=dict(type="array", prefixItems=entries, minItems=len(entries), maxItems=len(entries)))
+
     def contract(self):
         return org_formation.INSTRUCTIONS + (
             "\nYou are the independently operated founder. You can perform this placement review "
@@ -176,6 +200,13 @@ def idle(agent, transport=None):
         return finish()
     try:
         preview = _send(client, "preview", **(dict(standing=True) if cfg.get("standing") else {}))
+        page = preview
+        while "more" in page:
+            start = len(preview["notices"])
+            if page["more"] != start or not page["notices"]:
+                raise ValueError("Check the placement review page.")
+            page = _send(client, "notices", stamp=preview["stamp"], start=start)
+            preview["notices"].extend(page["notices"])
     except (OSError, ValueError):
         # No fresh chart while sharing is closed. A later wake can still
         # reconcile a prior request, but it must match the original grant.

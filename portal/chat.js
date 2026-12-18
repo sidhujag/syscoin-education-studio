@@ -120,11 +120,26 @@ const liveDelivery=new Map([
   ["unconfirmed","Live delivery unconfirmed"],["missed","Didn’t reach Live"]
 ]);
 
-export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference}){
+// Preserve the first visible message, even if the oldest message on the
+// current page disappears or polling rebuilds the article while a sheet is open.
+export function rememberPosition(box){
+  const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
+  const top=box.getBoundingClientRect().top,scroll=box.scrollTop;
+  const row=!end&&Array.from(box.children).find(el=>el.getBoundingClientRect().bottom>top);
+  const id=row&&row.dataset.message,offset=row&&row.getBoundingClientRect().top-top;
+  return ()=>{
+    if(end){box.scrollTop=box.scrollHeight;return;}
+    const live=row?.isConnected?row:id&&Array.from(box.children).find(el=>el.dataset.message===id);
+    if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-offset;
+    else box.scrollTop=scroll;
+  };
+}
+
+export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference,removed}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   const media=mediaDraft({api,hint,changed:showQuestion,model,locked:()=>active?.independent||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
-  const viewer=mediaViewer(api,hint,refresh,name);
+  const viewer=mediaViewer(api,hint,refresh,name,{removed});
   const author=id=>id==="owner"?"You":name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const question=$("follow-up");
@@ -344,8 +359,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,Array.from(names,author)]);
     if(key===signature)return;
-    const atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<40;
-    const top=box.scrollTop;
+    const restore=rememberPosition(box);
     // Reuse unchanged articles so a playing clip survives polling and new replies.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
     const entries=list.items.map((item,i)=>{
@@ -420,7 +434,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     }
     entries.forEach((article,i)=>{if(box.children[i]!==article)box.insertBefore(article,box.children[i]||null);});
     if(!entries.length)box.append(node("p","empty",active?.group?"No messages yet.":"Your private conversation will appear here."));
-    box.scrollTop=atEnd?box.scrollHeight:top;
+    restore();
     signature=key;
     if(target&&list.items.some(i=>i.id===target.id&&i.held)){
       reply(null);hint("The quoted message is on hold. Your draft is still here.");

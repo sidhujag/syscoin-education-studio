@@ -96,7 +96,7 @@ def _issue(reason, counts=None):
     raise model.StepError(reason, usage=model._usage(counts), uncertain=not model._usage(counts))
 
 
-def generated(*, provider, name, key, port, instructions, prompt, effort, limit, timeout, schema=None):
+def generated(*, provider, name, key, port, instructions, prompt, effort, limit, timeout, schema=None, grammar=None):
     """One Messages or llama.cpp request. Both accept the same portable JSON contract."""
     from . import cloud_provider as errors
     # Studio's full work schema can exceed a provider's compiled grammar limits.
@@ -125,7 +125,9 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
             # implementation. Keep the large hosted schema in JSON mode.
             properties = schema.get("properties", {})
             authoring = "author" in properties.get("action", {}).get("enum", ())
-            if (schema.get("type") == "object" and 0 < len(properties) <= 8
+            if grammar and len(_json(data).encode()) + len(_json(grammar).encode()) + 16 <= model.MAX_REQUEST_BYTES:
+                data["response_format"]["schema"] = grammar
+            elif (schema.get("type") == "object" and 0 < len(properties) <= 8
                     and (authoring or all(field.get("type") in ("string", "integer", "boolean")
                                          for field in properties.values()))
                     and len(_json(schema).encode()) <= 4096):
@@ -189,7 +191,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
     return text, counts
 
 
-def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None):
+def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None):
     if route in LOCAL:
         return _rank(route, prompt, effort)
     provider, _, name = route.partition(":")
@@ -210,5 +212,5 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
         return (_json(result) if schema else result), counts
     text, counts = generated(provider=provider, name=name, key=key, port=port,
                              instructions=instructions, prompt=prompt, effort=effort, limit=limit,
-                             timeout=90, schema=schema)
+                             timeout=90, schema=schema, grammar=grammar)
     return text, model._usage(counts)

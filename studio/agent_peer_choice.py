@@ -103,6 +103,21 @@ def attempt(receipt,index):
                 elapsed_ns=(receipt["elapsed_ms"] or 0)*1_000_000)
 
 
+def _hold(study, run, reason):
+    # A second worker may have reserved this exact call during the board
+    # read. Check under the same write lock that retires the decision.
+    agent = study.agent
+    with agent.store(write=True) as db:
+        study.current(db)
+        receipt = ai.receipt(db,agent.actor,run["key"])
+        if receipt:
+            if receipt["state"]=="unknown":
+                return "unknown"
+            study.progress["attempts"].append(attempt(receipt,run["case"]))
+        study.progress.pop("choosing")
+        return study.save(db,"held",reason)
+
+
 def step(study):
     """One choice. A lost worker rejoins the same inference before making another decision."""
     p,spec=study.progress,study.spec
@@ -120,10 +135,7 @@ def step(study):
         return "unknown"
     menu=_menu(study,remaining,budget)
     if not menu or run and (menu[2]!=run["stamp"] or run["epoch"]!=study.epoch):
-        if receipt:
-            p["attempts"].append(attempt(receipt,index))
-        p.pop("choosing",None)
-        return study.finish("held","Review the changed decision.") if run else study.finish("completed")
+        return _hold(study,run,"Review the changed decision.") if run else study.finish("completed")
     actions,prompt,stamp,changes=menu
     if not run and p.get("waiting_for")==changes:
         with agent.store(write=True) as db:
@@ -160,8 +172,7 @@ def step(study):
     if receipt["state"]=="unknown":
         return "unknown"
     if receipt["state"]=="held":
-        p.pop("choosing")
-        return study.finish("held",receipt["reason"])
+        return _hold(study,run,receipt["reason"])
     p.pop("choosing")
     a=attempt(receipt,index)
     with agent.store() as db:

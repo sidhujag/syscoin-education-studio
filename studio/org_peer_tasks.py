@@ -117,6 +117,7 @@ def _project(board,entry):
     log, outputs = board.task_log[key], board.outputs[key]
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
+    invitations = {}
 
     def put(member, status, row, **extra):
         work[member] = dict(member=member,name=scope.seat(member).name,state=status,
@@ -140,6 +141,22 @@ def _project(board,entry):
                 last = None
             continue
         step, member = row["step"],row["member"]
+        current = scope.current(actor,row["seat"])
+        # A valid acceptance ends the sender's commitment permanently. Pair it
+        # with the last invitation to that exact seat before applying today's
+        # membership filter. A later manager offer replaces a cancelled transfer.
+        if step in ("offer","transfer"):
+            invitations[row["recipient"]] = row
+        elif step=="accept":
+            request = invitations.pop(row["seat"],None)
+            if (request and request["step"]=="transfer"
+                    and scope.current(request["actor"],request["seat"])):
+                sender = request["actor"]
+                put(sender,"transferred",row)
+                if not current:
+                    # Retain the sender's own request, not a former seat's reply.
+                    work[sender]["body"] = request["body"]
+                    last = None
         if step in ("duplicate","revise"):
             # A challenge invalidates the old judgment even if the reviewer
             # later leaves. Reopening needs a fresh evaluation of the output.
@@ -148,7 +165,7 @@ def _project(board,entry):
                     item.update(state="submitted")
                     item.pop("reviewer",None)
                     item.pop("review_id",None)
-        if not scope.current(actor,row["seat"]) or member and not scope.current(member,row["recipient"]):
+        if not current or member and not scope.current(member,row["recipient"]):
             continue
         if row["reservation"] and row["reservation"]!=lease:
             # Leave the accepted offer and its updates in history. They must
@@ -177,9 +194,6 @@ def _project(board,entry):
             cancel_transfer(actor)
             put(actor,"submitted",row,submission=row["id"])
         else:
-            source = work.get(actor,{}).get("from_member")
-            if source and step=="accept":
-                put(source,"transferred",row)
             if step=="decline":
                 cancel_transfer(actor)
             volunteer = row["id"] if step=="volunteer" else work.get(actor,{}).get("volunteer_id")

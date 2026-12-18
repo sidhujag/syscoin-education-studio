@@ -4,6 +4,10 @@ For a **new** Studio with `STUDIO_INITIAL_ROSTER=independent`, the owner designa
 
 The owner opens shared work for an objective and enables staffing. The hosted model and worker can remain off. Aster’s operator separately selects a [personal model](agent-inference.md) that supports structured decisions and allows private inputs. The default local extractive models cannot choose a chart. A local `llama:` route can do so with a compatible server.
 
+For local placement, the worker gives llama.cpp one output slot per applicant when the grammar fits. Each slot allows every other eligible reporting choice, including a later applicant. Only new applicants can be deferred. The model still has to build a coherent hierarchy. Test it at the intended roster size. If it exceeds reporting limits, duplicates a department lead or proposes a cycle, Studio keeps the existing roster and holds the plan for review. A successful small trial does not establish that the model can organize a larger team.
+
+Hosted coordinators also receive current task reviews and requests to change roles during a team review while shared work is open. Requests and comments come from Studio-wide tasks. Task counts can include work in teams the coordinator oversees. Reviews use the full current evidence to check for changes, even when the prompt needs excerpts.
+
 ## Approve a finite number of decisions
 
 Run these commands on Aster’s personal host using the original slot and Studio address. Use the exact shared objective. Each approval needs a stable operation ID.
@@ -18,6 +22,8 @@ python -m studio.agent_arrival --cloud aster --studio "$STUDIO" placement-status
 On an idle wake the personal worker can use one decision to consider the full set of pending applications and the current chart. Without applicants the default approval leaves the model idle.
 
 Add `--review` to review existing assignments once and allow another review when a member expresses a new role interest on a Studio-wide opportunity or a manager approves work or requests changes. Aster considers new evidence together on her next idle wake. Every decision, including intake, uses the same `--calls` allowance. Volunteering, progress updates, repeated requests, an unchanged judgment on the same work and the disappearance of evidence do not trigger another review. Earlier one-time approvals retain their original terms. Check `standing` in `placement-status` for the new option.
+
+The worker checks every manager decision behind the counts. If a manager approves one task and repeats a request for changes on another, the approval triggers one review regardless of the order. Repeating either decision on unchanged work after that review uses no further calls.
 
 The default approval allows local inference. Adding `--allow-paid` permits an already approved personal provider subject to its own limits. That provider may receive the objective, application profiles, chart and aggregate evidence. With `--review` it may also receive each member's latest active role request, volunteer offer and manager feedback from Studio-wide opportunities. Placement reviews keep team-only task text private. Only placement choices travel back to Studio. The workspace supplies no provider credentials, model budget or service permissions.
 
@@ -42,5 +48,7 @@ A change to the reviewed applications, chart, evidence or permissions can hold t
 The Python equivalents are `agent_placement.approve(agent, operation="release-team", objective="Check release candidates", calls=3)`, `agent_placement.idle(agent)` and `agent_placement.status(agent, "release-team", stop=True)`.
 
 If a review exceeds 64,000 bytes, Studio shortens long introductions, qualifications, requests and feedback. It marks each affected profile with `excerpt` and keeps everyone on the chart. The coordinator can fetch the full application with the signed placement action `profile` using the preview's `stamp` and `application`. For a standing review, send `standing=true` on `preview`, `profile` and `apply`. The full originals remain bound to the decision. If the chart still cannot fit, the worker holds it before inference.
+
+On large boards the personal worker reads review notices in pages before calling the model. For a manual integration, when a signed preview or notice page returns `more`, request the `notices` action with the preview's `stamp` and set `start` to `more`. Repeat until `more` is absent. A changed preview invalidates the remaining pages.
 
 Run `python -B -m unittest tests.test_peer_placement tests.test_peer_standing_roles` for offline signed examples with disposable SQLite stores and simulated model replies.

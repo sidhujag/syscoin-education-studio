@@ -86,7 +86,12 @@ def _group(db, actor, event, answer=None):
         (event, actor, answer)).fetchone()
 
 
-def _incoming(db, now, who, applicant, ctl, event=None):
+def _direct_cursor(messages):
+    """A second, group-only read is valid for this exact set of direct requests."""
+    return digest([m["source"] for m in messages if m["can_reply"] and not m.get("manual_only")])
+
+
+def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None):
     actor = who["id"]
     # Explicit sharing follows the current seat, including changes to managers.
     # Preserve existing Start-bound receipts for teams using implicit sharing.
@@ -95,6 +100,9 @@ def _incoming(db, now, who, applicant, ctl, event=None):
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
+    posted = "0"
+    if _installed(db, "org_arrival_mail"):
+        posted = "e.id IN (SELECT event FROM org_arrival_mail WHERE operation LIKE 'post:%')"
     requested = "0"
     if org_replies._installed(db):
         extra += """ AND NOT EXISTS(SELECT 1 FROM org_chat_routes r
@@ -102,7 +110,7 @@ def _incoming(db, now, who, applicant, ctl, event=None):
         requested = """EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event=e.id
             AND r.member=e.peer_id AND r.room IS NULL AND r.answer IS NULL)"""
     rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
-               e.kind, e.reply_to, l.thread, {requested} AS requested
+               e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
           WHERE e.peer_id=? AND e.unread=1 AND e.created_at<=? AND (? IS NULL OR e.id=?)
           AND e.work_id IS NULL AND NOT l.inferred
@@ -132,10 +140,12 @@ def _incoming(db, now, who, applicant, ctl, event=None):
         except ValueError:
             continue
         private |= owner
-        # Only an explicit peer request creates a reply route. FYIs and
-        # answers remain available for a manual, uncharged acknowledgement.
-        needs_reply = item.pop("requested")
-        item["can_reply"] = owner or bool(needs_reply and not row["reply_to"])
+        # A signed FYI explicitly declines a reply. A hosted handoff without
+        # a request route (e.g. onboarding) can still be answered by hand.
+        needs_reply, signed = item.pop("requested"), item.pop("posted")
+        item["can_reply"] = owner or bool(not row["reply_to"] and (needs_reply or not signed))
+        if not owner and not needs_reply and item["can_reply"]:
+            item["manual_only"] = True
         item["source"] = digest([applicant["reference"], actor, epoch, item])
         direct.append(item)
         if len(direct) == _PAGE:
@@ -144,7 +154,13 @@ def _incoming(db, now, who, applicant, ctl, event=None):
     # As on a hosted turn, give private owner questions their own response.
     # A group assignment conveys only this post, never the preceding thread
     # or the private request that may have prompted a colleague to ask.
-    reserved = sum(m["can_reply"] for m in direct)
+    if groups_after is not None:
+        if not private or groups_after != _direct_cursor(direct):
+            return
+        # Keep the owner request unread and all private mail out of this result.
+        direct = []
+        private = False
+    reserved = sum(m["can_reply"] and not m.get("manual_only") for m in direct)
     if private or reserved == _PAGE:
         yield from direct
         return
@@ -185,7 +201,7 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
 
 def _deliver(db, now, actor, msg, body):
     source = msg["id"]
-    if msg["can_reply"] != bool(body):
+    if msg["can_reply"] != bool(body) and not msg.get("manual_only"):
         raise ValueError("Reply to a request or acknowledge an answer with an empty body.")
     if not body:
         sent = source
@@ -225,10 +241,15 @@ def handle(db, now, applicant, action, data):
     ctl = org_shared_work.access(db)
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
-    if action == "poll" and not data:
-        inbox = _incoming(db, now, who, applicant, ctl) if ctl["enabled"] and not busy else ()
+    if action == "poll":
+        cursor = data.get("groups_after")
+        if data and (set(data) != {"groups_after"} or not isinstance(cursor, str) or len(cursor) != 64):
+            raise ValueError("Check current messages before requesting group posts.")
+        inbox = ()
+        if ctl["enabled"] and not busy:
+            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor)
         return dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(inbox),
-                    contacts=list(_contacts(db, who).values()))
+                    contacts=[] if data else list(_contacts(db, who).values()))
     event = None
     if action == "post" and set(data) == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])

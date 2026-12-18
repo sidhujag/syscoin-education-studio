@@ -26,6 +26,14 @@ def _link(db):
     return [row["workspace"],row["reference"]] if row else []
 
 
+def _next_turn(db):
+    # Host clocks can coincide or move backwards. Append under the write
+    # lock so an unchanged waiting study cannot remain first forever.
+    latest = db.execute("""SELECT coalesce(max(updated),0) FROM peer_studies
+                           WHERE state IN ('ready','waiting')""").fetchone()[0]
+    return max(time.time_ns(),latest+1)
+
+
 def _worker(agent, transport, *, before_dispatch=None, before_retry=None):
     if transport is None:
         with agent.store() as db:
@@ -90,7 +98,7 @@ def approve(agent, *, operation, objective, topic, cases, calls, batches,
                 or share and _link(db)!=binding["link"]):
             raise ValueError("The personal worker changed during approval.")
         db.execute("INSERT OR IGNORE INTO peer_studies VALUES(?,?,?,?,?,1,'ready',?)",
-                   (operation,signature,encode(spec),encode(binding),encode(progress),time.time_ns()))
+                   (operation,signature,encode(spec),encode(binding),encode(progress),_next_turn(db)))
         if db.execute("SELECT approval FROM peer_studies WHERE operation=?",(operation,)).fetchone()[0]!=signature:
             raise ValueError("That operation already belongs to another job.")
     return operation
@@ -139,6 +147,14 @@ def report(agent, operation):
             raise ValueError("Unknown study.")
         progress = json.loads(row["progress"])
         attempts = list(progress["attempts"])
+        # An imported bill can settle an unknown price after the answer was
+        # checkpointed. Project only that call's price, never replay the work.
+        for entry in attempts:
+            if entry["kind"]=="model" and entry["cost_micros"] is None:
+                settled = db.execute("SELECT cost FROM agent_model_runs WHERE actor=? AND usage_ref=?",
+                                     (agent.actor,entry["receipt"])).fetchone()
+                if settled:
+                    entry["cost_micros"] = settled[0]
         run = progress.get("choosing")
         # Ordinary reads have a deterministic request per case. Stop, process
         # exit or failure may leave the model receipt ahead of the checkpoint.
@@ -208,11 +224,19 @@ class Study:
     def before_dispatch(self, db):
         self.current(db)
         pending = self.progress["pending"]
-        if pending and pending["item"]["kind"]=="contribution":
+        if not pending:
+            return True
+        item = pending["item"]
+        if item["kind"]=="contribution":
             # A committed submission can still settle. A rolled-back candidate
             # cannot be newly published after a negative receipt lookup.
-            if self.artifact(db)!=pending["item"]["artifact"]:
+            if self.artifact(db)!=item["artifact"]:
                 raise _Retired()
+        elif item["kind"]=="evidence" and item["result"] in ("pass","used"):
+            # The signed serial is already reserved. A delayed positive must
+            # never supersede a newer check, suspension or failed result.
+            if self._pins(db).get(item["target"])!=item.get("validation",item["receipt"]):
+                raise _StalePublication()
         return True
 
     def artifact(self, db):
@@ -224,8 +248,13 @@ class Study:
     def save(self, db, state="ready", reason=""):
         self.current(db)
         self.progress["waiting"] = reason
+        # Publish a new validation on the next automatic poll so a sibling
+        # can use it without another check or decision. A failed send still
+        # rotates normally, so an outage cannot monopolize the worker.
+        pending = self.progress["pending"]
+        turn = 0 if pending and pending["item"].get("result")=="pass" else _next_turn(db)
         db.execute("""UPDATE peer_studies SET progress=?,state=?,updated=?,version=version+1
-                      WHERE operation=?""",(encode(self.progress),state,time.time_ns(),self.operation))
+                      WHERE operation=?""",(encode(self.progress),state,turn,self.operation))
         return state
 
     def finish(self, state="ready", reason=""):
@@ -259,23 +288,37 @@ class Study:
         with self.agent.store() as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone():
                 return {}
-            saved = dict(db.execute("""SELECT json_extract(result,'$.id'), json_extract(payload,'$.item.receipt')
-                    FROM peer_outbox WHERE workspace=? AND reference=? AND result IS NOT NULL
+            pins = self._pins(db)
+            saved = list(db.execute("""SELECT operation,json_extract(result,'$.id'),
+                    json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt')
+                    FROM peer_outbox WHERE workspace=? AND reference=?
                     AND json_extract(payload,'$.grant')=? AND json_extract(payload,'$.item.result')='pass'""",
                     (*self.binding["link"],self.binding["grant"])))
-        return {target:saved[entry] for target,entry in latest.items() if entry in saved}
+        current = {}
+        for operation,entry,target,proof in saved:
+            if not latest.get(target) or pins.get(target)!=proof:
+                continue
+            if entry is None:
+                # An earlier worker may have lost the acknowledgement. Read
+                # the exact receipt outside the local lock, never resubmit it.
+                settled = self.client.reconcile(operation)
+                if not settled:
+                    continue
+                entry = settled["id"]
+            if entry==latest[target]:
+                current[target] = proof
+        return current
+
+    def _pins(self, db):
+        pins = {methods.validation(db,self.agent.actor,m,objective=self.goal)["receipt_id"]
+                for m in methods.pinned(db,self.agent.actor,objective=self.goal)}
+        return {target:self.commitment(target,ref) for target,ref in db.execute(
+            "SELECT entry,ref FROM peer_validations WHERE binding=?",(digest(self.binding),))
+            if ref in pins}
 
     def checked(self):
         """A menu read needs no new tool downloads. Execution still rechecks the signed fetch."""
-        passes = self._passes()
-        if not passes:
-            return set()
-        with self.agent.store() as db:
-            pins = {methods.validation(db,self.agent.actor,m,objective=self.goal)["receipt_id"]
-                    for m in methods.pinned(db,self.agent.actor,objective=self.goal)}
-            return {target for target,ref in db.execute(
-                "SELECT entry,ref FROM peer_validations WHERE binding=?",(digest(self.binding),))
-                if ref in pins and passes.get(target)==self.commitment(target,ref)}
+        return set(self._passes())
 
     def before_retry(self):
         # Called after signed noncommit. A lost receipt or an unavailable
@@ -302,6 +345,15 @@ class Study:
             reply = self.client.publish(item,operation=operation,grant=self.binding["grant"])
         except _StalePublication:
             self.progress["pending"] = None
+            if item.get("result")=="pass" and self.spec["batches"]>sum(
+                    a["calls"] for a in self.progress["attempts"] if a["kind"]!="model"):
+                with self.agent.store(write=True) as db:
+                    current = self._pins(db).get(item["target"])
+                    if current and current!=item["receipt"]:
+                        # A concurrent study has a newer check. Drop only the
+                        # superseded post, then recheck eligibility for use.
+                        self.progress["checked"].pop(str(item["target"]),None)
+                        return self.save(db)
             return self.finish("held","The method, opportunity or shared check changed before publication.")
         if item["kind"]=="contribution":
             self.progress["posted"] = reply["id"]
@@ -314,6 +366,20 @@ class Study:
                 if page["goal"]!=self.goal or page["actor"]!=self.binding["member"]:
                     raise ValueError("Shared placement changed.")
                 self.public.update((r["id"],r) for r in page["records"] if not r.get("oversight"))
+            awaiting = self.progress.get("awaiting",{})
+            if awaiting:
+                for row in self.public.values():
+                    key = str(row["target"])
+                    if (key in awaiting and row["id"]>awaiting[key] and row["actor"]==self.binding["member"]
+                            and row["result"]=="pass" and row["state"]=="active"):
+                        self.progress["seen"].remove(row["target"])
+                        del awaiting[key]
+
+    def await_pass(self, target):
+        # No fresh local checks here. A later signed pass by this reader may
+        # reopen the option, but actual execution still requires the exact pin.
+        self.progress["seen"].append(target)
+        self.progress.setdefault("awaiting",{})[str(target)] = max(self.public,default=0)
 
     def match(self):
         """Filter by goal relevance. Never treat popularity as local validation."""
@@ -450,16 +516,15 @@ class Study:
         with self.agent.store(write=True) as db:
             self.current(db)
             check = methods.validation(db,self.agent.actor,artifact,objective=self.goal)
-            pin = self.progress.get("checked",{}).get(str(target))
-            if not pin and check and check.get("current"):
-                prior = db.execute("""SELECT 1 FROM peer_validations WHERE binding=? AND entry=?
-                                      AND ref=?""",(digest(self.binding),target,check["receipt_id"])).fetchone()
-                if prior:
-                    pin = check["receipt_id"]
-            if check and (_unavailable(check) or check.get("current") and
-                    (pin!=check["receipt_id"] or live["validation"]!=self.commitment(target,pin))):
-                # A new assignment or grant cannot reuse the old proof. The
-                # operator can authorize a fresh disjoint suite for this one.
+            if check and check.get("current"):
+                # A newer check on this same assignment can supersede this
+                # study's earlier receipt. Never transfer proof across grants.
+                ref = check["receipt_id"]
+                if (live["validation"]!=self.commitment(target,ref) or not db.execute(
+                        "SELECT 1 FROM peer_validations WHERE binding=? AND entry=? AND ref=?",
+                        (digest(self.binding),target,ref)).fetchone()):
+                    check = None
+            elif check and _unavailable(check):
                 check = None
             if check and not check.get("current"):
                 self.progress["seen"].append(target)
@@ -467,7 +532,7 @@ class Study:
                 cells = self.spec["checks"]
                 if methods._installed(db) and methods._seen(db,self.agent.actor,artifact,
                         [methods.wasm.digest(cell["input"]) for cell in cells]):
-                    self.progress["seen"].append(target)
+                    self.await_pass(target)
                     return self.save(db)
                 receipt = methods.evaluate(db,self.agent.actor,artifact,cells,objective=self.goal,
                                           request_id=self._id("check",target),now=self.now,pin=True)
@@ -501,7 +566,7 @@ class Study:
                         self.evidence(target,"stopped",receipt,case["input"],
                                       "A fresh case failed. I stopped using this version.")
             else:
-                self.progress["seen"].append(target)
+                self.await_pass(target)
             return self.save(db)
 
     def step(self):
@@ -548,11 +613,10 @@ class Study:
 def _rotate(agent, operation, version):
     # Yield the automatic poll, never the intent or its reservation.
     with agent.store(write=True) as db:
-        db.execute("""UPDATE peer_studies SET updated=max(?,(SELECT max(updated)+1
-                      FROM peer_studies WHERE state IN ('ready','waiting'))) WHERE operation=? AND version=?
+        db.execute("""UPDATE peer_studies SET updated=? WHERE operation=? AND version=?
                       AND EXISTS(SELECT 1 FROM peer_studies WHERE operation<>?
                                  AND state IN ('ready','waiting'))""",
-                   (time.time_ns(),operation,version,operation))
+                   (_next_turn(db),operation,version,operation))
 
 
 def advance(agent, *, operation="", transport=None, distinguish_wait=False):

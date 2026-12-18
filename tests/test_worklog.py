@@ -139,6 +139,36 @@ class Worklog(TestCase):
         self.assertRaises(ValueError,self.owner,**request)
         self.assertEqual(self.owner(thread=self.thread,events=str(event))["tasks"],{})
 
+    def test_new_progress_in_the_same_second_requires_a_fresh_link(self):
+        self.t.act(self.t.dan,"volunteer")
+        event = self.send("This note is about the first check.")
+        before = self.owner(item=self.key)["card"]
+        self.t.act(self.t.dan,"update",body="The previous attempt used the wrong build.")
+        after = self.owner(item=self.key)["card"]
+        self.assertEqual(before["updated"],after["updated"])
+        request = dict(op="task-link",key=self.key,event=event,thread=self.thread,
+                       operation="first-progress",link=True)
+        self.assertRaises(store.Conflict,self.owner,**request,stamp=before["stamp"])
+        self.assertTrue(self.owner(**request,stamp=after["stamp"])["linked"])
+
+    def test_former_assignee_can_remove_their_link_without_claiming_the_task_again(self):
+        t = self.t
+        t.act(t.ada,"offer",t.dan)
+        t.act(t.dan,"accept")
+        with self.p.db() as db:
+            event = store.event(db,self.p.now,self.other,"handoff","Build","Test the new target.",peer=self.person)
+        link = dict(thread=org_chat.pair(self.person,self.other),event=event)
+        def card(client):
+            return client.worklog(item=self.key)["card"]
+        self.dan.link_message(card(self.dan),operation="add",**link)
+        t.act(t.dan,"transfer",t.bob)
+        t.act(t.bob,"accept")
+        self.assertRaises(store.Conflict,self.bob.link_message,card(self.bob),operation="erase",link=False,**link)
+        self.assertFalse(self.dan.link_message(card(self.dan),operation="my-link",link=False,**link)["linked"])
+        self.assertRaises(store.Conflict,self.dan.link_message,card(self.dan),operation="again",**link)
+        self.assertEqual(card(self.dan)["assignees"],[self.person])
+        self.assertFalse(self.bob.worklog(item=self.key)["links"]["items"])
+
     def test_only_participants_link_and_only_aster_can_inspect_an_unrelated_pair(self):
         with self.p.db() as db:
             event=store.event(db,self.p.now,self.person,"handoff","Build","Try a fresh checkout.",peer=self.other)

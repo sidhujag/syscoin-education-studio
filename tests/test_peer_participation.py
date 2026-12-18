@@ -36,15 +36,122 @@ class Personal(TestCase):
 
     def invite(self, *, private=False):
         self.need(private=private)
+        self.offer(1)
+
+    def offer(self, target):
         with self.w.db(write=True) as db:
             lead = org_store.member(db,self.w.members[0])["parent_id"]
             page = org_peers.summary(db,lead,self.w.now)
-            stamp = page["records"][0]["task"]["stamp"]
-            org_peers.task(db,lead,self.w.now,page["grant"],"ask",1,"offer",stamp,
+            stamp = next(r for r in page["records"] if r["id"]==target)["task"]["stamp"]
+            org_peers.task(db,lead,self.w.now,page["grant"],f"ask-{target}",target,"offer",stamp,
                            "Can you try an ochre example?",self.w.members[0])
 
-    def history(self):
-        return self.a.task_history(1,grant=self.a.sync()["grant"])
+    def history(self, target=1):
+        return self.a.task_history(target,grant=self.a.sync()["grant"])
+
+    def pair(self, calls=4):
+        self.need()
+        private = records.need(audience="team") | dict(title="Private label",body="Indigo experiment.")
+        self.b.publish(private,grant=self.b.sync()["grant"],operation="private")
+        self.grant()
+        self.approve(calls=calls)
+
+    def respond(self, target, **when):
+        reply = (decision("decline","I am unavailable.",target=2) if target==2 else
+                 decision("accept","Yes, I can read the log."))
+        self.answer(reply,**when)
+
+    def verify_pair(self, calls):
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.history(2)["task"]["commitments"][0]["state"],"declined")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,calls)
+        self.assertEqual(self.status()["calls"],calls)
+
+    def cross_audience(self, order):
+        self.pair()
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        for target in order:
+            self.offer(target)
+        self.respond(2)
+        self.assertEqual(self.wake(),"ready")
+        self.assertTrue(self.wire()[0]["team_only"])
+        self.assertNotIn(records.need()["body"],str(self.wire()))
+        self.assertEqual(set(self.wire()[1]),{"accept_2","decline_2","skip"})
+        self.assertEqual(self.history()["task"]["state"],"offered")
+        self.respond(1)
+        self.assertEqual(self.wake(),"ready")
+        self.assertNotIn("team_only",self.wire()[0])
+        self.assertNotIn("Indigo",str(self.wire()))
+        self.verify_pair(3)
+
+    def test_public_offer_before_private_is_still_pending_after_restart(self):
+        self.cross_audience([1,2])
+
+    def test_private_offer_before_public_is_considered_only_once(self):
+        self.cross_audience([2,1])
+
+    def during_decision(self, first, second):
+        self.pair()
+        self.offer(first)
+        self.respond(first,during=lambda:self.offer(second))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"posted")
+        self.respond(second)
+        self.assertEqual(self.wake(),"ready")
+        self.verify_pair(2)
+
+    def test_private_arrival_during_public_decision(self):
+        self.during_decision(1,2)
+
+    def test_public_arrival_during_private_decision(self):
+        self.during_decision(2,1)
+
+    def test_reconcile_private_receipt_before_acting_on_public_offer(self):
+        self.pair()
+        self.offer(1)
+        self.offer(2)
+        self.respond(2)
+        def lost(packet):
+            reply = self.w.transport(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["calls"],1)
+        self.respond(1)
+        self.assertEqual(self.wake(),"ready")
+        self.verify_pair(2)
+
+    def test_isolated_turn_does_not_consume_a_public_note_or_repeat_a_skip(self):
+        self.invite(private=True)
+        self.note()
+        self.grant()
+        self.approve(calls=3)
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.assertNotIn("An unrelated change.",str(self.wire()))
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("An unrelated change.",str(self.wire()))
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],2)
+
+    def test_two_audiences_cannot_exceed_one_call_approval(self):
+        self.pair(calls=1)
+        self.offer(1)
+        self.offer(2)
+        self.respond(2)
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.history()["task"]["state"],"offered")
+        self.local.request.assert_called_once()
+        self.approve(operation="next",calls=1)
+        self.respond(1)
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.local.request.call_count,2)
 
     def test_offer_across_pages_voluntary_acceptance_and_progress(self):
         self.invite()
@@ -332,6 +439,20 @@ class Supervised(TestCase):
         self.assertNotIn("teal",str(self.model.call_args))
         self.assertEqual(self.wake(),"waiting")
         self.model.assert_called_once()
+
+    def test_private_review_cannot_acknowledge_a_public_opening(self):
+        self.branch()
+        self.staff.publish(records.need(),grant=self.grant,operation="public")
+        self.private_need()
+        self.approve(calls=3)
+        self.assertEqual(self.wake(personal.SKIP),"ready")
+        self.assertIn("teal",self.model.call_args.args[1])
+        self.assertNotIn("missing package",self.model.call_args.args[1])
+        self.assertEqual(self.wake(personal.SKIP),"ready")
+        self.assertIn("missing package",self.model.call_args.args[1])
+        self.assertNotIn("teal",self.model.call_args.args[1])
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],2)
 
     def test_aster_private_question_and_public_curation_with_resource_review_first(self):
         self.branch()

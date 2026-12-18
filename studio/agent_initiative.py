@@ -16,6 +16,27 @@ from .agent_store import digest, encode, identifier, text
 class _Offer(Choices):
     restricted = False
 
+    def grammar(self, prompt, schema):
+        # A post needs a title. A task action uses the same field for a
+        # recipient, often the empty string. Only offer the matching pairs.
+        groups = {}
+        for row in json.loads(prompt)["records"]:
+            for step, members in row.get("task", {}).get("offers", {}).items():
+                name = f"{step}_{row['id']}"
+                if name in self.methods:
+                    groups.setdefault(tuple(members), []).append(name)
+        if not groups:
+            return None
+        def branch(actions, title, limit):
+            fields = dict(action=dict(type="string", enum=actions), title=title,
+                          text=dict(type="string", maxLength=limit))
+            return dict(schema, properties=fields)
+        steps = {action for actions in groups.values() for action in actions}
+        posts = [a for a in schema["properties"]["action"]["enum"] if a not in steps]
+        return dict(anyOf=[branch(posts, dict(type="string", maxLength=100), 800),
+                           *(branch(actions, dict(type="string", enum=list(ids)), 300)
+                             for ids, actions in groups.items())])
+
     def contract(self):
         guide = (
             "You are a colleague on a shared project. Decide what would help. Read the public "
@@ -158,16 +179,19 @@ def _review(row, actor, seen):
         return task,pending
 
 
-def _snapshot(client, spec, previous, operation):
+def _snapshot(client, spec, previous, operation, *, recheck=None):
     rows, people, invitations, reviews = [], {}, [], []
     actor = spec["member"]
     if spec.get("oversee"):
         with client.agent.store() as db:
             reviewed = {r[0] for r in db.execute(
                 "SELECT stamp FROM peer_supervision WHERE operation=?",(operation,))}
-    # A volunteer's own action cannot create the next paid offer. Only an
-    # observed update from another member may advance the event cursor.
-    seen = int(previous.partition(":")[2] or 0)
+    # Public updates and private invitations have separate decision turns.
+    # A legacy single cursor already accounted for both, so don't replay it.
+    prior,_,marks = previous.partition(":")
+    public_mark,_,private_mark = marks.partition(":")
+    seen = int(public_mark or 0)
+    invited = int(private_mark or public_mark or 0)
     latest = seen
     for page in client.pages(grant=spec["grant"]):
         if page["actor"]!=spec["member"] or page["goal"]!=spec["goal"]:
@@ -178,9 +202,13 @@ def _snapshot(client, spec, previous, operation):
                 continue
             task = r.get("task",{})
             if r["audience"]!="studio":
+                # Revalidate the selected audience, not a new invitation
+                # that arrived after the current decision was reserved.
+                if recheck is not None and r["id"]!=recheck:
+                    continue
                 for item in task.get("commitments",()):
                     if (item["member"]==actor and item["state"]=="offered"
-                            and item.get("offer_id",0)>seen and "decline" in task["offers"]):
+                            and item.get("offer_id",0)>invited and "decline" in task["offers"]):
                         invitations.append((item["offer_id"],r))
                 if spec.get("oversee") and task and (offer:=_review(r,actor,reviewed)):
                     reviews.append((r,*offer))
@@ -202,7 +230,7 @@ def _snapshot(client, spec, previous, operation):
     if invitations:
         # No team text, names or general posting options in this isolated
         # decision. A subsequent reminder is not another invitation.
-        latest, row = min(invitations,key=lambda i:i[0])
+        invited, row = min(invitations,key=lambda i:i[0])
         options = {k:v for k,v in row["task"]["offers"].items() if k in ("accept","decline")}
         visible.append(dict(id=row["id"],task=dict(state="offered",offers=options)))
         stamps[str(row["id"])] = row["task"]["stamp"]
@@ -231,6 +259,13 @@ def _snapshot(client, spec, previous, operation):
                 if card["task"]["offers"]:
                     stamps[str(row["id"])] = row["task"]["stamp"]
             visible.append(card)
+    if prompt.get("team_only"):
+        # Neither a private answer nor a private review saw the public board.
+        changed, latest = prior or digest([]), seen
+    if latest or invited:
+        changed += f":{latest}"
+        if invited!=latest:
+            changed += f":{invited}"
     # Multibyte messages and active rosters can make nine complete cards
     # exceed the model input cap. Drop whole lower-priority items, never
     # part of the evidence or a recipient from an offered task.
@@ -241,7 +276,7 @@ def _snapshot(client, spec, previous, operation):
             prompt.pop("people",None)
         payload = encode(prompt)
         if len(visible)<2 or len(payload.encode())<=64000:
-            return (changed+":"+str(latest) if latest else changed),payload,stamps
+            return changed,payload,stamps
         stamps.pop(str(visible.pop()["id"]),None)
 
 
@@ -356,7 +391,9 @@ def idle(agent, transport=None):
                 return False
         if "review" in run:
             return supervision.snapshot(client,cfg,operation)==(run["changes"],run["prompt"],run["review"])
-        return _snapshot(client,cfg,row["previous"],operation)==(
+        packet = json.loads(run["prompt"])
+        target = packet["records"][0]["id"] if packet.get("team_only") else 0
+        return _snapshot(client,cfg,row["previous"],operation,recheck=target)==(
             run["changes"],run["prompt"],run.get("stamps",{}))
 
     if not receipt and (not row["run"] or unchanged()):

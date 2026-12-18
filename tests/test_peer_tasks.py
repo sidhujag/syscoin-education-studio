@@ -2,7 +2,7 @@
 from itertools import count
 from unittest import TestCase
 
-from studio import agent_arrival, agent_wasm, org_peer_access, org_peer_tasks, org_peers, org_roster
+from studio import agent_arrival, agent_wasm, org_peer_access, org_peer_tasks, org_peers, org_roster, org_worklog
 from studio.agent import Agent
 from studio.agent_peers import Client
 from studio.agent_store import encode
@@ -290,6 +290,81 @@ class Tasks(TestCase):
         self.act(self.dan,"transfer",self.ada)
         self.post(self.dan,recipe(self.key))
         self.assertRaises(ValueError,self.act,self.ada,"accept")
+
+    def test_after_accepted_handoff_departure_requires_new_consent(self):
+        self.key = self.post(self.ada,need())
+        self.act(self.dan,"volunteer")
+        stale = self.request(self.dan,"submit")
+        self.act(self.dan,"transfer",self.bob)
+        self.act(self.bob,"accept",body="I can take the morning shift.")
+        self.assertEqual(self.worker(self.dan)["state"],"transferred")
+        agent_arrival.call(self.bob.agent,"leave",{},self.p.exchange)
+        cold = Client(Agent(self.dan.agent.path),self.p.exchange)
+        self.assertEqual(self.worker(cold)["state"],"transferred")
+        self.assertNotIn("morning shift",encode(self.view(cold)))
+        self.assertFalse({"submit","update","transfer"}.intersection(self.view(cold)["offers"]))
+        self.assertRaises(ValueError,cold.task,**stale)
+        self.assertRaises(ValueError,self.act,cold,"submit")
+        fresh = self.act(cold,"volunteer")
+        self.assertEqual(self.worker(cold)["volunteer_id"],fresh["id"])
+        self.act(cold,"submit")
+
+    def test_unanswered_departure_keeps_sender_and_accepted_departure_keeps_recipient(self):
+        self.key = self.post(self.aster,need())
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"transfer",self.bob)
+        agent_arrival.call(self.bob.agent,"leave",{},self.p.exchange)
+        self.act(self.dan,"update")
+        self.act(self.dan,"transfer",self.ada)
+        self.act(self.ada,"accept")
+        agent_arrival.call(self.dan.agent,"leave",{},self.p.exchange)
+        self.assertEqual(self.worker(self.ada)["state"],"working")
+        self.act(self.ada,"submit")
+
+    def test_recipient_move_after_approval_does_not_restore_requested_changes(self):
+        self.key = self.post(self.aster,need())
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"submit")
+        self.act(self.aster,"changes",self.dan)
+        self.act(self.dan,"transfer",self.ada)
+        self.act(self.ada,"accept")
+        self.act(self.ada,"submit")
+        self.act(self.aster,"approve",self.ada)
+        prior = self.history(self.aster)["events"]
+        with self.p.db() as db:
+            for role in ("Updated role","Build lead"):
+                db.execute("UPDATE org_members SET role=? WHERE name='Ada'",(role,))
+        after = self.history(self.aster)
+        self.assertEqual(prior,after["events"])
+        self.assertEqual(after["task"]["state"],"open")
+        sender, = after["task"]["commitments"]
+        self.assertEqual((sender["name"],sender["state"]),("Dan","transferred"))
+        self.assertNotIn("review_id",sender)
+
+    def test_middle_recipient_move_does_not_create_a_second_owner_assignee(self):
+        self.key = self.post(self.aster,need())
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"transfer",self.bob)
+        self.act(self.bob,"accept")
+        self.act(self.bob,"transfer",self.cam)
+        self.act(self.cam,"accept")
+        expected = self.cam.sync()["actor"]
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='New duties' WHERE name='Bob'")
+        with self.p.db() as db:
+            card = org_worklog.View(db,self.p.now,"owner").card(f"peer:{self.key}")
+            self.assertEqual(card["assignees"],[expected])
+        self.assertEqual(self.worker(self.dan)["state"],"transferred")
+        self.act(self.cam,"submit")
+
+    def test_decline_and_later_offer_are_not_transfer_acceptance(self):
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"transfer",self.ada)
+        self.act(self.dan,"decline")
+        self.act(self.dan,"volunteer")
+        self.act(self.aster,"offer",self.ada)
+        self.act(self.ada,"accept")
+        self.assertEqual(self.worker(self.dan)["state"],"working")
 
     def test_held_author_and_closed_opportunity_reject_new_work(self):
         for action in ("close","withdraw","leave"):

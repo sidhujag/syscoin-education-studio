@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_models, agent_peers, agent_placement, org_arrivals
-from studio import org_shared_work, org_store
+from studio import org_peer_placement, org_shared_work, org_store
 from studio.agent import Agent
 from studio.agent_store import digest, encode
 from tests import test_peer_placement as setup
@@ -158,6 +158,81 @@ class StandingRoles(TestCase):
         self.act(a, "approve", "Confirmed the error.", name="Ada", person="Bo")
         self.assertEqual(self.wake(), "ready")
         self.assertEqual(self.model.call_count, 2)
+
+    def judgment(self, result, *, target=None, step="changes", audience="studio"):
+        if target is None:
+            target = self.post(audience=audience)
+            self.act(target, "volunteer", "I can check this.")
+        self.act(target, "submit", result)
+        self.act(target, step, "Checked both." if step == "approve" else "Please add a case.",
+                 name="Ada", person="Bo")
+        return target
+
+    def test_a_repeat_cannot_mask_another_task_in_either_order(self):
+        self.p.approve(review=True, calls=3)
+        a = self.judgment("First result.")
+        self.assertEqual(self.wake(), "ready")
+        self.judgment("Second result.", step="approve")
+        self.judgment("First result.", target=a)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        task = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual((task["approved"], task["changes_requested"], task["review"]["step"]),
+                         (1, 1, "changes"))
+        self.judgment("First result.", target=a)
+        self.judgment("Third result.", step="approve")
+        self.assertEqual([self.wake(), self.wake()], ["completed", "idle"])
+        self.assertEqual(self.model.call_count, 3)
+
+    def test_recovery_remembers_every_judgment_even_when_a_different_one_is_quoted(self):
+        self.p.approve(review=True, calls=3)
+        first, second = self.judgment("A"), self.judgment("B")
+
+        def lose(request):
+            result = self.p.exchange(request)
+            if request["data"]["action"] == "apply":
+                raise TimeoutError
+            return result
+
+        self.assertRaises(TimeoutError, self.wake, send=lose)
+        self.judgment("A", target=first)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        self.judgment("B", target=second)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(agent_placement.status(self.p.agent, "review")["calls"], 1)
+        self.judgment("A revised", target=first)
+        self.judgment("B", target=second)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_supervised_team_judgments_are_checked_individually_without_sending_text(self):
+        self.p.approve(review=True, calls=3)
+        a = self.judgment("Team experiment", audience="team")
+        self.assertEqual(self.wake(), "ready")
+        self.judgment("Another team experiment", audience="team")
+        self.judgment("Team experiment", target=a)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        task = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual(task, dict(changes_requested=2, pending=2))
+        self.assertNotIn("Please add a case.", encode(self.packets[-1]))
+
+    @patch.object(org_peer_placement, "_NOTICE_PAGE", 1)
+    def test_all_pages_must_match_the_signed_preview_before_charging(self):
+        self.p.approve(review=True, calls=3)
+        a = self.judgment("A")
+        self.assertEqual(self.wake(), "ready")
+        self.judgment("B")
+        self.judgment("A", target=a)
+
+        def interrupt(request):
+            if request["data"]["action"] == "notices":
+                self.judgment("C")
+            return self.p.exchange(request)
+
+        self.assertEqual(self.wake(send=interrupt), "held")
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(member(self.packets[-1])["evidence"]["task_work"]["changes_requested"], 3)
 
     def test_plain_intake_never_sends_requests_or_feedback_and_legacy_approval_is_not_expanded(self):
         target = self.post()

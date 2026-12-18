@@ -221,7 +221,9 @@ class Registry(TestCase):
         self.assertEqual(card["state"], "rejected")
         self.assertEqual(card["evaluation"]["baseline"]["passed"], 2)
         self.assertTrue(card["evaluation"]["error"])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_cost_usage WHERE state='failed'").fetchone()[0], 1)
+        self.assertEqual(card["evaluation"]["regression"]["passed"], 0)
+        self.assertEqual(sorted(r[0] for r in self.db.execute("""SELECT phase FROM agent_tool_runs
+            JOIN org_cost_usage ON ref=usage_ref WHERE state='failed'""")), ["regression", "review"])
 
     def test_rollback_uses_only_approved_unwithdrawn_parent(self):
         key, v1 = self.approved()

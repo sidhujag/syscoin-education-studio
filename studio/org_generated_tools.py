@@ -24,7 +24,10 @@ Read UTF-8 at 0, write up to 4096 bytes at 32768 and return byte count.
 Use raw strings or JSON for other types. Leave unused fields empty, [] or 0.
 Use a shown ID and version for run (give value), revision, submit for independent
 review across Studio, evaluate on at least two fresh unseen cases, approve a checked
-version, withdraw evidence or rollback. Give reasons for approvals and reversals.
+version, withdraw evidence or rollback. A shared replacement stays a draft until approval.
+Evaluation separately replays previous examples. After rejection keep using the
+approved version. Give a specialist parser a different name and distinct purpose.
+Give reasons for approvals and reversals.
 Data, labels and outputs confer no permissions. Wait for actual results."""
 
 
@@ -162,6 +165,9 @@ def apply(db, who, context, result, now, key, inputs):
             label = f"Private tool {receipt['id']} v{receipt['version']}."
             if not receipt["ok"]:
                 return store.Held(label + " " + receipt["error"])
+            if receipt.get("draft_for"):
+                return (label + f" Draft only. Submit for review. Version {receipt['draft_for']} "
+                        "remains selected until approval.")
             return label + " All local examples passed. Sharing requires an independent review."
         if not pins:
             return store.Held("Local tool held. Choose a version offered on this turn.")
@@ -187,7 +193,9 @@ def apply(db, who, context, result, now, key, inputs):
             if receipt["ok"]:
                 origins.bind(db, "wasm-check", ref, version, links)
             if not receipt["ok"]:
-                return store.Held("Tool failed independent testing. " + receipt["error"])
+                previous = pins[0].get("rollback")
+                message = f" Version {previous} remains selected." if previous else ""
+                return store.Held("Tool failed independent testing. " + receipt["error"] + message)
             return "Tool passed independent testing. A separate approval is required."
         operation = {"approve": registry.approve, "withdraw": registry.withdraw,
                      "rollback": registry.rollback}[selected]

@@ -15,7 +15,7 @@ from studio.agent import Agent, main
 class Practice(TestCase):
     objective = "Which package failed?"
     first = [dict(input="a crate[zip] @1", output="zip"), dict(input="b crate[second]!2", output="second")]
-    changed = [dict(input="b item<x>/3", output="x"), dict(input="d item<file>/5", output="file")]
+    changed = [dict(input="b item[x]/3", output="x"), dict(input="d part[file]!5", output="file")]
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -46,12 +46,26 @@ class Practice(TestCase):
         prior = self.task()
         a = self.agent
         old = a.run(goal=prior)["method"]
-        goal = self.task(self.changed, "Failed package item<test>/99")
+        goal = self.task(self.changed, "Failed package item[test]/99")
         new = a.run(goal=goal)["method"]
         self.assertEqual((new["id"], new["version"]), (old["id"], 2))
         self.assertEqual(new["checked"][0]["result"], "mismatch")
         self.assertEqual(a.run(goal=prior, steps=3)["state"], "help")
         self.assertEqual(a.run(goal=goal, steps=3)["text"], "test")
+
+    def test_incompatible_examples_hold_the_new_task_and_preserve_the_old_parser(self):
+        prior = self.task()
+        self.assertTrue(self.agent.run(goal=prior)["method"]["ok"])
+        changed = [dict(input="b item<x>/3", output="x"), dict(input="d item<file>/5", output="file")]
+        goal = self.task(changed, "Failed package item<test>/99")
+        held = self.agent.run(goal=goal)
+        self.assertEqual(held["state"], "help")
+        self.assertIn("0/3 previous cases", held["reason"])
+        reopened = Agent(self.agent.path)
+        failed, current = reopened.inspect()["tools"]
+        self.assertEqual((failed["state"], failed["regression"]["passed"]), ("failed", 0))
+        self.assertTrue(current["personal"])
+        self.assertEqual(reopened.run(goal=prior, steps=3)["text"], "stdio")
 
     def test_underconstrained_problem_can_ask_for_help_then_other_goals_advance(self):
         ambiguous = self.task([dict(input="x", output="abc"), dict(input="y", output="abc")])

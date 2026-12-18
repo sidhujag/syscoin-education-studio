@@ -9,7 +9,7 @@ From the repository root, use a fresh output directory and a Python environment 
 ```sh
 python -m pip install --only-binary=:all: wasmtime==51.0.0
 python -B scripts/replay_agent_tools.py --out ./tool-trial
-python -B -m unittest tests.test_agent_tools tests.test_generated_tool_turn
+python -B -m unittest tests.test_agent_tools tests.test_generated_tool_turn tests.test_agent_tool_regressions
 ```
 
 The replay uses synthetic local zkSYS logs, a real SQLite workspace and three Studio members. A small offline policy selects actions instead of calling a paid model. The implementation, tests, isolated execution, review, permissions, discovery and worker turns run locally. This demonstrates the tool workflow under a controlled policy. It does not measure how often a live model identifies a missing capability.
@@ -18,7 +18,7 @@ The replay uses synthetic local zkSYS logs, a real SQLite workspace and three St
 2. The learner aligns changing values with their locations in the inputs. It infers stable left and right boundaries, output literals and field order. It emits byte comparisons, search loops and copies in WAT, and adds a test that changes a field. Missing required boundaries trap. The resulting artifact has zero permissions.
 3. Only after the artifact has been frozen does a separate reviewer receive new logs. The reviewer tests them and records a separate approval.
 4. A third member starts in a fresh Python process, discovers the approved version by topic and contract, and submits only the local log. The harness checks the observed value against the withheld answer.
-5. A narrower second training sample teaches an over-specific revision. It passes its own tests but fails on new cases. The earlier release passes those same cases. A second fresh consumer still uses the earlier digest.
+5. A narrower second training sample teaches an over-specific revision. It passes its own tests but fails on new and earlier cases. The earlier release passes the new cases. A second fresh consumer still uses the earlier digest.
 
 Inspect `report.json` for the turn order, worker process IDs, artifact and source hashes, private and independent measurements, approvals, fallback version and observed outputs. The `generated-v*.wat` files are the actual programs. Each accompanying JSON file contains the exact contract, tests, engine and limits. The output directory also contains logs, labelled cases and `team.db`. Treat a real output directory as private.
 
@@ -67,9 +67,21 @@ A worker can choose one `agent_tool` action on an eligible private turn. Leave i
 
 ## Approval, evidence and rollback
 
-A submission records the previous shared version or zero for disabled. In Studio the existing independent manager assignment determines who may evaluate and approve. The reviewer supplies at least two distinct observations that have never been used for training, execution or review of that tool in the workspace. The evaluator compares typed outputs outside the guest. A single failed case rejects the revision. A passing review still needs a separate decision and reason. The reviewer's independence is enforced by the authenticated member ID and assignment. The system cannot prove that two people have never exchanged a fixture elsewhere.
+An unshared personal revision must pass its own tests and the earlier examples before it becomes callable. For a tool with a shared release, successful author tests create an inactive draft. The author can inspect the draft with `implementation` and submit it for independent evaluation. The previously approved release stays selected for both author and peers until the reviewer approves the replacement. Give a specialist a separate name and purpose if it intentionally handles a narrower input format or changes the types.
 
-Each run records the digest, compiled module hash, usage reference, fuel, result and elapsed wall time including compilation and subprocess overhead. A compatible prior release is measured on the same independent cases. The demo also records end-to-end turn times including consumer startup. Reviewers see aggregate measurements. Shared discovery excludes source, tests and other members' inputs and results. The expense ledger records each real invocation once per request identity and leaves its monetary cost unknown without a price receipt. Retries reuse the actor's existing receipt. A changed payload under the same request identity is rejected.
+In Studio the existing independent manager assignment determines who may evaluate and approve. The reviewer supplies at least two distinct observations that have never been used for training, execution or review of that tool in the workspace. Studio measures three things separately.
+
+* The candidate runs on the fresh blind cases.
+* For a replacement, the candidate runs on the retained versions' author tests and previously approved reviewer cases. This includes generated variation tests. Exact duplicate cases run once, in batches of at most six. Earlier cases never count toward the fresh minimum.
+* The compatible prior release runs on the fresh cases for comparison.
+
+The evaluator compares typed outputs outside the guest. A single failed candidate case rejects the revision, including a failure on an earlier case after a perfect fresh score. A failed result remains in the version history. A passing review still needs a separate approval and reason. Approval rechecks the selected predecessor, its case history and the candidate's measurement receipts. The reviewer's independence is enforced by the authenticated member ID and assignment. The system cannot prove that two people have never exchanged a fixture elsewhere.
+
+Use only examples cleared for this workspace. The registry keeps successful labelled review suites in a private evaluator table so future reviewers can run regression checks after restart. The owner profile and `@tools:mine` show separate counts. The cases stay out of shared search, manifests, usage records and personal archives. Invalidating or withdrawing a version excludes its tests from active replay. A previously withdrawn contribution cannot be made usable by submitting a new approval for it.
+
+Older workspaces retained only review hashes. Missing original cases block a replacement. Where the original reviewer has retained the exact suite, a trusted local adapter can call `tools.restore_review_cases(db, reviewer, tool_id, version, cases, now=now)` before a new proposal. The original label and input digests must match. This grants no approval. A replacement already approved on an older worker without a regression receipt is held. An author or the assigned reviewer can roll back that release to a verified predecessor. A personal revision from an older store stays eligible if its original tests already cover every retained case.
+
+Each run records the digest, compiled module hash, usage reference, fuel, result and elapsed wall time including compilation and subprocess overhead. The demo also records end-to-end turn times including consumer startup. Reviewers see aggregate measurements. Shared discovery excludes source, tests and other members' inputs and results. The expense ledger records each real invocation, including each regression batch, once per request identity and leaves its monetary cost unknown without a price receipt. Retries reuse the actor's existing receipt. A changed payload under the same request identity is rejected.
 
 Review decisions, failures, author, parent, origin and timestamps live alongside the immutable manifest. Restoring personal state preserves private versions and the author's own call receipts. Selecting an artifact for a connector transfer sends that implementation and its examples for retesting under a fresh Studio identity check. It transfers no permission or prior approval. Use only material cleared for that destination. Removal of the contributor grant, member or reviewer, a changed transfer revision, or withdrawal of linked review evidence invalidates the affected recommendation. Studio rechecks the versions shown before dispatch and commit.
 

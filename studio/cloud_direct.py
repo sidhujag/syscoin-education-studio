@@ -2,7 +2,7 @@
 import time
 
 from . import (cloud_media, cloud_memory, cloud_provider, cloud_voice, model, org_attendance, org_capacity,
-               org_chat, org_continuity, org_directory, org_pods, org_readers, org_review_links, org_runtime, org_spoken,
+               org_chat, org_continuity, org_directory, org_lineage, org_pods, org_readers, org_review_links, org_runtime, org_spoken,
                org_store as store)
 
 _GUIDE = """Reply in this member's own voice to the Studio owner's private message.
@@ -105,8 +105,11 @@ def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sour
         sources.extend(_sources(db,origins,evidence))
     if views is not None:
         views.extend(evidence.get("dialogue",()))
-    return who["sector"],dict(person=person,history=history,
+    packet=dict(person=person,history=history,
         memory=memory,messages=[dict(id=message,sender="owner",body=text,created_at=item["created_at"])])
+    if (calendar:=org_lineage.private_calendar(db,swarm,who,now)) is not None:
+        packet["calendar"]=calendar
+    return who["sector"],packet
 
 
 def _space(db, swarm, now, *, before=None):
@@ -174,6 +177,8 @@ def reply(service, data, *, clock=time.time):
                                    views=views,recall=recall)
             schema=dict(_SCHEMA,properties=_SCHEMA["properties"].copy(),required=["answer"])
             guide=_GUIDE+org_attendance.offer(db,actor,now,context,schema)
+            if "calendar" in context:
+                guide+=org_lineage.CALENDAR_GUIDE
             org_capacity.ensure_limits(db,swarm.org_parallelism)
             slot=next(s for s in org_capacity.SLOTS if s not in slots)
             key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
@@ -184,7 +189,9 @@ def reply(service, data, *, clock=time.time):
             db.execute("INSERT INTO org_reasoning VALUES(?,'low','Private reply')",(key,))
             db.execute("UPDATE org_direct_replies SET turn_id=? WHERE message=?",(key,message))
 
-    def current(db, at, phase):
+    calendar_changed=False
+    def current(db, at, phase, *, leaving=False):
+        nonlocal calendar_changed
         row=db.execute("""SELECT 1 FROM org_turns t JOIN org_direct_replies d ON d.turn_id=t.id
              JOIN org_control c ON c.epoch=t.epoch JOIN org_members m ON m.id=t.member_id
              WHERE d.message=? AND t.id=? AND m.active AND NOT c.enabled AND c.version=?
@@ -201,7 +208,18 @@ def reply(service, data, *, clock=time.time):
             checked=[]
             packet=_packet(db,swarm,actor,message,at,identity_at=now,own_notes=own_notes,
                            sources=checked,recall=recall)
-            return checked==sources and (sector,{k:v for k,v in context.items() if k!="meet"})==packet
+            prior={k:v for k,v in context.items() if k!="meet"}
+            if leaving and "meet" in context:
+                calendar_changed=prior.pop("calendar",None)!=packet[1].pop("calendar",None)
+                if prior["person"].get("email")!=packet[1]["person"].get("email"):
+                    # A mailbox can disappear at the same time as its invitations.
+                    # Compare the remaining inputs and commit only a Leave receipt.
+                    calendar_changed=True
+                    for snapshot in (prior,packet[1]):
+                        snapshot["person"]={k:v for k,v in snapshot["person"].items() if k!="email"}
+                        snapshot["memory"]={k:v for k,v in snapshot["memory"].items()
+                                            if k not in ("accounts","team_inboxes")}
+            return checked==sources and (sector,prior)==packet
         except ValueError:
             return False
 
@@ -239,7 +257,7 @@ def reply(service, data, *, clock=time.time):
         pass
     with store.database(swarm.db_path,write=True) as db:
         at=int(clock())
-        accepted=answer and current(db,at,"working")
+        accepted=answer and current(db,at,"working",leaving=result.get("meet_action")=="leave")
         if accepted and recording and not recording.available(db,at):
             accepted=False
             notice="The recording changed. No answer was saved."
@@ -253,6 +271,8 @@ def reply(service, data, *, clock=time.time):
             # evidence that the provider is healthy after a rate limit.
             if usage:
                 org_capacity.observe(db,key,at,0)
+            if calendar_changed:
+                result=dict(result,other_answer=org_lineage.CALENDAR_CHANGED)
             attendance=org_attendance.apply(db,actor,at,context,result)
             body=org_attendance.with_answer(attendance,context,result,limit=1200) if attendance else answer
             if not org_readers.visible(store.member(db,actor),body):

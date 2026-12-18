@@ -11,6 +11,17 @@ import sys
 import time
 
 
+IMAGE_ISSUES = {
+    "client_missing":"Docker CLI not found for the Studio account",
+    "client_denied":"Studio lacks permission to run the Docker CLI",
+    "daemon_denied":"Docker daemon access denied for the Studio account",
+    "daemon_unreachable":"Studio could not reach the Docker daemon",
+    "image_missing":"Local python:3.12-slim image missing",
+    "invalid":"Docker returned an invalid image ID",
+    "timeout":"Docker image check timed out",
+}
+
+
 def metrics():
     disk = shutil.disk_usage("/")
     values = dict(cores=os.cpu_count() or 1, disk_free_mib=disk.free//1048576,
@@ -29,13 +40,48 @@ def metrics():
 
 
 def local_image():
-    # Resolve a local, explicitly installed image once. Jobs cannot change its
+    # Resolve a local, explicitly installed image. Jobs cannot change its
     # digest or pass arguments to the container manager.
     image = subprocess.check_output(["docker","image","inspect","--format={{.Id}}",
-                                     "python:3.12-slim"],timeout=10,text=True).strip()
+                                     "python:3.12-slim"],timeout=10,text=True,errors="replace",stderr=subprocess.PIPE).strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
         raise ValueError("Missing batch image.")
     return image
+
+
+def _image_issue(error):
+    # Keep paths, daemon addresses and raw Docker output on the host.
+    if isinstance(error,FileNotFoundError):
+        return "client_missing"
+    if isinstance(error,PermissionError):
+        return "client_denied"
+    if isinstance(error,subprocess.TimeoutExpired):
+        return "timeout"
+    if isinstance(error,ValueError):
+        return "invalid"
+    if isinstance(error,subprocess.CalledProcessError):
+        detail = (error.stderr or "")[-4096:].lower()
+        if isinstance(detail,bytes):
+            detail = detail.decode("utf8","replace")
+        # A separate config warning can also mention permissions.
+        for line in reversed(detail.splitlines()):
+            if line.lstrip().startswith("warning:"):
+                continue
+            if "permission denied while trying to connect" in line or "connect: permission denied" in line:
+                return "daemon_denied"
+            if ("cannot connect to the docker daemon" in line or "error during connect" in line
+                    or re.search(r"failed to connect to (?:the )?docker (?:api|daemon)",line)):
+                return "daemon_unreachable"
+            if re.search(r"\bno such (?:image|object): (?:docker\.io/library/)?python:3\.12-slim(?:\s|$)",line):
+                return "image_missing"
+    return ""
+
+
+def check_image():
+    try:
+        return local_image(), ""
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return "", _image_issue(error)
 
 
 def run_job(image,source):
@@ -103,13 +149,8 @@ def inspect(unit, jobs):
                 status = "unknown"
         except (OSError, subprocess.SubprocessError):
             status = "unknown"
-    image = ""
-    if jobs:
-        try:
-            image = local_image()
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-    return {"metrics":sample, "status":status, "image":image}
+    image, issue = check_image() if jobs else ("","")
+    return {"metrics":sample, "status":status, "image":image, "image_issue":issue}
 
 
 def serve():

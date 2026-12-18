@@ -19,7 +19,7 @@ let roster=new Map();
 let messageCursor=null;
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
 let returnMember=null;
-let direct=null, memberSchedule=null;
+let direct=null, memberDetails=null;
 const replying=new Map();
 const slotNames={openai:"Default",engineering:"Engineering",marketing:"Marketing",developers:"Developers",community:"Community"};
 let slot="openai",editingRevision=null;
@@ -229,7 +229,8 @@ const managed=managedAccess(payload=>change(async()=>{
 }));
 function waitForSettings(){
   text("mail-health","Inbox status unavailable.");
-  text("calendar-health","Calendar status unavailable.");
+  text("invitation-health","Invitation status unavailable.");
+  text("calendar-health","Meet connector status unavailable.");
   managed.lock();
   models.reset();
   $("held-turns").hidden=true;
@@ -306,6 +307,23 @@ function drawCapacity(next){
     text("recovery",info+(cap.reason?" "+cap.reason:""));
   }
 }
+function invitationStatus(check){
+  if(!check)return "Invitation checks are not configured.";
+  const when=check.seen?" "+elapsed(check.seen).toLowerCase():"";
+  if(check.state==="checked"&&Number.isSafeInteger(check.matched)&&check.matched>=0){
+    const count=check.matched;
+    const matches=count?count+" eligible invitation"+(count===1?"":"s"):"No eligible invitations";
+    return "Worker checked"+when+". "+matches+".";
+  }
+  return ({
+    waiting:"Waiting for an invitation check.",
+    stale:"Invitation results are out of date."+(when?" Last check"+when+".":""),
+    failed:"Invitation check failed.",
+    denied:"Calendar access denied. Check the worker’s read access.",
+    limited:"The invitation list was incomplete. Check again later.",
+    identity:"The worker could not sign in to Google."
+  })[check.state]||"Invitation status unavailable.";
+}
 function drawWorker(next){
   const offline=next.worker_online===false;
   const mail=next.mail;
@@ -313,8 +331,9 @@ function drawWorker(next){
     mail.linked+" linked · "+mail.recent+" checked in the last 5 minutes"+
       (mail.attention?" · "+mail.attention+(mail.attention===1?" needs attention":" need attention"):"")+
       (!next.enabled||offline?" · Checks paused":""));
-  const calendar=next.calendar;
-  if(calendar)text("calendar-health",({
+  text("invitation-health",invitationStatus(next.invitation_check));
+  const calendar=next.calendar||{};
+  text("calendar-health",({
     checked:"Calendar checked "+elapsed(calendar.seen).toLowerCase()+". Meeting admission is separate.",
     stale:"Last calendar check "+elapsed(calendar.seen).toLowerCase()+". Check the connector.",
     failed:"Calendar check failed. Check the connector’s calendar access.",
@@ -753,19 +772,42 @@ $("chat-more").onclick=()=>{
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("draft").focus();};
 function clearSchedule(){
-  memberSchedule=null;
-  $("member-schedule").hidden=true;
-  text("member-schedule","");
+  memberDetails=null;
+  for(const id of ["member-schedule","member-calendar"]){
+    $(id).hidden=true;
+    text(id,"");
+  }
+}
+function invitationLine(calendar,now,stamp){
+  if(calendar?.state==="unavailable")return "Calendar unavailable.";
+  if(calendar?.state!=="checked"||!Array.isArray(calendar.invitations))return "";
+  let next;
+  for(const item of calendar.invitations){
+    const start=Date.parse(item?.start)/1000,end=Date.parse(item?.end)/1000;
+    if(end>now&&end>start&&(!next||start<next.start))next={start,title:item.title};
+  }
+  if(!next)return "Calendar · No eligible invitations.";
+  const title=typeof next.title==="string"?next.title.trim():"";
+  const label=title&&!/https?:\/\/|www\.|meet\.google\.com|@/i.test(title)?title:"Invitation";
+  return "Calendar · "+stamp(next.start)+" · "+label;
 }
 function memberStatus(){
   const p=roster.get(selected);
   if(thread||!p)return clearSchedule();
   const manager=roster.get(p.manager_id);
   text("description",p.role+(manager?" · Reports to "+manager.name:"")+" · "+(p.working?"Working now":lastActivity(p)));
-  const plan=memberSchedule;
-  if(!owner()||retired||!plan||plan.member!==p.id)return clearSchedule();
+  if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
+  const plan=memberDetails.schedule;
   const stamp=t=>new Date(t*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"});
-  const now=Math.max(plan.at,state.now);
+  const now=Math.max(plan?.at||0,state.now);
+  const invitation=invitationLine(memberDetails.calendar,now,stamp);
+  $("member-calendar").hidden=!invitation;
+  text("member-calendar",invitation);
+  if(!plan){
+    $("member-schedule").hidden=true;
+    text("member-schedule","");
+    return;
+  }
   const recent=check=>check&&check.at<=plan.at&&check.at>now-86400;
   const lines=[];
   if(!plan.enabled||!state.enabled)lines.push("Routine turns paused");
@@ -836,6 +878,7 @@ $("call-renew").onclick=e=>{
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
 function openPage(cursor){
+  clearSchedule();
   text("latest","Back to latest");
   chat.page();messageCursor=cursor;version++;$("pages").hidden=true;
   $("messages").replaceChildren(node("p","empty","Loading messages…"));
@@ -981,8 +1024,10 @@ function drawMessages(list){
   else if(list.preferences||!messageCursor)preferences.draw(list.preferences);
   const paused=list.reply_holds||[];
   if(!thread){
-    memberSchedule=list.preferences?.member===selected&&list.schedule?
-      {...list.schedule,held:paused.includes(selected)}:null;
+    memberDetails=list.preferences?.member===selected?{
+      member:selected,calendar:messageCursor?null:list.calendar,
+      schedule:list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
+    }:null;
     memberStatus();
   }
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");

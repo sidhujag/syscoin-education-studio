@@ -1,0 +1,209 @@
+"""Owner Calendar display for hosted members. Independent of Meet and email authority."""
+from collections import Counter
+from datetime import datetime, timezone
+from hashlib import sha256
+import os
+import re
+import secrets
+from urllib.parse import quote
+
+from . import cloud_calendar, cloud_identity, org_invited, org_runtime, org_store
+
+SCOPE="https://www.googleapis.com/auth/calendar.events.readonly"
+PROVIDER=re.compile(r"//iam\.googleapis\.com/projects/[1-9][0-9]{0,19}/locations/global/"
+                    r"workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}")
+ACCOUNT=re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z0-9-]{6,30}\.iam\.gserviceaccount\.com")
+FIELDS=("kind,accessRole,nextPageToken,items(id,status,summary,organizer/email,start/dateTime,"
+        "end/dateTime,attendeesOmitted,attendees(email,responseStatus))")
+
+
+class ReaderError(Exception):
+    """Only a fixed category, never a raw Google error, reaches the portal."""
+
+
+def configured(service, env):
+    reader=env.get("CLOUD_CALENDAR_READER","").strip()
+    provider=env.get("CLOUD_CALENDAR_PROVIDER","").strip()
+    if reader or provider:
+        return Reader(service, reader, provider)
+
+
+def _session(reader, provider):
+    from google.auth import identity_pool
+    from google.auth.transport.requests import AuthorizedSession
+    # Only the daemon opens the rotating token file. The web function reads
+    # the same deployment's receipts without constructing Google credentials.
+    path=os.environ.get("VERCEL_OIDC_TOKEN_FILE","")
+    if not os.path.isabs(path) or not ACCOUNT.fullmatch(reader) or not PROVIDER.fullmatch(provider):
+        raise ReaderError("identity")
+    credentials=identity_pool.Credentials(
+        audience=provider, subject_token_type="urn:ietf:params:oauth:token-type:jwt",
+        token_url="https://sts.googleapis.com/v1/token",
+        credential_source={"file":path,"format":{"type":"text"}},
+        service_account_impersonation_url=(
+            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
+            f"{reader}:generateAccessToken"), scopes=[SCOPE])
+    session=AuthorizedSession(credentials,refresh_timeout=5,max_refresh_attempts=1)
+    session.trust_env=False
+    return session
+
+
+def _stamp(t):
+    return datetime.fromtimestamp(t,timezone.utc).isoformat()
+
+
+def _roster(db):
+    # Bind both the current person and the verified provider account. Changing
+    # either invalidates an earlier observation, even if an address is reused.
+    return {actor:(email,sha256(f"{actor}\n{mailbox}".encode()).hexdigest())
+            for actor,(email,mailbox) in org_invited.mailboxes(db).items()}
+
+
+def _matches(events, owner, roster, now):
+    found={key:[] for _,key in roster.values()}
+    ids=Counter(e.get("id") for e in events)
+    addresses={email:key for email,key in roster.values()}
+    for event in events:
+        ident=event.get("id")
+        organizer=event.get("organizer")
+        if (event.get("status")!="confirmed" or not isinstance(ident,str) or not ident
+                or ids[ident]!=1 or not isinstance(organizer,dict)
+                or cloud_identity._email(organizer.get("email"))!=owner):
+            continue
+        if event.get("attendeesOmitted"):
+            raise ReaderError("limited")
+        try:
+            start=cloud_calendar._time(event["start"]["dateTime"])
+            end=cloud_calendar._time(event["end"]["dateTime"])
+        except (KeyError,ValueError,TypeError,OverflowError):
+            continue  # Date-only events are not timed invitations.
+        if start>=now+org_store.DAY or end<=max(start,now):
+            continue
+        guests=event.get("attendees",[])
+        if not isinstance(guests,list) or any(not isinstance(g,dict) for g in guests):
+            raise ReaderError("failed")
+        emails=Counter(cloud_identity._email(g.get("email")) for g in guests)
+        for guest in guests:
+            email=cloud_identity._email(guest.get("email"))
+            if (email in addresses and emails[email]==1 and
+                    guest.get("responseStatus") in ("accepted","tentative","needsAction")):
+                title=org_invited.display_title(event.get("summary"),"Invitation")
+                found[addresses[email]].append([start,end,title])
+    return found
+
+
+class Reader:
+    def __init__(self, service, reader, provider):
+        self.owner=cloud_identity._email(service.config.owner)
+        self.reader,self.provider=reader,provider
+        self.pool=service.pool
+        self.session=None
+        self.binding=sha256(org_store.compact([service.config.deployment,self.owner,reader,provider]).encode()).hexdigest()
+
+    def _fetch(self, now):
+        from google.auth.exceptions import GoogleAuthError
+        if not self.owner:
+            raise ReaderError("identity")
+        url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
+        params=dict(singleEvents="true",timeMin=_stamp(now),timeMax=_stamp(now+org_store.DAY),
+                    orderBy="startTime",maxResults=250,fields=FIELDS)
+        events=[]
+        for _ in range(4):
+            try:
+                if self.session is None:
+                    self.session=_session(self.reader,self.provider)
+                r=self.session.get(url,params=params,timeout=5,allow_redirects=False)
+            except GoogleAuthError:
+                raise ReaderError("identity") from None
+            if r.status_code!=200:
+                raise ReaderError({401:"identity",403:"denied",404:"denied",429:"limited"}.get(r.status_code,"failed"))
+            page=r.json()
+            if not isinstance(page,dict) or page.get("kind")!="calendar#events":
+                raise ReaderError("failed")
+            if page.get("accessRole")!="reader":
+                raise ReaderError("denied")
+            items=page.get("items",[])
+            if (not isinstance(items,list) or len(items)>250 or
+                    any(not isinstance(e,dict) or not isinstance(e.get("id"),str) for e in items)):
+                raise ReaderError("failed")
+            events.extend(items)
+            token=page.get("nextPageToken")
+            if token is None:
+                return events
+            if not isinstance(token,str) or not token or token==params.get("pageToken"):
+                break
+            params["pageToken"]=token
+        raise ReaderError("limited")
+
+    def tick(self, service):
+        from psycopg.types.json import Jsonb
+        swarm=service.swarm
+        claim=secrets.token_hex(16)
+        with org_store.database(swarm.db_path) as db:
+            if not org_runtime.maintenance_allowed(db,swarm):
+                return
+            roster=_roster(db)
+            with self.pool.connection() as pg:
+                # No database lock or open transaction during authentication
+                # or calendar I/O. Only this claim can publish the result.
+                # During a stopped rollout both workers can monitor. Do not
+                # let an older deployment starve the new one's first check.
+                pg.execute("""DELETE FROM studio_invitation_check
+                    WHERE binding<>%s AND started<=clock_timestamp()-interval '90 seconds'""",(self.binding,))
+                row=pg.execute("""INSERT INTO studio_invitation_check AS prev
+                    (binding,claim,started,state,matches)
+                    VALUES(%s,%s,clock_timestamp(),'waiting','{}')
+                    ON CONFLICT(binding) DO UPDATE SET claim=excluded.claim,started=excluded.started
+                    WHERE prev.started<=clock_timestamp()-interval '25 seconds'
+                    RETURNING floor(extract(epoch FROM started))::bigint""",(self.binding,claim)).fetchone()
+        if not row:
+            return
+        now=row[0]
+        try:
+            matches=_matches(self._fetch(now),self.owner,roster,now)
+            state="checked"
+        except ReaderError as exc:
+            state=exc.args[0] if exc.args and exc.args[0] in ("identity","denied","limited") else "failed"
+            matches={}
+        except Exception:
+            state,matches="failed",{}
+        with org_store.database(swarm.db_path) as db:
+            if not org_runtime.maintenance_allowed(db,swarm):
+                return
+            current=_roster(db)
+            if current!=roster:
+                state,matches="limited",{}
+            with self.pool.connection() as pg:
+                pg.execute("""UPDATE studio_invitation_check SET state=%s,seen=started,matches=%s
+                    WHERE binding=%s AND claim=%s
+                    AND started>clock_timestamp()-interval '25 seconds'""",
+                    (state,Jsonb(matches),self.binding,claim))
+
+    def _read(self,now):
+        with self.pool.connection() as pg:
+            row=pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,state,matches
+                FROM studio_invitation_check WHERE binding=%s""",(self.binding,)).fetchone()
+        if not row or row[0] is None:
+            return {"state":"waiting","seen":None},{}
+        seen,state,matches=row
+        if not seen<=now<seen+90:
+            state="stale"
+        return {"state":state,"seen":seen},matches if state=="checked" else {}
+
+    def status(self,db,now):
+        status,matches=self._read(now)
+        if status["state"]=="checked":
+            status["matched"]=sum(end>now for _,key in _roster(db).values()
+                                  for _,end,_ in matches.get(key,()))
+        return status
+
+    def member(self,db,actor,now):
+        account=_roster(db).get(actor)
+        if not account:
+            return None
+        status,matches=self._read(now)
+        if status["state"]!="checked" or account[1] not in matches:
+            return {"state":"unavailable"}
+        rows=sorted(item for item in matches.get(account[1],()) if item[1]>now)
+        return dict(state="checked",invitations=[dict(title=title,start=_stamp(start),end=_stamp(end))
+                                                  for start,end,title in rows[:6]])

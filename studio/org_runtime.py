@@ -1962,6 +1962,12 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 from . import org_candidates, org_personal
                 instructions+=org_candidates.offer(db,now,who,context,schema)
                 instructions+=org_personal.offer(db,who,context,schema,now,worker=inputs,browse=offer_lookup)
+                if inputs.personal_scope and getattr(swarm,"org_calendar",None):
+                    calendar=org_lineage.private_calendar(db,swarm,who,now)
+                    if calendar is not None:
+                        context["calendar"]=calendar
+                        instructions+=org_lineage.CALENDAR_GUIDE
+                    inputs.calendar_current=lambda db,at: org_lineage.private_calendar(db,swarm,who,at)==calendar
                 if inputs.personal_scope and (records:=pod.notes()) is not None:
                     from . import org_private_notes
                     inputs.private_records=records
@@ -2038,6 +2044,33 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             ended = int(clock())
             if recording and not recording.available(db,ended):
                 raise Interrupted()
+            from . import org_directory
+            if (result.get("meet_action")=="leave" and "meet" in context and inputs.personal_scope
+                    and (inputs.calendar_current and not inputs.calendar_current(db,ended)
+                         or "email" in context["you"] and context["you"]["email"]!=org_directory.email(db,actor))):
+                # A changing display must not veto an owner's departure. Discard the
+                # entire proposal. Only the separately verified leave receipt survives.
+                _live(db,key,ended,identity=identity,model=model)
+                # Verification and disconnect also change the member's displayed email.
+                # Keep the owner message, role, source and lease checks intact.
+                profile={k:v for k,v in context["you"].items() if k!="email"}
+                _check_context(db,ended,dict(context,you=profile),revisions)
+                if not inputs.current(db,ended,departure_only=True):
+                    raise Interrupted()
+                from . import org_delivery
+                receipt=org_attendance.apply(db,actor,ended,context,result)
+                text=receipt+" "+org_lineage.CALENDAR_CHANGED
+                title="Meet attendance"
+                # Match apply's legacy single-message default. Keep sibling DMs unread.
+                questions=org_replies.questions(context)
+                source=result.get("meet_request",min(questions,default=None))
+                owner=[m for m in context["messages"] if m["id"]==source and source in questions]
+                org_delivery.acknowledge(db,actor,{"messages":owner},text,now=ended)
+                report=event(db,ended,actor,"progress",title,text)
+                org_chat.answer(db,actor,report,owner)
+                _complete_held(db,actor,key,settings(db),ended,context,usage,title,report,invited_through,
+                               resume_at=ended if owner and len(questions)>1 else None)
+                return True
             with inputs.recording(db,ended,actor=who["id"]):
                 # Preserve the IDs of the chat excerpts selected for this turn
                 # only during commit. Do not put private bookkeeping on the wire.

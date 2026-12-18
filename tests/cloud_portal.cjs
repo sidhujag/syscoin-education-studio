@@ -6201,3 +6201,137 @@ test("Team schedule · hide stale or mismatched checks and clear on a switch",as
   assert.equal(await p.textContent("#member-schedule"),"");
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Calendar invitations · distinguish worker checks from the Meet connector "+width,async t=>{
+  const {p,config,open,handlers,reads,posts}=await portal(t,{width});
+  config.calendar={state:"checked",seen:now-60};
+  await open("/#settings");
+  const worker=p.locator("#invitation-health"),meet=p.locator("#calendar-health");
+  assert.match(await worker.innerText(),/not configured/i);
+  assert.match(await meet.innerText(),/Calendar checked 1m ago/);
+  const n=reads.length;
+  async function update(check,expected){
+    config.invitation_check=check;
+    await p.clock.fastForward(5300);
+    await worker.filter({hasText:expected}).waitFor();
+  }
+  await update({state:"waiting",seen:null},/waiting/i);
+  config.calendar={state:"unknown",seen:null};
+  await update({state:"checked",seen:now-120,matched:0},/Worker checked 2m ago.*No eligible invitations/);
+  assert.match(await meet.innerText(),/No calendar check/);
+  config.calendar={state:"failed",seen:null};
+  await update({state:"checked",seen:now,matched:1},/1 eligible invitation\./);
+  assert.match(await meet.innerText(),/Calendar check failed/);
+  config.calendar={state:"stale",seen:now-900};
+  await update({state:"checked",seen:now,matched:2},/2 eligible invitations/);
+  assert.match(await meet.innerText(),/Last calendar check 15m ago/);
+  config.calendar={state:"different build",seen:null};
+  await update({state:"stale",seen:now-600},/out of date.*10m ago/);
+  assert.match(await meet.innerText(),/different release/);
+  for(const [state,expected] of [["failed",/failed/i],["denied",/access denied/i],["limited",/incomplete/i],["identity",/sign in/i]]){
+    await update({state,seen:null},expected);
+    assert.doesNotMatch(await worker.innerText(),/eligible invitations?|No shared updates/i);
+  }
+  await update(undefined,/not configured/i);
+  assert.equal(await p.locator(".scope a,.scope button").count(),0);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(reads.slice(n).filter(op=>op==="settings").length,10);
+  handlers.settings=()=>({error:"Unavailable",status:503});
+  await p.clock.fastForward(5300);
+  await worker.filter({hasText:/unavailable/i}).waitFor();
+  assert.match(await meet.innerText(),/unavailable/i);
+  assert.ok(reads.every(op=>["session","snapshot","settings"].includes(op)));
+  assert.deepEqual(posts,[]);
+});
+
+function calendarItem(title,offset){
+  const iso=t=>new Date((now+t)*1000).toISOString().replace(".000Z","+00:00");
+  return {title,start:iso(offset),end:iso(offset+900)};
+}
+for(const width of [320,1180])test("Calendar invitations · first private page shows only the next match "+width,async t=>{
+  const {p,handlers,open,posts,reads}=await portal(t,{width});
+  const near=calendarItem("Release <b>review</b>",1800);
+  let calendar={state:"checked",invitations:[calendarItem("Later",7200),calendarItem("Ended",-900),near]};
+  handlers.messages=(member,before)=>({member,calendar,preferences:memberChoices(member),before:before?null:4,
+    items:[{id:before?2:4,member_id:member,body:before?"Older message":"Hello",created_at:now-60}]});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  const line=p.locator("#member-calendar");
+  assert.ok(await line.isHidden());const n=reads.length;
+  await p.click("#profile-toggle");
+  const start=await p.evaluate(s=>new Date(s).toLocaleString([],{dateStyle:"medium",timeStyle:"short"}),near.start);
+  assert.ok((await line.innerText()).includes(start));
+  assert.ok((await line.innerText()).includes(near.title));
+  assert.doesNotMatch(await line.innerText(),/Later|Ended/);
+  assert.equal(await line.locator("*").count(),0);
+  assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
+  assert.equal(reads.length,n);
+  await p.fill("#draft","Keep my question");
+  await p.click("#older");await p.waitForSelector("#messages:has-text('Older message')");
+  assert.ok(await line.isHidden());
+  await p.click("#latest");await line.waitFor();
+  calendar={state:"checked",invitations:[]};await p.clock.fastForward(4100);
+  await line.filter({hasText:/No eligible invitations/}).waitFor();
+  calendar={state:"unavailable"};await p.clock.fastForward(4100);
+  await line.filter({hasText:/unavailable/i}).waitFor();
+  calendar=undefined;await p.clock.fastForward(4100);await line.waitFor({state:"hidden"});
+  assert.equal(await line.textContent(),"");
+  assert.equal(await p.inputValue("#draft"),"Keep my question");
+  assert.deepEqual(posts,[]);
+});
+test("Calendar invitations · delayed results cannot follow an owner into another chat",async t=>{
+  const {p,handlers,open,posts}=await portal(t,{width:390});
+  const started=Promise.withResolvers(),late=Promise.withResolvers();
+  const packet=member=>({member,items:[],preferences:memberChoices(member),
+    calendar:{state:"checked",invitations:[calendarItem(member==="eng"?"Release":"Planning",3600)]}});
+  handlers.messages=packet;
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  const line=p.locator("#member-calendar");
+  await line.filter({hasText:"Release"}).waitFor();
+  handlers.messages=member=>{if(member!=="eng")return packet(member);started.resolve();return late.promise;};
+  await p.clock.fastForward(4100);await started.promise;
+  const prior=p.waitForResponse(r=>r.url().includes("op=messages&member=eng"));
+  await p.click("#reports button");await p.click("#profile-toggle");
+  await line.filter({hasText:"Planning"}).waitFor();
+  late.resolve(packet("eng"));await prior;await p.clock.fastForward(200);
+  assert.doesNotMatch(await line.innerText(),/Release/);
+  handlers.messages=()=>"drop";await p.clock.fastForward(4100);await line.waitFor({state:"hidden"});
+  assert.equal(await line.textContent(),"");assert.deepEqual(posts,[]);
+});
+test("Calendar invitations · hide links, addresses and details after retirement",async t=>{
+  const {p,handlers,open,posts}=await portal(t);
+  const invitation=calendarItem("Review · guest@example.invalid",3600);
+  handlers.messages=member=>({member,preferences:memberChoices(member),items:[],
+    calendar:{state:"checked",invitations:[invitation]}});
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  const line=p.locator("#member-calendar");
+  await line.filter({hasText:/Invitation$/}).waitFor();
+  assert.doesNotMatch(await line.innerText(),/@/);
+  Object.assign(invitation,calendarItem("https://example.invalid/meeting",7200));
+  const start=await p.evaluate(s=>new Date(s).toLocaleString([],{dateStyle:"medium",timeStyle:"short"}),invitation.start);
+  await p.clock.fastForward(4100);await line.filter({hasText:start}).waitFor();
+  assert.doesNotMatch(await line.innerText(),/example|https/);
+  invitation.title="New planning session";
+  await p.clock.fastForward(4100);await line.filter({hasText:invitation.title}).waitFor();
+  const old=handlers.snapshot();
+  handlers.snapshot=()=>({...old,members:old.members.filter(m=>m.id!=="eng")});
+  await p.clock.fastForward(4100);await p.waitForSelector("#former-note");
+  assert.ok(await line.isHidden());assert.equal(await line.textContent(),"");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Resources shows only the current SSH CPU check at "+width,async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width});
+  const server=Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Sequencer",
+    jobs:true,last_seen:now,online:true,available:false,service:"active"});
+  await p.selectOption("#server","sequencer");
+  for(const reason of ["Docker daemon access denied for the Studio account","Local python:3.12-slim image missing"]){
+    server.cpu_reason=reason;
+    await p.click("#resource-refresh");await p.waitForSelector('#server-state:has-text("'+reason+'")');
+    assert.match(await p.innerText("#server-state"),/Reporting.*Service active.*CPU unavailable/s);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
+  server.available=true;delete server.cpu_reason;
+  await p.click("#resource-refresh");await p.waitForSelector("#server-state:has-text('CPU available')");
+  assert.doesNotMatch(await p.innerText("#server-state"),/missing|denied/);
+  assert.deepEqual(posts,[]);
+});

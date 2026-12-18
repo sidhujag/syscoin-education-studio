@@ -68,11 +68,13 @@ def _check_unique(pg,cipher,slot,info):
 
 
 def _sample(db, slot, rev, info, now, result, *, probe=None):
-    metrics, status, image=result
-    reason=("" if not info["jobs"] else
-            "Docker access or local python:3.12-slim image unconfirmed" if not image else
-            "Insufficient spare capacity" if not cloud_machine.idle(metrics) else "")
-    if reason:
+    metrics, status, image, *diagnostic = result
+    if info["jobs"] and not image:
+        reason = diagnostic[0] if diagnostic else "Docker access or local python:3.12-slim image unconfirmed"
+        metrics=dict(metrics,cpu_reason=reason)
+    elif info["jobs"] and not cloud_machine.idle(metrics):
+        reason=("Insufficient spare capacity" if {"ram_available_mib","load100"}<=metrics.keys()
+                else "Available memory or CPU load was not reported")
         metrics=dict(metrics,cpu_reason=reason)
     return org_fleet.sample(db,slot,rev,info["label"],now,metrics,service=status,jobs=info["jobs"],
                             offer=bool(info["jobs"] and image and cloud_machine.idle(metrics)),probe=probe)

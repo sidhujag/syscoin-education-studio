@@ -91,6 +91,10 @@ class Service:
         self.private_records=org_private_records.Records(inventory,namespace=namespace,
             adapters=cloud_services.member_adapters(),
             member_cipher=hosted if member_cipher is None else member_cipher)
+        from . import cloud_invitation_reader
+        self.calendar_reader=cloud_invitation_reader.configured(self,os.environ)
+        if self.calendar_reader:
+            self.swarm.org_calendar=self.calendar_reader.member
         self.swarm.org_private_records=self.private_records
         self.swarm.org_deployment_source=lambda repo,folder:cloud_snapshot.unpack(self,repo,folder)
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
@@ -144,6 +148,8 @@ class Service:
             usage = cloud_usage.summary(db,now)
             maintenance=cloud_maintenance.view(self,db,now)
             mail=org_inboxes.health(db,now)
+            reader=getattr(self,"calendar_reader",None)
+            invitations=reader.status(db,now) if reader else None
             choices=org_routes.settings(db,self.swarm)
             from . import cloud_readings
             readings=cloud_readings.status(db,now,running=authorized)
@@ -159,6 +165,7 @@ class Service:
         return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
                     last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,mail=mail,readings=readings,
                     provider_events=notifications,
+                    **({"invitation_check":invitations} if invitations else {}),
                     calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
                     staffing=bool(ctl["staffing"]),maintenance=maintenance,
@@ -242,6 +249,8 @@ class Service:
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar
                 address = cloud_calendar.contacts(db).get(member)
+                read=getattr(self.swarm,"org_calendar",None)
+                calendar=read(db,member,now) if read and address and not before else None
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
                 task = org_steering.active(db,now,member)
@@ -268,6 +277,7 @@ class Service:
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {}),
                              **({"direct":direct} if direct else {}),
+                             **({"calendar":calendar} if calendar else {}),
                              **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})

@@ -190,13 +190,16 @@ def watch(db, now):
         db.execute("UPDATE org_server_observations SET checked=? WHERE NOT removed AND checked<?",(now,now))
 
 
-def inventory(db,now):
+def inventory(db,now,*,revisions=None):
     if not installed(db):
         return []
     result=[]
     for row in db.execute("""SELECT s.*,h.seen AS offered FROM org_servers s
                 LEFT JOIN org_compute_hosts h ON h.slot=s.slot AND h.revision=s.revision
                 ORDER BY s.label,s.slot"""):
+        # A connection may have been replaced after reading owner metadata.
+        if revisions is not None and revisions.get(row["slot"])!=row["revision"]:
+            continue
         recent=bool(row["seen"] and now-90 < row["seen"] <= now)
         info=dict(label=row["label"],slot=row["slot"],recent=recent,
                   available=bool(recent and row["offered"] and now-90 < row["offered"] <= now),

@@ -115,7 +115,7 @@ def _private_view(db,who,now,query="",*,person=None,before=None,own_notes=None,e
     return rows,dict(replaced_events=view.replaced_events,replaced_notes=view.replaced_notes)
 
 
-def setup(db, who, now, model, *, shared=False):
+def setup(db, who, now, model, *, shared=False, swarm=None):
     """Let the voice model listen while Responses looks up context or uses a tool."""
     from . import cloud_toolkit, org_directory
     actor=who["id"]
@@ -183,6 +183,10 @@ def setup(db, who, now, model, *, shared=False):
         else:
             guide+=("\nNo prior dialogue is attached. If past details matter, use search_studio "
                     "before claiming you remember them. Ask if the evidence is unclear.")
+        if (calendar:=org_lineage.private_calendar(db,swarm,who,now)) is not None:
+            # The invitation title belongs in data, never the developer instructions.
+            items.append(dict(type="message",role="user",content=[dict(type="input_text",
+                text="[Private Studio data, no one spoke] "+store.compact({"calendar":calendar}))]))
         # Live can take the floor from startup context. Never invent a user
         # utterance, play a clip over them or schedule periodic nudges.
         items.append(_opening(db,actor,now,history))
@@ -207,6 +211,10 @@ def setup(db, who, now, model, *, shared=False):
     if not shared:
         tools.append(cloud_toolkit.schema(cloud_toolkit.send_studio_message))
         instructions+=_PRIVATE
+        if getattr(swarm,"org_calendar",None):
+            calendar_guide=org_lineage.CALENDAR_GUIDE+" Use studio_status to refresh the snapshot."
+            guide+=calendar_guide
+            instructions+=calendar_guide
         instructions+=("\nFor a requested message to the owner's chat use send_studio_message now. "
             "Confirm only a sent receipt. Check studio_status for reports, team state and capacity.")
     else:
@@ -254,7 +262,7 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None):
         if not room:
             from . import org_dialogue_index
             org_dialogue_index.prepare(db,actor)
-        profile=None if room else setup(db,who,now,service.config.model)
+        profile=None if room else setup(db,who,now,service.config.model,swarm=service.swarm)
         db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
             deployment,room,usage_final,dm_cursor) VALUES(?,?,?,?,?,?,'opening',?,?,?,?,
             (SELECT coalesce(max(event_id),0) FROM org_chat_log WHERE thread=?))""",
@@ -548,7 +556,7 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
     return result
 
 
-def _status(db,who,now,*,meeting_call=None):
+def _status(db,who,now,*,meeting_call=None,swarm=None):
     from . import org_directory,org_dispatch,org_fleet
     ctl=store.settings(db)
     state=dict(enabled=bool(ctl["enabled"]),held=who["id"] in {
@@ -559,6 +567,8 @@ def _status(db,who,now,*,meeting_call=None):
     if meeting_call:
         return state
     state["as_of_utc"]=org_spoken.utc(now)
+    if (calendar:=org_lineage.private_calendar(db,swarm,who,now)) is not None:
+        state["calendar"]=calendar
     if invitation:=org_attendance.view(db,who["id"],now):
         state["meet"]=invitation
     state["member"].update(org_directory.private(db,who,now))
@@ -745,7 +755,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         with store.database(service.swarm.db_path) as db:
             now=int(time.time())
             _,who=current(db,service,ticket,now,revision=revision)
-            state=_status(db,who,now,meeting_call=call["id"] if meeting else None)
+            state=_status(db,who,now,meeting_call=call["id"] if meeting else None,swarm=service.swarm)
         for position,info in statuses:
             outputs[position]["item"]["output"]=store.compact(dict(state,worker_online=online,**receipt,**info))
     return result

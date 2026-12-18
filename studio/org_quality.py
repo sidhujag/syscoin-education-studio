@@ -213,6 +213,12 @@ def _items(db,actor,inputs,now,ids=None):
                                 commands=row["commands"],searches=row["searches"],
                                 budget_cents=row["cents"],reported_cents=row["spent"]))
         else:
+            # Additional retry instructions never replace the approved
+            # brief. Older assignments may have recorded a weaker selector.
+            try:
+                data.update(org_evidence._rule(data,bool(data.get("compute_trials")),prior=True))
+            except ValueError:
+                continue  # incompatible tests need a new assignment
             returns.append(dict(data,route=row["route"],max_cents=row["limit_cents"],reason=row["reason"]))
     return reviews,returns
 
@@ -424,7 +430,7 @@ def check_followup(db,who,now,context,choice,targets):
             or mandate.get("superseded") or choice["kind"]!=mandate["kind"]
             or sorted(choice.get("evidence_jobs",[]))!=sorted(r["request_id"] for r in mandate.get("compute_trials",()))
             or (mandate.get("trial_check") and
-                org_evidence._rule(choice,True)!=
+                org_evidence._rule(choice,True,mandate)!=
                 {k:mandate[k] for k in ("minimum_executions","trial_check")})
             or choice["cents"]>mandate["max_cents"] or
             (mandate["route"]=="helpers" and (choice["helpers"]<1 or choice.get("effort"))) or

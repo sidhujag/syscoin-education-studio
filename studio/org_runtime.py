@@ -7,6 +7,7 @@ import unicodedata
 
 from . import org_experiments, org_agenda, org_chat, org_coordination, org_decisions, org_direction, org_lineage, org_personality, org_recall, org_replies
 from . import cloud_sponsor, model as contract, org_capacity, org_dispatch, org_growth, org_brain as brain, org_roster as roster, org_work as work
+from . import org_primary_history
 from .org_store import DAY, Held, clean, compact, database, event, hire, member, remember, retire, settings
 from .model import StepError
 
@@ -581,6 +582,8 @@ def _sending(path, key, now, *, identity, turn_model, brief_context=None, inputs
             cloud_presence.turn(db,actor,key,brief_context,lookup=lookup)
         from . import org_expenses
         org_expenses.bind(db,now,f"turn:{key}","ordinary",actor)
+        if getattr(inputs,"primary_turn",None)==key:
+            org_primary_history.begin(db,key,brief_context,exchange)
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
         if offer_lookup and not offered:
             from .cloud_provider import WITHOUT_LOOKUP
@@ -1330,7 +1333,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 result=dict(result,other_answer=held,follow_up="",team_lesson="",messages=[])
                 memory=""
         if not held:
-            org_growth.capture(db,who,now,context,work_id,project_id,result["read"],observation)
+            org_growth.capture(db,who,now,context,work_id,project_id,result["read"],observation,
+                               replay=spec.get("_replay") if spec else None)
         elif project_id:
             # The project change committed before the unrelated task or vote
             # was held. Record only its pinned, independent signoff.
@@ -1380,10 +1384,12 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if not held:
         org_routes.choose(db,actor,now,context,result)
     from . import org_generated_tools
-    generated = None if held else org_generated_tools.apply(db,who,context,result,now,key,inputs)
-    guide = None if held else org_guides.apply(db,who,context,result,now)
-    skill = None if held else org_skills.apply(db,who,context,result,now,
-        looked_up=inputs.skill_choices.get(actor,()) if inputs else ())
+    executing = not held and (result.get("agent_tool") or result.get("skill"))
+    with org_primary_history.tool_charges(db,executing and getattr(inputs,"primary_turn",None),actor):
+        generated = None if held else org_generated_tools.apply(db,who,context,result,now,key,inputs)
+        guide = None if held else org_guides.apply(db,who,context,result,now)
+        skill = None if held else org_skills.apply(db,who,context,result,now,
+            looked_up=inputs.skill_choices.get(actor,()) if inputs else ())
     contribution = None if held else org_economy.apply(db,who,context,result,now)
     experiment=None if held else org_experiments.apply(db,who,now,context,result)
     from . import org_access,org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup
@@ -1690,11 +1696,13 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         focus,outlook=who["focus"],who["outlook"]
         memory=None
         result=dict(result,team_lesson="")
+    reports=[chat_report,report_id]
     if not retry and not pending_answer:
         # Bind once, after the outgoing messages have their final outcomes.
         messages=delivery["messages"]+followups
         for questions,body in separate:
             independent=event(db,now,actor,"progress","Additional answer",body)
+            reports.append(independent)
             org_lineage.inherit(db,"event",report_id,independent)
             org_review_links.bind(db,independent,set(org_review_links.copied(db,context,body)))
             org_chat.answer(db,actor,independent,questions)
@@ -1713,7 +1721,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # Bind what was actually delivered, including quoted evidence that
     # survived a separate action being held or a message failing to send.
     org_review_links.responses(db,context,report_id,group_answer)
-    if getattr(inputs,"primary_turn",None):
+    if getattr(inputs,"primary_turn",None) and org_primary_history.commit(db,inputs.primary_turn,
+            context,reports,group_answer,not (held or failures or rejected or pending_answer)):
         from . import org_primary
         org_primary.evaluate(db,inputs.primary_turn,chat_report,inputs.generated_tools)
     if chat_report!=report_id:
@@ -1895,6 +1904,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 packet,schema,instructions=calendar_review.request(who,now)
                 internal=dict(packet,contacts=list(brain._contacts(db,who,[]).values()))
             inputs=org_lineage.Inputs()
+            if isinstance(profile,org_primary.Selection):
+                inputs.primary_turn=key
             inputs.calendar_current=lambda db,at: calendar_review.current(db,swarm,pod.current_member(db),at)
             if profile:
                 inputs.member_route=lambda db,at: org_primary.current(db,swarm,actor,at,profile)
@@ -1912,6 +1923,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                         or not _provider_current(db,swarm,hosted_model) or not inputs.current(db,ended)):
                     raise Interrupted()
                 calendar_review.finish(db,who,packet,ended,result)
+                if getattr(inputs,"primary_turn",None):
+                    org_primary_history.delivered(db,inputs.primary_turn)
                 _complete_turn(db,settings(db),key,ended,usage,"Private calendar review")
             return True
         with database(path) as db:
@@ -1959,8 +1972,9 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 inputs.delegate_inference=profile.delegate
             if profile:
                 inputs.member_route=lambda db,at,pin=profile: org_primary.current(db,swarm,actor,at,pin)
-                instructions+=org_primary.offer(db,profile,context,schema)
             instructions+=org_replies.offer(db,who,now,context,schema,inputs,browse=offer_lookup)
+            if profile:
+                instructions+=org_primary.offer(db,profile,context,schema)
             instructions+=cloud_tools.private_dialogue(db,who,now,context,inputs,trace,browse=offer_lookup,
                                                         include_history=history)
             if offer_lookup:
@@ -2091,6 +2105,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                         or not inputs.current(db,ended)
                         or not exchange.finish(db,swarm,actor,ended,key,result)):
                     raise Interrupted()
+                if primary:
+                    org_primary_history.delivered(db,inputs.primary_turn)
                 _complete_turn(db,settings(db),key,ended,usage,"Community exchange")
             return True
         # A daemon drain stops new sends. Owner Stop, lease expiry and changed
@@ -2108,6 +2124,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             _live(db,key,int(clock()),identity=identity,model=model)
         phase = "checking the deliverable"
         spec = work.prepare(result["deliverable"],observation)
+        from . import org_repairs
+        org_repairs.prepare(path,actor,spec)
         phase = "checking the member's proposed changes"
         with database(path,write=True) as db:
             ended = int(clock())

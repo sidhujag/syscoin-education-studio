@@ -1,7 +1,7 @@
 """Adapter for an existing reserved Studio pod. No scheduler or credential changes."""
 from dataclasses import dataclass
 
-from . import cloud_tools, model
+from . import cloud_provider, cloud_tools
 from .agent_core import Step
 
 
@@ -57,7 +57,7 @@ class Hosted:
         return Step(key, "helper" if child else "model", action, evidence)
 
     def finish(self, step, result, usage):
-        if not model._matches(result, self.schema):
+        if not cloud_provider.matches_reply(result, self.schema):
             if self.exchange:
                 raise ValueError("The exchange response was incomplete.")
             raise ValueError("The turn did not match the member's role.")

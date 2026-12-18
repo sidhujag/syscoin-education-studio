@@ -1,0 +1,305 @@
+"""Supervised, exact-answer objectives for consenting personal workers.
+
+The trusted host holds the grading inputs. The coordinator sees commitments,
+offers and receipts. A worker receives only its own public assignment and the
+examples its operator has offered to use and distribute with generated tools.
+"""
+from dataclasses import asdict, dataclass
+import json
+import sqlite3
+
+from . import agent_inference, agent_local, agent_practice, agent_review, agent_tools, org_expenses
+from .agent_connector import Unavailable
+from .agent_mission import Mission
+from .agent_store import digest, identifier, text
+
+
+@dataclass(frozen=True)
+class Problem:
+    brief: str
+    expected: str
+    holdouts: list
+
+
+def _terms(people, problems, witness):
+    signed = {}
+    for member, person in people.items():
+        agent = person.agent
+        if not agent._studio or agent._binding.actor != member:
+            raise Unavailable("Attach the intended personal worker to Studio.")
+        signed[member] = [agent.identity, agent._binding.workspace, agent._binding.revision,
+                          person.calls, digest(person.examples)]
+    if len({s[1] for s in signed.values()}) != 1:
+        raise ValueError("All volunteers must be in the same workspace.")
+    return digest([signed, {k: asdict(v) for k, v in problems.items()},
+                   identifier(witness.version) if witness else None])
+
+
+def _delivery(agent, goal):
+    """Only this attempt. Never count tools or interpretations as extra model calls."""
+    with agent.store() as db:
+        state, answer = db.execute("SELECT state,result FROM goals WHERE id=?", (goal,)).fetchone()
+        attempts = agent_inference.deliveries(db, agent.actor, goal)
+        calls = [dict(r) for r in db.execute("""SELECT r.route,r.effort,r.state,r.elapsed_ms,
+                    r.usage_ref,r.inputs,r.outputs,r.cost FROM agent_model_runs r JOIN agent_model_steps s
+                    USING(actor,usage_ref) WHERE r.actor=? AND s.goal=? ORDER BY r.rowid""",
+                    (agent.actor, goal))]
+        steps = {phase: (json.loads(value), json.loads(receipt)) for phase, value, receipt in db.execute(
+                 "SELECT phase,value,receipt FROM checkpoints WHERE goal=? ORDER BY step", (goal,))}
+        tool = steps.get("tool", (None, {}))[1]
+        learned = steps.get("learn", (None,))[0]
+    return dict(goal=goal, state=state, answer=answer, attempts=attempts, calls=calls, tool=tool,
+                learned=learned, steps=list(steps))
+
+
+def _deliver(person, other, request, parent=""):
+    """A committed relay write and an inbox read are separate receipts."""
+    person.sync(only=request)
+    if not any(r["operation"] == request and r["state"] in ("delivered", "received", "answered")
+               for r in person.outbox()):
+        raise Unavailable("Check the sender's original delivery receipt.")
+    other.sync(only=request)
+    if not any(r["operation"] == request and r["parent"] == parent
+               and r["sender"] == person._binding.actor for r in other.inbox()):
+        raise Unavailable("Check the original peer delivery.")
+
+
+def _asked(person, other, operation):
+    """Select and transfer only the request. A private log is never the question."""
+    request = person.message(other._binding.actor, "Can you share a checked method for our assignment?",
+                             kind="question", operation=operation)
+    _deliver(person, other, request)
+    return dict(request=request, peer=other._binding.actor, calls=[])
+
+
+class Challenge:
+    """One call to tick advances at most one personal worker step or one contact.
+
+    Reopening needs the original terms. The operation ID, evaluation commitment
+    and active reservation survive worker restarts. No model receives the key.
+    """
+    def __init__(self, coordinator, key, *, objective, problems, volunteers, limit, witness=None):
+        self.board = Mission(coordinator, key)
+        if not volunteers or any(not p.agent._studio for p in volunteers):
+            raise Unavailable("Connect participating workers to the same Studio.")
+        self.people = {p.member: p for p in volunteers}
+        if (len(self.people) != len(volunteers) or len({p.agent.identity for p in volunteers}) != len(volunteers)
+                or any(coordinator.identity == p.agent.identity
+                or coordinator.actor in (p.agent.actor, p.member) for p in volunteers)):
+            raise ValueError("The coordinator and each volunteer need separate identities.")
+        self.objective = text(objective, 2000)
+        self.problems = problems
+        self.tasks = {}
+        self.witness = witness
+        self.commitment = _terms(self.people, problems, witness)
+        training, blind, targets = set(), set(), set()
+        for person in self.people.values():
+            if set(person.examples) - problems.keys():
+                raise ValueError("Choose examples only for a registered problem.")
+            for examples in person.examples.values():
+                agent_practice.assignment(examples, None)
+                training.update(row["input"].strip() for row in examples)
+        for case, problem in problems.items():
+            text(problem.brief, 59000)
+            text(problem.expected, 64000)
+            targets.update(line.strip() for line in problem.brief.splitlines())
+            targets.add(problem.brief.strip())
+            if problem.holdouts or any(case in p.examples for p in self.people.values()):
+                agent_tools._tests(problem.holdouts, dict(input="string", output="string"), minimum=2)
+                for row in problem.holdouts:
+                    if row["input"].strip() in blind:
+                        raise ValueError("Each independent review requires fresh examples.")
+                    blind.add(row["input"].strip())
+            for member, person in self.people.items():
+                need = identifier(f"{identifier(case)}:{identifier(member)}")
+                if need in self.tasks:
+                    raise ValueError("Give each assignment its own key.")
+                self.tasks[need] = (case, member)
+        if training.intersection(blind) or targets.intersection(training | blind):
+            raise ValueError("Keep demonstration, holdout and target inputs separate.")
+        self.board.start(self.objective, goals=self.tasks, limit=limit,
+                         participants={m: [k for k, (_, who) in self.tasks.items() if m == who]
+                                       for m in self.people},
+                         reviewers={coordinator.actor: list(self.tasks)}, commitment=self.commitment)
+
+    def _offers(self, plan):
+        # Ask only members offering practice now, not someone who merely
+        # has examples but is out of allowance or unable to work.
+        offers = []
+        for need in plan["missing"]:
+            case, member = self.tasks[need]
+            if case not in self.people[member].examples:
+                continue
+            offer = self.people[member].volunteer(objective=self.objective, case=case,
+                brief=self.problems[case].brief, need=need, jobs=plan["jobs"], teachers=set())
+            if offer:
+                offers.append(offer)
+        for need in plan["missing"]:
+            case, member = self.tasks[need]
+            if case in self.people[member].examples:
+                continue
+            teachers = {o.member for o in offers if o.method.startswith("practice:")
+                        and self.tasks[o.need][0] == case}
+            offer = self.people[member].volunteer(objective=self.objective, case=case,
+                brief=self.problems[case].brief, need=need, jobs=plan["jobs"], teachers=teachers)
+            if offer:
+                offers.append(offer)
+        return offers
+
+    def _respond(self, member, case, jobs, *, shared):
+        for job in jobs:
+            trace = job.get("trace", {})
+            if trace.get("peer") != member or self.tasks[job["need"]][0] != case:
+                continue
+            author = self.people[member].agent
+            request = trace["request"]
+            if not any(r["operation"] == request for r in author.inbox()):
+                raise Unavailable("The approved question is no longer available.")
+            try:
+                # The relay checks the original reply checksum on replay.
+                # Never send a different draft already queued by this person.
+                answer = author.reply(request, "A reviewed method is available for our assignment." if shared
+                                      else "I have no new reviewed method to share for this assignment.")
+            except ValueError:
+                raise Unavailable("A separate answer owns the original question.") from None
+            _deliver(author, self.people[job["member"]].agent, answer, request)
+
+    def _step(self, job, jobs):
+        case, member = self.tasks[job["need"]]
+        person = self.people[member]
+        agent, problem = person.agent, self.problems[case]
+        operation = job["operation"]
+        method, _, choice = job["method"].partition(":")
+        if method == "ask":
+            peer = self.people[choice].agent
+            if choice not in agent.contacts():
+                raise Unavailable("The chosen contact is no longer eligible.")
+            return _asked(agent, peer, operation), "inconclusive", "A peer received a request for a method."
+
+        effort, route = choice.split(":", 1)
+        goal = job.get("goal")
+        if not goal:
+            goal = agent.goal(self.objective, text=problem.brief, operation=operation,
+                examples=person.examples.get(case) if method == "practice" else None,
+                tool="auto" if method == "apply" else "", exact=method != "answer",
+                shared=method == "apply", contacts={}, require_route=True, evaluation=dict(check_id=operation,
+                        expected=problem.expected, reviewer=self.board.coordinator.actor))
+            if not self.board.bind_goal(operation, goal):
+                raise Unavailable("Recover the original worker's assignment first.")
+        with agent.store() as db:
+            original = db.execute("SELECT state,phase FROM goals WHERE id=?", (goal,)).fetchone()
+            if not original:
+                raise Unavailable("The restored slot lacks the original assignment.")
+            state, phase = original
+            if (state != "completed" and not db.execute(
+                    "SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone()):
+                raise Unavailable("Reconcile the outstanding work on its original device.")
+        if state in ("ready", "routing", "route_check") or (state == "held" and phase == "tool"):
+            # Keep the route fence through practice and the first inference.
+            # A lost shared tool response reuses its exact operation key.
+            state = agent.run(goal=goal, steps=2 if phase == "learn" else 1,
+                              route=route, effort=effort)["state"]
+        if state not in ("completed", "failed", "help"):
+            return dict(state=state, operation=operation, goal=goal)
+        trace = _delivery(agent, goal)
+        learned = trace["learned"]
+        if learned and learned["decision"] == "author":
+            review = agent_review.inspect_candidate(agent, {k: p.agent for k, p in self.people.items()},
+                      learned, objective=org_expenses.objective_id(self.objective), cases=problem.holdouts,
+                      goal=goal, demonstrations=digest(person.examples[case]))
+            trace["review"] = review
+            if not review["passed"]:
+                # Don't supersede the working personal method either. Repeating
+                # the finalization after a crash never rolls back its successor.
+                with agent.store(write=True) as db:
+                    if db.execute("SELECT 1 FROM agent_tools WHERE id=? AND author=? AND personal=?",
+                                  (learned["id"], agent.actor, learned["version"])).fetchone():
+                        agent_tools.rollback(db, agent.actor, learned["id"], learned["version"],
+                                             reason="Independent cases failed.", now=agent_local.now())
+                self._respond(member, case, jobs, shared=False)
+                return trace, "rejected", "The independent reviewer rejected the candidate."
+        if method == "practice":
+            self._respond(member, case, jobs, shared="review" in trace)
+        matched = (trace["state"] == "completed" and trace["answer"].strip() == problem.expected.strip()
+                   and any(x["passed"] for x in trace["attempts"]))
+        if matched and self.witness:
+            # The adapter owns its test and must replay the same attempt safely.
+            proof = self.witness.verify(case, trace["answer"], operation=operation)
+            trace["witness"] = dict(version=self.witness.version, proof=digest(proof))
+            if proof.get("passed") is not True:
+                agent.withdraw_evaluation(operation)
+                return trace, "rejected", "Independent verification failed."
+        return (trace, "verified", "Exact match on the unseen input.") if matched else (
+                trace, "rejected", "No independently verified answer.")
+
+    def tick(self):
+        try:
+            return self._advance()
+        except (Unavailable, OSError, sqlite3.OperationalError):
+            return dict(state="held", reason="Recheck the original connection and outstanding receipts.")
+
+    def _advance(self):
+        plan = self.board.inspect()
+        with self.board.coordinator.store() as db:
+            if db.execute("SELECT paused FROM person").fetchone()[0]:
+                return dict(state="paused")
+        if (plan["objective"] != self.objective or plan["commitment"] != self.commitment
+                or self.commitment != _terms(self.people, self.problems, self.witness)):
+            raise ValueError("The objective inputs, bindings or limits changed.")
+        # The board commits first. A restart between databases must still retire
+        # the check before the next route is chosen.
+        for past in plan["jobs"]:
+            if past["state"] == "withdrawn" and past.get("trace", {}).get("goal"):
+                agent = self.people[past["member"]].agent
+                with agent.store() as db:
+                    pending = db.execute("""SELECT 1 FROM agent_model_checks
+                        WHERE actor=? AND check_id=? AND NOT withdrawn""",
+                        (agent.actor, past["operation"])).fetchone()
+                if pending:
+                    agent.withdraw_evaluation(past["operation"])
+        if not plan["missing"]:
+            return dict(state="completed")
+        job = plan["active"]
+        if not job:
+            offers = self._offers(plan)
+            try:
+                job = self.board.select(offers, version=plan["version"])
+            except ValueError:
+                if self.board.inspect()["version"] != plan["version"]:
+                    return dict(state="busy")
+                raise
+        if not job:
+            return dict(state="held", missing=plan["missing"], available=plan["available"])
+        if job["state"] == "reserved" and not self.board.begin(job["operation"]):
+            return dict(state="busy")
+        with self.people[job["member"]].agent.store() as db:
+            if db.execute("SELECT paused FROM person").fetchone()[0]:
+                return dict(state="paused")
+        result = self._step(job, plan["jobs"])
+        if isinstance(result, dict):
+            return result
+        trace, outcome, note = result
+        trace["operation"] = job["operation"]
+        if len(trace.get("answer", "").encode()) > 8000:
+            # Keep the exact delivery in the assigned worker's durable goal.
+            trace["answer_digest"] = digest(trace.pop("answer"))
+        calls = trace["calls"]
+        known = all(c["cost"] is not None for c in calls)
+        complete = (known and not trace.get("tool") and not trace.get("learned")
+                    and not any(a["missing_prices"] for a in trace.get("attempts", ())))
+        cost = sum(c["cost"] for c in calls) if complete else None
+        return self.board.finish(job["operation"], reviewer=self.board.coordinator.actor,
+                                 outcome=outcome, evidence=digest(trace), trace=trace, note=note,
+                                 calls=len(calls), peak=len(calls), cost_micros=cost,
+                                 elapsed_ms=sum(c["elapsed_ms"] or 0 for c in calls))
+
+    def withdraw(self, operation, reason):
+        """Revoke support from the board and the personal route evidence. Preserve every charge."""
+        jobs = {r["operation"]: r for r in self.board.inspect()["jobs"]}
+        if operation not in jobs or "trace" not in jobs[operation]:
+            raise ValueError("Choose a measured attempt.")
+        affected = self.board.withdraw(operation, reason)
+        for key in affected:
+            if jobs[key].get("trace", {}).get("goal"):
+                self.people[jobs[key]["member"]].agent.withdraw_evaluation(key)
+        return affected

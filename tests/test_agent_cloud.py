@@ -145,6 +145,53 @@ with deployment() as fleet:
             self.assertFalse(any(VALUE.encode() in row[0] for row in pg.execute(
                 "SELECT payload FROM agent_snapshot_blocks")))
 
+    @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+    def test_cooperation_reopens_encrypted_slots_with_a_separate_studio(self):
+        from studio.pg_workspace import Workspace
+        from tests.test_agent_cooperation import charter, advance
+
+        with pg_pool() as team:
+            app = Workspace(team, ROOT / "sources")
+            charter(None, workspace=app, slots=self.fleet, create=True)
+            def reopen():
+                return charter(None, workspace=app, slots=cloud.Fleet(self.pool, self.key))
+            result = advance(reopen)
+            self.assertEqual(len([j for j in result["jobs"] if j["state"] == "verified"]), 4)
+            self.assertEqual([r["trace"]["review"]["passed"] for r in result["jobs"]
+                              if "review" in r["trace"]], [True, False])
+            self.assertEqual(reopen().tick()["state"], "completed")
+
+    @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+    def test_slot_adapter_discovers_shared_tools_without_draining_the_outbox(self):
+        from studio.agent_connector import Studio
+        from studio.pg_workspace import Workspace
+        from tests.test_agent_cooperation import charter, advance, OBJECTIVE, example
+
+        with pg_pool() as team:
+            app = Workspace(team, ROOT / "sources")
+            terms = dict(workspace=app, slots=self.fleet, include_update=False)
+            charter(None, create=True, **terms)
+            advance(lambda: charter(None, **terms))
+            person = Agent(self.fleet.slot("protocol"))
+            adapter = Studio(app, "protocol")
+            person.connect(adapter, reconcile=False)
+            op = person.message("auxpow", "Independent pending question.")
+            task = person.goal(OBJECTIVE, text=example("proof", "z")["input"],
+                               tool="auto", shared=True, exact=True)
+            def wake():
+                return cloud.Fleet(self.pool, self.key).tick(
+                    ["protocol"], studios={"protocol": adapter}, steps=3)
+            self.assertEqual(wake(), {"protocol": "completed"})
+            with person.store() as db:
+                self.assertEqual(db.execute("SELECT result FROM goals WHERE id=?", (task,)).fetchone()[0], "proof")
+            self.assertEqual(next(r["state"] for r in person.outbox() if r["operation"] == op), "queued")
+            team.close()
+            task = person.goal("What succeeded?", text="The local build succeeded.")
+            self.assertEqual(wake(), {"protocol": "completed"})
+            with person.store() as db:
+                self.assertEqual(db.execute("SELECT result FROM goals WHERE id=?", (task,)).fetchone()[0],
+                                 "The local build succeeded.")
+
     def test_personal_agent_runs_while_studio_pool_is_closed_then_delivers_once(self):
         from studio.agent_connector import Studio, WorkspaceOffline
         from studio.pg_store import Pool

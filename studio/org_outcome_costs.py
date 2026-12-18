@@ -95,7 +95,7 @@ def _finish(key,data):
             data[field]=(data["reported_micros"]+n//2)//n if n and settled else None
     # The raw API preserves an explicit zero peak for active managed work.
     # A row of token counts with no monetary reports has no USD subtotal.
-    if (key in ("ordinary","helper","voice","rentals","compute","tool_runs")
+    if ((key in ("ordinary","helper","voice","rentals","compute","tool_runs") or data.get("unallocated_attempts"))
             and data["unknown"]==data["attempts"] and not data["reported_micros"]):
         data["reported_micros"]=None
     return _money(data)
@@ -109,6 +109,7 @@ def _money(data):
 
 def _bills(ledger,objective,reports,bills,group,people):
     """One charge per invoice. Never guess at cross-member or cross-goal splits."""
+    unallocated=set()
     for charge,total,shares,unsettled in bills:
         external=charge.startswith("bill:")
         lines=[(objective(f"study:{s}"),reports[s][0],share)
@@ -119,7 +120,10 @@ def _bills(ledger,objective,reports,bills,group,people):
         group["charges"]=group.get("charges",0)+1
         if unsettled:
             group["unknown"]=max(group["unknown"],1)
-        if len(lines)>1:
+        # Linking a portable bill to one study does not establish that its
+        # lead owns the entire expense. Honor explicit study shares as usual.
+        shared=len({x[1] for x in lines})>1 or ledger.portable_owners.get(charge,"") is None
+        if len(lines)>1 or shared:
             group["shared_invoices"]=group.get("shared_invoices",0)+1
         split=lines[0][2] is not None
         by_goal={}
@@ -130,17 +134,17 @@ def _bills(ledger,objective,reports,bills,group,people):
                 # A pre-migration study may itself be unattributed. Combine
                 # its share with the unassigned balance before deduplication.
                 by_goal[org_expenses.LEGACY]=left
+        if shared and not split and total:
+            group["unallocated_micros"]=group.get("unallocated_micros",0)+total
+            unallocated.update(s for s in shares if s in reports)
         for key,actor,share in lines:
             if split:
                 by_goal[key]=by_goal.get(key,0)+share
+                if actor in people and total is not None:
+                    people[actor]["reported_micros"]+=share
             else:
                 by_goal[key]=total
-            if actor in people:
-                if total is None or (not split and len({x[1] for x in lines})>1):
-                    people[actor]["unknown"]=max(people[actor]["unknown"],1)
-                elif split:
-                    people[actor]["reported_micros"]+=share
-        if people and not split and len({x[1] for x in lines})==1:
+        if people and not split and not shared:
             people[lines[0][1]]["reported_micros"]+=total or 0
         if not split and len(by_goal)>1:
             by_goal={org_expenses.LEGACY:total}
@@ -151,6 +155,14 @@ def _bills(ledger,objective,reports,bills,group,people):
             # The original usage ledger owns this price. Its late reports
             # stay authoritative even after the study review has closed.
             group["linked_charges"]=group.get("linked_charges",0)+1
+    # A study can cite multiple shared bills. Count its missing share once,
+    # without duplicating a missing-price flag already on that study.
+    for study in unallocated:
+        actor,values=reports[study]
+        if actor in people and not values["unknown"]:
+            member=people[actor]
+            member["unknown"]+=1
+            member["unallocated_attempts"]=member.get("unallocated_attempts",0)+1
 
 
 def snapshot(db, now, *, members=False, objectives=None, receipts=None):
@@ -159,16 +171,19 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None):
     people={}
 
     tasks_by_goal={}
-    def add(key,actor,values,task_goal=None):
-        totals=[groups.setdefault(key,{})]
+    def accumulate(total,values):
+        total["attempts"]=total.get("attempts",0)+1
+        for name,value in values.items():
+            total[name]=total.get(name,0)+value
+
+    def add(key,actor,values,task_goal=None,*,unallocated=False):
+        accumulate(groups.setdefault(key,{}),values)
         if task_goal is not None:
-            totals.append(tasks_by_goal.setdefault(task_goal,{}))
+            accumulate(tasks_by_goal.setdefault(task_goal,{}),values)
         if members:
-            totals.append(people.setdefault(key,{}).setdefault(actor,{}))
-        for total in totals:
-            total["attempts"]=total.get("attempts",0)+1
-            for name,value in values.items():
-                total[name]=total.get(name,0)+value
+            if unallocated:
+                values=dict(values,reported_micros=0,unknown=True,unallocated_attempts=1)
+            accumulate(people.setdefault(key,{}).setdefault(actor,{}),values)
 
     ledger=org_expenses.Ledger(db)
     refs=org_cost_sources.identities(db) if receipts is not None else org_expenses.identities(db)
@@ -213,21 +228,28 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None):
             ledger.add(objective(ref),key,ref,amount if amount or not values["unknown"] else None,
                        unknown=values["unknown"],outcomes=values["outcomes"] if key=="tasks" else 0,**data)
     # Standalone agents can import the same opaque usage identity repeatedly.
-    # A single receipt covering several sends is charged once per category.
+    # Charge each category once, but decide member attribution from the
+    # entire receipt. An explicit zero leaves no amount to divide.
     seen=set()
     for goal,kind,actor,usage,charge,price,state,inputs,outputs in org_expenses.portable(db):
+        owner=ledger.portable_owners[charge]
         if kind=="tools":
             kind="tool_runs"
             if (receipts is not None and usage==charge and usage.startswith("wasm:")
                     and state in ("completed","failed")):
-                receipts.add(refs,usage,kind,actor,dict(unknown=price is None,reported_micros=price))
+                receipts.add(refs,usage,kind,owner,dict(unknown=price is None,reported_micros=price))
         first=(kind,charge) not in seen
         seen.add((kind,charge))
         add(kind,actor,dict(unknown=price is None,reported_micros=(price or 0) if first else 0,
                            pending=state in org_expenses._OPEN,failed=state in org_expenses._TERMINAL,
                            inputs=inputs or 0,outputs=outputs or 0,
                            missing_usage=kind in ("ordinary","helper") and (inputs is None or outputs is None),
-                           outcomes=0))
+                           outcomes=0),unallocated=owner is None and bool(price))
+        if first and owner is None:
+            group=groups[kind]
+            group["shared_invoices"]=group.get("shared_invoices",0)+1
+            if price:
+                group["unallocated_micros"]=group.get("unallocated_micros",0)+price
     if objectives is not None:
         active=org_expenses.current(db)
         for key in sorted(ledger.rows,key=lambda k:(k!=active,k)):

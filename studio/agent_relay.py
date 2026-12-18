@@ -487,7 +487,7 @@ def listing(agent, *, incoming):
                 subject,body AS text,state,reason,created AS created_at FROM relay_out ORDER BY rowid""")]
 
 
-def exchange(agent):
+def exchange(agent, *, only=None):
     """Synchronize once. Never invoke an inference worker from this path."""
     studio = agent._studio
     binding = getattr(agent, "_binding", None)
@@ -495,7 +495,7 @@ def exchange(agent):
         if not _present(db, "relay_port"):
             return []
         queue = list(db.execute("""SELECT * FROM relay_out WHERE state IN ('queued','unknown','held')
-                                     ORDER BY rowid"""))
+                                     AND (? IS NULL OR operation=?) ORDER BY rowid""", (only, only)))
         if not studio or db.execute("SELECT paused FROM person").fetchone()[0]:
             return [dict(operation=r["operation"], state=r["state"], reason="Resume and reconnect to Studio.")
                     for r in queue]
@@ -503,7 +503,7 @@ def exchange(agent):
     with agent.store(write=True) as db:
         if not binding.relay:
             db.execute("UPDATE relay_out SET state='held',reason='Request current relay permission.' "
-                       "WHERE state IN ('queued','held','unknown')")
+                       "WHERE state IN ('queued','held','unknown') AND (? IS NULL OR operation=?)", (only, only))
             return [dict(operation=r["operation"], state="held", reason="Request current relay permission.")
                     for r in queue]
         generation = uuid4().hex
@@ -547,6 +547,13 @@ def exchange(agent):
                           (encode(peers), generation)).rowcount:
             return list(changes.values())
         previous = {row["operation"]: row["data"] for row in db.execute("SELECT * FROM relay_in")}
+        if only is not None:
+            # Refresh this exchange and its parent only. Still retire a
+            # previously read message that is no longer visible.
+            wanted = {only, items.get(only, {}).get("parent")}
+            received.update({op: None for op in previous if op in items and op not in wanted})
+            pending = [entry for entry in pending if entry["operation"] in wanted]
+            items = {op: entry for op, entry in items.items() if op in wanted}
         for op, entry in items.items():
             if changes.get(op, {}).get("state") in ("unknown", "held"):
                 continue

@@ -81,4 +81,14 @@ If a scored assignment relies on Studio results, attach the supporting request I
 | `meet_target` | Every linked execution reached its own recorded benchmark target. |
 | `miss_target` | Every linked execution missed its target. |
 
+Studio keeps the measurement and minimum count on a research proposal when the manager or owner confirms it. The approved brief and success criterion both count. One can state how many executions are required while the other specifies the comparison. A retry uses the original brief, check and execution IDs alongside any new instructions.
+
+An equal-output requirement needs at least two distinct executions with matching recorded outputs. Choosing `observe` or a benchmark test cannot replace that requirement. Studio rejects a conflicting selection before reserving funds and checks the receipts again before granting credit.
+
+For an open investigation, write “Use two distinct executions from the Studio compute pool. Report both recorded values.” Studio requires two receipts even when no comparison is specified. “Do not require equal outputs” allows different observations while keeping that minimum. It cannot cancel a separately approved equality requirement.
+
+For a literature review, attribute the figures to their source. “Summarize the two executions described by the authors” calls for a citation. “Reproduce the paper's two executions using the Studio compute pool” requires two local receipts. Check the minimum and comparison on the saved assignment before launch.
+
+Older observations count toward an equality requirement only when the saved executions actually match. Studio retains unsupported votes and charges for audit, excludes the result from verified experience and cost per verified outcome, and flags any dependent promotion for reassessment. If no verified results remain, the average is unavailable.
+
 The reviewer assesses the full question and quotes the supporting results. The worker checks the declared conditions against the saved observations. These checks cannot establish the truth of arbitrary claims in prose. Rewording an answer or citing a cache entry for the same execution set earns the author no additional milestone. Correcting or withdrawing a source invalidates dependent credit.

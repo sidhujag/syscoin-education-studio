@@ -1,0 +1,193 @@
+"""Per-goal collaboration. Rank descriptions locally and pin one approved operation."""
+import json
+import re
+import sqlite3
+
+from . import agent_relay, agent_tools, agent_wasm
+from .agent_store import encode, identifier, text
+
+
+_QUESTION = "Can you suggest a reviewed tool I can use?"
+_UNAVAILABLE = (ValueError, OSError, sqlite3.OperationalError)
+
+
+def _install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS goal_collaboration(
+        goal TEXT PRIMARY KEY REFERENCES goals(id), workspace TEXT NOT NULL, actor TEXT NOT NULL,
+        revision INTEGER NOT NULL, shared INTEGER NOT NULL, questions TEXT NOT NULL, exact INTEGER NOT NULL)""")
+
+
+def configure(db, agent, goal, *, shared=False, contacts=None, exact=False):
+    """Pin sharing to this device and the exact Studio grant the operator selected."""
+    if type(shared) is not bool or type(exact) is not bool or contacts is not None and not isinstance(contacts, dict):
+        raise ValueError("Choose whether to use shared tools and supply a contact mapping.")
+    phase, = db.execute("SELECT phase FROM goals WHERE id=?", (goal,)).fetchone()
+    if exact and phase not in ("learn", "plan"):
+        raise ValueError("Exact output requires a tool or practice assignment.")
+    if not shared and not contacts and not exact:
+        return
+    binding = getattr(agent, "_binding", None) if shared or contacts else None
+    if (shared or contacts) and (not binding or binding.identity != agent.identity):
+        raise ValueError("Connect to the intended Studio before choosing shared tools or contacts.")
+    approved = dict(binding.peers) if binding else {}
+    if contacts is None:
+        contacts = {peer: _QUESTION for peer in list(approved)[:8]}
+    if len(contacts) > 8:
+        raise ValueError("Select at most eight collaborators.")
+    questions = {}
+    for peer, question in contacts.items():
+        if identifier(peer) not in approved:
+            raise ValueError("Choose an approved Studio contact.")
+        questions[peer] = (approved[peer], text(question, 1200))
+    _install(db)
+    issuer = (binding.workspace, binding.actor, binding.revision) if binding else ("", "", 0)
+    # Practice keeps the selected implementation local even after it moves
+    # from learning to planning. A later explicit replan can opt in afresh.
+    db.execute("INSERT INTO goal_collaboration VALUES(?,?,?,?,?,?,?)",
+               (goal, *issuer, shared and phase != "learn", encode(questions), exact))
+
+
+def exact(db, goal):
+    return bool(agent_relay._present(db, "goal_collaboration") and
+                db.execute("SELECT 1 FROM goal_collaboration WHERE goal=? AND exact", (goal,)).fetchone())
+
+
+def reselect(db, agent, goal, *, shared=False, contacts=None):
+    """Retain the requested output format. Old transfer and contact choices do not follow a replan."""
+    direct = exact(db, goal)
+    if agent_relay._present(db, "goal_collaboration"):
+        db.execute("DELETE FROM goal_collaboration WHERE goal=?", (goal,))
+    configure(db, agent, goal, shared=shared, contacts=contacts, exact=direct)
+
+
+def snapshot(db):
+    """Only the output format is portable. Never transfer contact or execution permission."""
+    if not agent_relay._present(db, "goal_collaboration"):
+        return []
+    return [r[0] for r in db.execute("SELECT goal FROM goal_collaboration WHERE exact ORDER BY goal")]
+
+
+def restore(db, records):
+    if not isinstance(records, list) or len({identifier(goal) for goal in records}) != len(records):
+        raise ValueError("Choose a valid list of exact-output goals.")
+    if records:
+        _install(db)
+        for goal in records:
+            if not db.execute("SELECT 1 FROM goals WHERE id=? AND phase!='answer'", (goal,)).fetchone():
+                raise ValueError("Choose an existing tool assignment.")
+            db.execute("INSERT INTO goal_collaboration VALUES(?,'','',0,0,'{}',1)", (goal,))
+
+
+def _selection(db, binding, goal):
+    if not binding or not agent_relay._present(db, "goal_collaboration"):
+        return None
+    return db.execute("""SELECT shared,questions FROM goal_collaboration
+        WHERE goal=? AND workspace=? AND actor=? AND revision=?""",
+        (goal, binding.workspace, binding.actor, binding.revision)).fetchone()
+
+
+def _directory(db, agent):
+    studio, binding = agent._studio, getattr(agent, "_binding", None)
+    if not studio or not binding or not binding.relay:
+        return {}
+    try:
+        book = agent_relay._book(db, agent)
+        if (binding.workspace, binding.actor, binding.revision) != (book["workspace"], book["actor"], book["revision"]):
+            return {}
+        saved = json.loads(book["contacts"])
+        live = studio.directory(binding)
+        if studio is agent._studio and binding is agent._binding:
+            return {peer: (target, role) for peer, (target, role) in live.items() if saved.get(peer) == target}
+    except _UNAVAILABLE:
+        pass
+    return {}
+
+
+def contacts(agent):
+    """List the currently connected agent's eligible contact IDs and roles, without reading messages."""
+    with agent.store() as db:
+        return {peer: role for peer, (_, role) in _directory(db, agent).items()}
+
+
+def questions(db, agent, goal):
+    """A replacement or reauthorization cannot inherit a question selected for an earlier contact."""
+    binding = getattr(agent, "_binding", None)
+    task = _selection(db, binding, goal)
+    if not task or not (selected := json.loads(task["questions"])):
+        return {}
+    return {peer: (selected[peer][1], role, target)
+            for peer, (target, role) in _directory(db, agent).items()
+            if binding is agent._binding and peer in selected and selected[peer][0] == target}
+
+
+def _shared(db, agent, row, value):
+    # Only an explicit argument or a line of the supplied brief may be used
+    # in Studio. Planning over selected personal memories stays private.
+    if not agent or row["phase"] == "learn" or (value is None and row["memories"] != "[]"):
+        return [], None
+    studio, binding = agent._studio, getattr(agent, "_binding", None)
+    task = _selection(db, binding, row["id"])
+    if not studio or not task or not task["shared"]:
+        return [], None
+    try:
+        methods = studio.methods(binding)
+        if studio is agent._studio and binding is agent._binding:
+            return methods, (studio, binding)
+    except _UNAVAILABLE:
+        pass
+    return [], None
+
+
+def _terms(source):
+    return set(re.findall(r"\w+", source.casefold()))
+
+
+def ranked(db, actor, row, value, agent=None):
+    """Filter by type before ranking. A matching format in the input can separate similar tools."""
+    learning = row["phase"] == "learn"
+    local = agent_tools.discover(db, actor, row["objective"] if learning else "")
+    cards = [card for card in local if card["author"] == actor]
+    shared, _ = _shared(db, agent, row, value)
+    cards.extend(shared)
+    return rank(cards, row, value)
+
+
+def rank(cards, row, value=None):
+    """Use the same compatibility, relevance and tie rules when volunteering and running."""
+    learning = row["phase"] == "learn"
+    goal = row["objective"].strip().casefold()
+    objective = _terms(goal)
+    source = row["brief"] if value is None else value
+    evidence = _terms(source) - objective if isinstance(source, str) else set()
+    matches = []
+    for card in cards:
+        if row["tool"] not in ("", "auto", card["name"], card["id"]):
+            continue
+        if learning and card["contract"] != dict(input="string", output="string"):
+            continue
+        try:
+            agent_wasm.encode(value if value is not None else "", card["contract"]["input"])
+        except ValueError:
+            continue
+        terms = _terms(card["name"] + " " + card["purpose"])
+        score = (card["name"].strip().casefold() == goal, len(terms & objective), len(terms & evidence))
+        if row["tool"] == "auto" and not any(score):
+            continue
+        # Prefer an equally relevant local implementation, including the
+        # personal copy of a version this agent has contributed to Studio.
+        matches.append(((*score, "operation" not in card), card))
+    return sorted(matches, key=lambda item: item[0], reverse=True)
+
+
+def pin(card):
+    fields = ("id", "version", "digest", "name")
+    if "operation" in card:
+        fields += ("shared", "kind", "actor", "operation", "revision")
+    return {key: card[key] for key in fields}
+
+
+def current(db, agent, row, selected):
+    """Pass the verified connection through to dispatch. A switch cannot redirect the call."""
+    methods, connection = _shared(db, agent, row, json.loads(row["arguments"]))
+    if any(pin(card) == selected for card in methods):
+        return connection

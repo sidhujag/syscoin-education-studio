@@ -110,11 +110,30 @@ class Agent:
             return agent_inference.undo(db, self.actor, now=agent_local.now(),
                     objective=org_expenses.objective_id(objective) if objective else "")
 
+    def contacts(self):
+        """Return currently eligible peer IDs and roles without fetching their messages."""
+        from . import agent_discovery
+        return agent_discovery.contacts(self)
+
+    def evaluate(self, goal, *, reviewer, check_id, expected):
+        """Register an independent check before work begins. Never include the answer in the prompt."""
+        with self.store(write=True) as db:
+            return agent_inference.evaluate(db, self.actor, goal=goal, reviewer=reviewer,
+                                            check_id=check_id, expected=expected)
+
+    def withdraw_evaluation(self, check_id):
+        """Remove the check's influence on future choices while retaining the attempt ledger."""
+        with self.store(write=True) as db:
+            return agent_inference.withdraw(db, self.actor, check_id)
+
     def goal(self, objective, *, text="", tool="", args=None, memories=(), context="private",
-             examples=None):
+             examples=None, shared=False, contacts=None, exact=False, operation="", evaluation=None,
+             require_route=False):
         """Pin selected personal inputs. Unselected memories are never inferred or synchronized."""
         key = uuid4().hex
         phase = "plan" if tool else "answer"
+        if type(require_route) is not bool or (require_route and not operation):
+            raise ValueError("A reserved route requires a durable assignment ID.")
         if examples is not None:
             from .agent_practice import assignment
             if tool:
@@ -126,6 +145,23 @@ class Agent:
         if context not in ("private", "minimal") or selected and context != "private":
             raise ValueError("Personal memories require a private context.")
         with self.store(write=True) as db:
+            if operation:
+                # Device-only. A host can lose the assignment acknowledgment before
+                # it has a goal ID. Never make that a reason to buy a second answer.
+                identifier(operation)
+                binding = getattr(self, "_binding", None) if shared or contacts else None
+                signature = digest([objective, text, tool, args, selected, context, phase, exact,
+                                    shared, contacts, evaluation, require_route, binding and
+                                    [binding.workspace, binding.actor, binding.revision]])
+                db.execute("""CREATE TABLE IF NOT EXISTS goal_operations(
+                    operation TEXT PRIMARY KEY, signature TEXT NOT NULL,
+                    goal TEXT UNIQUE NOT NULL REFERENCES goals(id))""")
+                prior = db.execute("SELECT signature,goal FROM goal_operations WHERE operation=?",
+                                   (operation,)).fetchone()
+                if prior:
+                    if prior["signature"] != signature:
+                        raise ValueError("This operation belongs to a different assignment.")
+                    return prior["goal"]
             if any(not db.execute("SELECT 1 FROM memories WHERE id=?", (identifier(k),)).fetchone() for k in selected):
                 raise ValueError("Choose a memory from this agent.")
             db.execute("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
@@ -136,10 +172,25 @@ class Agent:
             # Restores can continue a prior step locally. Only newly created
             # goals can acquire a new billable request on another device.
             db.execute("INSERT INTO originated VALUES(?)", (key,))
+            if operation:
+                db.execute("INSERT INTO goal_operations VALUES(?,?,?)", (operation, signature, key))
+            if shared is not False or contacts is not None or exact is not False:
+                from . import agent_discovery
+                agent_discovery.configure(db, self, key, shared=shared, contacts=contacts, exact=exact)
+            if evaluation is not None:
+                if not isinstance(evaluation, dict) or set(evaluation) != {"check_id", "expected", "reviewer"}:
+                    raise ValueError("Supply one independent check for this assignment.")
+                agent_inference.evaluate(db, self.actor, goal=key, **evaluation)
+            if require_route:
+                # A generic worker must not buy an answer on a default provider
+                # between accepting a reserved job and starting its named route.
+                agent_store.reserve_goal(db, key)
+                db.execute("UPDATE goals SET state='route_check',reason=? WHERE id=?",
+                           ("Waiting for the selected worker route.", key))
             agent_local._prompt(db, db.execute("SELECT * FROM goals WHERE id=?", (key,)).fetchone())
         return key
 
-    def replan(self, goal, *, tool, args=None):
+    def replan(self, goal, *, tool, args=None, shared=False, contacts=None):
         """Retire a held tool choice without reusing its operation ID."""
         with self.store(write=True) as db:
             row = db.execute("""SELECT * FROM goals WHERE id=? AND state IN ('help','failed','unknown')
@@ -149,8 +200,8 @@ class Agent:
             # Older stores could report help after a tool rollback while a
             # model request at the same step was still awaiting a receipt.
             keys = [agent_local._step(self.identity, row).key]
-            if not row["step"]:
-                keys.append(agent_local.decision_key(self.identity, goal))
+            if not row["step"] or agent_local.decision_retry(db, row):
+                keys.append(agent_local.decision_key(self.identity, goal, row["step"]))
             for key in keys:
                 receipt = agent_inference.receipt(db, self.actor, key)
                 if receipt and receipt["state"] == "unknown":
@@ -166,12 +217,17 @@ class Agent:
                 arguments = plain(encode(args), 64000)
             db.execute("""UPDATE goals SET tool=?,arguments=?,step=step+1,state='ready',phase='plan',
                           reason='' WHERE id=?""", (plain(tool, 300), arguments, goal))
+            from . import agent_discovery
+            agent_discovery.reselect(db, self, goal, shared=shared, contacts=contacts)
 
     def _tool_receipt(self, db, result):
         """Keep the original validation record, but only report an active version as usable."""
-        if result.get("historical") or (result["ok"] and not db.execute(
-                "SELECT 1 FROM agent_tools WHERE id=? AND author=? AND personal=?",
-                (result["id"], self.actor, result["version"])).fetchone()):
+        try:
+            if result["ok"]:
+                agent_tools.publish(db, self.actor, result["id"], result["version"])
+        except ValueError:
+            result = dict(result, historical=True)
+        if result.get("historical"):
             return dict(result, state="held", ok=False, historical=True,
                         error="This receipt is historical. Use a new request ID to test a new version.")
         return result
@@ -216,14 +272,23 @@ class Agent:
         """Only a confirmed failed model call can yield a new attempt."""
         with self.store(write=True) as db:
             row = db.execute("""SELECT * FROM goals WHERE id=? AND state='failed'
-                AND phase IN ('answer','plan','summarize') AND lease=''""", (goal,)).fetchone()
+                AND phase IN ('learn','answer','plan','summarize') AND lease=''""", (goal,)).fetchone()
             receipt = row and agent_inference.receipt(db, self.actor, agent_local._step(self.identity, row).key)
+            # A regular run can follow a failed decision at the same step.
+            # Its receipt then owns the retry, even if it is uncertain.
+            decision = None
+            if row and not receipt and (not row["step"] or agent_local.decision_retry(db, row)):
+                key = agent_local.decision_key(self.identity, goal, row["step"])
+                decision = receipt = agent_inference.receipt(db, self.actor, key)
             if not receipt or receipt["state"] != "failed":
                 raise ValueError("Reconcile the original provider receipt before retrying.")
+            history = dict(usage_ref=receipt["usage_ref"], plan_digest=receipt["plan_digest"])
+            if decision:
+                history["decision"] = dict(route=decision["route"], effort=decision["effort"])
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)", (goal, row["step"], "failed",
-                       encode(row["reason"]), encode({"usage_ref": receipt["usage_ref"],
-                           "plan_digest": receipt["plan_digest"]}), agent_local.now()))
-            db.execute("UPDATE goals SET step=step+1,state='ready',reason='' WHERE id=?", (goal,))
+                       encode(row["reason"]), encode(history), agent_local.now()))
+            db.execute("UPDATE goals SET step=step+1,state=?,reason='' WHERE id=?",
+                       ("decision_retry" if decision else "ready", goal))
 
     def run(self, *, goal="", route="", effort="", steps=1, decide=False):
         """Advance one goal. Opt in to a model decision on its first step only."""
@@ -248,11 +313,14 @@ class Agent:
                     goal["request_id"] = agent_local._step(self.identity, goal).key
                     # A named ordinary run can follow a failed decision at
                     # the same step. Its receipt then owns recovery.
-                    if (not goal["step"] and goal["state"] != "ready"
+                    retry = agent_local.decision_retry(db, goal)
+                    if ((retry or not goal["step"] and goal["state"] != "ready")
                             and not agent_inference.receipt(db, self.actor, goal["request_id"])):
-                        key = agent_local.decision_key(self.identity, goal["id"])
-                        if goal["state"] == "deciding" or agent_inference.receipt(db, self.actor, key):
+                        key = agent_local.decision_key(self.identity, goal["id"], goal["step"])
+                        if retry or goal["state"] == "deciding" or agent_inference.receipt(db, self.actor, key):
                             goal["request_id"] = key
+                    if goal["state"] == "decision_retry":
+                        goal["state"] = "ready"
                 if goal["deadline"] > agent_local.now() and goal["state"] != "completed":
                     goal.update(state="running", reason="A step is active. Use resume --recover only after a crash.")
             checkpoints = [dict(r, value=json.loads(r["value"]), receipt=json.loads(r["receipt"]))
@@ -333,12 +401,15 @@ class Agent:
                 raise ValueError("That operation refers to another revision of the material.")
         return operation
 
-    def sync(self):
-        """Send queued selections, query uncertain receipts and leave stale selections on hold."""
+    def sync(self, *, only=None):
+        """Reconcile queued work. A scoped sync can send only the named selection or message."""
         from .agent_connector import Unavailable, WorkspaceOffline, operation_key
+        if only is not None:
+            identifier(only)
         with self.store() as db:
             pending = list(db.execute("""SELECT * FROM selected
-                WHERE state IN ('queued','held','unknown','withdrawing') ORDER BY rowid"""))
+                WHERE state IN ('queued','held','unknown','withdrawing')
+                AND (? IS NULL OR operation=?) ORDER BY rowid""", (only, only)))
             paused = db.execute("SELECT paused FROM person").fetchone()[0]
         results = []
         for item in pending:
@@ -397,7 +468,9 @@ class Agent:
                                              (key,)).fetchone())
             results.append(result)
         from . import agent_relay
-        return results + agent_relay.exchange(self)
+        if only is None:
+            return results + agent_relay.exchange(self)
+        return results if pending else agent_relay.exchange(self, only=only)
 
     def message(self, peer, text, *, kind="message", subject="", operation=""):
         """Select one directed message, question or task. Sync separately."""

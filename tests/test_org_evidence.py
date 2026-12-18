@@ -152,7 +152,7 @@ class Evidence(TestCase):
                     self.assertFalse(org_reviews._proof(db,f.AUTHOR,f.NOW+90))
                     org_sessions.cards(db,f.NOW+90)
 
-    def runs(self,db):
+    def runs(self,db,*,repeat="0.375"):
         db.execute("UPDATE org_control SET enabled=1")
         def run(ident,actor,fresh):
             now=f.NOW+ident*2
@@ -160,12 +160,13 @@ class Evidence(TestCase):
             who=store.member(db,actor)
             ctx={}
             org_compute.attach(db,who,now,ctx,dict(properties={},required=[]))
+            value=repeat if ident==3 else "0.375"
             key=org_compute.stage(db,who,ident,now,ctx,dict(action="cpu",job=0,purpose="Public trial",
-                    program="print(INPUTS)",fresh=fresh,seed=103,inputs=[0.375]))
+                    program="print(INPUTS)",fresh=fresh,seed=103,inputs=[float(value)]))
             if ident!=2:
                 worker="worker"+str(ident)
                 self.assertEqual(org_compute.exchange(db,now,worker,"cpu",{})["job"],key)
-                org_compute.exchange(db,now+1,worker,"cpu",dict(job=key,output="0.375"))
+                org_compute.exchange(db,now+1,worker,"cpu",dict(job=key,output=value))
         run(1,"engineering",False)
         run(2,"marketing",False)
         run(3,"marketing",True)
@@ -278,6 +279,9 @@ class Evidence(TestCase):
             self.assertFalse(org_evidence.satisfied(other))
             for r in other["compute_trials"]:
                 r.update(outcome="negative",value=1.999999,target=2)
+            for check in ("observe","meet_target","miss_target"):
+                self.assertFalse(org_evidence.satisfied(dict(other,trial_check=check)))
+            other["criterion"]="Compare two measured executions."
             self.assertFalse(org_evidence.satisfied(dict(other,trial_check="meet_target")))
             self.assertTrue(org_evidence.satisfied(dict(other,trial_check="miss_target")))
             self.assertTrue(org_evidence.satisfied(dict(other,trial_check="observe")))

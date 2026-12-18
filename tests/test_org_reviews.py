@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from studio import org_brain as brain, org_growth as growth, org_reviews as reviews
-from studio import org_runtime as runtime, org_store as store
+from studio import org_runtime as runtime, org_store as store, org_work
 from tests.test_org_management import proposal
 
 NOW=1_800_000_000
@@ -91,13 +91,19 @@ class Reviews(TestCase):
         with store.database(self.path,write=True) as db:
             actor="engineering-team"
             person=store.member(db,"engineering-tools")
-            growth._record(db,NOW,person["id"],"repair","2","Passed the scale check","Compared twice")
+            previous=0
+            for code in ("return 4 / data['count']", "return 4 / data['count'] if data['count'] else None"):
+                spec=org_work.prepare(dict(kind="program",title="Scale",body="Handle empty counts.",
+                    fixture='{"count":0}',code=code,revision_of=previous),{})
+                previous=org_work.save(db,NOW,person,spec,[])
+                growth.capture(db,person,NOW,{},previous,None,"",None)
             before=growth.baseline(db,person)[0]
             growth._record(db,NOW,person["id"],"verified","404","Missing task","Unsubstantiated")
             c=packet(db,actor,NOW)
             report=next(r for r in c["review_cycle"]["reports"] if r["id"]==person["id"])
             proof=report["milestone"]
             self.assertEqual(report["proof"]["kind"],"repair")
+            self.assertEqual(report["proof"]["calculation"]["failed_work"],1)
             self.assertFalse(reviews._advance(db,person,person["id"],NOW,proof,"Self approval"))
             submit(db,actor,NOW,c,[assess(report,"advance")])
             self.assertEqual(reviews.level(db,person["id"]),before+1)

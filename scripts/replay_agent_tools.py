@@ -167,7 +167,7 @@ def replay(folder, supplied=None):
         run(AUTHOR, fixtures.get(part))
         with store.database(path) as db:
             card = agent_tools.versions(db, AUTHOR)[0]
-            artifact = agent_tools.publish(db, AUTHOR, card["id"], card["version"])
+            artifact = agent_tools.implementation(db, AUTHOR, card["id"], card["version"])
             stem = "generated-v" + str(card["version"])
             _write(folder / (stem + ".json"), artifact)
             data = artifact["manifest"]["source"].encode()

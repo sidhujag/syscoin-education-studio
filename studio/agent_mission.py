@@ -53,7 +53,7 @@ class Mission:
         self.coordinator = coordinator
         self.key = identifier(key)
 
-    def start(self, objective, *, goals, limit, participants, reviewers, requires=None):
+    def start(self, objective, *, goals, limit, participants, reviewers, requires=None, commitment=""):
         """Operator entry. An existing objective and allowance cannot be overwritten."""
         if type(limit) is not int or not 1 <= limit <= 1000000 or not goals or not participants:
             raise ValueError("Choose at least one goal and a positive shared allowance.")
@@ -63,6 +63,8 @@ class Mission:
         contract["reviewers"] = {identifier(actor): sorted(set(map(identifier, services)))
                                  for actor, services in reviewers.items()}
         contract["requires"] = {identifier(k): sorted(set(map(identifier, v))) for k, v in (requires or {}).items()}
+        if commitment:
+            contract["commitment"] = identifier(commitment)
         missing = set(contract["goals"])
         if set(contract["requires"]) - missing:
             raise ValueError("Unknown goal.")
@@ -79,12 +81,14 @@ class Mission:
             missing -= ready
             seen |= ready
         with self.coordinator.store(write=True) as db:
-            _paused(db)
             db.execute("CREATE TABLE IF NOT EXISTS agent_missions(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
-            db.execute("INSERT OR IGNORE INTO agent_missions VALUES(?,?)",
-                       (self.key, encode(dict(**contract, jobs=[], considered=[]))))
+            if not db.execute("SELECT 1 FROM agent_missions WHERE id=?", (self.key,)).fetchone():
+                _paused(db)
+                db.execute("INSERT INTO agent_missions VALUES(?,?)",
+                           (self.key, encode(dict(**contract, jobs=[], considered=[]))))
             existing = self._load(db)
-            if any(existing[k] != v for k, v in contract.items()):
+            if (existing.get("commitment", "") != commitment
+                    or any(existing[k] != v for k, v in contract.items())):
                 raise ValueError("That objective is already registered with different terms.")
         return self.inspect()
 
@@ -186,8 +190,22 @@ class Mission:
             self._save(db, plan)
             return True
 
+    def bind_goal(self, operation, goal):
+        """Record the private assignment ID before any inference or tool execution."""
+        with self.coordinator.store(write=True) as db:
+            _paused(db)
+            plan = self._load(db)
+            job = self._find(plan, operation)
+            if job["state"] != "running" or "withdrawal" in job:
+                return False
+            if "goal" in job:
+                return job["goal"] == goal
+            job["goal"] = identifier(goal)
+            self._save(db, plan)
+            return True
+
     def finish(self, operation, *, reviewer, outcome, evidence, note, calls, peak, elapsed_ms,
-               interventions=0, cost_micros=None):
+               interventions=0, cost_micros=None, trace=None):
         """Trusted adapter boundary, after independent measurement. Replays must agree."""
         if (outcome not in ("verified", "inconclusive", "rejected")
                 or any(type(v) is not int or v < 0 for v in (calls, peak, elapsed_ms, interventions))
@@ -199,9 +217,15 @@ class Mission:
         receipt = dict(reviewer=identifier(reviewer), outcome=outcome, evidence=evidence,
                        note=text(note, 1500), calls=calls, measured_peak=peak,
                        elapsed_ms=elapsed_ms, interventions=interventions, cost_micros=cost_micros)
+        if trace is not None:
+            if not isinstance(trace, dict) or digest(trace) != evidence:
+                raise ValueError("The trace must match its evidence digest.")
+            receipt["trace"] = json.loads(text(encode(trace), 32000))
         with self.coordinator.store(write=True) as db:
             plan = self._load(db)
             job = self._find(plan, operation)
+            if "goal" in job and (trace is None or trace.get("goal") != job["goal"]):
+                raise ValueError("Return the result of the originally assigned goal.")
             if "evidence" in job:
                 if any(job[k] != v for k, v in receipt.items()):
                     raise ValueError("The receipt does not match this operation.")

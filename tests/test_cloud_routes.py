@@ -97,7 +97,7 @@ class RouteTests(TestCase):
         now=self.f.f.now
         with store.database(self.f.path,write=True) as db:
             org_reviews.install(db)
-            org_growth._record(db,now,actor,"owner_accept" if actor=="coordinator" else "repair",
+            org_growth._record(db,now,actor,"owner_accept",
                                "reviewed-artifact","Checked task","Independent acceptance.")
             proof=org_reviews._proof(db,actor,now)
             who=store.member(db,actor)

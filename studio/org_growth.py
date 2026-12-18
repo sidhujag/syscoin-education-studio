@@ -6,7 +6,7 @@ A milestone needs an identifiable interaction or artifact. Posting more often ea
 
 import re
 
-from . import org_readers
+from . import org_readers, org_repairs
 
 
 MODEL = "gpt-6.3-astra"
@@ -50,24 +50,19 @@ def _record(db, now, key, kind, reference, title, detail, work_id=None):
         return inserted.lastrowid
 
 
-def capture(db, who, now, context, work_id, project_id, read, observation):
+def capture(db, who, now, context, work_id, project_id, read, observation, *, replay=org_repairs.UNPREPARED):
     """Record distinct, committed changes only. Never accept a self-reported skill level."""
     key = who["id"]
-    if work_id:
-        item = db.execute("SELECT root,version,title,body,ok FROM org_work WHERE id=?", (work_id,)).fetchone()
-        if item["ok"] == 1:
-            repaired = db.execute("SELECT 1 FROM org_work WHERE root=? AND ok=0 AND id<? LIMIT 1",
-                                  (item["root"],work_id)).fetchone()
-            _record(db,now,key,"repair" if repaired else "experiment",item["root"],
-                    "Repaired a calculation" if repaired else "Ran a calculation",
-                    f"{item['title']} · v{item['version']} ran locally. The result still needs interpretation.",
-                    work_id)
+    item = work_id and db.execute("""SELECT id,root,version,kind,title,body,ok,source_code,input_data,created_at
+        FROM org_work WHERE id=? AND member_id=?""",(work_id,key)).fetchone()
+    if item and item["ok"] == 1 and item["created_at"]==now:
+        org_repairs.capture(db,key,now,item,replay)
     if project_id:
         from . import org_signoffs
         org_signoffs.capture(db,who,now,project_id)
     # Give credit for applying a colleague's work in a different deliverable.
     # An attachment is evidence of a handoff, never evidence of external usage.
-    if work_id and item["ok"] != 0:
+    if item and item["ok"] != 0:
         cited = {int(ident) for ident in _USED_WORK.findall(item["body"])}
         for msg in context.get("messages",[]):
             if msg.get("kind")!="handoff" or msg.get("work_id") not in cited:
@@ -89,7 +84,7 @@ def capture(db, who, now, context, work_id, project_id, read, observation):
 def current(db):
     """Keep audit history but stop using unsupported results as experience."""
     from . import org_signoffs
-    return f"({org_signoffs.current(db)} AND {_current_task(db)})"
+    return f"({org_signoffs.current(db)} AND {org_repairs.current(db)} AND {_current_task(db)})"
 
 
 def _current_task(db):

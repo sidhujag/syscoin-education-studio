@@ -110,6 +110,7 @@ class ReadOnlyProfile(TestCase):
             own = self.read(swarm, "auxpow")
             undo, active = own["tools"]
             self.assertEqual((undo["version"], undo["state"], undo["restored"]), (2, "rolled_back", 1))
+            self.assertEqual(undo["regression"], {"passed": 5, "tested": 5})
             self.assertEqual((active["version"], active["passed"], active["tested"], active["shared"]), (1, 3, 3, True))
             self.assertEqual(active["independent"], {"passed": 2, "tested": 2})
             shared, = self.read(swarm, "marketing")["tools"]

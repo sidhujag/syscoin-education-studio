@@ -1,5 +1,11 @@
 # Syscoin Studio agent acceptance
 
+## Follow-up to the `616122b` review
+
+Run the [supervised build challenge](agent-cooperation.md) to exercise worker-selected routes, peer requests, local synthesis, independent tool review, rejected replacements and evidence withdrawal together. The [peer comparison](independence.md) also runs through normal goal dispatch. See [per-goal permissions](agent-discovery.md), [inference accounting](agent-inference.md), [retained tool tests](agent-tools.md), [research checks](research-assignments.md) and [cost attribution](objective-costs.md) for the corresponding upgrade behavior.
+
+## Previous qualification at `10ee636`
+
 The independent runtime is a local candidate. Its tested commit is `10ee6361412bef1d5258516c6cd634ba82d0764f`. The patch in the review bundle applies to Studio's CPU and Calendar release `c72a02a56a17fc3f62107170e2b782fb22440282`. The runtime, external integrations and test fixtures remained separate from that release. Membership and settlement remain deferred.
 
 **Latest checks** covered 3,693 Python tests with disposable PostgreSQL, 391 offline Chromium tests and four gateway tests. They passed. The printed results of the supplied diagnostic runner still need interpretation as explained under [Run the checks](#run-the-checks). An earlier reviewer ran 31 tests of primary inference during optional Calendar work. Changing the available provider prevented a stale answer. Changing an invitation left pending decisions and scheduled work intact.

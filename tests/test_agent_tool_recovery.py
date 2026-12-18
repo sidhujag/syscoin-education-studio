@@ -15,7 +15,11 @@ from studio.model import StepError
 from tests.test_agent_runtime import QUESTION, EXAMPLES
 from tests.test_agent_tools import copy_tool, module
 
-LOG = "Build start\nBuild failed on crate[stdio] source[helper]\nDone"
+LOG = "Build start\nBuild failed on source[helper] crate[stdio]\nDone"
+# This generalization passes the original crate examples, but selects the
+# first field on a log with two brackets. Rollback should restore crate only.
+BROADER = [dict(input="a field[zip] @first", output="zip"),
+           dict(input="b source[second]!next", output="second")]
 
 
 @skipUnless(find_spec("wasmtime"), "Install the tools extra")
@@ -27,8 +31,8 @@ class Recovery(TestCase):
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("no network")))
 
     def revised(self):
-        pairs = [dict(input=e["input"].replace("crate", "source"), output=e["output"]) for e in EXAMPLES]
-        new = self.a.synthesize("reader", pairs, objective=QUESTION)
+        new = self.a.synthesize("reader", BROADER, objective=QUESTION)
+        self.assertTrue(new["ok"], new)
         self.assertEqual(new["version"], 2)
         return self.a.goal(QUESTION, text=LOG, tool="reader")
 
@@ -60,9 +64,10 @@ class Recovery(TestCase):
 
     def test_author_replay_tracks_the_active_version_after_rollback(self):
         echo = self.echo()
-        initial = dict(echo, source=module("(i32.store8 (i32.const 32768) (i32.load8_u (i32.const 0))) "
-                                           "(i32.const 1)"),
-                       tests=[dict(input=s, output=s[0]) for s in ("blue", "red")])
+        initial = dict(echo, source=module("(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) "
+                                           "(select (i32.const 4) (local.get 0) "
+                                           "(i32.gt_u (local.get 0) (i32.const 4)))"),
+                       tests=[dict(input=s, output=s[:4]) for s in ("green", "yellow")])
         first = self.author(echo)
         second = self.author(initial)
         with patch.object(agent_wasm, "run", side_effect=AssertionError("Unexpected revalidation")):
@@ -212,8 +217,7 @@ class Recovery(TestCase):
             with patch.object(agent_models, "complete", side_effect=StepError("declined", usage=(1, 1))):
                 self.assertEqual(p.run(goal=key)["state"], "failed")
             p.retry(key)
-        other = [dict(input=e["input"].replace("crate", "source"), output=e["output"]) for e in EXAMPLES]
-        second = p.goal(QUESTION, text=LOG, examples=other)
+        second = p.goal(QUESTION, text=LOG, examples=BROADER)
         self.assertEqual(p.run(goal=second)["method"]["version"], 2)
         p = Agent(p.path)
         with patch.object(agent_models, "complete") as sent:

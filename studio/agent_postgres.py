@@ -28,24 +28,39 @@ class StoreError(RuntimeError):
     """Storage failure with no connection, key, identity or record in the message."""
 
 
-def _install(pg, create):
-    """Serialize only the initial DDL, including simultaneous cold starts."""
+def snapshot_tables(pg, *, for_create=False):
+    """Check both tables, taking the installation lock only on a cold or split probe."""
     heads, blocks = pg.execute("""SELECT to_regclass('agent_snapshots') IS NOT NULL,
         to_regclass('agent_snapshot_blocks') IS NOT NULL""").fetchone()
+    if heads != blocks or (for_create and not heads):
+        # The two catalog lookups can straddle another installer's commit.
+        # Recheck under its lock before declaring damage or running any DDL.
+        pg.execute("""SELECT pg_advisory_xact_lock(hashtext(current_schema()),
+                    hashtext('agent_snapshots/schema'))""")
+        # Repeating to_regclass after waiting can reuse cached misses. Read
+        # both names from one catalog snapshot on the same search path.
+        heads, blocks = pg.execute("""SELECT
+            count(*) FILTER (WHERE relname='agent_snapshots') > 0,
+            count(*) FILTER (WHERE relname='agent_snapshot_blocks') > 0
+            FROM pg_catalog.pg_class WHERE relname IN ('agent_snapshots','agent_snapshot_blocks')
+            AND pg_catalog.pg_table_is_visible(oid)""").fetchone()
+    return heads, blocks
+
+
+def _install(pg, create):
+    heads, blocks = snapshot_tables(pg, for_create=create)
     if heads and blocks:
         return
     if heads or blocks:
         raise StoreError(_INVALID)
     if not create:
         raise FileNotFoundError("No saved agent in this slot.")
-    pg.execute("""SELECT pg_advisory_xact_lock(hashtext(current_schema()),
-                hashtext('agent_snapshots/schema'))""")
-    pg.execute(f"""CREATE TABLE IF NOT EXISTS agent_snapshots(
+    pg.execute(f"""CREATE TABLE agent_snapshots(
         slot bytea PRIMARY KEY CHECK(octet_length(slot)=32),
         format smallint NOT NULL, revision bigint NOT NULL CHECK(revision>0),
         size integer NOT NULL CHECK(size BETWEEN 1 AND {_MAX}),
         seal bytea NOT NULL CHECK(octet_length(seal)={32 + _OVERHEAD}))""")
-    pg.execute(f"""CREATE TABLE IF NOT EXISTS agent_snapshot_blocks(
+    pg.execute(f"""CREATE TABLE agent_snapshot_blocks(
         slot bytea NOT NULL REFERENCES agent_snapshots(slot),
         ordinal integer NOT NULL CHECK(ordinal>=0 AND ordinal<{_MAX // _BLOCK}),
         revision bigint NOT NULL CHECK(revision>0),

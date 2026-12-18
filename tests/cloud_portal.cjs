@@ -4759,6 +4759,28 @@ for(const width of [320,1180]){
       source_ref:"aggregate-1",cost_micros:1250000,expense_ref:"invoice-17",allocation_micros:500001,
       request_id:posts[0].body.request_id});
   });
+  test("Objective costs · shared portable bill has no guessed member amounts "+width,async t=>{
+    const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
+      const objective="goal:"+"a".repeat(32);
+      board.objectives=[{objective,current:true,attempts:2,charges:1,inputs:0,outputs:0,unknown:0,
+        reported_micros:1250000,outcomes:0,per_outcome_micros:null,kinds:{tools:2}}];
+      board.confirmed_usage=[{objective,member:null,usage_ref:"wasm:batch",cost_micros:1250000,started:now}];
+      board.costs={tool_runs:{attempts:2,reported_micros:1250000,unallocated_micros:1250000,
+        shared_invoices:1,unknown:0,members:["eng","dev-1"].map(member=>({member,attempts:1,
+          unknown:1,reported_micros:null,unallocated_attempts:1}))}};
+    });
+    await inspect("Cost by objective");await inspect("Recent confirmed charges");
+    await inspect("Cost per outcome");await inspect("Tool executions");
+    await inspect("Member · Sam");await inspect("Member · Alex");
+    const text=await p.innerText("#experiments");
+    assert.match(text,/Member\s+Multiple members/);
+    assert.match(text,/Unallocated\s+\$1\.25/);
+    assert.equal(text.match(/Shared cost split unknown/g)?.length,2);
+    assert.equal(text.match(/Attempts with unknown shares\s+1/g)?.length,2);
+    assert.doesNotMatch(text,/\$0\.00/);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(posts,[]);
+  });
   test("Objective costs · reuse a confirmed price without adding an invoice "+width,async t=>{
     const {p,inspect,click,posts}=await learningPage(t,width,"activity",board=>{
       const objective="goal:"+"a".repeat(32);
@@ -7177,6 +7199,7 @@ test("Research proposal review, stale version and task credit remain distinct",a
   user.briefing=true;
   const subjects=["Red","Blue","Green","Amber"];
   let assignment={scope_id:9,scope_revision:1,author:"dev-1",decision:"propose",title:"Compare four clients",
+    trial_rule:{minimum_executions:2,trial_check:"equal_output"},
     subjects:["Red"],brief:"Check the method.",criterion:"Cover Red, Blue, Green and Amber."};
   const items=[true,false,null].map((credit,i)=>({
     id:4+i,title:"Client comparison "+i,lead_id:"dev-1",category:"Task",status:"completed",updated_at:now,
@@ -7192,7 +7215,9 @@ test("Research proposal review, stale version and task credit remain distinct",a
   };
   await open("/#activity");
   await p.getByText(/Research assignments · 1 awaiting review/).click();
+  await p.locator("#research-scopes").getByText(/Minimum distinct executions · 2 · All outputs must match/).waitFor();
   await p.getByRole("button",{name:"Review subjects"}).click();
+  await p.locator("dialog[open]").getByText(/All outputs must match/).waitFor();
   const form=p.locator("dialog[open] form");
   await form.locator('[name="subjects"]').fill("Blue");
   await form.locator('[name="reason"]').fill("Include all four.");
@@ -7223,18 +7248,21 @@ test("Research proposal review, stale version and task credit remain distinct",a
 function inspectionReceipt(member,route="lab:local-one"){
   return {member,as_of:now,mode:"running",settings:{voice:"ash",recall:3},
     model:{route,effort:"low",context:"current",reason:"Next turn override.",available:true,tools:[],
-      shared:{calls:3,limit:8},choices:["local:alternate"],checks:[{route,checked:3,passed:2}],
+      shared:{calls:3,limit:8},choices:["local:alternate"],
+      checks:[{route,task:"owner",effort:"medium",checked:3,passed:2},{route,task:"owner",effort:"low",checked:1,passed:0}],
       recent:[{turn:8,route:"openai:previous",status:"completed",effort:"medium",input_tokens:23,
         output_tokens:8,cost_micros:null,elapsed_ms:900,at:now-1,step:"child"},
         {turn:7,route,status:"completed",effort:"low",input_tokens:10,output_tokens:2,cost_micros:0,at:now-2}]},
     attention:["Turn #6 is unconfirmed. Check the provider receipt before using Resume in Settings."],
     decisions:[{kind:"tool",tool:"12345678",version:2,action:"rollback",at:now-4}],
     tools:[{id:"12345678",name:"Parser",version:2,state:"rolled_back",tested:3,passed:3,restored:1,
-      independent:{tested:2,passed:2}},{id:"12345678",name:"Parser",version:1,state:"approved",shared:true}],
+      independent:{tested:2,passed:2},regression:{tested:5,passed:5}},
+      {id:"12345678",name:"Parser",version:1,state:"approved",shared:true}],
     permissions:[{id:4,action:"service_read",team:true,status:"active",calls_left:2,
       max_micros:1,remaining_micros:5,expires_at:now+86400}],
     usage:[{kind:"tasks",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
-      {kind:"helper",attempts:1,unknown:1,outcomes:0,reported_micros:null}]};
+      {kind:"helper",attempts:1,unknown:1,outcomes:0,reported_micros:null},
+      {kind:"ordinary",attempts:2,unknown:1,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
 }
 
 for(const width of [320,1180])test("Member inspection · owner only, explicit reads preserve chat at "+width,async t=>{
@@ -7251,9 +7279,12 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   assert.match(await report.innerText(),/Check the provider receipt/);
   for(const summary of await report.locator("summary").all())await summary.click();
   const shown=await report.innerText();
+  assert.ok(shown.includes("Independent checks · lab:local-one · medium effort · Owner messages · 2/3"));
+  assert.ok(shown.includes("Independent checks · lab:local-one · low effort · Owner messages · 0/1"));
   for(const value of ["23 in / 8 out","Price unknown","$0.00","Saved voice ash","local:alternate","child","Next turn override.",
-    "Rolled back tool 12345678 v2","Restored v1","Shared now","Independent 2/2","Read from a service",
-    "$0.000001 per call","$1.25 per outcome","1 negative","3 of 8","1 unpriced"])assert.ok(shown.includes(value),value);
+    "Rolled back tool 12345678 v2","Restored v1","Shared now","Independent 2/2","Previous cases 5/5","Read from a service",
+    "$0.000001 per call","$1.25 per outcome","1 negative","3 of 8","1 unpriced",
+    "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);
   assert.ok(await p.locator("#person-more").evaluate(e=>e.scrollWidth<=e.clientWidth));
   assert.ok(await p.locator("#detail").evaluate(e=>e.scrollWidth<=e.clientWidth));
   await p.clock.fastForward(8000);

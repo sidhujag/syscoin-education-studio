@@ -1,7 +1,8 @@
 """Portable pure tools. Callers supply a trusted identity and a write transaction.
 
-Only a successful private test activates a personal version. The independently
-checked team pointer is separate. Artifacts never include a transferable grant.
+Revisions must preserve earlier cases. Once a tool has a team release,
+its replacement stays a draft until independent approval. Artifacts never
+include a transferable grant or a reviewer's cases.
 """
 import json
 import re
@@ -27,6 +28,10 @@ _SCHEMA = (
         phase TEXT NOT NULL, signature TEXT NOT NULL, inputs TEXT NOT NULL, result TEXT NOT NULL,
         proof TEXT NOT NULL, created INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS agent_tool_runs_by_tool ON agent_tool_runs(tool,version)",
+    # Private evaluator data. Never include in manifests, receipts, search,
+    # inspection, personal exports or connector transfers.
+    """CREATE TABLE IF NOT EXISTS agent_tool_holdouts(
+        ref TEXT PRIMARY KEY, cases TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS agent_tool_decisions(
         id INTEGER PRIMARY KEY, tool TEXT NOT NULL, version INTEGER NOT NULL, actor TEXT NOT NULL,
         decision TEXT NOT NULL, reason TEXT NOT NULL, digest TEXT NOT NULL,
@@ -135,8 +140,8 @@ def _request(actor, objective, request_id, phase, payload):
     _plain(request_id, 512)
     _plain(objective, 4000)
     identity = [actor, request_id]
-    if phase == "baseline":
-        identity.append("baseline")  # Cannot collide with a caller-supplied operation ID.
+    if phase in ("baseline", "regression"):
+        identity.append(phase)  # Cannot collide with a caller-supplied operation ID.
     ref = "wasm:" + wasm.digest(identity)
     goal = objective if _KEY.fullmatch(objective) else org_expenses.objective_id(objective)
     return ref, wasm.digest([goal, phase, payload]), goal
@@ -155,8 +160,10 @@ def _cached(db, request):
 def _record(db, actor, now, request, phase, inputs, result):
     ref, signature, goal = request
     response = dict(result, usage_ref=ref)
+    # The candidate can pass the fresh examples and fail its separately
+    # metered regression batch. Only the latter invocation failed.
     org_expenses.record(db, now, objective=goal, kind="tools", usage_ref=ref, actor=actor,
-                        state="completed" if result["ok"] else "failed")
+                        state="completed" if result.get("fresh_ok", result["ok"]) else "failed")
     db.execute("INSERT INTO agent_tool_runs VALUES(?,?,?,?,?,?,?,?,?,?)",
                (ref, actor, result["id"], result["version"], phase, signature,
                 wasm.canonical(inputs), wasm.canonical(response), wasm.digest(response), now))
@@ -172,6 +179,116 @@ def _measure(manifest, cases):
     return dict(batch, ok=not failures, error=next(iter(failures), ""), total=len(cases),
                 passed=len(cases)-len(failures), fuel=sum(r.get("fuel", 0) for r in results),
                 suite_sha256=wasm.digest(cases), observations_sha256=wasm.digest(results))
+
+
+def _independent_trial(db, row):
+    """The fresh-case receipt also identifies a pre-upgrade reviewer's exact suite."""
+    trial = db.execute("""SELECT * FROM agent_tool_runs WHERE ref=? AND actor=? AND phase='review'
+                          AND tool=? AND version=?""",
+                       (row["evidence"], row["reviewer"], row["id"], row["version"])).fetchone()
+    if not trial:
+        return None
+    result = json.loads(trial["result"])
+    validation = json.loads(row["validation"])
+    if (not result["ok"] or result["digest"] != row["digest"] or not validation["ok"]
+            or result["module_sha256"] != validation["module_sha256"]
+            or result["total"] < 2 or result["passed"] != result["total"]
+            or wasm.digest(result) != trial["proof"]):
+        return None
+    return trial
+
+
+def _review_cases(db, row, manifest, cases=None):
+    """Only the exact labelled holdout in the independent receipt may be replayed."""
+    if cases is None:
+        available = db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_tool_holdouts'").fetchone()
+        saved = available and db.execute("SELECT cases FROM agent_tool_holdouts WHERE ref=?",
+                                         (row["evidence"],)).fetchone()
+        if not saved:
+            raise ValueError("Restore the original review cases before replacing this release.")
+        cases = json.loads(saved[0])
+    hashes = _tests(cases, manifest["contract"], minimum=2)
+    trial = _independent_trial(db, row)
+    if (not trial or json.loads(trial["inputs"]) != hashes
+            or json.loads(trial["result"])["suite_sha256"] != wasm.digest(cases)):
+        raise ValueError("The original independent cases do not match the receipt.")
+    return cases
+
+
+def restore_review_cases(db, actor, tool_id, version, cases, *, now):
+    """Recover a pre-upgrade suite from the original reviewer, without granting an approval."""
+    _actor(db, actor)
+    row, manifest = _version(db, tool_id, version)
+    if (actor == row["author"] or actor != row["reviewer"] or actor != _reviewer(db, row)
+            or row["state"] not in ("checked", "approved") or not _supported(db, row, now)):
+        raise ValueError("Choose a current review of your own.")
+    _review_cases(db, row, manifest, cases)
+    install(db)
+    db.execute("""INSERT INTO agent_tool_holdouts VALUES(?,?)
+                  ON CONFLICT(ref) DO UPDATE SET cases=excluded.cases""",
+               (row["evidence"], wasm.canonical(cases)))
+
+
+def _history(db, tool_id, prior, contract, now):
+    """Keep every distinct case on the retained lineage, including older private ancestors."""
+    pending, visited, known = [prior], set(), {}
+    while pending:
+        version = pending.pop()
+        if not version or version in visited:
+            continue
+        visited.add(version)
+        row, manifest = _version(db, tool_id, version)
+        if not all(0 <= row[key] < version for key in ("parent", "fallback")):
+            raise ValueError("Invalid tool lineage.")
+        pending.extend([row["parent"], row["fallback"]])
+        if row["state"] in ("withdrawn", "rolled_back"):
+            continue
+        if manifest["contract"] != contract:
+            raise ValueError("Use a separate tool name for a different contract.")
+        if not _supported(db, row, now) or not json.loads(row["validation"])["ok"]:
+            raise ValueError("Earlier tool evidence is unavailable.")
+        cases = manifest["tests"]
+        if row["state"] == "approved":
+            cases = cases + _review_cases(db, row, manifest)
+        for case in cases:
+            known[wasm.digest(case)] = case
+    return list(known.values())
+
+
+def _regress(db, actor, now, request, tool_id, version, manifest, prior, check):
+    """Charge each bounded batch once. Keep blind and regression scores distinct."""
+    summary = dict(version=prior, ok=False, passed=0, total=0, fuel=0, elapsed_ns=0,
+                   error="", usage_refs=[])
+    check.update(fresh_ok=check["ok"], regression=summary)
+    try:
+        cases = _history(db, tool_id, prior, manifest["contract"], now)
+    except (ValueError, KeyError, TypeError) as exc:
+        summary["error"] = str(exc) if type(exc) is ValueError else "Earlier tool evidence is unavailable."
+    else:
+        summary.update(suite_sha256=wasm.digest(cases), total=len(cases))
+        size = wasm.LIMITS["cases"]
+        digest = wasm.digest(manifest)
+        for offset in range(0, len(cases), size):
+            batch = cases[offset:offset+size]
+            trial = _measure(manifest, batch)
+            if trial["module_sha256"] != check["module_sha256"]:
+                trial.update(ok=False, error=trial["error"] or "Compiled tool changed during testing.")
+            operation = _request(actor, request[2], f"{request[0]}:{offset}", "regression",
+                                 [tool_id, version, digest, prior, batch])
+            result = _record(db, actor, now, operation, "regression", [wasm.digest(c["input"]) for c in batch],
+                             dict(trial, id=tool_id, version=version, digest=digest, prior=prior))
+            summary["usage_refs"].append(result["usage_ref"])
+            for key in ("passed", "fuel", "elapsed_ns"):
+                summary[key] += trial[key]
+            if not trial["ok"]:
+                summary["error"] = summary["error"] or trial["error"]
+        summary["ok"] = bool(cases) and not summary["error"] and summary["passed"] == len(cases)
+    if not summary["ok"]:
+        check["ok"] = False
+        reason = summary["error"] or "No previous cases available."
+        if summary["total"] and reason != wasm.UNAVAILABLE:
+            reason = f"Matched {summary['passed']}/{summary['total']} previous cases. " + reason
+        check["error"] = reason
 
 
 def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_unavailable=False):
@@ -191,7 +308,7 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
         request = _request(actor, objective, "retry/" + old["usage_ref"], "author", [origin, digest])
     tool = db.execute("SELECT * FROM agent_tools WHERE author=? AND name=?", (actor, name)).fetchone()
     tool_id = tool["id"] if tool else uuid.uuid4().hex
-    parent = tool["personal"] if tool else 0
+    parent = (tool["shared"] or tool["personal"]) if tool else 0
     version = db.execute("SELECT coalesce(max(version),0)+1 FROM agent_tool_versions WHERE tool=?",
                          (tool_id,)).fetchone()[0]
     if interrupted:
@@ -200,13 +317,19 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
         if not wasm.engine_path():
             return interrupted
     check = _measure(manifest, manifest["tests"])
+    if check["ok"] and tool and tool["shared"]:
+        # Freeze this proposal without making it callable, even by the author.
+        # The reviewer owns the replay and sees the independent scores.
+        check["draft_for"] = tool["shared"]
+    elif check["ok"] and parent:
+        _regress(db, actor, now, request, tool_id, version, manifest, parent, check)
     if not tool:
         db.execute("INSERT INTO agent_tools(id,author,name) VALUES(?,?,?)", (tool_id, actor, name))
     db.execute("""INSERT INTO agent_tool_versions
         (tool,version,parent,manifest,digest,origin,created,validation,state)
         VALUES(?,?,?,?,?,?,?,?,?)""", (tool_id, version, parent, wasm.canonical(manifest),
         digest, origin, now, wasm.canonical(check), "private" if check["ok"] else "failed"))
-    if check["ok"]:
+    if check["ok"] and not check.get("draft_for"):
         db.execute("UPDATE agent_tools SET personal=? WHERE id=?", (version, tool_id))
     result = dict(check, id=tool_id, version=version, name=name, author=actor, digest=digest,
                   parent=parent, origin=origin)
@@ -233,13 +356,46 @@ def _log(db, row, actor, now, action, reason, *, evidence="", fallback=0):
         (row["id"], row["version"], actor, action, _plain(reason, 480), row["digest"], evidence, fallback, now))
 
 
+def _passed(summary, prior):
+    return (isinstance(summary, dict) and summary.get("ok") is True and summary.get("version") == prior
+            and bool(summary.get("suite_sha256")) and type(summary.get("total")) is int
+            and summary["total"] > 0 and summary.get("passed") == summary["total"])
+
+
+def _private_ready(db, row, now):
+    check = json.loads(row["validation"])
+    if not check["ok"] or check.get("draft_for"):
+        return False
+    if not row["parent"]:
+        return True
+    if "regression" in check:
+        return _passed(check["regression"], row["parent"])
+    # Older typed revisions merged prior cases into their own tests. A
+    # receipt for a disjoint suite cannot establish backward compatibility.
+    manifest = json.loads(row["manifest"])
+    try:
+        earlier = _history(db, row["id"], row["parent"], manifest["contract"], now)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return bool(earlier) and all(c in manifest["tests"] for c in earlier)
+
+
+def _current_proposal(db, row, now):
+    if not row["shared"]:
+        return row["personal"] == row["version"] and _private_ready(db, row, now)
+    return (row["shared"] == json.loads(row["validation"]).get("draft_for")
+            and row["shared"] == row["parent"]
+            and not db.execute("""SELECT 1 FROM agent_tool_versions WHERE tool=? AND version>?
+                                  AND state!='failed'""", (row["id"], row["version"])).fetchone())
+
+
 def submit(db, actor, tool_id, version, *, now, reviewer=None):
     """Share a candidate for checking. No other agent can run it yet."""
     _actor(db, actor)
     row, _ = _version(db, tool_id, version)
     current = _reviewer(db, row)
     target = current if reviewer is None else reviewer
-    if (row["author"] != actor or row["personal"] != version or row["state"] != "private"
+    if (row["author"] != actor or not _current_proposal(db, row, now) or row["state"] != "private"
             or not target or actor == target or _hosted(db) and target != current):
         raise ValueError("Submit your current private version to an independent reviewer.")
     _actor(db, target)
@@ -275,7 +431,7 @@ def _independent(db, row, actor, now):
     _actor(db, actor)
     _actor(db, row["author"])
     if (not _supported(db, row, now) or actor == row["author"] or actor != row["reviewer"] or actor != _reviewer(db, row)
-            or row["shared"] != row["fallback"] or row["personal"] != row["version"]):
+            or row["shared"] != row["fallback"] or not _current_proposal(db, row, now)):
         raise ValueError("This review is no longer current.")
 
 
@@ -290,6 +446,7 @@ def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
     _independent(db, row, actor, now)
     if row["state"] != "pending":
         raise ValueError("Choose a pending independent review.")
+    install(db)
     seen = {h for r in db.execute("SELECT inputs FROM agent_tool_runs WHERE tool=?", (tool_id,))
             for h in json.loads(r[0])}
     # A portable restore need not copy run or approval records.
@@ -298,6 +455,8 @@ def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
     if seen.intersection(inputs):
         raise ValueError("Supply previously unseen cases.")
     check = _measure(manifest, cases)
+    if row["fallback"]:
+        _regress(db, actor, now, request, tool_id, version, manifest, row["fallback"], check)
     if row["fallback"] and _active(db, tool_id, row["fallback"], now):
         prior, old_manifest = _version(db, tool_id, row["fallback"])
         if old_manifest["contract"] == manifest["contract"]:
@@ -309,42 +468,65 @@ def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
     result = _record(db, actor, now, request, "review", inputs,
                      dict(check, id=tool_id, version=version, digest=row["digest"]))
     state = "checked" if check["ok"] else "rejected"
+    if check["ok"]:
+        db.execute("INSERT INTO agent_tool_holdouts VALUES(?,?)", (request[0], wasm.canonical(cases)))
     db.execute("UPDATE agent_tool_versions SET state=?,evidence=? WHERE tool=? AND version=?",
                (state, request[0], tool_id, version))
     _log(db, row, actor, now, state, check["error"] or "All unseen cases matched.",
          evidence=wasm.digest(result), fallback=row["fallback"])
-    if not result["ok"]:
+    if not result["ok"] and row["personal"] == version:
         db.execute("UPDATE agent_tools SET personal=? WHERE id=?",
                    (_fallback(db, row, now, shared=False), tool_id))
     return result
 
 
-def _proof(db, row):
-    trial = db.execute("""SELECT * FROM agent_tool_runs WHERE ref=? AND actor=? AND phase='review'
-                          AND tool=? AND version=?""",
-                       (row["evidence"], row["reviewer"], row["id"], row["version"])).fetchone()
+def _proof(db, row, now=None):
+    trial = _independent_trial(db, row)
     if not trial:
         return None
-    result = json.loads(trial["result"])
-    validation = json.loads(row["validation"])
-    if (not result["ok"] or result["digest"] != row["digest"] or not validation["ok"]
-            or result["module_sha256"] != validation["module_sha256"]
-            or result["total"] < 2 or result["passed"] != result["total"]
-            or wasm.digest(result) != trial["proof"]):
+    if row["fallback"]:
+        result = json.loads(trial["result"])
+        regression = result.get("regression", {})
+        if not _passed(regression, row["fallback"]):
+            return None
+        count = 0
+        for ref in regression["usage_refs"]:
+            saved = db.execute("""SELECT result,proof FROM agent_tool_runs WHERE ref=? AND actor=?
+                                  AND phase='regression' AND tool=? AND version=?""",
+                               (ref, row["reviewer"], row["id"], row["version"])).fetchone()
+            if not saved:
+                return None
+            batch = json.loads(saved[0])
+            if (wasm.digest(batch) != saved[1] or not batch["ok"] or batch["digest"] != row["digest"]
+                    or batch["module_sha256"] != result["module_sha256"] or batch["prior"] != row["fallback"]):
+                return None
+            count += batch["passed"]
+        if count != regression["total"]:
+            return None
+    elif row["parent"] and not _private_ready(db, row, now):
+        # A pre-upgrade version could have replaced a private method
+        # before becoming the first team release.
         return None
     return trial["proof"]
 
 
 def approve(db, actor, tool_id, version, *, now, reason):
-    row, _ = _version(db, tool_id, version)
+    row, manifest = _version(db, tool_id, version)
     _independent(db, row, actor, now)
-    proof = _proof(db, row)
+    proof = _proof(db, row, now)
     if row["state"] != "checked" or not proof:
         raise ValueError("A passing independent evaluation is required.")
+    install(db)
+    _review_cases(db, row, manifest)
+    if row["fallback"]:
+        cases = _history(db, tool_id, row["fallback"], manifest["contract"], now)
+        trial = db.execute("SELECT result FROM agent_tool_runs WHERE ref=?", (row["evidence"],)).fetchone()
+        if json.loads(trial[0])["regression"]["suite_sha256"] != wasm.digest(cases):
+            raise ValueError("The previous cases changed. Submit a new candidate.")
     _log(db, row, actor, now, "approve", reason, evidence=proof, fallback=row["fallback"])
     db.execute("UPDATE agent_tool_versions SET state='approved' WHERE tool=? AND version=?",
                (tool_id, version))
-    db.execute("UPDATE agent_tools SET shared=? WHERE id=?", (version, tool_id))
+    db.execute("UPDATE agent_tools SET shared=?,personal=? WHERE id=?", (version, version, tool_id))
     return version
 
 
@@ -356,7 +538,7 @@ def _approved(db, row, now):
         _actor(db, row["reviewer"])
         if row["reviewer"] == row["author"] or row["reviewer"] != _reviewer(db, row):
             return False
-        proof = _proof(db, row)
+        proof = _proof(db, row, now)
     except (ValueError, KeyError, TypeError):
         return False
     return bool(proof and db.execute("""SELECT 1 FROM agent_tool_decisions WHERE tool=? AND version=?
@@ -379,8 +561,9 @@ def _fallback(db, row, now, *, shared):
             row, _ = _version(db, row["id"], row[key])
         except ValueError:
             break
-        if (_approved(db, row, now) if shared else
-                _supported(db, row, now) and row["state"] not in ("failed", "withdrawn", "rejected", "rolled_back")):
+        if (_approved(db, row, now) if shared or row["state"] == "approved" else
+                _supported(db, row, now) and row["state"] in ("private", "pending", "checked")
+                and _private_ready(db, row, now)):
             return row["version"]
     return 0  # Disabled is always a safe rollback target.
 
@@ -430,8 +613,9 @@ def _card(row, manifest, shared):
 def _available(db, actor, row, shared_only, now):
     if row["shared"] == row["version"] and _approved(db, row, now):
         return "shared"
-    if (not shared_only and actor == row["author"] and row["personal"] == row["version"]
-            and row["state"] in ("private", "pending", "checked", "approved") and _supported(db, row, now)):
+    if (not shared_only and not row["shared"] and actor == row["author"] and row["personal"] == row["version"]
+            and row["state"] in ("private", "pending", "checked") and _supported(db, row, now)
+            and _private_ready(db, row, now)):
         return "personal"
     return None
 
@@ -476,19 +660,27 @@ def versions(db, actor, *, review=False, now=None):
         except ValueError:
             continue
         check = json.loads(row["validation"])
-        card = _card(row, manifest, row["shared"] == row["version"] and _approved(db, row, now))
+        scope = _available(db, actor, row, False, now)
+        card = _card(row, manifest, scope == "shared")
         card.update(state=row["state"], parent=row["parent"], rollback=row["fallback"],
                     reviewer=row["reviewer"], tested=check["total"], passed=check["passed"],
-                    personal=row["personal"] == row["version"], created=row["created"])
+                    personal=bool(scope) and row["personal"] == row["version"], created=row["created"])
         if not check["ok"]:
             card["error"] = check["error"]
+        metrics = ("ok", "total", "passed", "error", "elapsed_ns", "fuel")
+        if "regression" in check:
+            card["regression"] = {k: check["regression"][k] for k in ("version", *metrics)}
+        if "draft_for" in check and row["state"] == "private":
+            card["draft_for"] = check["draft_for"]
         if row["evidence"] and (trial := db.execute("SELECT result FROM agent_tool_runs WHERE ref=?",
                                                    (row["evidence"],)).fetchone()):
             result = json.loads(trial[0])
-            metrics = ("ok", "total", "passed", "error", "elapsed_ns", "fuel")
             card["evaluation"] = {k: result[k] for k in metrics}
-            if "baseline" in result:
-                card["evaluation"]["baseline"] = {k: result["baseline"][k] for k in ("version", *metrics)}
+            if "fresh_ok" in result:
+                card["evaluation"]["fresh_ok"] = result["fresh_ok"]
+            for suite in ("baseline", "regression"):
+                if suite in result:
+                    card["evaluation"][suite] = {k: result[suite][k] for k in ("version", *metrics)}
         cards.append(card)
     return cards
 
@@ -568,11 +760,20 @@ def export_state(db, actor):
     for row in db.execute(_JOIN + "WHERE t.author=? ORDER BY t.id,v.version", (actor,)):
         manifest = _verified(json.loads(row["manifest"]), row["digest"])
         status = row["state"] if row["state"] in ("failed", "rolled_back", "withdrawn", "rejected") else "private"
+        validation = json.loads(row["validation"])
+        if validation.get("draft_for") and row["state"] == "approved" and _proof(db, row):
+            # Preserve the local compatibility result only. Never copy the
+            # reviewer's cases, usage records or the ability to share.
+            trial = _independent_trial(db, row)
+            guard = json.loads(trial["result"])["regression"]
+            validation.pop("draft_for")
+            validation["regression"] = {k: guard[k] for k in
+                ("version", "ok", "passed", "total", "suite_sha256", "elapsed_ns", "fuel", "error")}
         data["versions"].append(dict(id=row["id"], version=row["version"], parent=row["parent"],
             personal=row["personal"] == row["version"], origin=row["origin"], created=row["created"],
-            state=status, digest=row["digest"], manifest=manifest, validation=json.loads(row["validation"])))
+            state=status, digest=row["digest"], manifest=manifest, validation=validation))
     for receipt in db.execute("""SELECT r.* FROM agent_tool_runs r JOIN agent_tools t ON r.tool=t.id
-            WHERE r.actor=? AND t.author=r.actor AND r.phase IN ('run','author') ORDER BY r.rowid""", (actor,)):
+            WHERE r.actor=? AND t.author=r.actor AND r.phase IN ('run','author','regression') ORDER BY r.rowid""", (actor,)):
         data["receipts"].append(dict(phase=receipt["phase"], signature=receipt["signature"],
             inputs=json.loads(receipt["inputs"]), result=json.loads(receipt["result"]),
             proof=receipt["proof"], created=receipt["created"]))
@@ -624,7 +825,7 @@ def restore_state(db, actor, data):
         if type(item) is not dict or set(item) != {"phase", "signature", "inputs", "result", "proof", "created"}:
             raise ValueError("Invalid tool receipt.")
         result = item["result"]
-        if (item["phase"] not in ("run", "author") or type(result) is not dict
+        if (item["phase"] not in ("run", "author", "regression") or type(result) is not dict
                 or type(item["created"]) is not int or not isinstance(item["signature"], str)
                 or not re.fullmatch("[0-9a-f]{64}", item["signature"])
                 or type(item["inputs"]) is not list or not 1 <= len(item["inputs"]) <= wasm.LIMITS["cases"]

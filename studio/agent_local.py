@@ -1,11 +1,13 @@
 """Personal turn adapter. Model calls run outside SQLite write transactions."""
 import json
+import sqlite3
 import time
 from uuid import uuid4
 
-from . import agent_inference, agent_tools, org_expenses
+from . import agent_discovery, agent_inference, agent_models, agent_tools, org_expenses
+from .agent_connector import WorkspaceOffline
 from .agent_core import Step, Turn
-from .agent_store import database, digest, encode, text
+from .agent_store import database, digest, encode, next_goal, text
 
 
 def now():
@@ -26,8 +28,19 @@ def _step(identity, row):
     return Step(key)
 
 
-def decision_key(identity, goal):
-    return digest([identity, "decision", goal])
+def decision_key(identity, goal, step=0):
+    # Keep the original key for existing goals and archived receipts.
+    values = [identity, "decision", goal]
+    return digest(values + [step] if step else values)
+
+
+def decision_retry(db, row):
+    """Only an explicit retry of a confirmed failed decision reopens the choice."""
+    if row["step"]:
+        last = db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND step=? AND phase='failed'",
+                          (row["id"], row["step"] - 1)).fetchone()
+        if last:
+            return json.loads(last["receipt"]).get("decision")
 
 
 def routing(db, goal):
@@ -63,21 +76,11 @@ def _prompt(db, row):
     return text("\n".join(lines), 64000)
 
 
-def _candidate(db, row, actor):
-    # Evaluate local tools only. Shared discovery is separately authorized.
-    options = [item for item in agent_tools.discover(db, actor) if item["author"] == actor]
-    if row["tool"] == "auto":
-        words = set(row["objective"].casefold().split())
-        def relevance(item):
-            return len(words.intersection(f"{item['name']} {item['purpose']}".casefold().split()))
-        options.sort(key=relevance, reverse=True)
-        if not options or not relevance(options[0]) or len(options) > 1 and relevance(options[0]) == relevance(options[1]):
-            return None
-    else:
-        options = [item for item in options if row["tool"] in (item["id"], item["name"])]
-        if len(options) != 1:
-            return None
-    candidate = {key: options[0][key] for key in ("id", "version", "digest", "name")}
+def _candidate(db, row, actor, agent=None):
+    options = agent_discovery.ranked(db, actor, row, json.loads(row["arguments"]), agent)
+    if not options or len(options) > 1 and (row["tool"] != "auto" or options[0][0] == options[1][0]):
+        return None
+    candidate = agent_discovery.pin(options[0][1])
     if row["phase"] == "plan" and row["step"]:
         previous = db.execute("""SELECT phase,value FROM checkpoints WHERE goal=? AND step<?
                                  AND phase!='failed' ORDER BY step DESC LIMIT 1""",
@@ -93,7 +96,17 @@ def _candidate(db, row, actor):
     return candidate
 
 
-def _observation(db, row, actor):
+def _check_tool(db, row, agent, pin):
+    if pin and pin.get("shared"):
+        connection = agent_discovery.current(db, agent, row, pin)
+        if not connection:
+            raise _Wait("help", "This Studio method is no longer current or connected. Reconnect or replan.")
+        return connection
+    if not pin or _candidate(db, row, agent.actor) != pin:
+        raise _Wait("help", "The source tool changed. Replan using the current version.")
+
+
+def _observation(db, row, agent):
     # Even a confirmed result must still belong to the effective tool when
     # reusing a summary receipt or committing after a concurrent rollback.
     last = db.execute("""SELECT value,receipt FROM checkpoints
@@ -101,16 +114,17 @@ def _observation(db, row, actor):
     if last is None:
         raise _Wait("help", "No tool observation is available. Inspect the history and replan.")
     pin = json.loads(last["receipt"]).get("tool")
-    if not pin or _candidate(db, row, actor) != pin:
-        raise _Wait("help", "The source tool changed. Replan using the current version.")
+    _check_tool(db, row, agent, pin)
     value = json.loads(last["value"])
     if value is None or isinstance(value, str) and not value.strip() or value in ([], {}):
         raise _Wait("help", "The tool found no usable evidence. Replan with a different input or tool.")
+    return value, json.loads(last["receipt"])
 
 
 class _Wait(Exception):
-    def __init__(self, state, reason):
+    def __init__(self, state, reason, **details):
         self.state, self.reason = state, reason
+        self.details = details
 
 
 class Personal:
@@ -130,19 +144,23 @@ class Personal:
         if receipt and receipt["state"] == "unknown":
             raise _Wait("unknown", receipt["reason"] or "Reconcile the outstanding request first.")
         if row["phase"] == "summarize":
-            _observation(db, row, self.agent.actor)
-        elif row["phase"] == "plan" and self.candidate and _candidate(db, row, self.agent.actor) != self.candidate:
-            raise _Wait("help", "The selected tool changed during planning. Check the current version and replan.")
+            self.observed = _observation(db, row, self.agent)
+        elif self.candidate:
+            _check_tool(db, row, self.agent, self.candidate)
         return row
 
     def infer(self, step):
         with self.agent.store() as db:
             receipt = agent_inference.receipt(db, self.agent.actor, step.key)
             row = self._current(db, step, receipt)
+            if row["phase"] == "summarize" and agent_discovery.exact(db, self.goal):
+                value, usage = self.observed
+                return (value if isinstance(value, str) else encode(value),
+                        dict(delivery="exact", usage_ref=usage["usage_ref"]))
             if row["phase"] == "plan":
-                self.candidate = _candidate(db, row, self.agent.actor)
+                self.candidate = _candidate(db, row, self.agent.actor, self.agent)
                 if self.candidate is None:
-                    raise _Wait("help", "No single matching local tool. Author one or choose its exact name.")
+                    raise _Wait("help", "No single matching tool. Author one or choose its exact name.")
             prompt = _prompt(db, row)
             pin = digest(self.candidate) if self.candidate else None
             select_line = pin is not None and json.loads(row["arguments"]) is None
@@ -159,7 +177,7 @@ class Personal:
                 receipt = agent_inference.infer(db, self.agent.actor, prompt,
                     objective=self.objective, request_id=step.key, now=now(), route=self.route,
                     effort=self.effort, context=row["context"], allow_external=external,
-                    plan_digest=pin, select_line=select_line,
+                    plan_digest=pin, select_line=select_line, goal=self.goal,
                     before_send=lambda tx: self._current(tx, step))
         if receipt["state"] != "completed":
             raise _Wait(receipt["state"], receipt["reason"] or "Check the original inference receipt before retrying.")
@@ -181,23 +199,38 @@ class Personal:
             return dict(tool=self.candidate, plan=result)
 
     def observe(self, step):
-        with self.agent.store(write=True) as db:
+        with self.agent.store(write=True) as db, agent_inference.tool_costs(db, self.agent.actor, self.goal):
             row = self._current(db, step)
             plan = checkpoint(db, self.goal, row["step"] - 1)
             tool = plan["tool"]
-            if _candidate(db, row, self.agent.actor) != tool:
-                raise _Wait("help", "The chosen tool changed. Inspect and replan with a current version.")
+            connection = _check_tool(db, row, self.agent, tool)
             value = json.loads(row["arguments"])
             if value is None:
                 value = plan["plan"]
+            if not connection:
+                try:
+                    record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,
+                                                 objective=self.objective, request_id=step.key, now=now())
+                except ValueError:
+                    raise _Wait("help", "Choose an active tool compatible with the input type and size.") from None
+        if connection:
+            # The workspace owns the receipt. A lost acknowledgement or a
+            # stopped worker reuses this same operation after reconnecting.
+            studio, binding = connection
             try:
-                record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,
-                                             objective=self.objective, request_id=step.key, now=now())
+                record = studio.use_shared(binding, tool, value, objective_ref=self.objective, operation=step.key)
+            except (WorkspaceOffline, OSError, sqlite3.OperationalError):
+                raise _Wait("held", "Reconnect to Studio and run this goal to recover the tool receipt.") from None
             except ValueError:
-                raise _Wait("help", "Choose an active tool compatible with the input type and size.") from None
+                raise _Wait("help", "Check Studio permission, the approved version and the tool input.") from None
+            with self.agent.store(write=True) as db, agent_inference.tool_costs(db, self.agent.actor, self.goal):
+                org_expenses.record(db, now(), objective=self.objective, actor=self.agent.actor, kind="tools",
+                                    usage_ref=record["usage_ref"], state="completed" if record["ok"] else "failed")
+        usage = dict(tool=tool, **{k: record[k] for k in ("usage_ref", "fuel", "elapsed_ns", "module_sha256")
+                                  if k in record})
         if not record["ok"]:
-            raise _Wait("failed", record["error"])
-        return record["value"], dict(tool=tool, usage_ref=record.get("usage_ref"))
+            raise _Wait("failed", record["error"], tool_receipt=usage)
+        return record["value"], usage
 
     def _save(self, step, value, receipt, following):
         text(encode(value), 131072, empty=True)
@@ -210,15 +243,17 @@ class Personal:
                                 value if following == "done" else "", self.goal))
             # Checkpoint the still-unused selection with the tool result.
             # A preceding model step already cleared its own override.
-            if following == "summarize" and (self.route or self.effort):
+            if following == "summarize" and (self.route or self.effort) and not agent_discovery.exact(db, self.goal):
                 routing(db, self.goal)
             current = db.execute("SELECT * FROM goals WHERE id=?", (self.goal,)).fetchone()
             return _step(self.agent.identity, current)
 
     def advance(self, step, action, usage, observation):
         if step.kind == "tool":
+            self.candidate = usage["tool"]
+            following = self._save(step, observation, usage, "summarize")
             self.candidate = None
-            return self._save(step, observation, usage, "summarize")
+            return following
         # A route override authorizes one model step. In particular it must
         # not also select a paid or external destination for the tool output.
         self.route = self.effort = ""
@@ -244,24 +279,33 @@ def run(agent, *, goal, route, effort, steps):
             if not row:
                 raise ValueError("No such personal objective.")
         else:
-            row = db.execute("""SELECT * FROM goals WHERE state IN ('ready','routing') AND deadline<=?
-                             ORDER BY rowid LIMIT 1""", (now(),)).fetchone()
+            row = next_goal(db, now())
             if not row:
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":
             return {"state": "completed", "goal": row["id"], "text": row["result"]}
         if row["deadline"] > now():
             return {"state": "busy", "goal": row["id"], "reason": "This step is already claimed."}
-        if not row["step"]:
+        retry = decision_retry(db, row)
+        if not row["step"] or retry:
             # A named regular run must not make a second request under the
             # ordinary step ID while a decision awaits recovery. Older
             # workers could mark the goal as needing help after a switch.
-            key = decision_key(agent.identity, row["id"])
+            key = decision_key(agent.identity, row["id"], row["step"])
             prior = agent_inference.receipt(db, agent.actor, key)
             if prior and prior["state"] == "unknown":
                 return dict(state="unknown", goal=row["id"], request_id=key,
                             reason="Reconcile the original decision before continuing.")
-            if row["state"] == "deciding" or (row["state"] in ("unknown", "held") and prior and prior["proposal"]):
+            # A local answer can finish the named goal using its brief after
+            # revocation. Never execute the stale proposal, repeat a charge,
+            # or block recovery of an already recorded ordinary attempt.
+            revoked = prior and not db.execute("SELECT 1 FROM agent_model_grants WHERE actor=? AND route=?",
+                                               (agent.actor, prior["route"])).fetchone()
+            local = (revoked and goal and route in agent_models.LOCAL and row["phase"] == "answer"
+                     and row["brief"].strip() and prior["state"] == "completed" and prior["cost_micros"] is not None)
+            pending = (row["state"] in ("deciding", "decision_retry") or (retry and not prior and not route)
+                       or (row["state"] in ("unknown", "held") or retry or revoked) and prior and prior["proposal"])
+            if pending and not local and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key):
                 return dict(state="held", goal=row["id"], request_id=key,
                             reason="Recover the personal decision with the original options first.")
         if row["state"] in ("routing", "route_check") and (not goal or not route):
@@ -280,7 +324,7 @@ def run(agent, *, goal, route, effort, steps):
     try:
         if row["phase"] == "learn":
             from .agent_practice import learn
-            with agent.store(write=True) as db:
+            with agent.store(write=True) as db, agent_inference.tool_costs(db, agent.actor, driver.goal):
                 active = driver._current(db, turn.step)
                 try:
                     method = learn(db, agent.actor, active, driver.objective, turn.key, now())
@@ -300,7 +344,9 @@ def run(agent, *, goal, route, effort, steps):
     except _Wait as wait:
         with agent.store(write=True) as db:
             db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (wait.state, wait.reason, lease))
-        return {"state": wait.state, "goal": row["id"], "reason": wait.reason, "request_id": turn.key}
+            if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):
+                wait.details["contacts"] = {peer: role for peer, (_, role, _) in options.items()}
+        return dict(state=wait.state, goal=row["id"], reason=wait.reason, request_id=turn.key, **wait.details)
     finally:
         with agent.store(write=True) as db:
             db.execute("UPDATE goals SET lease='',deadline=0 WHERE lease=?", (lease,))

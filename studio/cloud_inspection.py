@@ -41,7 +41,7 @@ def _inference(db, swarm, actor, now):
         model["retry_at"] = capacity["retry_at"]
     model["recent"] = recent
     model["choices"] = [r["route"] for r in plan["options"] if r["route"] != plan["route"]]
-    model["checks"] = [dict(route=r["route"], passed=r["passed"], checked=r["checked"])
+    model["checks"] = [{k: r[k] for k in ("route", "task", "effort", "passed", "checked")}
                        for r in plan["measurements"] if r["checked"]]
     return model
 
@@ -77,6 +77,8 @@ def _tools(db, actor, now):
             item["personal"] = not reviewing and row["personal"]
             if trial := row.get("evaluation"):
                 item["independent"] = dict(passed=trial["passed"], tested=trial["total"])
+            if prior := (trial or {}).get("regression", row.get("regression")):
+                item["regression"] = dict(passed=prior["passed"], tested=prior["total"])
             if row["state"] == "rolled_back":
                 # A later withdrawal can change the set of usable predecessors.
                 # Report the actual rollback decision, not the proposal's fallback.
@@ -154,7 +156,7 @@ def _usage(db, actor, now):
             if item["member"] == actor:
                 fields = ("attempts", "outcomes", "failed", "pending", "unknown", "reported_micros",
                           "per_outcome_micros", "held_micros", "missing_usage", "inputs", "outputs",
-                          "seconds", "negative", "adopted")
+                          "seconds", "negative", "adopted", "unallocated_attempts")
                 yield dict(kind=kind, **{k: item[k] for k in fields if k in item})
 
 

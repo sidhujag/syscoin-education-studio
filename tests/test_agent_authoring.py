@@ -85,6 +85,22 @@ class PrivateImplementation(TestCase):
         self.assertEqual(json.loads(done["text"]), labels)
         self.assertEqual(Agent(self.path).run(goal=goal)["text"], done["text"])
 
+    def test_model_knows_which_step_can_see_the_input_or_result(self):
+        goal, start = self.first()
+        self.assertEqual(start["state"], "ready")
+        plan = json.loads(self.http.request.call_args.kwargs["body"])["messages"]
+        self.assertIn("hidden from you", plan[0]["content"])
+        self.assertTrue(json.loads(plan[1]["content"])["input_supplied_locally"])
+        self.http.getresponse.side_effect = lambda: reply(dict(model=LOCAL.split(":")[1],
+            choices=[dict(finish_reason="stop", message=dict(role="assistant", content="8"))],
+            usage=dict(prompt_tokens=19, completion_tokens=1)))
+        done = Agent(self.path).run(goal=goal, steps=2, route=LOCAL)
+        self.assertEqual((done["state"], done["text"]), ("completed", "8"))
+        answer = json.loads(self.http.request.call_args.kwargs["body"])["messages"]
+        self.assertIn("tool result", answer[0]["content"])
+        self.assertEqual(answer[1]["content"], GOAL + "\n8")
+        self.assertEqual(self.http.request.call_count, 2)
+
     def test_failed_update_checks_previous_cases_and_preserves_prior_pointer(self):
         _, first = self.first()
         self.assertEqual(first["state"], "ready", first)

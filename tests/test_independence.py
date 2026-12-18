@@ -30,7 +30,8 @@ class Controls(unittest.TestCase):
             self.assertEqual(workspace.read_bytes(), b"synthetic")
 
     def test_unsupported_input_and_an_incorrect_value_do_not_count_as_successes(self):
-        rows = [{"id": str(i), "receipt": {"ok": True, "value": "wrong"}} for i in range(2)]
+        rows = [{"id": str(i), "answer": {"state": "completed", "text": "wrong"},
+                 "receipt": {"ok": True, "value": "expected"}} for i in range(2)]
         rows.append({"id": "2", "answer": {"state": "held"}})
         result = demo._score({"rows": rows}, {"0": "expected", "1": None, "2": "another"})
         self.assertEqual((result["exact"], result["wrong"], result["failed"]), (0, 1, 1))
@@ -38,11 +39,10 @@ class Controls(unittest.TestCase):
         with self.assertRaises(ValueError):
             demo._score({"rows": rows}, {"2": "another"})
 
-    def test_no_format_match_prefers_personal_regardless_of_card_order(self):
-        personal = dict(shared=False, purpose="which build failed")
-        shared = dict(shared=True, purpose="which build failed special")
-        self.assertEqual(demo._choose([shared, personal], "build failed"), personal)
-        self.assertEqual(demo._choose([personal, shared], "build failed SPECIAL"), shared)
+    def test_unfinished_tool_attempt_cannot_score_as_delivered(self):
+        rows = [dict(id="1", answer={"state": "held"}, receipt={"ok": True, "value": "correct"})]
+        score = demo._score({"rows": rows}, {"1": "correct"})
+        self.assertEqual((score["exact"], score["failed"]), (0, 1))
 
     def test_mismatched_archive_stops_before_studio_creation(self):
         with TemporaryDirectory() as tmp:
@@ -99,7 +99,9 @@ class Independence(unittest.TestCase):
         self.assertFalse(state["connected"])
         records = [r for r in state["checkpoints"] if r["goal"] == self.before["task"]]
         self.assertEqual([r["phase"] for r in records], ["learn", "plan", "tool", "summarize"])
-        self.assertEqual(records[1]["receipt"]["route"], self.before["chosen"])
+        self.assertEqual(read(self.first, "finish")["answer"]["receipt"]["route"], self.before["chosen"])
+        self.assertEqual(records[1]["receipt"]["route"], self.before["initial_route"])
+        self.assertIn("No current paired checks", records[1]["receipt"]["factors"])
         self.assertEqual(records[2]["receipt"]["tool"]["digest"], self.before["method"])
         self.assertEqual(self.before["result"]["text"], read(self.first, "work")["expected"])
         self.assertTrue(self.before["correct"])
@@ -135,20 +137,27 @@ class Independence(unittest.TestCase):
         self.assertTrue(all(set(c) == {"id", "log"} for c in cases))
         self.assertEqual(alone["allowance"], opted["allowance"])
         self.assertEqual(alone["usage"]["token_counts"], opted["usage"]["token_counts"])
-        self.assertEqual([r["answer"]["text"] for r in alone["rows"]], [r["answer"]["text"] for r in opted["rows"]])
+        self.assertEqual([r["plan"]["plan"] for r in alone["rows"]], [r["plan"]["plan"] for r in opted["rows"]])
         for name, arm in (("alone", alone), ("opted", opted)):
             self.assertEqual(arm["workload"], hashes["workload"])
             self.assertEqual(arm["identity"], self.before["identity"])
             self.assertEqual(arm["allowance"]["limits"], agent_wasm.LIMITS)
-            self.assertTrue(all(card["capabilities"] == [] for card in arm["candidates"]))
+            self.assertEqual(arm["allowance"]["capabilities"], [])
             self.assertEqual(arm["usage"]["model_calls"], len(cases))
             self.assertEqual(arm["usage"]["tool_runs"], len(cases))
             self.assertEqual(arm["usage"]["unpriced_tools"], len(cases))
             self.assertEqual(len({r["receipt"]["usage_ref"] for r in arm["rows"]}), len(cases))
+            for row in arm["rows"]:
+                self.assertEqual(row["plan"]["tool"], row["receipt"]["tool"])
+                if row["answer"]["state"] == "completed":
+                    self.assertEqual(row["answer"]["receipt"], dict(
+                        delivery="exact", usage_ref=row["receipt"]["usage_ref"]))
+                    self.assertEqual(row["answer"]["text"], row["receipt"]["value"])
             self.assertEqual(self.after["scores"][name], demo._score(arm, expected))
             self.assertEqual(self.after["scores"][name]["false_positive"], 0)
             bad, = [r for r in arm["rows"] if expected[r["id"]] is None]
             self.assertFalse(bad["receipt"]["ok"])
+            self.assertEqual(bad["source"], "personal")
             self.assertTrue(bad["receipt"]["error"])
             # Neither route can be used for an extra attempt on the same payer.
             with agent_store.database(self.second / f"{name}.db", detached=True) as db:
@@ -162,6 +171,19 @@ class Independence(unittest.TestCase):
         self.assertEqual(self.after["scores"]["opted"]["exact"], 6)
         self.assertEqual(self.after["scores"]["opted"]["peer_uses"], 3)
         self.assertEqual(self.after["additional_exact"], 3)
+
+    def test_full_summary_control_counts_only_actual_calls_and_the_same_seven_tools(self):
+        for name, completed in (("alone", 3), ("opted", 6)):
+            arm = read(self.second, name)["summarized"]
+            self.assertFalse(arm["exact"])
+            self.assertEqual(arm["allowance"]["model_calls"], 14)
+            self.assertEqual(arm["usage"]["model_calls"], 7 + completed)
+            self.assertEqual(arm["usage"]["summary_calls"], completed)
+            self.assertEqual(arm["usage"]["tool_runs"], 7)
+            self.assertEqual(arm["ledger"]["attempts"], 14 + completed)
+            self.assertEqual(arm["ledger"]["unknown"], 7)
+            self.assertEqual(self.after["summarized"][name]["scores"], self.after["scores"][name])
+            self.assertEqual(self.after["summarized"][name]["usage"], arm["usage"])
 
     def test_assignment_completes_offline_and_reconciles_once(self):
         start, resume, end = [read(self.second, name) for name in ("dispatch", "resume", "reconcile")]

@@ -17,6 +17,7 @@ export function dollars(micros){
 const unitCost=(amount,spent)=>spent>0&&amount===0?"Less than $0.000001":dollars(amount);
 const label=s=>String(s||"").replaceAll("_"," ");
 const identity=(people,id)=>people.has(id)?people.get(id).name+" ("+id+")":id;
+const receiptMember=(people,row)=>row.member==null?"Multiple members":identity(people,row.member);
 const scope=(people,actor,team)=>identity(people,actor)+(team?" and their team":" only");
 const roster=data=>new Map(data.roster.map(person=>[person.id,person]));
 function signature(people){
@@ -332,7 +333,7 @@ function objectiveView(data,people,commit){
     list.append(note("To use an existing charge in a study, copy its full invoice reference and amount."));
     for(const row of data.confirmed_usage)
       list.append(facts([["Invoice reference","usage:"+row.usage_ref],["Cost",dollars(row.cost_micros)],
-        ["Member",identity(people,row.member)],["Started",date(row.started)],["Objective",row.objective]]));
+        ["Member",receiptMember(people,row)],["Started",date(row.started)],["Objective",row.objective]]));
     box.append(list);
   }
   if(data.unpriced_studies?.length)box.append(editor("Record a late study invoice","Confirm invoice",commit,area=>{
@@ -355,7 +356,7 @@ function objectiveView(data,people,commit){
   if(data.unpriced?.length)box.append(editor("Record a missing price","Confirm price",commit,area=>{
     const usage=field(area,"usage_ref","Usage reference","select");
     for(const row of data.unpriced)
-      usage.add(new Option(row.usage_ref+" · "+identity(people,row.member)+" · "+label(row.kind),row.usage_ref));
+      usage.add(new Option(row.usage_ref+" · "+receiptMember(people,row)+" · "+label(row.kind),row.usage_ref));
     const earlier=data.unpriced.length===50?field(area,"earlier_usage","Other usage reference (optional)"):null;
     if(earlier){earlier.required=false;usage.required=false;}
     const cost=field(area,"receipt_cost","Confirmed cost in USD","usd");
@@ -398,7 +399,9 @@ function costView(costs,people){
       ["Unallocated",r.unallocated_micros?dollars(r.unallocated_micros):null],
       ["Input tokens",r.inputs||null],["Output tokens",r.outputs||null],
       ["Live seconds",r.seconds||null],["Missing usage",r.missing_usage||null],
-      ["Costs unknown",r.unknown||null],["Additional hold",r.held_micros?dollars(r.held_micros):null],
+      ["Costs unknown",r.unknown-(r.unallocated_attempts||0)||null],
+      ["Attempts with unknown shares",r.unallocated_attempts||null],
+      ["Additional hold",r.held_micros?dollars(r.held_micros):null],
       ["Per outcome",r.outcomes?unitCost(r.per_outcome_micros,r.reported_micros):null],
       ["Per adoption",r.adopted?unitCost(r.per_adoption_micros,r.reported_micros):null]
     ]);
@@ -409,7 +412,7 @@ function costView(costs,people){
     if(key==="tools")section.append(note("These are internal adoptions. Timing and priority credits have no dollar price."));
     if(["tasks","unscored"].includes(key))section.append(note("Each task uses its highest provider report. A missing or lower final amount remains unconfirmed."));
     for(const m of c.members){
-      const member=detail(role+" · "+identity(people,m.member),price(m));
+      const member=detail(role+" · "+identity(people,m.member),m.unallocated_attempts?"Shared cost split unknown":price(m));
       member.append(line(m));section.append(member);
     }
     box.append(section);

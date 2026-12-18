@@ -192,6 +192,15 @@ def _required_text(value, limit, label):
     return text
 
 
+def calculation(kind, source, payload):
+    """Validate a local run, including the requested output format."""
+    from . import org_lab
+    checked = org_lab.run(source,payload)
+    output = clean(checked["output"],3000,"computed result")
+    ok = checked["ok"] is True
+    return dict(output=output, ok=ok, chart=chart(json.loads(output)) if ok and kind=="chart" else None)
+
+
 def prepare(spec, observation):
     """Test an agent's own data program. No SQL writer lock while the child runs."""
     kind = spec["kind"]
@@ -209,7 +218,6 @@ def prepare(spec, observation):
     if kind == "storyboard":
         result["story"],result["citation_source"] = _story(spec["fixture"])
     if kind in ("program", "chart"):
-        from . import org_lab
         if not result["source_code"]:
             raise ValueError("A program or chart needs source code.")
         payload = observation
@@ -220,11 +228,7 @@ def prepare(spec, observation):
             if len(encoded.encode()) > MAX_WORK_BYTES:
                 raise ValueError("Data exceeds 32 KiB.")
             result["input_data"] = encoded
-            checked = org_lab.run(result["source_code"], payload)
-            result["output"] = clean(checked["output"], 3000, "computed result")
-            result["ok"] = checked["ok"] is True
-            if result["ok"] and kind == "chart":
-                result["chart"] = chart(json.loads(result["output"]))
+            result.update(calculation(kind,result["source_code"],payload))
         except (ValueError, TypeError, RecursionError, OverflowError):
             result.update(ok=False, output="Check the input JSON, program limits and chart format.")
     return result

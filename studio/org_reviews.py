@@ -68,9 +68,11 @@ def _reassess(db,actor):
     for row in db.execute(f"""SELECT id,level,at,milestone FROM org_advances
             WHERE actor=? AND NOT {supported(db)} ORDER BY level""",(actor,)):
         item = dict(row)
-        if db.execute("""SELECT 1 FROM org_milestones WHERE id=? AND kind IN ('accepted','review')""",
-                      (row["milestone"],)).fetchone():
+        milestone = db.execute("SELECT kind FROM org_milestones WHERE id=?",(row["milestone"],)).fetchone()
+        if milestone and milestone[0] in ("accepted","review"):
             item["reason"] = "Project signoff unconfirmed. Seek an explicit submission and independent review."
+        elif milestone and milestone[0]=="repair":
+            item["reason"] = "Calculation repair unconfirmed. Check the revised code on the original failed input."
         pending.append(item)
     return pending
 
@@ -173,6 +175,9 @@ def _evidence(db,actor,now=None):
         if data["proof"]["kind"] in ("accepted","review"):
             from . import org_signoffs
             data["proof"]["signoff"]=org_signoffs.receipt(db,proof)
+        if data["proof"]["kind"]=="repair":
+            from . import org_repairs
+            data["proof"]["calculation"]=org_repairs.proof(db,data["proof"]["work_id"],actor)
         if data["proof"]["kind"]=="verified":
             # A performance assessment can follow a change of manager. Include a
             # verifiable receipt without recirculating the private notebook entry.

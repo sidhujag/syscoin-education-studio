@@ -137,6 +137,26 @@ class Receipts(TestCase):
     def test_direct_execution_without_current_evidence_is_historical(self):
         self.withdrawn("run")
 
+    def test_charges_include_new_tool_execution_even_after_withdrawal(self):
+        from studio import org_expenses
+        key, _, _ = self.check("run")
+        stats, = self.h.inspect()["measurements"]
+        self.assertEqual((stats["charges"], stats["charged_calls"], stats["missing_prices"]), (2, 1, 2))
+        with self.h.open(True) as db:
+            refs = list(db.execute("SELECT charge_ref,kind FROM org_cost_usage WHERE actor='coordinator'"))
+            self.assertEqual(len(refs), 2)
+            for ref, kind in refs:
+                org_expenses.settle(db, self.h.f.f.now, ref, 75 if kind == "tools" else 25)
+        self.revoke(key)
+        store.init(self.h.f.path, self.h.f.f.now)
+        stats, = self.h.inspect()["measurements"]
+        self.assertEqual((stats["checked"], stats["per_delivery_micros"]), (0, 100))
+
+    def test_recalled_result_does_not_charge_an_old_tool_execution_again(self):
+        self.check("read")
+        stats, = self.h.inspect()["measurements"]
+        self.assertEqual((stats["charges"], stats["charged_calls"]), (2, 2))
+
     def test_explicit_result_lookup_loses_support_after_withdrawal(self):
         self.withdrawn("read")
 

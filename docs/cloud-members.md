@@ -78,6 +78,10 @@ Studio cancels queued work and requests cancellation of active managed sessions,
 
 An expert can start with a higher reasoning level. Demonstrated work and a manager’s review can raise a member’s usual level across restarts. Aster can earn credit for an owner-accepted Studio improvement. A temporary challenge, an expensive run or an unverified claim does not confer a permanent promotion.
 
+For a local calculation repair, Studio checks revised code on the first saved input that failed. If the revision uses new data, the local runner checks the original example separately. A corrected input alone earns no repair credit or assignment preference. A successful run shows that the calculation completed. The reviewer still needs to assess what the result means.
+
+An older repair with a successful run on the original input keeps its credit while the evidence for both revisions remains current. If someone withdraws a reviewed result used by either revision, Studio removes the repair from current experience and holds the dependent promotion for reassessment. The original receipts remain in the audit history. A manager can restore that level with a new verified milestone. Hosted turns omit local program and chart submissions.
+
 An earlier project link can stay visible in **Work** while its credit is on hold. [Check the migration report or request a fresh submission and independent review](project-credit.md).
 
 ## Longer tasks

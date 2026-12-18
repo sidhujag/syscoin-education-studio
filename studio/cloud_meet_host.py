@@ -1,0 +1,154 @@
+"""Owner authorization for one paired Meet host. Credentials stay in the vault."""
+from functools import partial
+import hashlib
+import hmac
+import time
+
+from . import cloud_resources, cloud_servers, cloud_vault, org_store
+from .cloud_invitation_reader import MEET_DISCONNECTED
+
+_STATES = {"connecting", "busy", "transport", "participant", "audio", "calendar", "connected", "stopped"}
+_STALE = "The Meet host changed. Refresh before choosing it again."
+
+
+def _read(pg, lock=False):
+    return pg.execute("""SELECT revision,slot,server_revision,binding,state,
+        floor(extract(epoch FROM seen))::bigint,worker FROM studio_meet_host WHERE id=1"""
+        + (" FOR UPDATE" if lock else "")).fetchone() or (0, "", 0, "", "off", None, "")
+
+
+def _proof(service, revision, row, *, preview=False):
+    """Pin workspace, owner, Calendar reader and the encrypted server enrollment."""
+    reader = service.calendar_reader
+    if reader is None:
+        return ""
+    config = service.config
+    fields = [service.swarm.db_path.record_namespace, config.owner, config.google_id,
+              reader.reader, reader.provider, revision, row[0], row[1],
+              hashlib.sha256(bytes(row[4])).hexdigest(),
+              ["preview", config.deployment] if preview else ["automatic"]]
+    return hmac.new(cloud_vault._material(config.encryption),
+                    b"studio/meet-host/v1/" + org_store.compact(fields).encode(), "sha256").hexdigest()
+
+
+def _valid(service, grant, row):
+    revision, slot, version, binding = grant[:4]
+    return bool(binding and row and service.calendar_reader is not None
+                and cloud_servers.server(slot) and (slot,version) == tuple(row[:2])
+                and hmac.compare_digest(binding, _proof(service,revision,row)))
+
+
+def _view(service, pg, cipher):
+    grant = _read(pg)
+    revision, slot, _, _, state, seen, worker = grant
+    options = []
+    selected = False
+    for row in pg.execute("""SELECT slot,revision,updated_at,nonce,sealed
+                           FROM studio_resources WHERE revision>0 ORDER BY slot"""):
+        if not cloud_servers.server(row[0]):
+            continue
+        meta = cloud_servers.metadata(row[0], cloud_resources._open(cipher,row))
+        if meta["mode"] != "ssh":
+            continue
+        if _valid(service,grant,row):
+            selected = True
+        options.append(dict(slot=row[0], label=meta["label"], proof=_proof(service,revision,row,preview=True)))
+    if slot:
+        if not selected:
+            state = "changed"
+        elif not seen or seen <= time.time()-60 or worker != service.config.deployment:
+            state = "waiting"
+    return dict(revision=revision,slot=slot,options=options,state=state,
+                reader=service.calendar_reader is not None,seen=seen)
+
+
+def status(service):
+    with cloud_resources._database(service) as (pg, cipher):
+        return _view(service, pg, cipher)
+
+
+def change(service, data, *, authorize):
+    """No host or shell string comes from a member or an API caller."""
+    action = data.get("action")
+    if (action not in ("auto","disable") or type(data.get("revision")) is not int
+            or set(data) != ({"action","revision","slot","proof"} if action=="auto" else {"action","revision"})):
+        raise ValueError("Choose a Meet host or disable attendance.")
+    with cloud_resources._database(service) as (pg, cipher):
+        grant = _read(pg, True)
+        revision, prior = grant[:2]
+        if data["revision"] != revision:
+            raise cloud_vault.Conflict(_STALE)
+        if action == "auto":
+            slot = data["slot"]
+            if (prior or not cloud_servers.server(slot) or not service.calendar_reader
+                    or not isinstance(data["proof"], str) or not data["proof"].isascii()):
+                raise cloud_vault.Conflict(_STALE)
+            row = cloud_resources._locked(pg, slot)
+            if (not hmac.compare_digest(data["proof"], _proof(service,revision,row,preview=True))
+                    or cloud_servers.metadata(slot,cloud_resources._open(cipher,row))["mode"]!="ssh"):
+                raise cloud_vault.Conflict(_STALE)
+            version, binding, state = row[1], _proof(service,revision+1,row), "waiting"
+        else:
+            if not prior:
+                raise cloud_vault.Conflict(_STALE)
+            slot, version, binding, state = "", 0, "", "off"
+        if not authorize():
+            raise PermissionError()
+        pg.execute("""INSERT INTO studio_meet_host(id,revision,slot,server_revision,binding,state)
+            VALUES(1,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,
+            slot=excluded.slot,server_revision=excluded.server_revision,binding=excluded.binding,
+            state=excluded.state,seen=NULL,worker=''""", (revision+1,slot,version,binding,state))
+        if not slot:
+            _receipt(pg,MEET_DISCONNECTED,False)
+        return _view(service,pg,cipher)
+
+
+def current(service):
+    """Never keep the resource transaction open across SSH or Calendar calls."""
+    with service.pool.connection() as pg:
+        # A grant can only be made after server enrollment. Avoid bootstrapping
+        # any resource tables during ordinary work or on unconfigured hosts.
+        grant = _read(pg)
+        if not grant[1]:
+            return
+        row = pg.execute("""SELECT slot,revision,updated_at,nonce,sealed FROM studio_resources
+                            WHERE slot=%s""", (grant[1],)).fetchone()
+        if _valid(service,grant,row):
+            info = cloud_servers.profile(row[0],cloud_resources._open(cloud_vault._cipher(service.config.encryption),row))
+            if "private" in info:
+                return grant[3], info
+
+
+def _receipt(pg, deployment, ok):
+    pg.execute("""INSERT INTO studio_calendar_check VALUES(1,clock_timestamp(),%s,%s)
+        ON CONFLICT(id) DO UPDATE SET seen=excluded.seen,deployment=excluded.deployment,
+        ok=excluded.ok""", (deployment,ok))
+
+
+def observed(service,binding,state):
+    if state not in _STATES or not binding:
+        return
+    with service.pool.connection() as pg:
+        grant = _read(pg,True)
+        if grant[3] != binding:
+            return
+        row = pg.execute("""SELECT slot,revision,updated_at,nonce,sealed FROM studio_resources
+                            WHERE slot=%s""",(grant[1],)).fetchone()
+        if not _valid(service,grant,row):
+            _receipt(pg,MEET_DISCONNECTED,False)
+            return
+        # A competing deployment cannot replace a still-fresh success with
+        # its own attempt while waiting for the single host lease.
+        if (state in ("busy","connecting") and grant[4]=="connected"
+                and grant[5] and time.time()-grant[5]<35):
+            return
+        pg.execute("""UPDATE studio_meet_host SET seen=clock_timestamp(),state=%s,worker=%s
+                      WHERE id=1""",(state,service.config.deployment))
+        if state not in ("busy","connecting"):
+            _receipt(pg, MEET_DISCONNECTED if state=="stopped" else service.config.deployment, state=="connected")
+
+
+def run(service):
+    from . import cloud_meet_link
+    cloud_meet_link.run_worker(service, service.swarm.org_shutdown,
+                               partial(current,service),partial(observed,service))

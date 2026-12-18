@@ -118,7 +118,7 @@
 <dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public projects in Vercel Sandbox.</dd>
 <dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
 <dt>Google Calendar · Next 24 hours</dt><dd id="invitation-health">Invitation status unavailable.</dd>
-<dt>Google Meet connector</dt><dd><span id="calendar-health">Meet connector status unavailable.</span> The voice host can run on a team server.</dd>
+<dt>Google Meet connector</dt><dd><span id="calendar-health">Meet connector status unavailable.</span> Manage automatic attendance under Agent hosting.</dd>
 <dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
 </dl>
 </div>
@@ -184,6 +184,26 @@
 <p id="measured-usage"></p><p id="media-usage" hidden></p>
 </details>
 </div>
+<details class="panel" id="hosting">
+<summary>Agent hosting</summary>
+<div class="row"><p id="hosting-message" role="status"></p><button id="hosting-refresh" type="button">Refresh hosting</button></div>
+<p id="hosting-confirm" hidden><a href="/signin.html?confirm=1">Confirm with Google</a> to connect a host or prepare profiles.</p>
+<div class="columns">
+<div>
+<h3>Google Meet</h3>
+<p>Up to two invited members at a time can automatically request admission to meetings you organize. Paid GPT Live audio and saved transcripts work even while the team is stopped.</p>
+<p id="host-summary" role="status"></p>
+<div id="meet-choice"><label for="meet-pick">Server with Attendee installed</label><select id="meet-pick" disabled></select></div>
+<button type="button" id="meet-toggle" hidden>Connect Meet</button>
+</div>
+<div>
+<h3>Personal profiles</h3>
+<p>Each member gets a separate encrypted profile in this operator’s database. Preparation copies their name, identity and preferences. It grants no access or spending.</p>
+<p id="profile-summary" role="status"></p>
+<button type="button" id="prepare-profiles" hidden>Prepare paused profiles</button>
+</div>
+</div>
+</details>
 <details class="panel" id="maintenance" hidden>
 <summary>Studio improvements <span class="pill" id="maintenance-state"></span></summary>
 <p id="maintenance-summary"></p>

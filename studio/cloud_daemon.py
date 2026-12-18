@@ -206,7 +206,16 @@ def main():
     signal.signal(signal.SIGTERM,shutdown)
     signal.signal(signal.SIGINT,shutdown)
     try:
-        run(service)
+        # Calendar and the separately authorized Meet host keep working
+        # when the ordinary organization scheduler is stopped.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="meet") as host:
+            if getattr(service, "calendar_reader", None) is not None:
+                from . import cloud_meet_host
+                host.submit(cloud_meet_host.run, service)
+            try:
+                run(service)
+            finally:
+                service.swarm.org_shutdown.set()
     finally:
         service.pool.close()
 

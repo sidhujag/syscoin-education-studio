@@ -81,6 +81,11 @@ class Workspace:
             pg.execute("""CREATE TABLE IF NOT EXISTS studio_calendar_check(
                 id integer PRIMARY KEY CHECK(id=1), seen timestamptz NOT NULL,
                 deployment text NOT NULL, ok boolean NOT NULL)""")
+            # One explicit owner choice, never inherited from CPU permission.
+            pg.execute("""CREATE TABLE IF NOT EXISTS studio_meet_host(
+                id integer PRIMARY KEY CHECK(id=1), revision bigint NOT NULL,
+                slot text NOT NULL, server_revision bigint NOT NULL, binding text NOT NULL,
+                state text NOT NULL, worker text NOT NULL DEFAULT '', seen timestamptz)""")
             # Independent of the Meet watch. One short-lived display snapshot
             # cannot select a participant or confer permission to contact guests.
             pg.execute("""CREATE TABLE IF NOT EXISTS studio_invitation_check(

@@ -1,4 +1,5 @@
 """An in-call screen lookup exercises the same authority as this participant's voice."""
+import asyncio
 from base64 import b64encode
 from dataclasses import replace
 import json
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from studio import cloud_calendar, cloud_live_screen, cloud_meet, cloud_presentation, cloud_voice
 from studio import org_attendance, org_store as store
 from tests.test_cloud_presentation import ACTIVE, BOT, OTHER, PHOTO, URL, edge, grey, packet
+from tests.test_meet_receipts import Peer
 
 
 class ScreenLookup(IsolatedAsyncioTestCase):
@@ -46,8 +48,9 @@ class ScreenLookup(IsolatedAsyncioTestCase):
         def authorize():
             if not self.connected:
                 raise RuntimeError("Lease ended")
-        self.screens=cloud_live_screen.Screens(self.display,refresh,lambda:cloud_meet._can_view(
+        self.new_screens=lambda:cloud_live_screen.Screens(self.display,refresh,lambda:cloud_meet._can_view(
             self.service,lambda path,timeout:dict(state=self.state),self.invite,self.bot,authorize))
+        self.screens=self.new_screens()
 
     async def asyncSetUp(self):
         self.display._accept(packet())
@@ -110,6 +113,8 @@ class ScreenLookup(IsolatedAsyncioTestCase):
         for name in ("link","room","address","actor"):
             self.invite=replace(original,**{name:"changed"})
             await self.unavailable(self.request())
+            self.assertTrue(self.screens.ended)
+            self.screens=self.new_screens()
             self.display.roster(ACTIVE)
             self.display._accept(packet())
         self.invite=original
@@ -119,9 +124,57 @@ class ScreenLookup(IsolatedAsyncioTestCase):
     async def test_missing_admission_or_changed_credential(self):
         for self.state in ("ended","waiting_room","leaving"):
             await self.unavailable(self.request())
+            self.assertTrue(self.screens.ended)
+            self.screens=self.new_screens()
+            self.display.roster(ACTIVE)
+            self.display._accept(packet())
         self.state="joined_not_recording"
         self.revision+=1
         await self.unavailable(self.request())
+        self.assertTrue(self.screens.ended)
+
+    async def hold_reply(self,when):
+        sent=[]
+        closed=asyncio.Event()
+        def revoke():
+            with store.database(self.path,write=True) as db:
+                org_attendance.leaving(db,self.invite.ticket,self.now)
+        async def refresh():
+            if when=="refresh":
+                revoke()
+        self.screens.refresh=refresh
+        async def send(event):
+            sent.append(event["type"])
+            if when=="send" and event["type"]=="response.item.create":
+                revoke()
+            if event["type"]=="session.close":
+                closed.set()
+        class Live:
+            async def __aiter__(peer):
+                item=dict(type="function_call",name="view_screen",call_id="first",arguments='{"screen":0}')
+                yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=item))
+                await closed.wait()
+                yield SimpleNamespace(type="session.closed",usage=SimpleNamespace(seconds=5))
+        def record(batch):
+            terminal=batch.pop("terminal",False)
+            return cloud_voice.process(self.service,self.invite.ticket,batch,meeting=True,terminal=terminal)
+        live=Live()
+        live.send=send
+        peer=Peer()
+        async with asyncio.timeout(4):
+            await cloud_meet.relay(peer,live,BOT,self.invite.actor,cloud_meet.Floor(),record,screens=self.screens)
+        self.assertFalse(peer.frames)
+        self.assertTrue(self.screens.ended)
+        self.assertFalse(self.display.available())
+        with store.database(self.path) as db:
+            self.assertEqual(tuple(db.execute("SELECT live_seconds,usage_final FROM org_calls").fetchone()),(5,1))
+        return sent
+
+    async def test_owner_leave_during_lookup_sends_only_close(self):
+        self.assertEqual(await self.hold_reply("refresh"),["session.close"])
+
+    async def test_owner_leave_during_tool_delivery_cannot_start_another_response(self):
+        self.assertEqual(await self.hold_reply("send"),["response.item.create","session.close"])
 
     async def test_invalid_arguments_cannot_select_a_screen(self):
         for args in ('{}','[]','{"screen":-1}','{"screen":true}','{"screen":0,"screen":1}',

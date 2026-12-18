@@ -470,11 +470,17 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     # The picture goes straight to the already-open Responses delegation.
                     # Neither pixels nor their data URLs enter the workspace or retries.
                     answer=await screens.answer(view)
-                    if not draining:
+                    if not draining and not screens.ended:
                         await live.send(answer)
-                        if not draining:
-                            await live.send(dict(type="response.create"))
                     del answer
+                    # Leave can arrive while refreshing the roster or sending the tool item.
+                    # Drain the original receipt without starting a fresh delegated response.
+                    if draining or not await screens.current():
+                        draining=True
+                        leaving.set()
+                        continue
+                    if not draining:
+                        await live.send(dict(type="response.create"))
                 for key,content in result.get("progress",{}).items():
                     if not draining and progress.get(key)!=content:
                         progress[key]=content

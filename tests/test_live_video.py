@@ -42,6 +42,7 @@ class LiveVideo(TestCase):
                         confirm=True,sdp=AUDIO+VIDEO+DATA,screen=True)
         self.requests=[]
         self.code=201
+        self.remote="local_session"
         self.enterContext(patch.object(openai,"DefaultHttpxClient",side_effect=lambda **options:
             httpx2.Client(transport=httpx2.MockTransport(self.transport),**options)))
 
@@ -51,7 +52,7 @@ class LiveVideo(TestCase):
             raise httpx2.ReadTimeout("No response.",request=request)
         answer=AUDIO+(VIDEO.replace("sendonly","recvonly") if "m=video " in self.requests[-1][2]["transport"]["sdp"]
                       else "")+DATA
-        return httpx2.Response(self.code,json=dict(session=dict(id="local_session",model="gpt-live-1.2"),
+        return httpx2.Response(self.code,json=dict(session=dict(id=self.remote,model="gpt-live-1.2"),
                                                transport=dict(type="webrtc",sdp=answer)))
 
     def test_private_screen_only_changes_guidance_and_media(self):
@@ -174,6 +175,41 @@ class LiveVideo(TestCase):
         self.assertEqual(len(self.requests),1)
         with store.database(self.path) as db:
             self.assertEqual(cloud_usage.summary(db,NOW)["voice_unreported"],0)
+
+    def test_missing_session_identity_cannot_erase_pending_usage(self):
+        for i,remote in enumerate(("", "   ", None, 7)):
+            self.remote=remote
+            self.offer["ticket"]=f"no-identity-live-attempt-{i}"
+            with self.assertRaises(RuntimeError):
+                cloud_voice.route(self.service,self.offer)
+            with store.database(self.path) as db:
+                row=db.execute("SELECT status,remote FROM org_calls WHERE ticket=?",(self.offer["ticket"],)).fetchone()
+                self.assertEqual(tuple(row),("interrupted","pending"))
+                self.assertEqual(cloud_usage.summary(db,NOW)["voice_unreported"],i+1)
+            self.assertEqual(len(self.requests),i+1)
+
+    def test_page_close_before_rejection_or_lost_start_receipt(self):
+        original=self.transport
+        def close(request):
+            cloud_voice.route(self.service,dict(action="end",ticket=self.offer["ticket"],confirmed=False))
+            return original(request)
+        self.transport=close
+        # The earlier timeout must remain unknown even after a later, definite rejection.
+        for i,code in enumerate((None,429,403)):
+            self.code=code
+            self.offer["ticket"]=f"pagehide-voice-attempt-{i}"
+            with self.assertRaises(RuntimeError):
+                cloud_voice.route(self.service,self.offer)
+            with self.assertRaises(store.Conflict):
+                cloud_voice.route(self.service,self.offer)
+            store.init(self.path,NOW+30)
+            with store.database(self.path) as db:
+                self.assertEqual(cloud_usage.summary(db,NOW+30)["voice_unreported"],1)
+                rows=org_cost_sources.measured(db,NOW+30,org_cost_sources.identities(db))
+                self.assertEqual(sum(row[1]=="voice" for row in rows),1)
+                row=db.execute("SELECT status,remote FROM org_calls WHERE ticket=?",(self.offer["ticket"],)).fetchone()
+                self.assertEqual(tuple(row),("interrupted","pending" if code is None else ""))
+            self.assertEqual(len(self.requests),i+1)
 
     def test_changed_grant_before_send_has_no_usage(self):
         def rotate(_):

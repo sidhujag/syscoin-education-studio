@@ -177,25 +177,27 @@ class Presentation(IsolatedAsyncioTestCase):
         self.assertIsNot(self.p.pin(3),first)
         self.assertIs(self.p.pin(2),second)
 
-    async def test_bound_four_and_no_reuse_after_revocation(self):
-        rows=[edge(kind,at,str(i),"Owner") for i in range(5)
+    async def test_all_ten_meet_presentations_and_no_reuse_after_revocation(self):
+        rows=[edge(kind,at,str(i),"Owner") for i in range(11)
               for kind,at in (("join",1000),("screenshare_start",1200))]
         self.p.roster(rows)
-        for i in range(5):
-            await self.send(packet(participant_uuid=str(i)))
-        self.assertEqual(self.p.available(),{i:f"Presenter {i}" for i in range(1,5)})
+        for i in range(11):
+            await self.send(packet(participant_uuid=str(i),frame=b64encode(grey(i+1)).decode()))
+        self.assertEqual(self.p.available(),{i:f"Presenter {i}" for i in range(1,11)})
+        for ref in range(1,11):
+            self.assertEqual(self.p.image(ref),URL+b64encode(grey(ref)).decode())
         self.empty()
         self.p.roster(rows+[edge("leave",1800,"0")])
         self.assertIsNone(self.p.image(1))
-        self.assertIsNone(self.p.image(5))
-        await self.send(packet(participant_uuid="4"))
-        self.assertEqual(self.p.image(5),URL+PHOTO)
+        self.assertIsNone(self.p.image(11))
+        await self.send(packet(participant_uuid="10"))
+        self.assertEqual(self.p.image(11),URL+PHOTO)
         self.p.clear()
         self.assertEqual(self.p.available(),{})
         self.p.roster(ACTIVE)
         await self.send(packet())
-        self.assertEqual(self.p.available(),{6:"Demo Speaker"})
-        self.assertIsNone(self.p.image(5))
+        self.assertEqual(self.p.available(),{12:"Demo Speaker"})
+        self.assertIsNone(self.p.image(11))
 
     async def test_each_presenter_has_independent_expiry(self):
         self.p.roster(ACTIVE+[edge("join",1080,OTHER),edge("screenshare_start",1250,OTHER)])

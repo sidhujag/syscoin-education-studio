@@ -105,7 +105,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
         self.assertTrue(sessions.empty())
         self.assertFalse(lobby.slots)
         self.assertEqual(sum(path=="/bot_one/leave" for path,_ in api.calls),1)
-        self.assertEqual(api.calls.count(("/bot_one",.8)),1)
+        self.assertEqual(api.calls.count(("/bot_one",.8)),2)
         self.assertGreaterEqual(sum(path=="/bot_one/participant_events" for path,_ in api.calls),2)
         with store.database(path) as db:
             call=db.execute("SELECT status,usage_final,live_seconds FROM org_calls").fetchone()

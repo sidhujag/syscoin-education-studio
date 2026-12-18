@@ -10,7 +10,7 @@ from .cloud_captions import _label
 MAX_PACKET = 1024 * 1024
 _FRAME_SECONDS = 3
 _ROSTER_SECONDS = 5
-_LIMIT = 4
+_LIMIT = 10  # Google Meet's simultaneous presentation limit.
 _EDGES = ("join", "leave", "screenshare_start", "screenshare_stop")
 _UNEXPECTED_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7]")
 

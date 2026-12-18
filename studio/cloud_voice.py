@@ -309,6 +309,10 @@ def current(db, service, ticket, now, *, revision=None, status="live", closing=F
 
 
 def mark_live(service,ticket,remote):
+    # Provider IDs are opaque. An empty ID cannot establish a session or replace
+    # the pending usage marker if the provider actually accepted the request.
+    if not isinstance(remote,str) or not remote.strip():
+        raise ValueError("Missing Live session ID.")
     revision=service.vault.metadata()["revision"]
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
@@ -347,13 +351,15 @@ def credential(service,ticket,*,address=None):
 
 def declined_start(service,ticket,remote,seconds):
     """An attempted Live start lost its authority before passing any audio."""
+    if not isinstance(remote,str) or not remote.strip():
+        remote="pending"
     with store.database(service.swarm.db_path,write=True) as db:
         call=db.execute("""SELECT * FROM org_calls WHERE ticket=? AND channel='Meet'
                         AND remote='pending'""",(ticket,)).fetchone()
         if call:
             org_spoken.usage(db,call,int(time.time()),{"seconds":seconds})
             db.execute("UPDATE org_calls SET remote=?,usage_final=? WHERE id=?",
-                       (remote or "pending",int(seconds is not None),call["id"]))
+                       (remote,int(seconds is not None),call["id"]))
 
 
 def end(service,ticket,*,failed=False,disrupted=False,departed=False):
@@ -375,7 +381,9 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
 @contextmanager
 def sdk(key):
     from openai import OpenAI, DefaultHttpxClient
+    # Do not let the SDK turn a malformed numeric session ID into plausible text.
     with OpenAI(api_key=key,base_url="https://api.openai.com/v1",timeout=10,max_retries=0,
+                _strict_response_validation=True,
                 http_client=DefaultHttpxClient(follow_redirects=False,trust_env=False)) as client:
         yield client.live
 
@@ -429,21 +437,24 @@ def start(service,data,*,session_end=None):
                          else "An audio offer is required.")
     config,_=reserve(service,data["member"],ticket,screen=screen,
                      expiry=session_end-30 if session_end is not None else None)
+    creating=False
     try:
         with sdk(credential(service,ticket)) as client:
             preflight(service,ticket,admitted=True)
+            creating=True
             reply=client.create(session=config,transport={"type":"webrtc","sdp":sdp})
+            creating=False
             if reply.transport.type!="webrtc" or not reply.transport.sdp.startswith("v=0"):
                 raise ValueError("Bad answer.")
             expires=mark_live(service,ticket,reply.session.id)
             return dict(sdp=reply.transport.sdp,expires=expires)
     except Exception as error:
-        if getattr(error,"status_code",None) in (400,401,403,404,422,429):
-            # A definite rejection never created a session. Retain the ticket
-            # for replay protection, without adding an unpriced call.
+        if creating and getattr(error,"status_code",None) in (400,401,403,404,422,429):
+            # Page close may have interrupted this ticket while create was pending.
+            # Keep that terminal state and clear only this rejected attempt's hold.
             with store.database(service.swarm.db_path,write=True) as db:
                 db.execute("""UPDATE org_calls SET remote='' WHERE ticket=? AND channel='Studio call'
-                           AND status='opening' AND remote='pending'""",(ticket,))
+                           AND remote='pending' AND live_seconds IS NULL""",(ticket,))
         end(service,ticket,failed=True)
         raise RuntimeError("The voice session could not open.") from None
 

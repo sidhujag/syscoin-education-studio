@@ -24,6 +24,7 @@ except ImportError:
 NOW=1800000000
 HOST="127.0.0.1"
 BOT="bot_one"
+MESSAGE="I disagree with the timing assumption. Let me explain after the current speaker."
 
 
 class Attendee:
@@ -56,7 +57,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
     async def test_current_presentation_on_request_only_with_uninterrupted_audio(self):
         await self.run_visit()
 
-    async def test_stopped_owner_can_ask_for_the_floor_while_audio_continues(self):
+    async def test_stopped_owner_can_send_an_ordinary_private_dm_while_audio_continues(self):
         await self.run_visit(owner=True)
 
     async def run_visit(self,owner=False):
@@ -122,7 +123,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
             self.assertEqual([(r["role"],r["text"]) for r in history if r["source"]=="Meet"],
                              [("user","Can you see the slide?"),("assistant","I see a grey slide.")])
             self.assertEqual([(r["source"],r["text"]) for r in history if r["source"]!="Meet"],
-                             [("Studio","BRING ME INTO CONVO NOW!")] if owner else [])
+                             [("Studio",MESSAGE)] if owner else [])
             self.assertFalse(org_spoken.history(db,"engineering",NOW+5))
             # Check every table including tool receipts, notes and any future caches.
             dump="\n".join(db.iterdump())
@@ -137,7 +138,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
             visit=org_attendance.view(db,"coordinator",NOW)
             self.assertEqual(visit["state"],"connected")
         request=dict(action="message",member_id="coordinator",direct=True,
-                     version=control["version"],request_id="owner-cue",body="BRING ME INTO CONVO NOW!",
+                     version=control["version"],request_id="owner-dm",body=MESSAGE,
                      meet_reference=visit["reference"])
         saved=organization.act(swarm,request,now=NOW)
         self.assertEqual(saved,organization.act(swarm,request,now=NOW))
@@ -151,15 +152,16 @@ class LiveScreen(IsolatedAsyncioTestCase):
         self.assertEqual(receipt(),"pending")
         while True:
             cue=json.loads(await live.recv())
-            self.assertNotIn(request["body"],str(cue))
-            if cue["type"]!="session.thinking.append":
+            self.assertEqual(cue["type"],"session.thinking.append")
+            if MESSAGE in cue["content"]:
                 break
-        self.assertEqual(cue["type"],"session.commentary.append")
+        self.assertTrue(cue["content"].endswith(MESSAGE))
+        self.assertIn("Private Studio DM",cue["content"])
         self.assertIn("meeting organizer",cue["content"])
         self.assertNotIn("example.invalid",str(cue))
 
         async def ack(key):
-            await live.send(json.dumps(dict(type="session.commentary.appended",event_id="ack_"+key,
+            await live.send(json.dumps(dict(type="session.thinking.appended",event_id="ack_"+key,
                 client_event_id=key,start_ms=740,end_ms=740)))
         await ack("another")
         await speak(b"\x0c\x07")
@@ -182,6 +184,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
         config=start["session"]
         self.assertEqual(config["model"],"gpt-live-1.2")
         self.assertEqual(config["speech_eagerness"],"low")
+        self.assertIn("private Studio DMs",config["instructions"])
+        self.assertNotIn(MESSAGE,str(start))
         self.assertIs(config["store"],False)
         self.assertEqual(config["audio"]["format"],dict(type="audio/pcm",rate=24000))
         tools=config["delegation"]["responses"]["tools"]

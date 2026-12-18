@@ -161,14 +161,13 @@ def statements(db, query, now, index=None, vector=None, *, member, notes=(), evi
             continue
         # A private call already receives the owner's DM, even with work
         # stopped. Searching that DM must not consume the worker's unread flag.
-        messages = reader.rows(db,member,now,direct=direct) if key=="chat" else reader.rows(db,member,now)
+        window = dict(direct=direct) if key=="chat" else dict(own_notes=own_notes)
+        messages = reader.rows(db,member,now,**window)
         replaced = replaced_events if key=="chat" else replaced_notes
         for original in messages:
             if original["id"] in replaced:
                 continue
             if key=="chat" and before is not None and original["id"]>=before:
-                continue
-            if key=="voice" and own_notes is not None and original["sender"]=="you" and original["id"]>own_notes:
                 continue
             text=original["text"]
             if not history._safe(text) or owner.confidential(text):

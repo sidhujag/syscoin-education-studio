@@ -1,9 +1,29 @@
-"""One-way, visit-bound cues from an owner's DM to an admitted voice session."""
+"""Deliver a new DM as silent context for the same member's active Meet visit."""
 import asyncio
 import secrets
 import time
 
 from . import cloud_live_screen, org_meet_chat, org_store as store
+
+
+def _parts(text,name,*,owner):
+    """Keep each append under 500 tokens even with entirely multibyte text."""
+    sender="Your private Studio reply to the owner, already sent"
+    if owner:
+        sender="Private Studio DM from owner (meeting organizer"
+        if name and len(name)<=56:
+            sender+=", public display label "+store.compact(name)
+        sender+=")"
+    # One UTF-8 byte per token is a conservative bound. The suffix reserves
+    # room for part numbers. Never cut a codepoint or drop the message tail.
+    budget=500-len(sender.encode())-20
+    raw=text.encode()
+    parts=[]
+    while raw:
+        piece=raw[:budget].decode(errors="ignore")
+        parts.append(piece)
+        raw=raw[len(piece.encode()):]
+    return [f"[{sender} {i}/{len(parts)}]\n{piece}" for i,piece in enumerate(parts,1)]
 
 
 class Guidance:
@@ -16,14 +36,11 @@ class Guidance:
         self.authorized=authorized
         self.organizer=organizer
         self.ready=asyncio.Event()
-        self.ack=asyncio.Event()
-        self.waiting=None
         self.submitted={}
         self.writes=set()
 
     def _claim(self):
-        # Reserve only the locally bound message. Check the connector and
-        # attendee once, after this transaction and just before transmission.
+        # Reserve the message before checking the connection for each send.
         revision=self.service.vault.metadata()["revision"]
         with store.database(self.service.swarm.db_path,write=True) as db:
             return org_meet_chat.claim(db,int(time.time()),self.invite,self.bot,
@@ -57,19 +74,20 @@ class Guidance:
             await asyncio.wait(tuple(self.writes),timeout=1.5)
 
     def observe(self,event):
-        # The five-second wait paces submissions. It is not an ACK deadline.
-        # Only this visit holds the original client IDs, even after a timeout.
+        # Frames can be acknowledged out of order, including during another
+        # message. Only this session has the original keys. Keep no DM text.
         key=getattr(event,"client_event_id",None)
-        if event.type!="session.commentary.appended" or not isinstance(key,str):
+        if event.type!="session.thinking.appended" or not isinstance(key,str):
             return
-        message=self.submitted.pop(key,None)
-        if message is None:
+        item=self.submitted.pop(key,None)
+        if not item:
             return
-        task=asyncio.create_task(self._save(message))
-        self.writes.add(task)
-        task.add_done_callback(self.writes.discard)
-        if key==self.waiting:
-            self.ack.set()
+        message,pending=item
+        pending.remove(key)
+        if not pending:
+            task=asyncio.create_task(self._save(message))
+            self.writes.add(task)
+            task.add_done_callback(self.writes.discard)
 
     async def run(self,live,active):
         while True:
@@ -83,24 +101,29 @@ class Guidance:
                     continue
                 message,deadline=item
                 unsent=message
-                if not active() or not await asyncio.to_thread(self._current,message) or not active():
+                if not active():
                     continue
-                name=self.organizer()
-                subject="the meeting organizer"
-                if name:
-                    subject+=" (public display label "+store.compact(name)+")"
-                if time.time()>=deadline:
+                entry=await asyncio.to_thread(self._current,message)
+                if not entry or not active():
                     continue
-                self.ack.clear()
-                self.waiting=secrets.token_hex(16)
-                async with asyncio.timeout(5):
-                    self.submitted[self.waiting]=message
+                sender,text=entry
+                parts=_parts(text,self.organizer(),owner=sender=="owner")
+                keys=[secrets.token_hex(16) for _ in parts]
+                pending=set(keys)
+                for key,part in zip(keys,parts):
+                    # An earlier frame could have waited on the socket while
+                    # the member left, the host changed or permission ended.
+                    if key!=keys[0] and (not active() or
+                            await asyncio.to_thread(self._current,message)!=entry):
+                        break
+                    if not active() or time.time()>=deadline:
+                        break
+                    self.submitted[key]=message,pending
                     unsent=None
-                    await live.send(dict(type="session.commentary.append",delegation_id=None,
-                        event_id=self.waiting,content="At the next natural pause, invite "+subject+
-                        " to weigh in on the current discussion. Ask one brief question, then listen. "
-                        "Do this once. Do not mention private messages or repeat this prompt."))
-                    await self.ack.wait()
+                    async with asyncio.timeout(5):
+                        await live.send(dict(type="session.thinking.append",delegation_id=None,
+                                             event_id=key,content=part))
+                # A missing acknowledgement must not block a later correction.
                 await asyncio.shield(self.flush())
             except cloud_live_screen.StatusUnavailable:
                 retry=True
@@ -109,7 +132,6 @@ class Guidance:
                 # visibly unconfirmed and will never be replayed into another session.
                 pass
             finally:
-                self.waiting=None
                 if unsent is not None:
                     try:
                         await asyncio.to_thread(self._unsent,unsent,retry)

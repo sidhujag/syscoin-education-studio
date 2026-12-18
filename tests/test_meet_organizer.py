@@ -104,7 +104,7 @@ class Organizer(IsolatedAsyncioTestCase):
         guidance=cloud_live_chat.Guidance(None,None,None,None,lambda:self.room.present(NAME))
         private="bring me into convo"
         guidance._claim=Mock(return_value=(123,2**40))
-        guidance._current=Mock(return_value=True)
+        guidance._current=Mock(return_value=("owner",private))
         sent=asyncio.Event()
         packets=[]
         async def send(event):
@@ -118,11 +118,13 @@ class Organizer(IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
         cue,=packets
-        for hidden in (private,OWNER,READER):
+        self.assertEqual(cue["type"],"session.thinking.append")
+        self.assertTrue(cue["content"].endswith(private))
+        for hidden in (OWNER,READER):
             self.assertNotIn(hidden,str(cue))
         return cue["content"]
 
-    async def test_only_public_match_enters_the_spoken_cue(self):
+    async def test_only_public_match_labels_the_private_message(self):
         self.room.ingest([],[edge("a"),edge("b","Other Guest",host=True)],1100)
         self.assertIn(NAME,await self.cue())
 

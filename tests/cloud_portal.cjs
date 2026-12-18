@@ -2200,10 +2200,11 @@ for(const width of [320,1180])test("Meet controls are scoped to the member, pres
 
 
 // Only a freshly displayed visit in an owner's DM may receive the new text.
-async function meetChat(t,{width=390,direct=false,meet={}}={}){
+async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
   const fixture=await portal(t,{width});
   const {p,handlers,user,open,posts}=fixture;
   user.voice=user.briefing=true;
+  fixture.config.enabled=enabled;
   if(direct)user.direct_model="test-model";
   const current={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"],...meet};
   const rows=[{id:7,member_id:"coordinator",body:"Original words",created_at:now-3}];
@@ -2224,15 +2225,17 @@ async function meetChat(t,{width=390,direct=false,meet={}}={}){
 
 for(const width of [320,1180])test("Meet DM · one plain cue and server-only receipts at "+width,async t=>{
   const {p,current,rows,handlers,send,posts}=await meetChat(t,{width});
-  assert.match(await p.innerText("#meet-guidance"),/call on me/);
+  assert.match(await p.innerText("#meet-guidance"),/New DM text.*privately.*reply aloud/);
   assert.equal(await p.isVisible("#meet-guidance"),true);
+  assert.equal(await p.getAttribute("#draft","aria-describedby"),"meet-guidance");
+  assert.ok(await p.locator("#meet-bar").evaluate(m=>m.scrollWidth<=m.clientWidth));
   handlers.message=body=>{
     rows.push({id:8,member_id:"owner",body:body.body,created_at:now});
     return {event_id:8};
   };
   await p.locator('#messages [data-message="7"] .reply-action').click();
-  const item=await send("Please call on me.");
-  assert.deepEqual(item,{op:"message",body:{body:"Please call on me.",member_id:"coordinator",reply_to:7,
+  const item=await send("The release is Thursday. Please correct the date.");
+  assert.deepEqual(item,{op:"message",body:{body:"The release is Thursday. Please correct the date.",member_id:"coordinator",reply_to:7,
     meet_reference:current.reference,request_id:item.body.request_id,version:7}});
   await p.waitForSelector('#messages [data-message="8"]');
   const label=p.locator("#messages .meet-delivery");
@@ -2254,6 +2257,47 @@ for(const width of [320,1180])test("Meet DM · one plain cue and server-only rec
   assert.equal(posts.length,1);
 });
 
+test("Meet DM · an older failed chat poll cannot override a newer reply and block the next DM",async t=>{
+  const {p,current,rows,handlers,send,page}=await meetChat(t,{enabled:true});
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  let first=true;
+  handlers.messages=member=>{
+    if(first){first=false;started.resolve();return late.promise;}
+    return {member,...page};
+  };
+  await send("Could you explain the timeline?");
+  await started.promise;
+  rows.push({id:9,member_id:"coordinator",answers:[8],body:"Updated timeline",created_at:now});
+  await p.clock.fastForward(900);
+  await p.waitForSelector('#messages [data-message="9"]');
+  const old=p.waitForResponse(r=>r.url().includes("op=messages")&&r.status()===503);
+  late.resolve({error:"Old read failed",status:503});
+  await old;
+  await p.locator('#messages [data-message="9"] .reply-action').click();
+  const next=await send("¿Puedes aclarar la tercera fecha?");
+  assert.equal(next.body.reply_to,9);
+  assert.equal(next.body.meet_reference,current.reference);
+  assert.ok(!JSON.stringify(next.body).includes("Updated timeline"));
+});
+
+test("Meet DM · an ordinary quoted draft follows refreshed reads of the same visit",async t=>{
+  const {p,rows,current,send,posts}=await meetChat(t);
+  await p.locator('#messages [data-message="7"] .reply-action').click();
+  const note="El dato correcto es 0,025 SYS.";
+  await p.fill("#draft",note);
+  for(let i=0;i<4;i++){
+    rows.push({id:8+i,member_id:"coordinator",body:"Recent note "+i,created_at:now});
+    await p.clock.fastForward(3900);
+    await p.waitForSelector('#messages [data-message="'+(8+i)+'"]');
+    assert.ok(await p.isVisible("#meet-guidance"));
+    assert.equal(await p.inputValue("#draft"),note);
+  }
+  assert.deepEqual(posts,[]);
+  const {body}=await send();
+  assert.deepEqual(body,{body:note,reply_to:7,member_id:"coordinator",version:7,
+    request_id:body.request_id,meet_reference:current.reference});
+});
+
 test("Meet DM · independent Reply now keeps its exact request",async t=>{
   const {send,handlers,posts,p,current}=await meetChat(t,{direct:true});
   handlers.reply=()=>({state:"answered"});
@@ -2268,7 +2312,8 @@ test("Meet DM · independent Reply now keeps its exact request",async t=>{
 
 for(const state of ["return","staying out","connecting","leaving","ready","departure unconfirmed"])
 test("Meet DM · no cue while "+state,async t=>{
-  const {send}=await meetChat(t,{meet:{state}});
+  const {p,send}=await meetChat(t,{meet:{state}});
+  assert.ok(await p.isHidden("#meet-guidance"));
   assert.equal("meet_reference" in (await send("Saved only")).body,false);
 });
 
@@ -2285,7 +2330,9 @@ test("Meet DM · the draft stays bound across a visit change, including drafts m
   await p.clock.fastForward(3900);
   await p.waitForSelector("#meet-return",{state:"hidden"});
   await p.locator("#draft").press("End");await p.locator("#draft").press("!");
+  assert.ok(await p.isHidden("#meet-guidance"));
   assert.equal("meet_reference" in (await send()).body,false);
+  await p.waitForSelector("#meet-guidance");
   assert.equal((await send("For visit two")).body.meet_reference,current.reference);
 });
 
@@ -2311,6 +2358,7 @@ for(const intent of ["leave","rejoin"])test("Meet DM · no cue during pending or
   const change=Promise.withResolvers();
   handlers.voice=()=>change.promise;
   await p.click(intent==="leave"?"#meet-leave":"#meet-return");
+  assert.ok(await p.isHidden("#meet-guidance"));
   assert.equal("meet_reference" in (await send("While waiting")).body,false);
   change.resolve("drop");
   await p.waitForSelector('#meet-status:has-text("unconfirmed")');
@@ -2330,6 +2378,7 @@ test("Meet DM · stale, failed, expired and delayed polls do not route text to L
   const stalled=Promise.withResolvers();
   handlers.messages=()=>stalled.promise;
   await p.clock.fastForward(18000);
+  assert.ok(await p.isHidden("#meet-guidance"));
   assert.equal("meet_reference" in (await send("During a stalled refresh")).body,false);
   handlers.messages=messages;
   current.ends=now+10;
@@ -2342,7 +2391,7 @@ test("Meet DM · stale, failed, expired and delayed polls do not route text to L
 for(const meet of [{reference:"untracked"},{ends:null}])
 test("Meet DM · ignores an invalid "+Object.keys(meet)[0]+" without blocking the DM",async t=>{
   const {send}=await meetChat(t,{meet});
-  assert.equal("meet_reference" in (await send("Call on me.")).body,false);
+  assert.equal("meet_reference" in (await send("What changed?")).body,false);
 });
 
 test("Meet DM · an incomplete dashboard refresh cannot authorize a fresh cue",async t=>{
@@ -2351,7 +2400,8 @@ test("Meet DM · an incomplete dashboard refresh cannot authorize a fresh cue",a
   handlers.snapshot=()=>({error:"Unavailable",status:503});
   await p.clock.fastForward(4200);
   await p.waitForSelector('#alert:has-text("Connection interrupted")');
-  assert.equal("meet_reference" in (await send("Call on me.")).body,false);
+  await p.locator("#meet-guidance").waitFor({state:"hidden"});
+  assert.equal("meet_reference" in (await send("What changed?")).body,false);
   handlers.snapshot=good;
 });
 
@@ -2359,7 +2409,7 @@ test("Meet DM · a lost save stays unbound after an unrelated member joins",asyn
   const {p,handlers,posts}=await meetChat(t);
   const receipt=Promise.withResolvers();
   handlers.message=()=>receipt.promise;
-  await p.fill("#draft","Call on me");await p.click("#post");
+  await p.fill("#draft","Have a look at the graph.");await p.click("#post");
   p.once("dialog",d=>d.accept());await p.click("#close");
   handlers.messages=member=>({member,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
   await p.click("#branches button");await p.waitForSelector('#meet-status:has-text("connected")');
@@ -2375,11 +2425,13 @@ test("Meet DM · a lost save stays unbound after an unrelated member joins",asyn
 test("Meet DM · paging, another member, group and steering stay separate",async t=>{
   const {p,send,handlers,page}=await meetChat(t);
   await p.click("#older");await p.waitForSelector('#messages:has-text("Earlier page")');
+  assert.ok(await p.isHidden("#meet-guidance"));
   assert.equal("meet_reference" in (await send("From the archive")).body,false);
   await p.waitForSelector('#messages [data-message="7"]');
   page.task={id:27,title:"Review examples"};
   handlers.steer=()=>({delivery:"queued"});
   await p.clock.fastForward(4100);await p.click("#steer");
+  assert.ok(await p.isHidden("#meet-guidance"));
   const steering=await send("Focus on setup");
   assert.equal(steering.op,"steer");assert.equal("meet_reference" in steering.body,false);
   await p.click("#close");await p.click("#branches button");
@@ -2401,6 +2453,7 @@ test("Meet DM · a caption on a photo stays in chat",async t=>{
   const {p,send,handlers}=await meetChat(t);
   handlers.upload=()=>({ok:true});
   await pasteMedia(p,false);await p.waitForSelector(".thumb img[src]");
+  assert.ok(await p.isHidden("#meet-guidance"));
   const image=await send("Photo caption");
   assert.equal(image.body.media.length,1);
   assert.equal("meet_reference" in image.body,false);

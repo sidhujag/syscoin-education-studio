@@ -61,7 +61,7 @@ def _private_ids(db,actor,collection):
     return [row[0] for row in rows]
 
 
-def select(db,who,query):
+def select(db,who,query,*,own_notes=None):
     """Exact notation, never intent classification. None keeps ordinary topical search."""
     from . import org_direction
     choice=query.strip()
@@ -88,5 +88,5 @@ def select(db,who,query):
     if choice=="@team" and not groups:
         return [],extra
     rows=org_knowledge.search(db,"",sector=who["sector"],member_id=who["id"],
-                              group_ids=groups,limit=6,**options)
+                              group_ids=groups,limit=6,own_notes=own_notes,**options)
     return rows,extra

@@ -76,7 +76,8 @@ def _bind(db,report,body,memory,sources):
     org_review_links.bind(db,report,set(org_review_links.copied(db,context,body)))
 
 
-def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sources=None,views=None,recall=None):
+def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sources=None,views=None,recall=None,
+            visit=None):
     who=store.member(db,actor)
     item=org_chat.history(db,now,"dm:"+actor,before=message+1)["items"][-1]
     if (item["id"]!=message or item["member_id"]!="owner" or item["kind"]!="message"
@@ -85,8 +86,8 @@ def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sour
     # Use the same private identity, quote handling, voice history and scoped
     # retrieval as a call. Retrieval runs locally, never as another model turn.
     text=next(org_spoken._with_quotes(db,actor,now,[item]))[1]
-    # Reopen the original conversation window. Our own concurrent voice
-    # output is not a new question. Corrections and withdrawals still count.
+    # Keep this question's original voice window while the Meet continues.
+    # Re-read corrections, labels, withdrawals and new private owner speech.
     origins=[(item,text)]
     evidence={}
     # Preserve the snapshot clock on revalidation. Still re-read every source.
@@ -95,7 +96,7 @@ def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sour
     person["as_of_utc"]=org_spoken.utc(snapshot)
     shown,omitted=cloud_voice._private_view(db,who,now,item["body"],person=person,before=message,
                                             own_notes=own_notes,evidence=evidence,recall=recall)
-    history=org_spoken.history(db,actor,now,before=message,own_notes=own_notes,origins=origins,**omitted)
+    history=org_spoken.history(db,actor,now,before=message,own_notes=own_notes,origins=origins,visit=visit,**omitted)
     memory=cloud_voice._memory(db,who,item["body"][:300],now,getattr(swarm,"org_index",None),False,
                                before=message,own_notes=own_notes,evidence=evidence,shown=shown)
     from . import org_personal
@@ -169,12 +170,13 @@ def reply(service, data, *, clock=time.time):
             if wait:=_space(db,swarm,now):
                 return dict(ticket,notice=wait)
             own_notes=db.execute("SELECT coalesce(max(id),0) FROM org_notes").fetchone()[0]
+            visit=org_spoken.current_visit(db,actor,now)
             sources=[]
             views=[]
             # Keep this reply's presentation preference stable, but re-read the evidence.
             recall=org_pods.settings(db,actor).recall
             sector,context=_packet(db,swarm,actor,message,now,own_notes=own_notes,sources=sources,
-                                   views=views,recall=recall)
+                                   views=views,recall=recall,visit=visit)
             schema=dict(_SCHEMA,properties=_SCHEMA["properties"].copy(),required=["answer"])
             guide=_GUIDE+org_attendance.offer(db,actor,now,context,schema)
             if "calendar" in context:
@@ -207,7 +209,7 @@ def reply(service, data, *, clock=time.time):
             # changing call must not discard an otherwise valid paid reply.
             checked=[]
             packet=_packet(db,swarm,actor,message,at,identity_at=now,own_notes=own_notes,
-                           sources=checked,recall=recall)
+                           sources=checked,recall=recall,visit=visit)
             prior={k:v for k,v in context.items() if k!="meet"}
             if leaving and "meet" in context:
                 calendar_changed=prior.pop("calendar",None)!=packet[1].pop("calendar",None)

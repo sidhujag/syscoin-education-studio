@@ -526,6 +526,7 @@ function memberName(id){
 function resetThread(){
   preferences.reset();inspection.reset();
   clearSchedule();
+  clearTimeout(meetReadTimer);
   meetRead=meetRequest=null;
   $("meet-notice").hidden=true;
   setFormer(false);
@@ -989,21 +990,21 @@ $("direct-ask").onclick=()=>{
     requestReply(selected,direct.id,state.version,session.direct_model);
   }
 };
-let meetRequest=null,lastMeet=null,meetTimer,meetStale=false,meetRead=null;
+let meetRequest=null,lastMeet=null,meetTimer,meetStale=false,meetRead=null,meetReadTimer;
 function liveVisit(){
   // Only a recent, displayed DM read can offer Live delivery. A delayed poll,
   // action receipt or an old page cannot authorize a new visit.
   const now=Date.now();
   if(!meetRead||meetRead.member!==currentMember()||messageCursor||steering.selected()||
      document.hidden||!$("detail").open||$("meet-bar").hidden||!$("meet-notice").hidden||
-     $("alert").dataset.offline||now>=session.expires_at*1000||now<meetRead.at||now-meetRead.at>10000||
+     $("alert").dataset.offline||now>=session.expires_at*1000||performance.now()>=meetRead.until||
      meetRequest||meetStale||voice.active()||lastMeet?.state!=="connected"||
      !Number.isSafeInteger(lastMeet.ends)||now>=lastMeet.ends*1000||
      typeof lastMeet.reference!=="string"||!/^[a-f0-9]{20}$/.test(lastMeet.reference)||
      meetRead.reference!==lastMeet.reference)return null;
   return lastMeet.reference;
 }
-$("meet-dismiss").onclick=()=>$("meet-notice").hidden=true;
+$("meet-dismiss").onclick=()=>{$("meet-notice").hidden=true;chat.showDelivery();};
 function drawMeet(meet,stale=false){
   // A fresh server observation supersedes the operation on the old visit.
   // A late response must neither redraw it nor unlock the next operation.
@@ -1031,15 +1032,13 @@ function drawMeet(meet,stale=false){
   if(transferring||["return","connected","connecting"].includes(meet?.state))voice.prepareTransfer();
   voice.meeting(meetStale?"loading":transferring?"return":meet?.state);
   const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
-  $("meet-guidance").hidden=meet?.state!=="connected"||!meet?.reference||meetStale||
-    !!meetRequest||!!messageCursor||!!steering.selected()||!$("meet-notice").hidden;
+  bar.hidden=!meet;
+  chat.showDelivery();
   if(!meet){
-    bar.hidden=true;
     leave.onclick=back.onclick=null;
     text("meet-status","");
     return;
   }
-  bar.hidden=false;
   const waiting=voice.active()&&["ready","return"].includes(meet.state);
   const label=waiting?"waiting for your call to end":{ready:"waiting to join",active:"connecting",return:"rejoining",decide:"disconnected",
     waiting:"waiting for confirmation",dropped:"checking connection",out:"out of call"}[meet.state]||meet.state;
@@ -1061,6 +1060,7 @@ function drawMeet(meet,stale=false){
     if(choice!=="leave")voice.prepareTransfer();
     meetRead=null;
     const request=meetRequest={person,reference:meet.reference,choice};
+    chat.showDelivery();
     leave.disabled=back.disabled=true;
     if(choice!=="leave")voice.meeting("return");
     try{
@@ -1175,21 +1175,32 @@ function stopWatching(){
 }
 async function readChat(user){
   if(!owner()||!selected)return;
-  const member=selected,v=version,seq=++chatSequence,at=Date.now();
+  const member=selected,v=version,seq=++chatSequence,until=performance.now()+10000;
   const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
-  const [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
-    "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]).catch(error=>{
-      if(current()&&!thread){
-        clearSchedule();
-        shownSequence=seq;
-        if(lastMeet)drawMeet(lastMeet,true);
-      }
-      throw error;
-    });
+  let auth,list;
+  try{
+    [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
+      "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]);
+  }catch(error){
+    // A faster reply poll can already have replaced this read. Its older
+    // transport failure must not mark the newly displayed chat offline.
+    if(seq<shownSequence&&(!error.status||error.status>=500))return;
+    if(current()&&!thread){
+      clearSchedule();
+      shownSequence=seq;
+      if(lastMeet)drawMeet(lastMeet,true);
+    }
+    throw error;
+  }
   if(!current()||currentUser!==auth.email||session.role!==auth.role)return;
   shownSequence=seq;
+  clearTimeout(meetReadTimer);
   meetRead=!thread&&!messageCursor&&list.member===member&&list.meet?.state==="connected"?
-    {member,reference:list.meet.reference,at}:null;
+    {member,reference:list.meet.reference,until}:null;
+  if(meetRead){
+    const remaining=Math.min(until-performance.now(),auth.expires_at*1000-Date.now());
+    meetReadTimer=setTimeout(()=>{meetRead=null;chat.showDelivery();},Math.max(0,remaining));
+  }
   drawMessages(list);
 }
 function watchReply(member,id,responders){
@@ -1261,7 +1272,10 @@ async function refresh(){
     if(view==="engineering"){issues.offline();}
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
   }finally{
-    if(seq===refreshNumber&&!retired)tick=setTimeout(refresh,member?3500:5000);
+    if(seq===refreshNumber&&!retired){
+      if(member)chat.showDelivery();
+      tick=setTimeout(refresh,member?3500:5000);
+    }
   }
 }
 function navigate(){
@@ -1463,7 +1477,7 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
-  meetRead=null;
+  meetRead=null;chat.showDelivery();
   inbox.visibility();
   if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.reset();learning.lock();clearTimeout(tick);}else refresh();
 });

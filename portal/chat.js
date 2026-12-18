@@ -129,7 +129,15 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const question=$("follow-up");
   let offered=0,used=0;
+  function showDelivery(){
+    const visit=meetReference();
+    const live=visit&&$("attachments").hidden&&(draftVisit===undefined||draftVisit===visit);
+    $("meet-guidance").hidden=!live;
+    if(live)input.setAttribute("aria-describedby","meet-guidance");
+    else input.removeAttribute("aria-describedby");
+  }
   function showQuestion(){
+    showDelivery();
     question.hidden=!offered||offered===used||!question.textContent||!!input.value||!!target||
       !!steering.selected()||!$("attachments").hidden||!$("audience").hidden||$("send").hidden;
   }
@@ -466,6 +474,6 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
         (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
-  return {reset,begin,draw,capture,hasDraft,resize,presence,page,resetAnalysis:media.resetAnalysis,
+  return {reset,begin,draw,capture,hasDraft,resize,presence,page,showDelivery,resetAnalysis:media.resetAnalysis,
           speaker:id=>{speaking=id;}};
 }

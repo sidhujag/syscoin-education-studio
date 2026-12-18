@@ -9459,6 +9459,26 @@ for(const width of [320,390,1180]){
     await kept();
   });
 }
+test("Task sidebar · keep a group post in place beneath a membership notice",async t=>{
+  const {p,open,handlers}=await inboxFixture(t,390);
+  let oldest=1;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],retired:[],threads:[
+    {thread:"group:8",title:"Builds",preview:"Build results",created_at:now}]});
+  handlers.conversation=thread=>({thread,group:{id:8,title:"Builds",revision:2,members:["dev-1","eng"],
+    changes:[{created_at:now,after_event:20,actor:"owner",action:"added",members:["eng"]}]},
+    items:Array.from({length:40},(_,i)=>({id:oldest+i,member_id:"eng",body:"Build "+(oldest+i),created_at:now}))});
+  await open("/#activity");await p.click("#conversations button");
+  const marker=p.locator("#messages .membership");
+  await marker.evaluate(el=>el.parentNode.scrollTop+=el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top+5);
+  const offset=()=>p.locator('[data-message="21"]').evaluate(el=>el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top);
+  const before=await offset();
+  assert.ok(before>0&&before<75);
+  oldest+=3;
+  await p.clock.fastForward(4000);
+  await p.waitForSelector('[data-message="43"]',{state:"attached"});
+  assert.ok(Math.abs(await offset()-before)<2);
+});
 test("Task sidebar · an uncertain post explains blocked navigation inside the panel",async t=>{
   const {p,handlers,posts}=await taskChat(t,320);
   handlers.message=()=>"drop";

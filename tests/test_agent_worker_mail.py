@@ -190,6 +190,77 @@ class IndependentMail(TestCase):
         self.p.sent.clear()
         return event
 
+    def cold_wake(self):
+        store.init(self.p.path, now=self.p.now)
+        self.fleet = agent_cloud.Fleet(self.fleet._pool, self.fleet._key)
+        self.a = Agent(self.fleet.slot("agent"))
+        return self.wake()
+
+    def test_stale_room_draft_cannot_block_an_independent_room_after_restart(self):
+        private = self.held_private()
+        member = self.p.submit("Sage Moore")
+        self.p.call(self.p.decision("new-member"))
+        extra = agent_arrival.call(member, "status", {}, self.p.exchange)["member"]
+        first = self.owner("create_group", title="First", members=[self.member, "coordinator"])["group_id"]
+        old = self.owner("group_message", group_id=first, revision=1,
+                         body="@Leo Grey Who checked Mercury?")["event_id"]
+
+        def answer(route, prompt, **options):
+            self.assertIn("Everyone in this group", prompt)
+            for word in ("cobalt", "917", "Build passed."):
+                self.assertNotIn(word, prompt)
+            if "Mercury" in prompt:
+                self.owner("add_group", group_id=first, revision=1, members=[extra])
+                return "Mercury was checked.", (5,3)
+            self.assertIn("Canary", prompt)
+            return "Canary is ready.", (4,2)
+
+        with patch.object(agent_models, "complete", side_effect=answer) as model:
+            self.assertEqual(self.cold_wake(), "held")
+            with self.a.store() as db:
+                original = db.execute("SELECT started FROM arrival_incoming WHERE event=?", (old,)).fetchone()[0]
+            self.assertTrue(original)
+            second = self.owner("create_group", title="Second", members=[self.member, extra])["group_id"]
+            fresh = self.owner("group_message", group_id=second, revision=1,
+                               body="@Leo Grey Is Canary ready?")["event_id"]
+            self.assertEqual(self.cold_wake(), "completed")
+            self.assertEqual(self.cold_wake(), "held")
+            self.assertEqual(self.cold_wake(), "held")
+            self.assertEqual(model.call_count, 2)
+        with self.a.store() as db:
+            started, current = db.execute("SELECT started,source FROM arrival_incoming WHERE event=?",
+                                          (old,)).fetchone()
+        self.assertEqual(started, original)
+        self.assertNotEqual(current, original)
+        self.assertEqual([(r["data"]["event"], r["data"]["body"]) for r in self.p.sent
+                          if r["action"] == "deliver"], [(fresh, "Canary is ready.")])
+        self.assertEqual(len(self.history("group:"+str(first))), 1)
+        self.assertEqual(self.history("group:"+str(second))[-1]["reply_to"], fresh)
+        self.assertEqual([m["id"] for m in mail.poll(self.a,self.p.exchange)["result"]["messages"]], [private])
+        self.assertEqual(mail.deliver(self.a, old, "Please revisit.", self.p.exchange)["result"]["state"], "delivered")
+        self.assertEqual(self.history("group:"+str(first))[-1]["body"], "Please revisit.")
+        self.assertEqual(self.cold_wake(), "held")
+        self.assertEqual(len(self.runs()), 3)
+
+    def test_previous_start_cannot_block_a_new_private_question(self):
+        self.place()
+        self.private_model()
+        old = self.owner()["event_id"]
+        def restart(*args, **options):
+            self.p.share(False)
+            self.p.share(True)
+            return "Before Stop.", (4,2)
+        with patch.object(agent_models, "complete", side_effect=restart):
+            self.assertEqual(self.wake(), "held")
+        fresh = self.owner(body="What is current?")["event_id"]
+        with patch.object(agent_models, "complete", return_value=("Current.", (3,1))) as model:
+            self.assertEqual(self.cold_wake(), "completed")
+            self.assertEqual(self.cold_wake(), "held")
+            model.assert_called_once()
+        self.assertEqual(self.history()[-1]["answers"], [fresh])
+        self.assertEqual([m["id"] for m in mail.poll(self.a,self.p.exchange)["result"]["messages"]], [old])
+        self.assertEqual([r["data"]["event"] for r in self.p.sent if r["action"]=="deliver"], [fresh])
+
     def test_held_private_answer_keeps_group_question_separate_and_recoverable(self):
         direct = self.held_private()
         mail.post(self.p.agent, self.member, "Other private handoff.", self.p.exchange, operation="notice")

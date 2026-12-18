@@ -203,6 +203,41 @@ class Attempts(Workers):
 
 
 @skipUnless(agent_wasm.engine_path(),"Requires the tools extra.")
+class SharedHost(Workers):
+    def test_choice_wakes_on_reusable_local_check_without_independent_credit(self):
+        self.start(one_operator=True)
+        action = "try_"+str(self.make()["posted"])
+        reader = self.team.reopen(1)
+        structured(reader)
+
+        def approve(key,checks,batches):
+            work.approve(reader,operation=key,objective=self.team.goal,topic=pilot.TOPIC,
+                         cases=[diagnostic(key)],checks=checks,calls=3,batches=batches,
+                         choose=True,share=True,transport=self.transport)
+
+        def decide(route,prompt,**kw):
+            packet = json.loads(prompt)
+            usable = packet["candidates"][action]["checked_here"]
+            choice = action if usable or packet["batches_left"]>1 else "wait"
+            return json.dumps(dict(action=choice,answer="")),Usage((12,6),{},cost_micros=0)
+
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            approve("birch",BLIND,1)
+            self.assertEqual([self.tick(1),self.tick(1)],["waiting","waiting"])
+            self.assertEqual(model.call_count,1)
+            approve("cedar",[diagnostic("rain"),diagnostic("sun")],2)
+            for _ in range(14):
+                if self.tick(1)=="idle":
+                    break
+            self.assertEqual(model.call_count,4)
+        self.assertEqual(kinds(self.report(1,"birch")),["model","model","reuse"])
+        for key in ("birch","cedar"):
+            self.assertEqual(self.report(1,key)["answers"],{"0":key})
+        method = self.method()
+        self.assertEqual((method["checks"],method["uses"]),(0,0))
+
+
+@skipUnless(agent_wasm.engine_path(),"Requires the tools extra.")
 class Evidence(Workers):
     def setUp(self):
         self.start()

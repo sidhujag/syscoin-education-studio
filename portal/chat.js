@@ -124,13 +124,20 @@ const liveDelivery=new Map([
 // current page disappears or polling rebuilds the article while a sheet is open.
 export function rememberPosition(box){
   const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  const top=box.getBoundingClientRect().top,scroll=box.scrollTop;
-  const row=!end&&Array.from(box.children).find(el=>el.getBoundingClientRect().bottom>top);
-  const id=row&&row.dataset.message,offset=row&&row.getBoundingClientRect().top-top;
+  if(end)return ()=>{box.scrollTop=box.scrollHeight;};
+  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
+  // Membership markers have no message ID. Use the first readable post
+  // still on the page after a poll, even if earlier rows rolled off.
+  for(const row of box.children){
+    if(!row.dataset.message)continue;
+    const rect=row.getBoundingClientRect();
+    if(rect.bottom<=bounds.top)continue;
+    if(rect.top>=bounds.bottom)break;
+    anchors.set(row.dataset.message,rect.top-bounds.top);
+  }
   return ()=>{
-    if(end){box.scrollTop=box.scrollHeight;return;}
-    const live=row?.isConnected?row:id&&Array.from(box.children).find(el=>el.dataset.message===id);
-    if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-offset;
+    const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message));
+    if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message);
     else box.scrollTop=scroll;
   };
 }

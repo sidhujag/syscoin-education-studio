@@ -91,8 +91,10 @@ def _menu(study, remaining, budget):
         recent=[dict(action=a["choice"] if a["kind"]=="model" else a["kind"],ok=a["ok"])
                 for a in p["attempts"][-5:]]))
     stamp=digest([actions,prompt])
-    changes=digest([remaining,[(a,row["fingerprint"],row["checks"],row["uses"]) for a,row in offers],
-                    need and need["id"]])
+    # A sibling can make an offered tool usable without adding independent
+    # credit. Wake for that transition even when the public counts stay zero.
+    changes=digest([remaining,[(a,row["fingerprint"],row["checks"],row["uses"],row["id"] in checked)
+                               for a,row in offers],need and need["id"]])
     return actions,prompt,stamp,changes
 
 

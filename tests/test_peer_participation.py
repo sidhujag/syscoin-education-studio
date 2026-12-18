@@ -92,6 +92,66 @@ class Personal(TestCase):
     def test_private_offer_before_public_is_considered_only_once(self):
         self.cross_audience([2,1])
 
+    def manage(self, target, step, member=""):
+        with self.w.db(write=True) as db:
+            page = org_peers.summary(db,"coordinator",self.w.now)
+            stamp = next(r for r in page["records"] if r["id"]==target)["task"]["stamp"]
+            org_peers.task(db,"coordinator",self.w.now,page["grant"],f"{step}-{target}",
+                           target,step,stamp,"Compare both build profiles.",member)
+
+    def test_older_team_invitation_comes_back_after_a_different_offer(self):
+        self.invite(private=True)
+        self.manage(1,"duplicate")
+        self.b.publish(dict(records.need(audience="team"),title="Another version"),
+                       grant=self.b.sync()["grant"],operation="second")
+        self.offer(2)
+        self.grant()
+        self.approve(calls=4)
+        self.respond(2)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.manage(1,"useful")
+        self.respond(1)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(set(self.wire()[1]),{"accept_1","decline_1","skip"})
+        self.assertNotIn("indigo",str(self.wire()).lower())
+        self.verify_pair(2)
+
+    def test_suspended_revision_is_offered_once_when_actionable(self):
+        self.need()
+        self.grant()
+        self.approve(calls=4)
+        self.answer(decision("contribute","Missing the platform headers.","Failed build"))
+        self.assertEqual(self.wake(),"ready")
+        self.manage(1,"changes",self.w.members[0])
+        self.manage(1,"duplicate")
+        self.assertEqual(self.wake(),"waiting")
+        self.manage(1,"useful")
+        self.answer(decision("submit","Only the minimal profile failed."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("submit_1",self.wire()[1])
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],2)
+
+    def test_only_invitations_in_the_decision_count_as_seen(self):
+        for key in range(1,13):
+            self.b.publish(dict(records.need(),title=f"Build for platform {key}"),
+                           grant=self.b.sync()["grant"],operation=f"build-{key}")
+            self.offer(key)
+        self.grant()
+        self.approve(calls=4)
+        self.answer(personal.SKIP)
+        shown = set()
+        for _ in range(2):
+            self.assertEqual(self.wake(),"ready")
+            offered = {name for name in self.wire()[1] if name.startswith("accept_")}
+            self.assertTrue(offered - shown)
+            shown.update(offered)
+        self.assertEqual(shown,{f"accept_{i}" for i in range(1,13)})
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],2)
+
     def during_decision(self, first, second):
         self.pair()
         self.offer(first)

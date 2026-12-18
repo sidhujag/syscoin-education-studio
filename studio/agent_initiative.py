@@ -115,8 +115,7 @@ def volunteer(agent, *, operation, objective, focus, calls, transport=None, allo
             return operation
         if db.execute("SELECT 1 FROM peer_initiative WHERE state='active'").fetchone():
             raise ValueError("Stop the existing initiative before changing objectives.")
-        if oversee:
-            supervision.install(db)
+        supervision.install(db)
         db.execute("INSERT INTO peer_initiative(operation,approval,state) VALUES(?,?,'active')",
                    (operation,encode(spec)))
     return operation
@@ -150,8 +149,10 @@ def _notices(row, actor):
     options = task.get("offers",{})
     for item in task.get("commitments",()):
         if item["member"]==actor:
-            yield item.get("offer_id",0)
-            yield item.get("review_id",0)
+            if "decline" in options:
+                yield item.get("offer_id",0)
+            if item.get("state")!="changes" or "submit" in options:
+                yield item.get("review_id",0)
         else:
             if "useful" in options or "offer" in options:
                 yield item.get("interest",0)
@@ -182,17 +183,19 @@ def _review(row, actor, seen):
 def _snapshot(client, spec, previous, operation, *, recheck=None):
     rows, people, invitations, reviews = [], {}, [], []
     actor = spec["member"]
-    if spec.get("oversee"):
-        with client.agent.store() as db:
-            reviewed = {r[0] for r in db.execute(
-                "SELECT stamp FROM peer_supervision WHERE operation=?",(operation,))}
-    # Public updates and private invitations have separate decision turns.
-    # A legacy single cursor already accounted for both, so don't replay it.
-    prior,_,marks = previous.partition(":")
+    with client.agent.store() as db:
+        installed = db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_supervision'").fetchone()
+        reviewed = {r[0] for r in db.execute(
+            "SELECT stamp FROM peer_supervision WHERE operation=?",(operation,))} if installed else set()
+    # Respect earlier cursors. From now on remember each addressed decision
+    # separately: an older, temporarily suspended offer can become useful again.
+    _,_,marks = previous.partition(":")
     public_mark,_,private_mark = marks.partition(":")
     seen = int(public_mark or 0)
     invited = int(private_mark or public_mark or 0)
-    latest = seen
+    def unseen(card):
+        return {digest(["public",i]) for i in _notices(card,actor) if i>seen} - reviewed
+
     for page in client.pages(grant=spec["grant"]):
         if page["actor"]!=spec["member"] or page["goal"]!=spec["goal"]:
             raise ValueError("Check the current assignment.")
@@ -207,13 +210,13 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
                 if recheck is not None and r["id"]!=recheck:
                     continue
                 for item in task.get("commitments",()):
-                    if (item["member"]==actor and item["state"]=="offered"
-                            and item.get("offer_id",0)>invited and "decline" in task["offers"]):
-                        invitations.append((item["offer_id"],r))
+                    ticket = item.get("offer_id",0)
+                    if (item["member"]==actor and item["state"]=="offered" and "decline" in task["offers"]
+                            and ticket>invited and digest(["invitation",ticket]) not in reviewed):
+                        invitations.append((ticket,r))
                 if spec.get("oversee") and task and (offer:=_review(r,actor,reviewed)):
                     reviews.append((r,*offer))
                 continue
-            latest = max(latest,max(_notices(r,actor),default=0))
             rows.append(r)
 
     def public(r):
@@ -230,7 +233,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
     if invitations:
         # No team text, names or general posting options in this isolated
         # decision. A subsequent reminder is not another invitation.
-        invited, row = min(invitations,key=lambda i:i[0])
+        ticket, row = min(invitations,key=lambda i:i[0])
+        stamps["reviews"] = [digest(["invitation",ticket])]
         options = {k:v for k,v in row["task"]["offers"].items() if k in ("accept","decline")}
         visible.append(dict(id=row["id"],task=dict(state="offered",offers=options)))
         stamps[str(row["id"])] = row["task"]["stamp"]
@@ -247,7 +251,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
         # need must be discoverable even beyond the first page.
         def priority(r):
             rank = tasks.priority(r,actor)
-            return (rank>=3,r["actor"]!=actor and r.get("target") in mine,rank,
+            return (bool(unseen(r)),rank>=3,r["actor"]!=actor and r.get("target") in mine,rank,
                     r["kind"]=="opportunity" and r["state"]=="open")
         picks = sorted(rows,key=priority,reverse=True)
         for row in picks:
@@ -261,11 +265,9 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
             visible.append(card)
     if prompt.get("team_only"):
         # Neither a private answer nor a private review saw the public board.
-        changed, latest = prior or digest([]), seen
-    if latest or invited:
-        changed += f":{latest}"
-        if invited!=latest:
-            changed += f":{invited}"
+        changed = previous or digest([])
+    elif marks:
+        changed += ":"+marks
     # Multibyte messages and active rosters can make nine complete cards
     # exceed the model input cap. Drop whole lower-priority items, never
     # part of the evidence or a recipient from an offered task.
@@ -276,6 +278,12 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
             prompt.pop("people",None)
         payload = encode(prompt)
         if len(visible)<2 or len(payload.encode())<=64000:
+            if not prompt.get("team_only"):
+                # Only settle notices that made it through the card and
+                # prompt limits. Other offers remain available next turn.
+                pending = sorted({s for card in visible for s in unseen(card)})
+                if pending:
+                    stamps["reviews"] = pending
             return changed,payload,stamps
         stamps.pop(str(visible.pop()["id"]),None)
 
@@ -455,8 +463,10 @@ def idle(agent, transport=None):
                    (spent,run["changes"] if receipt and "review" not in run else row["previous"],
                     "completed" if spent>=cfg["calls"] else "active",decision,
                     operation,encode(run))).rowcount
-        if finished and receipt and cfg.get("oversee"):
+        if finished and receipt:
             stamps = [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
-            db.executemany("INSERT OR IGNORE INTO peer_supervision VALUES(?,?)",
-                           ((operation,s) for s in stamps))
+            if stamps:
+                supervision.install(db)
+                db.executemany("INSERT OR IGNORE INTO peer_supervision VALUES(?,?)",
+                               ((operation,s) for s in stamps))
     return "completed" if spent>=cfg["calls"] else "ready"

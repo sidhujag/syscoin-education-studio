@@ -269,6 +269,14 @@ def _pause(db,provider,now,reason,*,full=False):
             db.execute("UPDATE org_enrollment SET plan='',decided_at=? WHERE member_id=?",(now,actor))
 
 
+def pending(db,until):
+    providers = [row[0] for row in db.execute("SELECT provider FROM org_mail_pool WHERE enabled")]
+    if not providers:
+        return False
+    return bool(db.execute(_NEXT,(until,until,until)).fetchone() or
+                inbox._automatic_read(db,until,store.compact(providers)))
+
+
 def tick(service,clock=time.time):
     path=service.swarm.db_path
     now=int(clock())

@@ -58,13 +58,13 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|oversight\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
-      const read=["inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning","member-inspection"].includes(op)
+      const read=["meet-host","personal-profiles","inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning","member-inspection"].includes(op)
         ||(op==="cleanup"&&req.method()==="GET");
       const expected=["messages","conversation","member-inspection"].includes(op)?["op","member"]:["op"];
       if(["messages","conversation","engineering"].includes(op)&&url.searchParams.has("before")) {
@@ -7211,4 +7211,82 @@ test("Member inspection · reopening the same profile invalidates a previous rea
   assert.match(await report.textContent(),/lab:current/);
   assert.doesNotMatch(await report.textContent(),/lab:earlier/);
   assert.equal(count,2);assert.deepEqual(posts,[]);
+});
+
+function hostingFixture(handlers){
+  const host={state:"off",slot:"",reader:true,revision:0,seen:null,
+    options:[{slot:"faucet",label:"Faucet",proof:"host-1"}]};
+  const profiles={members:42,missing:42,paused:0,preview:"roster-1"};
+  handlers["meet-host"]=()=>host;
+  handlers["personal-profiles"]=()=>profiles;
+  handlers["prepare-profiles"]=()=>Object.assign(profiles,{missing:0,paused:42,created:42,preview:""});
+  handlers["set-meet-host"]=body=>Object.assign(host,body.action==="auto"?
+    {slot:"faucet",revision:1,state:"waiting"}:{slot:"",revision:2,state:"off"});
+  return {host,profiles};
+}
+
+for(const width of [320,1180])test("Agent hosting uses separate explicit owner confirmations at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{width});
+  hostingFixture(handlers);
+  await open("/#settings");
+  assert.ok(!reads.includes("meet-host"));
+  await p.click("#hosting summary");
+  await p.waitForSelector("#prepare-profiles:enabled");
+  assert.equal(await p.isEnabled("#meet-toggle"),false);
+  await p.selectOption("#meet-pick","faucet");
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  p.once("dialog",d=>d.dismiss());await p.click("#meet-toggle");
+  assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());await p.click("#prepare-profiles");
+  await p.waitForSelector("#prepare-profiles",{state:"hidden"});
+  assert.match(await p.innerText("#profile-summary"),/42 of 42.*paused/);
+  const prompt=p.waitForEvent("dialog");
+  p.once("dialog",d=>d.accept());
+  await p.click("#meet-toggle");
+  assert.match((await prompt).message(),/Faucet.*automatically.*stopped.*paid GPT Live.*transcripts/);
+  await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet"):enabled');
+  p.once("dialog",d=>d.accept());await p.click("#meet-toggle");
+  await p.waitForSelector("#meet-pick:enabled");
+  assert.deepEqual(posts,[
+    {op:"prepare-profiles",body:{preview:"roster-1"}},
+    {op:"set-meet-host",body:{action:"auto",revision:0,slot:"faucet",proof:"host-1"}},
+    {op:"set-meet-host",body:{action:"disable",revision:1}}
+  ]);
+});
+
+test("Agent hosting drops a changed selection and reconciles a lost approval receipt",async t=>{
+  const {p,open,handlers,posts}=await portal(t);
+  const {host}=hostingFixture(handlers);
+  await open("/#settings");await p.click("#hosting summary");
+  await p.waitForSelector("#meet-pick:enabled");await p.selectOption("#meet-pick","faucet");
+  host.options[0].proof="host-2";
+  await p.click("#hosting-refresh");await p.waitForSelector("#meet-pick:enabled");
+  assert.equal(await p.inputValue("#meet-pick"),"");
+  assert.equal(await p.isEnabled("#meet-toggle"),false);
+  await p.selectOption("#meet-pick","faucet");
+  handlers["set-meet-host"]=()=>{
+    Object.assign(host,{slot:"faucet",revision:1,state:"connected",seen:now});
+    return "drop";
+  };
+  p.once("dialog",d=>d.accept());await p.click("#meet-toggle");
+  await p.waitForSelector("#meet-toggle",{state:"hidden"});
+  await p.click("#hosting-refresh");
+  await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet")');
+  assert.match(await p.innerText("#host-summary"),/two-way audio/);
+  assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"auto",revision:0,slot:"faucet",proof:"host-2"}}]);
+});
+
+test("Agent hosting permits disconnect when fresh approval has expired",async t=>{
+  const {p,open,handlers,posts,user}=await portal(t);
+  const {host}=hostingFixture(handlers);
+  user.fresh_until=now-1;
+  Object.assign(host,{slot:"faucet",revision:1,state:"connected",seen:now});
+  await open("/#settings");await p.click("#hosting summary");
+  await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet"):enabled');
+  assert.equal(await p.isEnabled("#prepare-profiles"),false);
+  p.once("dialog",d=>d.accept());await p.click("#meet-toggle");
+  await p.waitForSelector("#meet-pick:enabled");
+  await p.selectOption("#meet-pick","faucet");
+  assert.equal(await p.isEnabled("#meet-toggle"),false);
+  assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"disable",revision:1}}]);
 });

@@ -114,11 +114,22 @@ def verify(db, actor, address):
 
 
 class Calendar:
-    def __init__(self,owner,workspace,keyfile):
-        from google.auth.transport.requests import AuthorizedSession
-        from google.oauth2.service_account import Credentials
-        scope="https://www.googleapis.com/auth/calendar.events.readonly"
-        self.session=AuthorizedSession(Credentials.from_service_account_file(keyfile,scopes=[scope]))
+    _hosted=False
+
+    def __init__(self,owner,workspace,keyfile=None,*,reader=None):
+        if reader is not None:
+            # Do not share the invitation worker's mutable HTTP session. Use
+            # the same rotating identity and read-only scope for this watch.
+            from . import cloud_invitation_reader
+            if keyfile is not None or reader.owner.casefold()!=owner.casefold():
+                raise ValueError("Calendar owner changed.")
+            self.session=cloud_invitation_reader._session(reader.reader,reader.provider)
+            self._hosted=True
+        else:
+            from google.auth.transport.requests import AuthorizedSession
+            from google.oauth2.service_account import Credentials
+            scope="https://www.googleapis.com/auth/calendar.events.readonly"
+            self.session=AuthorizedSession(Credentials.from_service_account_file(keyfile,scopes=[scope]))
         self.owner,self.workspace=owner,workspace
 
     def poll(self, now, *, replies=None):
@@ -129,6 +140,8 @@ class Calendar:
         params=dict(singleEvents="true",timeMin=stamp(now-1800),timeMax=stamp(now+1),
                     maxResults=100,fields=f"nextPageToken,items({detail}id,status,organizer/email,start/dateTime,"
                     "end/dateTime,hangoutLink,attendeesOmitted,attendees(email,responseStatus))")
+        if self._hosted:
+            params["fields"]="kind,accessRole,"+params["fields"]
         if replies is not None:
             replies.clear()
             # Single expanded occurrences in time order. Future items must
@@ -138,6 +151,8 @@ class Calendar:
         if r.status_code!=200:
             raise RuntimeError("Calendar read unavailable.")
         page=r.json()
+        if self._hosted and (page.get("kind")!="calendar#events" or page.get("accessRole")!="reader"):
+            raise RuntimeError("Read-only Calendar access unavailable.")
         items=page.get("items",[])
         if page.get("nextPageToken") or len(items)>100:
             # Without a timed future boundary the current set may be incomplete.

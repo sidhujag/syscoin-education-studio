@@ -23,9 +23,9 @@ LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
-READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
+READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
          "inbox","cleanup","community","learning","member-inspection"}
-WRITES = {"storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
+WRITES = {"set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
           "member-preferences", "research-scope"}
 
@@ -449,6 +449,21 @@ class Service:
                 return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":
             return error(403, "Owner permission required.")
+        if op in ("meet-host", "set-meet-host", "personal-profiles", "prepare-profiles"):
+            from . import cloud_meet_host, cloud_personal_slots
+            handler = cloud_meet_host if op in ("meet-host", "set-meet-host") else cloud_personal_slots
+            if op in READS:
+                return response(handler.status(self))
+            # The owner can always switch off a paid voice host while signed in.
+            fresh = not (op == "set-meet-host" and data.get("action") == "disable")
+            def authorize():
+                return auth.validate(session, fresh=fresh) == user
+            try:
+                if not authorize():
+                    raise PermissionError()
+                return response(handler.change(self, data, authorize=authorize))
+            except PermissionError:
+                return error(428, "Confirm with Google and review the current selection.")
         if op=="member-inspection":
             from . import cloud_inspection
             with org_store.database(self.swarm.db_path) as db:

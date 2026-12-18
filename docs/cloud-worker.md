@@ -1,6 +1,6 @@
 # Run the Vercel worker
 
-The [portal deployment](cloud-portal.md) defines a standalone [Vercel daemon](https://vercel.com/docs/daemons) named `studio-worker` in `iad1` with `1Gi` of memory. It runs the team and monitors approved work. Direct calls use the API and WebRTC. An optional Google Meet connector runs on a separate host. The portal and API stay available when the daemon is offline.
+The [portal deployment](cloud-portal.md) defines a standalone [Vercel daemon](https://vercel.com/docs/daemons) named `studio-worker` in `iad1` with `1Gi` of memory. It runs the team and monitors approved work. Direct calls use the API and WebRTC. The [paired Meet connector](../ops/meet/README.md) uses this daemon for Calendar and voice and runs the participants on a separate server. The portal and API stay available when the daemon is offline.
 
 The project starts with zero instances. In Vercel, open **Daemons → studio-worker → Scale** and set `iad1` to one instance when ready. Wait for **Worker online** in Studio. Hosting usage begins when the instance starts. The team starts only after the owner authorizes paid work in Studio. Direct calls have separate confirmation.
 

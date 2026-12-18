@@ -9,6 +9,7 @@ import { drawWork, decisionWait, taskComposer, sitePrompt, decisionPrompt } from
 import { managedAccess, modelAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
 import { learningPanel } from "./learning.js";
+import { hostingPanel } from "./hosting.js";
 import { resourcePanel } from "./resources.js";
 import { engineeringPanel } from "./engineering.js";
 
@@ -97,6 +98,7 @@ const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&
     chat.resize();$("draft").focus();
   }
 });
+const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden});
 const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
@@ -128,7 +130,7 @@ function clean(){
   inbox.clear();
   voice.select(null);
   retired=true; version++; hideKey(); clearTimeout(tick);
-  pool.reset();
+  pool.reset();hosting.reset();
   managed.reset();
   models.reset();
   picker.close();clearBriefing();
@@ -147,10 +149,10 @@ async function api(op, body, query="", keepalive=false){
     keepalive,
     headers:{"X-Studio-Request":"1",...(body?{"Content-Type":"application/json"}:{})},
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",
-    signal:AbortSignal.timeout(op==="resource"&&body?.action==="prepare_cpu"?135000:op==="reply"?50000:18000)});
+    signal:AbortSignal.timeout(op==="prepare-profiles"?90000:op==="resource"&&body?.action==="prepare_cpu"?135000:op==="reply"?50000:18000)});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
-    hideKey();managed.lock();models.reset();pool.reset();learning.lock();$("reauth").hidden=false;
+    hideKey();managed.lock();models.reset();pool.reset();hosting.reset();learning.lock();$("reauth").hidden=false;
     notice("You’re signed in. Confirm with Google for this change.");
   }
   const item=await res.json();
@@ -454,6 +456,7 @@ function drawSettings(next){
   $("stop").disabled=busy;
   $("reauth").hidden=session.fresh_until*1000>Date.now();
   if(!$("reauth").hidden){hideKey();pool.hide();$("confirm").checked=false;}
+  hosting.update();
   if($("resources").open) pool.update();
   $("go").disabled=!next.key.configured||busy||active||next.worker_online===false||!$("reauth").hidden;
   drawKeys();
@@ -1243,7 +1246,7 @@ function navigate(){
     return;
   }
   version++;hideKey();site.close();
-  if(view==="settings"&&target!==view){checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();$("confirm").checked=false;}
+  if(view==="settings"&&target!==view){checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();hosting.reset();$("confirm").checked=false;}
   if(target==="settings")waitForSettings();
   if(view==="engineering"||target==="engineering"){
     issues.leave();
@@ -1431,7 +1434,7 @@ $("logout").onclick=async()=>{
 };
 document.addEventListener("visibilitychange",()=>{
   inbox.visibility();
-  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();learning.lock();clearTimeout(tick);}else refresh();
+  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.reset();learning.lock();clearTimeout(tick);}else refresh();
 });
 window.addEventListener("pagehide",clean);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});

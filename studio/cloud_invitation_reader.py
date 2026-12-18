@@ -22,7 +22,10 @@ FIELDS=("kind,accessRole,timeZone,nextPageToken,items(id,status,summary,organize
 
 # The Meet watch and hosted invitation reader have independent health receipts.
 # Only the connector writes this one. A successful check never proves admission.
-MEET_STATE_SQL="""CASE WHEN seen<=clock_timestamp()-interval '60 seconds' THEN 'stale'
+# A standalone worker can legitimately have an empty deployment identifier.
+MEET_DISCONNECTED = "@studio-meet-disconnected"
+MEET_STATE_SQL=f"""CASE WHEN deployment='{MEET_DISCONNECTED}' AND NOT ok THEN 'stopped'
+                      WHEN seen<=clock_timestamp()-interval '60 seconds' THEN 'stale'
                       WHEN deployment!=%s THEN 'different build'
                       WHEN ok THEN 'checked' ELSE 'failed' END"""
 

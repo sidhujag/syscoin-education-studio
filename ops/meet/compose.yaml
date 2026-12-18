@@ -1,0 +1,131 @@
+name: syscoin-studio-meet
+
+x-limits: &limited
+  restart: unless-stopped
+  logging: {driver: none}
+  security_opt: [no-new-privileges:true]
+  cpus: 0.4
+  pids_limit: 128
+  mem_limit: 384m
+
+x-attendee: &attendee
+  <<: *limited
+  image: studio-meet-participant:edcbb5e-1
+  platform: linux/amd64
+  pull_policy: never
+  user: app
+  cap_drop: [ALL]
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  volumes:
+    - ./challenge.py:/etc/studio/challenge.py:ro
+    - ./meet_settings.py:/attendee/meet_settings.py:ro
+    - ./certs/roots.pem:/etc/studio/roots.pem:ro
+  environment:
+    DJANGO_SETTINGS_MODULE: meet_settings
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?}
+    CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:?}
+    REDIS_URL: redis://redis:6379/0
+    POSTGRES_HOST: postgres
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    TIME_ZONE: UTC
+    TZ: UTC
+    SSL_CERT_FILE: /etc/studio/roots.pem
+    DISABLE_SIGNUP: 'true'
+    DISABLE_ADMIN: 'true'
+    CONCURRENT_BOTS_LIMIT: '2'
+    ENABLE_WAITING_ROOM_STATE_FOR_WEB_BOTS: 'true'
+    MASK_TRANSCRIPT_IN_LOGS: 'true'
+    SAVE_DEBUG_RECORDINGS: 'false'
+    SAVE_BOT_RESOURCE_SNAPSHOTS: 'false'
+    AWS_EC2_METADATA_DISABLED: 'true'
+    AWS_DEFAULT_REGION: us-east-1
+    PYTHONDONTWRITEBYTECODE: '1'
+  networks: [data]
+  mem_limit: 640m
+
+x-bot: &bot
+  <<: *attendee
+  # One PulseAudio server and browser per container.
+  command: [celery, -A, attendee, worker, --loglevel=WARNING, --concurrency=1, --prefetch-multiplier=1, --max-tasks-per-child=1]
+  networks: [data, audio, internet]
+  mem_limit: 1728m
+  shm_size: 640m
+  cpus: 1.15
+  pids_limit: 640
+  stop_grace_period: 45s
+
+services:
+  postgres:
+    <<: *limited
+    image: postgres:15-alpine@sha256:54e0dd8e8cddcdbb9156c2486eed5a43eccb7214d7c6828097d41ce049fb3984
+    environment:
+      POSTGRES_DB: attendee_development
+      POSTGRES_USER: attendee_development_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    networks: [data]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -h, '127.0.0.1', -U, attendee_development_user, -d, attendee_development]
+      interval: 5s
+      retries: 12
+      timeout: 3s
+  redis:
+    <<: *limited
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: [redis-server, --save, '', --appendonly, 'no']
+    networks: [data]
+    tmpfs: [/data]
+    mem_limit: 128m
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      retries: 12
+      timeout: 3s
+  api:
+    <<: *attendee
+    entrypoint: []
+    init: true
+    ports: ['127.0.0.1:18765:8000']
+    networks: [data, api]
+    command: [gunicorn, 'attendee.wsgi:application', --bind, '0.0.0.0:8000', --workers, '1', --threads, '4', --timeout, '90', --log-level, warning]
+    healthcheck:
+      test: [CMD, curl, -fsS, --max-time, '4', 'http://127.0.0.1:8000/health/']
+      interval: 30s
+      retries: 3
+      timeout: 6s
+      start_period: 12s
+  first:
+    <<: *bot
+  second:
+    <<: *bot
+  audio:
+    <<: *limited
+    image: studio-meet-participant:edcbb5e-1
+    platform: linux/amd64
+    pull_policy: never
+    user: app
+    entrypoint: [python3, -ISB, /studio/voice.py]
+    command: []
+    read_only: true
+    mem_limit: 80m
+    cpus: 0.20
+    cap_drop: [ALL]
+    volumes:
+      - ./voice.py:/studio/voice.py:ro
+      - ./certs/leaf.pem:/studio/leaf.pem:ro
+      - ./certs/leaf.key:/studio/leaf.key:ro
+      - ./run:/studio/run:ro
+    networks:
+      audio:
+        aliases: [studio-voice.internal]
+networks:
+  data:
+    internal: true
+  api: {}
+  audio:
+    internal: true
+  internet: {}
+volumes:
+  pgdata: {}

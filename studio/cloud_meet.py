@@ -60,7 +60,9 @@ class Lobby:
                 await connected.result().close()
 
     async def accept(self, socket):
-        pending=self.slots.pop(socket.request.path,None)
+        # Retain the occupied slot through teardown. The completed future
+        # rejects a second socket and keeps idle probes out of live calls.
+        pending=self.slots.get(socket.request.path)
         if not pending or pending.done():
             await socket.close(code=1008)
             return
@@ -583,7 +585,7 @@ async def _close_start(live,service,ticket,remote):
     await asyncio.to_thread(cloud_voice.declined_start,service,ticket,remote,seconds)
 
 
-async def visit(service, api, lobby, invite, floor, *, connect=sdk):
+async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=None):
     """Wait for real admission before opening a paid Live session."""
     path=None
     normal=False
@@ -614,7 +616,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
             remaining=floor.limits.get(invite.ticket,invite.end)-int(time.time())
             if remaining<=0:
                 return
-            plan=dict(meeting_url=invite.link,bot_name=await asyncio.to_thread(_name,service,invite),
+            plan=dict(meeting_url=invite.link,
                       deduplication_key="studio-"+invite.ticket,
                       recording_settings={"format":"none"},
                       websocket_settings={"audio":{"url":address,"sample_rate":24000}},
@@ -624,9 +626,16 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
             track=getattr(api,"supports_roster",False) is True
             if track:
                 plan["recording_settings"]["record_participant_speech_start_stop_events"]=True
+            def create_bot():
+                if authorize:
+                    authorize()
+                # Apply any intervening Leave and mark possible dispatch only
+                # after the host check. A lost receipt must not cause a retry.
+                plan["bot_name"]=_name(service,invite)
+                return api("",plan)
             async def request_admission():
                 nonlocal path
-                bot=(await asyncio.to_thread(api,"",plan))["id"]
+                bot=(await asyncio.to_thread(create_bot))["id"]
                 if not re.fullmatch(r"bot_[a-zA-Z0-9_-]+",bot):
                     raise ValueError("Missing participant ID.")
                 path="/"+bot
@@ -649,8 +658,12 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk):
                 if time.time()>=floor.limits.get(invite.ticket,invite.end):
                     return
                 key=await asyncio.to_thread(cloud_voice.credential,service,invite.ticket,address=invite.address)
+                if authorize:
+                    await asyncio.to_thread(authorize)
                 await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,address=invite.address)
                 async with connect(key) as live:
+                    if authorize:
+                        await asyncio.to_thread(authorize)
                     profile=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,
                                                     address=invite.address,admitted=True)
                     remote=None
@@ -864,7 +877,8 @@ def _observed(service,ok):
             LOG.warning("Could not save Calendar check status.")
 
 
-async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
+async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
+                capacity=None,observe=_observed,openings=None):
     running={}
     observation=None
     floors={}
@@ -917,10 +931,18 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                     if isinstance(outcome,Exception):
                         LOG.warning("A voice call was interrupted. Return requires a separate decision.")
                     del running[actor]
-            for actor,invite in events.items():
-                if actor not in running and invite.ticket not in finished and not stop.is_set():
-                    floor=floors.setdefault(invite.room,Floor())
-                    running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
+            waiting=[(a,i) for a,i in events.items() if a not in running and i.ticket not in finished]
+            if capacity is not None:
+                waiting=waiting[:max(0,capacity-len(running))]
+            if waiting and openings and not stop.is_set():
+                # Remote departure can outlast the local visit. Check once per
+                # poll and keep overflow unclaimed until the next fresh read.
+                waiting=waiting[:await openings(tuple(i.ticket for i,_ in running.values()))]
+            for actor,invite in waiting:
+                if stop.is_set():
+                    break
+                floor=floors.setdefault(invite.room,Floor())
+                running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
             finished={k:v for k,v in finished.items() if v>now}
             floors={e.room:floors[e.room] for e,_ in running.values()}
             # A health write is optional and can block. Depart and save final
@@ -929,7 +951,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit):
                     and (not observation or observation.done())):
                 # Keep at most one health write outstanding. The next Calendar
                 # poll must still be able to withdraw a guest while it waits.
-                observation=asyncio.create_task(asyncio.to_thread(_observed,service,verified))
+                observation=asyncio.create_task(asyncio.to_thread(observe,service,verified))
             halted=asyncio.create_task(stop.wait())
             try:
                 # A finished connection can have a pending transfer. Refresh

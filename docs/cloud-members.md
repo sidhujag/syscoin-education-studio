@@ -168,6 +168,19 @@ With [invitation checks](cloud-worker.md#calendar-invitation-checks) configured,
 
 In a group call [Attendee](https://docs.attendee.dev/guides/realtimeaudio) joins Google Meet under each invited member’s name. Studio forwards meeting audio to GPT Live and sends the spoken response back to the same participant. The portal’s phone button makes a separate private call directly to GPT Live.
 
+### Paired server
+
+Use **Settings → Agent hosting** with the [paired server installation](../ops/meet/README.md). The existing worker uses its read-only Calendar identity. The selected server runs the participant browsers. This option does not need a Google key file on the server.
+
+1. Confirm that the Calendar check is current, the correct member addresses are verified and the server is ready. Select the server and confirm **Connect Meet**. This authorizes paid voice sessions and saved transcripts for eligible invitations, even with team work stopped. Wait for both the audio and Calendar checks.
+2. Create a confirmed event on your calendar with a Meet link. Invite the verified addresses shown in the members’ private chats. You must be the organizer. Accepted, tentative and pending guests can request admission. Declined guests and members with multiple simultaneous invitations stay out. The watcher checks about every 20 seconds, allows two simultaneous guests on this host and rechecks the remaining invitations when a place opens.
+3. Admit the named guests if Google asks. The maximum visit ends 30 minutes after the scheduled start or at the event end, whichever is earlier. A verified Studio email identifies the invitee. It does not sign the guest into Google.
+4. To stop this service, use **Disconnect Meet**. Changing the server enrollment or Calendar identity requires another confirmation. Use the separate [personal profile control](hosted-personal-slots.md) to prepare paused agent stores.
+
+### Standalone alternative
+
+Choose one connector for the workspace. For a standalone installation, leave the paired server disconnected.
+
 1. Use the deployed worker image and its production workspace configuration on the connector host. Configure a Google service account with read access to the owner’s calendar. Mount its credentials privately and set `CLOUD_CALENDAR_KEYFILE` to that file. The connector uses [Calendar events](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) with read-only permission.
 2. Invite the email shown in the member’s private chat. The connector looks up verified addresses in the active roster each time it checks the calendar. A new hire with a verified address is eligible on the next check. Retiring a member removes them from the next check.
 3. Configure the local Attendee service with `STUDIO_ATTENDEE_KEY` and `STUDIO_ATTENDEE_PORT` (default 8000). The audio listener binds to loopback on `CLOUD_MEET_PORT` (default 8164). Set `CLOUD_MEET_SOCKET_ORIGIN` to a private, trusted `wss://` origin that Attendee can reach. Forward the full single-use audio path to the listener. The [Attendee validator at edcbb5e](https://github.com/attendee-labs/attendee/blob/edcbb5e130ef4da84c02d23c97f3092bc0a213b6/bots/serializers.py#L1809-L1831) accepts 24 kHz audio and rejects plain `ws://` even on loopback. A captions-only installation can therefore work while spoken replies fail.

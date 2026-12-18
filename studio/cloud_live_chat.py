@@ -125,7 +125,9 @@ class Guidance:
                                              event_id=key,content=part))
                 # A missing acknowledgement must not block a later correction.
                 await asyncio.shield(self.flush())
-            except cloud_live_screen.StatusUnavailable:
+            except (cloud_live_screen.StatusUnavailable,org_meet_chat.AwaitingHeartbeat):
+                # Only a completely unsent DM can return to the queue. Keep
+                # its original visit and deadline even if the ping recovers.
                 retry=True
             except Exception:
                 # Optional delivery cannot stop audio. An uncertain send remains

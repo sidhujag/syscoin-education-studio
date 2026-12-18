@@ -11,16 +11,30 @@ from . import org_attendance, org_chat, org_spoken, org_store as store
 LIFETIME = 45
 
 
+class AwaitingHeartbeat(Exception):
+    """The same visit is still active but cannot receive a new frame yet."""
+
+
 def _installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_chat'").fetchone()
 
 
-def _connected(db,actor,now,reference,*,saving=False):
+def _visit(db,actor,now,reference):
     row=org_attendance._current(db,actor,now)
     if row and org_attendance._reference(row)==reference and row["state"]=="active":
         return db.execute("""SELECT * FROM org_calls WHERE ticket=? AND actor=? AND channel='Meet'
-            AND room=? AND room!='' AND status='live' AND expires>? AND last_ping>=?
-            AND remote NOT IN ('','pending')""",(row["ticket"],actor,row["room"],now,now-40-(10 if saving else 0))).fetchone()
+            AND room=? AND room!='' AND status='live' AND expires>?
+            AND remote NOT IN ('','pending')""",(row["ticket"],actor,row["room"],now)).fetchone()
+
+
+def _fresh(call,now,grace=0):
+    return call["last_ping"] is not None and call["last_ping"]>=now-40-grace
+
+
+def _connected(db,actor,now,reference,*,saving=False):
+    call=_visit(db,actor,now,reference)
+    if call and _fresh(call,now,grace=10 if saving else 0):
+        return call
 
 
 def queue(db,now,actor,message,reference):
@@ -48,11 +62,18 @@ def reply(db,actor,report):
         return
     # Multiple parts of the same answer can be bound in one transaction.
     # A mixed answer must never carry an older, chat-only question into Meet.
+    # Private text inference also expands an explicit quote. Treat its source
+    # as another input even though the owner's newly typed text can go alone.
     db.execute("DELETE FROM org_meet_chat WHERE message=? AND sent IS NULL",(report,))
     db.execute("""INSERT OR IGNORE INTO org_meet_chat(message,call,reference,deadline)
         SELECT e.id,c.call,c.reference,min(v.expires,e.created_at+?)
         FROM org_events e JOIN org_chat_answers a ON a.report=e.id
-        LEFT JOIN org_meet_chat c ON c.message=a.message LEFT JOIN org_calls v ON v.id=c.call
+        JOIN org_events q ON q.id=a.message
+        LEFT JOIN org_meet_chat c ON c.message=a.message AND (q.reply_to IS NULL OR EXISTS(
+            SELECT 1 FROM org_meet_chat src JOIN org_events e ON e.id=src.message
+            WHERE src.message=q.reply_to AND src.call=c.call AND src.reference=c.reference
+            """+org_chat.replay_filter(db)+"""))
+        LEFT JOIN org_calls v ON v.id=c.call
         WHERE e.id=? AND e.member_id=? AND e.body!=''
         GROUP BY e.id HAVING count(*)=count(c.call) AND count(DISTINCT c.call)=1
         AND count(DISTINCT c.reference)=1 AND v.actor=e.member_id
@@ -138,8 +159,10 @@ def current(db,invite,message,now):
         AND c.deadline>? AND ((e.kind='message' AND e.member_id='owner' AND e.peer_id=?)
           OR (e.member_id=? """+org_chat.replay_filter(db)+"))",
         ("dm:"+invite.actor,message,invite.ticket,now,invite.actor,invite.actor)).fetchone()
-    if (row and (call:=_connected(db,invite.actor,now,row["reference"]))
+    if (row and (call:=_visit(db,invite.actor,now,row["reference"]))
             and call["id"]==row["call"] and message not in org_chat._held(db,now,[message])):
+        if not _fresh(call,now):
+            raise AwaitingHeartbeat
         return row["member_id"],row["body"]
 
 

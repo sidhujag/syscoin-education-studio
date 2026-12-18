@@ -524,6 +524,36 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.frames),1)
         self.assertNotIn("Isolated personal result",str(self.frames))
 
+    async def test_chat_only_quote_does_not_enter_live_in_the_answer(self):
+        previous=self.q.f.ask(ACTOR,"The old badge is lilac.")
+        question=self.q.send(body="Remind me which color?",reply_to=previous)
+        self.answer(question,"The old badge was lilac.")
+        await self.pump()
+        await self.pump()
+        self.assertEqual(len(self.frames),1)
+        self.assertIn("Remind me which color?",self.frames[0]["content"])
+        self.assertNotIn("lilac",str(self.frames))
+        self.assertEqual(self.q.deliveries()[question],"received")
+
+    async def test_quote_of_same_visit_dm_can_still_get_a_live_answer(self):
+        previous=self.q.send(body="Please use slide eight.")
+        question=self.q.send(body="Which slide?",reply_to=previous)
+        self.answer(question,"Eight.")
+        for _ in range(3):
+            await self.pump()
+        self.assertEqual([p["content"].partition("\n")[2] for p in self.frames],
+                         ["Please use slide eight.","Which slide?","Eight."])
+
+    async def test_quote_of_same_visit_isolated_reply_stays_in_private_chat(self):
+        previous=self.q.send(body="Look up my label.")
+        answer=self.answer(previous,"The private label is magenta.",isolated=True)
+        question=self.q.send(body="Repeat the label.",reply_to=answer)
+        self.answer(question,"It was magenta.")
+        for _ in range(4):
+            await self.pump()
+        self.assertEqual([p["content"].partition("\n")[2] for p in self.frames],
+                         ["Look up my label.","Repeat the label."])
+
     async def test_authority_lost_before_send_never_reaches_the_socket(self):
         message=self.q.send(body="New notes arrived.")
         self.guide.authorized=lambda:False
@@ -622,6 +652,43 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         await self.pump()
         self.assertEqual(len(self.sent),1)
         self.assertEqual(self.q.deliveries()[message],"received")
+
+    async def test_delayed_heartbeat_after_claim_keeps_order_and_deadline(self):
+        self.q.f.now+=40
+        first=self.q.send(body="Walk us through the design.")
+        second=self.q.send(body="Actually, start with the fee estimate.")
+        deadline=self.q.f.now+queue.LIFETIME
+        def check():
+            self.q.f.now+=1
+            return True
+        self.guide.authorized=check
+        await self.pump()
+        await self.pump()
+        self.assertFalse(self.sent)
+        self.assertEqual(self.q.deliveries(),{first:"pending",second:"pending"})
+        self.assertEqual(tuple(self.q.f.one("SELECT deadline,sent FROM org_meet_chat WHERE message=?",first)),
+                         (deadline,None))
+        self.q.f.now+=1
+        cloud_voice.process(self.q.service,self.visit.ticket,{},meeting=True)
+        await self.pump()
+        await self.pump()
+        await self.pump()
+        self.assertEqual([p["content"].partition("\n")[2] for p in self.frames],
+                         ["Walk us through the design.","Actually, start with the fee estimate."])
+        self.assertEqual(self.q.deliveries(),{first:"received",second:"received"})
+
+    async def test_heartbeat_gap_mid_message_does_not_resend_partial_text(self):
+        self.q.f.now+=40
+        message=self.q.send(body="🌿"*740)
+        async def delay(key):
+            self.q.f.now+=1
+            self.ack(key)
+        await self.pump(delay)
+        cloud_voice.process(self.q.service,self.visit.ticket,{},meeting=True)
+        self.q.f.now+=6
+        await self.pump()
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(self.q.deliveries(),{message:"unconfirmed"})
 
     async def test_lost_response_then_late_ack_during_second_request(self):
         first=self.q.send()

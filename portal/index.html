@@ -245,7 +245,8 @@
 <label for="server">Server</label>
 <select id="server"><option value="sequencer">Sequencer</option><option value="faucet">Faucet</option><option value="explorer">Explorer</option></select>
 <p id="server-state"></p>
-<div class="buttons"><button id="ssh-open">Connect with SSH</button><button id="ssh-remove" hidden>Disconnect</button></div>
+<div class="buttons"><button id="prepare-cpu" type="button" hidden disabled>Prepare CPU jobs</button><button id="ssh-open">Connect with SSH</button><button id="ssh-remove" hidden>Disconnect</button></div>
+<p id="cpu-status" role="status" hidden></p>
 <form id="ssh" autocomplete="off" hidden>
 <label for="ssh-label">Team label</label>
 <input id="ssh-label" maxlength="47" required placeholder="General or Testnet RPC">
@@ -371,6 +372,7 @@
 <p id="description"></p>
 <small id="member-schedule" hidden></small>
 <small id="member-calendar" hidden></small>
+<small id="member-meet" hidden></small>
 <details id="member-preferences" hidden>
 <summary>Voice and memory</summary>
 <div class="preference-fields">

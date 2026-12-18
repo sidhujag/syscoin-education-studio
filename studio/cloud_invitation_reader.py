@@ -6,15 +6,25 @@ import os
 import re
 import secrets
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from . import cloud_calendar, cloud_identity, org_invited, org_runtime, org_store
 
 SCOPE="https://www.googleapis.com/auth/calendar.events.readonly"
 PROVIDER=re.compile(r"//iam\.googleapis\.com/projects/[1-9][0-9]{0,19}/locations/global/"
                     r"workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}")
+_OFFSET=re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]+)?"
+                   r"(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))")
 ACCOUNT=re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z0-9-]{6,30}\.iam\.gserviceaccount\.com")
-FIELDS=("kind,accessRole,nextPageToken,items(id,status,summary,organizer/email,start/dateTime,"
+FIELDS=("kind,accessRole,timeZone,nextPageToken,items(id,status,summary,organizer/email,start/dateTime,"
         "end/dateTime,attendeesOmitted,attendees(email,responseStatus))")
+
+
+# The Meet watch and hosted invitation reader have independent health receipts.
+# Only the connector writes this one. A successful check never proves admission.
+MEET_STATE_SQL="""CASE WHEN seen<=clock_timestamp()-interval '60 seconds' THEN 'stale'
+                      WHEN deployment!=%s THEN 'different build'
+                      WHEN ok THEN 'checked' ELSE 'failed' END"""
 
 
 class ReaderError(Exception):
@@ -52,6 +62,31 @@ def _stamp(t):
     return datetime.fromtimestamp(t,timezone.utc).isoformat()
 
 
+class _Events(list):
+    # Leave events.list's timeZone parameter unset. Google renders the
+    # timestamps in the calendar's zone, including its rules on each date.
+    zone = None
+
+
+def _zone(value):
+    if not isinstance(value,str) or not re.fullmatch(
+            r"UTC|GMT|[A-Z][A-Za-z_]+(?:/[A-Za-z0-9_+-]{1,32}){1,2}",value):
+        return None
+    try:
+        # Validate the name only. The host's conversion rules may be stale.
+        return ZoneInfo(value).key
+    except (KeyError,ValueError,OSError):
+        return None
+
+
+def _local(event,zone):
+    times=[event[part]["dateTime"] for part in ("start","end")]
+    if any(not _OFFSET.fullmatch(t) or t.endswith("-00:00") for t in times):
+        return None
+    start,end=(datetime.fromisoformat(t).isoformat(timespec="seconds") for t in times)
+    return dict(time_zone=zone,local_start=start,local_end=end)
+
+
 def _roster(db):
     # Bind both the current person and the verified provider account. Changing
     # either invalidates an earlier observation, even if an address is reused.
@@ -61,6 +96,7 @@ def _roster(db):
 
 def _matches(events, owner, roster, now):
     found={key:[] for _,key in roster.values()}
+    zone=getattr(events,"zone",None)
     ids=Counter(e.get("id") for e in events)
     addresses={email:key for email,key in roster.values()}
     for event in events:
@@ -88,7 +124,12 @@ def _matches(events, owner, roster, now):
             if (email in addresses and emails[email]==1 and
                     guest.get("responseStatus") in ("accepted","tentative","needsAction")):
                 title=org_invited.display_title(event.get("summary"),"Invitation")
-                found[addresses[email]].append([start,end,title])
+                key=addresses[email]
+                found[key].append([start,end,title])
+                # Keep existing triples readable during a rolling deployment.
+                # Metadata is separate from counts and bound to the same mailbox.
+                if zone and (local:=_local(event,zone)):
+                    found.setdefault("_local",{}).setdefault(key,{})[f"{start}/{end}"]=local
     return found
 
 
@@ -96,6 +137,7 @@ class Reader:
     def __init__(self, service, reader, provider):
         self.owner=cloud_identity._email(service.config.owner)
         self.reader,self.provider=reader,provider
+        self.deployment=service.config.deployment
         self.pool=service.pool
         self.session=None
         self.binding=sha256(org_store.compact([service.config.deployment,self.owner,reader,provider]).encode()).hexdigest()
@@ -107,7 +149,7 @@ class Reader:
         url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
         params=dict(singleEvents="true",timeMin=_stamp(now),timeMax=_stamp(now+org_store.DAY),
                     orderBy="startTime",maxResults=250,fields=FIELDS)
-        events=[]
+        events=_Events()
         for _ in range(4):
             try:
                 if self.session is None:
@@ -126,6 +168,11 @@ class Reader:
             if (not isinstance(items,list) or len(items)>250 or
                     any(not isinstance(e,dict) or not isinstance(e.get("id"),str) for e in items)):
                 raise ReaderError("failed")
+            zone=_zone(page.get("timeZone"))
+            if "pageToken" not in params:
+                events.zone=zone
+            elif zone!=events.zone:
+                events.zone=None
             events.extend(items)
             token=page.get("nextPageToken")
             if token is None:
@@ -179,16 +226,23 @@ class Reader:
                     AND started>clock_timestamp()-interval '25 seconds'""",
                     (state,Jsonb(matches),self.binding,claim))
 
-    def _read(self,now):
+    def _read(self,now,mailbox=None):
+        # One round trip. Only read Meet health when this mailbox has invitations.
         with self.pool.connection() as pg:
-            row=pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,state,matches
-                FROM studio_invitation_check WHERE binding=%s""",(self.binding,)).fetchone()
+            row=pg.execute(f"""SELECT floor(extract(epoch FROM seen))::bigint,state,matches,
+                CASE WHEN state='checked' AND matches->%s::text->0 IS NOT NULL
+                  THEN (SELECT {MEET_STATE_SQL} FROM studio_calendar_check WHERE id=1) END
+                FROM studio_invitation_check WHERE binding=%s""",
+                (mailbox,self.deployment,self.binding)).fetchone()
         if not row or row[0] is None:
             return {"state":"waiting","seen":None},{}
-        seen,state,matches=row
+        seen,state,matches,connector=row
         if not seen<=now<seen+90:
             state="stale"
-        return {"state":state,"seen":seen},matches if state=="checked" else {}
+        status={"state":state,"seen":seen}
+        if mailbox:
+            status["meet_connector"]=connector or "unknown"
+        return status,matches if state=="checked" else {}
 
     def status(self,db,now):
         status,matches=self._read(now)
@@ -201,9 +255,11 @@ class Reader:
         account=_roster(db).get(actor)
         if not account:
             return None
-        status,matches=self._read(now)
+        status,matches=self._read(now,account[1])
         if status["state"]!="checked" or account[1] not in matches:
             return {"state":"unavailable"}
         rows=sorted(item for item in matches.get(account[1],()) if item[1]>now)
-        return dict(state="checked",invitations=[dict(title=title,start=_stamp(start),end=_stamp(end))
-                                                  for start,end,title in rows[:6]])
+        local=matches.get("_local",{}).get(account[1],{})
+        return dict(state="checked",**({"meet_connector":status.get("meet_connector","unknown")} if rows else {}),invitations=[
+            dict(title=title,start=_stamp(start),end=_stamp(end),**local.get(f"{start}/{end}",{}))
+            for start,end,title in rows[:6]])

@@ -118,6 +118,8 @@ Use **Settings → Resources** to add capacity. Members choose from the same ava
 
 If **Resources** shows a live server with unavailable CPU capacity, read the reason beside that server. The worker checks the local Docker image with the configured server account. Missing software, a missing image and a denied connection require different fixes. A status check never installs software, starts Docker or changes account permissions. On a reporting host, run `python3 scripts/studio_reporter.py --slot sequencer --check --jobs` with the matching slot and service account to run the same check locally.
 
+**Prepare CPU jobs** appears for a connected, idle SSH server with CPU sharing enabled when a recent check confirms the Python image is missing. Confirm your Google account and the selected server. Studio rechecks the service and available capacity, then downloads the [official Python 3.12 slim image](https://hub.docker.com/_/python) by [digest](https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier) once. It leaves existing tags alone. Normal jobs can use the local image ID as soon as the server has spare capacity. Preparation itself runs no job. If the receipt is lost, check the next report. Studio does not automatically repeat a download. A local `python:3.12-slim` tag, if present, remains the operator's preferred image.
+
 Engineering receives an alert if a monitored service stays unhealthy, the machine is under sustained pressure or reports go missing. Scheduled checks and alerts require the worker. On a private call, a member with infrastructure access can refresh capacity even when the team is stopped. Each pass checks up to eight paired SSH servers, oldest report first. It uses the saved host identities and runs only the normal monitoring check. It never dispatches jobs or pulls images. A failed check leaves the previous report to age and withdraws the CPU offer. Reporter-only machines send their own readings.
 
 Open **Settings → Resources → Recent compute results** to see complete numeric results and identify cache hits. See [Repeating a numeric experiment](compute.md) for a seeded benchmark, independent rerun and interpretation of negative findings.
@@ -144,11 +146,11 @@ Use your existing Google calendar. Add the verified email shown in each member�
 
 With [invitation checks](cloud-worker.md#calendar-invitation-checks) configured, **Google Calendar** reports how many member invitations the worker found across ongoing events and the next 24 hours. Two invited members count as two matches. The profile shows the earliest unexpired match. A member can consult up to six in a private owner conversation. A failed or stale check leaves the calendar unknown.
 
-**Google Meet connector** reports the voice host’s own checks. Seeing an invitation does not confirm admission, start a call or send a reply.
+**Google Meet connector** reports the voice host’s own checks. The same status appears beside the next invitation in the member's profile. **Meet unavailable** means the connector has no current check for this release. A successful check does not confirm admission, start a call or send a reply.
 
 ## Google Meet
 
-A group call uses a separate service on a host with a working [Attendee audio connection](https://docs.attendee.dev/guides/realtimeaudio). The portal’s phone button is for a private call.
+In a group call [Attendee](https://docs.attendee.dev/guides/realtimeaudio) joins Google Meet under each invited member’s name. Studio forwards meeting audio to GPT Live and sends the spoken response back to the same participant. The portal’s phone button makes a separate private call directly to GPT Live.
 
 1. Use the deployed worker image and its production workspace configuration on the connector host. Configure a Google service account with read access to the owner’s calendar. Mount its credentials privately and set `CLOUD_CALENDAR_KEYFILE` to that file. The connector uses [Calendar events](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) with read-only permission.
 2. Invite the email shown in the member’s private chat. The connector looks up verified addresses in the active roster each time it checks the calendar. A new hire with a verified address is eligible on the next check. Retiring a member removes them from the next check.

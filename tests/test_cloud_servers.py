@@ -69,6 +69,14 @@ class Transport(TestCase):
         self.enterContext(patch.object(transport,"PORT",listener.get_port()))
         self.enterContext(patch.object(transport,"address",return_value="127.0.0.1"))
 
+    def test_separate_owner_image_request_contains_no_program_or_external_target(self):
+        config=transport.profile(request(transport.identity("fixture"),self.client))
+        self.assertEqual(transport.prepare(config),(SAMPLE,"active",IMAGE))
+        self.assertEqual(self.seen[1],(transport.COMMAND,dict(unit="rpc.service",jobs=True,prepare_cpu=True)))
+        with self.assertRaises(ValueError):
+            transport.prepare({**config,"jobs":False})
+        self.assertEqual(len(self.seen),2)
+
     def test_real_ssh_encrypted_key_host_pin_and_fixed_program(self):
         trust=transport.identity("fixture")
         self.assertEqual(trust["fingerprint"],self.host.get_fingerprint())
@@ -92,6 +100,53 @@ class Transport(TestCase):
 class Access(TestCase):
     setUp,open,cold,identity,login = (web.VercelHTTP.setUp,web.VercelHTTP.open,web.VercelHTTP.cold,
                                      web.VercelHTTP.identity,web.VercelHTTP.login)
+
+    def offer(self):
+        self.login()
+        public=userkey()
+        raw=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
+        raw["host"]="8.8.8.8"
+        missing=servers.cloud_machine.IMAGE_ISSUES["image_missing"]
+        poll=self.enterContext(patch.object(transport,"call",return_value=(SAMPLE,"active","",missing)))
+        page=self.client.post(web.API+"resource",json=raw).json()
+        slot=page["selected"]
+        row=page["servers"][slot]
+        self.assertTrue(row["prepare_cpu"])
+        poll.assert_called_once()
+        return dict(slot=slot,revision=1,action="prepare_cpu",observed=row["last_seen"],confirm=True)
+
+    def test_only_fresh_owner_can_prepare_one_confirmed_missing_image(self):
+        data=self.offer()
+        call=self.enterContext(patch.object(transport,"prepare",return_value=(SAMPLE,"active",IMAGE)))
+        reader=self.open()
+        self.login("reader",reader)
+        self.assertEqual(reader.post(web.API+"resource",json=data).status_code,403)
+        for change in (dict(revision=0),dict(observed=data["observed"]-1),dict(confirm=1),dict(image=IMAGE)):
+            self.assertIn(self.client.post(web.API+"resource",json={**data,**change}).status_code,(400,409))
+        with patch.object(self.service.identity,"_clock",return_value=int(time.time())+301):
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,428)
+        call.assert_not_called()
+        page=self.client.post(web.API+"resource",json=data).json()
+        self.assertEqual(page["preparation"],"ready")
+        row=page["servers"][data["slot"]]
+        self.assertEqual(row["revision"],1)
+        self.assertTrue(row["available"])
+        self.assertNotIn("prepare_cpu",row)
+        self.assertEqual(self.cold(self.client).post(web.API+"resource",json=data).status_code,409)
+        call.assert_called_once()
+
+    def test_lost_receipt_no_retry_through_restart_or_another_tab(self):
+        data=self.offer()
+        other=self.cold(self.client)
+        def overlap(_):
+            self.assertEqual(other.post(web.API+"resource",json=data).status_code,409)
+            raise ValueError("private")
+        with patch.object(transport,"prepare",side_effect=overlap) as send:
+            page=self.client.post(web.API+"resource",json=data).json()
+            self.assertEqual(page["preparation"],"unconfirmed")
+            self.assertNotIn("prepare_cpu",page["servers"][data["slot"]])
+            self.assertEqual(self.cold(self.client).post(web.API+"resource",json=data).status_code,409)
+            send.assert_called_once()
 
     def test_fresh_file_login_revoke_and_private_inventory(self):
         public=userkey()

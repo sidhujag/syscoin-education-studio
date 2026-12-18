@@ -92,6 +92,50 @@ class ReadOnly(TestCase):
                     self.reader.session.credentials.token=None
                 self.reader.session.close()
 
+    def calendar_item(self,zone,start,end):
+        item=event()
+        item.update(start=dict(dateTime=start),end=dict(dateTime=end))
+        self.session.get.return_value=page(timeZone=zone,items=[item])
+        now=int(datetime.fromisoformat(start).timestamp())-60
+        events=self.reader._fetch(now)
+        matches=reader._matches(events,OWNER,self.roster,now)
+        with patch.object(reader,"_roster",return_value=self.roster),patch.object(
+                self.reader,"_read",return_value=({"state":"checked"},matches)):
+            self.assertEqual(self.reader.status(None,now)["matched"],1)
+            return self.reader.member(None,"member",now)["invitations"][0]
+
+    def test_calendar_offsets_come_from_google_for_the_same_utc_hour(self):
+        for zone,hour,offset in (("America/Vancouver",20,7),("America/Los_Angeles",19,8)):
+            start=f"2026-12-17T{hour}:00:00-0{offset}:00"
+            end=f"2026-12-17T{hour+1}:00:00-0{offset}:00"
+            self.assertEqual(self.calendar_item(zone,start,end),dict(
+                title="Design review",time_zone=zone,local_start=start,local_end=end,
+                start="2026-12-18T03:00:00+00:00",end="2026-12-18T04:00:00+00:00"))
+        self.assertEqual(self.session.get.call_count,2)
+        params=self.session.get.call_args.kwargs["params"]
+        self.assertIn(",timeZone,",params["fields"])
+        self.assertNotIn("timeZone",params)
+
+    def test_repeated_hour_and_midnight_keep_both_offsets_and_dates(self):
+        for start,end in (("2026-11-01T01:30:00-07:00","2026-11-01T01:30:00-08:00"),
+                          ("2026-12-17T23:30:00-08:00","2026-12-18T00:30:00-08:00")):
+            item=self.calendar_item("America/Los_Angeles",start,end)
+            self.assertEqual((item["local_start"],item["local_end"]),(start,end))
+            self.assertEqual((datetime.fromisoformat(item["end"])-
+                              datetime.fromisoformat(item["start"])).total_seconds(),3600)
+
+    def test_missing_invalid_or_inconsistent_zone_never_invents_local_time(self):
+        start,end="2026-12-17T20:00:00-07:00","2026-12-17T21:00:00-07:00"
+        for zone in (None,42,{},[],"Not/AZone","America/Vancouver email me","../UTC"):
+            self.assertEqual(set(self.calendar_item(zone,start,end)),{"title","start","end"})
+        for bad in ("-00:00","+01:60","+15:00"):
+            item=self.calendar_item("America/Vancouver",start[:-6]+bad,"2026-12-19T21:00:00-07:00")
+            self.assertEqual(set(item),{"title","start","end"})
+        self.session.get.side_effect=[page(items=[event()],timeZone="America/Vancouver",nextPageToken="2"),
+                                      page(timeZone="America/Los_Angeles")]
+        self.assertEqual(reader._matches(self.reader._fetch(NOW),OWNER,self.roster,NOW),
+                         {"verified":[[NOW,NOW+3600,"Design review"]]})
+
     def test_invalid_identity_never_dispatches(self):
         with patch.dict(os.environ,{"VERCEL_OIDC_TOKEN_FILE":"/fixture/dummy"}):
             for user,provider in (("test@example.org",PROVIDER),(SERVICE,"https://example.org"),

@@ -90,7 +90,7 @@ def profile(data):
                 host_key=public.export_public_key().decode().strip(),fingerprint=public.get_fingerprint())
 
 
-async def _call(config, job):
+async def _call(config, job, *, prepare_cpu=False):
     engine = _library()
     host_key = engine.import_public_key(config["host_key"])
     key = engine.import_private_key(config["private"])
@@ -103,7 +103,9 @@ async def _call(config, job):
         # Docker container ever interprets a member's submitted Python.
         async with conn.create_process(COMMAND, stderr=engine.DEVNULL) as proc:
             req = dict(unit=config["unit"], jobs=config["jobs"])
-            if job:
+            if prepare_cpu:
+                req["prepare_cpu"]=True
+            elif job:
                 req.update(program=job["program"],image=job["image"])
             proc.stdin.write(json.dumps(req,ensure_ascii=False).encode())
             proc.stdin.write_eof()
@@ -119,10 +121,22 @@ async def _call(config, job):
 
 
 def call(config, job=None, *, timeout=21):
+    return _exchange(config, job, 132 if job else timeout)
+
+
+def prepare(config):
+    """One owner request. No arbitrary commands, registry or image arguments."""
+    if config.get("jobs") is not True:
+        raise ValueError("Select a server that shares spare CPU.")
+    return _exchange(config, None, 125, prepare_cpu=True)
+
+
+def _exchange(config, job, timeout, *, prepare_cpu=False):
     """Bound the exchange and suppress remote errors, banners and untrusted output."""
     from .cloud_resources import _metrics
     try:
-        result = asyncio.run(_bounded(_call(config, job),132 if job else timeout))
+        request = _call(config,None,prepare_cpu=True) if prepare_cpu else _call(config,job)
+        result = asyncio.run(_bounded(request,timeout))
         if job:
             if isinstance(result["output"],str) and len(result["output"])<=2200:
                 return result["output"]

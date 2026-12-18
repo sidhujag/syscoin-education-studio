@@ -192,6 +192,11 @@ def _close(db,step,now,*,answer=None,usage=None,error=None):
     clear(db)
 
 
+def pending(db,until):
+    return installed(db) and bool(db.execute("""SELECT 1 FROM org_response_steps
+        WHERE status IN ('creating','poll') AND due<=? LIMIT 1""",(until,)).fetchone())
+
+
 def _claim(service,clock,hint=None):
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(clock())
@@ -240,8 +245,7 @@ def tick(service,clock=time.time,*,hint=None):
     """An ordinary dispatcher tick performs at most one idempotent GET or cancel."""
     path=service.swarm.db_path
     with store.database(path) as db:
-        if not installed(db) or not db.execute("""SELECT 1 FROM org_response_steps
-                 WHERE status IN ('creating','poll') AND due<=?""",(int(clock()),)).fetchone():
+        if not pending(db,int(clock())):
             return False
     claimed=_claim(service,clock,hint)
     if not claimed:

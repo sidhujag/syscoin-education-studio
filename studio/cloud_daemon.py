@@ -66,6 +66,18 @@ def _external(db,swarm,now):
             LOG.error("%s check unavailable. Rechecking saved state.",worker.__name__)
 
 
+def _pollers(db, until, queues):
+    """Skip empty queues using the scheduler read. Each tick still checks its own lease."""
+    for queue in queues:
+        try:
+            if not queue.pending(db,until):
+                continue
+        except Exception:
+            # A failed hint must not suppress recovery or stall unrelated work.
+            LOG.error("%s queue check unavailable. Using the normal poll.",queue.__name__)
+        yield queue.tick
+
+
 def _schedule(service, interval, heartbeat):
     swarm = service.swarm
     first, registered = True, None
@@ -74,14 +86,15 @@ def _schedule(service, interval, heartbeat):
     due = 0
     maintenance = 0
     from . import cloud_background, cloud_pull, cloud_rental, cloud_sessions, cloud_mail, cloud_servers, cloud_events, cloud_readings
-    tasks = (cloud_sessions.tick, cloud_rental.tick, cloud_background.tick, cloud_mail.tick, cloud_servers.tick)
+    queues = (cloud_sessions, cloud_background, cloud_mail)
     if getattr(service,"org_pull",None) is not None:
-        tasks += (cloud_pull.tick,)
+        queues += (cloud_pull,)
+    monitors = (cloud_rental.tick, cloud_servers.tick)
     dispatchers = {}
     # Leave space for public readings and all five external ledgers, even
     # while regular model turns occupy every authorized organization slot.
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
-          ThreadPoolExecutor(max_workers=service.config.workers+len(tasks)+6,thread_name_prefix="organization") as workers):
+          ThreadPoolExecutor(max_workers=service.config.workers+len(monitors)+len(queues)+6,thread_name_prefix="organization") as workers):
         while not stop.is_set():
             revision=None
             try:
@@ -99,13 +112,15 @@ def _schedule(service, interval, heartbeat):
                     service.heartbeat()
                     due = time.monotonic()+heartbeat
                 scheduled = ()
-                if getattr(swarm,"org_server_capacity",None) and (pulse or time.monotonic()>=maintenance):
+                polling = getattr(swarm,"org_server_capacity",None) and (pulse or time.monotonic()>=maintenance)
+                if polling:
                     maintenance=time.monotonic()+interval
-                    scheduled = tasks + ((cloud_readings.tick,) if pulse and cloud_readings.enabled() else ())
+                    if pulse:
+                        scheduled = monitors + ((cloud_readings.tick,) if cloud_readings.enabled() else ())
                 free = service.config.workers-len(active)
                 # Don't start a second scheduler in the API. The transaction in
                 # process_one checks the latest plan again at claim and send.
-                if free or scheduled:
+                if free or polling:
                     # Read this *before* planning so a concurrent owner post can't fall between
                     # the scheduling decision and the start of the watch.
                     if free and interval>1 and hasattr(swarm.db_path,"revision"):
@@ -117,6 +132,7 @@ def _schedule(service, interval, heartbeat):
                         now = int(time.time())
                         ctl = org_store.settings(db)
                         enabled = org_runtime.api_authorized(db,swarm)
+                        configure = first or (enabled and registered != ctl["epoch"])
                         ready = free and enabled and org_runtime._ready(db,ctl,now)
                         if ready:
                             free = min(free,org_capacity.available(db,now,service.config.workers))
@@ -125,11 +141,15 @@ def _schedule(service, interval, heartbeat):
                         # maintains a running team. Stop must still drain receipts.
                         if ctl["enabled"] and not enabled:
                             scheduled = ()
-                        elif scheduled:
+                        elif polling:
+                            # Configuration can change the workspace after this read.
+                            # Otherwise include work coming due in the next interval.
+                            scheduled += (tuple(q.tick for q in queues) if configure else
+                                          tuple(_pollers(db,now+interval,queues)))
                             scheduled += tuple(_external(db,swarm,now))
                     # Keep heartbeating while another deployment owns the workspace.
                     # A fresh Start synchronizes before this worker dispatches a turn.
-                    if first or (enabled and registered != ctl["epoch"]):
+                    if configure:
                         first = False
                         if cloud_source.configure(swarm, epoch=ctl["epoch"]) is None:
                             ready = False
@@ -137,8 +157,6 @@ def _schedule(service, interval, heartbeat):
                         elif enabled:
                             registered = ctl["epoch"]
                     for task in scheduled:
-                        if task in (cloud_rental.tick,cloud_servers.tick) and not pulse:
-                            continue
                         prior=dispatchers.get(task)
                         if stop.is_set() or prior and not prior.done():
                             continue

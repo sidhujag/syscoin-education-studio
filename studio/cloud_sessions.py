@@ -20,6 +20,12 @@ def configure(service, data):
         return tasks.configure(db,int(time.time()),data,model=service.config.model,key_revision=key["revision"])
 
 
+def pending(db,until):
+    # Include unknown launches and outstanding cancellations even after Stop.
+    return bool(tasks.policy(db) and db.execute(f"""SELECT 1 FROM org_sessions
+        WHERE state IN {tasks.OPEN} AND due<=? LIMIT 1""",(until,)).fetchone())
+
+
 def _select(db, now, hint=None):
     owned="""SELECT s.* FROM org_sessions s JOIN org_turns t ON t.id=s.turn AND t.member_id=s.actor"""
     if hint is not None:

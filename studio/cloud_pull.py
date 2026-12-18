@@ -33,6 +33,11 @@ def installed(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_drafts'").fetchone())
 
 
+def pending(db,until):
+    return installed(db) and bool(db.execute(f"""SELECT 1 FROM org_drafts
+        WHERE state IN {_OPEN} AND due<=? LIMIT 1""",(until,)).fetchone())
+
+
 def _request_id(row):
     return f"draft-{row['job']}-{row['revision']}-{row['head']}"
 
@@ -333,8 +338,7 @@ def tick(service,clock=time.time):
         return False
     path=service.swarm.db_path
     with database(path) as db:
-        if not installed(db) or not db.execute(f"SELECT 1 FROM org_drafts WHERE state IN {_OPEN} AND due<=?",
-                                               (int(clock()),)).fetchone():
+        if not pending(db,int(clock())):
             return False
     task=_claim(service,int(clock()))
     if not task:

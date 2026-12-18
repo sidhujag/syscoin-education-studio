@@ -1455,14 +1455,19 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     registration=None if held else org_enrollment_signup.apply(db,who,context,result,now)
     from . import org_initiative
     proposal=None if held else org_initiative.apply(db,who,context,result,now,key)
+    invitation=None
+    if not held and result.get("propose_invitation"):
+        from . import cloud_email_invites
+        invitation=cloud_email_invites.propose(db,who,now,context,result)
     # Keep each private receipt paired with a fixed label safe for the decider.
     outcomes=(("study",experiment,"Study"),("public_post",post,"Public action"),
               ("rpc_rollout",rollout,"RPC rollout"),("service_request",request,"Service request"),
               ("signup",registration,"Registration"),("correspondence",correspondence,"Email"),
               ("pause_grant",pause,"Permission pause"),("repo_change",proposal,"Engineering proposal"),
+              ("propose_invitation",invitation,"Invitation proposal"),
               ("agent_tool",generated,"Local tool"),
               ("guide",guide,"Guide"),("skill",skill,"Skill"),("economy",contribution,"Credit"))
-    external=(pause,experiment,post,rollout,request,proposal,account)
+    external=(pause,experiment,post,rollout,request,proposal,invitation,account)
     tools=(generated,guide,skill,contribution)
     if any(external) or correspondence or registration:
         # These actions have their own delivery/review path. Do not circulate
@@ -1561,6 +1566,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                "Study decision" if experiment else "Project account" if post else "RPC rollout" if rollout else
                "Service request" if request else "Email" if correspondence else
                "Account registration" if registration else
+               "Invitation proposal" if invitation else
                "Engineering proposal" if proposal else "Local tool" if generated else
                "Reference guide" if guide else "Shared tool" if skill else "Contribution" if contribution else "Team change")
         # A late return can still answer an independent question. Apply the
@@ -1607,6 +1613,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                       sources=links,work_id=report_work,reply_to=retry or pending_answer)
     if directory:
         org_personal.isolate(db,report_id,delivery)
+    elif inputs and inputs.conversation_view:
+        inputs.conversation_view.isolate(db,report_id,delivery)
     if review_job is not None and signal in ("owner","delegate"):
         org_decisions.bind_review(db,report_id,review_job)
     if signal=="delegate":
@@ -1807,10 +1815,19 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             org_decisions.direct(db,now,report_id,context,result)
     if update and not (held or failures or rejected or correction or pending_answer):
         try:
-            org_chat.owner_update(db,now,who,context,update,work_id,reports=(chat_report,report_id))
+            sent=org_chat.owner_update(db,now,who,context,update,work_id,reports=(chat_report,report_id))
+            if sent and inputs and inputs.conversation_view:
+                inputs.conversation_view.isolate(db,sent,delivery)
         except ValueError as error:
             # The optional message must never replace an independent answer.
             event(db,now,actor,"returned","Private update held",str(error))
+    if not (held or failures or rejected or correction or pending_answer or directory):
+        if result.get("peer") is not None:
+            from . import org_peer_turns
+            org_peer_turns.apply(db,who,context,result["peer"],now,key,inputs)
+        if result.get("peer_restriction") is not None:
+            from . import org_peer_review
+            org_peer_review.apply(db,who,result["peer_restriction"],now,key,inputs.peer_view)
     # A repeated reflection or lesson can reuse a pre-existing notebook row.
     # Bind only notes first created by this turn, under the same write lock.
     boundary=None
@@ -2018,7 +2035,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             history=not primary or profile.context=="full"
             context, schema, instructions = brain.prepare(db,who,swarm.catalog,now,
                             index=index,trace=trace,media=cloud_media.window(path,db,actor),browse=browse,
-                            include_history=history)
+                            include_history=history,staff_direction=True)
             from . import cloud_turn, cloud_tools, org_routes
             available,offer_lookup = cloud_turn.offer(db,swarm,who,now,context,schema,browse=browse)
             routes=org_routes.offer(db,swarm,who) if offer_lookup else ()
@@ -2077,7 +2094,10 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             if getattr(swarm,"org_cloud_engineering",False):
                 from . import org_initiative
                 instructions+=org_initiative.offer(db,who,context,schema,now)
-            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study","correspondence","signup","repo_change","pause_grant")):
+            if actor=="coordinator":
+                from . import cloud_email_invites
+                instructions+=cloud_email_invites.offer(db,who,now,context,schema)
+            if any(key in schema["properties"] for key in ("service_request","public_post","rpc_rollout","study","correspondence","signup","repo_change","pause_grant","propose_invitation")):
                 schema["properties"].setdefault("other_answer",{"type":"string"})
                 instructions+="\nUse other_answer for independent answers separate from the proposed action."
             if {"signup","correspondence","pause_grant"} & schema["properties"].keys() and len(ids:=org_replies.questions(context))>1:
@@ -2153,6 +2173,11 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                     inputs.private_records=records
                     instructions+=org_private_notes.offer(db,who,context,schema,now,records=records,
                                                           worker=inputs,browse=offer_lookup)
+                if not (support or study_wake or early_improvement or recording or images):
+                    from . import org_peer_dialogue, org_peer_turns
+                    instructions+=org_peer_turns.offer(db,who,context,schema,inputs,now,key,browse=offer_lookup)
+                    if offer_lookup and actor=="coordinator":
+                        instructions+=org_peer_dialogue.offer(db,who,context,inputs,now)
         phase = "checking the reply format"
         from .agent_core import Step, Turn
         from .agent_hosted import Hosted
@@ -2192,7 +2217,9 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             return True
         # A daemon drain stops new sends. Owner Stop, lease expiry and changed
         # inputs still fence the commit of a reply already paid for.
-        if (inputs.personal_views or inputs.private_views or inputs.private_lookup or result.get("personal_account") is not None
+        if inputs.conversation_view:
+            result=inputs.conversation_view.reply(result)
+        elif (inputs.personal_views or inputs.private_views or inputs.private_lookup or result.get("personal_account") is not None
                 or result.get("private_note") is not None):
             result=org_personal.private_reply(who,result,inputs=inputs)
         with database(path) as db:

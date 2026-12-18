@@ -1,0 +1,81 @@
+"""A personal worker can overlap independent answers. The host only offers capacity."""
+from dataclasses import dataclass
+
+from . import agent_inference, agent_local, agent_store, org_expenses
+
+
+@dataclass(frozen=True)
+class Answer:
+    agent: object
+    goal: str
+    stamp: str
+
+    def current(self, db, row):
+        # Checked while taking the lease and again inside the actual reservation.
+        choice = _offer(db, self.agent, row)
+        return choice is not None and choice[0] == self
+
+    def run(self):
+        return agent_local.run(self.agent, goal=self.goal, steps=1, route="", effort="",
+                               selection=self.current)["state"]
+
+
+def _offer(db, agent, row):
+    if row["state"] != "ready" or row["phase"] != "answer" or row["step"]:
+        return None
+    goal = row["id"]
+    if agent_store._reservations(db) and db.execute(
+            "SELECT 1 FROM reserved_goals WHERE goal=?", (goal,)).fetchone():
+        return None
+    # Recovery, including an uncertain decision, belongs to the ordinary poll.
+    for key in (agent_local._step(agent.identity, row).key, agent_local.decision_key(agent.identity, goal)):
+        if agent_inference.receipt(db, agent.actor, key):
+            return None
+    prompt = agent_local._prompt(db, row)
+    external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone())
+    # Same bounded envelope as a plain answer with no tools or delegation.
+    size = len(agent_inference._json([prompt, "", None]).encode()) + 512
+    route = agent_inference.choose(db, agent.actor, objective=org_expenses.objective_id(row["objective"]),
+                                   context=row["context"], allow_external=external, input_bound=size,
+                                   now=agent_local.now())
+    if not route["available"] or (not route["external"] and not row["brief"].strip() and row["memories"] == "[]"):
+        return None
+    epoch = db.execute("SELECT epoch FROM person").fetchone()[0]
+    grant = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
+                       (agent.actor, route["route"])).fetchone()[0]
+    stamp = agent_store.digest([epoch, grant, route["effort"], row["context"], prompt])
+    return Answer(agent, goal, stamp), route
+
+
+def choose(agent, capacity):
+    """Return an ordered set of affordable answers, or defer to a single normal poll."""
+    if type(capacity) is not int or not 1 <= capacity <= 16:
+        raise ValueError("Offer one to 16 worker lanes.")
+    with agent.store() as db:
+        if db.execute("SELECT paused FROM person").fetchone()[0]:
+            return []
+        now = agent_local.now()
+        first = agent_store.next_goal(db, now)
+        if not first or first["state"] != "ready" or first["phase"] != "answer" or first["step"]:
+            return []
+        chosen, planned = [], {}
+        for row in db.execute("""SELECT * FROM goals WHERE state='ready' AND phase='answer'
+                                 AND step=0 AND deadline<=? ORDER BY rowid""", (now,)):
+            option = _offer(db, agent, row)
+            if not option:
+                if row["id"] == first["id"]:
+                    return []
+                continue
+            answer, route = option
+            # A paid reservation blocks further priced dispatch on its payer
+            # until the receipt is known. Local routes can share a call limit.
+            payer = route["payer"]
+            used, cap = planned.get(payer, (0, capacity))
+            cap = min(cap, route["remaining_calls"], 1 if route["reserve_micros"] else capacity)
+            if used >= cap:
+                continue
+            chosen.append(answer)
+            planned[payer] = (used + 1, cap)
+            if len(chosen) == capacity:
+                break
+        return chosen

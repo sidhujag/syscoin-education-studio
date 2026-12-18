@@ -433,20 +433,27 @@ def consume(db,actor,now,turn_id):
     return True
 
 
+def _adopters(db,now,winners):
+    """Each current user counts once across calculations and guides."""
+    from . import org_guides
+    people = {}
+    for entry in winners.values():
+        people.setdefault(entry["author"],set()).add(entry["consumer"])
+    for author,adopters in org_guides.adopters(db,now):
+        people.setdefault(author,set()).update(adopters)
+    return people
+
+
 def _members(db,now,winners,spent,active):
     rows = {r["id"]:dict(member=r["id"],team=r["sector"],reputation=0,earned=0,unspent=0,allocated=0,
                          available=0,used=0,improvements=0)
             for r in db.execute("SELECT id,sector FROM org_members WHERE active=1 ORDER BY sector,id")}
-    people = {}
+    people = _adopters(db,now,winners)
     for task,entry in winners.items():
         score = rows[entry["author"]]
-        people.setdefault(entry["author"],set()).add(entry["consumer"])
         score["earned"] += 1
         score["unspent"] += task not in spent
         score["improvements"] += json.loads(entry["measurement"])["outcome"]=="improved"
-    from . import org_guides
-    for author,adopters in org_guides.adopters(db,now):
-        people.setdefault(author,set()).update(adopters)
     for allocation in active:
         rows[allocation["recipient"]]["allocated"]+=1
     for item in spent.values():

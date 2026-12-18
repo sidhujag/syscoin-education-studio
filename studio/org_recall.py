@@ -91,8 +91,8 @@ def _prompt(db, now, context, project):
     if incoming and groups:
         return incoming[:325]+" "+groups[:324]
     due = " ".join(entry["title"] for entry in context.get("agenda",[]) if entry["due"])
-    # Only managers receive the owner's direction. A prior focus should not
-    # displace it or the latest milestone on a continuing assignment.
+    # A prior focus should not displace an authorized current direction
+    # or the latest milestone on a continuing assignment.
     focus = " ".join(part[:215] for part in (context.get("direction"),updates.get(project),
                                             context["you"].get("focus")) if part)
     return (incoming or groups or due or focus or context.get("prior_reaction",{}).get("question","")

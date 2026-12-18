@@ -80,6 +80,12 @@ def _configure(db, ctl, action, data, provider, now, *, hosted_model=None):
 
 def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineering=False):
     action = data.get("action")
+    from . import org_founder
+    if action != "stop" and org_founder.independent(db):
+        if action in ("start", "configure"):
+            raise Conflict("These agents run privately. Use shared work to change the team’s goal or access.")
+        if org_founder.pending(db):
+            raise Conflict("Confirm Aster’s private agent before sending work.")
     if action in ("code_issue","review_code","cancel_coding","close_improvement") and not cloud_engineering:
         raise Conflict("That action is unavailable on the hosted worker.")
     if action=="chat_seen":

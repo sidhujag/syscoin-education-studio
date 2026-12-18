@@ -230,6 +230,8 @@ class Inputs:
         self.access_grants = {}
         self.access_views = []
         self.setup_views = []
+        self.peer_view = None
+        self.conversation_scope = self.conversation_view = None
         self.setup_status = None
         self.dialogue_views = []
         self.personal_scope = None
@@ -302,6 +304,10 @@ class Inputs:
             from . import org_access
             if not org_access.current(db,now,self.access_views):
                 return False
+        if self.peer_view and not departure_only and not self.peer_view.current(db,now):
+            return False
+        if self.conversation_view and not departure_only and not self.conversation_view.current(db,now):
+            return False
         if self.setup_views:
             from . import org_setup
             if not org_setup.current(db,now,self):

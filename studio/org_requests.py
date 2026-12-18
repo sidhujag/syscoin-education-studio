@@ -282,9 +282,12 @@ def enqueue(db,now,live,selected,plan,encoded,request,question=None):
                            evidence=plan["digest"],grant_id=selected["grant_id"])
     if not claim:
         return None
+    # Independent requests have no hosted turn. A worker from before the
+    # signed service adapter must never mistake one for its current epoch.
+    epoch = -1 if request.startswith("peer:") else store.settings(db)["epoch"]
     return db.execute("""INSERT INTO org_service_requests(request,actor,role,epoch,question,connection,
         target,action,operation,claim,digest,plan,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (request,actor,role(live),store.settings(db)["epoch"],question,selected["connection"],target,selected["action"],
+        (request,actor,role(live),epoch,question,selected["connection"],target,selected["action"],
          plan["operation"],claim,plan["digest"],encoded,now,now)).lastrowid
 
 

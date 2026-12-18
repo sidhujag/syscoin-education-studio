@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 from . import cloud_direct, cloud_vault, model, org_arrivals, org_clean_start, org_formation
-from . import org_runtime, org_store as store
+from . import org_runtime, org_shared_work, org_store as store
 
 MAX_CALLS = 3
 _WINDOW = 1800
@@ -92,19 +92,71 @@ def _eligible(db,row,identity,now):
                 and org_clean_start.activity(db)==row["activity"])
 
 
+def _sharing(service,db,row):
+    ctl=store.settings(db)
+    state=org_shared_work.summary(db,ctl)
+    editable=not ctl["enabled"] and not db.execute(
+        "SELECT 1 FROM org_turns WHERE status IN ('preparing','working')").fetchone()
+    available=not row or row["state"]=="active"
+    # No model account, replacement roster or paid call is needed for
+    # owner-authorized exchange. Pending formation has its own consent.
+    path=service.swarm.db_path
+    namespace=path.record_namespace if hasattr(path,"record_namespace") else str(path)
+    data=store.compact(["access",namespace,
+                        row["batch"] if row else "",ctl["version"],state])
+    preview=hmac.new(cloud_vault._material(service.config.encryption),data.encode(),sha256).hexdigest()
+    return dict(state,can_change=available,can_edit_goal=bool(available and editable),
+                preview=preview if available else "")
+
+
+def _access(service,db,now,identity,old,data):
+    access=old["access"]
+    if (set(data)!={"action","preview","enabled","goal"} or type(data["enabled"]) is not bool
+            or not access["can_change"] or not isinstance(data["preview"],str)
+            or not data["preview"].isascii() or not hmac.compare_digest(data["preview"],access["preview"])):
+        raise store.Conflict("Refresh shared work before changing it.")
+    goal=store.clean(data["goal"],1200,"shared goal")
+    if goal!=access["goal"] and (not data["enabled"] or not access["can_edit_goal"]):
+        raise store.Conflict("Pause hosted work before changing the shared goal.")
+    if old["state"]=="new" and not data["enabled"]:
+        raise store.Conflict("Open shared work before pausing it.")
+    if (access["explicit"] and data["enabled"]==access["enabled"] and goal==access["goal"]):
+        return old
+    org_shared_work.change(db,now,goal,data["enabled"])
+    if old["state"]=="new":
+        db.execute(_TABLE)
+        org_arrivals.install(db)
+        db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap,synced)
+            VALUES(?,'active',?,?,'existing','','',0,0,1)""",
+            (secrets.token_hex(16),now,store.settings(db)["version"]))
+    return _status(service,db,now,identity)
+
+
 def _status(service,db,now,identity):
     row=current(db)
     batch=row["batch"] if row else ""
     state=row["state"] if row else "new"
     result=dict(state=state,batch=batch,hosted=len(_people(db)),model=identity[1],cap=MAX_CALLS,
-                reason="",issue=row["issue"] if row else "",preview="",invite=False)
+                reason="",issue=row["issue"] if row else "",preview="",invite=False,
+                access=_sharing(service,db,row))
     if row:
         counts=db.execute("""SELECT count(*) FILTER(WHERE submitted>0),
             count(*) FILTER(WHERE state='placed'),count(*) FILTER(WHERE state='declined'),
             count(*) FILTER(WHERE state='submitted') FROM org_arrivals WHERE batch=?""",(batch,)).fetchone()
         result.update(zip(("submitted","placed","declined","pending"),counts))
         if state=="active":
+            from . import cloud_email_invites, org_peer_compute
+            result["compute"]=org_peer_compute.owner(db,now,deployment=identity[0])
             result["invite"]=bool(store.settings(db)["staffing"])
+            result["email"]=cloud_email_invites.status(service,db,now,batch)
+            if row["roster"]=="existing":
+                from . import org_arrival_mail, org_founder
+                outside=org_arrival_mail.external(db)
+                people=_people(db)
+                result.update(preserved=True,placed=len(people),
+                              hosted=sum(person["member"] not in outside for person in people))
+                org_founder.status(db,now,result)
+                return result
             result["hosted"],result["placed"]=db.execute("""SELECT count(*) FILTER (WHERE a.sponsor!=''),count(*)
                 FROM org_arrivals a JOIN org_members m ON a.member=m.id
                 WHERE a.batch=? AND a.state='placed' AND m.active""",(batch,)).fetchone()
@@ -149,6 +201,37 @@ def change(service,data,*,authorize):
             if authorize() is not True:
                 raise PermissionError()
             old=_status(service,db,now,identity)
+            if old.get("founder_pending"):
+                from . import org_founder
+                result=org_founder.change(service,db,now,old,data)
+                return dict(_status(service,db,now,identity),**result)
+            if "founder" in data or "founder_revision" in data:
+                raise store.Conflict(_CHANGED)
+            if data.get("action")=="access":
+                return _access(service,db,now,identity,old,data)
+            action=data.get("action")
+            if action in ("compute_grant","compute_revoke","compute_inspect","resource_restrict","resource_restore"):
+                if old["state"]!="active" or old["batch"]!=data.get("batch"):
+                    raise store.Conflict(_CHANGED)
+                from . import org_peer_compute, org_peer_resources
+                extra={}
+                if action=="compute_inspect":
+                    if set(data)!={"action","batch","id"}:
+                        raise ValueError(_CHANGED)
+                    extra["inspection"]=org_peer_compute.inspect(db,now,data["id"],deployment=identity[0])
+                elif action.startswith("compute_"):
+                    fields={k:v for k,v in data.items() if k!="batch"}
+                    fields["action"]=action.removeprefix("compute_")
+                    org_peer_compute.change(db,now,fields,deployment=identity[0])
+                else:
+                    if set(data)!={"action","batch","id","operation","reason"}:
+                        raise ValueError(_CHANGED)
+                    org_peer_resources.restrict(db,None,now,data["id"],data["operation"],data["reason"],
+                                                restore=action=="resource_restore")
+                return dict(_status(service,db,now,identity),**extra)
+            from . import cloud_email_invites
+            if data.get("action") in cloud_email_invites.ACTIONS:
+                return cloud_email_invites.change(service,db,now,old,data)
             if data.get("action")=="invite" and set(data)=={"action","batch"}:
                 if not old["invite"] or data["batch"]!=old["batch"]:
                     raise store.Conflict(_CHANGED)
@@ -408,14 +491,15 @@ def tick(service,*,clock=time.time):
 
 
 def exchange(service,request):
-    from . import org_arrival_mail
+    from . import cloud_email_invites, org_arrival_mail
     if not isinstance(request,dict):
         raise ValueError()
     with store.database(service.swarm.db_path,write=request.get("action")!="status") as db:
         row=current(db)
         if not row or row["state"]!="active":
             raise ValueError()
-        return org_arrivals.exchange(db,int(time.time()),request,handler=org_arrival_mail.handle)
+        return cloud_email_invites.exchange(service,db,int(time.time()),row["batch"],request,
+                                            handler=org_arrival_mail.handle)
 
 
 async def endpoint(request,get_service):

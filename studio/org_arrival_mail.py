@@ -16,6 +16,9 @@ def _installed(db, name):
 
 def external(db):
     """A departed independent seat must never fall back to hosted inference."""
+    from . import org_founder
+    if org_founder.independent(db):
+        return {r[0] for r in db.execute("SELECT id FROM org_members")}
     if not _installed(db, "org_arrivals"):
         return set()
     return {r[0] for r in db.execute("SELECT member FROM org_arrivals WHERE sponsor='' AND member!=''")}
@@ -82,8 +85,12 @@ def _group(db, actor, event, answer=None):
         (event, actor, answer)).fetchone()
 
 
-def _incoming(db, now, who, applicant, epoch, event=None):
+def _incoming(db, now, who, applicant, ctl, event=None):
     actor = who["id"]
+    # Explicit sharing follows the current seat, including changes to managers.
+    # Preserve existing Start-bound receipts for teams using implicit sharing.
+    from . import org_peer_access
+    epoch = org_peer_access.Scope(db,now,actor).grant if ctl["explicit"] else ctl["epoch"]
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
@@ -194,11 +201,12 @@ def handle(db, now, applicant, action, data):
     who = store.member(db, actor)
     if applicant["state"] != "placed" or who["reading_project"] is not None:
         raise store.Conflict("A current placement is required.")
-    ctl = store.settings(db)
+    from . import org_shared_work
+    ctl = org_shared_work.access(db)
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "poll" and not data:
-        inbox = _incoming(db, now, who, applicant, ctl["epoch"]) if ctl["enabled"] and not busy else ()
+        inbox = _incoming(db, now, who, applicant, ctl) if ctl["enabled"] and not busy else ()
         return dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(islice(inbox, 12)),
                     contacts=list(_contacts(db, who).values()))
     event = None
@@ -228,9 +236,9 @@ def handle(db, now, applicant, action, data):
             raise store.Conflict("The original message changed or is unavailable.")
     else:
         if not ctl["enabled"] or busy:
-            raise store.Conflict("Wait for Studio to be running and the member to be free.")
+            raise store.Conflict("Wait for shared work to open and the member to be free.")
         if event:
-            msg = next(_incoming(db, now, who, applicant, ctl["epoch"], event), None)
+            msg = next(_incoming(db, now, who, applicant, ctl, event), None)
             if not msg or msg["source"] != data["source"]:
                 raise store.Conflict("Check the current messages before replying.")
             sent = _deliver(db, now, actor, msg, body)

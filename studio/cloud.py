@@ -24,7 +24,7 @@ SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
-         "inbox","cleanup","community","learning","member-inspection","assembly"}
+         "inbox","cleanup","community","learning","member-inspection","assembly","peers"}
 WRITES = {"set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
           "member-preferences", "research-scope","assembly"}
@@ -138,10 +138,14 @@ class Service:
                 WHERE studio_calendar_check.seen<=excluded.seen""",(observed,self.config.deployment,ok))
 
     def settings(self):
+        from . import org_shared_work, org_founder
         from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes,cloud_events,cloud_invitation_reader
         with org_store.database(self.swarm.db_path) as db:
             ctl = org_store.settings(db)
             running = bool(ctl["enabled"])
+            shared_work = org_shared_work.summary(db,ctl)
+            independent = org_founder.independent(db)
+            founder_pending = independent and org_founder.pending(db)
             authorized = org_runtime.api_authorized(db, self.swarm)
             now = int(time.time())
             active = org_capacity.active(db, now)
@@ -171,13 +175,26 @@ class Service:
                     **({"invitation_check":invitations} if invitations else {}),
                     calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
-                    staffing=bool(ctl["staffing"]),maintenance=maintenance,
+                    staffing=bool(ctl["staffing"]),maintenance=maintenance,shared_work=shared_work,
+                    independent=independent,founder_pending=founder_pending,
                     **({"inference_routes":choices} if choices else {}),
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
                     **({"unspent_wait":wait} if wait else {}),
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member, *, session_end=None):
+        if op=="peers":
+            from . import org_peers
+            with org_store.database(self.swarm.db_path) as db:
+                before=organization._cursor(data,"before") or 0
+                now=int(time.time())
+                if data.get("resource")=="uses":
+                    from . import cloud_assembly, org_peer_resources
+                    row=cloud_assembly.current(db)
+                    return response(dict(batch=row["batch"] if row and row["state"]=="active" else "",
+                        **org_peer_resources.overview(db,None,now,before=before)))
+                page=org_peers.owner(db,now,before=before)
+                return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public
             return response(cloud_public.edit(self,data))
@@ -504,14 +521,16 @@ class Service:
                     with org_store.database(self.swarm.db_path,write=True) as db:
                         if auth.validate(session,fresh=True)!=user:
                             return error(428, "You’re signed in. Confirm with Google for this change.")
-                        receipt=cloud_learning.decide(db,int(time.time()),data)
+                        receipt=cloud_learning.decide(db,int(time.time()),data,
+                            deployment=getattr(self.config,"deployment",""))
                 except PermissionError:
                     return error(403, "This study does not accept owner observations.")
             # A failed dashboard refresh must not roll back a confirmed revocation.
             with org_store.database(self.swarm.db_path) as db:
                 if auth.validate(session)!=user:
                     return error(401, "Sign in to Studio.")
-                return response({**cloud_learning.view(db,int(time.time())),**receipt})
+                return response({**cloud_learning.view(db,int(time.time()),
+                    deployment=getattr(self.config,"deployment","")),**receipt})
         if op=="voice" and data.get("action")=="start":
             # Leave time for the final WebRTC transcript, usage and end receipts.
             if user.expires_at-int(time.time())<90:
@@ -622,6 +641,7 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before"} if op in ("messages","conversation") else
+                   {"op","before","resource"} if op=="peers" else
                    {"op","member"} if op=="member-inspection" else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
@@ -674,9 +694,13 @@ def routes(service=None):
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:
                 return error(400, "Choose a job or a page.")
-        elif op in ("messages","conversation") and "before" in request.query_params:
+        elif op in ("messages","conversation","peers") and "before" in request.query_params:
             cursors = request.query_params.getlist("before")
             data["before"] = cursors[0] if len(cursors) == 1 else ""
+        if op=="peers" and "resource" in query:
+            if query["resource"]!="uses":
+                return error(400,"Choose the shared activity view.")
+            data["resource"]="uses"
         try:
             if op in ("heartbeat","batch"):
                 from . import cloud_resources

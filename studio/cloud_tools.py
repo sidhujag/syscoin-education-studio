@@ -166,6 +166,17 @@ def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only
     from . import cloud_context, org_coordination, org_perspective, org_readers
     if org_readers.reading(who):
         return {"matches":[]}
+    if query.startswith("@conversations"):
+        if notes_only:
+            return []
+        from . import org_peer_dialogue
+        return {"matches":[],**org_peer_dialogue.lookup(db,who,query,context,inputs,now)}
+    if query=="@peers" or query.startswith("@peers:"):
+        from . import org_peer_turns
+        if notes_only:
+            return []
+        board=org_peer_turns.lookup(db,who,context,inputs,now) if query=="@peers" else {}
+        return {"matches":[],**board}
     if query=="@setup" or query.startswith("@setup:"):
         if notes_only:
             return []

@@ -1,0 +1,174 @@
+"""Model decisions over normal independent worker wakes, including lost receipts."""
+import json
+from unittest.mock import patch
+
+from studio import agent_cloud, agent_inference, agent_models, agent_peer_work as work
+from studio.cloud_usage import Usage
+from tests import test_agent_peer_work as workers
+
+
+class Decisions(workers.Workers):
+    def setUp(self):
+        self.start()
+        self.models = self.enterContext(patch.object(agent_models, "complete"))
+        self.prompts = []
+
+    def study(self, index=0, key="package", *, calls=8, batches=6, name="Package identifier",
+              public=True, paid=False, allow_paid=False, **options):
+        agent = self.team.reopen(index)
+        route = "openai:test-chat" if paid else "llama:offline"
+        if paid:
+            agent_cloud.grant_model(agent, "sample", route, value="test-agent-fake-provider",
+                                    private=True, input_rate=10, output_rate=5, calls=16, budget_micros=50000)
+        else:
+            with agent.store(write=True) as db:
+                agent_inference.grant(db, agent.actor, route=route, private=True, calls=16)
+        agent.prefer(route)
+        work.approve(agent, operation=key, objective=self.team.goal, topic=name,
+                     cases=[workers.diagnostic(key)], calls=calls, batches=batches, choose=True,
+                     allow_paid=allow_paid, share=public, transport=self.transport, **options)
+
+    def choose(self, *answers, during=None):
+        sequence = iter(answers)
+        def complete(route, prompt, **kw):
+            value = next(sequence)
+            action, _, answer = value.partition(":")
+            choices = kw["schema"]["properties"]["action"]["enum"]
+            self.assertIn(action, choices)
+            self.prompts.append((json.loads(prompt), choices))
+            if during:
+                during()
+            return json.dumps(dict(action=action, answer=answer)), Usage((17, 12), {}, cost_micros=3)
+        self.models.side_effect = complete
+
+    def seed(self):
+        self.study(examples=workers.TRAIN)
+        self.choose("learn", "try_own", "ask", "share_1")
+        self.assertEqual(self.finish(0, "package")["posted"], 2)
+
+    def test_method_published_then_tried_with_unrelated_terms(self):
+        self.study(examples=workers.TRAIN)
+        self.choose("learn", "try_own", "ask", "share_1")
+        result = self.finish(0, "package")
+        self.assertEqual((result["model_calls"], result["tool_calls"], result["posted"]), (4, 2, 2))
+        self.assertEqual(result["answers"], {"0": "package"})
+        self.study(1, "second", name="Retrieve target", checks=workers.BLIND)
+        self.choose("try_2", "try_2")
+        result = self.finish(1, "second")
+        self.assertEqual((result["model_calls"], result["tool_calls"]), (2, 2))
+        self.assertEqual(result["answers"], {"0": "second"})
+        self.assertFalse(self.prompts[-2][0]["candidates"]["try_2"]["checked_here"])
+        self.assertTrue(self.prompts[-1][0]["candidates"]["try_2"]["checked_here"])
+        self.assertEqual([a["kind"] for a in result["attempts"]], ["model", "check", "model", "reuse"])
+        row = self.method()
+        self.assertTrue(row["recommended"])
+        self.assertEqual((row["checks"], row["uses"]), (1, 1))
+        self.assertNotIn("first{", json.dumps(self.published()))
+        for case in workers.TRAIN + workers.BLIND:
+            self.assertNotIn(case["input"], str(self.prompts))
+        self.assertIsNone(result["cost_micros"])
+
+    def test_ignore_method_and_answer_locally(self):
+        self.seed()
+        self.study(1, "direct", checks=workers.BLIND)
+        self.choose("answer:direct")
+        result = self.finish(1, "direct")
+        self.assertIn("try_2", self.prompts[-1][1])
+        self.assertEqual((result["passed"], result["tool_calls"]), (1, 0))
+        self.assertFalse(self.method()["recommended"])
+
+    def test_wait_is_free_until_a_new_method_arrives(self):
+        self.study(1, checks=workers.BLIND)
+        self.choose("wait")
+        self.assertEqual([self.tick(1) for _ in range(3)], ["waiting"] * 3)
+        self.assertEqual(self.models.call_count, 1)
+        self.seed()
+        self.choose("try_2", "try_2")
+        self.assertEqual(self.finish(1, "package")["model_calls"], 3)
+
+    def test_wait_does_not_block_other_work(self):
+        self.study()
+        self.choose("wait")
+        self.assertEqual(self.tick(0), "waiting")
+        self.study(key="other", public=False)
+        self.choose("answer:other")
+        for _ in range(4):
+            self.tick(0)
+        self.assertEqual(self.report(0, "other")["passed"], 1)
+        self.assertEqual(self.models.call_count, 2)
+
+    def test_independent_call_and_sandbox_allowances(self):
+        self.study(calls=1, batches=0, examples=workers.TRAIN)
+        self.choose("answer:bad")
+        result = self.finish(0, "package")
+        self.assertNotIn("learn", self.prompts[0][1])
+        self.assertEqual((result["model_calls"], result["passed"], result["tool_calls"]), (1, 0, 0))
+
+    def test_explicit_paid_permission(self):
+        self.study(paid=True)
+        self.assertEqual(self.tick(0), "held")
+        self.models.assert_not_called()
+        self.study(key="second", paid=True, allow_paid=True)
+        self.choose("answer:second")
+        result = self.finish(0, "second")
+        self.assertEqual((result["model_calls"], result["passed"]), (1, 1))
+        self.assertGreater(result["cost_micros"], 0)
+
+    def test_private_only_has_no_shared_actions(self):
+        self.study(public=False)
+        self.choose("answer:package")
+        self.assertEqual(self.finish(0, "package")["passed"], 1)
+        self.assertEqual(set(self.prompts[0][1]), {"answer", "finish"})
+        self.assertFalse(self.packets)
+
+    def test_pause_before_recovery_blocks_the_paid_choice(self):
+        self.study(paid=True, allow_paid=True)
+        self.choose("ask", during=lambda: self.team.reopen(0).pause())
+        self.assertEqual(self.tick(0), "busy")
+        self.team.reopen(0).resume()
+        self.assertEqual(self.tick(0), "held")
+        self.assertEqual(self.report(0, "package")["model_calls"], 1)
+        self.assertFalse(self.published())
+
+    def test_stopped_during_response_keeps_the_receipt_only(self):
+        self.study(paid=True, allow_paid=True)
+        self.choose("ask", during=lambda: work.stop(self.team.reopen(0), "package"))
+        self.assertEqual(self.tick(0), "busy")
+        self.assertEqual(self.tick(0), "idle")
+        result = self.report(0, "package")
+        self.assertEqual((result["state"], result["model_calls"]), ("stopped", 1))
+        self.assertGreater(result["cost_micros"], 0)
+        self.assertFalse(self.published())
+
+    def test_changed_route_after_reservation_never_applies_a_proposal(self):
+        self.study()
+        def revoke():
+            agent = self.team.reopen(0)
+            with agent.store(write=True) as db:
+                agent_inference.revoke(db, agent.actor, "llama:offline")
+        self.choose("ask", during=revoke)
+        self.assertEqual(self.tick(0), "held")
+        self.assertEqual(self.report(0, "package")["model_calls"], 1)
+        self.assertFalse(self.published())
+
+    def test_restart_uses_the_completed_receipt_once(self):
+        self.study(examples=workers.TRAIN)
+        self.choose("learn")
+        with patch.object(work.Study, "create", side_effect=workers.Interrupted):
+            with self.assertRaises(workers.Interrupted):
+                self.tick(0)
+        self.assertEqual(self.report(0, "package")["model_calls"], 1)
+        self.assertEqual(self.tick(0), "ready")
+        result = self.report(0, "package")
+        self.assertEqual(self.models.call_count, 1)
+        self.assertEqual((result["model_calls"], result["tool_calls"]), (1, 1))
+
+    def test_uncertain_provider_never_replayed(self):
+        self.study(paid=True, allow_paid=True)
+        self.models.side_effect = TimeoutError
+        self.assertEqual([self.tick(0) for _ in range(3)], ["unknown"] * 3)
+        self.assertEqual(self.models.call_count, 1)
+        result = self.report(0, "package")
+        self.assertEqual(result["model_calls"], 1)
+        self.assertIsNone(result["cost_micros"])
+        self.assertFalse(self.published())

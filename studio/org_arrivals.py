@@ -112,16 +112,36 @@ def _apply(db, now, row, fields):
         return
     if now >= row["expires"]:
         raise ValueError(_DENIED)
+    from . import org_founder, org_store as store
+    founder = org_founder.selected(db, now, row)
     _available(db, identity, key, row["reference"])
     db.execute("""UPDATE org_arrivals SET state='submitted',identity=?,public_key=?,name=?,role=?,region=?,
         qualifications=?,introduction=?,submitted=?,serial=? WHERE id=?""",
         (identity, key, data["name"], data["role"], data["region"], data["qualifications"],
          data["introduction"], int(now), fields["serial"], row["id"]))
+    if founder:
+        org_founder.place(db, now, row["id"])
 
 
-def _dispatch(db, now, row, action, data, handler):
+def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""):
     state = _state(db, row)
+    if action == "board" and handler:
+        from . import org_peers
+        return org_peers.exchange(db,now,row,data,state,signed=signed)
+    if action == "resource" and handler:
+        from . import org_peer_resources
+        return org_peer_resources.exchange(db,now,row,data,state,signed=signed,deployment=deployment)
+    if action == "placement" and handler:
+        from . import org_peer_placement
+        return org_peer_placement.exchange(db,now,row,data,state)
+    if action == "compute" and handler:
+        from . import org_peer_compute
+        return org_peer_compute.exchange(db,now,row,data,state,signed=signed,deployment=deployment)
     if action == "leave":
+        if row["member"]=="coordinator":
+            from . import org_founder, org_store as store
+            if org_founder.independent(db):
+                raise store.Conflict("Choose a successor before leaving the coordinator seat.")
         if state == "placed" and handler:
             handler(db, now, row, action, data)
         if row["state"] in ("submitted", "placed"):
@@ -146,8 +166,8 @@ def _dispatch(db, now, row, action, data, handler):
     return result
 
 
-def exchange(db, now, request, *, handler=None):
-    """Verify on every attempt, before any handler or receipt. Status needs no write."""
+def _verified(db, request, *, token_action="join"):
+    """Verify before any handler, invitation use or receipt, including on retry."""
     if not isinstance(request, dict) or not _hex(request.get("public_key"), 64):
         raise ValueError(_DENIED)
     request = json.loads(wire._packet(request))
@@ -160,8 +180,14 @@ def exchange(db, now, request, *, handler=None):
             or not 0 < fields["serial"] < 2**63 or not isinstance(fields["data"], dict)
             or not isinstance(fields["action"], str) or not re.fullmatch("[a-z][a-z_-]{0,31}", fields["action"])
             or fields["action"] in ("status", "leave") and fields["data"]
-            or fields["action"] != "join" and fields["invitation"] != ""):
+            or fields["action"] != token_action and fields["invitation"] != ""):
         raise ValueError(_DENIED)
+    return fields, request_id, signer
+
+
+def exchange(db, now, request, *, handler=None, deployment=""):
+    """Status needs no write."""
+    fields, request_id, signer = _verified(db, request)
     row = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (fields["reference"],)).fetchone()
     if not row or (row["identity"] and
                    (row["identity"] != fields["identity"] or row["public_key"] != fields["public_key"])):
@@ -174,7 +200,7 @@ def exchange(db, now, request, *, handler=None):
     elif action != "status":
         if fields["serial"] <= row["serial"]:
             raise ValueError("Retry from the original agent with a fresh signature.")
-        result = _dispatch(db, now, row, action, fields["data"], handler)
+        result = _dispatch(db, now, row, action, fields["data"], handler, signed=request, deployment=deployment)
         db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
     row = db.execute("SELECT * FROM org_arrivals WHERE id=?", (row["id"],)).fetchone()
     state = _state(db, row)

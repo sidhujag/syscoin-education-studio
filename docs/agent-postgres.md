@@ -46,7 +46,7 @@ A transaction yields a fresh in-memory SQLite connection with named rows, foreig
 - `agent_snapshots` holds an opaque SHA-256 slot identifier, format, revision, image size and authenticated encrypted digest. The slot identifier remains stable when a worker is given a wrong key, preventing accidental creation of a second agent.
 - `agent_snapshot_blocks` holds 16 KiB chunks and their last changed revisions. Updates rewrite only changed chunks and delete unused trailing chunks. A byte-identical snapshot keeps its revision. Batches contain up to 64 chunks. Each image is limited to 128 MiB. Reads materialize one complete image, so choose pool sizes with memory for concurrent in-memory databases, serialization and driver buffers.
 - HKDF-SHA256 derives a separate AES-256-GCM key per slot from the operator root. Each encrypted block and header gets a fresh random 96-bit nonce. Associated data binds each block to its slot, ordinal and revision. The header binds the format, slot, revision, exact size and a digest of the whole image and ordered block revisions. The reader authenticates the snapshot before opening SQLite.
-- The root belongs in an external secret store and must be recoverable independently of the database. The storage backend receives raw bytes. Neither the root nor the database connection string is stored. Provider credentials reside in a separate table inside the encrypted image. Use a different root for each trust domain. An operator with the root and database access can read all slots in that domain.
+- The root belongs in an external secret store and must be recoverable independently of the database. The storage backend receives raw bytes. Neither the root nor the database connection string is stored. Single sealed credentials reside in a separate table inside the encrypted image. Optional pool credentials stay in the operator's environment. Use a different root for each trust domain. An operator with the root and database access can read all slots in that domain.
 
 The database reveals slot equality, image sizes, write patterns and revisions. Guessable slot names can be matched by hashing them. A trusted worker handles plaintext in memory. The backend protects stored records from unauthenticated edits, including a stale block mixed into a newer snapshot. A complete rollback to an earlier valid database and header remains possible for a privileged operator. Detecting that requires an external freshness record. The storage layer does not provide one.
 
@@ -109,10 +109,63 @@ pinned to its previous value remain unavailable pending reauthorization.
 
 Use `studio-agent --cloud SLOT forget-connection PROVIDER LABEL` to remove a
 connection and revoke its model grants. This does not revoke the key at its issuer.
-The host keeps provider credentials only in the agent's encrypted image. Models,
+The host keeps these single credentials in the agent's encrypted image. Models,
 tool guests, inspection output and personal exports cannot look them up. The
 operator and its trusted adapters can decrypt them. Choose a separate deployment,
 database role and root for an independently owned agent.
+
+## Share provider keys across selected personal agents
+
+Use a pool when one operator has several interchangeable keys **for the same account
+and provider**. The operator verifies that each key has the same billing account and
+permissions. Studio makes no account discovery calls. Use separate pools for different
+accounts. The existing provider adapters support `openai` and `anthropic`.
+
+On each personal worker, put the three values in the secret manager under the names
+below. Set `AGENT_MODEL_POOLS` to this JSON. Only variable names belong in this setting.
+
+```json
+{"build":{"provider":"openai","keys":["BUILD_ONE","BUILD_TWO","BUILD_THREE"]}}
+```
+
+Choose the model name, call limit, budget and ceiling rates in the same units as
+`grant-model` above. Run once for each authorized slot and model. List every approved
+slot to share across the deployment, or just the intended subset.
+
+```sh
+for slot in build-1 review-1; do
+  studio-agent --cloud "$slot" grant-model "openai:$MODEL" --pool build \
+    --calls "$CALL_LIMIT" --budget-micros "$BUDGET_MICROS" \
+    --input-rate "$INPUT_RATE" --output-rate "$OUTPUT_RATE" --payer builds
+done
+```
+
+An unlisted agent gets no access. Adding a grant leaves the current model preference
+in place. For a private decision, explicitly add `--private` to the grant, select an
+approved starting route with `prefer`, and use [`--decide`](agent-decisions.md).
+The agent can choose another offered model and effort for that objective. The host
+chooses a single key from the approved pool using the agent identity and request ID
+during reservation. This distributes work approximately. A provider error never
+triggers an automatic retry on another key. Reconcile an unknown attempt before
+starting more paid work on that payer.
+
+Calls and spend still accumulate across routes for each payer **within a slot**.
+Budget all slots together when setting limits and keep provider-side account limits
+in effect. Keys, variable names and pool labels stay out of model inputs, shared
+messages, receipts and portable archives. The encrypted slot stores opaque references
+and approval fingerprints. A missing key holds the route. A change to the provider,
+names, order or values requires fresh approval. Regrant after rotating keys.
+
+```sh
+studio-agent --cloud build-1 pause
+studio-agent --cloud build-1 forget-pool build
+studio-agent --cloud build-1 resume
+```
+
+This removes every route still linked to `build` in that one slot. Other slots and
+sealed connections are unchanged. An already dispatched call can still be billed.
+The Python equivalents are `agent_cloud.grant_pool(agent, label, route, **limits)`
+and `agent_cloud.forget_pool(agent, label)`.
 
 ## Advance one or more personal agents once
 
@@ -123,32 +176,54 @@ sync, schedule or local database file is required.
 ```sh
 studio-agent-worker build-1
 studio-agent-worker --steps 3 build-1 review-1
+studio-agent-worker --mail build-1 review-1
 studio-agent-worker --decide --steps 2 build-1 review-1
+studio-agent-worker --parallel 2 build-1
+studio-agent-worker --parallel 4 build-1 review-1
 ```
 
 From a checkout, `python -B -m studio.agent_worker` accepts the same arguments.
 The command validates the full list before opening the operator's store. It
-visits one to 100 distinct slots in first occurrence order, once each, and
-exits. It never lists, creates or resumes agents. An unavailable slot returns
+accepts one to 100 distinct slots and keeps the first occurrence of each name.
+It never lists, creates or resumes agents. An unavailable slot returns
 `check slot` and processing continues. A misspelling that matches a different
 existing slot would select that slot, so supply the approved IDs directly.
 
-Each agent advances at most one ready goal. The default is one step. Use
-`--steps` from 1 to 16 to allow more steps on that goal. The worker uses each
+By default, agents run sequentially and each advances one step on a ready goal.
+Use `--steps` from 1 to 16 to allow more steps on that goal. The worker uses each
 agent's own preferences, grants and allowances. A previously selected paid
 model can incur charges. The optional [`--decide` flag](agent-decisions.md)
 lets the selected private generator choose a first step. Built-in statistical
-models run normally. The command grants no new access and never syncs with Studio.
+models run normally. The command grants no new access. Any peer work still
+requires separate personal approval.
+
+`--mail` lets an otherwise idle slot answer a signed Studio message via the original connection. This can use a paid personal route and send the answer to the sender or original group. The normal worker checks for [voluntary activity](agent-peers.md) if the inbox is empty. Leave this option off for manual mail only.
+
+`--parallel N` offers 1 to 16 simultaneous worker lanes for this invocation.
+**This can start additional billable answers.** Each named slot gets one poll.
+When there are more lanes than slots, each agent in input order can take spare
+lanes for other independent first answers that fit its own call and spend limits.
+For example, a single agent with two ready questions can answer both under
+`--parallel 2`. With two slots and two lanes each agent gets one poll.
+No extra model call is needed to choose. An uncertain charge still blocks
+new paid calls on that payer. Different authorized payers may proceed together.
+Workers check the current goal, pause state and route again before sending.
+They never refill lanes after completion or a lost receipt.
+
+Extra lanes within a slot handle only ordinary single-step answers.
+`--decide`, multi-step continuations, reserved assignments and peer work
+do not gain extra turns. The flag leaves deployment defaults unchanged.
 
 The command returns one JSON line. For example, a completed agent followed by
 an unavailable slot and a paused agent produces
 `{"states":["completed","check slot","paused"]}`. Each position corresponds
-to a distinct slot from the input. Slot names, prompts, answers, credentials
+to a distinct slot from the input. With parallel answers the most urgent
+status for each slot wins, with unknown receipts first. Slot names, prompts, answers, credentials
 and driver errors are omitted.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Every status is `completed`, `idle`, `paused`, `busy` or `ready`. A ready goal has further steps. |
+| 0 | Every status is `completed`, `idle`, `paused`, `busy`, `waiting` or `ready`. A ready goal has further steps. |
 | 1 | At least one status is `check slot`, `held`, `help`, `failed`, `interrupted`, `unknown` or `queued`. Check the affected agents individually. |
 | 2 | Invalid arguments or unavailable deployment. A deployment error includes any statuses already collected. |
 

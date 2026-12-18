@@ -230,6 +230,45 @@ def _operator(agent, args):
         return join(agent, token, approved, send)
     if args.action in ("status", "leave"):
         return call(agent, args.action, {}, send)
+    if args.action=="resource":
+        from .agent_resources import Client
+        return Client(agent,send).resource(json.loads(_read(args.file)))
+    if args.action in ("organize","placement-status","stop-placement"):
+        from . import agent_placement
+        if args.action=="organize":
+            agent_placement.approve(agent,operation=args.operation,objective=args.objective,
+                calls=args.calls,transport=send,allow_paid=args.allow_paid,review=args.review)
+        return agent_placement.status(agent,args.operation,stop=args.action=="stop-placement")
+    if args.action in ("volunteer","initiative","stand-down"):
+        from . import agent_initiative
+        if args.action=="volunteer":
+            agent_initiative.volunteer(agent,operation=args.operation,objective=args.objective,
+                focus=_read(args.focus),calls=args.calls,allow_paid=args.allow_paid,transport=send,
+                oversee=getattr(args,"oversee",False))
+        return agent_initiative.status(agent,args.operation,stop=args.action=="stand-down")
+    if args.action in ("board","offer","receipt","fetch"):
+        from .agent_peers import Client
+        client = Client(agent,send)
+        if args.action=="board":
+            return client.sync(before=args.before)
+        if args.action=="offer":
+            return client.write(json.loads(_read(args.file)))
+        if args.action=="fetch":
+            return client.fetch(args.target,grant=args.grant,purpose=args.purpose)
+        return {"receipt":client.reconcile(args.operation)}
+    if args.action in ("study","step","results","stop-study"):
+        from . import agent_peer_work as work
+        if args.action=="study":
+            spec = json.loads(_read(args.file))
+            if not isinstance(spec,dict) or {"share","transport","choose","allow_paid"} & spec.keys():
+                raise ValueError()
+            return dict(operation=work.approve(agent,**spec,transport=send,share=args.share,
+                                               choose=args.choose,allow_paid=args.allow_paid))
+        if args.action=="step":
+            return dict(state=work.advance(agent,operation=args.operation,transport=send))
+        if args.action=="stop-study":
+            work.stop(agent,args.operation)
+        return work.report(agent,args.operation)
     from . import agent_arrival_mail as mail
     if args.action == "poll":
         return mail.poll(agent, send)
@@ -278,6 +317,49 @@ def main(argv=None):
     run = commands.add_parser("run-one", help="Handle one assignment using this agent's model and limits")
     run.add_argument("--route", default="")
     run.add_argument("--effort", default="")
+    commands.add_parser("board",help="Read current shared records").add_argument("--before",type=int,default=0)
+    resource = commands.add_parser("resource",help="Sign one chosen shared resource operation")
+    resource.add_argument("file",type=Path)
+    resource.add_argument("--approve",action="store_true",required=True)
+    submit = commands.add_parser("offer",help="Submit one deliberately selected board action")
+    submit.add_argument("file",type=Path)
+    submit.add_argument("--approve",action="store_true",required=True)
+    commands.add_parser("receipt",help="Check a saved board decision").add_argument("operation")
+    fetch = commands.add_parser("fetch",help="Read a current published method without running it")
+    fetch.add_argument("target",type=int)
+    fetch.add_argument("--grant",required=True)
+    fetch.add_argument("--purpose",default="Check this contribution against my task.")
+    organize = commands.add_parser("organize",help="Approve personal review of Studio introductions")
+    organize.add_argument("operation")
+    organize.add_argument("--objective",required=True)
+    organize.add_argument("--calls",type=int,required=True)
+    organize.add_argument("--approve",action="store_true",required=True)
+    organize.add_argument("--review",action="store_true")
+    organize.add_argument("--allow-paid",action="store_true")
+    for name in ("placement-status","stop-placement"):
+        commands.add_parser(name).add_argument("operation")
+    study = commands.add_parser("study",help="Approve finite local exact-answer work for this worker")
+    study.add_argument("file",type=Path)
+    study.add_argument("--approve",action="store_true",required=True)
+    study.add_argument("--choose",action="store_true",help="Use a personal model for each method choice")
+    study.add_argument("--allow-paid",action="store_true",
+                       help="Allow case input and brief to go to a private-approved provider")
+    study.add_argument("--share",action="store_true",
+                       help="Allow public topic, learned method and evidence sharing and local sandbox checks")
+    for name in ("step","results","stop-study"):
+        commands.add_parser(name).add_argument("operation")
+    volunteer = commands.add_parser("volunteer",help="Let this agent suggest work on ordinary idle wakes")
+    volunteer.add_argument("operation")
+    volunteer.add_argument("--focus",type=Path,required=True,help="Public context file")
+    volunteer.add_argument("--objective",required=True)
+    volunteer.add_argument("--calls",type=int,required=True)
+    volunteer.add_argument("--allow-paid",action="store_true",help="Also allow existing personal provider grants")
+    volunteer.add_argument("--oversee",action="store_true",
+                           help="As a manager, review new shared use and withdraw access when warranted")
+    volunteer.add_argument("--approve",action="store_true",required=True,
+                           help="Allow public suggestions from this agent for this goal")
+    for name in ("initiative","stand-down"):
+        commands.add_parser(name).add_argument("operation")
     args = parser.parse_args(argv)
     try:
         if args.cloud is not None:

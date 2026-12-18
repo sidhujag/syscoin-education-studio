@@ -20,7 +20,9 @@ def _parser():
     init.add_argument("--actor")
     grant = commands.add_parser("grant-model", help="Bind a provider to a sealed connection on this host")
     grant.add_argument("route")
-    grant.add_argument("--label", required=True)
+    source = grant.add_mutually_exclusive_group(required=True)
+    source.add_argument("--label", help="Sealed connection on this slot")
+    source.add_argument("--pool", help="Host credential pool for this route, on this slot only")
     grant.add_argument("--stdin", action="store_true", help="Read one provider key from a pipe")
     grant.add_argument("--replace", action="store_true", help="Replace an existing key on this slot")
     grant.add_argument("--private", action="store_true", help="Permit sending private context")
@@ -30,6 +32,8 @@ def _parser():
     revoke = commands.add_parser("forget-connection", help="Remove a sealed connection and its model grants")
     revoke.add_argument("provider")
     revoke.add_argument("label")
+    unlink = commands.add_parser("forget-pool", help="Remove this pool's model grants from one slot")
+    unlink.add_argument("label")
     remember = commands.add_parser("remember", help="Add a private memory")
     remember.add_argument("text")
     commands.add_parser("recall", help="Search local notes without sending them").add_argument("query")
@@ -119,12 +123,20 @@ def _dispatch(factory, a):
         return factory.migrate(path, a.workspace, a.member, notes=a.note).inspect()["person"]
     agent = factory(path)
     if command == "grant-model":
-        from .agent_cloud import grant_model
+        from .agent_cloud import grant_model, grant_pool
+        limits = dict(private=a.private, payer=a.payer, calls=a.calls, budget_micros=a.budget_micros,
+                      input_rate=a.input_rate, output_rate=a.output_rate)
+        if a.pool is not None:
+            if a.stdin or a.replace:
+                raise ValueError("Configure pool credentials only on the host.")
+            return grant_pool(agent, a.pool, a.route, **limits)
         if a.replace and not a.stdin or a.stdin and sys.stdin.isatty():
             raise ValueError("Pipe a credential for --stdin. Replacement requires --stdin.")
         return grant_model(agent, a.label, a.route, value=sys.stdin.read(1028).rstrip("\r\n") if a.stdin else None,
-                           replace=a.replace, private=a.private, payer=a.payer, calls=a.calls,
-                           budget_micros=a.budget_micros, input_rate=a.input_rate, output_rate=a.output_rate)
+                           replace=a.replace, **limits)
+    if command == "forget-pool":
+        from .agent_cloud import forget_pool
+        return {"removed": forget_pool(agent, a.label)}
     if command == "forget-connection":
         from .agent_cloud import forget_secret
         return {"removed": forget_secret(agent, a.label, a.provider)}

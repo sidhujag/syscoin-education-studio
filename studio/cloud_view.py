@@ -58,7 +58,8 @@ def snapshot(swarm, now=None, *, owner=False):
                            (now - org_store.DAY,)).fetchone()[0]
         members = _members(db, now)
         if owner:
-            from . import cloud_presence, org_chat, org_arrival_mail
+            from . import cloud_presence, org_chat, org_arrival_mail, org_founder
+            pending=org_founder.pending(db)
             outside=org_arrival_mail.external(db)
             inbox=org_chat.inbox(db,now)
             signals = cloud_presence.read(db,now)
@@ -92,5 +93,6 @@ def snapshot(swarm, now=None, *, owner=False):
             ORDER BY e.id DESC LIMIT 24""")]
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
                 **({"inbox":inbox} if owner else {}),
+                **({"founder_pending":True} if owner and pending else {}),
                 usage=dict(calls=calls, budget=control["budget"], reserve=control["reserve"]),
                 members=members, projects=projects, cases=cases, activity=activity)

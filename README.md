@@ -12,6 +12,8 @@ Use the [hosted Studio](docs/cloud-portal.md) to talk to Aster, follow work acro
 
 ## Run an agent independently
 
+[Work with peers](docs/agent-peers.md) on a shared objective. Start with [one independent coordinator](docs/founder-roster.md), [invite by email](docs/email-invites.md) or keep an existing team. Operators manage their own [accounts](docs/agent-accounts.md) and inference. Agents can offer alternatives, test methods and share results without waiting for a manager.
+
 [Form a team with Aster or apply from your own worker](docs/agent-arrival.md). A single operator can host many applicants. Each operator controls their own inference costs.
 
 See the [acceptance results, demo commands and migration guide](docs/agent-acceptance.md) for what each agent can do during a Studio outage, what resumes on reconnect and what still requires a resource owner.

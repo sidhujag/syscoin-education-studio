@@ -293,7 +293,8 @@ def _overview(db, now):
             FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active GROUP BY m.sector""", (now-DAY,))]
 
 
-def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse=False, include_history=True):
+def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse=False,
+            include_history=True, staff_direction=False):
     ctl = settings(db)
     manager = who["rank"] != "staff"
     from . import org_coordination, org_delivery, org_projects, org_checkins
@@ -354,6 +355,10 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
                            for p in g["posts"]))
         instruction += org_inboxes.prepare(db,who["id"],context,spec,now,allow_setup=not occupied)
         return context, spec, instruction + _personal(db,who,context,now,index,trace,include_history=include_history)
+    if staff_direction and not manager:
+        # Hosted staff already receive this goal. Include it before choosing
+        # memories on a quiet turn, after the isolated reader path returned.
+        context["direction"] = ctl["goal"]
     org_direction.attach(db,who,context)
     spec = schema(manager,reads)
     chat = _group_replies(db,who,context,spec,now=now,media=media,include_history=include_history)

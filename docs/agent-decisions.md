@@ -76,7 +76,7 @@ studio-agent --cloud builder run --decide
 studio-agent --cloud builder inspect
 ```
 
-The worker sends the argument type. The separate argument stays local. A brief supplied with `--text` is visible to the selected primary. The model writes a name, purpose, output type, WebAssembly text and two to six distinct typed tests. The [isolated runner](agent-tools.md) accepts only a pure module. A revision keeps the same name and types and includes the prior tests within the six-case limit. Failed checks leave the active method alone. The initial receipt never grants shared status. For a ready tool, another `run` executes the selected version. The following summary may make a second inference.
+The worker sends the argument type. The separate argument stays local. A brief supplied with `--text` is visible to the selected primary. The model writes a name, purpose, output type, WebAssembly text and two to six distinct typed tests. The [isolated runner](agent-tools.md) accepts only a pure module. A revision keeps the same name and types. After its submitted tests pass, the worker replays earlier cases in separate batches of up to six. The decision counts each input once and the usage ledger records every batch. Failed checks leave the active method alone. The initial receipt never grants shared status. For a ready tool, another `run` executes the selected version. The following summary may make a second inference.
 
 To try three descriptions without supplying examples or code, run the following command against an existing local server from the repository root.
 

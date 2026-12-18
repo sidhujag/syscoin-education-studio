@@ -1,0 +1,475 @@
+"""An optional personal policy for read-only text work with local outcome checks.
+
+The operator supplies evidence, a public topic and a finite allowance. The agent
+chooses what to try. Other policies can use agent_peers.Client directly.
+"""
+import json
+import time
+
+from . import agent_arrival, agent_discovery, agent_inference, agent_local
+from . import agent_peer_tools as methods, agent_peers, agent_practice, agent_store
+from . import agent_tools, org_expenses
+from .agent_store import digest, encode, identifier, text
+
+
+def _setup(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS peer_studies(
+        operation TEXT PRIMARY KEY, approval TEXT NOT NULL, assignment TEXT NOT NULL,
+        binding TEXT NOT NULL, progress TEXT NOT NULL, version INTEGER NOT NULL,
+        state TEXT NOT NULL, updated INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS peer_validations(
+        binding TEXT, entry INTEGER, ref TEXT, PRIMARY KEY(binding,entry,ref))""")
+
+
+def _link(db):
+    row = agent_arrival._link(db)
+    return [row["workspace"],row["reference"]] if row else []
+
+
+def _worker(agent, transport, *, before_dispatch=None):
+    if transport is None:
+        with agent.store() as db:
+            link = agent_arrival._link(db)
+            if not link or not link["origin"]:
+                raise ValueError("Use the original Studio connection.")
+            transport = agent_arrival.https(link["origin"])
+    return agent_peers.Client(agent,transport,before_dispatch=before_dispatch)
+
+
+def approve(agent, *, operation, objective, topic, cases, calls, batches,
+            examples=None, checks=None, share=False, transport=None, choose=False, allow_paid=False):
+    """Authorize facts and limits, never a sequence of actions.
+
+    Examples can teach a personal method. Checks are reserved for other
+    methods. Cases are unseen work scored locally. Keep disjoint sets.
+    """
+    identifier(operation)
+    text(objective,4000)
+    text(topic,72)
+    if (type(share) is not bool or type(calls) is not int or type(batches) is not int
+            or not 0<=calls<=64 or not 0<=batches<=64):
+        raise ValueError("Specify sharing consent and finite call and sandbox limits.")
+    contract = dict(input="string",output="string")
+    agent_tools._tests(cases,contract)
+    if examples is not None:
+        agent_practice.assignment(examples,None)
+    if checks is not None:
+        agent_tools._tests(checks,contract,minimum=2)
+    inputs = [row["input"] for row in (examples or [])+(checks or [])+cases]
+    if len(set(inputs))!=len(inputs):
+        raise ValueError("Keep demonstrations, independent checks and work inputs separate.")
+    spec = dict(objective=objective,topic=topic,cases=cases,calls=calls,batches=batches,
+                examples=examples or [],checks=checks or [],share=share)
+    if type(choose) is not bool or type(allow_paid) is not bool or allow_paid and not choose:
+        raise ValueError("Specify whether a personal model may choose the next action.")
+    if choose:
+        spec.update(choose=True,allow_paid=allow_paid)
+    agent_store._check(spec)
+    signature = digest([agent.identity,spec])
+    with agent.store(write=True) as db:
+        _setup(db)
+        old = db.execute("SELECT approval FROM peer_studies WHERE operation=?",(operation,)).fetchone()
+        if old:
+            if old[0]!=signature:
+                raise ValueError("That operation has different inputs or authority.")
+            return operation
+        epoch,paused = db.execute("SELECT epoch,paused FROM person").fetchone()
+        if paused:
+            raise ValueError("This worker is paused.")
+    binding = dict(goal=org_expenses.objective_id(objective))
+    if share:
+        client = _worker(agent,transport)
+        page = client.sync()
+        if page["goal"]!=binding["goal"]:
+            raise ValueError("The standing goal differs from this approval.")
+        binding.update(link=[client.workspace,client.reference],grant=page["grant"],member=page["actor"])
+    progress = dict(attempts=[], answers={}, failed=[], seen=[], pending=None,
+                    authored=None,posted=0,waiting="",cases=len(cases))
+    with agent.store(write=True) as db:
+        if (not db.execute("SELECT 1 FROM person WHERE epoch=? AND NOT paused",(epoch,)).fetchone()
+                or share and _link(db)!=binding["link"]):
+            raise ValueError("The personal worker changed during approval.")
+        db.execute("INSERT OR IGNORE INTO peer_studies VALUES(?,?,?,?,?,1,'ready',?)",
+                   (operation,signature,encode(spec),encode(binding),encode(progress),time.time_ns()))
+        if db.execute("SELECT approval FROM peer_studies WHERE operation=?",(operation,)).fetchone()[0]!=signature:
+            raise ValueError("That operation already belongs to another job.")
+    return operation
+
+
+def _row(db, operation):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_studies'").fetchone():
+        return None
+    if operation:
+        return db.execute("SELECT * FROM peer_studies WHERE operation=?",(identifier(operation),)).fetchone()
+    return db.execute("""SELECT * FROM peer_studies WHERE state IN ('ready','waiting')
+                         ORDER BY updated,rowid LIMIT 1""").fetchone()
+
+
+def stop(agent, operation):
+    """Withdraw local consent. Already committed receipts are retained."""
+    with agent.store(write=True) as db:
+        if _row(db,operation):
+            db.execute("""UPDATE peer_studies SET version=version+1,state='stopped'
+                          WHERE operation=? AND state IN ('ready','waiting','held')""",
+                       (identifier(operation),))
+
+
+def report(agent, operation):
+    """Private answer and attempt ledger. Never included in sync or worker log output."""
+    with agent.store() as db:
+        row = _row(db,identifier(operation))
+        if not row:
+            raise ValueError("Unknown study.")
+        progress = json.loads(row["progress"])
+        attempts = list(progress["attempts"])
+        if run := progress.get("choosing"):
+            receipt = agent_inference.receipt(db,agent.actor,run["key"])
+            if receipt:
+                from . import agent_peer_choice
+                attempts.append(agent_peer_choice.attempt(receipt,run["case"]))
+        price = [a["cost_micros"] for a in attempts]
+        return dict(state=row["state"],operation=operation,attempts=attempts,
+                    cases=progress["cases"],passed=len(progress["answers"]),answers=progress["answers"],
+                    waiting=progress["waiting"],posted=progress["posted"],
+                    model_calls=sum(a["kind"]=="model" for a in attempts),
+                    tool_calls=sum(a["calls"] for a in attempts if a["kind"]!="model"),
+                    executions=sum(a.get("executions",0) for a in attempts),
+                    cost_micros=sum(price) if None not in price else None)
+
+
+class _Changed(Exception):
+    pass
+
+
+class _Retired(Exception):
+    pass
+
+
+class Study:
+    """One existing personal worker step. Concurrent readers rejoin the same receipt."""
+    def __init__(self, agent, row, epoch, transport):
+        self.agent, self.operation, self.version = agent,row["operation"],row["version"]
+        self.spec = json.loads(row["assignment"])
+        self.binding = json.loads(row["binding"])
+        self.progress = json.loads(row["progress"])
+        self.epoch = epoch
+        self.goal = self.binding["goal"]
+        self.key = digest([agent.identity,self.operation,row["approval"],self.binding])[:32]
+        self.client = _worker(agent,transport,before_dispatch=self.before_dispatch) if self.spec["share"] else None
+        self.now = agent_local.now()
+        self.public = {}
+
+    def current(self, db):
+        if (not db.execute("""SELECT 1 FROM person,peer_studies WHERE NOT paused AND epoch=?
+                              AND operation=? AND version=? AND state IN ('ready','waiting')""",
+                           (self.epoch,self.operation,self.version)).fetchone()
+                or self.client and self.binding["link"]!=_link(db)):
+            raise _Changed()
+        return True
+
+    def before_dispatch(self, db):
+        self.current(db)
+        pending = self.progress["pending"]
+        if pending and pending["item"]["kind"]=="contribution":
+            # A committed submission can still settle. A rolled-back candidate
+            # cannot be newly published after a negative receipt lookup.
+            if self.artifact(db)!=pending["item"]["artifact"]:
+                raise _Retired()
+        return True
+
+    def artifact(self, db):
+        try:
+            return methods.share(db,self.agent.actor,*self.progress["authored"],now=agent_local.now())
+        except ValueError:
+            raise _Retired() from None
+
+    def save(self, db, state="ready", reason=""):
+        self.current(db)
+        self.progress["waiting"] = reason
+        db.execute("""UPDATE peer_studies SET progress=?,state=?,updated=?,version=version+1
+                      WHERE operation=?""",(encode(self.progress),state,time.time_ns(),self.operation))
+        return state
+
+    def finish(self, state="ready", reason=""):
+        with self.agent.store(write=True) as db:
+            return self.save(db,state,reason)
+
+    def _id(self,*parts):
+        return "peer-"+digest([self.key,*parts])
+
+    def queue(self, item, key):
+        self.progress["pending"] = dict(item=item,operation=self._id("publish",key))
+
+    def send(self):
+        pending = self.progress["pending"]
+        with self.agent.store() as db:
+            self.current(db)
+        reply = self.client.publish(pending["item"],operation=pending["operation"],grant=self.binding["grant"])
+        if pending["item"]["kind"]=="contribution":
+            self.progress["posted"] = reply["id"]
+        self.progress["pending"] = None
+        return self.finish()
+
+    def snapshot(self):
+        if self.client:
+            for page in self.client.pages(grant=self.binding["grant"]):
+                if page["goal"]!=self.goal or page["actor"]!=self.binding["member"]:
+                    raise ValueError("Shared placement changed.")
+                self.public.update((r["id"],r) for r in page["records"])
+
+    def match(self):
+        """Filter by goal relevance. Never treat popularity as local validation."""
+        topic = self.spec["topic"]
+        needs = [row for row in self.public.values() if row["kind"]=="opportunity"
+                 and row["state"]=="open" and not row["exclusive"]]
+        def ranked(rows):
+            cards = [dict(id=r["id"],name=r["title"],purpose=r["body"],
+                          contract={"input":"string","output":"string"}) for r in rows]
+            return agent_discovery.rank(cards,dict(phase="learn",objective=topic,tool="auto",brief=""))
+        offers = [row for row in self.public.values() if row["kind"]=="contribution"
+                  and row["format"]=="tool" and row["state"]=="active" and not row.get("contested")
+                  and row["actor"]!=self.binding["member"] and row["id"] not in self.progress["seen"]]
+        found = ranked(needs)
+        need = self.public[found[0][1]["id"]] if found else None
+        options = [(score,self.public[card["id"]]) for score,card in ranked(offers)]
+        options.sort(key=lambda pair:(pair[0], pair[1]["recommended"],pair[1]["uses"]),reverse=True)
+        return need,[card for _,card in options]
+
+    def answer(self, index):
+        """Try local inference. A held or unresolved attempt cannot trigger a fresh charge."""
+        request = self._id("read",index)
+        prompt = self.spec["objective"]+"\n"+self.spec["cases"][index]["input"]
+        with agent_store.database(self.agent.path,detached=True) as store:
+            receipt = agent_inference.infer(store,self.agent.actor,prompt,objective=self.goal,
+                request_id=request,now=self.now,allow_external=False,before_send=self.current)
+        if receipt["state"]=="unknown":
+            return "unknown"
+        if receipt["state"]!="completed":
+            return self.finish("held","Check the local inference receipt and grants.")
+        correct = receipt["text"]==self.spec["cases"][index]["output"]
+        self.progress["attempts"].append(dict(kind="model",case=index,ok=correct,calls=1,
+            receipt=receipt["usage_ref"],cost_micros=receipt["cost_micros"],route=receipt["route"],
+            elapsed_ns=receipt["elapsed_ms"]*1_000_000))
+        if correct:
+            self.progress["answers"][str(index)] = receipt["text"]
+        else:
+            self.progress["failed"].append(index)
+        return self.finish()
+
+    def track(self, kind, receipt, *, index=None, target=None, useful=None):
+        self.progress["attempts"].append(dict(kind=kind,case=index,target=target,
+            ok=receipt["ok"] if useful is None else useful,elapsed_ns=receipt.get("elapsed_ns",0),
+            calls=receipt.get("calls",1),executions=receipt.get("executions",int(bool(receipt.get("module_sha256")))),
+            cost_micros=receipt.get("cost_micros"),receipt=receipt.get("receipt_id") or receipt.get("usage_ref")))
+
+    def create(self, remaining):
+        with self.agent.store(write=True) as db:
+            self.current(db)
+            # A single revision can require many historical test batches.
+            # Hold the same write transaction through authoring so that the
+            # parent cannot advance between the estimate and execution.
+            if agent_tools.author_batches(db,self.agent.actor,self.spec["topic"],
+                    dict(input="string",output="string"),self.now)>remaining:
+                self.progress["authored"] = []
+                return self.save(db,"ready" if self.client else "completed",
+                                 "Not enough batches to test this revision against prior examples.")
+            receipt = methods.create(db,self.agent.actor,self.spec["examples"],
+                name=self.spec["topic"],purpose=self.spec["topic"],objective=self.goal,
+                request_id=self._id("create"),now=self.now)
+            self.track("create",receipt)
+            if receipt["ok"] and not receipt.get("draft_for"):
+                self.progress["authored"] = [receipt["id"],receipt["version"]]
+            else:
+                self.progress["authored"] = []
+            return self.save(db)
+
+    def apply_own(self, index):
+        case = self.spec["cases"][index]
+        with self.agent.store(write=True) as db:
+            self.current(db)
+            receipt = agent_tools.execute(db,self.agent.actor,*self.progress["authored"],case["input"],
+                                          objective=self.goal,request_id=self._id("own",index),now=self.now)
+            useful = receipt["ok"] and receipt["value"]==case["output"]
+            self.track("own",receipt,index=index,useful=useful)
+            if useful:
+                self.progress["answers"][str(index)] = receipt["value"]
+            else:
+                self.progress["authored"] = []
+            return self.save(db)
+
+    def share(self, need):
+        topic = self.spec["topic"]
+        if not need:
+            if self.progress.get("asked"):
+                return self.finish("waiting","Watching for useful alternatives.")
+            self.queue(dict(kind="opportunity",title=topic,
+                body="Can a reusable method help with this case?",
+                expected="Pass independent cases and work on a fresh input."),"gap")
+            self.progress["asked"] = True
+        else:
+            with self.agent.store() as db:
+                artifact = self.artifact(db)
+            # Only share implementations learned from the opted-in examples.
+            # Literal output pieces can embed a private constant.
+            from . import agent_synthesis
+            examples = self.spec["examples"]
+            program = agent_synthesis._induce([t["input"] for t in examples],
+                                               [t["output"] for t in examples])[0]
+            if any(isinstance(step,str) for step in program):
+                self.progress["private_only"] = True
+                return self.finish()
+            self.queue(dict(kind="contribution",target=need["id"],title=topic,format="tool",
+                source="Learned locally from demonstrations and tested in the independent sandbox.",
+                body="Passed a separate local case. Check it on your inputs.",
+                artifact=artifact),["contribution",need["id"]])
+        return self.finish()
+
+    def evidence(self, target, result, receipt, sample, reason, *, validation=None):
+        # Only opaque commitments leave the agent. A blinded case hash is
+        # stable within this membership, not a public guessable input hash.
+        code = self.commitment(target,receipt["receipt_id"])
+        sample = self.commitment(target,digest(sample))
+        row = dict(kind="evidence",target=target,title=self.spec["topic"],body=reason,
+                   receipt=code,sample=sample,result=result,cost_micros=receipt["cost_micros"])
+        if validation:
+            row["validation"] = self.commitment(target,validation)
+        self.queue(row,code)
+
+    def commitment(self, target, value):
+        return digest([self.binding["link"],self.goal,target,value])
+
+    def consider(self, candidate, index):
+        target = candidate["id"]
+        # A stale sync, discontinued version or different seat cannot authorize
+        # starting a new sandbox batch. No transaction spans this exchange.
+        live = self.client.fetch(target,grant=self.binding["grant"],purpose=self.spec["topic"])
+        artifact = live["artifact"]
+        if (live["record"].get("contested") or live["record"]["id"]!=target
+                or methods.fingerprint(artifact)!=candidate["fingerprint"]
+                or artifact["contract"]!=dict(input="string",output="string")):
+            self.progress["seen"].append(target)
+            return self.finish()
+        with self.agent.store(write=True) as db:
+            self.current(db)
+            check = methods.validation(db,self.agent.actor,artifact,objective=self.goal)
+            pin = self.progress.get("checked",{}).get(str(target))
+            if not pin and check and check.get("current"):
+                prior = db.execute("""SELECT 1 FROM peer_validations WHERE binding=? AND entry=?
+                                      AND ref=?""",(digest(self.binding),target,check["receipt_id"])).fetchone()
+                if prior:
+                    pin = check["receipt_id"]
+            if check and check.get("current") and pin!=check["receipt_id"]:
+                # A new assignment or grant cannot reuse the old proof. The
+                # operator can authorize a fresh disjoint suite for this one.
+                check = None
+            if check and not check.get("current"):
+                self.progress["seen"].append(target)
+            elif not check and self.spec["checks"]:
+                cells = self.spec["checks"]
+                if methods._installed(db) and methods._seen(db,self.agent.actor,artifact,
+                        [methods.wasm.digest(cell["input"]) for cell in cells]):
+                    self.progress["seen"].append(target)
+                    return self.save(db)
+                receipt = methods.evaluate(db,self.agent.actor,artifact,cells,objective=self.goal,
+                                          request_id=self._id("check",target),now=self.now,pin=True)
+                self.track("check",receipt,target=target)
+                if receipt["ok"]:
+                    self.progress.setdefault("checked",{})[str(target)] = receipt["receipt_id"]
+                    db.execute("""INSERT OR IGNORE INTO peer_validations VALUES(?,?,?)""",
+                               (digest(self.binding),target,receipt["receipt_id"]))
+                    self.evidence(target,"pass",receipt,cells,
+                        f"Passed {len(cells)} unseen local checks. No downstream use counted yet.")
+                else:
+                    self.progress["seen"].append(target)
+                    self.evidence(target,"fail",receipt,cells,"Did not pass every independent check.")
+            elif check:
+                case = self.spec["cases"][index]
+                receipt = methods.run(db,self.agent.actor,artifact,case["input"],objective=self.goal,
+                                      request_id=self._id("use",target,index),now=self.now)
+                useful = receipt["ok"] and receipt["value"]==case["output"]
+                self.track("reuse",receipt,index=index,target=target,useful=useful)
+                if useful:
+                    self.progress["answers"][str(index)] = receipt["value"]
+                    if receipt["fresh"]:
+                        self.evidence(target,"used",receipt,case["input"],"Worked on a fresh local case.",
+                                      validation=receipt["validation_ref"])
+                else:
+                    self.progress["seen"].append(target)
+                    methods.suspend(db,self.agent.actor,artifact,objective=self.goal,now=self.now,
+                        reason="Incorrect output on new work.",request_id=self._id("suspend",target))
+                    self.evidence(target,"stopped",receipt,case["input"],
+                                  "A fresh case failed. I stopped using this version.")
+            else:
+                self.progress["seen"].append(target)
+            return self.save(db)
+
+    def step(self):
+        p = self.progress
+        if p["pending"]:
+            return self.send()
+        if self.spec.get("choose"):
+            from . import agent_peer_choice
+            return agent_peer_choice.step(self)
+        attempts = p["attempts"]
+        remaining = [i for i in range(len(self.spec["cases"])) if str(i) not in p["answers"]]
+        model = self.spec["calls"]-sum(a["kind"]=="model" for a in attempts)
+        tools = self.spec["batches"]-sum(a["calls"] for a in attempts if a["kind"]!="model")
+        # A correctly resolved case needs no peer access. Start with cheap
+        # personal inference until misses warrant a different approach.
+        ordinary = [i for i in remaining if i not in p["failed"]]
+        if ordinary and model and (not p["failed"] or not tools
+                or len(self.spec["cases"][ordinary[0]]["input"].split())==1):
+            return self.answer(ordinary[0])
+        publishable = (self.client and p["authored"] and not p["posted"] and not p.get("private_only")
+                       and any(a["kind"]=="own" and a["ok"] for a in attempts))
+        if not remaining and not publishable:
+            return self.finish("completed")
+        self.snapshot()
+        need, candidates = self.match()
+        if publishable:
+            return self.share(need)
+        if remaining and tools>0:
+            if p["authored"]:
+                return self.apply_own(remaining[0])
+            if candidates:
+                return self.consider(candidates[0],remaining[0])
+            if self.spec["examples"] and p["authored"] is None:
+                return self.create(tools)
+            if self.client and not need and not p.get("asked"):
+                return self.share(None)
+        if ordinary and model:
+            return self.answer(ordinary[0])
+        if self.client and tools>0:
+            return self.finish("waiting","Watching for a relevant method within this approval.")
+        return self.finish("completed","No more authorized attempts.")
+
+
+def advance(agent, *, operation="", transport=None):
+    """One ordinary poll. Local work remains independent of Studio availability."""
+    with agent.store() as db:
+        row = _row(db,operation)
+        if not row:
+            return "idle"
+        if row["state"] not in ("ready","waiting"):
+            return row["state"]
+        epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
+        if paused:
+            return "paused"
+    try:
+        study = Study(agent,row,epoch,transport)
+        try:
+            return study.step()
+        except _Retired:
+            study.progress.update(pending=None,authored=[],private_only=True)
+            return study.finish("completed","The original method is no longer available to share.")
+    except _Changed:
+        return "busy"
+    except (OSError, ValueError):
+        # The next automatic poll must be able to make progress locally
+        # even if the old Studio never returns. Keep the exact intent.
+        with agent.store(write=True) as db:
+            db.execute("""UPDATE peer_studies SET updated=? WHERE operation=? AND version=?
+                          AND EXISTS(SELECT 1 FROM peer_studies WHERE operation<>?
+                                     AND state IN ('ready','waiting'))""",
+                       (time.time_ns(),row["operation"],row["version"],row["operation"]))
+        raise

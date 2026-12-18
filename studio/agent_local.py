@@ -128,10 +128,11 @@ class _Wait(Exception):
 
 
 class Personal:
-    def __init__(self, agent, row, lease, route, effort):
+    def __init__(self, agent, row, lease, route, effort, selection=None):
         self.agent, self.goal, self.lease = agent, row["id"], lease
         self.objective = org_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
+        self.selection = selection
         self.candidate = None
 
     def _current(self, db, step, receipt=None):
@@ -173,12 +174,16 @@ class Personal:
                 if route["available"] and not route["external"]:
                     raise _Wait("help", "Supply evidence for the local model with provide GOAL TEXT.")
         if receipt is None:
+            def authorize(tx):
+                active = self._current(tx, step)
+                return self.selection is None or self.selection(tx, active)
+
             with database(self.agent.path, detached=True) as db:
                 receipt = agent_inference.infer(db, self.agent.actor, prompt,
                     objective=self.objective, request_id=step.key, now=now(), route=self.route,
                     effort=self.effort, context=row["context"], allow_external=external,
                     plan_digest=pin, select_line=select_line, goal=self.goal,
-                    before_send=lambda tx: self._current(tx, step))
+                    before_send=authorize)
         if receipt["state"] != "completed":
             raise _Wait(receipt["state"], receipt["reason"] or "Check the original inference receipt before retrying.")
         if pin and receipt.get("plan_digest") != pin:
@@ -267,7 +272,7 @@ class Personal:
         return {"state": "ready", "goal": self.goal, "next": step.kind, "request_id": step.key}
 
 
-def run(agent, *, goal, route, effort, steps):
+def run(agent, *, goal, route, effort, steps, selection=None):
     if type(steps) is not int or steps < 1:
         raise ValueError("Choose a positive number of steps.")
     lease = uuid4().hex
@@ -286,6 +291,9 @@ def run(agent, *, goal, route, effort, steps):
             return {"state": "completed", "goal": row["id"], "text": row["result"]}
         if row["deadline"] > now():
             return {"state": "busy", "goal": row["id"], "reason": "This step is already claimed."}
+        # A queued automatic choice is never a named override of a newer hold.
+        if selection is not None and not selection(db, row):
+            return {"state": row["state"], "goal": row["id"]}
         retry = decision_retry(db, row)
         if not row["step"] or retry:
             # A named regular run must not make a second request under the
@@ -319,7 +327,7 @@ def run(agent, *, goal, route, effort, steps):
         if (route or effort) and row["state"] != "routing":
             routing(db, row["id"])
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
-    driver = Personal(agent, row, lease, route, effort)
+    driver = Personal(agent, row, lease, route, effort, selection)
     turn = Turn(_step(agent.identity, row))
     try:
         if row["phase"] == "learn":

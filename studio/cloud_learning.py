@@ -98,7 +98,7 @@ def _targets(db,now):
     return offers
 
 
-def _scope(db,now):
+def _scope(db,now,*,deployment=""):
     roster=[dict(r,simulated=bool(r["simulated"])) for r in db.execute("""
         SELECT id,name,role,rank,parent_id AS manager_id,
                EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id) AS simulated
@@ -107,7 +107,12 @@ def _scope(db,now):
     changes=(list(map(tuple,db.execute("SELECT id,revision FROM org_grants ORDER BY id")))
              if org_grants.installed(db) else [])
     # The display name alone does not identify a checkout, account revision or rollout plan.
-    scope="v1:"+_digest([roster,offers,changes])
+    refs=[roster,offers,changes]
+    if deployment and any(t["action"] in org_grants.MANAGED_SERVICES and "operator" not in t for t,_ in offers):
+        from . import org_peer_services
+        if approval:=org_peer_services.approval(db,now,deployment):
+            refs.append(approval)
+    scope="v1:"+_digest(refs)
     return dict(scope=scope,roster=roster,targets=[item for item,_ in offers])
 
 
@@ -157,8 +162,8 @@ def _outcomes(db,now,studies):
                        f"Unconfirmed posts {counts['uncertain']}")
 
 
-def _grant(db,now,data):
-    board=_scope(db,now)
+def _grant(db,now,data,*,deployment=""):
+    board=_scope(db,now,deployment=deployment)
     if data.pop("scope",None)!=board["scope"]:
         raise store.Conflict("Review the current targets and team.")
     target=next((t for t in board["targets"] if t["action"]==data.get("operation")
@@ -173,7 +178,11 @@ def _grant(db,now,data):
     if "initiative" in target:
         from . import org_initiative
         return org_initiative.grant(db,now,data,target)
-    return org_grants.manage(db,now,data,board["targets"])
+    receipt=org_grants.manage(db,now,data,board["targets"])
+    if deployment and not data["team"] and data["operation"] in org_grants.MANAGED_SERVICES and "operator" not in target:
+        from . import org_peer_services
+        org_peer_services.bind(db,now,receipt["id"],data["actor"],deployment)
+    return receipt
 
 
 def suspend(db,now,action,key,revision):
@@ -187,7 +196,7 @@ def suspend(db,now,action,key,revision):
     return receipt
 
 
-def _apply(db,now,data):
+def _apply(db,now,data,*,deployment=""):
     action=data.get("action")
     if action=="study_price":
         from . import org_study_expenses
@@ -202,7 +211,7 @@ def _apply(db,now,data):
         from . import org_correspondence
         return org_correspondence.edit(db,now,data)
     if action=="grant":
-        return _grant(db,now,data)
+        return _grant(db,now,data,deployment=deployment)
     if action in ("pause","revoke") and set(data)=={"action","id","revision"}:
         return suspend(db,now,action,data["id"],data["revision"])
     if action in ("stop_study","observe") and "missing" not in data:
@@ -211,7 +220,7 @@ def _apply(db,now,data):
     raise ValueError("Choose one owner decision.")
 
 
-def decide(db,now,data):
+def decide(db,now,data,*,deployment=""):
     """Record one decision and its small retry receipt in a fresh owner's transaction."""
     request=data.get("request_id")
     if (store.clean(request,128,"request ID")!=request
@@ -224,15 +233,15 @@ def decide(db,now,data):
             raise store.Conflict("Use a new request ID for a different decision.")
         result=json.loads(old["response"])
     else:
-        result=_apply(db,now,{k:v for k,v in data.items() if k!="request_id"})
+        result=_apply(db,now,{k:v for k,v in data.items() if k!="request_id"},deployment=deployment)
         db.execute("INSERT INTO org_receipts VALUES(?,?,?,?)",(request,digest,store.compact(result),now))
     return dict(request_id=request,result=result)
 
 
-def view(db,now):
+def view(db,now,*,deployment=""):
     """Always read current state, including after a retry of an older decision."""
     from . import org_correspondence, org_cost_sources, org_outcome_costs, org_service_receipts
-    board=_scope(db,now)
+    board=_scope(db,now,deployment=deployment)
     objectives=[]
     receipts=org_cost_sources.ReceiptWindow()
     studies,costs=org_outcome_costs.snapshot(db,now,members=True,objectives=objectives,receipts=receipts)

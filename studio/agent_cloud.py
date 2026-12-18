@@ -22,8 +22,8 @@ class Fleet:
     def slot(self, name):
         return Postgres(self._pool, name, self._key)
 
-    def tick(self, slots, *, steps=1, decide=False, studios=None):
-        """Advance personal work with optional per-slot adapters. Never upload a pending outbox."""
+    def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False):
+        """Advance personal work, optional Studio mail, then approved idle work."""
         from .agent import Agent
         from .agent_connector import Unavailable
         names = list(dict.fromkeys(slots))
@@ -33,8 +33,12 @@ class Fleet:
             raise ValueError("Choose one to 16 steps per agent.")
         if type(decide) is not bool:
             raise ValueError("Choose whether to use personal decisions.")
+        if type(mail) is not bool:
+            raise ValueError("Choose whether to answer Studio mail.")
         if studios is not None and (not isinstance(studios, dict) or not set(studios) <= set(names)):
             raise ValueError("Supply adapters only for the requested slots.")
+        if peers is not None and (not isinstance(peers,dict) or not set(peers)<=set(names)):
+            raise ValueError("Supply personal peer transports only for the requested slots.")
         result = {}
         for name in names:
             try:
@@ -47,6 +51,18 @@ class Fleet:
                         # permission checks. Unrelated local work can continue.
                         agent.disconnect()
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
+                if mail and result[name]=="idle":
+                    from . import agent_arrival_mail
+                    result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name))
+                if result[name]=="idle":
+                    from . import agent_peer_work, agent_initiative, agent_placement
+                    result[name] = agent_peer_work.advance(agent,transport=(peers or {}).get(name))
+                    if result[name] in ("idle","waiting"):
+                        peer = agent_placement.idle(agent,transport=(peers or {}).get(name))
+                        if peer=="idle":
+                            peer = agent_initiative.idle(agent,transport=(peers or {}).get(name))
+                        if peer!="idle":
+                            result[name] = peer
             except (OSError, ValueError, StoreError):
                 result[name] = "check slot"
         return result
@@ -155,3 +171,21 @@ def grant_model(agent, label, route, *, value=None, replace=False, **limits):
             _put(db, label, provider, value, replace)
         agent_inference.grant(db, agent.actor, route=route, key_env="@" + label, **limits)
     return {"label": label, "route": route}
+
+
+def grant_pool(agent, label, route, **limits):
+    """Opt just this encrypted agent and route into an operator-defined account pool."""
+    from . import agent_inference, agent_model_pool
+    _sealed(agent)
+    with agent.store(write=True) as db:
+        agent_inference.grant(db, agent.actor, route=route, key_env=agent_model_pool.reference(label), **limits)
+    return {"route": route, "pooled": True}
+
+
+def forget_pool(agent, label):
+    """Unlink every route on this slot that still uses this pool, even after host removal."""
+    from .agent_model_pool import reference
+    _sealed(agent)
+    with agent.store(write=True) as db:
+        return bool(db.execute("DELETE FROM agent_model_grants WHERE actor=? AND key_env=?",
+                               (agent.actor, reference(label))).rowcount)

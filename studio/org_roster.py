@@ -195,12 +195,14 @@ def _timestamp(now):
     return int(now)
 
 
-def bootstrap(db, now):
+def bootstrap(db, now, *, founder_only=False):
     """Seed a new organization and reserve existing names without rewriting history."""
     if not db.execute("SELECT 1 FROM org_members LIMIT 1").fetchone():
         now = _timestamp(now)
         positions = {None: ("studio", "Global")}
         for key, parent, rank, name, role, focus, personality, interests in _SEED:
+            if founder_only and key!="coordinator":
+                continue
             sector, region = positions[parent]
             if parent == "coordinator":
                 sector = key

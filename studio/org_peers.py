@@ -1,0 +1,427 @@
+"""Optional peer records for a formed Studio. No inference, service access or work queue.
+
+A signed write commits together with its hash and a small acknowledgement. Every
+read builds the projection for the *current* assignment. Never cache a page,
+an artifact, or permission to execute as a retry receipt.
+"""
+import json
+
+from . import org_peer_access as access, org_store as store
+from .agent_store import digest, encode, identifier
+
+
+def install(db):
+    access.install(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_entries(
+        id INTEGER PRIMARY KEY, goal TEXT NOT NULL, actor TEXT NOT NULL,
+        seat TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL,
+        kind TEXT NOT NULL, target INTEGER NOT NULL, audience TEXT NOT NULL,
+        circle TEXT NOT NULL, details TEXT NOT NULL, state TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '', changed INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_peer_goal ON org_peer_entries(goal,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_artifacts(
+        entry INTEGER PRIMARY KEY REFERENCES org_peer_entries(id), artifact TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_claims(
+        entry INTEGER PRIMARY KEY REFERENCES org_peer_entries(id),
+        actor TEXT NOT NULL, grant TEXT NOT NULL, lease TEXT NOT NULL, until INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_writes(
+        principal TEXT, operation TEXT, checksum TEXT NOT NULL,
+        result TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(principal,operation))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_proofs(
+        receipt TEXT PRIMARY KEY, entry INTEGER UNIQUE REFERENCES org_peer_entries(id))""")
+
+
+def _only(data, required, optional=()):
+    if not isinstance(data, dict) or set(data)-set(required)-set(optional) or set(required)-set(data):
+        raise ValueError("Check the peer record fields.")
+
+
+def _hash(value):
+    if not isinstance(value, str) or len(value)!=64 or set(value)-set("0123456789abcdef"):
+        raise ValueError("Use the exact receipt digest.")
+    return value
+
+
+def _id(value):
+    return store.integer(value,1,2**63-1,"record")
+
+
+def _amount(value):
+    return None if value is None else store.integer(value,0,2**53-1,"reported amount")
+
+
+def _current(db, actor, now):
+    if not access.active(db):
+        raise store.Conflict("This team has not been formed.")
+    return access.Scope(db,int(now),actor)
+
+
+class Board:
+    """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
+    def __init__(self, scope):
+        self.scope = scope
+        self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
+        self.feedback = {}
+        if not access.installed(scope.db):
+            return
+        for row in scope.db.execute("""SELECT e.*, c.actor claimant,c.grant claim_grant,c.lease,c.until
+                FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=e.id
+                WHERE e.goal=? ORDER BY e.id""", (scope.goal,)):
+            item, author = row["id"], row["actor"]
+            circle = json.loads(row["circle"])
+            if not scope.permits(circle):
+                continue
+            self.circles[item] = circle
+            d = self.details[item] = json.loads(row["details"])
+            kind, target, state = row["kind"], row["target"], row["state"]
+            parent = self.records.get(target)
+            present = scope.current(author,row["seat"])
+            if state in ("active","open") and (not present or target and
+                    (not parent or parent["state"] in ("withdrawn","held","superseded"))):
+                state = "held"
+            claimant, until = "", 0
+            if state=="open" and row["claimant"] and row["until"]>scope.now and scope.enabled:
+                seat = scope.seat(row["claimant"])
+                if seat and not seat.reader and seat.grant==row["claim_grant"]:
+                    self.claims[item] = row["lease"]
+                    claimant, until, state = row["claimant"], row["until"], "claimed"
+            independent = False
+            if kind=="evidence" and parent:
+                independent = bool(present and scope.independent(parent["actor"],author))
+                self.feedback.setdefault(target,[]).append(item)
+            self.records[item] = dict(id=item, actor=author, name=row["name"], kind=kind,
+                state=state, target=target, audience=row["audience"], created=row["created"],
+                title=d["title"], body=d["body"], reason=row["reason"], changed=row["changed"],
+                claimant=claimant, until=until, independent=independent, checks=0, uses=0,
+                expected=d.get("expected",""), exclusive=d.get("exclusive",False),
+                budget_micros=d.get("budget_micros"), cost_micros=d.get("cost_micros"),
+                fingerprint=d.get("fingerprint",""), result=d.get("result",""),
+                source=d.get("source",""), format=d.get("format",""), recommended=False,
+                replaces=d.get("replaces",0), fork=d.get("fork",0), version=d.get("version",1))
+        for record in self.records.values():
+            if record["kind"]=="contribution":
+                self._signals(record)
+
+    def _signals(self, record):
+        # The newest validation and any later use belong to one particular
+        # contributor version. A contrary result is durable, including after
+        # departure. Withdrawing contrary evidence cannot manufacture a win.
+        checks, uses, objections = {}, set(), set()
+        for key in self.feedback.get(record["id"],()):
+            e = self.records[key]
+            user, result = e["actor"], e["result"]
+            if result in ("fail","rejected","stopped"):
+                objections.add(user)
+                checks.pop(user,None)
+                uses.discard(user)
+            elif e["state"]=="active" and result=="pass":
+                objections.discard(user)
+                checks[user] = self.details[key]["receipt"]
+                uses.discard(user)
+            elif (e["state"]=="active" and result=="used"
+                  and self.details[key]["validation"]==checks.get(user)):
+                uses.add(user)
+        # Number of distinct other operators, never the number of messages.
+        def groups(users):
+            return {self.scope.seat(u).operator for u in users
+                    if self.scope.independent(record["actor"],u)}
+        record.update(checks=len(groups(checks)), uses=len(groups(uses)),
+                      local_checks=len(checks), local_uses=len(uses), contested=bool(objections))
+        if record["state"]!="active":
+            return
+        record["recommended"] = bool(uses and not objections)
+        if objections:
+            record["reason"] = "A peer reported a problem. Check the evidence."
+        elif record["uses"]:
+            record["reason"] = "Checked and used by a different operator."
+        elif uses:
+            record["reason"] = "Checked and used within one operator group."
+        elif checks:
+            record["reason"] = "Checked. No fresh use reported yet."
+
+    def page(self, before=0, limit=16):
+        scope = self.scope
+        before = store.integer(before,0,2**63-1,"page")
+        limit = store.integer(limit,1,32,"page size")
+        records = list(reversed(self.records.values()))
+        eligible = [r for r in records if not before or r["id"]<before]
+        page = eligible[:limit]
+        counts = dict(open=sum(r["state"]=="open" for r in records),
+                      active=sum(r["state"]=="claimed" for r in records),
+                      checked=sum(r.get("local_checks",0)>0 for r in records),
+                      uses=sum(r.get("local_uses",0) for r in records),
+                      attention=sum(r["state"]=="held" and r["kind"]!="evidence"
+                                    or r.get("contested",False) for r in records))
+        data = dict(goal=scope.goal,actor=scope.actor,now=scope.now,enabled=scope.enabled,
+                    records=page,counts=counts,before=page[-1]["id"] if len(eligible)>limit else 0)
+        if not scope.owner:
+            data["grant"] = scope.grant
+            if scope.direction:
+                data["direction"] = scope.direction
+        return data
+
+    def get(self, key, *, kind=None, states=("active",)):
+        record = self.records.get(_id(key))
+        if not record or kind and record["kind"]!=kind or states and record["state"] not in states:
+            raise store.Conflict("Refresh this opportunity or version and its audience.")
+        return record
+
+    def fetch(self, key):
+        record = self.get(key,kind="contribution")
+        result = dict(record=record)
+        if record["format"]=="tool":
+            source = self.scope.db.execute("SELECT artifact FROM org_peer_artifacts WHERE entry=?",
+                                           (key,)).fetchone()
+            result["artifact"] = json.loads(source[0])
+        return result
+
+    def _contribution(self, data, target, item):
+        _only(item, ("kind","title","body","target","source","format"),
+              ("artifact","fork","replaces","lease","cost_micros"))
+        if target["kind"]!="opportunity" or target["state"] not in ("open","claimed"):
+            raise store.Conflict("That opportunity is no longer open.")
+        if target["exclusive"]:
+            if (target["claimant"]!=self.scope.actor or self.claims.get(target["id"])!=item.get("lease")
+                    or not item.get("lease")):
+                raise store.Conflict("This opportunity needs a current reservation.")
+        elif "lease" in item:
+            raise ValueError("This opportunity does not need a reservation.")
+        mode = item["format"]
+        if mode not in ("note","recipe","tool") or (mode=="tool")!=("artifact" in item):
+            raise ValueError("Post a note, a recipe or an explicitly shared method.")
+        data.update(format=mode,source=store.clean(item["source"],200,"source"),
+                    cost_micros=_amount(item.get("cost_micros")))
+        if mode=="tool":
+            from .agent_peer_tools import fingerprint
+            data["fingerprint"] = fingerprint(item["artifact"])
+        if "fork" in item and "replaces" in item:
+            raise ValueError("Choose a fork or an update.")
+        for relation in ("fork","replaces"):
+            if relation not in item:
+                continue
+            old = self.get(item[relation],kind="contribution")
+            if old["target"]!=target["id"]:
+                raise ValueError("Keep the same opportunity and audience.")
+            if relation=="replaces":
+                if old["actor"]!=self.scope.actor:
+                    raise ValueError("Only the original contributor can replace this version.")
+                data["version"] = old["version"]+1
+            data[relation] = old["id"]
+        if data.get("fingerprint") and any(
+                r["target"]==target["id"] and r["fingerprint"]==data["fingerprint"]
+                and r["kind"]=="contribution" and r["state"]=="active"
+                for r in self.records.values()):
+            raise ValueError("The same implementation is already available here.")
+
+    def _evidence(self, data, target, item):
+        _only(item, ("kind","title","body","target","result","receipt","sample"),
+              ("validation","cost_micros"))
+        if (target["kind"]!="contribution" or target["state"]!="active"
+                or target["actor"]==self.scope.actor):
+            raise ValueError("Check another member's current contribution.")
+        result = item["result"]
+        if result not in ("pass","fail","used","rejected","stopped") or (result=="used")!=("validation" in item):
+            raise ValueError("Separate checks, fresh use and negative results.")
+        data.update(result=result,receipt=_hash(item["receipt"]),sample=_hash(item["sample"]),
+                    cost_micros=_amount(item.get("cost_micros")))
+        if self.scope.db.execute("SELECT 1 FROM org_peer_proofs WHERE receipt=?", (data["receipt"],)).fetchone():
+            raise ValueError("This receipt has already been reported.")
+        last_pass = ""
+        for key in self.feedback.get(target["id"],()):
+            previous = self.details[key]
+            row = self.records[key]
+            if previous["sample"]==data["sample"] and result in ("used","pass"):
+                raise ValueError("Repeated cases are not fresh evidence.")
+            if row["actor"]!=self.scope.actor:
+                continue
+            if previous["result"]=="pass" and row["state"]=="active":
+                last_pass = previous["receipt"]
+            elif previous["result"] not in ("pass","used"):
+                last_pass = ""
+        if result=="used":
+            data["validation"] = _hash(item["validation"])
+            if data["validation"]!=last_pass:
+                raise store.Conflict("Check this version independently before reporting a use.")
+
+    def add(self, item):
+        if not isinstance(item,dict) or not {"kind","title","body"}.issubset(item):
+            raise ValueError("Choose the public peer record.")
+        kind, actor = item["kind"], self.scope.actor
+        data = dict(title=store.clean(item["title"],100,"title"),
+                    body=store.clean(item["body"],800,"shared text"))
+        parent = self.get(item["target"],states=("active","open","claimed","closed")) if "target" in item else None
+        if parent:
+            audience, circle = parent["audience"], self.circles[parent["id"]]
+        else:
+            audience = item.get("audience","studio")
+            circle = self.scope.circle(audience)
+        state = "active"
+        if kind=="opportunity":
+            _only(item, ("kind","title","body","expected"), ("exclusive","audience","budget_micros"))
+            if type(item.get("exclusive",False)) is not bool:
+                raise ValueError("Specify whether this work needs a reservation.")
+            data.update(expected=store.clean(item["expected"],300,"expected evidence"),
+                        exclusive=item.get("exclusive",False),
+                        budget_micros=_amount(item.get("budget_micros")))
+            state = "open"
+        elif kind=="contribution" and parent:
+            self._contribution(data,parent,item)
+        elif kind=="evidence" and parent:
+            self._evidence(data,parent,item)
+        elif kind=="record":
+            _only(item, ("kind","title","body"), ("target",) if parent else ("audience",))
+        else:
+            raise ValueError("Check the kind and referenced work.")
+        db, seat = self.scope.db, self.scope.seat(actor)
+        entry = db.execute("""INSERT INTO org_peer_entries(
+            goal,actor,seat,name,created,kind,target,audience,circle,details,state)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (self.scope.goal,actor,seat.key,seat.name,self.scope.now,kind,parent["id"] if parent else 0,
+             audience,encode(circle),encode(data),state)).lastrowid
+        if kind=="evidence":
+            db.execute("INSERT INTO org_peer_proofs VALUES(?,?)",(data["receipt"],entry))
+        if "artifact" in item:
+            db.execute("INSERT INTO org_peer_artifacts VALUES(?,?)",(entry,encode(item["artifact"])))
+        if "replaces" in data:
+            db.execute("""UPDATE org_peer_entries SET state='superseded', changed=? WHERE id=?""",
+                       (self.scope.now,data["replaces"]))
+        if kind=="contribution" and parent["exclusive"]:
+            db.execute("DELETE FROM org_peer_claims WHERE entry=?",(parent["id"],))
+        return dict(id=entry,state=state)
+
+    def amend(self, request):
+        action = request["action"]
+        db, actor, now = self.scope.db,self.scope.actor,self.scope.now
+        common = ("action","grant","operation","target")
+        target = self.get(request["target"], states=None)
+        entry = target["id"]
+        if action=="claim":
+            _only(request,common,("seconds",))
+            if not target["exclusive"] or target["state"]!="open":
+                raise store.Conflict("Only open, exclusive work can be reserved.")
+            until = now + store.integer(request.get("seconds",900),1,3600,"reservation seconds")
+            lease = digest([actor,self.scope.grant,entry,request["operation"],now])
+            db.execute("""INSERT OR REPLACE INTO org_peer_claims(entry,actor,grant,lease,until)
+                VALUES(?,?,?,?,?)""",(entry,actor,self.scope.grant,lease,until))
+            return dict(id=entry,state="claimed",lease=lease,until=until)
+        if action=="release":
+            _only(request,(*common,"lease"))
+            if target["claimant"]!=actor or self.claims.get(entry)!=request["lease"]:
+                raise store.Conflict("This reservation is no longer yours.")
+            db.execute("DELETE FROM org_peer_claims WHERE entry=?",(entry,))
+            return dict(id=entry,state="open")
+        _only(request,common,("reason",))
+        if target["actor"]!=actor or target["state"] not in ("open","active","claimed","closed"):
+            raise store.Conflict("This is not your current shared work.")
+        if action=="close" and target["state"] not in ("open","claimed"):
+            raise ValueError("Choose an open opportunity.")
+        if action not in ("close","withdraw"):
+            raise ValueError("Choose a supported action.")
+        state = "closed" if action=="close" else "withdrawn"
+        reason = store.clean(request.get("reason",""),300,"reason",optional=True)
+        db.execute("UPDATE org_peer_entries SET state=?,reason=?,changed=? WHERE id=?",
+                   (state,reason,now,entry))
+        db.execute("DELETE FROM org_peer_claims WHERE entry=?",(entry,))
+        return dict(id=entry,state=state)
+
+
+def grant(db, actor, now):
+    try:
+        return _current(db,actor,now).grant
+    except store.Conflict:
+        return None
+
+
+def summary(db, actor, now, *, limit=12):
+    if not access.active(db):
+        return None
+    try:
+        return Board(access.Scope(db,int(now),actor)).page(limit=limit)
+    except store.Conflict:
+        return None
+
+
+def owner(db, now, *, before=0, limit=16):
+    if access.active(db):
+        return Board(access.Scope(db,int(now),"owner",owner=True)).page(before,limit)
+
+
+def _receipt(db, principal, operation, checksum):
+    if not access.installed(db):
+        return None
+    prior = db.execute("SELECT checksum,result FROM org_peer_writes WHERE principal=? AND operation=?",
+                       (principal,identifier(operation))).fetchone()
+    if prior:
+        if prior["checksum"]!=_hash(checksum):
+            raise store.Conflict("This peer operation already has different contents.")
+        return json.loads(prior["result"])
+
+
+def _write(scope, principal, data, *, signed=False):
+    if data.get("grant")!=scope.grant:
+        raise store.Conflict("Refresh the current goal and role before contributing.")
+    checksum = digest(data)
+    operation = identifier(data.get("operation"))
+    prior = _receipt(scope.db,principal,operation,checksum)
+    if prior:
+        return prior
+    board = Board(scope)
+    if data.get("action")=="publish":
+        _only(data, ("action","grant","operation","item"))
+        item = data["item"]
+        if (not signed and isinstance(item,dict)
+                and (item.get("kind")=="evidence" or item.get("format")=="tool")):
+            raise ValueError("Use the method's personal runner for this receipt.")
+        result = board.add(item)
+    else:
+        result = board.amend(data)
+    scope.db.execute("INSERT INTO org_peer_writes VALUES(?,?,?,?,?)",
+                     (principal,operation,checksum,encode(result),scope.now))
+    return result
+
+
+def publish(db, actor, now, grant, operation, item):
+    """An explicit hosted turn choice inside its existing commit."""
+    install(db)
+    scope = _current(db,actor,now)
+    return _write(scope,"turn:"+actor,dict(action="publish",grant=grant,operation=operation,item=item))
+
+
+def exchange(db, now, row, request, state, *, signed=None):
+    """Inside the verified application transaction. No new identity or capability."""
+    data = dict(request)
+    tag = data.pop("operator",None)
+    principal = "signed:"+row["reference"]
+    action = data.get("action")
+    if action=="receipt":
+        # Even after departure an exact old operation may be reconciled.
+        # Recover a dropped reservation only for its actual current holder.
+        _only(data,("action","operation","checksum"))
+        prior = _receipt(db,principal,data["operation"],_hash(data["checksum"]))
+        if prior and "lease" in prior:
+            live = grant(db,row["member"],now) if state=="placed" else None
+            if not live or Board(_current(db,row["member"],now)).claims.get(prior["id"])!=prior["lease"]:
+                prior.pop("lease")
+        return dict(committed=bool(prior), result=prior or {})
+    if state!="placed":
+        raise store.Conflict("Check your current Studio placement.")
+    install(db)
+    access.register(db,row,tag)
+    scope = _current(db,row["member"],now)
+    if action=="sync":
+        _only(data,("action",),("before",))
+        return Board(scope).page(data.get("before",0))
+    if action=="fetch":
+        _only(data,("action","grant","target"),("purpose",))
+        if data["grant"]!=scope.grant:
+            raise store.Conflict("Check the current seat before reading.")
+        result=Board(scope).fetch(data["target"])
+        if scope.direction and not row["sponsor"]:
+            from . import org_peer_resources
+            if not signed:
+                raise store.Conflict("Sign this method request.")
+            org_peer_resources.tools(db,scope,signed,data.get("purpose"),result)
+        return result
+    if action not in ("publish","claim","release","close","withdraw"):
+        raise ValueError("Choose a peer operation.")
+    return _write(scope,principal,data,signed=True)

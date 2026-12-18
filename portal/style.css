@@ -110,7 +110,8 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .limits select,.limits input{height:46px}
 #capacity{color:var(--mint);margin-bottom:14px}
 #turns{color:var(--fg)}
-.scope{border-top:1px solid var(--hair);margin:24px 0 0}
+.scope{margin:0}
+.scope dt:first-child{margin-top:0}
 .scope dt{margin-top:14px;font-weight:600}
 .scope dd{margin:2px 0;color:var(--muted)}
 .pin,#job pre{font:13px/1.5 var(--mono);overflow-wrap:anywhere}
@@ -130,15 +131,41 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #pages button{padding:6px 10px}
 #recent,#secret,#messages{overflow-wrap:anywhere}
 #secret,#enrollment,#compute-secret,#invitation-value{display:block;background:var(--bg);border-radius:8px;margin:16px 0;padding:12px;font:14px/1.5 var(--mono);user-select:all}
-#hosting{margin-top:20px;padding-block:22px}
-#hosting>summary{font-size:19px;cursor:pointer}
+#host-emergency{margin-bottom:16px;border:1px solid #905d47;border-radius:14px;padding:12px 16px;flex-wrap:wrap}
+#host-emergency:has(#stop[hidden]){display:none}
+#agent-host{margin-top:20px;padding-block:22px}
+#agent-host>summary,#hosting>summary{font-size:19px;cursor:pointer}
+#agent-host>summary .pill{vertical-align:middle;margin-left:6px}
+#agent-host .panel{padding:0;border:0}
+#agent-host>.columns{gap:clamp(24px,4vw,62px)}
+#agent-host #managed-card,#host-scope{margin:20px 0 0;padding-top:20px;border-top:1px solid var(--hair)}
+#host-scope[open]{padding-bottom:1px}
+#agent-host .row,#collaboration .row{flex-wrap:wrap}
+#shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
+#shared-work{margin-bottom:20px;border-bottom:1px solid var(--hair);padding-bottom:16px}
+#shared-work label{margin-top:0;font-weight:600}
+#shared-work textarea{display:block;resize:vertical}
+#shared-work #shared-notice{color:var(--mint)}
+#hosting{margin-top:22px;border-top:1px solid var(--hair);padding-top:20px}
+#hosting .trace{margin-top:20px}
+#hosting #replace-roster summary{color:#ffccac}
+#meet-toggle{margin-top:12px}
 #hosting>.row{margin-block:14px}
 #hosting-message{margin:0}
-#assembly{border-block:1px solid var(--hair);padding-block:18px;margin-bottom:22px}
+#assembly{min-width:0}
 #assembly p{margin:9px 0;max-width:78ch}
 #assembly p:empty{display:none}
 #assembly-counts{font-variant-numeric:tabular-nums;color:var(--fg)}
 #assembly .buttons{flex-wrap:wrap}
+#email-joining{margin-block:18px}
+#email-joining label{margin-block:10px 5px}
+.invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:42rem}
+.invite-entry input,.invite-entry select{flex:1 1 16rem}
+#email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}
+#email-invitations article{padding-block:12px;border-top:1px solid var(--hair);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#email-invitations article>div:first-child{flex:1 1 20rem}
+#email-invitations small{display:block;margin-top:3px}
+#email-invitations button{padding:8px 12px}
 #invitation-value{max-height:10em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #resources{margin-top:20px;padding-block:22px}
 #resources summary{font-size:19px;cursor:pointer}
@@ -437,7 +464,12 @@ article p{white-space:pre-wrap;color:var(--fg)}
 
 /* Owner disclosures share the existing Work and Settings layout. */
 .learn.panel{padding:16px clamp(16px,2vw,28px)}
-#experiments{margin-bottom:18px}
+#experiments,#peers{margin-bottom:18px}
+.peer-tools{flex-wrap:wrap;gap:4px 12px;margin-top:10px}
+#peers .buttons{margin:0}
+#peers .buttons button{padding-inline:10px}
+#peers #peer-counts{color:var(--mint);font-size:14px;margin:10px 0;max-width:none}
+#peers .peer-text{white-space:pre-wrap;color:var(--fg);margin:10px 0}
 #permissions{margin-top:18px}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}

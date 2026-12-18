@@ -150,9 +150,11 @@ def _schedule(service, interval, heartbeat):
                             scheduled += (tuple(q.tick for q in queues) if configure else
                                           tuple(_pollers(db,now+interval,queues)))
                             scheduled += tuple(_external(db,swarm,now))
-                            from . import cloud_assembly
+                            from . import cloud_assembly, cloud_email_invites
                             if cloud_assembly.due(db,service,now):
                                 scheduled += (cloud_assembly.tick,)
+                            if cloud_email_invites.due(db,service,now):
+                                scheduled += (cloud_email_invites.tick,)
                     # Keep heartbeating while another deployment owns the workspace.
                     # A fresh Start synchronizes before this worker dispatches a turn.
                     if configure:

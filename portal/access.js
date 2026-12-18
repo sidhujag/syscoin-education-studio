@@ -170,8 +170,8 @@ export function managedAccess(save){
     }
     const limit=dollars(plan.daily)+" per rolling 24 hours. ";
     return limit+(plan.model&&plan.model!==config.model?"Model changed. Stop managed sessions and approve an allowance for the new model.":
-      !config.enabled?"Team stopped. Applies on the next start.":
-      !config.authorized?"Team authorization changed. Review Remote work.":
+      !config.enabled?"Host stopped. Applies on the next start.":
+      !config.authorized?"Host authorization changed. Review hosted work.":
       !config.worker_online?"The worker is offline.":!config.key.configured?"Check the default key.":
       plan.reserved>=plan.daily?"The allowance is fully reserved.":
       [...fields.keys()].every(key=>plan.teams?.[key]?.remaining===0)?"No team has spending room left.":

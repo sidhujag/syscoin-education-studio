@@ -9,6 +9,7 @@ import { drawWork, decisionWait, taskComposer, sitePrompt, decisionPrompt } from
 import { managedAccess, modelAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
 import { learningPanel } from "./learning.js";
+import { peerPanel } from "./peers.js";
 import { hostingPanel } from "./hosting.js";
 import { resourcePanel } from "./resources.js";
 import { engineeringPanel } from "./engineering.js";
@@ -36,6 +37,8 @@ const research=researchPanel({api,refresh,memberName,version:()=>state.version,
   members:()=>[...roster.values()].filter(person=>!briefing?.research_readers?.includes(person.id)),
   ready:()=>owner()&&!busy&&!retired});
 const community=communityPanel(api);
+const peers=peerPanel({api,owner:()=>!retired&&owner()&&view==="activity"&&
+  Date.now()<session.expires_at*1000?session:null});
 const site=sitePrompt(body=>change(async()=>{
   await api("browser",body);
   notice("Sent to the browser. Check the task for the outcome.");
@@ -98,6 +101,7 @@ const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&
     chat.resize();$("draft").focus();
   }
 });
+let inviteCoordinator=false;
 const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
   fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden,
   freshUntil:()=>Math.min(expires(),session?.expires_at*1000),
@@ -130,6 +134,7 @@ function clean(){
   decisions.close();
   community.clear();
   learning.clear();
+  peers.clear();
   inbox.clear();
   voice.select(null);
   retired=true; version++; hideKey(); clearTimeout(tick);
@@ -203,14 +208,14 @@ function listRow(p,title,when){
 }
 function render(){
   const active=document.activeElement?.dataset?.member;
-  text("running",state.enabled?"Enabled":"Stopped");
-  $("running").classList.toggle("on",state.enabled);
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
-  text("members",roster.size);
-  text("working",state.members.filter(p=>p.working).length);
-  text("budget",state.usage.calls+" / "+(state.usage.budget||"—"));
+  const onboarding=owner()&&state.founder_pending===true;
+  text("members",onboarding?0:roster.size);
+  text("working",onboarding?0:state.members.filter(p=>p.working).length);
   $("team-threads").hidden=!session.briefing;
-  $("remote-chat").hidden=$("team-chat").hidden=!owner()||!roster.has("coordinator");
+  $("welcome").hidden=!onboarding;
+  $("directory").hidden=onboarding;
+  $("remote-chat").hidden=$("team-chat").hidden=onboarding||!owner()||!roster.has("coordinator");
   if(view==="team"){
     const first=roster.get("coordinator");
     $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
@@ -241,6 +246,7 @@ const managed=managedAccess(payload=>change(async()=>{
     notice(payload.daily?"Session allowance saved.":"Managed sessions off. Work already in progress may still incur charges.");
 }));
 function waitForSettings(){
+  delete $("settings").dataset.ready;
   hosting.hideInvitation();
   text("mail-health","Inbox status unavailable.");
   text("invitation-health","Invitation status unavailable.");
@@ -315,7 +321,7 @@ function drawCapacity(next){
   text("capacity","Current cap "+cap.effective+" · Approved limit "+cap.limit);
   $("recovery").hidden=!reduced&&!cooling;
   if(!$("recovery").hidden){
-    const info=cooling?"Rate limit for all teams. Next retry after "+new Date(cap.retry_at*1000).toLocaleString()+"."+
+    const info=cooling?"Rate limit for all teams on this host. Next retry after "+new Date(cap.retry_at*1000).toLocaleString()+"."+
       (next.enabled?"":" Starting now keeps this pause."):
       "Studio is temporarily running fewer simultaneous turns.";
     text("recovery",info+(cap.reason?" "+cap.reason:""));
@@ -340,7 +346,7 @@ function invitationStatus(check){
 }
 function meetHealth(status,seen){
   const when=seen?" "+elapsed(seen).toLowerCase():"";
-  const help=" Check the connection under Settings → Agent hosting.";
+  const help=" Check Meet setup below.";
   switch(status){
     case "checked":return "Meet connector checked in"+when+". Invited agents can request to join. Google Meet and the meeting host control admission.";
     case "unknown":return "Meet unavailable. The connector has never checked in."+help;
@@ -352,6 +358,14 @@ function meetHealth(status,seen){
   }
 }
 function drawWorker(next){
+  text("running",next.enabled?"Enabled":"Stopped");
+  $("running").classList.toggle("on",next.enabled);
+  text("budget",state.usage.calls+" / "+(state.usage.budget||"—"));
+  const offline=next.worker_online===false;
+  drawConnections(next);
+  drawHost(next,offline);
+}
+function drawConnections(next){
   const offline=next.worker_online===false;
   const mail=next.mail;
   if(mail)text("mail-health",!mail.linked?"No inboxes linked. Connect a provider in Resources.":
@@ -360,6 +374,8 @@ function drawWorker(next){
       (!next.enabled||offline?" · Checks paused":""));
   text("invitation-health",invitationStatus(next.invitation_check));
   text("calendar-health",meetHealth(next.calendar?.state,next.calendar?.seen));
+}
+function drawHost(next,offline){
   $("heartbeat").hidden=typeof next.worker_online!=="boolean";
   text("heartbeat",(offline?"Worker offline":"Worker online")+" · "+
     (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet")+
@@ -367,7 +383,7 @@ function drawWorker(next){
   $("worker-warning").hidden=!offline;
   if(offline){
     text("worker-warning","In Vercel, open Daemons → studio-worker → Scale. Set iad1 to 1 when ready to run. Check the Vercel daemon and its connection to Neon. "+
-      (next.enabled?"Select Stop work to prevent new calls when the worker reconnects.":"Start is unavailable until the worker reconnects."));
+      (next.enabled?"Select Stop hosted work to prevent new calls when the worker reconnects.":"Start is unavailable until the worker reconnects."));
     $("confirm").checked=false;
   }
   $("confirm").disabled=offline;
@@ -425,7 +441,7 @@ function settingResult(next,request){
        !next.held_turns.some(item=>item.turn_id===request.turn_id))
       return "Turn #"+request.turn_id+" is no longer on hold.";
   }else if(next.version===request.version+1){
-    if(request.action==="stop"&&!next.enabled)return "Work is stopped. Outstanding calls may still incur usage.";
+    if(request.action==="stop"&&!next.enabled)return "Hosted work is stopped. Outstanding calls may still incur usage.";
     const plan=next.inference_routes,grant=request.inference_routes;
     if(request.action==="start"&&next.enabled&&next.authorized&&keyMatches&&
        next.goal===request.goal.trim()&&next.budget===request.budget&&
@@ -435,6 +451,29 @@ function settingResult(next,request){
   }
 }
 function drawSettings(next){
+  $("settings").dataset.ready="true";
+  $("hosting").hidden=false;
+  $("agent-host").hidden=next.independent===true;
+  if(inviteCoordinator){
+    inviteCoordinator=false;
+    $("hosting").open=true;
+    $("sharing-title").scrollIntoView({block:"nearest"});
+  }
+  if(next.independent){
+    config=next;
+    checkingSetting=pendingControl=null;
+    $("agent-host").open=false;
+    $("stop").hidden=$("start").hidden=$("maintenance").hidden=true;
+    $("confirm").checked=false;
+    $("go").disabled=$("stop").disabled=$("show").disabled=$("save").disabled=$("remove").disabled=true;
+    $("reauth").hidden=session.fresh_until*1000>Date.now();
+    $("remote-chat").hidden=!!next.founder_pending||!roster.has("coordinator");
+    hideKey();clearKeyEdit();
+    drawConnections(next);
+    hosting.update();
+    if($("resources").open)pool.update();
+    return;
+  }
   if(checkingSetting&&!busy){
     const request=checkingSetting, result=settingResult(next,request);
     const changed=request.action?next.version!==request.version:next.sessions?.revision!==request.revision;
@@ -450,7 +489,7 @@ function drawSettings(next){
   }
   $("media-usage").hidden=!next.media?.bytes;
   if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
-  const changed=config && (config.key.revision!==next.key.revision||config.version!==next.version||config.model!==next.model||
+  const changed=config && (config.key?.revision!==next.key.revision||config.version!==next.version||config.model!==next.model||
     config.workers!==next.workers||config.capacity?.limit!==next.capacity?.limit||!!config.routes!==!!next.routes);
   if(changed) {
     hideKey(); $("confirm").checked=false;
@@ -485,7 +524,7 @@ function drawMaintenance(next){
   if(!item)return;
   text("maintenance-state",item.enabled?"Allowed":item.requested?"Review required":"Off");
   const pin=item.base?"Studio "+item.base.slice(0,10):"Current deployment";
-  const summary=item.enabled?"Engineering can prepare private patches while the team is running.":
+  const summary=item.enabled?"Engineering can prepare private patches while hosted work is running.":
     item.ready?"Approval applies to this version and model.":"Verified source or isolated checks are unavailable.";
   text("maintenance-summary",pin+" · "+summary);
   $("maintenance-enable").hidden=item.enabled;
@@ -494,7 +533,7 @@ function drawMaintenance(next){
   $("maintenance-disable").disabled=busy;
 }
 function maintain(enabled){
-  if(!owner()||busy||!config?.maintenance||view!=="settings")return;
+  if(!owner()||busy||config?.independent||!config?.maintenance||view!=="settings")return;
   const {revision,base,registration}=config.maintenance;
   const data={enabled,revision};
   if(enabled){
@@ -1082,6 +1121,9 @@ function drawMeet(meet,stale=false){
   leave.onclick=()=>send("leave");
   back.onclick=()=>send(intent);
 }
+function stoppedReceipt(ids){
+  return ids.some(id=>roster.get(id)?.independent)?"Message saved.":"Saved. Hosted work is stopped.";
+}
 function drawMessages(list){
   if((thread?list.thread:list.member)!==selected)return;
   if(thread)drawAudience(list);
@@ -1098,7 +1140,8 @@ function drawMessages(list){
     memberStatus();
   }
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
-  const note=paused.length?"Chat replies from "+people+" are paused. Review in Settings → Remote work.":"";
+  const note=paused.length?"Chat replies from "+people+" are paused."+
+    (paused.some(id=>roster.get(id)?.independent)?"":" Review in Settings → Agent host."):"";
   if($("reply-hold").textContent!==note)text("reply-hold",note);
   if(!thread)drawMeet(list.meet);
   if(!thread)steering.draw(list.task);
@@ -1159,7 +1202,7 @@ function drawMessages(list){
     // The current window can no longer establish who is still expected to reply.
     if(thread&&list.before&&id<list.before)remaining.clear();
     if($("receipt").textContent.startsWith("Waiting for ")&&thread)
-      text("receipt",!remaining.size?"":state.enabled?"Waiting for "+[...remaining].map(memberName).join(", ")+".":"Saved. The team is stopped.");
+      text("receipt",!remaining.size?"":state.enabled?"Waiting for "+[...remaining].map(memberName).join(", ")+".":stoppedReceipt([...remaining]));
     if(!remaining.size||!state.enabled)stopWatching();
   }
   if(!thread&&!messageCursor&&!replying.has(selected)&&!busy){
@@ -1246,9 +1289,10 @@ async function refresh(){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
       if(!thread)memberStatus();
       drawDirect();
-      if(state.enabled&&$("receipt").textContent==="Saved. The team is stopped.")text("receipt","");
+      if(state.enabled&&$("receipt").textContent==="Saved. Hosted work is stopped.")text("receipt","");
     }
     learning.update(view);
+    peers.update();
     inbox.update(next.inbox);
     decisions.check(next.inbox,brief?.items);
     text("account",user.email+" · "+user.role);
@@ -1291,12 +1335,12 @@ function navigate(){
     return;
   }
   version++;hideKey();site.close();
-  if(view==="settings"&&target!==view){checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();hosting.reset();$("confirm").checked=false;}
+  if(view==="settings"&&target!==view){inviteCoordinator=false;checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();hosting.reset();$("agent-host").open=false;$("confirm").checked=false;}
   if(target==="settings")waitForSettings();
   if(view==="engineering"||target==="engineering"){
     issues.leave();
   }
-  if(target!==view)learning.leave();
+  if(target!==view){learning.leave();peers.clear();}
   view=target;
   if(view!=="activity")community.clear();
   if(view!=="engineering")focusJob=0;
@@ -1311,6 +1355,11 @@ function navigate(){
 for(const b of $("nav").children)b.onclick=()=>location.hash=b.dataset.view;
 window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
+$("setup-coordinator").onclick=()=>{
+  if(!owner()||!state?.founder_pending)return;
+  inviteCoordinator=true;
+  location.hash="settings";
+};
 async function change(fn){
   if(busy||retired)return;
   checkingSetting=null;
@@ -1343,9 +1392,15 @@ function saveKey(value){
     notice(label+" key "+(value?"saved.":"removed."));
   });
 }
+$("agent-host").ontoggle=()=>{
+  if($("agent-host").open)return;
+  hideKey();
+  clearKeyEdit();
+  $("confirm").checked=false;
+};
 $("credential").onsubmit=e=>{
   e.preventDefault();
-  if(!config||!owner()||$("save").disabled||e.submitter!==$("save"))return;
+  if(!config||config.independent||!owner()||!$("agent-host").open||$("save").disabled||e.submitter!==$("save"))return;
   const value=$("newkey").value.trim();
   if(!value)return;
   const stale=editingRevision!==null&&editingRevision!==config.key.revision;
@@ -1356,17 +1411,17 @@ $("credential").onsubmit=e=>{
   saveKey(value);
 };
 $("remove").onclick=()=>{
-  if(!owner()||$("remove").disabled||!keyFor(slot).configured)return;
-  const impact=slot==="openai"?"A default key is required to start work.":"This team will use the default key.";
+  if(!owner()||config?.independent||!$("agent-host").open||$("remove").disabled||!keyFor(slot).configured)return;
+  const impact=slot==="openai"?"A default key is required to start hosted work.":"This team will use the default key.";
   if(confirm("Remove the "+slotNames[slot]+" key? "+impact+($("newkey").value?" Your unsaved entry will be discarded.":"")))saveKey(null);
 };
 $("show").onclick=async()=>{
   if(!$("secret").hidden){hideKey();return;}
-  if(!owner()||$("show").disabled||!keyFor(slot).configured)return;
+  if(!owner()||config?.independent||!$("agent-host").open||$("show").disabled||!keyFor(slot).configured)return;
   const req=++revealNumber, target=config.routes?keyTarget():{};
   try{
     const result=await api("reveal-key",target);
-    if(req!==revealNumber||view!=="settings"||document.hidden||retired)return;
+    if(req!==revealNumber||config?.independent||view!=="settings"||!$("agent-host").open||document.hidden||retired)return;
     text("secret",result.value||""); $("secret").hidden=false;text("show","Hide key");
     hideTimer=setTimeout(hideKey,15000);
   }catch(e){if(req===revealNumber)notice(e.message);}
@@ -1382,6 +1437,7 @@ async function saveSetting(op,payload){
   }
 }
 function control(fields){
+  if(config?.independent)return;
   const payload={...fields,version:config.version}, fingerprint=JSON.stringify(payload);
   if(pendingControl?.fingerprint!==fingerprint)pendingControl={fingerprint,id:crypto.randomUUID()};
   const command={...payload,request_id:pendingControl.id};
@@ -1395,7 +1451,7 @@ function control(fields){
 }
 $("start").onsubmit=e=>{
   e.preventDefault();
-  if(!config||!owner()||$("go").disabled||e.submitter!==$("go")||!$("confirm").checked)return;
+  if(!config||config.independent||!owner()||!$("agent-host").open||$("go").disabled||e.submitter!==$("go")||!$("confirm").checked)return;
   const request={action:"start",budget:Number($("limit").value),goal:$("goal").value,
     confirm_spend:true,model:config.model,key_revision:config.key.revision};
   if(config.capacity)request.concurrency=Number($("concurrency").value);
@@ -1419,6 +1475,7 @@ $("send").onsubmit=e=>{
   if(!draft||e.submitter!==$("post"))return;
   if(thread&&(waitingRoster||!audience||!$("audience").hidden||!audience.members.length))return;
   const op=thread?"group-message":task?"steer":"message";
+  const recipients=thread?audience.members:[member];
   if(op==="message"&&(replying.has(member)||direct?.state==="pending"))return;
   const instant=op==="message"&&!$("direct-mode").hidden&&$("direct-now").checked;
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member}),
@@ -1472,7 +1529,7 @@ $("send").onsubmit=e=>{
     const queued=saved.responders?.map(memberName).join(", ");
     if(!task&&state.enabled)watchReply(member,saved.event_id,thread?saved.responders||[]:[member]);
     text("receipt",task?"Queued for task #"+task+".":state.enabled?
-      (queued?"Waiting for "+queued+".":"Message saved."):"Saved. The team is stopped.");
+      (queued?"Waiting for "+queued+".":"Message saved."):stoppedReceipt(recipients));
   });
 };
 $("logout").onclick=async()=>{
@@ -1483,7 +1540,7 @@ $("logout").onclick=async()=>{
 document.addEventListener("visibilitychange",()=>{
   meetRead=null;chat.showDelivery();
   inbox.visibility();
-  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.reset();learning.lock();clearTimeout(tick);}else refresh();
+  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.reset();learning.lock();peers.clear();clearTimeout(tick);}else refresh();
 });
 window.addEventListener("pagehide",clean);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});

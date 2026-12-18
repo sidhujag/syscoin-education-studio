@@ -12,8 +12,13 @@ _NEXT="""SELECT * FROM org_service_requests WHERE state='queued' OR (state='disp
 
 
 def _current(db,swarm,row,plan,now,response=None):
-    if (org_runtime._shutdown(swarm) or not org_runtime.api_authorized(db,swarm)
-            or store.settings(db)["epoch"]!=row["epoch"] or not org_grants.current(db,now,row["claim"])
+    if row["request"].startswith("peer:"):
+        from . import org_peer_services
+        if not org_peer_services.current(db,now,row,getattr(swarm,"org_deployment","")):
+            return False
+    elif not org_runtime.api_authorized(db,swarm) or store.settings(db)["epoch"]!=row["epoch"]:
+        return False
+    if (org_runtime._shutdown(swarm) or not org_grants.current(db,now,row["claim"])
             or not requests.question_current(db,row["actor"],now,row["question"])
             or not requests.source_current(db,row["id"])):
         return False
@@ -76,7 +81,7 @@ def tick(service,clock=time.time):
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
         row=db.execute(_NEXT,(now,)).fetchone()
-        if not row or not org_runtime.maintenance_allowed(db, swarm, epoch=row["epoch"]):
+        if not row or not org_runtime.maintenance_allowed(db, swarm, epoch=None if row["epoch"]==-1 else row["epoch"]):
             return False
         if row["state"]=="dispatch":
             requests.report(db,row,now,"unknown")

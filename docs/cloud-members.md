@@ -188,7 +188,7 @@ For small text or fast changes, pause and zoom in. A member can look again. When
 
 ### Paired server
 
-Use **Settings → Agent hosting** with the [paired server installation](../ops/meet/README.md). The existing worker uses its read-only Calendar identity. The selected server runs the participant browsers. This option does not need a Google key file on the server.
+Use **Settings → Shared work** with the [paired server installation](../ops/meet/README.md). The existing worker uses its read-only Calendar identity. The selected server runs the participant browsers. This option does not need a Google key file on the server.
 
 1. Confirm that the Calendar check is current, the correct member addresses are verified and the server is ready. Select the server and confirm **Connect Meet**. This authorizes paid voice sessions, access to shared presentations and saved transcripts for eligible invitations, even with team work stopped. Wait for both the audio and Calendar checks.
 2. Create a confirmed event on your calendar with a Meet link. Invite the verified addresses shown in the members’ private chats. You must be the organizer. Accepted, tentative and pending guests can request admission. Declined guests and members with multiple simultaneous invitations stay out. The watcher checks about every 20 seconds, allows two simultaneous guests on this host and rechecks the remaining invitations when a place opens.

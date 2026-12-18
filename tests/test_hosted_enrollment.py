@@ -151,8 +151,11 @@ class Hosting(TestCase):
             new=replace(self.service.config,deployment=build)
             with patch.object(self.service,"config",new):
                 publish("b","connected")
-            for state in ("stopped","transport","busy","connecting"):
+            for state in ("stopped","transport","busy","connecting","calendar"):
                 publish("a",state)
             with patch.object(self.service,"config",new):
                 self.assertEqual(meet.status(self.service)["state"],"connected")
                 self.assertEqual(self.service.settings()["calendar"]["state"],"checked")
+        publish("c","calendar",released=Event())
+        self.assertEqual(meet.status(self.service)["state"],"calendar")
+        self.assertEqual(self.service.settings()["calendar"]["state"],"failed")

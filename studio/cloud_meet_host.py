@@ -143,8 +143,11 @@ def observed(service,binding,state,*,attempt="direct",released=None):
         # A replacement can publish real Calendar observations only after
         # obtaining the host lease. The old attempt cannot undo those on exit.
         worker=attempt+":"+service.config.deployment
-        if (state not in ("connected","calendar") and (grant[6]!=worker or state in ("busy","connecting"))
-                and grant[4] in ("connected","calendar") and grant[5] and time.time()-grant[5]<60):
+        # A live negative poll owns an active lease. A Calendar setup
+        # failure arrives after releasing it and is a terminal receipt.
+        live_poll=state=="connected" or (state=="calendar" and released is not None)
+        protected=grant[4] in ("connected","calendar") and grant[5] and time.time()-grant[5]<60
+        if protected and not live_poll and (grant[6]!=worker or state in ("busy","connecting")):
             return
         if released is not None and released.is_set():
             return

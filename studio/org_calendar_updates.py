@@ -6,17 +6,24 @@ from datetime import datetime, timezone
 from . import org_brain, org_chat, org_lineage, org_store
 
 
-def queue(db, actor, now):
+def queue(db, actor, now, *, started_epoch=None):
     # A calendar change is not a new assignment. Never advance an agenda or
     # move a scheduled review, even temporarily. Stop/Start retires old wakes.
     db.execute("""CREATE TABLE IF NOT EXISTS org_calendar_updates(
         actor TEXT PRIMARY KEY, observed INTEGER NOT NULL, epoch INTEGER NOT NULL,
         woken INTEGER, shown INTEGER)""")
-    db.execute("DELETE FROM org_calendar_updates WHERE observed<=?",(now-3600,))
+    # Delayed reviews can be much newer than the event. Keep the cooldown.
+    db.execute("""DELETE FROM org_calendar_updates WHERE observed<=?
+                  AND (woken IS NULL OR woken<=?)""",(now-3600,now-900))
     ctl=org_store.settings(db)
+    epoch=ctl["epoch"] if ctl["enabled"] and started_epoch in (None,ctl["epoch"]) else -1
+    # Moving the cutoff retires old notices on Stop and Start, even when a
+    # newer cancellation occurs in the same mailbox before the next turn.
     db.execute("""INSERT INTO org_calendar_updates(actor,observed,epoch) VALUES(?,?,?)
-        ON CONFLICT(actor) DO UPDATE SET observed=excluded.observed,epoch=excluded.epoch
-        WHERE excluded.observed>observed""",(actor,now,ctl["epoch"] if ctl["enabled"] else -1))
+        ON CONFLICT(actor) DO UPDATE SET
+           shown=CASE WHEN epoch<>excluded.epoch THEN observed ELSE shown END,
+           observed=excluded.observed,epoch=excluded.epoch
+        WHERE excluded.observed>observed""",(actor,now,epoch))
 
 
 def offer(db, swarm, who, context, inputs, now):
@@ -45,7 +52,7 @@ def _changes(db, swarm, who, now, since):
     if not value or value.get("state")!="checked":
         return []
     return [change for change in value.get("recent_changes",())
-            if not since or cloud_calendar._time(change["observed"])>since]
+            if not since or change.get("observed") and cloud_calendar._time(change["observed"])>since]
 
 
 def _conversation(db,actor,now):
@@ -69,7 +76,7 @@ def candidate(db, swarm, now, ctl, unavailable):
                    AND peer_id=u.actor AND created_at>? AND created_at<=u.observed)
         ORDER BY u.observed,u.actor""",(ctl["epoch"],now-3600,now,now-900,now-org_store.DAY))
     for actor, observed, since in rows:
-        if actor in unavailable:
+        if actor in unavailable or not org_chat.owner_update_available(db,now,actor):
             continue
         who=org_store.member(db,actor)
         changes=_changes(db,swarm,who,now,since)
@@ -96,7 +103,9 @@ class Review:
     def claim(self,db,swarm,actor,now,key):
         # Consume only at the actual send boundary. A later receipt cannot
         # acknowledge another change observed while this reply was in flight.
-        return actor==self.actor and db.execute("""UPDATE org_calendar_updates SET woken=?,shown=observed
+        if actor!=self.actor or not org_chat.owner_update_available(db,now,actor):
+            return False
+        return db.execute("""UPDATE org_calendar_updates SET woken=?,shown=observed
             WHERE actor=? AND observed=? AND observed>coalesce(shown,0)""",
             (now,actor,self.observed)).rowcount==1
 

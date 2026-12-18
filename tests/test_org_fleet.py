@@ -183,6 +183,17 @@ class Incidents(TestCase):
         self.sample(50, "", {"cores":1,"load100":4}, revision=2)
         self.assertFalse(self.events(unread=True))
 
+    def test_upgrade_keeps_observations_and_distinguishes_a_later_pending_check(self):
+        self.sample(0,"active")
+        with store.database(self.path,write=True) as db:
+            db.execute("ALTER TABLE org_server_observations DROP COLUMN sampled")
+            first=fleet.begin_probe(db,"rpc",1)
+            self.assertTrue(fleet.sample(db,"rpc",1,"RPC",NOW+2,{},service="active",probe=first))
+            later=fleet.begin_probe(db,"rpc",1)
+            self.assertGreater(later,first)
+            row=db.execute("SELECT generation,sampled FROM org_server_observations WHERE slot='rpc'").fetchone()
+            self.assertEqual(tuple(row),(later,first))
+
     def test_delayed_report_cannot_backdate_recovery_or_revive_removed_slot(self):
         self.sample(0, "failed")
         self.watch(25)

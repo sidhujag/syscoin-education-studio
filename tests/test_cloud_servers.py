@@ -301,9 +301,18 @@ class Monitoring(TestCase):
                 org_compute.stage(db,actor,1,now,ctx,dict(job=0,action="cpu",program="print(42)",purpose="Check"))
             config,=servers._configs(self.f.worker)
             task=servers._probe(self.f.worker,*config)
-            with patch.object(transport,"call",return_value="unavailable"):
+            slot,revision,_=config
+            def refuse(*args):
+                # The monitor samples before the final check refuses the job.
+                # Its healthy reply arrives only after the refusal.
+                with store.database(self.path,write=True) as db:
+                    self.late=org_fleet.begin_probe(db,slot,revision)
+                return "unavailable"
+            with patch.object(transport,"call",side_effect=refuse):
                 servers._execute(self.f.worker,*task)
-            with store.database(self.path) as db:
+            with store.database(self.path,write=True) as db:
+                self.assertFalse(org_fleet.sample(db,slot,revision,"RPC",now+1,SAMPLE,
+                    service="active",offer=True,probe=self.late))
                 self.assertFalse(db.execute("SELECT 1 FROM org_compute_hosts").fetchone())
                 self.assertEqual(org_compute.evidence(db,task[-1]["job"])["state"],"failed")
             self.assertTrue(servers._probe(self.f.worker,*config,monitor_only=True))

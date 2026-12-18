@@ -273,6 +273,8 @@ class Reader:
             if not org_runtime.maintenance_allowed(db,swarm):
                 return
             roster=_roster(db)
+            ctl=org_store.settings(db)
+            started_epoch=ctl["epoch"] if ctl["enabled"] else -1
             with self.pool.connection() as pg:
                 # No database lock or open transaction during authentication
                 # or calendar I/O. Only this claim can publish the result.
@@ -317,7 +319,7 @@ class Reader:
                 from . import org_calendar_updates
                 for actor,(_,key) in roster.items():
                     if key in notices:
-                        org_calendar_updates.queue(db,actor,now)
+                        org_calendar_updates.queue(db,actor,now,started_epoch=started_epoch)
 
     def _read(self,now,mailbox=None):
         # One round trip. Only read Meet health when this mailbox has invitations.

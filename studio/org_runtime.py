@@ -632,7 +632,7 @@ def _provider_delay(db, turn, now, wait):
 
 
 def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False, uncertain=False,
-          measured=None):
+          measured=None, preserve_agenda=False):
     with database(path,write=True) as db:
         turn = db.execute("SELECT * FROM org_turns WHERE id=?", (key,)).fetchone()
         if turn["finished_at"] is not None:
@@ -658,8 +658,11 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, membe
                         measured INTEGER NOT NULL, maximum INTEGER NOT NULL)""")
                     db.execute("INSERT INTO org_work_lengths VALUES(?,?,?,?)",
                                (key,measured.label,measured.length,measured.limit))
-                from . import org_reviews
-                org_reviews.defer(db,turn["member_id"],now,now+900)
+                # A side review never owned the agenda. Keep even a new wake
+                # arriving mid-request. Global backoff still applies.
+                if not preserve_agenda:
+                    from . import org_reviews
+                    org_reviews.defer(db,turn["member_id"],now,now+900)
                 if turn["member_id"]=="coordinator":
                     db.execute("UPDATE org_decision_queue SET retry_at=? WHERE attempt_id=?",(now+900,key))
                 # Keep the member's natural retry and the three-failure stop.
@@ -2157,7 +2160,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
         if not unspent and exc.usage is None:
             cause += " Token usage was not reported."
         _fail(path,key,int(clock()),waiting if unspent else cause,
-              wait=exc.wait or 60,usage=exc.usage,unspent=unspent,
+              wait=exc.wait or 60,usage=exc.usage,unspent=unspent,preserve_agenda=bool(calendar_review),
               uncertain=exc.uncertain or looked_up or consumed)
     except (ValueError,TypeError,KeyError,RecursionError) as exc:
         # Never copy model or inbox text into logs or status.
@@ -2168,8 +2171,10 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
         LOG.warning("Turn %d rejected (%s). %s",key,type(exc).__name__,reason)
         _fail(path,key,int(clock()),f"Turn rejected. {reason} No changes applied.",usage=usage,
               member_only=phase=="checking the deliverable" and str(exc) in _WORK_FORMAT,
-              uncertain=looked_up or bool(recording and recording.claimed),measured=measured)
+              uncertain=looked_up or bool(recording and recording.claimed),measured=measured,
+              preserve_agenda=bool(calendar_review))
     except Exception:
-        _fail(path,key,int(clock()),"Worker interrupted. Check Remote work before retrying.",usage=usage,uncertain=True)
+        _fail(path,key,int(clock()),"Worker interrupted. Check Remote work before retrying.",
+              usage=usage,uncertain=True,preserve_agenda=bool(calendar_review))
         raise
     return True

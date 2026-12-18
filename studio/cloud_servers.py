@@ -192,16 +192,22 @@ def prepare(service,data):
                 else:
                     # A monitor may have observed the host during the transfer.
                     # Neither overlapping sample establishes current capacity.
-                    db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,rev))
-                    if result and not attempt:
-                        probe=org_fleet.begin_probe(db,slot,rev)
-                        recheck=probe is not None
+                    probe=_withhold(db,slot,rev)
+                    recheck=bool(result and not attempt and probe is not None)
             if not recheck:
                 return {**vault._report(service,pg,cipher),"selected":slot,"preparation":state}
         try:
             result=cloud_ssh.call(info,timeout=8)
         except (ValueError,OSError):
             result=None
+
+
+def _withhold(db,slot,revision):
+    # Fence checks still in flight before withdrawing the last offer. Only a
+    # new reading can restore it. The caller may perform one such reading.
+    probe=org_fleet.begin_probe(db,slot,revision)
+    db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
+    return probe
 
 
 def _preparation_state(result,*,check_only):
@@ -291,8 +297,10 @@ def _execute(service, slot, revision, info, task):
                 if output=="unavailable":
                     # The final read refused dispatch. Withdraw only the original
                     # offer, never a later health check, even in the same second.
-                    if observation and org_fleet.current_probe(db,slot,revision,observation[0]):
-                        db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
+                    if observation and db.execute("""SELECT 1 FROM org_server_observations
+                            WHERE slot=? AND revision=? AND NOT removed AND sampled<=?""",
+                            (slot,revision,observation[0])).fetchone():
+                        _withhold(db,slot,revision)
                     output="failed"
                 org_compute.exchange(db,int(time.time()),f"{slot}:{revision}","cpu",
                                      dict(job=task["job"],output=output))

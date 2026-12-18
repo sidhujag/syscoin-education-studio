@@ -127,6 +127,68 @@ class Calendar(TestCase):
         self.assertEqual(f.sent[-1]["calendar_changes"],[new])
         self.assertFalse(f.tick(after=5))
 
+    def test_old_changes_cannot_return_when_a_later_invitation_is_restored(self):
+        from studio import org_calendar_updates, cloud_invitation_reader as reader
+        f=self.background_change()
+        self.state["recent_changes"][0]["observed"]=reader._stamp(f.now+30)
+        f.stop()
+        f.update("UPDATE org_control SET enabled=1,epoch=epoch+1")
+        with store.database(f.path,write=True) as db:
+            org_calendar_updates.queue(db,"coordinator",f.now+60)
+        self.assertFalse(f.tick(after=61))
+        self.assertEqual(f.usage()["calls"],1)
+
+    def test_stopped_read_completing_after_start_does_not_buy_a_turn(self):
+        from studio import org_calendar_updates
+        f=self.background_change()
+        with store.database(f.path,write=True) as db:
+            org_calendar_updates.queue(db,"coordinator",f.now+60,started_epoch=-1)
+        self.assertFalse(f.tick(after=61))
+        self.assertEqual(f.usage()["calls"],1)
+
+    def test_delayed_review_preserves_cooldown_after_original_change_expires(self):
+        from studio import org_calendar_updates, cloud_invitation_reader as reader
+        f=self.background_change()
+        f.update("UPDATE org_minds SET next_at=?",f.now+7200)
+        self.assertTrue(f.tick(after=3570))
+        at=f.now+60
+        new=dict(change="cancelled",title="New appointment",observed=reader._stamp(at))
+        self.state=dict(EMPTY,recent_changes=[new])
+        with store.database(f.path,write=True) as db:
+            org_calendar_updates.queue(db,"coordinator",at)
+        f.restart()
+        f.swarm.org_calendar=self.read
+        self.assertFalse(f.tick(after=60))
+        self.assertTrue(f.tick(after=840))
+        self.assertEqual(f.sent[-1]["calendar_changes"],[new])
+
+    def test_failed_notice_does_not_move_an_intervening_owner_question(self):
+        from studio import cloud_provider
+        f=self.background_change()
+        def failure():
+            f.ask("coordinator","Did the test pass?")
+            raise worker.StepError(cloud_provider._REPLY,usage=worker.USAGE,wait=60)
+        self.assertTrue(f.tick(after=31,during=failure))
+        self.assertEqual(f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"failed")
+        self.assertFalse(f.tick(after=1))
+        f.restart()
+        f.swarm.org_calendar=self.read
+        self.assertTrue(f.tick(after=60))
+        self.assertEqual(f.sent[-1]["messages"][0]["body"],"Did the test pass?")
+        self.assertEqual(f.usage()["calls"],3)
+
+    def test_notification_waits_for_an_open_owner_slot(self):
+        f=self.background_change()
+        with store.database(f.path,write=True) as db:
+            who=store.member(db,"coordinator")
+            for body in ("A report arrived.","The build is ready."):
+                last=org_chat.owner_update(db,f.now,who,{"you":dict(who)},worker.mail("owner",body),None)
+        self.assertFalse(f.tick(after=31))
+        self.assertEqual(f.usage()["calls"],1)
+        f.owner_action("chat_seen",thread="dm:coordinator",through=last)
+        self.assertTrue(f.tick(after=6,messages=[worker.mail("owner","Our meeting was cancelled.")]))
+        self.assertEqual(f.usage()["calls"],2)
+
     def test_reissued_during_inference_does_not_send_an_outdated_update(self):
         f=self.background_change()
         f.tick(after=31,messages=[worker.mail("owner","The test invitation was cancelled.")],

@@ -190,19 +190,22 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     $("organize").open=false;
     $("cleanup-results").replaceChildren();cleanupSeq++;
   };
+  function groupChecks(rows,list,count,disabled=false){
+    return rows.map(row=>{
+      const entry=node("label","trash-row"),copy=node("span"),box=node("input");
+      box.type="checkbox";box.value=row.key;box.onchange=count;box.disabled=disabled;
+      copy.append(node("strong","",row.title),node("small","","Group #"+row.group_id+" · "+name(row.sender)),
+        node("small","",row.preview));
+      entry.append(box,copy);list.append(entry);return box;
+    });
+  }
   function quietGroups(rows,execute){
     const panel=node("details"),list=node("div"),all=node("input"),label=node("label","trash-row");
     const submit=node("button","","Archive groups");
     list.id="quiet-list";
     all.type="checkbox";
     label.append(all,node("strong","","Select all quiet groups"));
-    const checks=rows.map(row=>{
-      const entry=node("label","trash-row"),copy=node("span"),box=node("input");
-      box.type="checkbox";box.value=row.key;box.onchange=count;
-      copy.append(node("strong","",row.title),node("small","","Group #"+row.group_id+" · "+name(row.sender)),
-        node("small","",row.preview));
-      entry.append(box,copy);list.append(entry);return box;
-    });
+    const checks=groupChecks(rows,list,count);
     const selected=()=>checks.filter(c=>c.checked).map(c=>c.value);
     function count(){
       const n=selected().length;
@@ -217,38 +220,99 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     submit.onclick=()=>execute({action:"archive_quiet",selected:selected(),version:version(),request_id:crypto.randomUUID()},"group");
     return panel;
   }
-  async function review(){
+  function emptyArchives({total,rows,digest,stopped,page=1,pages=1},execute){
+    const locked=stopped!==true;
+    const panel=node("details"),list=node("div"),remove=node("button","danger");
+    const all=node("button","danger","Delete all empty archives ("+total+")");
+    panel.id="empty-archives";
+    panel.append(node("summary","","Empty archives ("+total+")"),
+      node("p","","Archived groups with at most one agent post. Your messages, replies, linked work and pending requests are excluded."));
+    const navigation=[];
+    if(rows.length<total){
+      const viewed=page===1?"Showing the first "+rows.length+" of "+total:"Page "+page+" of "+pages;
+      panel.append(node("small","",viewed+". Delete all includes every page."));
+      for(const [title,n] of [["Previous archives",page-1],["Next archives",page+1]]){
+        if(n<1||n>pages)continue;
+        const button=node("button","quiet",title);
+        button.onclick=()=>review("",n,digest);
+        navigation.push(button);
+        panel.append(button);
+      }
+    }
+    if(locked)panel.append(node("small","","Stop the team and wait for active work to finish before deleting."));
+    list.style.maxHeight="35dvh";list.style.overflow="auto";
+    const checks=groupChecks(rows,list,count,locked);
+    const selected=()=>checks.filter(c=>c.checked).map(c=>c.value);
+    function count(){
+      const n=selected().length;
+      for(const button of navigation)button.disabled=n>0;
+      remove.disabled=locked||!n;
+      remove.textContent="Delete selected ("+n+")";
+    }
+    function move(every){
+      const keys=selected();
+      if(locked||(!every&&!keys.length))return;
+      const scope=every?(total===1?"1 empty archive (all pages)":"all "+total+" empty archives across every page"):
+        keys.length+" selected empty archive"+(keys.length===1?"":"s");
+      if(confirm("Move "+scope+" to Trash? Other conversations and reminders stay put. You can restore this batch.")){
+        execute(every?{archives:digest,all:true}:{archives:digest,selected:keys});
+      }
+    }
+    count();all.disabled=locked;
+    remove.onclick=()=>move(false);all.onclick=()=>move(true);
+    panel.append(list,remove,all,node("small","","Restore deleted groups from Trash."));
+    return panel;
+  }
+  async function review(notice="",page=1,prior=""){
     const section=$("cleanup-results"),seq=++cleanupSeq;
     if(!owner()||!$("organize").open)return;
-    section.replaceChildren(node("p","","Checking recent chats…"));
-    const live=()=>owner()&&seq===cleanupSeq&&dialog.open;
+    const status=node("p","",notice);status.setAttribute("role","status");
+    section.replaceChildren(status,node("p","","Checking recent chats…"));
+    if(notice)status.scrollIntoView({block:"nearest"});
+    const live=()=>owner()&&seq===cleanupSeq&&dialog.open&&$("organize").open;
+    const retry=node("button","quiet","Refresh list");
+    retry.onclick=()=>review(notice);
     try{
-      const {items,digest,deleted,reminders=[],quiet=[]}=await api("cleanup");
+      const {items,digest,deleted,reminders=[],quiet=[],empty_archives}=await api("cleanup",null,page>1?"&page="+page:"");
       if(!live())return;
-      section.replaceChildren(node("p","",items.length?
-        "Inbox checks since the last start. Review the messages before moving them to Trash. Owner chats stay put.":
-        "No matching inbox checks since the last start."));
-      const status=node("p","");status.setAttribute("role","status");
+      if(prior&&prior!==empty_archives?.digest)
+        return review("The archive list changed. Review it again from the first page.");
+      section.replaceChildren(status);
+      let pending=false;
       const execute=async (data,op="cleanup")=>{
+        if(!live()||pending)return;
+        pending=true;
         section.querySelectorAll("button,input").forEach(b=>b.disabled=true);
         try{
           const result=await api(op,data);
+          let receipt="";
+          if(data.archives){
+            const n=data.all?empty_archives.total:data.selected.length;
+            if(!result?.deleted||result.count!==n)throw Error("Missing deletion receipt.");
+            receipt="Moved "+n+" empty archive"+(n===1?"":"s")+" to Trash.";
+          }else if(op==="group")receipt="Archived "+result.archived+(result.archived===1?" group.":" groups.");
           refresh();
-          if(live()){
-            await review();
-            if(op==="group"&&owner()&&dialog.open&&$("organize").open)
-              section.prepend(node("p","","Archived "+result.archived+(result.archived===1?" group.":" groups.")));
-          }
+          if(live())await review(receipt);
         }catch(e){
           if(!live())return;
+          if(data.archives){
+            refresh();
+            return review(e.status>=400&&e.status<500?e.message:
+              "Deletion unconfirmed. Check Trash and the refreshed list before trying again.");
+          }
           status.textContent=e.message;
-          const retry=node("button","quiet","Refresh list");
-          retry.onclick=review;
           section.prepend(status,retry);
         }
       };
-      section.append(status);
-      if(quiet.length)section.prepend(quietGroups(quiet,execute));
+      if(empty_archives?.total>0){
+        const archives=emptyArchives(empty_archives,execute);
+        archives.open=!!prior;
+        section.append(archives);
+      }
+      if(quiet.length)section.append(quietGroups(quiet,execute));
+      section.append(node("p","",items.length?
+        "Inbox checks since the last start. Review the messages before moving them to Trash. Owner chats stay put.":
+        "No matching inbox checks since the last start."));
       if(items.length){
         const all=node("input");all.type="checkbox";
         const label=node("label","trash-row");label.append(all,node("strong","","Select all ("+items.length+")"));
@@ -291,9 +355,9 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         b.onclick=()=>execute({restore:entry.id});
         section.append(b);
       }
-    }catch(e){if(live())section.replaceChildren(node("p","",e.message));}
+    }catch(e){if(live())section.replaceChildren(status,node("p","",e.message),retry);}
   }
-  $("organize").ontoggle=review;
+  $("organize").ontoggle=()=>review();
   return {update,seen,visibility,release,clear(){
     release();
     serial++;clearTimeout(hiddenTimer);current=[];ready=false;reads.clear();sent.clear();closeAlerts();

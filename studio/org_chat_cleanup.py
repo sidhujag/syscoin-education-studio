@@ -81,7 +81,7 @@ def _cues(db, start, ids):
     turns={}
     for actor,at in db.execute("""SELECT e.member_id,e.created_at FROM org_events e
             JOIN org_chat_log l ON l.event_id=e.id WHERE e.created_at>=? AND
-            (e.id IN (SELECT value FROM json_each(?)) OR l.thread LIKE 'trash:%')""",
+            (e.id IN (SELECT value FROM json_each(?)) OR (l.thread LIKE 'trash:%' AND l.thread NOT LIKE 'trash:archive:%'))""",
             (start,store.compact(ids))):
         turns.setdefault(actor,set()).add(at)
     state={"agenda":[],"notes":[],"minds":[],"progress":[],"outlooks":[]}
@@ -121,17 +121,22 @@ def _preview(db,now):
     items=list(_eligible(db,now,start,boundary))
     cues=_cues(db,start,[post["id"] for item in items for post in item["posts"]]) if items else {}
     digest=sha256(store.compact([start,boundary,items,cues]).encode()).hexdigest()
-    batches=[dict(r) for r in db.execute("""SELECT t.id,t.at,t.rooms,t.posts,e.id AS first_message,
+    batches=[dict(r) for r in db.execute("""SELECT t.id,t.at,t.rooms,t.posts,coalesce(e.id,json_extract(t.originals,'$.archives[0]')) AS first_message,
             e.member_id AS sender,e.peer_id AS recipient FROM org_chat_trash t
-            JOIN org_events e ON e.id=json_extract(t.originals,'$.messages[0]')
+            LEFT JOIN org_events e ON e.id=json_extract(t.originals,'$.messages[0]')
             ORDER BY t.at DESC,e.id DESC""")] if installed(db) else []
     return dict(start=start,digest=digest,items=items,deleted=batches,
                 reminders=[r["title"] for r in cues.get("agenda",())]),cues
 
 
-def preview(db,now):
-    from . import org_groups
-    return dict(_preview(db,now)[0], quiet=org_groups.quiet(db,now))
+def preview(db,now,*,page=1):
+    from . import org_empty_archives, org_groups
+    current=org_groups.groups(db,now)
+    info=dict(_preview(db,now)[0], quiet=org_groups.quiet(db,now,current=current))
+    archives=org_empty_archives.candidates(db,current)
+    if archives:
+        info["empty_archives"]=org_empty_archives.preview(archives,_stopped(db,now),page)
+    return info
 
 
 def suppressed(db,key):
@@ -173,12 +178,19 @@ def _rewind(db,now,start):
         db.execute("DELETE FROM org_brief_wakes WHERE member_id=? AND advanced_at=?",(member,at))
 
 
+def _stopped(db,now):
+    return not store.settings(db)["enabled"] and not db.execute(
+            "SELECT 1 FROM org_turns WHERE status IN ('preparing','working') AND deadline>?",(now,)).fetchone()
+
+
 def move(db,now,data):
-    if store.settings(db)["enabled"] or db.execute(
-            "SELECT 1 FROM org_turns WHERE status IN ('preparing','working') AND deadline>?",(now,)).fetchone():
+    if not _stopped(db,now):
         raise store.Conflict("Stop work and let current turns finish first.")
     if set(data)=={"restore"}:
-        return _restore(db,data["restore"])
+        return _restore(db,data["restore"],now)
+    if "archives" in data:
+        from . import org_empty_archives
+        return org_empty_archives.move(db,now,data)
     if (set(data)!={"digest","selected"} or not isinstance(data["selected"],list)
             or not data["selected"] or not all(isinstance(i,str) for i in data["selected"])):
         raise ValueError("Select the discussions to remove.")
@@ -190,10 +202,6 @@ def move(db,now,data):
     items=[i for i in current["items"] if i["key"] in selected]
     if current["digest"]!=data["digest"] or len(items)!=len(selected):
         raise store.Conflict("Conversations changed. Review the current list before deleting.")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_trash(id TEXT PRIMARY KEY,at INTEGER NOT NULL,
-                rooms INTEGER NOT NULL,posts INTEGER NOT NULL,originals TEXT NOT NULL)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_closed_chats(id INTEGER PRIMARY KEY REFERENCES org_chat_groups(id),
-                batch TEXT NOT NULL REFERENCES org_chat_trash(id))""")
     groups=[int(i["thread"].split(":")[1]) for i in items if i["revision"]]
     ids=[p["id"] for i in items for p in i["posts"]]
     state=cues if len(items)==len(current["items"]) else {}
@@ -203,8 +211,18 @@ def move(db,now,data):
         db.execute(f"UPDATE org_minds SET {field}='' WHERE id=?",(actor,))
     for ident in state.get("notes",()):
         db.execute("UPDATE org_notes SET withdrawn_at=? WHERE id=?",(now,ident))
-    state["messages"]=ids
     state["wakes"]=_wakes(db,ids)
+    _trash(db,now,batch,groups,ids,state)
+    _rewind(db,now,current["start"])
+    return {"deleted":batch}
+
+
+def _trash(db,now,batch,groups,ids,state):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_trash(id TEXT PRIMARY KEY,at INTEGER NOT NULL,
+                rooms INTEGER NOT NULL,posts INTEGER NOT NULL,originals TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_closed_chats(id INTEGER PRIMARY KEY REFERENCES org_chat_groups(id),
+                batch TEXT NOT NULL REFERENCES org_chat_trash(id))""")
+    state["messages"]=ids
     state["members"]=[list(row) for row in db.execute("""SELECT group_id,member_id,joined_after,seen
         FROM org_chat_members WHERE group_id IN (SELECT value FROM json_each(?))""",(store.compact(groups),))]
     db.execute("INSERT INTO org_chat_trash VALUES(?,?,?,?,?)",(batch,now,len(groups),len(ids),store.compact(state)))
@@ -212,23 +230,23 @@ def move(db,now,data):
         db.execute("INSERT INTO org_closed_chats VALUES(?,?)",(group,batch))
         db.execute("DELETE FROM org_chat_members WHERE group_id=?",(group,))
         db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(group,))
-    db.executemany("UPDATE org_chat_log SET thread='trash:'||thread WHERE event_id=?",((k,) for k in ids))
+    prefix="trash:archive:" if "archives" in state else "trash:"
+    db.executemany("UPDATE org_chat_log SET thread=?||thread WHERE event_id=?",((prefix,k) for k in ids))
     db.executemany("UPDATE org_events SET unread=0 WHERE id=?",((k,) for k in ids))
     db.executemany("DELETE FROM org_delivery WHERE event_id=?",((k,) for k in ids))
-    _rewind(db,now,current["start"])
-    return {"deleted":batch}
 
 
-def _restore(db,key):
+def _restore(db,key,now):
     if not installed(db) or not isinstance(key,str):
         raise ValueError("Choose a deleted conversation batch.")
     row=db.execute("SELECT * FROM org_chat_trash WHERE id=?",(key,)).fetchone()
     if not row:
         raise store.Conflict("Refresh the deleted conversations.")
     state=json.loads(row["originals"])
+    prefix="trash:archive:" if "archives" in state else "trash:"
     for key_id in state["messages"]:
-        db.execute("""UPDATE org_chat_log SET thread=substr(thread,7)
-                   WHERE event_id=? AND thread LIKE 'trash:%'""",(key_id,))
+        db.execute("""UPDATE org_chat_log SET thread=substr(thread,?)
+                   WHERE event_id=? AND thread LIKE ?""",(len(prefix)+1,key_id,prefix+"%"))
     for group,actor,joined,seen in state["members"]:
         db.execute("""INSERT INTO org_chat_members SELECT ?,?,?,max(?,coalesce(
              (SELECT max(event_id) FROM org_chat_log WHERE thread='group:'||?),0))
@@ -242,4 +260,10 @@ def _restore(db,key):
         db.execute("UPDATE org_notes SET withdrawn_at=NULL WHERE id=? AND withdrawn_at=?",(ident,row["at"]))
     db.execute("DELETE FROM org_closed_chats WHERE batch=?",(key,))
     db.execute("DELETE FROM org_chat_trash WHERE id=?",(key,))
+    if "archives" in state:
+        # The membership revision advanced on deletion. Keep restored rooms
+        # archived until a new post or explicit owner restore reopens them.
+        from . import org_groups
+        for group in org_groups.groups(db,now,state["archives"]).values():
+            org_groups._record(db,now,group,"owner","archived")
     return {"restored":True}

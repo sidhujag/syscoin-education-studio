@@ -175,10 +175,12 @@ def groups(db, now, ids=None, *, owner_chat=False):
     return rooms
 
 
-def quiet(db, now):
+def quiet(db, now, *, current=None):
     """Preview only untouched agent openings. Never hide an owner request in bulk."""
     result = []
-    for g in groups(db, now).values():
+    if current is None:
+        current = groups(db, now)
+    for g in current.values():
         s = g["status"]
         if (g["count"] != 1 or g["creator"] == "owner" or g["owner"] or g["held"]
                 or g["last_held"]

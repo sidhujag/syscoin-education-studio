@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 # Run from the checkout, or copy this file and cloud_machine.py side by side.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"studio"))
-from cloud_machine import metrics, local_image, run_job, idle
+from cloud_machine import IMAGE_ISSUES, check_image, metrics, run_job, idle
 
 
 def pairing(source):
@@ -60,6 +60,11 @@ def report(origin,token,data):
     return "unpaired" if item.get("unpaired") else "accepted" if item.get("ok") is True else "unavailable"
 
 
+def preflight():
+    image, issue = check_image()
+    return image, "" if image else IMAGE_ISSUES.get(issue,"Docker image check inconclusive")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", help="Example: https://studio.example.org")
@@ -77,16 +82,29 @@ def main():
         data["hostname"] = args.label
     if args.check:
         print(json.dumps({**data, **metrics()}))
+        if args.jobs:
+            image, reason = preflight()
+            if not image:
+                print(reason,file=sys.stderr)
+                return 2
+            print("Local python:3.12-slim image confirmed",file=sys.stderr)
         return 0
     if not args.origin:
         parser.error("Pass the HTTPS Studio origin.")
     try:
         if args.once and args.jobs:
             parser.error("--once is for reporting only.")
-        image=local_image() if args.jobs else None
-        token = pairing(args.token_file)
+        token, previous = None, ""
         pending = {}
         while True:
+            image, reason = preflight() if args.jobs else ("","")
+            if reason and reason!=previous:
+                print(reason,file=sys.stderr)
+            previous = reason
+            if token is None:
+                if reason:
+                    return 2
+                token = pairing(args.token_file)
             try:
                 sample = metrics()
                 ready = bool(image and idle(sample))
@@ -96,7 +114,11 @@ def main():
                     if reply.get("ok"):
                         pending = {}
                         if "job" in reply:
-                            pending = {"job":reply["job"],"output":run_job(image,reply["program"])}
+                            # Resolve the same local image again before execution. A pending
+                            # receipt must still go back if the image disappears afterwards.
+                            current, _ = check_image()
+                            output = run_job(image,reply["program"]) if ready and current==image else "failed"
+                            pending = {"job":reply["job"],"output":output,"image":image}
                             continue
                     elif reply.get("unpaired"):
                         return 1
@@ -105,7 +127,7 @@ def main():
             print("Capacity report "+outcome,flush=True)
             if args.once or outcome == "unpaired":
                 return 0 if outcome == "accepted" else 1
-            time.sleep(15 if image else 45)
+            time.sleep(15 if args.jobs else 45)
     except (OSError,ValueError,EOFError,subprocess.SubprocessError):
         print("Check the HTTPS origin and code. Token files must be private (0400 or 0600).",file=sys.stderr)
         return 2

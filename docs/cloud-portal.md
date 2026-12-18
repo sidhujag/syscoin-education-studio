@@ -30,6 +30,7 @@ questions and requests for a decision keep their usual delivery paths.
 | `STUDIO_PORTAL_ALIAS` | Optional second exact HTTPS origin for this same portal. Register it on the same Google client before use. Each address has its own sign-in session. |
 | `CLOUD_GOOGLE_CLIENT_ID` | The web client ID |
 | `CLOUD_OWNER_EMAIL` | One verified Gmail or Google Workspace account |
+| `CLOUD_CALENDAR_READER`, `CLOUD_CALENDAR_PROVIDER` | Optional production-only service account address and workload identity provider for [read-only invitation checks](cloud-worker.md#calendar-invitation-checks). |
 | `CLOUD_VIEWERS` | Optional comma-separated list of other Gmail or Google Workspace accounts for the read-only team view. Viewers can opt in to [community projects](community.md) by individual invitation. |
 | `DATABASE_URL` | TLS connection string. For [Neon](https://neon.com/docs/connect/connection-pooling), use the pooled URL with `sslmode=require&channel_binding=require`. Other providers must specify `sslmode` as `require`, `verify-ca` or `verify-full`. |
 | `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |

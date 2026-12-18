@@ -139,7 +139,8 @@ def _report(service, db, cipher):
                 result["providers"][slot]["hint"]=""
         result["public"] = org_public.view(org,now)
         result["compute"] = org_compute.overview(org,now)
-        for item in org_fleet.inventory(org,now):
+        revisions={key:server["revision"] for key,server in result["servers"].items()}
+        for item in org_fleet.inventory(org,now,revisions=revisions):
             if item["slot"] in result["servers"]:
                 result["servers"][item["slot"]].update({k:item[k] for k in
                     ("available","issue","service","cpu_reason") if k in item})
@@ -162,12 +163,14 @@ def capacity(service):
                 floor(extract(epoch FROM last_seen))::bigint,
                 last_seen > statement_timestamp()-interval '90 seconds' AND last_seen <= statement_timestamp(),
                 metrics FROM studio_resources WHERE slot=ANY(%s) OR slot LIKE 'server-%%' ORDER BY slot""", (list(SERVERS),))
+            rows=list(rows)
+            revisions={r[0]:r[1] for r in rows}
             items = [dict(slot=r[0],label=hosts.profile(r[0],value)["label"],observed_at=r[5],
                           recent=bool(r[6]),**(_metrics(r[7]) if r[6] else {}))
                      for r in rows if (value:=_open(cipher,r))]
         from . import org_fleet,org_store
         with org_store.database(service.swarm.db_path) as db:
-            latest={x["slot"]:x for x in org_fleet.inventory(db,int(time.time()))}
+            latest={x["slot"]:x for x in org_fleet.inventory(db,int(time.time()),revisions=revisions)}
         for item in items:
             state=latest.get(item["slot"],{})
             if item["recent"]:

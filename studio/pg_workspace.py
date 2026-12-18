@@ -81,6 +81,11 @@ class Workspace:
             pg.execute("""CREATE TABLE IF NOT EXISTS studio_calendar_check(
                 id integer PRIMARY KEY CHECK(id=1), seen timestamptz NOT NULL,
                 deployment text NOT NULL, ok boolean NOT NULL)""")
+            # Independent of the Meet watch. One short-lived display snapshot
+            # cannot select a participant or confer permission to contact guests.
+            pg.execute("""CREATE TABLE IF NOT EXISTS studio_invitation_check(
+                binding text PRIMARY KEY, claim text NOT NULL,
+                started timestamptz NOT NULL, seen timestamptz, state text NOT NULL, matches jsonb NOT NULL)""")
             if pg.execute("SELECT to_regclass('studio_workspace') IS NULL").fetchone()[0]:
                 pg.execute("""CREATE TABLE studio_workspace (
                     id integer PRIMARY KEY CHECK(id=1), format integer NOT NULL,

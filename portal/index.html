@@ -116,7 +116,8 @@
 <dl class="scope">
 <dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public projects in Vercel Sandbox.</dd>
 <dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
-<dt>Google Meet</dt><dd><span id="calendar-health">Calendar status unavailable.</span> The voice host can run on a team server.</dd>
+<dt>Google Calendar · Next 24 hours</dt><dd id="invitation-health">Invitation status unavailable.</dd>
+<dt>Google Meet connector</dt><dd><span id="calendar-health">Meet connector status unavailable.</span> The voice host can run on a team server.</dd>
 <dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
 </dl>
 </div>
@@ -194,11 +195,11 @@
 </details>
 <details class="panel" id="resources">
 <summary>Resources <span class="pill">Optional</span></summary>
-<p>Connect a project account, server, inbox or rental account.</p>
+<p>Connect shared services here. Keep each member’s personal credentials separate.</p>
 <div class="row"><span id="resource-status" role="status"></span><button id="resource-refresh">Refresh</button></div>
 <details id="project-accounts" hidden>
-<summary>Project accounts · X and Reddit</summary>
-<p>Use a disclosed project account. A person handles signup, approval and replies.</p>
+<summary>Project accounts · Shared X and Reddit</summary>
+<p>Choose one operator per project account. Standing permissions control which API actions they can take. A person handles signup, approval and replies.</p>
 <form id="project-connect" autocomplete="off">
 <label for="project-service">Platform</label>
 <select id="project-service"><option value="x">X</option><option value="reddit">Reddit</option></select>
@@ -369,6 +370,7 @@
 <section id="person-more" hidden>
 <p id="description"></p>
 <small id="member-schedule" hidden></small>
+<small id="member-calendar" hidden></small>
 <details id="member-preferences" hidden>
 <summary>Voice and memory</summary>
 <div class="preference-fields">

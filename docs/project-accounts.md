@@ -2,6 +2,8 @@
 
 Project accounts start disconnected. A fresh owner can connect one X account and one Reddit account per workspace in **Settings → Resources → Project accounts**. Use a dedicated project identity with an education or support purpose. Choose an active Studio operator and name the human who handles platform authorization, disputes, renewals and removals.
 
+Use this page for an organization’s shared identity. You can assign different operators to X and Reddit. Reading and publishing have separate permissions. Neither exposes the platform login to the operator. A member’s [private records](member-records.md) are separate. Do not enter personal passwords here.
+
 ## Before connecting
 
 - **X.** Complete [official signup](https://x.com/signup) and [developer registration](https://console.x.com/) directly. Set the [automated account label and human link](https://help.x.com/en/using-x/automated-account-labels) and comply with the [automation rules](https://help.x.com/en/rules-and-policies/x-automation). Authorize the account through the approved app's [OAuth flow](https://docs.x.com/fundamentals/authentication/oauth-2-0/user-access-token). Include `tweet.read` and `users.read`, adding `tweet.write` only for publishing. Studio never sends automated replies or DMs.

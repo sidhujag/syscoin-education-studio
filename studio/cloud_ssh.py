@@ -135,6 +135,10 @@ def call(config, job=None, *, timeout=21):
                 if config["unit"] else status!="") or not isinstance(result["image"],str)
                 or result["image"] and not re.fullmatch(r"sha256:[a-f0-9]{64}",result["image"])):
             raise ValueError()
+        if config["jobs"] and not result["image"]:
+            issue = result.get("image_issue")
+            if isinstance(issue,str) and issue in cloud_machine.IMAGE_ISSUES:
+                return sample, status, "", cloud_machine.IMAGE_ISSUES[issue]
         return sample, status, result["image"] if config["jobs"] else ""
     except Exception as e:
         if type(e).__name__=="HostKeyNotVerifiable":

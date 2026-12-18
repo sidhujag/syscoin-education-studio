@@ -90,11 +90,14 @@ def _schedule(service, interval, heartbeat):
     if getattr(service,"org_pull",None) is not None:
         queues += (cloud_pull,)
     monitors = (cloud_rental.tick, cloud_servers.tick)
+    reader = getattr(service,"calendar_reader",None)
+    calendar = (reader.tick,) if reader is not None else ()
     dispatchers = {}
     # Leave space for public readings and all five external ledgers, even
     # while regular model turns occupy every authorized organization slot.
+    extra = len(monitors)+len(queues)+len(calendar)+6
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
-          ThreadPoolExecutor(max_workers=service.config.workers+len(monitors)+len(queues)+6,thread_name_prefix="organization") as workers):
+          ThreadPoolExecutor(max_workers=service.config.workers+extra,thread_name_prefix="organization") as workers):
         while not stop.is_set():
             revision=None
             try:
@@ -156,6 +159,10 @@ def _schedule(service, interval, heartbeat):
                             hints = {}
                         elif enabled:
                             registered = ctl["epoch"]
+                    # A stopped team can still monitor Calendar. A running one
+                    # needs the current worker, including after a cold Start.
+                    if calendar and polling and pulse and (not ctl["enabled"] or (enabled and registered==ctl["epoch"])):
+                        scheduled += calendar
                     for task in scheduled:
                         prior=dispatchers.get(task)
                         if stop.is_set() or prior and not prior.done():

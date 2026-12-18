@@ -116,6 +116,8 @@ Use **Settings → Resources** to add capacity. Members choose from the same ava
 - **Share spare CPU** allows one offline Docker job at a time on an idle server with Docker access and the python:3.12-slim image already present. An alternative to SSH is the [reporter](../scripts/studio_reporter.py). Use the command under **Pair without SSH** from the checkout and add the optional `--jobs` flag to share compute. The worker sends no member chat or login information with the job.
 - **Runpod** and **Clore** each require a provider key and separate rental permission. Studio checks the balance and price before requesting capacity for up to an hour. A blank allowance permits the full usable balance. Rentals currently run numeric calculations. Runpod also offers a large CPU option. Check active orders with the provider when disabling new rentals.
 
+If **Resources** shows a live server with unavailable CPU capacity, read the reason beside that server. The worker checks the local Docker image with the configured server account. Missing software, a missing image and a denied connection require different fixes. A status check never installs software, starts Docker or changes account permissions. On a reporting host, run `python3 scripts/studio_reporter.py --slot sequencer --check --jobs` with the matching slot and service account to run the same check locally.
+
 Engineering receives an alert if a monitored service stays unhealthy, the machine is under sustained pressure or reports go missing. Scheduled checks and alerts require the worker. On a private call, a member with infrastructure access can refresh capacity even when the team is stopped. Each pass checks up to eight paired SSH servers, oldest report first. It uses the saved host identities and runs only the normal monitoring check. It never dispatches jobs or pulls images. A failed check leaves the previous report to age and withdraws the CPU offer. Reporter-only machines send their own readings.
 
 Open **Settings → Resources → Recent compute results** to see complete numeric results and identify cache hits. See [Repeating a numeric experiment](compute.md) for a seeded benchmark, independent rerun and interpretation of negative findings.
@@ -134,7 +136,15 @@ Members can request their own inbox, defer, or ask for help. Managers can reques
 
 The member’s private chat shows their verified invite address. The worker checks ownership before linking an inbox. During team work, members receive notification counts and types. A notification alone cannot authorize sending mail, spending or entering a meeting. Removing a provider key stops new requests with that key. It leaves the provider’s inboxes in place.
 
-Settings shows how many linked inboxes the worker checked in the last five minutes. The separate Calendar status reflects recent invitation checks by the Meet host. A successful Calendar check does not establish participant admission or two-way audio.
+Settings shows how many linked inboxes the worker checked in the last five minutes.
+
+## Calendar invitations
+
+Use your existing Google calendar. Add the verified email shown in each member’s private chat to a confirmed timed event that you organize. Invite everyone who should join. An agent can ask an invited teammate to come along. Only an organizer with calendar access can add the guest through this setup.
+
+With [invitation checks](cloud-worker.md#calendar-invitation-checks) configured, **Google Calendar** reports how many member invitations the worker found across ongoing events and the next 24 hours. Two invited members count as two matches. The profile shows the earliest unexpired match. A member can consult up to six in a private owner conversation. A failed or stale check leaves the calendar unknown.
+
+**Google Meet connector** reports the voice host’s own checks. Seeing an invitation does not confirm admission, start a call or send a reply.
 
 ## Google Meet
 

@@ -16,6 +16,14 @@ def _digest(*values):
     return sha256(store.compact(values).encode()).hexdigest()
 
 
+def display_title(label, fallback="Google Meet"):
+    title=" ".join(normalize("NFKC",label).split()) if isinstance(label,str) else ""
+    if (not re.fullmatch(r"[\w '’:,?!()+–—-]{1,96}",title)
+            or re.search(r"\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b",title,re.I)):
+        return fallback
+    return title
+
+
 def target(invite, event, owner):
     """Called only for Calendar-validated occurrences. Discard raw event details here."""
     sender=cloud_identity._email(event["organizer"]["email"])
@@ -32,10 +40,7 @@ def target(invite, event, owner):
     # Different summaries can have the same display title. Bind the exact
     # source to the reply without retaining it or changing Meet admission.
     summary=sha256(label.encode("utf-8","surrogatepass")).hexdigest() if isinstance(label,str) else None
-    title=" ".join(normalize("NFKC",label).split()) if isinstance(label,str) else ""
-    if (not re.fullmatch(r"[\w '’:,?!()+–—-]{1,96}",title)
-            or re.search(r"\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b",title,re.I)):
-        title="Google Meet"
+    title=display_title(label)
     return dict(actor=invite.actor,address=invite.address,origin=origin,sender=sender,
                 title=title,at=invite.start,ends=invite.end,
                 binding=_digest(invite.room,invite.binding,event["end"]["dateTime"],title,summary))
@@ -45,7 +50,7 @@ def _installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_invited'").fetchone()
 
 
-def _mailboxes(db):
+def mailboxes(db):
     addresses=cloud_calendar.contacts(db)
     return {actor:(addresses[actor],_digest(addresses[actor],provider,account))
             for actor,provider,account,handle in db.execute("""SELECT member_id,provider,account_id,handle
@@ -69,7 +74,7 @@ def sync(db, owner, generation, checked, now, targets):
     db.execute("DELETE FROM org_invited")
     if not targets or not checked<=now<checked+org_attendance.FRESH:
         return
-    verified=_mailboxes(db)
+    verified=mailboxes(db)
     groups=defaultdict(list)
     for t in targets:
         if t["ends"]>now and t["sender"]==cloud_identity._email(owner):
@@ -96,7 +101,7 @@ def offers(db, actor, now):
         (actor,now,now-org_attendance.FRESH,now)).fetchall()
     if not rows:
         return []
-    _,mailbox=_mailboxes(db).get(actor,(None,None))
+    _,mailbox=mailboxes(db).get(actor,(None,None))
     # Time can cross an overlap between polls. A future collision cannot
     # authorize a speculative reply or silence an unambiguous current invite.
     active=sum(r["at"]<=now for r in rows)

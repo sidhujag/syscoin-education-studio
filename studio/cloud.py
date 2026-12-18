@@ -186,7 +186,7 @@ class Service:
             return response(organization.act(self.swarm,dict(data,action="decision")))
         if op in ("inbox","seen","cleanup"):
             from . import org_chat_cleanup
-            writing=op=="seen" or (op=="cleanup" and bool(data))
+            writing=op=="seen" or (op=="cleanup" and bool(data) and set(data)!={"page"})
             with org_store.database(self.swarm.db_path,write=writing) as db:
                 now=int(time.time())
                 if op=="inbox":
@@ -195,7 +195,8 @@ class Service:
                     if set(data)!={"thread","through"}:
                         raise ValueError("Choose a conversation and its latest visible message.")
                     return response(org_chat.seen(db,data))
-                return response(org_chat_cleanup.move(db,now,data) if writing else org_chat_cleanup.preview(db,now))
+                return response(org_chat_cleanup.move(db,now,data) if writing else
+                                org_chat_cleanup.preview(db,now,page=data.get("page",1)))
         if op=="reply":
             from . import cloud_direct
             # The provider call must run outside the save transaction.
@@ -596,6 +597,7 @@ def routes(service=None):
         allowed = ({"op","member","before"} if op in ("messages","conversation") else
                    {"op","member"} if op=="member-inspection" else
                    {"op","job","before"} if op=="engineering" else
+                   {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
             return error(400, "Invalid query.")
@@ -633,8 +635,12 @@ def routes(service=None):
                 return error(400, "Invalid request.")
             if op=="voice" and len(raw)>12288 and (not isinstance(data,dict) or data.get("action")!="update"):
                 return error(413, "Request too large.")
-            if not _valid_body(op,data):
+            if not _valid_body(op,data) or (op=="cleanup" and "page" in data):
                 return error(400, "Invalid request.")
+        elif op=="cleanup" and "page" in query:
+            if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
+                return error(400,"Choose a valid archive page.")
+            data={"page":int(query["page"])}
         elif op == "briefing":
             data = {k:query[k] for k in ("kind","page","project_page","item") if k in query}
         elif op == "engineering":

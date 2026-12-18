@@ -72,6 +72,7 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       }else if(op==="engineering"&&url.searchParams.has("job")){
         expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
       }
+      if(op==="cleanup"&&url.searchParams.has("page"))expected.push("page");
       if(op==="briefing"){
         if(url.searchParams.has("item"))expected.push("item");
         if(url.searchParams.has("kind"))expected.push("kind");
@@ -3594,6 +3595,122 @@ test("Restoring the last group on an older page returns to the groups that remai
   await p.click("#close");
   await p.locator("#conversations button:has-text('Recent room')").waitFor();
   assert.equal(await p.isVisible("#chat-back"),false);
+});
+
+function emptyArchivePage(total,stopped=true,digest="a".repeat(64)){
+  return {total,stopped,digest,rows:Array.from({length:Math.min(total,128)},(_,i)=>({
+    key:(i+1).toString(16).padStart(32,"0"),group_id:i+1,title:"Same title",
+    sender:i?"dev-1":"eng",preview:i?"Same post":"One post "+"a".repeat(200)}))};
+}
+
+async function openEmptyArchives(p,open){
+  await open("/#activity");
+  await p.click("#open-inbox");await p.click("#organize>summary");
+  await p.click("#empty-archives>summary");
+  return p.locator("#empty-archives");
+}
+
+for(const width of [320,1180]){
+  test("Empty archives delete only the confirmed selection and restore its batch at "+width,async t=>{
+    const {p,open,handlers,posts}=await inboxFixture(t,width);
+    const original=emptyArchivePage(3),remaining=emptyArchivePage(1,true,"b".repeat(64));
+    let deleted=false;
+    handlers.inbox=()=>({unread:0,latest:[]});
+    handlers.cleanup=data=>{
+      if(data?.restore){deleted=false;return {restored:true};}
+      if(data){deleted=true;return {deleted:"batch-7",count:2};}
+      return {digest:"separate",items:[{key:"msg",title:"Other check",thread:"pair:coordinator:eng",
+        posts:[{actor:"coordinator",id:22,body:"Unrelated question"}]}],reminders:["Still due"],
+        quiet:[{title:"Active group",group_id:55,sender:"eng",preview:"Still active",key:"quiet"}],
+        deleted:deleted?[{rooms:2,posts:2,id:"batch-7",first_message:5}]:[],
+        empty_archives:deleted?remaining:original};
+    };
+    const panel=await openEmptyArchives(p,open),area=p.locator("#cleanup-results");
+    await area.getByRole("checkbox",{name:/Other check/}).check();
+    await area.getByText("Quiet groups (1)").click();
+    await area.getByText("Select all quiet groups").click();
+    const button=panel.getByRole("button",{name:/Delete selected/});
+    assert.ok(await button.isDisabled());
+    await panel.getByRole("checkbox",{name:/Group #2 · Alex Reed/}).check();
+    await panel.getByRole("checkbox",{name:/Group #3 · Alex Reed/}).check();
+    assert.equal(await button.innerText(),"Delete selected (2)");
+    assert.equal(await area.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+    let prompt;
+    p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await button.click();
+    assert.match(prompt,/2 selected empty archives to Trash/);
+    assert.equal(posts.length,0);
+    p.once("dialog",d=>d.accept());await button.click();
+    await area.getByText("Moved 2 empty archives to Trash.").waitFor();
+    await area.getByText("Empty archives (1)",{exact:true}).waitFor();
+    assert.deepEqual(posts,[{op:"cleanup",body:{archives:original.digest,selected:original.rows.slice(1).map(x=>x.key)}}]);
+    await area.getByRole("button",{name:/Restore 2 groups.*#5/}).click();
+    await area.getByText("Empty archives (3)",{exact:true}).waitFor();
+    assert.deepEqual(posts[1],{op:"cleanup",body:{restore:"batch-7"}});
+    assert.equal(posts.length,2);
+    await area.getByText("1 matching reminder").waitFor();
+  });
+
+  test("Empty archives delete all uses the full count across pages at "+width,async t=>{
+    const {p,open,handlers,posts}=await inboxFixture(t,width);
+    const page=emptyArchivePage(217);
+    handlers.inbox=()=>({unread:0,latest:[]});
+    handlers.cleanup=data=>data?{deleted:"all",count:217}:posts.length?
+      {items:[],deleted:[{id:"all",rooms:217,posts:217,first_message:1}]}:
+      {items:[],deleted:[],empty_archives:page};
+    const panel=await openEmptyArchives(p,open);
+    assert.equal(await panel.getByRole("checkbox").count(),128);
+    assert.match(await panel.innerText(),/Showing the first 128 of 217/);
+    await panel.getByRole("checkbox").first().check();
+    const all=panel.getByRole("button",{name:"Delete all empty archives (217)"});
+    let message;
+    p.once("dialog",d=>{message=d.message();return d.dismiss();});await all.click();
+    assert.match(message,/all 217 empty archives across every page to Trash/);
+    assert.match(message,/reminders/);assert.match(message,/restore/);
+    assert.equal(posts.length,0);
+    assert.equal(await p.locator("#chat-inbox").evaluate(e=>e.scrollWidth-e.clientWidth),0);
+    p.once("dialog",d=>d.accept());await all.click();
+    await p.getByText("Moved 217 empty archives to Trash.").waitFor();
+    await p.getByRole("button",{name:/Restore 217 groups/}).waitFor();
+    assert.equal(await panel.count(),0);
+    assert.deepEqual(posts,[{op:"cleanup",body:{archives:page.digest,all:true}}]);
+  });
+}
+
+test("Empty archives changed while open are rechecked and locked while work runs",async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,320);
+  handlers.inbox=()=>({unread:0,latest:[]});
+  const page=emptyArchivePage(3);
+  handlers.cleanup=data=>data?{error:"The archive list changed.",status:409}:
+    {items:[],deleted:[],empty_archives:posts.length?emptyArchivePage(2,false,"d".repeat(64)):page};
+  const panel=await openEmptyArchives(p,open);
+  await panel.getByRole("checkbox").first().check();
+  p.once("dialog",d=>d.accept());await panel.getByRole("button",{name:/Delete selected/}).click();
+  await p.getByText("The archive list changed.").waitFor();
+  await p.getByText("Empty archives (2)",{exact:true}).click();
+  await panel.getByText(/Stop the team/).waitFor();
+  assert.equal(await panel.locator("input:enabled,button:enabled,input:checked").count(),0);
+  assert.deepEqual(posts,[{op:"cleanup",body:{archives:page.digest,selected:[page.rows[0].key]}}]);
+});
+
+for(const failure of ["drop","bad count"])test("Empty archives recheck an unconfirmed receipt without resubmitting "+failure,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,390);
+  const page=emptyArchivePage(4);
+  let retry=false;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.cleanup=data=>{
+    if(data)return failure==="drop"?"drop":{deleted:"batch",count:3};
+    if(!posts.length)return {items:[],deleted:[],empty_archives:page};
+    if(!retry){retry=true;return {error:"Temporary outage",status:503};}
+    return {items:[],deleted:[{id:"batch",rooms:4,posts:4,first_message:8}]};
+  };
+  const panel=await openEmptyArchives(p,open);
+  p.once("dialog",d=>d.accept());await panel.getByRole("button",{name:/Delete all/}).click();
+  await p.getByText(/Deletion unconfirmed/).waitFor();
+  await p.getByText("Temporary outage").waitFor();
+  await p.getByRole("button",{name:"Refresh list"}).click();
+  await p.getByRole("button",{name:/Restore 4 groups/}).waitFor();
+  assert.equal(await p.getByText(/Moved .* to Trash/).count(),0);
+  assert.deepEqual(posts,[{op:"cleanup",body:{archives:page.digest,all:true}}]);
 });
 
 for(const width of [320,1180])test("Quiet group selection is independent of Trash at "+width,async t=>{
@@ -7289,4 +7406,34 @@ test("Agent hosting permits disconnect when fresh approval has expired",async t=
   await p.selectOption("#meet-pick","faucet");
   assert.equal(await p.isEnabled("#meet-toggle"),false);
   assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"disable",revision:1}}]);
+});
+
+test("Empty archives can review later pages, reset a changed list and select the final group",async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,320);
+  const page=emptyArchivePage(129),key="7".repeat(32);
+  let changed=true;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.cleanup=(data,before,job,params)=>{
+    if(data)return {deleted:"batch",count:1};
+    if(posts.length)return {items:[],deleted:[]};
+    const second=params.get("page")==="2";
+    const view=second?{...page,page:2,pages:2,rows:[{key,group_id:129,title:"Final room",sender:"eng",preview:"One"}]}:
+      {...page,page:1,pages:2};
+    if(second&&changed){view.digest="b".repeat(64);changed=false;}
+    return {items:[],deleted:[],empty_archives:view};
+  };
+  const area=await openEmptyArchives(p,open);
+  await area.getByText("Next archives").click();
+  await p.getByText("The archive list changed.",{exact:false}).waitFor();
+  await area.locator("summary").click();
+  await area.getByText("Next archives").click();
+  await area.getByText("Final room").waitFor();
+  await area.getByText("Previous archives").click();
+  await area.getByText("Next archives").click();
+  await area.getByRole("checkbox").check();
+  assert.equal(await area.getByText("Previous archives").isEnabled(),false);
+  p.once("dialog",d=>d.accept());
+  await area.getByText("Delete selected (1)").click();
+  await p.getByText("Moved 1 empty archive to Trash.").waitFor();
+  assert.deepEqual(posts,[{op:"cleanup",body:{archives:page.digest,selected:[key]}}]);
 });

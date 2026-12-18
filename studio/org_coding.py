@@ -67,10 +67,9 @@ def _latest(db, case_id):
 
 
 def applicable(db, job):
-    # A job from before independent workers were separated may still be
-    # queued. Fence pickup, later checks and sends without rewriting history.
-    from . import org_arrival_mail
-    if job["status"] in ACTIVE and job["engineer_id"] in org_arrival_mail.external(db):
+    # A builder can enter a private reading exercise after assignment.
+    # Recheck on pickup, at send and on completion without rewriting history.
+    if job["status"] in ACTIVE and job["engineer_id"] not in hosted_engineers(db):
         return False
     return bool(db.execute("""SELECT 1 FROM org_cases c
         JOIN org_members m ON m.id=c.lead_id AND m.active
@@ -192,8 +191,10 @@ def _new_case(db, now, data, description, lead):
 
 
 def hosted_engineers(db):
+    """Members available for sponsored engineering work, including reviews."""
     from . import org_arrival_mail
-    team = {r[0] for r in db.execute("SELECT id FROM org_members WHERE active AND sector='engineering'")}
+    team = {r[0] for r in db.execute("""SELECT id FROM org_members
+        WHERE active AND sector='engineering' AND id NOT IN (SELECT member_id FROM org_reading)""")}
     return team - org_arrival_mail.external(db)
 
 

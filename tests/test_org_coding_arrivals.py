@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, cloud_source, org_arrival_mail, org_arrivals, org_builder
-from studio import org_coding, org_formation, org_initiative, org_runtime, org_store as store
+from studio import org_coding, org_formation, org_initiative, org_projects, org_runtime, org_store as store
 from studio.agent import Agent
 from tests import test_org_ci_followup as ci, test_org_initiative as fixture
 from tests.test_org_formation import current, place
@@ -110,11 +110,71 @@ class AssignedEngineer(TestCase):
         self.f.request.assert_not_called()
         self.assertEqual(self.issue()["engineer_id"],"engineering")
 
+    def enable_builder(self, builder="rpc"):
+        self.f.update("UPDATE org_members SET active=1,retired_at=NULL,parent_id='engineering' WHERE id=?",builder)
+
     def marketing_grant(self, builder="rpc"):
         self.independent()
-        self.f.update("UPDATE org_members SET active=1,retired_at=NULL,parent_id='engineering' WHERE id=?",builder)
+        self.enable_builder(builder)
         self.team.decide(dict(self.team.permission(),actor="marketing"))
         self.team.wake("marketing")
+
+    def invitation(self):
+        return dict(action="invite",id=0,title="Clarity check",body="Which term needs an example?",
+                    lead_id="rpc",status="")
+
+    def invite_reader(self):
+        with store.database(self.f.path,write=True) as db:
+            org_projects.apply(db,store.member(db,"engineering"),self.f.now,self.invitation())
+            self.assertTrue(store.member(db,"rpc")["reading_project"])
+
+    def test_simultaneous_invitation_and_review_cannot_assign_a_reader(self):
+        self.marketing_grant()
+        self.assertTrue(self.f.tick(repo_change=fixture.PROPOSE))
+        self.assertTrue(self.f.tick(after=10,project=self.invitation(),repo_change=fixture.APPROVE))
+        self.team.reopen()
+        with store.database(self.f.path) as db:
+            self.assertTrue(store.member(db,"rpc")["reading_project"])
+            self.assertEqual(org_coding.hosted_engineers(db),{"engineering"})
+            self.assertFalse(list(org_initiative._available(db,"engineering",self.f.now)))
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_coding"))
+        self.assertEqual(self.issue()["engineer_id"],"engineering")
+
+    def test_reader_after_queue_prevents_pickup_until_available_again(self):
+        self.enable_builder()
+        job = self.issue()
+        self.assertEqual(job["engineer_id"],"rpc")
+        self.invite_reader()
+        self.team.reopen()
+        with store.database(self.f.path,write=True) as db:
+            self.assertIsNone(org_builder._claim(db,self.f.swarm,self.f.now+1))
+            org_projects.finish_reading(db,store.member(db,"rpc"),self.f.now+2,
+                                        dict(outcome="curious",why="An example would help."))
+            self.assertIn("rpc",org_coding.hosted_engineers(db))
+        self.assertEqual(self.team.job()["status"],"stale")
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
+        self.f.request.assert_not_called()
+        new = self.issue(case_id=job["case_id"],revision=job["revision"],previous_job_id=job["id"])
+        self.assertEqual(new["engineer_id"],"rpc")
+
+    def test_reader_after_reservation_blocks_the_first_paid_request(self):
+        self.enable_builder()
+        self.assertEqual(self.issue()["engineer_id"],"rpc")
+        with store.database(self.f.path,write=True) as db:
+            claim = org_builder._claim(db,self.f.swarm,self.f.now)
+        work = org_builder.Assignment(self.f.swarm,lambda:self.f.now,*claim)
+        work.repo = self.f.one("SELECT * FROM org_repositories")
+        work.source = "local fixture"
+        def reserve(*args,before_send,**kwargs):
+            self.invite_reader()
+            before_send()
+            self.fail("An active reader reached a sponsored build.")
+        self.f.request.side_effect = reserve
+        with patch.object(cloud_source,"verify"), self.assertRaises(org_runtime.Interrupted):
+            work.ask({}, {}, "Check the issue.")
+        self.f.request.assert_called_once()
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_turns WHERE charged"))
+        self.assertEqual(self.team.job()["calls"],0)
 
     def retire_builder(self):
         with store.database(self.f.path,write=True) as db:

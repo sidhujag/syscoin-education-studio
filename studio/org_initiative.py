@@ -54,7 +54,6 @@ def targets(db, now):
         return
     reviewers = [r[0] for r in db.execute("""SELECT id FROM org_members
         WHERE rank='manager' AND id IN (SELECT value FROM json_each(?))
-        AND id NOT IN (SELECT member_id FROM org_reading)
         ORDER BY (parent_id='coordinator') DESC,id LIMIT 2""",
         (store.compact(sorted(engineers)),))]
     if not reviewers:

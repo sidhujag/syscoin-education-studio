@@ -225,7 +225,8 @@ class TrialRules(TestCase):
 
     def test_no_local_reproduction_retains_independent_measurements(self):
         for instruction in ("Do not reproduce them locally.", "Do not use the Studio compute pool.",
-                            "Don't repeat the measurements."):
+                            "Don't repeat the measurements.", "Do not reproduce the four executions locally.",
+                            "Do not run four executions.", "Never re-run the four trials."):
             with self.subTest(instruction=instruction):
                 task=dict(kind="research",brief="Summarize the four executions described by its authors.",
                           criterion="Cite the published values only. "+instruction)
@@ -233,6 +234,22 @@ class TrialRules(TestCase):
                 self.assertEqual(org_evidence._rule(task,False,OBSERVE),OBSERVE)
                 task["criterion"]+=" Separately, use two independent executions from the Studio compute pool."
                 self.assertEqual(org_evidence._rule(task,False),OBSERVE)
+
+    def test_only_the_prohibited_count_is_excluded(self):
+        no="Do not reproduce the four executions locally"
+        yes="Reproduce the paper's two executions using the Studio compute pool"
+        for brief in (no+" but "+yes,yes+" and "+no,no+". "+yes,yes+"; "+no):
+            with self.subTest(brief=brief):
+                task=dict(kind="research",brief=brief,verify="Report both observations.")
+                self.assertEqual(org_evidence._rule(task,False),OBSERVE)
+                self.assertEqual(org_evidence._rule(dict(task,verify="Outputs must match."),False),EQUAL)
+        task=dict(kind="research",brief="The paper reports two executions. "+no+".",
+                  verify="Repeat the reported experiments locally.")
+        self.assertEqual(org_evidence._rule(task,False),OBSERVE)
+        with self.lab.write() as db:
+            self.owner(db,"The paper reports two executions. Do not reproduce the two executions locally.",
+                       "Cite the published values only.")
+            self.assertNotIn("trial_rule",org_research.board(db)[0])
 
     def test_earlier_unlinked_promotion_loses_credit_but_preserves_vote_and_invoice(self):
         with self.lab.write() as db:

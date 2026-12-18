@@ -274,18 +274,22 @@ def _measurement_terms(text):
 
     # Attribute each count independently. A local reproduction request
     # can refer to a paper while a separate clause describes other work.
-    parts=_CLAUSE.split(text)
+    # A prohibition may repeat the quantity it excludes. Remove that
+    # instruction before either pass, including the cross-field fallback.
+    # Keep earlier requirements and the other side of a conjunction.
+    parts=[_NO_REPEAT.split(part,1)[0] for part in _CLAUSE.split(text)]
+    affirmative="".join(parts)
     repeat=False
     for i in range(0,len(parts),2):
         clause=parts[i]
-        if _REPRODUCE.search(clause) and not _NO_REPEAT.search(clause):
+        if _REPRODUCE.search(clause):
             repeat=True
         else:
             parts[i]=_REQUIRES.sub(count,clause)
     terms="".join(parts)
     # The count and the request can be in different approved fields.
     if repeat and not _REQUIRES.search(terms):
-        return text
+        return affirmative
     return terms
 
 

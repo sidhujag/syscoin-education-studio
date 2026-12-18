@@ -251,6 +251,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #person-more{overflow:auto;max-height:37%;flex:none;padding:14px 20px;border-bottom:1px solid var(--hair);background:#142720}
 .view-only #person-more{max-height:63dvh}
 #person-more h3{font-size:15px;margin-top:8px}
+#member-schedule{display:block;margin-top:6px;white-space:pre-line;line-height:1.5}
 #member-preferences{margin-top:6px;font-size:14px}
 #member-preferences summary{color:var(--mint);cursor:pointer;padding:9px 0}
 .preference-fields{display:grid;grid-template-columns:1.35fr 1fr;gap:7px}

@@ -256,16 +256,17 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,history["items"],db=db)
-                from . import org_pods
+                from . import org_checkins, org_pods
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 prefs=org_pods.preferences(db,member)
+                schedule=org_checkins.schedule(db,member,now) if prefs else None
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],
-                             **({"preferences":prefs.view()} if prefs else {}),
+                             **({"preferences":prefs.view(),"schedule":schedule} if prefs else {}),
                              **({"direct":direct} if direct else {}),
                              **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),

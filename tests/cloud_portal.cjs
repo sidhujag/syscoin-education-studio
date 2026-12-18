@@ -6139,5 +6139,65 @@ test("Voice and memory · no viewer control or chat request",async t=>{
   const {p,open,posts,reads}=await portal(t,{role:"viewer",width:320});
   await open();await p.click("#branches button");await p.waitForSelector("#person-more");
   assert.ok(await p.isHidden("#member-preferences"));
+  assert.ok(await p.isHidden("#member-schedule"));
   assert.ok(!reads.includes("messages"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team schedule · quiet lead, checks and pauses "+width,async t=>{
+  const {p,open,handlers,config,posts,reads}=await portal(t,{width});
+  config.enabled=true;
+  const lead=handlers.snapshot().members.find(m=>m.id==="eng");
+  Object.assign(lead,{last_turn:now-7*3600,working:false});
+  const schedule={member:"eng",at:now,enabled:true,next_at:now+3600,
+    included:{manager:"coordinator",at:now-1500},team:{reports:1,at:now-750}};
+  const packet={member:"eng",items:[],preferences:memberChoices("eng"),schedule};
+  handlers.messages=()=>packet;
+  await open();await p.click("#branches button");
+  assert.ok(await p.isHidden("#member-schedule"));
+  await p.click("#profile-toggle");await p.waitForSelector("#member-schedule");
+  assert.match(await p.innerText("#description"),/Last turn · 7h ago/);
+  const plan=p.locator("#member-schedule");
+  assert.match(await plan.innerText(),/Next routine turn planned for .+\nIncluded in Aster’s team check · .+\nTeam check · 1 direct report · /);
+  assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
+  await p.fill("#draft","Can I help?");
+  const refresh=async pattern=>{
+    await p.clock.fastForward(3700);
+    await p.waitForFunction(source=>new RegExp(source).test(document.querySelector("#member-schedule").textContent),pattern.source);
+  };
+  schedule.next_at=0;schedule.team.reports=2;
+  await refresh(/Routine turn due/);
+  assert.match(await plan.innerText(),/2 direct reports/);
+  packet.reply_holds=["eng"];
+  await refresh(/On hold/);
+  delete packet.reply_holds;config.enabled=false;
+  await refresh(/Routine turns paused/);
+  assert.doesNotMatch(await plan.innerText(),/due|planned/);
+  config.enabled=true;schedule.next_at=null;
+  await refresh(/No routine turn planned/);
+  assert.equal(await p.inputValue("#draft"),"Can I help?");
+  assert.ok(reads.every(op=>["session","snapshot","messages"].includes(op)));
+  assert.deepEqual(posts,[]);
+});
+
+test("Team schedule · hide stale or mismatched checks and clear on a switch",async t=>{
+  const {p,open,handlers,config,posts}=await portal(t);
+  config.enabled=true;
+  const lead=handlers.snapshot().members.find(m=>m.id==="eng");
+  const schedule={member:"eng",at:now,enabled:true,next_at:now+3600,included:{manager:"coordinator",at:now-60}};
+  let available=true;
+  handlers.messages=member=>available?{member,items:[],preferences:memberChoices(member),schedule}:"drop";
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  await p.waitForSelector("#member-schedule");
+  assert.match(await p.innerText("#member-schedule"),/Aster/);
+  assert.doesNotMatch(await p.innerText("#member-schedule"),/planned/);
+  available=false;await p.clock.fastForward(3700);
+  await p.waitForSelector("#member-schedule",{state:"hidden"});
+  lead.working=false;delete lead.manager_id;available=true;
+  await p.clock.fastForward(3700);await p.waitForSelector("#member-schedule");
+  await p.waitForFunction(()=>!document.querySelector("#description").textContent.includes("Aster"));
+  assert.doesNotMatch(await p.innerText("#member-schedule"),/Aster/);
+  await p.click("#close");await p.click("#root button");await p.click("#profile-toggle");
+  await p.waitForSelector("#member-preferences");
+  assert.equal(await p.textContent("#member-schedule"),"");
+  assert.deepEqual(posts,[]);
 });

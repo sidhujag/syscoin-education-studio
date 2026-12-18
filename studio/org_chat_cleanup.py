@@ -79,9 +79,13 @@ def _eligible(db,now,start,boundary):
 def _cues(db, start, ids):
     """Find private survey cues from the same turns, including earlier batches."""
     turns={}
-    for actor,at in db.execute("""SELECT e.member_id,e.created_at FROM org_events e
-            JOIN org_chat_log l ON l.event_id=e.id WHERE e.created_at>=? AND
-            (e.id IN (SELECT value FROM json_each(?)) OR (l.thread LIKE 'trash:%' AND l.thread NOT LIKE 'trash:archive:%'))""",
+    # Only survey batches can supply earlier cues. Keep the same trash:
+    # thread format for every batch, including across a deployment rollback.
+    earlier = """UNION ALL SELECT m.value FROM org_chat_trash t,
+                 json_each(t.originals,'$.messages') m
+                 WHERE json_type(t.originals,'$.archives') IS NULL""" if installed(db) else ""
+    for actor,at in db.execute(f"""SELECT member_id,created_at FROM org_events
+            WHERE created_at>=? AND id IN (SELECT value FROM json_each(?) {earlier})""",
             (start,store.compact(ids))):
         turns.setdefault(actor,set()).add(at)
     state={"agenda":[],"notes":[],"minds":[],"progress":[],"outlooks":[]}
@@ -187,7 +191,7 @@ def move(db,now,data):
     if not _stopped(db,now):
         raise store.Conflict("Stop work and let current turns finish first.")
     if set(data)=={"restore"}:
-        return _restore(db,data["restore"],now)
+        return _restore(db,data["restore"])
     if "archives" in data:
         from . import org_empty_archives
         return org_empty_archives.move(db,now,data)
@@ -230,23 +234,21 @@ def _trash(db,now,batch,groups,ids,state):
         db.execute("INSERT INTO org_closed_chats VALUES(?,?)",(group,batch))
         db.execute("DELETE FROM org_chat_members WHERE group_id=?",(group,))
         db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(group,))
-    prefix="trash:archive:" if "archives" in state else "trash:"
-    db.executemany("UPDATE org_chat_log SET thread=?||thread WHERE event_id=?",((prefix,k) for k in ids))
+    db.executemany("UPDATE org_chat_log SET thread='trash:'||thread WHERE event_id=?",((k,) for k in ids))
     db.executemany("UPDATE org_events SET unread=0 WHERE id=?",((k,) for k in ids))
     db.executemany("DELETE FROM org_delivery WHERE event_id=?",((k,) for k in ids))
 
 
-def _restore(db,key,now):
+def _restore(db,key):
     if not installed(db) or not isinstance(key,str):
         raise ValueError("Choose a deleted conversation batch.")
     row=db.execute("SELECT * FROM org_chat_trash WHERE id=?",(key,)).fetchone()
     if not row:
         raise store.Conflict("Refresh the deleted conversations.")
     state=json.loads(row["originals"])
-    prefix="trash:archive:" if "archives" in state else "trash:"
     for key_id in state["messages"]:
-        db.execute("""UPDATE org_chat_log SET thread=substr(thread,?)
-                   WHERE event_id=? AND thread LIKE ?""",(len(prefix)+1,key_id,prefix+"%"))
+        db.execute("""UPDATE org_chat_log SET thread=substr(thread,7)
+                   WHERE event_id=? AND thread LIKE 'trash:%'""",(key_id,))
     for group,actor,joined,seen in state["members"]:
         db.execute("""INSERT INTO org_chat_members SELECT ?,?,?,max(?,coalesce(
              (SELECT max(event_id) FROM org_chat_log WHERE thread='group:'||?),0))
@@ -260,10 +262,4 @@ def _restore(db,key,now):
         db.execute("UPDATE org_notes SET withdrawn_at=NULL WHERE id=? AND withdrawn_at=?",(ident,row["at"]))
     db.execute("DELETE FROM org_closed_chats WHERE batch=?",(key,))
     db.execute("DELETE FROM org_chat_trash WHERE id=?",(key,))
-    if "archives" in state:
-        # The membership revision advanced on deletion. Keep restored rooms
-        # archived until a new post or explicit owner restore reopens them.
-        from . import org_groups
-        for group in org_groups.groups(db,now,state["archives"]).values():
-            org_groups._record(db,now,group,"owner","archived")
     return {"restored":True}

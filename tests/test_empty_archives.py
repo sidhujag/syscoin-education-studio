@@ -165,3 +165,47 @@ class EmptyArchives(TestCase):
         self.assertEqual(self.info()["deleted"][0]["posts"],0)
         self.submit(restore=result["deleted"])
         self.assertTrue(self.rooms.status(g)["archived"])
+
+    def test_prior_restore_contract_keeps_the_original_post_and_archive_decision(self):
+        group=self.empty()
+        self.f.stop()
+        panel=self.info()["empty_archives"]
+        reply=self.submit(archives=panel["digest"],all=True)
+        self.f.restart()
+        with self.db() as db:
+            # Existing restore handlers strip exactly one "trash:" prefix.
+            event=db.execute("""SELECT event_id FROM org_chat_log
+                WHERE thread=?""",(f"trash:group:{group}",)).fetchone()[0]
+            record=db.execute("""SELECT a.after_event FROM org_group_actions a JOIN org_chat_groups g
+                ON a.room=g.id AND a.revision=g.revision
+                WHERE g.id=? AND a.action='archived'""",(group,)).fetchone()
+            self.assertEqual(record[0],event)
+        self.submit(restore=reply["deleted"])
+        self.f.restart()
+        with self.db() as db:
+            current=org_groups.groups(db,self.f.now)[group]
+            self.assertEqual((current["last"],current["count"],current["archived"]),(event,1,True))
+
+    def test_survey_cleanup_after_empty_archive_does_not_claim_its_reminder(self):
+        from studio import org_agenda
+        self.f.update("UPDATE org_control SET started_at=?", self.f.now)
+        self.empty()
+        title="How many people have a connected inbox?"
+        actor="community-spanish"
+        with self.db(True) as db:
+            org_agenda.apply(db,store.member(db,actor),self.f.now,
+                dict(action="new",id=0,title=title,minutes=90,repeat_minutes=0))
+        self.f.now+=13
+        self.rooms.room(title="Check",body=title)
+        self.f.stop()
+        preview=self.info()
+        self.assertTrue(preview["items"])
+        self.assertEqual(preview["reminders"],[])
+        self.submit(archives=preview["empty_archives"]["digest"],all=True)
+        self.f.restart()
+        second=self.info()
+        self.assertEqual(second["reminders"],[])
+        self.assertEqual(preview["digest"],second["digest"])
+        self.submit(digest=second["digest"],selected=[r["key"] for r in second["items"]])
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT title FROM org_agenda").fetchone()[0],title)

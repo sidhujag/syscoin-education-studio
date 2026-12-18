@@ -101,7 +101,8 @@ def move(db, now, data):
         prior = db.execute("SELECT rooms FROM org_chat_trash WHERE id=?",(batch,)).fetchone()
         if prior:
             return dict(deleted=batch,count=prior[0])
-    rows = candidates(db,org_groups.groups(db,now))
+    current = org_groups.groups(db,now)
+    rows = candidates(db,current)
     if not rows or digest(rows)!=data["archives"]:
         raise store.Conflict(_STALE)
     if not all_pages:
@@ -111,4 +112,9 @@ def move(db, now, data):
     groups = [r["group_id"] for r in rows]
     ids = [r["event"] for r in rows if r["event"]]
     trash._trash(db,now,batch,groups,ids,dict(archives=groups))
+    # Trash advances the membership revision. Preserve the archive decision
+    # on that revision now so either release can restore the original index.
+    for room in groups:
+        original = current[room]
+        org_groups._record(db,now,dict(original,revision=original["revision"]+1),"owner","archived")
     return dict(deleted=batch,count=len(groups))

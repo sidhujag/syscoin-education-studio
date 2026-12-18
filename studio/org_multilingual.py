@@ -40,6 +40,9 @@ class Multilingual:
         from tokenizers import Tokenizer
         ort.disable_telemetry_events()
         options = ort.SessionOptions()
+        # Variable-length history batches rarely reuse the same tensor shapes.
+        # Avoid caching a memory plan for each shape. Keep the CPU arena.
+        options.enable_mem_pattern = False
         options.intra_op_num_threads = 2
         options.inter_op_num_threads = 1
         options.add_session_config_entry("session.intra_op.allow_spinning","0")

@@ -67,6 +67,28 @@ class SemanticMemory(TestCase):
                 state = semantic.status(self.db, self.index, self.index.query("needleword"), options=options)
                 self.assertEqual(state, dict(mode="hybrid", used=True, indexed=1, total=1))
 
+    def test_idle_checks_probe_indexed_records_without_rescanning_each_family(self):
+        ids = [self.note(f"Already indexed {i}", member_id="auxpow") for i in range(256)]
+        self.update()
+        self.db.execute("UPDATE org_vectors SET ref=CAST(ref AS TEXT) WHERE family='note' AND ref=?",
+                        (ids[0],))
+        options = dict(only_scope="personal", sector="engineering", member_id="auxpow")
+        # Count approximate SQLite VM instructions, not wall time. A family
+        # scan for each note uses over 300k per query on this fixture.
+        ticks = []
+        self.db.set_progress_handler(lambda: ticks.append(1), 1000)
+        try:
+            self.assertEqual(semantic._pending(self.db, "note", 6, 0), [])
+            state = semantic.status(self.db, self.index, None, options=options)
+        finally:
+            self.db.set_progress_handler(None, 0)
+        self.assertLess(len(ticks), 100)
+        self.assertEqual((state["total"], state["indexed"]), (256, 256))
+        missing = self.note("Still needs indexing", member_id="auxpow")
+        pending = semantic._pending(self.db, "note", 6, 0)
+        self.assertEqual([r["id"] for r in pending], [missing])
+        self.assertEqual(self.update(), 1)
+
     def test_lexical_and_semantic_hits_merge_once_and_locate_late_windows(self):
         lexical = self.note("needleword", "unrelated")
         both = self.note("needleword combined")

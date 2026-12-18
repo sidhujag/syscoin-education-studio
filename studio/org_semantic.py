@@ -69,10 +69,14 @@ def _parts(family, row):
 
 def _pending(db, family, limit, after):
     table, where, fields = _DOCUMENTS[family]
+    # ref is untyped (integer document IDs and text member IDs). Equality
+    # with a typed integer column can scan the whole family for every row.
+    # Probe the (family, ref) key for the native ID and its decimal text,
+    # here and in status, without casting the indexed column.
     def batch(low):
         return list(db.execute(f"""SELECT s.rowid AS position,id,{fields} FROM {table} s
               WHERE s.rowid>? AND {where} AND NOT EXISTS (
-              SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref=s.id)
+              SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref IN (s.id, CAST(s.id AS TEXT)))
               ORDER BY s.rowid LIMIT ?""",(low,family,limit)))
     return batch(after) or (batch(0) if after else [])
 
@@ -211,7 +215,7 @@ def status(db, index, vector, *, options=None):
                                       options.get("group_ids",()),False,options["only_scope"])
         where = "n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND " + scope
     total, indexed = db.execute(f"""SELECT count(*), count(*) FILTER (WHERE EXISTS (
-          SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref=n.id))
+          SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref IN (n.id, CAST(n.id AS TEXT))))
           FROM {table} n WHERE {where}""",(family,*args)).fetchone()
     mode = "index"
     if index and index.ready:

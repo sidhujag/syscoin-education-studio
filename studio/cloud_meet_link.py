@@ -1,6 +1,7 @@
 """Hosted Meet. Keep Calendar, the workspace and Live credentials on the worker."""
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 import json
 import logging
 import re
@@ -197,7 +198,7 @@ async def _linked(service,stop,current,observed,binding,proc,lobby,api,capacity)
         # atomically. A late Calendar response cannot revive an old grant.
         if not released.is_set():
             try:
-                observed(binding,"connected" if ok else "calendar")
+                observed(binding,"connected" if ok else "calendar",released=released)
             except Exception:
                 pass
 
@@ -265,22 +266,23 @@ async def run(service,stop,current,observed):
     while not stop.is_set():
         binding=None
         state="transport"
+        report=partial(observed,attempt=secrets.token_hex(16))
         try:
             grant=await asyncio.to_thread(current)
             if grant:
                 binding,info=grant
                 if stop.is_set():
                     break
-                await asyncio.to_thread(observed,binding,"connecting")
+                await asyncio.to_thread(report,binding,"connecting")
                 async with _host(info) as host:
-                    await _linked(service,stop,current,observed,binding,*host)
+                    await _linked(service,stop,current,report,binding,*host)
         except _Unavailable as exc:
             state=exc.args[0]
         except Exception:
             pass
         if binding:
             try:
-                await asyncio.to_thread(observed,binding,state)
+                await asyncio.to_thread(report,binding,state)
             except Exception:
                 pass
         await asyncio.to_thread(stop.wait,15 if binding else 25)

@@ -1,6 +1,7 @@
 """Full owner routes under real database transactions, no real hosts or identities."""
 from dataclasses import replace
 from types import SimpleNamespace
+from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -128,3 +129,30 @@ class Hosting(TestCase):
             meet.change(self.service,req,authorize=lambda:False)
         self.assertIsNone(meet.current(self.service))
         self.assertEqual(self.post(req).status_code,200)
+
+    def test_released_lease_and_concurrent_rollover(self):
+        self.login()
+        self.pair()
+        self.assertEqual(self.post(self.select()).status_code,200)
+        binding,_=meet.current(self.service)
+        closed=Event()
+        def publish(attempt,state,**opts):
+            meet.observed(self.service,binding,state,attempt=attempt,**opts)
+        for terminal,expected in [("transport","failed"),("stopped","stopped")]:
+            closed.clear()
+            publish("a","connected",released=closed)
+            closed.set()
+            publish("a",terminal)
+            publish("a","connected",released=closed)
+            self.assertEqual(meet.status(self.service)["state"],terminal)
+            self.assertEqual(self.service.settings()["calendar"]["state"],expected)
+        for build in ("prod-one","prod-two"):
+            publish("a","connected")
+            new=replace(self.service.config,deployment=build)
+            with patch.object(self.service,"config",new):
+                publish("b","connected")
+            for state in ("stopped","transport","busy","connecting"):
+                publish("a",state)
+            with patch.object(self.service,"config",new):
+                self.assertEqual(meet.status(self.service)["state"],"connected")
+                self.assertEqual(self.service.settings()["calendar"]["state"],"checked")

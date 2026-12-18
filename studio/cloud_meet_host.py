@@ -56,7 +56,7 @@ def _view(service, pg, cipher):
     if slot:
         if not selected:
             state = "changed"
-        elif not seen or seen <= time.time()-60 or worker != service.config.deployment:
+        elif not seen or seen <= time.time()-60 or worker.partition(":")[2] != service.config.deployment:
             state = "waiting"
     return dict(revision=revision,slot=slot,options=options,state=state,
                 reader=service.calendar_reader is not None,seen=seen)
@@ -125,25 +125,31 @@ def _receipt(pg, deployment, ok):
         ok=excluded.ok""", (deployment,ok))
 
 
-def observed(service,binding,state):
+def observed(service,binding,state,*,attempt="direct",released=None):
     if state not in _STATES or not binding:
         return
     with service.pool.connection() as pg:
         grant = _read(pg,True)
-        if grant[3] != binding:
+        # A health callback can wait for a connection longer than its SSH
+        # channel lives. Check after acquiring the same lock as disconnect.
+        if grant[3] != binding or (released is not None and released.is_set()):
             return
         row = pg.execute("""SELECT slot,revision,updated_at,nonce,sealed FROM studio_resources
                             WHERE slot=%s""",(grant[1],)).fetchone()
         if not _valid(service,grant,row):
             _receipt(pg,MEET_DISCONNECTED,False)
             return
-        # A competing deployment cannot replace a still-fresh success with
-        # its own attempt while waiting for the single host lease.
-        if (state in ("busy","connecting") and grant[4]=="connected"
-                and grant[5] and time.time()-grant[5]<35):
+        # One connection per attempt, even for workers on the same build.
+        # A replacement can publish real Calendar observations only after
+        # obtaining the host lease. The old attempt cannot undo those on exit.
+        worker=attempt+":"+service.config.deployment
+        if (state not in ("connected","calendar") and (grant[6]!=worker or state in ("busy","connecting"))
+                and grant[4] in ("connected","calendar") and grant[5] and time.time()-grant[5]<60):
+            return
+        if released is not None and released.is_set():
             return
         pg.execute("""UPDATE studio_meet_host SET seen=clock_timestamp(),state=%s,worker=%s
-                      WHERE id=1""",(state,service.config.deployment))
+                      WHERE id=1""",(state,worker))
         if state not in ("busy","connecting"):
             _receipt(pg, MEET_DISCONNECTED if state=="stopped" else service.config.deployment, state=="connected")
 

@@ -234,7 +234,7 @@ class Linked(IsolatedAsyncioTestCase):
     async def watch(self,*args,**kwargs):
         await self.real_watch(*args,interval=.03,**kwargs)
 
-    def observe(self,key,state):
+    def observe(self,key,state,**guard):
         self.status.append((key,state))
 
     def api(self,path,body=None,**options):
